@@ -4288,6 +4288,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     ) {
                         return false
                     }
+                    // Symlink FILE bersarang (issue #1582): guard di atas
+                    // hanya memeriksa direktori — copyRecursively/copyTo
+                    // mengikuti symlink file, jadi isi target luar ikut
+                    // tersalin sebagai berkas biasa di dalam root dan bisa
+                    // diunduh lewat remote. Tolak sebelum menyalin.
+                    if (file.isDirectory &&
+                        ServerSecurity.hasEscapingFileSymlink(file, canonicalFsRoots())
+                    ) {
+                        return false
+                    }
                     runCatching {
                         try {
                             if (file.isDirectory) {

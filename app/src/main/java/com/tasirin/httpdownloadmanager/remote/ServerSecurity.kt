@@ -242,6 +242,37 @@ object ServerSecurity {
         return false
     }
 
+    /** True bila [dir] memuat symlink FILE yang lokasi kanonikalnya
+     *  KELUAR dari root yang diizinkan (issue #1582). Sengaja TERPISAH
+     *  dari [hasEscapingSymlink] yang hanya menilai direktori: menghapus
+     *  symlink file hanya melepas tautan (tak menyentuh target) sehingga
+     *  delete/rename boleh membiarkannya — tetapi SALIN mengikuti
+     *  symlink file, jadi fallback salin move lintas volume akan
+     *  menyalin isi target luar sebagai berkas biasa di dalam root.
+     *  Karena itu cek ini hanya dipakai jalur salin. Symlink ke target
+     *  di DALAM root aman (isi yang tersalin memang milik root).
+     *  Ketidakmampuan memverifikasi satu pun anak dianggap berbahaya
+     *  (gagal-tertutup), seperti kakaknya. */
+    fun hasEscapingFileSymlink(dir: File, canonicalRoots: List<String>): Boolean {
+        val visited = HashSet<String>()
+        val stack = ArrayDeque<File>()
+        stack.add(dir)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeLast()
+            val children = runCatching { cur.listFiles() }.getOrNull() ?: return true
+            for (child in children) {
+                // Kanonikal per anak (berkas DAN direktori): symlink
+                // file ke luar root terungkap di sini — anak biasa di
+                // dalam root selalu kanonik di dalam root.
+                val canon = runCatching { child.canonicalFile.absolutePath }.getOrNull()
+                    ?: return true
+                if (!isCanonicalAllowed(canon, canonicalRoots)) return true
+                if (child.isDirectory && visited.add(canon)) stack.add(child)
+            }
+        }
+        return false
+    }
+
     /** Path adalah induk (strict) dari salah satu root? Dipakai untuk listing
      *  browse-only di File Manager: folder di atas root (mis. /storage di atas
      *  /storage/emulated/0/Download) boleh dilihat isinya, tapi aksi tulis

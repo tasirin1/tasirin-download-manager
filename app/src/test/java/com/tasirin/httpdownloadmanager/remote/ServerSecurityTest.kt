@@ -710,6 +710,33 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun hasEscapingFileSymlink_symlinkFileKeLuarRoot() {
+        // Issue #1582: fallback salin move mengikuti symlink file —
+        // direktori berisi symlink file ke luar root wajib ditolak.
+        val rootDir = root()
+        val sub = File(rootDir, "sub").apply { mkdirs() }
+        File(sub, "biasa.txt").writeText("x")
+        val roots = listOf(rootDir.canonicalPath)
+        assertFalse(ServerSecurity.hasEscapingFileSymlink(rootDir, roots))
+        // Symlink file ke target di DALAM root: aman.
+        java.nio.file.Files.createSymbolicLink(
+            File(sub, "link-dalam").toPath(), File(sub, "biasa.txt").toPath()
+        )
+        assertFalse(ServerSecurity.hasEscapingFileSymlink(rootDir, roots))
+        // Symlink file ke target di LUAR root: berbahaya.
+        val outside = tmp.newFolder("outside")
+        val rahasia = File(outside, "rahasia.pdf").apply { writeText("rahasia") }
+        java.nio.file.Files.createSymbolicLink(
+            File(sub, "link-luar").toPath(), rahasia.toPath()
+        )
+        assertTrue(ServerSecurity.hasEscapingFileSymlink(rootDir, roots))
+        // ...tetapi guard direktori lama sengaja TIDAK menilainya
+        // (menghapus symlink file hanya melepas tautan): delete atas
+        // pohon ini tetap lolos guard itu.
+        assertFalse(ServerSecurity.hasEscapingSymlink(rootDir, roots))
+    }
+
+    @Test
     fun hasEscapingSymlink_symlinkDirektoriKeLuarRoot() {
         val rootDir = root()
         File(rootDir, "sub").mkdirs()
