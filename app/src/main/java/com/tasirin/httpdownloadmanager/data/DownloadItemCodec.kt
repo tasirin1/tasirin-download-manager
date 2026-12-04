@@ -152,13 +152,16 @@ object DownloadItemCodec {
             val id = o.optString("id")
             val url = o.optString("url")
             if (id.isBlank() || url.isBlank()) return null
+            // totalBytes dihitung dulu: parseSegments memakainya untuk
+            // menilai ujung rencana (issue #1674).
+            val totalBytes = plausibleProgress(o.optLong("totalBytes", 0))
             DownloadItem(
                 id = id,
                 url = url,
                 fileName = o.optString("fileName", "unknown"),
                 state = state,
                 bytesDownloaded = plausibleProgress(o.optLong("bytesDownloaded", 0)),
-                totalBytes = plausibleProgress(o.optLong("totalBytes", 0)),
+                totalBytes = totalBytes,
                 error = o.optString("error").ifEmpty { null },
                 contentUri = o.optString("contentUri").ifEmpty { null },
                 filePath = o.optString("filePath").ifEmpty { null },
@@ -186,7 +189,7 @@ object DownloadItemCodec {
                 monitor = o.optBoolean("monitor", false),
                 replacesItemId = o.optString("replacesItemId", ""),
                 etag = o.optString("etag"),
-                segments = parseSegments(o),
+                segments = parseSegments(o, totalBytes),
                 preferredHeight = o.optInt("preferredHeight", 0),
                 preferredAudioLang = o.optString("preferredAudioLang"),
                 progressPercentOverride = o.optInt("progressPercentOverride", -1),
@@ -245,7 +248,7 @@ object DownloadItemCodec {
         )
     }
 
-    private fun parseSegments(o: JSONObject): List<DownloadSegment> {
+    private fun parseSegments(o: JSONObject, total: Long): List<DownloadSegment> {
         val parsed = runCatching {
             val segArr = o.getJSONArray("segments")
             buildList {
@@ -277,14 +280,14 @@ object DownloadItemCodec {
         // sebagian): runSegmented memperlakukan daftar kosong sebagai
         // "buat rencana baru", jadi resume mulai dari rencana bersih
         // alih-alih menerbitkan berkas korup berstatus COMPLETED.
-        return if (isSegmentPlanValid(parsed)) parsed.sortedBy { it.index } else emptyList()
+        return if (isSegmentPlanValid(parsed, total)) parsed.sortedBy { it.index } else emptyList()
     }
 
     /** Rencana segmen sah = partisi persis: sesudah diurutkan menurut
      *  indeks, indeksnya 0..n-1 tanpa celah/duplikat, segmen pertama
      *  mulai di 0, dan tiap segmen mulai tepat di end+1 pendahulunya
      *  (tanpa tumpang tindih, tanpa gap). */
-    private fun isSegmentPlanValid(segments: List<DownloadSegment>): Boolean {
+    private fun isSegmentPlanValid(segments: List<DownloadSegment>, total: Long): Boolean {
         if (segments.isEmpty()) return true
         val sorted = segments.sortedBy { it.index }
         var expectedStart = 0L
@@ -295,6 +298,19 @@ object DownloadItemCodec {
                 if (seg.end == Long.MAX_VALUE) return false
                 expectedStart = seg.end + 1
             }
+        }
+        // Ujung rencana wajib menutup [0,total) (issue #1674): komentar
+        // di atas mengklaim partisi persis, tetapi segmen terakhir dulu
+        // boleh berakhir di mana saja — rencana [0-99] untuk total 1000
+        // lolos, begitu pula [0-999999999] (yang membuat .part
+        // di-prealokasi raksasa sebelum server menolak Range). Total tak
+        // diketahui (<= 0) = tak bisa dinilai, perilaku lama dipertahankan.
+        // Segmen terakhir TERBUKA (end == Long.MAX_VALUE, warisan #748)
+        // diterima, sejajar gerbang engine isSegmentPartitionValid (#1608)
+        // yang menilainya menutupi sampai EOF.
+        if (total > 0) {
+            val lastEnd = sorted.last().end
+            if (lastEnd != Long.MAX_VALUE && lastEnd != total - 1) return false
         }
         return true
     }

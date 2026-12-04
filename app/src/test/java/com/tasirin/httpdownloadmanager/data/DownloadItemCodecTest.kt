@@ -311,6 +311,30 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - rencana segmen wajib menutup total, underrun dan overrun dibuang`() {
+        // Issue #1674: total 200 — rencana yang berhenti di 99 (underrun)
+        // atau melampaui 199 (overrun) bukan partisi [0,total) dan dibuang
+        // seluruhnya; resume membuat rencana baru, bukan pra-alokasi
+        // .part raksasa lalu gagal Range.
+        val underrun = decodeSegments(
+            """[{"index":0,"start":0,"end":99,"downloaded":0}]"""
+        )
+        assertTrue(underrun.isEmpty())
+        val overrun = decodeSegments(
+            """[{"index":0,"start":0,"end":99,"downloaded":0},""" +
+                """{"index":1,"start":100,"end":299,"downloaded":0}]"""
+        )
+        assertTrue(overrun.isEmpty())
+        // Segmen terakhir terbuka (end raksasa warisan #748) diterima —
+        // sejajar gerbang engine isSegmentPartitionValid (#1608).
+        val openEnded = decodeSegments(
+            """[{"index":0,"start":0,"end":99,"downloaded":0},""" +
+                """{"index":1,"start":100,"end":9223372036854775807,"downloaded":0}]"""
+        )
+        assertEquals(2, openEnded.size)
+    }
+
+    @Test
     fun `decode - indeks segmen duplikat membuang seluruh rencana`() {
         // Issue #1042: dua entri index 0 = dua coroutine menulis
         // .part.0 yang sama saat resume.
