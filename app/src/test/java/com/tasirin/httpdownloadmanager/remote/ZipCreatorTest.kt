@@ -214,6 +214,32 @@ class ZipCreatorTest {
     }
 
     @Test
+    fun `entry path menetralkan drive letter dan nama khusus windows`() {
+        // Issue #1597: extractor Windows menafsir "C:" sebagai absolut,
+        // memangkas titik/spasi akhir segmen, dan CON/NUL dkk. bertabrakan
+        // dengan perangkat sistem.
+        assertEquals("C_/evil.txt", ZipCreator.safeEntryPath("C:/evil.txt"))
+        assertEquals("C_", ZipCreator.safeEntryPath("C:"))
+        assertEquals("D_/a.txt", ZipCreator.safeEntryPath("D:\\a.txt"))
+        assertEquals("12_30.mp4", ZipCreator.safeEntryPath("12:30.mp4"))
+        assertEquals("evil", ZipCreator.safeEntryPath("evil."))
+        assertEquals("evil", ZipCreator.safeEntryPath("evil. "))
+        assertEquals("a/file.txt", ZipCreator.safeEntryPath("a/file.txt "))
+        assertEquals("a/b", ZipCreator.safeEntryPath("a/.../b"))
+        assertEquals("_CON", ZipCreator.safeEntryPath("CON"))
+        assertEquals("_con.txt", ZipCreator.safeEntryPath("con.txt"))
+        assertEquals("_NUL", ZipCreator.safeEntryPath("NUL"))
+        assertEquals("_COM1", ZipCreator.safeEntryPath("COM1"))
+        assertEquals("_LPT9", ZipCreator.safeEntryPath("LPT9"))
+        assertEquals("COM10", ZipCreator.safeEntryPath("COM10"))
+        assertEquals("CON2", ZipCreator.safeEntryPath("CON2"))
+        assertEquals("folder/_AUX/data.bin", ZipCreator.safeEntryPath("folder/AUX/data.bin"))
+        // Nama biasa tak berubah (spasi di tengah dipertahankan).
+        assertEquals("video.mp4", ZipCreator.safeEntryPath("video.mp4"))
+        assertEquals("my file.txt", ZipCreator.safeEntryPath("my file.txt"))
+    }
+
+    @Test
     fun `stamp fold matches fnv1a reference vectors`() {
         // Basis FNV-1a 64 yang dipakai zipFsSourceStamp; nilai harapan
         // dibuktikan port Python 1:1 dari implementasi Kotlin (issue #973).

@@ -98,7 +98,11 @@ object ZipCreator {
     internal fun safeEntryPath(path: String): String {
         // Satu pass StringBuilder: tanpa replace/split/map/join antara
         // (4 koleksi per file x 5000 entri). Hasil identik: '\\' -> '/',
-        // segmen kosong/./.. dibuang, kontrol C0 -> '_'.
+        // segmen kosong/./.. dibuang, kontrol C0 -> '_'. Tambahan
+        // (issue #1597): ':' -> '_' (segmen "C:" = drive letter absolut
+        // di extractor Windows), titik/spasi AKHIR tiap segmen dipangkas
+        // (Windows memangkasnya: "evil." ≡ "evil"), nama cadangan Windows
+        // (CON/PRN/AUX/NUL/COM1-9/LPT1-9) diawali '_'.
         val out = StringBuilder(path.length)
         val n = path.length
         var i = 0
@@ -107,20 +111,46 @@ object ZipCreator {
             if (i >= n) break
             var j = i
             while (j < n && path[j] != '/' && path[j] != '\\') j++
-            val isDot = j - i == 1 && path[i] == '.'
-            val isDotDot = j - i == 2 && path[i] == '.' && path[i + 1] == '.'
-            if (!isDot && !isDotDot) {
+            // Pangkas titik/spasi akhir segmen DULU: "..." -> kosong
+            // (dibuang), ".. " -> ".." (dibuang), "evil. " -> "evil".
+            var end = j
+            while (end > i && (path[end - 1] == '.' || path[end - 1] == ' ')) end--
+            val isDot = end - i == 1 && path[i] == '.'
+            val isDotDot = end - i == 2 && path[i] == '.' && path[i + 1] == '.'
+            if (!isDot && !isDotDot && end > i) {
                 if (out.isNotEmpty()) out.append('/')
+                if (isWindowsReservedStem(path, i, end)) out.append('_')
                 var k = i
-                while (k < j) {
+                while (k < end) {
                     val c = path[k]
-                    out.append(if (c.code in 0x00..0x1F) '_' else c)
+                    out.append(if (c.code in 0x00..0x1F || c == ':') '_' else c)
                     k++
                 }
             }
             i = j
         }
         return out.toString()
+    }
+
+    /** true bila segmen path [start, end) adalah nama cadangan Windows
+     *  (issue #1597): CON/PRN/AUX/NUL atau COM1-9/LPT1-9, tanpa atau
+     *  dengan ekstensi — dibandingkan case-insensitive atas stem
+     *  (sebelum titik pertama). Murni. */
+    internal fun isWindowsReservedStem(path: String, start: Int, end: Int): Boolean {
+        var stemEnd = start
+        while (stemEnd < end && path[stemEnd] != '.') stemEnd++
+        val len = stemEnd - start
+        if (len != 3 && len != 4) return false
+        fun eq(a: Char, b: Char) = a.equals(b, ignoreCase = true)
+        return when (len) {
+            3 -> (eq(path[start], 'C') && eq(path[start + 1], 'O') && eq(path[start + 2], 'N')) ||
+                (eq(path[start], 'P') && eq(path[start + 1], 'R') && eq(path[start + 2], 'N')) ||
+                (eq(path[start], 'A') && eq(path[start + 1], 'U') && eq(path[start + 2], 'X')) ||
+                (eq(path[start], 'N') && eq(path[start + 1], 'U') && eq(path[start + 2], 'L'))
+            else -> ((eq(path[start], 'C') && eq(path[start + 1], 'O') && eq(path[start + 2], 'M')) ||
+                (eq(path[start], 'L') && eq(path[start + 1], 'P') && eq(path[start + 2], 'T'))) &&
+                path[start + 3] in '1'..'9'
+        }
     }
 
     // isFileAllowed wajib terakhir agar trailing lambda tetap jalan.
