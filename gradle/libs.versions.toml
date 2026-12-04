@@ -1,7 +1,7 @@
 # Version catalog — pusat versi dependensi (aturan maintenance).
 # Dependabot membaca grup dari sini; update versi cukup di satu tempat.
 [versions]
-agp = "9.5.1"
+agp = "9.5.3"
 coreKtx = "1.19.1"
 documentfile = "1.1.0"
 # NanoHTTPD 2.3.1 adalah RILIS TERAKHIR (2016) — library tidak lagi
