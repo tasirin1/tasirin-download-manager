@@ -5473,7 +5473,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         private const val MAX_FAILED_UPLOADS = 50
         private const val TARGET_FAILED_UPLOADS = 40
         private const val SHARE_TTL_HOURS = 24
-        private const val PARTIAL_STREAM_TTL_MS = 60 * 60 * 1000L
+        /** Umur token stream parsial (issue #1664): token ini diserahkan
+         *  ke pemutar eksternal lewat intent ACTION_VIEW — pemutar mana
+         *  pun (atau pencegat chooser) bisa mencatat/membagikan URL-nya
+         *  dan membaca ulang berkas parsial selama token berlaku. 1 jam
+         *  terlalu panjang untuk itu; 10 menit — sama dengan nonce
+         *  login yang juga diserahkan ke pihak tak tepercaya
+         *  (LOGIN_NONCE_TTL_MS) — cukup untuk pemutar mulai mengambil
+         *  + seek selama pratinjau. Sesi lebih panjang dari itu
+         *  mengetuk lagi videonya di galeri (token baru dicetak tiap
+         *  ketuk). Batas lain tetap: hanya loopback (#1586), per-item,
+         *  dan 404 begitu unduhan selesai. */
+        private const val PARTIAL_STREAM_TTL_MS = 10 * 60 * 1000L
         private const val SHARE_TTL_MS = SHARE_TTL_HOURS * 60L * 60 * 1000
         private const val PERIODIC_CLEANUP_MS = 5 * 60 * 1000L
         private const val SNAPSHOT_RATE_MS = 1_000L
