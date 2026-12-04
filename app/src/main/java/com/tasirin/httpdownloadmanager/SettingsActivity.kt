@@ -89,14 +89,21 @@ class SettingsActivity : AppCompatActivity() {
     private var storagePathEdited = false
     private var updatingStorageInput = false
 
-    // Bendera kotor formulir (issue #1552): menyala sesudah pengguna
-    // mengubah kolom port atau spinner unduhan. Selama menyala onResume
-    // TIDAK menyegarkan kolom itu dari prefs (ketikan/pilihan pengguna
-    // tak boleh ditimpa); selama bersih onResume menyegarkan, karena
-    // prefs bisa berubah dari remote web selama layar ini tertutup dan
-    // saveSettings membaca kolom port dari VIEW — teks basi yang
-    // disimpan menulis balik port lama + me-restart server, membatalkan
-    // perubahan dari remote (kelas baca-segar #1000/#1010).
+    // Bendera kotor kolom port (issue #1552, dipersempit #1654):
+    // menyala HANYA sesudah pengguna mengetik di kolom port.
+    // Spinner TIDAK menyalakannya — nilainya langsung tersimpan
+    // saat dipilih, jadi penyegaran onResume tak boleh diblokir
+    // olehnya: bila spinner menyalakan bendera ini, kolom port
+    // berhenti disegarkan dari prefs selama sisa sesi dan Simpan
+    // menulis-balik port basi + me-restart server, membatalkan
+    // perubahan port dari remote web (issue #1654). Selama
+    // menyala onResume TIDAK menyegarkan kolom itu dari prefs
+    // (ketikan pengguna tak boleh ditimpa); selama bersih onResume
+    // menyegarkan, karena prefs bisa berubah dari remote web selama
+    // layar ini tertutup dan saveSettings membaca kolom port dari
+    // VIEW — teks basi yang disimpan menulis balik port lama +
+    // me-restart server, membatalkan perubahan dari remote (kelas
+    // baca-segar #1000/#1010).
     private var formEdited = false
     private var updatingPortInput = false
 
@@ -1015,7 +1022,8 @@ class SettingsActivity : AppCompatActivity() {
                 // perubahan. Pola yang sama di semua spinner di bawah.
                 val newValue = position + 1
                 if (newValue == StoragePrefs.maxConcurrent(this@SettingsActivity)) return
-                formEdited = true // issue #1552
+                // Tanpa formEdited (issue #1654): spinner langsung
+                // tersimpan; bendera itu hanya untuk kolom port.
                 StoragePrefs.setMaxConcurrent(this@SettingsActivity, newValue)
                 runCatching { App.engine.refreshMaxConcurrent() }
             }
@@ -1043,7 +1051,8 @@ class SettingsActivity : AppCompatActivity() {
                     else StoragePrefs.speedLimitKbps(this@SettingsActivity)
                 // Penjaga nilai-sama (issue #1100).
                 if (newSpeed == StoragePrefs.speedLimitKbps(this@SettingsActivity)) return
-                formEdited = true // issue #1552
+                // Tanpa formEdited (issue #1654): spinner langsung
+                // tersimpan; bendera itu hanya untuk kolom port.
                 StoragePrefs.setSpeedLimitKbps(this@SettingsActivity, newSpeed)
                 // Limiter global di-cache di engine: tanpa refresh, nilai baru
                 // tak berlaku sampai restart (kecuali dimatikan ke 0).
@@ -1061,7 +1070,8 @@ class SettingsActivity : AppCompatActivity() {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 // Penjaga nilai-sama (issue #1100).
                 if (position == StoragePrefs.maxRetries(this@SettingsActivity)) return
-                formEdited = true // issue #1552
+                // Tanpa formEdited (issue #1654): spinner langsung
+                // tersimpan; bendera itu hanya untuk kolom port.
                 StoragePrefs.setMaxRetries(this@SettingsActivity, position)
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -1090,7 +1100,8 @@ class SettingsActivity : AppCompatActivity() {
                     else StoragePrefs.segmentCount(this@SettingsActivity)
                 // Penjaga nilai-sama (issue #1100).
                 if (newSegments == StoragePrefs.segmentCount(this@SettingsActivity)) return
-                formEdited = true // issue #1552
+                // Tanpa formEdited (issue #1654): spinner langsung
+                // tersimpan; bendera itu hanya untuk kolom port.
                 StoragePrefs.setSegmentCount(this@SettingsActivity, newSegments)
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -1115,7 +1126,8 @@ class SettingsActivity : AppCompatActivity() {
                     else StoragePrefs.getConnectTimeoutSec(this@SettingsActivity)
                 // Penjaga nilai-sama (issue #1100).
                 if (newConnect == StoragePrefs.getConnectTimeoutSec(this@SettingsActivity)) return
-                formEdited = true // issue #1552
+                // Tanpa formEdited (issue #1654): spinner langsung
+                // tersimpan; bendera itu hanya untuk kolom port.
                 StoragePrefs.setConnectTimeoutSec(this@SettingsActivity, newConnect)
                 runCatching { App.engine.refreshTimeouts() }
             }
@@ -1140,7 +1152,8 @@ class SettingsActivity : AppCompatActivity() {
                     else StoragePrefs.getReadTimeoutSec(this@SettingsActivity)
                 // Penjaga nilai-sama (issue #1100).
                 if (newRead == StoragePrefs.getReadTimeoutSec(this@SettingsActivity)) return
-                formEdited = true // issue #1552
+                // Tanpa formEdited (issue #1654): spinner langsung
+                // tersimpan; bendera itu hanya untuk kolom port.
                 StoragePrefs.setReadTimeoutSec(this@SettingsActivity, newRead)
                 runCatching { App.engine.refreshTimeouts() }
             }
@@ -1185,7 +1198,8 @@ class SettingsActivity : AppCompatActivity() {
                 val value = uaPresets[position].second
                 val isInitial = uaInitialCallbackPending
                 uaInitialCallbackPending = false
-                if (!isInitial) formEdited = true // issue #1552
+                // Tanpa formEdited (issue #1654): spinner langsung
+                // tersimpan; bendera itu hanya untuk kolom port.
                 if (value == "CUSTOM") {
                     customUAInput.visibility = View.VISIBLE
                     if (!isInitial) customUAInput.requestFocus()
@@ -1522,13 +1536,14 @@ class SettingsActivity : AppCompatActivity() {
      *  Settings tertutup; tanpa penyegaran, tampilan basi — dan
      *  saveSettings membaca port dari kolom, jadi port basi akan
      *  ditulis balik + server di-restart. Hanya berjalan saat
-     *  formulir bersih: ketikan/pilihan pengguna tak pernah ditimpa.
+     *  kolom port bersih: ketikan pengguna tak pernah ditimpa.
      *  Spinner kecepatan dan User-Agent dikecualikan dari penyegaran
      *  seleksi (daftar opsinya dibangun dinamis dari nilai saat
      *  wiring dan UA punya kolom kustom pendamping), tetapi keduanya
-     *  tetap menandai formEdited saat diubah pengguna, dan listener
-     *  mereka menyimpan seketika berdasar pref segar sehingga tak
-     *  bisa menulis balik nilai basi. */
+     *  menyimpan seketika berdasar pref segar sehingga tak bisa
+     *  menulis balik nilai basi — dan sejak #1654 keduanya (seperti
+     *  semua spinner) tak lagi menandai formEdited, supaya perubahan
+     *  spinner tak memblokir penyegaran kolom port. */
     private fun refreshFormFromPrefs() {
         if (formEdited) return
         refreshPortInput()
