@@ -434,6 +434,47 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun safUri_menolakSegmenDotDotDalamBentukApaPun() {
+        // Issue #1595: cek prefix saja tak melihat ".." — tolak di
+        // validator (fail-closed; perilaku DocumentsProvider atas ".."
+        // tak perlu dibuktikan lagi).
+        val roots = listOf(
+            "com.android.externalstorage.documents" to "/tree/primary%3ADownload"
+        )
+        val base = "com.android.externalstorage.documents"
+        listOf(
+            "/tree/primary%3ADownload/%2E%2E/%2E%2E/secret.mp4",
+            "/tree/primary%3ADownload/%2e%2e/secret.mp4",
+            "/tree/primary%3ADownload/%2E%2e/secret.mp4",
+            "/tree/primary%3ADownload/../secret.mp4",
+            "/tree/primary%3ADownload/document/primary%3ADownload%2F..%2F..%2Fsecret.mp4",
+            "/tree/primary%3ADownload/%2E%2E"
+        ).forEach { p ->
+            assertFalse(ServerSecurity.isSafUriAllowed(base, p, roots))
+        }
+        // Nama sah yang MENGANDUNG titik tetap lolos (bukan segmen "..").
+        assertTrue(
+            ServerSecurity.isSafUriAllowed(
+                base,
+                "/tree/primary%3ADownload/document/primary%3ADownload/my..video.mp4",
+                roots
+            )
+        )
+        assertTrue(
+            ServerSecurity.isSafUriAllowed(
+                base,
+                "/tree/primary%3ADownload/document/primary%3ADownload/video.mp4",
+                roots
+            )
+        )
+        // Predikat mentahnya (satu pass decode, sesuai pandangan provider).
+        assertTrue(ServerSecurity.hasDotDotSegment("/a/%2E%2E/b"))
+        assertTrue(ServerSecurity.hasDotDotSegment("/a/../b"))
+        assertFalse(ServerSecurity.hasDotDotSegment("/a/my..video.mp4"))
+        assertFalse(ServerSecurity.hasDotDotSegment("/a/%252E%252E/b"))
+    }
+
+    @Test
     fun isShareExpired_tepatWaktu_masihValid() {
         assertFalse(ServerSecurity.isShareExpired(5_000, 5_000))
         assertTrue(ServerSecurity.isShareExpired(4_999, 5_000))

@@ -558,12 +558,50 @@ object ServerSecurity {
     ): Boolean {
         val cleanAuthority = authority?.takeIf { it.isNotEmpty() } ?: return false
         val cleanPath = uriPath?.takeIf { it.isNotEmpty() } ?: return false
+        // Tolak segmen ".." dalam bentuk apa pun (issue #1595): path
+        // mentah, %2E%2E, atau %2F yang menyelundupkan pemisah. Cek
+        // prefix di bawah tak bisa melihatnya: "/tree/...%3ADownload/
+        // %2E%2E/..." tetap berawalan root yang sah. Apakah
+        // DocumentsProvider menormalkan ".." atau mengikutinya belum
+        // terbukti — validator menutupnya di sini (fail-closed).
+        if (hasDotDotSegment(cleanPath)) return false
         return permittedRoots.any { (rootAuthority, rootPath) ->
             val cleanRoot = rootPath.trimEnd('/')
             cleanAuthority == rootAuthority && cleanRoot.isNotEmpty() && (
                 cleanPath == cleanRoot || cleanPath.startsWith("$cleanRoot/")
             )
         }
+    }
+
+    /** true bila path (terenkode) memuat segmen ".." sesudah %XX
+     *  di-decode — termasuk ".." mentah, "%2E%2E" (huruf besar/kecil),
+     *  dan "%2F" yang menyelundupkan pemisah. Hanya untuk uji ini;
+     *  pencocokan prefix tetap memakai bentuk terenkode supaya nama
+     *  multibyte tak rusak decode per-byte. Murni. */
+    internal fun hasDotDotSegment(encodedPath: String): Boolean =
+        decodeUriPathPercent(encodedPath).split('/').any { it == ".." }
+
+    /** Dekode %XX di path URI tanpa mengubah '+' (issue #1595):
+     *  URLDecoder mengubah '+' jadi spasi — benar untuk query, salah
+     *  untuk path. Escape tak valid (%2, %ZZ) dibiarkan apa adanya. */
+    private fun decodeUriPathPercent(encoded: String): String {
+        if ('%' !in encoded) return encoded
+        val sb = StringBuilder(encoded.length)
+        var i = 0
+        while (i < encoded.length) {
+            val c = encoded[i]
+            if (c == '%' && i + 2 < encoded.length) {
+                val v = encoded.substring(i + 1, i + 3).toIntOrNull(16)
+                if (v != null) {
+                    sb.append(v.toChar())
+                    i += 3
+                    continue
+                }
+            }
+            sb.append(c)
+            i++
+        }
+        return sb.toString()
     }
 
     /** Token share kedaluwarsa (expiresAt == now masih dianggap valid). */
