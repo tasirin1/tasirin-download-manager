@@ -169,7 +169,9 @@ object ServerSecurity {
      *  Diterapkan ke SELURUH teks ekspor: token path server
      *  (`/share/`, `/stream_part/`) dan URL lengkap (query rahasia +
      *  userinfo disamarkan, fragmen dibuang) lewat helper yang sama
-     *  dengan jalur log. Path absolut dan IP klien SENGAJA dibiarkan
+     *  dengan jalur log. Dipakai juga di `appendLog` (issue #1658)
+     *  — buffer log adalah sumber ekspor yang sama, jadi redaksi di
+     *  corong itu menutup semua jalur log sekaligus. Path absolut dan IP klien SENGAJA dibiarkan
      *  — keduanya dibutuhkan untuk diagnosis dan sudah terlihat di
      *  layar log itu sendiri. Parameter query telanjang di luar URL
      *  (mis. `GET /api/x?token=...`) TIDAK disensor di sini — bentuk

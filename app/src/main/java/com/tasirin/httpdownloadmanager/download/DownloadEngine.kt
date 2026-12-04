@@ -2369,6 +2369,12 @@ class DownloadEngine(appContext: Context) {
         val ytSignatureBlocked = message?.contains("HTTP 403") == true &&
             (itemHost == "googlevideo.com" || itemHost.endsWith(".googlevideo.com") ||
                 SocialMediaExtractor.isYouTubeUrl(item.url))
+        // Pesan error mentah bisa memuat URL bertanda tangan / path
+        // absolut (issue #1658): sensor SEBELUM disimpan ke kolom error
+        // maupun ditulis ke log. Klasifikasi di atas sudah selesai
+        // memakai pesan mentah; redaksi tak mengubah frasa
+        // klasifikasinya ("HTTP 403", "HTTP 416", ...).
+        val safeMessage = message?.let { ServerSecurity.redactLogTextForExport(it) }
         if (ytSignatureBlocked) {
             retryAttempts.remove(id)
             App.logEvent(
@@ -2378,7 +2384,7 @@ class DownloadEngine(appContext: Context) {
             val finished = updateItem(id) {
                 it.copy(
                     state = DownloadState.FAILED,
-                    error = message,
+                    error = safeMessage,
                     autoResume = false,
                     speedBps = 0,
                     etaSeconds = 0
@@ -2430,7 +2436,7 @@ class DownloadEngine(appContext: Context) {
             // tangan (mis. release-asset GitHub) membawa token di query —
             // mencetak $next mentah membocorkannya ke log server yang
             // bisa diekspor ke TXT. Host + path jinak tetap tampil.
-            App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${message ?: "?"} (switching to mirror: ${ServerSecurity.redactUrlForLog(next)})")
+            App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${safeMessage ?: "?"} (switching to mirror: ${ServerSecurity.redactUrlForLog(next)})")
             // Ketidakpercayaan pada byte host asal ditegakkan SEKARANG
             // (issue #572): dulu ia digantungkan ke probe mirror lewat
             // aturan provenans shouldInvalidateResume, tetapi gerbang
@@ -2498,11 +2504,11 @@ class DownloadEngine(appContext: Context) {
             // Server/proxy menolak resume (HTTP 403/501/416): mengulang URL yang
             // sama hanya membuang waktu, jadi tandai gagal tanpa percobaan ulang.
             retryAttempts.remove(id)
-            App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${message ?: "?"} (server refused resume; try another URL/mirror)")
+            App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${safeMessage ?: "?"} (server refused resume; try another URL/mirror)")
             val finishedRange = updateItem(id) {
                 it.copy(
                     state = DownloadState.FAILED,
-                    error = message,
+                    error = safeMessage,
                     autoResume = false,
                     speedBps = 0,
                     etaSeconds = 0
@@ -2526,7 +2532,7 @@ class DownloadEngine(appContext: Context) {
             // Jitter 0-25% agar beberapa item tidak retry serentak (thundering herd).
             val backoff = baseBackoff + Random.nextLong(0, (baseBackoff / 4) + 1)
             val retryInfo = "Failed (attempt $attempts/$maxRetries) — retrying in ${Formats.eta(backoff / 1000)}"
-            App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${message ?: "?"} ($retryInfo)")
+            App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${safeMessage ?: "?"} ($retryInfo)")
             // Satu updateItem gabungan (issue #1464): dulu retryCount dan
             // state/error ditulis lewat dua updateItem berurutan — dua
             // salinan daftar + dua emisi StateFlow + dua peluncuran ulang
@@ -2565,11 +2571,11 @@ class DownloadEngine(appContext: Context) {
                 // mati supaya NetworkCallback/startup tak menghidupkannya
                 // lagi. Pengguna tetap bisa Retry Failed manual.
                 retryAttempts.remove(id)
-                App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${message ?: "?"} (network failed $cycles cycles without progress)")
+                App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${safeMessage ?: "?"} (network failed $cycles cycles without progress)")
                 val finishedNoProgress = updateItem(id) {
                     it.copy(
                         state = DownloadState.FAILED,
-                        error = message,
+                        error = safeMessage,
                         autoResume = false,
                         speedBps = 0,
                         etaSeconds = 0
@@ -2581,11 +2587,11 @@ class DownloadEngine(appContext: Context) {
                 if (finishedNoProgress != null) NotificationHelper.notifyItemFinished(context, finishedNoProgress)
             } else {
                 retryAttempts.remove(id)
-                App.logEvent("DOWNLOAD PAUSED (network): ${item.fileName} — ${message ?: "?"} (cycle $cycles/$MAX_NETWORK_PAUSE_CYCLES)")
+                App.logEvent("DOWNLOAD PAUSED (network): ${item.fileName} — ${safeMessage ?: "?"} (cycle $cycles/$MAX_NETWORK_PAUSE_CYCLES)")
                 updateItem(id) {
                     it.copy(
                         state = DownloadState.PAUSED,
-                        error = message,
+                        error = safeMessage,
                         autoResume = true,
                         networkPauseCycles = cycles,
                         networkPauseBytes = item.bytesDownloaded,
@@ -2604,11 +2610,11 @@ class DownloadEngine(appContext: Context) {
             }
         } else {
             retryAttempts.remove(id)
-            App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${message ?: "?"}")
+            App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${safeMessage ?: "?"}")
             val finishedElse = updateItem(id) {
                 it.copy(
                     state = DownloadState.FAILED,
-                    error = message,
+                    error = safeMessage,
                     autoResume = false,
                     speedBps = 0,
                     etaSeconds = 0

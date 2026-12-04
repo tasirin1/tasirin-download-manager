@@ -5343,7 +5343,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         getOrCreateThumb(context, raw, ::isFsPathAllowed, ::isMediaUriAllowed)
     }
 
-    fun appendLog(message: String) = serverLog.append(message.replace(LOG_SANITIZE_RE, " "))
+    fun appendLog(message: String) = serverLog.append(
+        // Sensor rahasia di SEMUA baris log (issue #1658): pesan error
+        // mentah (URL bertanda tangan, path) masuk lewat logEvent dari
+        // banyak jalur — redaksi di corong ini menutup semuanya
+        // sekaligus, termasuk jalur yang akan datang. Idempotent atas
+        // baris yang sudah teredaksi di appendRequestLog; buffer log
+        // adalah sumber ekspor TXT yang sama (dipakai juga #1657).
+        ServerSecurity.redactLogTextForExport(message).replace(LOG_SANITIZE_RE, " ")
+    )
 
     fun logVersion(): Long = serverLog.version()
 
