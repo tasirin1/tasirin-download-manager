@@ -182,13 +182,15 @@ def agents_md_completeness() -> Result:
 
 
 def admin_consistency() -> Result:
-    """Penjaga relevansi administrasi: pesan stale, path CODEOWNERS/labeler,
-    dan angka toolchain di AGENTS.md harus sinkron dengan sumber aslinya."""
+    """Penjaga relevansi administrasi: pesan stale, pengecualian stale
+    issue audit, path CODEOWNERS/labeler, dan angka toolchain di AGENTS.md
+    harus sinkron dengan sumber aslinya."""
     problems: list[str] = []
     try:
         stale = (ROOT / ".github/workflows/stale.yml").read_text(encoding="utf-8")
         issue_days = pr_days = ""
         issue_msg = pr_msg = ""
+        exempt_labels = ""
         for line in stale.splitlines():
             s = line.strip()
             if s.startswith("days-before-issue-stale:"):
@@ -199,6 +201,8 @@ def admin_consistency() -> Result:
                 issue_msg = s.split(":", 1)[1]
             elif s.startswith("stale-pr-message:"):
                 pr_msg = s.split(":", 1)[1]
+            elif s.startswith("exempt-issue-labels:"):
+                exempt_labels = s.split(":", 1)[1].strip().strip('"').strip("'")
         # Fail-closed + tepat sasaran (issue #196): baris konfigurasi yang
         # hilang adalah masalah (dulu cek terlewat diam-diam), dan angka
         # hari dicari HANYA di dalam pesan stale-nya (dulu di seluruh teks
@@ -211,6 +215,17 @@ def admin_consistency() -> Result:
             problems.append("stale.yml: baris days-before-pr-stale hilang")
         elif f"{pr_days} hari" not in pr_msg:
             problems.append(f"pesan stale PR tidak menyebut {pr_days} hari")
+        # Pengecualian stale untuk issue audit (issue #1725): seluruh
+        # issue audit berlabel `security`, dan perlindungan itu hanya
+        # berlaku selama `security` tercantum di exempt-issue-labels —
+        # tanpa cek ini, penghapusan diam-diam dari daftar membuat issue
+        # audit tertutup otomatis sesudah 59 hari tanpa aktivitas, tanpa
+        # ada yang sadar sampai terlambat. Fail-closed seperti cek hari
+        # di atas: baris yang hilang adalah masalah.
+        if not exempt_labels:
+            problems.append("stale.yml: baris exempt-issue-labels hilang")
+        elif "security" not in [x.strip() for x in exempt_labels.split(",")]:
+            problems.append("stale.yml: exempt-issue-labels tak memuat 'security' — issue audit tak terlindung dari penutupan otomatis")
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"stale.yml tak terbaca: {exc}")
     try:
