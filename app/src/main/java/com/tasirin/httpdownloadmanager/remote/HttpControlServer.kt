@@ -4052,7 +4052,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     frame.ownCount++
                     if (c.isDirectory) {
                         val canon = runCatching { c.canonicalFile }.getOrNull()
-                        if (canon != null && visitedDirs.add(canon.path)) {
+                        if (canon != null && !isFsPathAllowed(canon.path)) {
+                            // Symlink direktori ke luar root yang diizinkan
+                            // (issue #1587): jangan telusuri isinya — dulu
+                            // pohon luar ikut dipindai sampai plafon 50 ribu
+                            // entri, terhitung ke statistik induk, dan
+                            // ter-memo di cache dengan kunci kanonikal
+                            // luar-root itu. Entri symlink-nya sendiri
+                            // tetap terhitung (1 item, 0 byte). Tandai
+                            // skip seperti #435: statistik lokal frame ini
+                            // tak lagi setara pindai segar bila root yang
+                            // diizinkan berubah.
+                            frame.hadSkip = true
+                        } else if (canon != null && visitedDirs.add(canon.path)) {
                             frame.childCanons.add(canon.path)
                             stack.addLast(FsFrame(canon, canon.path))
                         } else if (canon != null) {
