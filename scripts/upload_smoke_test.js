@@ -84,6 +84,39 @@ function makeEl(id) {
 const elements = {};
 const requests = [];
 
+// Server palsu yang MENOLAK, bukan selalu sukses (issue #1712): dulu
+// FakeXHR menjawab 200 + ok:true untuk apa pun — upload tanpa auth,
+// chunk di luar rentang, id tak valid, dan token verify salah semuanya
+// lolos, jadi regresi klien di jalur itu tak pernah tertangkap uji ini.
+// Kini ia meniru gerbang server nyata (HttpControlServer):
+//   - cookie sesi `dm_pin` wajib cocok (pinOk, :781-800) — tanpa itu 401;
+//   - id wajib `^[A-Za-z0-9_-]{8,64}$` (ServerSecurity.isUploadIdAllowed);
+//   - chunk wajib -1 (single-shot) atau dalam [0, chunks) — di luar itu
+//     200 + ok:false 'Invalid chunk index', seperti server nyata;
+//   - token verify wajib sama dengan yang diterbitkan chunk terakhir.
+// Duplikat chunk SENGAJA tidak ditolak di sini — server nyata pun
+// menulis ulang chunk yang sama di offset yang sama — vonis di bawah
+// yang menangkapnya lewat label chunk + isi byte per chunk.
+// Cookie dibaca dari `document.cookie` (di-seed harness di bawah):
+// FakeXHR mensimulasikan browser yang melampirkan cookie sesi secara
+// otomatis pada XHR same-origin — klien JS sendiri tak pernah
+// menyentuh cookie itu, jadi tanpa simulasi ini auth tak teramati.
+const SMOKE_COOKIE = 'dm_pin=smoke-test-secret';
+function cookieValue(header, name) {
+  // Parse per nama seperti ServerSecurity.sessionCookieValue — bukan
+  // indexOf mentah, supaya `xdm_pin=` tak cocok sebagai `dm_pin`.
+  if (!header) return null;
+  const parts = String(header).split(';');
+  for (const p of parts) {
+    const eq = p.indexOf('=');
+    if (eq < 0) continue;
+    if (p.slice(0, eq).trim() === name) return p.slice(eq + 1).trim();
+  }
+  return null;
+}
+const issuedVerify = {}; // id -> token verify chunk terakhir yang sukses
+const seenChunks = {}; // id -> { chunkIdx: true } (chunk sukses)
+
 // Stub snapshot/SSE (issue #1406): jalur snapshot (pollSnapshot,
 // refresh, SSE) dulu tak teruji sama sekali — fetch menggantung dan
 // EventSource bisu, jadi skrip yang rusak di jalur itu tetap hijau.
@@ -121,52 +154,82 @@ function stubFetch(url) {
 }
 
 class FakeXHR {
-  constructor() { this.upload = {}; this.headers = {}; }
+  constructor() { this.upload = {}; this.headers = {}; this._probe = false; }
   open(m, u) { this.method = m; this.url = u; }
   setRequestHeader(name, value) { this.headers[name] = value; }
   send(body) {
+    // Simulasi browser: cookie sesi dilampirkan otomatis pada XHR
+    // same-origin — klien JS tak pernah menyetel header Cookie sendiri.
+    if (typeof sandbox !== 'undefined' && sandbox.document && sandbox.document.cookie) {
+      this.headers['Cookie'] = sandbox.document.cookie;
+    }
     requests.push({
       method: this.method,
       url: this.url,
       bodySize: body && body.size ? body.size : 0,
-      headers: this.headers
+      bodyData: body && typeof body.data === 'string' ? body.data : null,
+      headers: this.headers,
+      probe: !!this._probe
     });
     const u = new URL(this.url, 'http://x');
     const id = u.searchParams.get('id');
     const verify = u.searchParams.get('verify');
     const self = this;
-    if (this.method === 'GET') {
-      // upload_verify wajib membawa tanda tangan status dari respons chunk.
-      if (!verify) {
-        this.status = 200;
-        this.responseText = JSON.stringify({ ok: false });
-        queueMicrotask(() => self.onload && self.onload());
-        return;
-      }
-      this.status = 200;
-      this.responseText = JSON.stringify({ ok: true, name: 'test.bin' });
+    function respond(status, obj) {
+      self.status = status;
+      self.responseText = JSON.stringify(obj);
       queueMicrotask(() => self.onload && self.onload());
+    }
+    // Auth dulu, untuk SEMUA rute — seperti pinOk yang menggerbang
+    // dispatch /api/* di server nyata. Tanpa cookie sesi yang cocok
+    // jawabannya 401, bukan 200 + ok:true.
+    if (cookieValue(this.headers['Cookie'], 'dm_pin') !== 'smoke-test-secret') {
+      respond(401, { ok: false, error: 'unauthorized' });
+      return;
+    }
+    if (this.method === 'GET') {
+      // upload_verify wajib membawa token yang diterbitkan chunk
+      // terakhir id itu — token apa pun (atau tanpa token) ditolak.
+      if (verify && issuedVerify[id] && verify === issuedVerify[id]) {
+        respond(200, { ok: true, name: 'test.bin' });
+      } else {
+        respond(200, { ok: false });
+      }
       return;
     }
     const chunk = parseInt(u.searchParams.get('chunk'), 10);
     const chunks = parseInt(u.searchParams.get('chunks'), 10);
+    if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+      respond(200, { ok: false, error: 'Invalid upload id' });
+      return;
+    }
+    if (isNaN(chunks) || chunks < 1 || isNaN(chunk) || chunk < -1 || chunk >= chunks) {
+      respond(200, { ok: false, error: 'Invalid chunk index' });
+      return;
+    }
+    if (chunk >= 0) {
+      (seenChunks[id] = seenChunks[id] || {})[chunk] = true;
+    }
     const verifyToken = 'verify-' + id + '-' + chunk;
     if (chunk === chunks - 1) {
-      this.status = 200;
-      this.responseText = JSON.stringify({
+      issuedVerify[id] = verifyToken;
+      respond(200, {
         ok: true, pending: true, name: 'test.bin', verify: verifyToken
       });
     } else {
-      this.status = 200;
-      this.responseText = JSON.stringify({ ok: true, name: 'test.bin', verify: verifyToken });
+      respond(200, { ok: true, name: 'test.bin', verify: verifyToken });
     }
-    queueMicrotask(() => self.onload && self.onload());
   }
 }
 
 const sandbox = {
   console,
   document: {
+    // Sesi login: di browser nyata cookie `dm_pin` dipasang server saat
+    // login PIN lalu dilampirkan browser otomatis pada tiap XHR. Harness
+    // me-seed jar-nya langsung — halaman sendiri tak pernah membaca
+    // atau menulis document.cookie.
+    cookie: SMOKE_COOKIE,
     getElementById(id) { return elements[id] || (elements[id] = makeEl(id)); },
     createElement() { return makeEl(); },
     querySelector() { return makeEl(); },
@@ -338,17 +401,78 @@ runSnapshotTests().catch(function (e) {
   process.exit(1);
 });
 
+// --- Probe negatif server palsu (issue #1712) ---
+// Buktikan FakeXHR benar-benar MENOLAK — bukan cuma mengklaim —
+// sebelum alur happy-path berjalan. Probe ditandai `probe: true`
+// supaya vonis di bawah tak menghitungnya sebagai upload nyata.
+// Satu XHR mentah lewat FakeXHR, kembalikan { status, text }.
+function xhrOnce(method, url, body) {
+  return new Promise((resolve) => {
+    const x = new FakeXHR();
+    x._probe = true;
+    x.open(method, url);
+    x.onload = function () { resolve({ status: x.status, text: x.responseText }); };
+    x.onerror = function () { resolve({ status: 0, text: '' }); };
+    x.send(body || null);
+  });
+}
+async function runNegativeProbes() {
+  // 1. Tanpa cookie sesi -> 401 + ok:false.
+  const savedCookie = sandbox.document.cookie;
+  sandbox.document.cookie = '';
+  let r = await xhrOnce('POST', '/api/upload?name=t.bin&id=abcdef01&chunk=0&chunks=1&offset=0', { size: 1, data: 'x' });
+  fsExpect(r.status === 401 && JSON.parse(r.text).ok === false,
+    'server palsu menolak upload tanpa cookie sesi (401, dapat ' + r.status + ')');
+  sandbox.document.cookie = savedCookie;
+  // 2. Chunk di luar rentang -> ok:false 'Invalid chunk index'.
+  r = await xhrOnce('POST', '/api/upload?name=t.bin&id=abcdef01&chunk=9&chunks=3&offset=0', { size: 1, data: 'x' });
+  fsExpect(r.status === 200 && JSON.parse(r.text).ok === false,
+    'server palsu menolak chunk di luar rentang (dapat ' + r.text + ')');
+  // 3. ID tak valid (traversal) -> ok:false 'Invalid upload id'.
+  r = await xhrOnce('POST', '/api/upload?name=t.bin&id=' + encodeURIComponent('../x') + '&chunk=0&chunks=1&offset=0', { size: 1, data: 'x' });
+  fsExpect(r.status === 200 && JSON.parse(r.text).ok === false,
+    'server palsu menolak id upload tak valid (dapat ' + r.text + ')');
+  // 4. Token verify salah -> ok:false (bukan ok:true).
+  r = await xhrOnce('GET', '/api/upload_verify?id=abcdef01&verify=salah', null);
+  fsExpect(r.status === 200 && JSON.parse(r.text).ok === false,
+    'server palsu menolak token verify yang salah (dapat ' + r.text + ')');
+  // 5. Cookie dengan nama mirip tak boleh lolos sebagai dm_pin.
+  sandbox.document.cookie = 'xdm_pin=smoke-test-secret';
+  r = await xhrOnce('POST', '/api/upload?name=t.bin&id=abcdef01&chunk=0&chunks=1&offset=0', { size: 1, data: 'x' });
+  fsExpect(r.status === 401 && JSON.parse(r.text).ok === false,
+    'cookie xdm_pin tidak boleh lolos sebagai dm_pin (dapat ' + r.status + ')');
+  sandbox.document.cookie = savedCookie;
+}
+
 // Reset state agar tes upload di bawah tidak terpengaruh
 vm.runInContext('fsPath = ""; fsBackStack.length = 0;', sandbox);
 
 // 1 file kecil (1 chunk) + 1 file besar multi-chunk.
-const jobs = sandbox.fsUploadJobsFrom([
-  { name: 'a.txt', size: 1000, webkitRelativePath: '', slice: (s, e) => ({ size: e - s }) },
-  { name: 'b.bin', size: 5 * 1024 * 1024 + 12345, webkitRelativePath: '', slice: (s, e) => ({ size: e - s }) },
-]);
+// Isi deterministik per posisi byte (issue #1712): dulu `slice`
+// hanya mengembalikan `{ size }` sehingga server palsu tak pernah
+// memeriksa ISI chunk — chunk 0 yang dikirim berulang atau slice
+// dengan rentang salah tetap lolos. Kini tiap byte ke-i bernilai
+// `33 + (i % 94)` (ASCII tercetak), jadi vonis di bawah bisa
+// membandingkan byte-per-byte hasil rakitan dengan isi asli.
+function makeTestFile(name, size) {
+  let content = '';
+  for (let i = 0; i < size; i++) content += String.fromCharCode(33 + (i % 94));
+  return {
+    name: name, size: size, webkitRelativePath: '',
+    content: content,
+    slice: function (s, e) { return { size: e - s, data: content.slice(s, e) }; }
+  };
+}
+const testFiles = {
+  'a.txt': makeTestFile('a.txt', 1000),
+  'b.bin': makeTestFile('b.bin', 5 * 1024 * 1024 + 12345)
+};
 
-try {
-  sandbox.startFsUpload(jobs);
+function startUploadFlow() {
+  const jobs = sandbox.fsUploadJobsFrom([testFiles['a.txt'], testFiles['b.bin']]);
+
+  try {
+    sandbox.startFsUpload(jobs);
 } catch (e) {
   console.error('FAIL: startFsUpload melempar: ' + (e && e.message));
   process.exit(1);
@@ -365,14 +489,26 @@ const verdictTimer = setInterval(() => {
   clearInterval(verdictTimer);
   verdict();
 }, 25);
+}
+
+// Probe negatif jalan DULU (server palsu harus menolak), baru alur
+// happy-path. Bila probe gagal, fsExpect sudah exit(1) di dalamnya.
+runNegativeProbes().then(startUploadFlow).catch(function (e) {
+  console.error('FAIL: probe negatif melempar: ' + (e && e.message));
+  process.exit(1);
+});
 
 function verdict() {
   if (!snapshotDone) {
     console.error('FAIL: tes snapshot/SSE belum selesai dalam batas waktu');
     process.exit(1);
   }
-  const uploads = requests.filter((r) => r.method === 'POST' && r.url.includes('/api/upload'));
+  const uploads = requests.filter((r) => r.method === 'POST' && r.url.includes('/api/upload') && !r.probe);
   const csrfReady = uploads.every((r) => r.headers['X-Requested-With'] === 'XMLHttpRequest');
+  // Auth (issue #1712): tiap POST upload WAJIB membawa cookie sesi
+  // dm_pin yang valid — browser melampirkannya otomatis; vonis lama
+  // tak pernah memeriksa, jadi klien yang kehilangan sesi pun hijau.
+  const authReady = uploads.every((r) => cookieValue(r.headers['Cookie'], 'dm_pin') === 'smoke-test-secret');
   const okDone = msgs.some((m) => m.text.indexOf('Done: 2 files uploaded') === 0);
   const failMsg = msgs.find((m) => m.text.indexOf('Upload failed to start') === 0);
   if (!uploads.length) {
@@ -387,12 +523,17 @@ function verdict() {
     console.error('FAIL: upload POST tidak membawa header anti-CSRF');
     process.exit(1);
   }
+  if (!authReady) {
+    console.error('FAIL: upload POST tidak membawa cookie sesi dm_pin yang valid');
+    process.exit(1);
+  }
   // Aseri urutan/identitas chunk + verify per berkas (issue #1070):
   // vonis lama hanya menghitung POST dan pesan Done, jadi regresi
   // yang mengirim chunk 0 berulang / salah urut / id tertukar antar
   // berkas tetap lulus walau server nyata merakit berkas korup.
   const CHUNK = (() => { try { return vm.runInContext('UPLOAD_CHUNK', sandbox); } catch (e) { return 2 * 1024 * 1024; } })();
   const expectSize = { 'a.txt': 1000, 'b.bin': 5 * 1024 * 1024 + 12345 };
+  const expectContent = { 'a.txt': testFiles['a.txt'].content, 'b.bin': testFiles['b.bin'].content };
   const byId = {};
   uploads.forEach((r, i) => {
     const u = new URL(r.url, 'http://x');
@@ -414,6 +555,7 @@ function verdict() {
       process.exit(1);
     }
     let sum = 0;
+    let assembled = '';
     list.forEach((e, k) => {
       const ci = parseInt(e.u.searchParams.get('chunk'), 10);
       const off = parseInt(e.u.searchParams.get('offset'), 10);
@@ -434,16 +576,30 @@ function verdict() {
         console.error('FAIL: ' + name + ': ukuran chunk ' + ci + ' = ' + e.r.bodySize + ', diharapkan ' + wantSize);
         process.exit(1);
       }
+      // Isi chunk (issue #1712): byte yang dikirim chunk ini WAJIB sama
+      // dengan potongan isi asli pada offset itu — chunk 0 yang dikirim
+      // berulang atau slice dengan rentang salah kini tertangkap walau
+      // ukuran dan labelnya benar.
+      const wantData = expectContent[name].slice(off, off + e.r.bodySize);
+      if (e.r.bodyData !== wantData) {
+        console.error('FAIL: ' + name + ': isi chunk ' + ci + ' tidak cocok dengan isi asli pada offset ' + off);
+        process.exit(1);
+      }
       sum += e.r.bodySize;
+      assembled += e.r.bodyData;
     });
     if (sum !== expectSize[name]) {
       console.error('FAIL: ' + name + ': total byte ' + sum + ' != ukuran berkas ' + expectSize[name]);
       process.exit(1);
     }
+    if (assembled !== expectContent[name]) {
+      console.error('FAIL: ' + name + ': rakitan chunk tidak sama dengan isi berkas asli');
+      process.exit(1);
+    }
     // Tepat satu GET upload_verify per berkas, membawa token dari
     // respons chunk terakhir, dan terjadi SESUDAH chunk terakhir.
     const vers = requests.map((r, i) => ({ r, i })).filter((e) =>
-      e.r.method === 'GET' && e.r.url.includes('/api/upload_verify') &&
+      !e.r.probe && e.r.method === 'GET' && e.r.url.includes('/api/upload_verify') &&
       new URL(e.r.url, 'http://x').searchParams.get('id') === id);
     if (vers.length !== 1) {
       console.error('FAIL: ' + name + ': GET upload_verify terjadi ' + vers.length + 'x, diharapkan 1x');
@@ -458,7 +614,11 @@ function verdict() {
       console.error('FAIL: ' + name + ': verify terjadi sebelum chunk terakhir terkirim');
       process.exit(1);
     }
+    if (cookieValue(vers[0].r.headers['Cookie'], 'dm_pin') !== 'smoke-test-secret') {
+      console.error('FAIL: ' + name + ': GET upload_verify tidak membawa cookie sesi dm_pin yang valid');
+      process.exit(1);
+    }
   }
-  console.log('SMOKE OK: upload 2 file selesai (' + uploads.length + ' chunk POST terlindungi)');
+  console.log('SMOKE OK: upload 2 file selesai (' + uploads.length + ' chunk POST terotentikasi dm_pin, isi byte terverifikasi)');
   process.exit(0);
 }
