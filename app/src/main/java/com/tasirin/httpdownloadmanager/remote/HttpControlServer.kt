@@ -5370,8 +5370,28 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     fun clearLog() = serverLog.clear()
 
     private fun logError(e: Throwable) {
-        appendLog("ERROR ${e.message}")
-        CrashLog.append(context, "serve", e)
+        // Redaksi baris log server (issue #1689): pesan exception bisa
+        // memuat URL bertanda tangan / token — CrashLog.append sudah
+        // menyensor isinya sendiri (#1661), tetapi baris "ERROR ..."
+        // di log server (LogActivity + ekspor) masih mentah.
+        appendLog(ServerSecurity.redactLogTextForExport("ERROR ${e.message}"))
+        // Throttle crash.log per tanda tangan (issue #1689): exception
+        // serve yang berulang (mis. endpoint rusak dihantam loop)
+        // menulis stack trace lengkap tiap kali dan mengusir bukti
+        // crash sungguhan dari jendela 100 KB.
+        val signature = serveCrashSignature(e)
+        val now = System.currentTimeMillis()
+        if (shouldLogServeCrash(signature, now, serveCrashLastLogged)) {
+            if (signature !in serveCrashLastLogged &&
+                serveCrashLastLogged.size >= MAX_SERVE_CRASH_SIGNATURES
+            ) {
+                serveCrashLastLogged.minByOrNull { it.value }?.key?.let {
+                    serveCrashLastLogged.remove(it)
+                }
+            }
+            serveCrashLastLogged[signature] = now
+            CrashLog.append(context, "serve", e)
+        }
     }
 
     /** Wrapper runCatching + logError: supaya error tidak hilang diam-diam. */
@@ -5441,6 +5461,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         private val completedUploads = ConcurrentHashMap<String, Pair<String, Long>>()
         private val finalizingUploads = ConcurrentHashMap<String, String>()
         private val failedUploads = ConcurrentHashMap<String, Pair<String, Long>>()
+
+        /** Waktu tulis crash.log terakhir per tanda tangan exception
+         *  serve (issue #1689): satu tanda tangan yang sama dibatasi
+         *  sekali per 5 menit agar exception serve yang berulang tak
+         *  membanjiri jendela 100 KB crash.log. Proses-wide (companion,
+         *  pola #736): restart server tak boleh mereset throttle. */
+        private val serveCrashLastLogged = ConcurrentHashMap<String, Long>()
 
         /** Regex sanitasi log — dihoist agar tidak dikompilasi ulang per panggilan log. */
         private const val SERVER_IO_BUF = 64 * 1024
@@ -5600,3 +5627,34 @@ internal fun isUriVerdictCacheable(authority: String?): Boolean =
     authority == MediaStore.AUTHORITY ||
         authority == "com.android.externalstorage.documents" ||
         authority == "com.android.providers.downloads.documents"
+
+/** Jeda minimum antar tulis crash.log untuk satu tanda tangan
+ *  exception serve (issue #1689): 5 menit. */
+internal const val SERVE_CRASH_COOLDOWN_MS = 5L * 60 * 1000
+
+/** Batas jumlah tanda tangan exception serve yang diingat (issue
+ *  #1689): peta throttle tak boleh tumbuh tanpa batas. */
+internal const val MAX_SERVE_CRASH_SIGNATURES = 64
+
+/** Tanda tangan satu exception serve (issue #1689): kelas + bingkai
+ *  stack teratas (tempat throw). Pesan sengaja TAK masuk tanda
+ *  tangan: pesan bisa memuat nilai yang berubah-ubah (path, jumlah)
+ *  sehingga tanda tangan yang sama tak pernah berulang dan throttle
+ *  tak berpengaruh. Murni agar bisa di-unit-test. */
+internal fun serveCrashSignature(e: Throwable): String {
+    val top = e.stackTrace.firstOrNull()?.toString() ?: "?"
+    return e.javaClass.name + "@" + top
+}
+
+/** True bila exception bertanda tangan ini boleh ditulis ke crash.log
+ *  (issue #1689): satu tanda tangan yang sama dibatasi sekali per
+ *  [SERVE_CRASH_COOLDOWN_MS]. Jam mundur (now < last) berarti jangan
+ *  tulis — arah aman. Murni agar bisa di-unit-test. */
+internal fun shouldLogServeCrash(
+    signature: String,
+    nowMs: Long,
+    lastLogged: Map<String, Long>
+): Boolean {
+    val last = lastLogged[signature] ?: return true
+    return nowMs - last >= SERVE_CRASH_COOLDOWN_MS
+}
