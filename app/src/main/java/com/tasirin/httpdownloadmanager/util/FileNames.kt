@@ -135,6 +135,31 @@ object FileNames {
     fun take(text: String, max: Int): String =
         if (max <= 0) "" else text.take(safeCut(text, minOf(max, text.length)))
 
+    /** Folder untuk TAMPILAN (issue #1670): path absolut folder (mis.
+     *  /storage/emulated/0/Download/...) tak boleh tampil di layar
+     *  utama — terlihat siapa pun yang melihat layar/screenshot.
+     *  Kembalikan path relatif terhadap root penyimpanan bersama
+     *  (primer /storage/emulated/0 atau volume /storage/<id>):
+     *  "Download", "Download/Musik". Tepat di root bersama ("",
+     *  supaya pemanggil memakai label umum) atau di luar root bersama
+     *  (mis. /data/.../files/downloads): nama segmen terakhir saja.
+     *  Murni. */
+    fun displayFolderPath(path: String): String {
+        val clean = path.trim().trimEnd('/')
+        if (clean.isEmpty()) return ""
+        if (clean == "/storage/emulated/0" || clean == "/storage") return ""
+        if (clean.startsWith("/storage/emulated/0/")) {
+            return clean.removePrefix("/storage/emulated/0/")
+        }
+        if (clean.startsWith("/storage/")) {
+            val rest = clean.removePrefix("/storage/")
+            // "/storage/<vol>" (tepat di root volume) -> "".
+            // "/storage/<vol>/<rel>" -> <rel>.
+            return if ('/' in rest) rest.substringAfter('/') else ""
+        }
+        return clean.substringAfterLast('/')
+    }
+
     private val RESERVED_NAMES = setOf(
         "CON", "PRN", "AUX", "NUL",
         "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",

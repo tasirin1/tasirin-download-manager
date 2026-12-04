@@ -11,6 +11,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.tasirin.httpdownloadmanager.R
 import com.tasirin.httpdownloadmanager.data.DownloadItem
 import com.tasirin.httpdownloadmanager.data.DownloadState
+import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.Formats
 import com.tasirin.httpdownloadmanager.util.MimeTypes
 import com.tasirin.httpdownloadmanager.databinding.ItemDownloadBinding
@@ -162,7 +163,14 @@ class DownloadAdapter(private val listener: Listener) :
 
         val error = item.error?.takeIf { it.isNotBlank() }
         b.textError.visibility = if (error != null) View.VISIBLE else View.GONE
-        if (error != null) b.textError.text = error
+        // Baris pertama + cap (issue #1670): pesan mentah bisa
+        // multi-baris / panjang — baris ini ringkasan di daftar;
+        // teks lengkap (tersensor #1658) tetap ada di log server.
+        if (error != null) {
+            b.textError.text = FileNames.take(
+                error.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(), 160
+            )
+        }
 
         b.textChecksumOk.visibility =
             if (item.state == DownloadState.COMPLETED && item.checksumVerified) {
@@ -173,7 +181,13 @@ class DownloadAdapter(private val listener: Listener) :
         if (item.state == DownloadState.COMPLETED) {
             val location = when {
                 !item.filePath.isNullOrEmpty() -> {
-                    File(item.filePath).parent ?: item.filePath
+                    val parent = File(item.filePath).parent ?: item.filePath
+                    // Hanya nama/relatif folder yang tampil (issue
+                    // #1670): path absolut lengkap terlihat siapa pun
+                    // yang melihat layar/screenshot. Tepat di root
+                    // bersama -> label umum.
+                    FileNames.displayFolderPath(parent)
+                        .ifEmpty { ctx.getString(R.string.location_shared_storage) }
                 }
                 !item.contentUri.isNullOrEmpty() ->
                     ctx.getString(R.string.location_media_store)

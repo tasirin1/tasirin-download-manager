@@ -147,6 +147,30 @@ class FileNamesTest {
     }
 
     @Test
+    fun `displayFolderPath - relatif ke root bersama, tanpa path absolut (issue 1670)`() {
+        // Root primer: awalan /storage/emulated/0 dibuang.
+        assertEquals("Download", FileNames.displayFolderPath("/storage/emulated/0/Download"))
+        assertEquals(
+            "Download/Musik",
+            FileNames.displayFolderPath("/storage/emulated/0/Download/Musik")
+        )
+        // Volume sekunder: ID volume tak tampil, hanya relatifnya.
+        assertEquals("Movies", FileNames.displayFolderPath("/storage/ABCD-1234/Movies"))
+        // Tepat di root bersama -> "" (pemanggil memakai label umum).
+        assertEquals("", FileNames.displayFolderPath("/storage/emulated/0"))
+        assertEquals("", FileNames.displayFolderPath("/storage/ABCD-1234"))
+        assertEquals("", FileNames.displayFolderPath("/storage"))
+        // Di luar root bersama (mis. internal): segmen terakhir saja.
+        assertEquals(
+            "downloads",
+            FileNames.displayFolderPath("/data/data/com.tasirin.httpdownloadmanager/files/downloads")
+        )
+        assertEquals("Download", FileNames.displayFolderPath("Download"))
+        assertEquals("", FileNames.displayFolderPath(""))
+        assertEquals("Download", FileNames.displayFolderPath("/storage/emulated/0/Download/"))
+    }
+
+    @Test
     fun `unique - angka melompati yang sudah terpakai`() {
         val taken = setOf("f.txt", "f (1).txt", "f (3).txt")
         val result = FileNames.unique("f.txt") { it in taken }
