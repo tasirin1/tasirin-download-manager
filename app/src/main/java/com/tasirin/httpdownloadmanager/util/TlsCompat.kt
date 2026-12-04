@@ -2,11 +2,15 @@ package com.tasirin.httpdownloadmanager.util
 
 import android.content.Context
 import com.tasirin.httpdownloadmanager.R
+import java.net.InetAddress
+import java.net.Socket
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
@@ -60,7 +64,11 @@ object TlsCompat {
 
     fun apply(conn: HttpsURLConnection, context: Context) {
         val ctx = sslContext(context) ?: return
-        conn.sslSocketFactory = ctx.socketFactory
+        // Floor TLS 1.2 (issue #1687): factory ctx apa adanya masih
+        // membiarkan perangkat lama menegosiasikan TLS 1.0/1.1 bila
+        // server menawarkannya — bungkus agar tiap soket membatasi
+        // protokol enabled ke 1.2/1.3.
+        conn.sslSocketFactory = TlsFloorSocketFactory(ctx.socketFactory)
     }
 
     private fun sslContext(context: Context): SSLContext? {
@@ -127,4 +135,52 @@ object TlsCompat {
         ctx.init(null, arrayOf<X509TrustManager>(tm), null)
         ctx
     }.getOrNull()
+}
+
+/** Protokol TLS yang diizinkan (issue #1687): hanya 1.2/1.3. Tanpa
+ *  floor ini, SSLContext("TLS") membiarkan perangkat lama
+ *  menegosiasikan TLS 1.0/1.1 bila server menawarkannya. */
+internal val TLS_FLOOR_PROTOCOLS = arrayOf("TLSv1.2", "TLSv1.3")
+
+/** Potong daftar protokol yang diminta ke yang didukung soket
+ *  (issue #1687): irisan dengan supported, dengan urutan yang
+ *  diminta dipertahankan. Bila irisan kosong (perangkat tanpa 1.2/1.3
+ *  — semestinya tak ada di minSdk 23), kembalikan default soket agar
+ *  koneksi tetap bisa jalan daripada gagal total. Murni agar bisa
+ *  di-unit-test. */
+internal fun floorTlsProtocols(requested: Array<String>, supported: Array<String>): Array<String> {
+    val ok = requested.filter { it in supported }
+    return if (ok.isEmpty()) supported else ok.toTypedArray()
+}
+
+/** SSLSocketFactory yang memaksa floor TLS 1.2 (issue #1687):
+ *  setiap soket yang dibuat membatasi protokol enabled ke irisan
+ *  {TLSv1.2, TLSv1.3} ∩ supported. Mendelegasikan seluruh create ke
+ *  factory asal; cipher suite dan hostname verification tak disentuh. */
+internal class TlsFloorSocketFactory(
+    private val delegate: SSLSocketFactory
+) : SSLSocketFactory() {
+    override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+    override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+    override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+        floor(delegate.createSocket(s, host, port, autoClose))
+
+    override fun createSocket(host: String, port: Int): Socket =
+        floor(delegate.createSocket(host, port))
+
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        floor(delegate.createSocket(host, port, localHost, localPort))
+
+    override fun createSocket(host: InetAddress, port: Int): Socket =
+        floor(delegate.createSocket(host, port))
+
+    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+        floor(delegate.createSocket(address, port, localAddress, localPort))
+
+    private fun floor(socket: Socket): Socket {
+        if (socket is SSLSocket) {
+            socket.enabledProtocols = floorTlsProtocols(TLS_FLOOR_PROTOCOLS, socket.supportedProtocols)
+        }
+        return socket
+    }
 }

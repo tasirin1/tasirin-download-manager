@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,5 +28,35 @@ class TlsCompatTest {
     fun `umur negatif dianggap basi`() {
         // Jam mundur tak boleh memperpanjang kepercayaan.
         assertFalse(TlsCompat.isCacheFresh(-1L))
+    }
+
+    @Test
+    fun `floor tls memotong ke irisan yang didukung`() {
+        // Issue #1687: TLS 1.0/1.1 yang ditawarkan server tak boleh
+        // ternegosiasi — hanya 1.2/1.3 yang didukung soket.
+        assertArrayEquals(
+            arrayOf("TLSv1.2"),
+            floorTlsProtocols(
+                TLS_FLOOR_PROTOCOLS,
+                arrayOf("TLSv1", "TLSv1.1", "TLSv1.2")
+            )
+        )
+        assertArrayEquals(
+            arrayOf("TLSv1.2", "TLSv1.3"),
+            floorTlsProtocols(
+                TLS_FLOOR_PROTOCOLS,
+                arrayOf("TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3")
+            )
+        )
+    }
+
+    @Test
+    fun `floor tls tanpa irisan jatuh ke default soket`() {
+        // Perangkat tanpa 1.2/1.3 (semestinya tak ada di minSdk 23):
+        // koneksi tetap jalan dengan default soket, bukan gagal total.
+        assertArrayEquals(
+            arrayOf("TLSv1", "TLSv1.1"),
+            floorTlsProtocols(TLS_FLOOR_PROTOCOLS, arrayOf("TLSv1", "TLSv1.1"))
+        )
     }
 }
