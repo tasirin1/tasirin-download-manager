@@ -73,8 +73,18 @@ class LogActivity : AppCompatActivity() {
                 .show()
         }
         binding.logClear.setOnClickListener {
-            App.httpServer.clearLog()
-            refreshLog()
+            // Hapus log bersifat permanen (buffer 300 baris, tanpa
+            // undo — termasuk bukti login gagal / percobaan PIN) —
+            // minta konfirmasi dulu (issue #1667), sejajar konfirmasi
+            // hapus unduhan #1513 dan konfirmasi salin/ekspor log.
+            AlertDialog.Builder(this)
+                .setMessage(R.string.confirm_log_clear)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.remote_log_clear) { _, _ ->
+                    App.httpServer.clearLog()
+                    refreshLog()
+                }
+                .show()
         }
         binding.logExport.setOnClickListener {
             // Ekspor menulis ke folder Download publik (bisa dibaca

@@ -161,6 +161,7 @@
     <string name="log_export_failed">Failed to export log</string>
     <string name="confirm_log_export">Export the server log to the public Download folder? The file can be read by other apps — it may contain file paths and addresses.</string>
     <string name="confirm_log_copy">Copy the full server log to the clipboard? Other apps can read the clipboard — it may contain file paths and addresses.</string>
+    <string name="confirm_log_clear">Clear the server log? The stored lines will be permanently deleted and cannot be restored.</string>
     <string name="about_title">About Tasirin Download Manager</string>
     <string name="about_version">Version %1$s</string>
     <string name="ok">OK</string>
