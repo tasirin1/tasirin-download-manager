@@ -46,8 +46,15 @@ internal fun streamMedia(
     // tak pernah dihasilkannya), dan XML inline berpotensi mengeksekusi
     // skrip lewat XSLT/XHTML tertanam di origin remote. application/xml
     // ikut SELALU attachment, seperti text/html.
+    // Tindak lanjut #1736: jalur u: di HttpControlServer mengoper
+    // meta.mime dari ContentResolver.getType, dan provider konten bisa
+    // melaporkan text/xml untuk URI .xml (pemetaan Android sendiri) —
+    // MIME itu lolos dari paksa di atas. text/xml ikut SELALU
+    // attachment; streamMedia satu-satunya penerbit inline, jadi paksa
+    // di sini menutup semua jalur pemanggil.
     val forceAttachment = mime.equals("text/html", ignoreCase = true) ||
-        mime.equals("application/xml", ignoreCase = true)
+        mime.equals("application/xml", ignoreCase = true) ||
+        mime.equals("text/xml", ignoreCase = true)
     val disposition = if (download || forceAttachment) {
         "attachment; filename=\"$fallbackName\"; filename*=UTF-8''$encodedName"
     } else {

@@ -101,6 +101,20 @@ class MediaStreamTest {
             )
             assertTrue(response.getHeader("Content-Disposition")!!.startsWith("attachment;"))
         }
+        // Tindak lanjut #1736: jalur u: mengoper meta.mime dari
+        // ContentResolver.getType, yang bisa melaporkan text/xml untuk
+        // URI .xml — MIME itu ikut dipaksa attachment.
+        ByteArrayInputStream(ByteArray(25)).use { input ->
+            val response = streamMedia(
+                name = "x.xml",
+                mime = "text/xml",
+                input = input,
+                total = 25L,
+                rangeHeader = null,
+                download = false
+            )
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("attachment;"))
+        }
         // Bukan over-broad: video tanpa download tetap inline.
         ByteArrayInputStream(ByteArray(4)).use { input ->
             val response = streamMedia(
