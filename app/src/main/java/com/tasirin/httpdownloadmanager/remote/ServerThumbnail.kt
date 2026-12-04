@@ -454,7 +454,7 @@ internal fun videoThumb(
         // ARGB_8888) baru scaleDown ke 480 — ditambah salinan scaleDown,
         // puncaknya dua bitmap besar sekaligus. API 27+ mendekode
         // langsung ke 480x480; API 23-26 memakai jalur lama + scaleDown.
-        val frame: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        val frame: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             mmr.getScaledFrameAtTime(
                 1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480
             )
