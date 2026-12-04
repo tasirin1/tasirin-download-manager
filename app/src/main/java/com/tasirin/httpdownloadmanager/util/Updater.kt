@@ -111,7 +111,14 @@ object Updater {
         // pengguna.
         if (release.optBoolean("prerelease") || release.optBoolean("draft")) return null
         val tag = release.optString("tag_name")
-        val page = release.optString("html_url")
+        // Halaman rilis tak resmi -> kosong, bukan ditolak mentah
+        // (issue #1685): APK-nya mungkin sah, tetapi tautan yang
+        // dibuka browser lewat ACTION_VIEW wajib halaman rilis resmi.
+        // Pemanggil (dialog update) tak menampilkan tombol buka bila
+        // pageUrl kosong.
+        val page = release.optString("html_url").let {
+            if (isOfficialReleasePageUrl(it)) it else ""
+        }
         val assets = release.optJSONArray("assets") ?: return null
         var best: UpdateInfo? = null
         for (i in 0 until assets.length()) {
@@ -120,11 +127,30 @@ object Updater {
             if (!name.endsWith(".apk", ignoreCase = true)) continue
             val code = codeFromRelease(tag, name) ?: continue
             val url = a.optString("browser_download_url", "")
-            if (url.isEmpty() || !url.startsWith("https://", ignoreCase = true)) continue
+            if (!isOfficialReleaseDownloadUrl(url)) continue
             val info = UpdateInfo(code, tag, url, a.optLong("size"), page)
             if (best == null || code > best.versionCode) best = info
         }
         return best
+    }
+
+    /** True bila URL menunjuk ke lokasi resmi rilis repo ini (issue
+     *  #1685): skema https, host persis github.com, dan path di bawah
+     *  [pathPrefix]. Nilai html_url / browser_download_url datang dari
+     *  badan respons API dan tak boleh dipercaya buta: URL ke host lain
+     *  (atau repo lain) akan dibuka browser lewat ACTION_VIEW tanpa
+     *  peringatan. Murni agar bisa di-unit-test. */
+    internal fun isOfficialReleasePageUrl(url: String): Boolean =
+        isOfficialReleaseUrl(url, "/tasirin1/tasirin-download-manager/releases/")
+
+    internal fun isOfficialReleaseDownloadUrl(url: String): Boolean =
+        isOfficialReleaseUrl(url, "/tasirin1/tasirin-download-manager/releases/download/")
+
+    private fun isOfficialReleaseUrl(url: String, pathPrefix: String): Boolean {
+        val parsed = runCatching { URL(url) }.getOrNull() ?: return false
+        if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+        if (!parsed.host.equals("github.com", ignoreCase = true)) return false
+        return parsed.path.startsWith(pathPrefix)
     }
 
     /** APK terbaik lintas daftar rilis (terbaru menang bila kode sama tak mungkin).
@@ -228,13 +254,17 @@ object Updater {
         if (at <= 0L || System.currentTimeMillis() - at > CACHE_MAX_AGE_MS) return null
         val code = p.getInt("code", 0)
         val url = p.getString("url", "").orEmpty()
-        if (code <= 0 || !url.startsWith("https://", ignoreCase = true)) return null
+        if (code <= 0 || !isOfficialReleaseDownloadUrl(url)) return null
         UpdateInfo(
             code,
             p.getString("name", "").orEmpty(),
             url,
             p.getLong("size", 0L),
-            p.getString("page", "").orEmpty()
+            // Cache lama (sebelum validasi #1685) bisa menyimpan halaman
+            // asing: kosongkan bila tak resmi, seperti bestFromRelease.
+            p.getString("page", "").orEmpty().let {
+                if (isOfficialReleasePageUrl(it)) it else ""
+            }
         )
     }.getOrNull()
 

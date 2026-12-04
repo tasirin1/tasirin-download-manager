@@ -1482,7 +1482,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 }
                 is Updater.CheckOutcome.Available -> {
                     val info = outcome.info
-                    AlertDialog.Builder(this@MainActivity)
+                    // Halaman rilis kosong (URL dari API tak lolos
+                    // validasi resmi, issue #1685) = tak ada tombol
+                    // buka: jangan tawarkan membuka tautan yang tak ada
+                    // / tak tepercaya.
+                    val dialog = AlertDialog.Builder(this@MainActivity)
                         .setTitle(R.string.update_check)
                         .setMessage(
                             getString(
@@ -1490,12 +1494,14 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                             ) + "\n\n" + getString(R.string.update_browser_note)
                         )
                         .setNegativeButton(R.string.update_later, null)
-                        .setPositiveButton(R.string.update_open_release) { _, _ ->
+                    if (info.pageUrl.isNotBlank()) {
+                        dialog.setPositiveButton(R.string.update_open_release) { _, _ ->
                             runCatching {
                                 startActivity(Intent(Intent.ACTION_VIEW, info.pageUrl.toUri()))
                             }
                         }
-                        .show()
+                    }
+                    dialog.show()
                 }
             }
             } finally {

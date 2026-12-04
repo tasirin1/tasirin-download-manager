@@ -1526,7 +1526,11 @@ class SettingsActivity : AppCompatActivity() {
                         // Aplikasi tidak pernah mengunduh APK sendiri (pola dropper yang
                         // dicurigai Play Protect): pengguna mengambil versi baru lewat
                         // browser dari halaman rilis resmi.
-                        AlertDialog.Builder(this@SettingsActivity)
+                        // Halaman rilis kosong (URL dari API tak lolos
+                        // validasi resmi, issue #1685) = tak ada tombol
+                        // buka: jangan tawarkan membuka tautan yang tak ada
+                        // / tak tepercaya.
+                        val dialog = AlertDialog.Builder(this@SettingsActivity)
                             .setTitle(R.string.update_title)
                             .setMessage(
                                 getString(
@@ -1534,12 +1538,14 @@ class SettingsActivity : AppCompatActivity() {
                                 ) + "\n\n" + getString(R.string.update_browser_note)
                             )
                             .setNegativeButton(R.string.update_later, null)
-                            .setPositiveButton(R.string.update_open_release) { _, _ ->
+                        if (info.pageUrl.isNotBlank()) {
+                            dialog.setPositiveButton(R.string.update_open_release) { _, _ ->
                                 runCatching {
                                     startActivity(Intent(Intent.ACTION_VIEW, info.pageUrl.toUri()))
                                 }
                             }
-                            .show()
+                        }
+                        dialog.show()
                     }
                 }
             } finally {

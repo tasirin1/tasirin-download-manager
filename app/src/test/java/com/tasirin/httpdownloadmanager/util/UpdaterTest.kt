@@ -129,10 +129,17 @@ class UpdaterTest {
     @Test
     fun `daftar rilis memilih kode tertinggi lintas rilis`() {
         fun rel(tag: String, code: Int) = org.json.JSONObject()
-            .put("tag_name", tag).put("html_url", "https://example.com/" + tag)
+            .put("tag_name", tag).put(
+                "html_url",
+                "https://github.com/tasirin1/tasirin-download-manager/releases/tag/" + tag
+            )
             .put("assets", org.json.JSONArray().put(org.json.JSONObject()
                 .put("name", "tasirin-download-manager-" + tag + ".apk")
-                .put("browser_download_url", "https://example.com/" + code + ".apk")
+                .put(
+                    "browser_download_url",
+                    "https://github.com/tasirin1/tasirin-download-manager/releases/download/" +
+                        tag + "/tasirin-download-manager-" + tag + ".apk"
+                )
                 .put("size", 1)))
         val arr = org.json.JSONArray().put(rel("v1.0.5", 100005)).put(rel("v1.0.9", 100009))
         org.junit.Assert.assertEquals(100009, Updater.bestFromReleasesList(arr)!!.versionCode)
@@ -142,17 +149,94 @@ class UpdaterTest {
     @Test
     fun `prerelease berkode lebih tinggi tidak pernah menang atas rilis stabil`() {
         fun rel(tag: String, pre: Boolean) = org.json.JSONObject()
-            .put("tag_name", tag).put("html_url", "https://example.com/" + tag)
+            .put("tag_name", tag).put(
+                "html_url",
+                "https://github.com/tasirin1/tasirin-download-manager/releases/tag/" + tag
+            )
             .put("prerelease", pre)
             .put("assets", org.json.JSONArray().put(org.json.JSONObject()
                 .put("name", "tasirin-download-manager-" + tag + ".apk")
-                .put("browser_download_url", "https://example.com/" + tag + ".apk")
+                .put(
+                    "browser_download_url",
+                    "https://github.com/tasirin1/tasirin-download-manager/releases/download/" +
+                        tag + "/tasirin-download-manager-" + tag + ".apk"
+                )
                 .put("size", 1)))
         // Prerelease tunggal -> null (issue #637).
         assertNull(Updater.bestFromRelease(rel("v1.0.99", true)))
         // Campuran: yang stabil menang walau kodenya lebih rendah.
         val arr = org.json.JSONArray().put(rel("v1.0.99", true)).put(rel("v1.0.9", false))
         assertEquals(100009, Updater.bestFromReleasesList(arr)!!.versionCode)
+    }
+
+    @Test
+    fun `url update asing ditolak, resmi diterima`() {
+        // Issue #1685: html_url / browser_download_url dari badan
+        // respons API tak boleh dipercaya buta — ACTION_VIEW membuka
+        // pageUrl tanpa peringatan.
+        val pageOk =
+            "https://github.com/tasirin1/tasirin-download-manager/releases/tag/v1.0.9"
+        val dlOk =
+            "https://github.com/tasirin1/tasirin-download-manager/releases/download/v1.0.9/app.apk"
+        assertEquals(true, Updater.isOfficialReleasePageUrl(pageOk))
+        assertEquals(true, Updater.isOfficialReleaseDownloadUrl(dlOk))
+        // Host lain / mirip / skema lain ditolak.
+        assertEquals(
+            false,
+            Updater.isOfficialReleasePageUrl("https://example.com/tasirin1/tasirin-download-manager/releases/tag/v1.0.9")
+        )
+        assertEquals(
+            false,
+            Updater.isOfficialReleasePageUrl("https://github.com.evil.example/tasirin1/tasirin-download-manager/releases/tag/v1.0.9")
+        )
+        assertEquals(
+            false,
+            Updater.isOfficialReleasePageUrl("http://github.com/tasirin1/tasirin-download-manager/releases/tag/v1.0.9")
+        )
+        assertEquals(
+            false,
+            Updater.isOfficialReleaseDownloadUrl("https://evil.example/tasirin1/tasirin-download-manager/releases/download/v1.0.9/app.apk")
+        )
+        // Repo lain di host yang sama ditolak.
+        assertEquals(
+            false,
+            Updater.isOfficialReleasePageUrl("https://github.com/tasirin1/lain/releases/tag/v1.0.9")
+        )
+        // Awalan "releases" tanpa garis miring penutup bukan halaman rilis.
+        assertEquals(
+            false,
+            Updater.isOfficialReleasePageUrl("https://github.com/tasirin1/tasirin-download-manager/releases-malicious/v1.0.9")
+        )
+        assertEquals(false, Updater.isOfficialReleasePageUrl(""))
+        assertEquals(false, Updater.isOfficialReleaseDownloadUrl("bukan-url"))
+        // URL unduh bukan halaman rilis, dan sebaliknya: jalur unduh
+        // lolos cek halaman (superset awalan) tetapi halaman tag tak
+        // lolos cek unduh.
+        assertEquals(true, Updater.isOfficialReleasePageUrl(dlOk))
+        assertEquals(false, Updater.isOfficialReleaseDownloadUrl(pageOk))
+    }
+
+    @Test
+    fun `rilis dengan url asing menghasilkan info tanpa halaman atau null`() {
+        // Issue #1685: APK dari host asing dilewati (bukan dipilih),
+        // halaman asing dikosongkan (bukan dibuka browser).
+        fun rel(page: String, dl: String) = org.json.JSONObject()
+            .put("tag_name", "v1.0.9").put("html_url", page)
+            .put("assets", org.json.JSONArray().put(org.json.JSONObject()
+                .put("name", "tasirin-download-manager-v1.0.9.apk")
+                .put("browser_download_url", dl)
+                .put("size", 1)))
+        val dlOk =
+            "https://github.com/tasirin1/tasirin-download-manager/releases/download/v1.0.9/app.apk"
+        val pageOk =
+            "https://github.com/tasirin1/tasirin-download-manager/releases/tag/v1.0.9"
+        // APK asing -> tak ada update sama sekali.
+        assertNull(Updater.bestFromRelease(rel(pageOk, "https://evil.example/app.apk")))
+        // Halaman asing + APK resmi -> info ada, pageUrl kosong.
+        val info = Updater.bestFromRelease(rel("https://evil.example/rilis", dlOk))
+        assertEquals(100009, info!!.versionCode)
+        assertEquals("", info.pageUrl)
+        assertEquals(dlOk, info.apkUrl)
     }
 
     @Test
