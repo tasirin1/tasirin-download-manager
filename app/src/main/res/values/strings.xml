@@ -84,6 +84,9 @@
     <string name="platform_detected">Detected: %1$s</string>
     <string name="confirm_cancel">Cancel and delete this download?</string>
     <string name="confirm_delete">Delete this download and its file?</string>
+    <string name="confirm_pin_enforced_off">Turn off PIN enforcement? Anyone on the same Wi-Fi will be able to open the remote server without logging in.</string>
+    <string name="confirm_server_read_only_off">Turn off read-only? Anyone logged in to the remote server will be able to upload, move, and delete files.</string>
+    <string name="confirm_fs_full_access_on">Allow full file access? The remote server will be able to browse the entire device storage.</string>
     <string name="summary_failed_label">failed</string>
     <string name="summary_paused_label">paused</string>
     <string name="no_app_to_open">No app found to open this file</string>

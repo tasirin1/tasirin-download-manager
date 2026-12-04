@@ -191,6 +191,20 @@ class SettingsActivity : AppCompatActivity() {
         refreshFormFromPrefs()
     }
 
+    /** Konfirmasi sebelum perubahan yang MELEBARKAN akses server
+     *  (issue #1652): mematikan penegakan PIN / read-only, atau
+     *  menyalakan full-access, sebelumnya cukup satu ketuk dan
+     *  server yang sedang jalan langsung terbuka. Batal = pref tak
+     *  berubah; renderChecks() mengembalikan tampilan toggle ke
+     *  keadaan pref (klik CheckBox sempat membalik tampilan). */
+    private fun confirmWidenAccess(messageRes: Int, onConfirm: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setMessage(messageRes)
+            .setNegativeButton(R.string.cancel) { _, _ -> renderChecks() }
+            .setPositiveButton(R.string.ok) { _, _ -> onConfirm() }
+            .show()
+    }
+
     /** Dialog penjelasan sebelum membuka halaman izin "All files access" sistem:
      *  justifikasi harus kontekstual (saat pengguna meminta fitur file manager),
      *  bukan prompt otomatis saat aplikasi dibuka (pola yang dicurigai Play Protect). */
@@ -783,6 +797,16 @@ class SettingsActivity : AppCompatActivity() {
         }
         binding.checkPinEnforced.setOnClickListener {
             val next = !StoragePrefs.isPinEnforced(this)
+            if (!next) {
+                // Mematikan penegakan saat server jalan langsung
+                // membuka server ke LAN tanpa login — konfirmasi
+                // dulu (issue #1652); batal = pref tak berubah.
+                confirmWidenAccess(R.string.confirm_pin_enforced_off) {
+                    StoragePrefs.setPinEnforced(this, false)
+                    renderChecks()
+                }
+                return@setOnClickListener
+            }
             StoragePrefs.setPinEnforced(this, next)
             if (next && StoragePrefs.getServerPin(this).isNullOrEmpty()) {
                 StoragePrefs.setServerBackgroundEnabled(this, false)
@@ -813,8 +837,14 @@ class SettingsActivity : AppCompatActivity() {
                 if (Permissions.needsAllFilesAccess(this)) {
                     offerSystemAllFilesAccess()
                 } else {
-                    StoragePrefs.setFsFullAccessEnabled(this, true)
-                    runCatching { App.httpServer.invalidateFsRootsCache() }
+                    // Izin sistem sudah ada: menyalakan langsung
+                    // melebarkan root server — konfirmasi dulu
+                    // (issue #1652); batal = pref tak berubah.
+                    confirmWidenAccess(R.string.confirm_fs_full_access_on) {
+                        StoragePrefs.setFsFullAccessEnabled(this, true)
+                        runCatching { App.httpServer.invalidateFsRootsCache() }
+                        renderChecks()
+                    }
                 }
             } else {
                 StoragePrefs.setFsFullAccessEnabled(this, false)
@@ -823,11 +853,23 @@ class SettingsActivity : AppCompatActivity() {
             renderChecks()
         }
         binding.checkServerReadOnly.setOnClickListener {
-            StoragePrefs.setServerReadOnly(this, !StoragePrefs.isServerReadOnly(this))
-            // Status readOnly di-cache server: invalidasi agar remote web
-            // langsung menampilkan status baru (tanpa ini basi sampai restart).
-            App.httpServer.invalidateStatusCache()
-            renderChecks()
+            if (StoragePrefs.isServerReadOnly(this)) {
+                // Mematikan read-only langsung membuka tulis/hapus
+                // remote — konfirmasi dulu (issue #1652).
+                confirmWidenAccess(R.string.confirm_server_read_only_off) {
+                    StoragePrefs.setServerReadOnly(this, false)
+                    // Status readOnly di-cache server: invalidasi agar remote web
+                    // langsung menampilkan status baru (tanpa ini basi sampai restart).
+                    App.httpServer.invalidateStatusCache()
+                    renderChecks()
+                }
+            } else {
+                StoragePrefs.setServerReadOnly(this, true)
+                // Status readOnly di-cache server: invalidasi agar remote web
+                // langsung menampilkan status baru (tanpa ini basi sampai restart).
+                App.httpServer.invalidateStatusCache()
+                renderChecks()
+            }
         }
         // PIN disimpan sebagai hash — field dikosongkan, hint menjelaskan
         // aturannya: kosong saat Simpan = PIN lama DIPERTAHANKAN (issue
