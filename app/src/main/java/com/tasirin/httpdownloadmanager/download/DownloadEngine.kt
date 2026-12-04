@@ -5015,8 +5015,21 @@ class DownloadEngine(appContext: Context) {
         // Badan start tunggal di DownloadService.ensureRunning (#1028):
         // bila foreground service gagal dimulai (mis. pembatasan
         // Android 12+ saat di latar belakang), unduhan tetap dijalankan
-        // di proses aplikasi.
-        DownloadService.ensureRunning(context)
+        // di proses aplikasi. Kegagalan itu kini ditandai ke pengguna
+        // (issue #1631): item yang sedang/akan berjalan dan belum
+        // membawa peringatan lain mendapat peringatan sementara — tanpa
+        // menimpa peringatan berkas (#1629/#1630). resumeInterrupted()
+        // saat aplikasi dibuka tetap menjadi jaring pengaman.
+        if (DownloadService.ensureRunning(context)) return
+        _items.value.forEach { item ->
+            updateItem(item.id) {
+                if (shouldWarnForegroundStart(it.state, it.error)) {
+                    it.copy(error = FOREGROUND_START_WARNING)
+                } else {
+                    it
+                }
+            }
+        }
     }
 
     @Synchronized
@@ -5648,6 +5661,19 @@ internal fun sizeOverrunWarning(downloaded: Long, total: Long): String? =
     } else {
         null
     }
+
+/** Peringatan perlindungan latar gagal (issue #1631). */
+internal const val FOREGROUND_START_WARNING =
+    "Warning: foreground service failed to start — download may stall in background"
+
+/** Item ini perlu ditandai saat perlindungan latar gagal (issue #1631)?
+ *  Hanya item yang sedang/akan berjalan (PENDING/DOWNLOADING) dan yang
+ *  belum membawa peringatan/galat lain — jangan menimpa peringatan
+ *  berkas (#1629 overrun / #1630 sidecar) dengan peringatan lingkungan
+ *  yang sementara. Murni agar bisa di-unit-test. */
+internal fun shouldWarnForegroundStart(state: DownloadState, error: String?): Boolean =
+    (state == DownloadState.PENDING || state == DownloadState.DOWNLOADING) &&
+        error.isNullOrBlank()
 
 /** Aksi atas mismatch checksum (issue #1630). */
 internal enum class ChecksumMismatchAction { FAIL, WARN_AND_KEEP }

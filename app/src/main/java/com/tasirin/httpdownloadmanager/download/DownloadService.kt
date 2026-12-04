@@ -418,12 +418,20 @@ class DownloadService : Service() {
          *  men-start server. Sebelumnya hanya jalur unduhan dan jalur
          *  boot yang men-start service, jadi server yang dinyalakan dari
          *  Settings/App/MainActivity tanpa unduhan bisa mati senyap
-         *  saat proses cached direbut sistem. Kegagalan start (mis.
-         *  pembatasan start FGS dari latar Android 12+) ditelan seperti
-         *  jalur engine: pen-start lain (job boot, start unduhan) tetap
-         *  akan menjalankannya, dan server sendiri sudah menyala. */
-        fun ensureRunning(context: Context) {
-            runCatching {
+         *  saat proses cached direbut sistem.
+         *
+         *  Mengembalikan true bila start diterima (atau service sudah
+         *  hidup), false bila start DITOLAK sistem. Kegagalan start
+         *  (mis. pembatasan start FGS dari latar Android 12+) TIDAK
+         *  lagi ditelan diam-diam (issue #1631, pola #205 di onCreate):
+         *  dicatat di log + dilaporkan lewat Boolean supaya pemanggil
+         *  bisa menandai pengguna — unduhan/server tetap jalan di proses
+         *  aplikasi (disengaja), tetapi tanpa perlindungan latar sistem
+         *  boleh membunuh proses. Pen-start lain (job boot, start
+         *  unduhan) tetap akan menjalankannya, dan server sendiri sudah
+         *  menyala. */
+        fun ensureRunning(context: Context): Boolean {
+            val result = runCatching {
                 val intent = Intent(context, DownloadService::class.java)
                 if (Build.VERSION.SDK_INT >= 26) {
                     context.startForegroundService(intent)
@@ -431,6 +439,15 @@ class DownloadService : Service() {
                     context.startService(intent)
                 }
             }
+            result.onFailure { e ->
+                App.logEvent(
+                    "FOREGROUND SERVICE START FAILED (${e.javaClass.simpleName}): " +
+                        (e.message ?: "?") +
+                        " — continuing without background protection; " +
+                        "download may stall if the system kills the process"
+                )
+            }
+            return result.isSuccess
         }
     }
 
