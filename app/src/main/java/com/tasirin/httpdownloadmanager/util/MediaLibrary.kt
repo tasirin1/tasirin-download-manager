@@ -182,6 +182,56 @@ object MediaLibrary {
         val volumeName: String? = null
     )
 
+    /** Turunkan (relativePath, volumeName) dari URI dokumen SAF
+     *  externalstorage (#1646), murni: document ID "primary:Movies/a.mp4"
+     *  -> ("Movies/", "external_primary"); "1234-ABCD:Movies/a.mp4" ->
+     *  ("Movies/", "1234-ABCD"). URI lain (provider SAF lain, tanpa
+     *  segmen /document/, ID tanpa ':') -> null (tak terurai — entri
+     *  tetap berkunci uri: seperti dulu). Segmen terakhir URI di-decode
+     *  %XX lewat URLDecoder (murni JVM — Uri.decode adalah stub di
+     *  unit test); '+' mentah dipertahankan harfiah seperti Uri.decode
+     *  (bukan spasi). relativePath memakai format RELATIVE_PATH
+     *  MediaStore (diakhiri '/'; "" = akar volume). */
+    internal fun safExternalRelative(docUri: String): Pair<String, String>? {
+        val prefix = "content://com.android.externalstorage.documents/"
+        if (!docUri.startsWith(prefix)) return null
+        val marker = "/document/"
+        val idx = docUri.lastIndexOf(marker)
+        if (idx < 0) return null
+        val seg = docUri.substring(idx + marker.length)
+        if (seg.isEmpty() || seg.contains('/')) return null
+        val docId = runCatching {
+            java.net.URLDecoder.decode(seg.replace("+", "%2B"), "UTF-8")
+        }.getOrNull() ?: return null
+        val colon = docId.indexOf(':')
+        if (colon <= 0) return null
+        val volume = docId.substring(0, colon)
+        val path = docId.substring(colon + 1)
+        if (path.isEmpty()) return null
+        val slash = path.lastIndexOf('/')
+        val relative = if (slash < 0) "" else path.substring(0, slash + 1)
+        val volumeName = if (volume == "primary") "external_primary" else volume
+        return relative to volumeName
+    }
+
+    /** Petakan path absolut volume sekunder /storage/<UUID>/... ke
+     *  (volume, path-relatif) (#1646), murni: UUID pola 4-heks-'-'4-heks
+     *  (SD card / USB / adopted). Segmen lain ("emulated", "self", ...)
+     *  -> null (tetap abs: seperti dulu). */
+    private val VOLUME_UUID_RE = Regex("[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}")
+
+    internal fun secondaryVolumeRelative(path: String): Pair<String, String>? {
+        if (!path.startsWith("/storage/")) return null
+        val rest = path.removePrefix("/storage/")
+        val slash = rest.indexOf('/')
+        if (slash < 0) return null
+        val vol = rest.substring(0, slash)
+        if (!VOLUME_UUID_RE.matches(vol)) return null
+        val rel = rest.substring(slash + 1)
+        if (rel.isEmpty()) return null
+        return vol to rel
+    }
+
     /** Kunci identitas lintas sumber untuk dedupe scan (issue #515).
      *  Entri MediaStore ber-DATA null dulu berkunci contentUri sedangkan
      *  pasangan filesystem-nya berkunci path absolut — kunci berbeda,
@@ -202,19 +252,30 @@ object MediaLibrary {
     ): String {
         if (filePath != null) {
             val root = galleryRoot.trimEnd('/')
-            return if (filePath.startsWith("$root/")) {
-                "rel:" + filePath.substring(root.length + 1)
-            } else {
-                "abs:$filePath"
+            if (filePath.startsWith("$root/")) {
+                return "rel:" + filePath.substring(root.length + 1)
             }
+            // Volume sekunder (#1646): DATA /storage/<UUID>/... dipetakan
+            // ke kunci berlingkup volume agar menyatu dengan pasangan SAF /
+            // MediaStore ber-DATA null di volume yang sama — dan tak pernah
+            // menabrak berkas senama di volume lain (lindungan #532).
+            secondaryVolumeRelative(filePath)?.let { (vol, rel) ->
+                return "vol:$vol:$rel"
+            }
+            return "abs:$filePath"
         }
         // Volume non-primer (issue #532): relativePath entri ini
         // relatif terhadap volume ASALNYA (mis. SD card), bukan
         // galleryRoot primer — menyatukannya ke rel: akan menabrak
-        // berkas BERBEDA senama di akar/subfolder primer. Jatuh ke
-        // uri: seperti sebelum #515 (unik per baris, tanpa dedupe
-        // lintas sumber yang memang tak terjangkau untuk volume itu).
+        // berkas BERBEDA senama di akar/subfolder primer. Sejak #1646
+        // kuncinya berlingkup volume (vol:<uuid>:...) sehingga pasangan
+        // lintas sumber di volume yang sama tetap menyatu, tanpa
+        // menabrak primer. Tanpa relativePath tetap jatuh ke uri:.
         if (volumeName != null && volumeName != "external_primary") {
+            if (relativePath != null) {
+                val rel = relativePath.trim('/')
+                return if (rel.isEmpty()) "vol:$volumeName:$name" else "vol:$volumeName:$rel/$name"
+            }
             return "uri:" + (contentUri ?: token)
         }
         if (relativePath != null) {
@@ -724,6 +785,13 @@ object MediaLibrary {
             val name = df.name ?: return
             if (!isGalleryVideo(name)) return
             val uri = df.uri.toString()
+            // Turunkan folder asal dari URI dokumen (#1646): tanpa ini
+            // entri SAF berkunci uri: dan tak pernah menyatu dengan baris
+            // MediaStore yang sama (duplikat di galeri); tanpa
+            // relativePath, saringan folder aktif juga membuang entri SAF
+            // ini di retainAll. Provider non-externalstorage tetap null
+            // (perilaku lama dipertahankan).
+            val safRel = safExternalRelative(uri)
             list.add(
                 MediaEntry(
                     name = name,
@@ -731,7 +799,9 @@ object MediaLibrary {
                     modified = runCatching { df.lastModified() }.getOrDefault(0L),
                     isVideo = true,
                     token = tokenForUri(uri, secret),
-                    contentUri = uri
+                    contentUri = uri,
+                    relativePath = safRel?.first,
+                    volumeName = safRel?.second
                 )
             )
         }

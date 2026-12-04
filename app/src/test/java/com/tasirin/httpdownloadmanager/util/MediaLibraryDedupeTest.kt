@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.util
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** Issue #515: kunci dedupe galeri harus menyatukan entri MediaStore
@@ -174,5 +175,140 @@ class MediaLibraryDedupeTest {
             null, null, "a.mp4", "content://x/1", "u:1", root
         )
         assertEquals("uri:content://x/1", kunci)
+    }
+
+    // ---- M3 (#1646): pasangan SAF-vs-MediaStore ----
+
+    private val safPrimerUri =
+        "content://com.android.externalstorage.documents/tree/primary%3AMovies" +
+            "/document/primary%3AMovies%2FVID.mp4"
+    private val safSdUri =
+        "content://com.android.externalstorage.documents/tree/1234-ABCD%3AMovies" +
+            "/document/1234-ABCD%3AMovies%2FVID.mp4"
+
+    private fun kunciSaf(uri: String, nama: String): String {
+        val (rel, vol) = MediaLibrary.safExternalRelative(uri)
+            ?: throw AssertionError("SAF URI tak terurai: $uri")
+        return MediaLibrary.kunciDedupeGaleri(
+            null, rel, nama, uri, "u:token", root, volumeName = vol
+        )
+    }
+
+    @Test
+    fun `safExternalRelative - primer, sekunder, akar, dan tak terurai`() {
+        assertEquals(
+            "Movies/" to "external_primary",
+            MediaLibrary.safExternalRelative(safPrimerUri)
+        )
+        assertEquals(
+            "Movies/" to "1234-ABCD",
+            MediaLibrary.safExternalRelative(safSdUri)
+        )
+        // Berkas di akar volume: relativePath "".
+        assertEquals(
+            "" to "external_primary",
+            MediaLibrary.safExternalRelative(
+                "content://com.android.externalstorage.documents/document/primary%3AVID.mp4"
+            )
+        )
+        // Nama folder mengandung '+' (%2B) dan spasi (%20) tetap utuh —
+        // '+' mentah tak boleh jadi spasi seperti URLDecoder polos.
+        assertEquals(
+            "A+B C/" to "external_primary",
+            MediaLibrary.safExternalRelative(
+                "content://com.android.externalstorage.documents/document/primary%3AA%2BB%20C%2FVID.mp4"
+            )
+        )
+        // Provider lain / tanpa /document/ / tanpa ':' -> null.
+        assertNull(
+            MediaLibrary.safExternalRelative(
+                "content://com.android.providers.downloads.documents/document/123"
+            )
+        )
+        assertNull(
+            MediaLibrary.safExternalRelative(
+                "content://com.android.externalstorage.documents/tree/primary%3AMovies"
+            )
+        )
+        assertNull(
+            MediaLibrary.safExternalRelative(
+                "content://com.android.externalstorage.documents/document/tanpa-titik-dua"
+            )
+        )
+    }
+
+    @Test
+    fun `secondaryVolumeRelative - UUID lolos, emulated dan self tidak`() {
+        assertEquals(
+            "1234-ABCD" to "Movies/VID.mp4",
+            MediaLibrary.secondaryVolumeRelative("/storage/1234-ABCD/Movies/VID.mp4")
+        )
+        assertNull(MediaLibrary.secondaryVolumeRelative("/storage/emulated/0/Movies/VID.mp4"))
+        assertNull(MediaLibrary.secondaryVolumeRelative("/storage/self/primary/Movies/VID.mp4"))
+        assertNull(MediaLibrary.secondaryVolumeRelative("/mnt/media_rw/1234-ABCD/VID.mp4"))
+        assertNull(MediaLibrary.secondaryVolumeRelative("/storage/1234-ABCD"))
+    }
+
+    @Test
+    fun `pasangan SAF-vs-MediaStore primer menyatu`() {
+        val dariSaf = kunciSaf(safPrimerUri, "VID.mp4")
+        // Baris MediaStore ber-DATA terisi.
+        val dariMsData = MediaLibrary.kunciDedupeGaleri(
+            "/storage/emulated/0/Movies/VID.mp4", null, "VID.mp4",
+            "content://media/external/video/media/42", "u:42", root
+        )
+        // Baris MediaStore ber-DATA null (Android 11+).
+        val dariMsRel = MediaLibrary.kunciDedupeGaleri(
+            null, "Movies/", "VID.mp4",
+            "content://media/external/video/media/42", "u:42", root,
+            volumeName = "external_primary"
+        )
+        assertEquals("rel:Movies/VID.mp4", dariSaf)
+        assertEquals(dariMsData, dariSaf)
+        assertEquals(dariMsRel, dariSaf)
+    }
+
+    @Test
+    fun `pasangan SAF-vs-MediaStore sekunder menyatu lewat kunci vol`() {
+        val dariSaf = kunciSaf(safSdUri, "VID.mp4")
+        val dariMsData = MediaLibrary.kunciDedupeGaleri(
+            "/storage/1234-ABCD/Movies/VID.mp4", null, "VID.mp4",
+            "content://media/external/video/media/9", "u:9", root
+        )
+        val dariMsRel = MediaLibrary.kunciDedupeGaleri(
+            null, "Movies/", "VID.mp4",
+            "content://media/external/video/media/9", "u:9", root,
+            volumeName = "1234-ABCD"
+        )
+        assertEquals("vol:1234-ABCD:Movies/VID.mp4", dariSaf)
+        assertEquals(dariMsData, dariSaf)
+        assertEquals(dariMsRel, dariSaf)
+        // ...tetapi TIDAK menyatu dengan berkas senama di primer (#532).
+        val dariPrimer = MediaLibrary.kunciDedupeGaleri(
+            "/storage/emulated/0/Movies/VID.mp4", null, "VID.mp4",
+            null, "f:x", root
+        )
+        assertNotEquals(dariPrimer, dariSaf)
+    }
+
+    @Test
+    fun `dedupeGaleri - SAF dan MediaStore jadi satu entri (skenario M3)`() {
+        val (rel, vol) = MediaLibrary.safExternalRelative(safPrimerUri)!!
+        val entriSaf = MediaLibrary.MediaEntry(
+            name = "VID.mp4", size = 100L, modified = 2L, isVideo = true,
+            token = "u:saf", contentUri = safPrimerUri,
+            relativePath = rel, volumeName = vol
+        )
+        val entriMs = MediaLibrary.MediaEntry(
+            name = "VID.mp4", size = 100L, modified = 1L, isVideo = true,
+            token = "u:42", contentUri = "content://media/external/video/media/42",
+            filePath = "/storage/emulated/0/Movies/VID.mp4",
+            durationMs = 9000L
+        )
+        val hasil = MediaLibrary.dedupeGaleri(listOf(entriSaf, entriMs), ::kunci)
+        assertEquals(1, hasil.size)
+        // Entri pertama (SAF) dipertahankan, durasi MediaStore diadopsi.
+        assertEquals("u:saf", hasil[0].token)
+        assertEquals(9000L, hasil[0].durationMs)
     }
 }
