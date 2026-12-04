@@ -50,6 +50,14 @@ data class DownloadItem(
     val preferredAudioLang: String = "",
     val progressPercentOverride: Int = -1,
     val retryCount: Int = 0,
+    // Penghitung siklus jeda-jaringan (issue #1613): berapa kali item ini
+    // masuk PAUSED lewat cabang jaringan/ekor-terpotong sesudah retry
+    // habis, dan berapa byte saat jeda terakhir. Tanpa penghitung ini,
+    // tiap jaringan pulih memulai satu siklus retry penuh lagi dan host
+    // yang mati permanen tak pernah FAILED (unduhan zombie). Progres
+    // nyata antar-jeda mereset hitungan (lihat nextNetworkPauseCycles).
+    val networkPauseCycles: Int = 0,
+    val networkPauseBytes: Long = 0,
     val totalBytesEstimated: Boolean = false
 ) {
     val progressPercent: Int

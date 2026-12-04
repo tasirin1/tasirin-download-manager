@@ -81,6 +81,33 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `roundtrip - siklus jeda-jaringan utuh (issue 1613)`() {
+        val item = DownloadItem(
+            id = "net-1",
+            url = "https://mati.example/f.bin",
+            fileName = "f.bin",
+            state = DownloadState.PAUSED,
+            bytesDownloaded = 50_000,
+            totalBytes = 10_000_000,
+            autoResume = true,
+            networkPauseCycles = 2,
+            networkPauseBytes = 50_000
+        )
+        val decoded = DownloadItemCodec.decode(
+            DownloadItemCodec.encode(listOf(item)), coerceActiveToPaused = false
+        )
+        assertEquals(item.copy(speedBps = 0, etaSeconds = 0), decoded[0])
+    }
+
+    @Test
+    fun `decode - tanpa field siklus jeda-jaringan = 0 (kompatibel data lama)`() {
+        val raw = "[{\"id\":\"1\",\"url\":\"https://a/x\",\"fileName\":\"x\",\"state\":\"PAUSED\",\"bytesDownloaded\":0,\"totalBytes\":0}]"
+        val item = DownloadItemCodec.decode(raw, coerceActiveToPaused = false)[0]
+        assertEquals(0, item.networkPauseCycles)
+        assertEquals(0L, item.networkPauseBytes)
+    }
+
+    @Test
     fun `roundtrip - daftar kosong`() {
         assertEquals(
             emptyList<DownloadItem>(),

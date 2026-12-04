@@ -585,7 +585,7 @@ class DownloadEngine(appContext: Context) {
         retryAttempts.remove(id)
         pendingRetryTokens.remove(id)
         clearSegProgress(id)
-        updateItem(id) { it.copy(state = DownloadState.PENDING, autoResume = true) }
+        updateItem(id) { it.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0) }
         flushSave()
         attemptStart(id)
         return true
@@ -1183,7 +1183,7 @@ class DownloadEngine(appContext: Context) {
                         item.state == DownloadState.CANCELLED ||
                         (item.state == DownloadState.DOWNLOADING &&
                             jobs[item.id]?.isActive != true))
-                if (stillTarget) item.copy(state = DownloadState.PENDING, autoResume = true) else item
+                if (stillTarget) item.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0) else item
             }
         }
         startQueued()
@@ -1279,7 +1279,11 @@ class DownloadEngine(appContext: Context) {
                     (item.state == DownloadState.FAILED ||
                         item.state == DownloadState.CANCELLED)
                 if (stillTarget) {
-                    item.copy(state = DownloadState.PENDING, autoResume = true, error = null)
+                    // Retry manual = awal baru oleh pengguna (issue #1613):
+                    // hitungan siklus jeda-jaringan ikut direset supaya
+                    // item yang pernah zombie tidak langsung FAILED lagi
+                    // pada jeda jaringan pertamanya sesudah retry.
+                    item.copy(state = DownloadState.PENDING, autoResume = true, error = null, networkPauseCycles = 0, networkPauseBytes = 0)
                 } else {
                     item
                 }
@@ -2244,6 +2248,10 @@ class DownloadEngine(appContext: Context) {
                     // ikut jujur (bagian dari #1623): retryCount memakai
                     // hitungan attempt yang sama.
                     retryCount = attempts,
+                    // Host baru = riwayat jeda baru (issue #1613): siklus
+                    // jeda-jaringan milik host asal tak berlaku di mirror.
+                    networkPauseCycles = 0,
+                    networkPauseBytes = 0,
                     speedBps = 0,
                     etaSeconds = 0,
                     // Etag host asal tak berlaku di host baru (issue
@@ -2328,19 +2336,51 @@ class DownloadEngine(appContext: Context) {
         } else if (item.autoResume && (isNetworkError(message) || isTailIncompleteError(message))) {
             // Gagal karena jaringan/ekor terpotong (Size mismatch, segmen
             // incomplete): partial tetap valid, jadi jangan FAILED — biarkan
-            // PAUSED agar otomatis lanjut saat koneksi pulih.
-            retryAttempts.remove(id)
-            App.logEvent("DOWNLOAD PAUSED (network): ${item.fileName} — ${message ?: "?"}")
-            updateItem(id) {
-                it.copy(
-                    state = DownloadState.PAUSED,
-                    error = message,
-                    autoResume = true,
-                    speedBps = 0,
-                    etaSeconds = 0
-                )
+            // PAUSED agar otomatis lanjut saat koneksi pulih. TAPI dengan
+            // batas total (issue #1613): tiap siklus PAUSED→resume otomatis
+            // membersihkan counter retry, jadi tanpa penghitung siklus host
+            // yang mati permanen tak pernah FAILED — unduhan zombie yang
+            // retry tanpa henti tiap jaringan berkedip.
+            val cycles = nextNetworkPauseCycles(
+                item.bytesDownloaded, item.networkPauseBytes, item.networkPauseCycles
+            )
+            if (cycles > MAX_NETWORK_PAUSE_CYCLES) {
+                // Host mati permanen / ekor selalu terpotong di titik yang
+                // sama: N siklus tanpa progres → FAILED terminal (pola
+                // cleanup sama dengan cabang else di bawah), autoResume
+                // mati supaya NetworkCallback/startup tak menghidupkannya
+                // lagi. Pengguna tetap bisa Retry Failed manual.
+                retryAttempts.remove(id)
+                App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${message ?: "?"} (network failed $cycles cycles without progress)")
+                val finishedNoProgress = updateItem(id) {
+                    it.copy(
+                        state = DownloadState.FAILED,
+                        error = message,
+                        autoResume = false,
+                        speedBps = 0,
+                        etaSeconds = 0
+                    )
+                }
+                flushSave()
+                cleanAdaptiveTempsIfDisposable(finishedNoProgress)
+                hidupkanLagiMonitorPendahulu(item)
+                if (finishedNoProgress != null) NotificationHelper.notifyItemFinished(context, finishedNoProgress)
+            } else {
+                retryAttempts.remove(id)
+                App.logEvent("DOWNLOAD PAUSED (network): ${item.fileName} — ${message ?: "?"} (cycle $cycles/$MAX_NETWORK_PAUSE_CYCLES)")
+                updateItem(id) {
+                    it.copy(
+                        state = DownloadState.PAUSED,
+                        error = message,
+                        autoResume = true,
+                        networkPauseCycles = cycles,
+                        networkPauseBytes = item.bytesDownloaded,
+                        speedBps = 0,
+                        etaSeconds = 0
+                    )
+                }
+                flushSave()
             }
-            flushSave()
         } else {
             retryAttempts.remove(id)
             App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${message ?: "?"}")
@@ -4921,6 +4961,12 @@ class DownloadEngine(appContext: Context) {
         private const val SEGMENT_MIN_BYTES = 5L * 1024 * 1024
         private const val RETRY_DELAY_1_MS = 5_000L
         private const val RETRY_DELAY_MAX_MS = 300_000L
+        // Batas siklus jeda-jaringan tanpa progres (issue #1613): item
+        // yang 3x berturut-turut masuk PAUSED jaringan/ekor-terpotong
+        // tanpa byte baru dinyatakan FAILED terminal. Satu siklus =
+        // sampai 1 + maxRetries attempt, jadi 3 siklus ≈ 9 attempt
+        // (default) sebelum host mati permanen tampil gagal.
+        internal const val MAX_NETWORK_PAUSE_CYCLES = 3
         private const val MIN_FREE_BYTES = 2L * 1024 * 1024
         private const val SAVE_DEBOUNCE_MS = 400L
         private const val PROGRESS_SAVE_INTERVAL_MS = 2_000L
@@ -5213,6 +5259,15 @@ internal fun isTailIncompleteError(message: String?): Boolean {
     return message.startsWith("Size mismatch") ||
         SEGMENT_INCOMPLETE_RE.containsMatchIn(message)
 }
+
+/** Siklus jeda-jaringan berikutnya (issue #1613): jeda yang datang
+ *  sesudah progres nyata (byte bertambah sejak jeda terakhir) membuka
+ *  hitungan baru (siklus 1) — unduhan besar di jaringan berkedip tak
+ *  boleh mati karena jedanya. Jeda tanpa progres (host mati permanen,
+ *  atau ekor selalu terpotong di titik yang sama sehingga byte yang
+ *  sama diunduh ulang tiap siklus) menaikkan hitungan. */
+internal fun nextNetworkPauseCycles(bytesNow: Long, bytesAtLastPause: Long, cyclesSoFar: Int): Int =
+    if (bytesNow > bytesAtLastPause) 1 else cyclesSoFar + 1
 
 /** Ukuran file hasil re-extract wajib sama dengan file lama agar resume segmen
  *  tidak korup; freshTotal <= 0 = server tak memberi tahu (izinkan resume

@@ -74,6 +74,8 @@ object DownloadItemCodec {
             if (item.preferredAudioLang.isNotEmpty()) o.put("preferredAudioLang", item.preferredAudioLang)
             o.put("progressPercentOverride", item.progressPercentOverride)
             if (item.retryCount > 0) o.put("retryCount", item.retryCount)
+            if (item.networkPauseCycles > 0) o.put("networkPauseCycles", item.networkPauseCycles)
+            if (item.networkPauseBytes > 0) o.put("networkPauseBytes", item.networkPauseBytes)
             if (item.totalBytesEstimated) o.put("totalBytesEstimated", true)
             arr.put(o)
         }
@@ -166,6 +168,8 @@ object DownloadItemCodec {
                 preferredAudioLang = o.optString("preferredAudioLang"),
                 progressPercentOverride = o.optInt("progressPercentOverride", -1),
                 retryCount = o.optInt("retryCount", 0),
+                networkPauseCycles = o.optInt("networkPauseCycles", 0),
+                networkPauseBytes = o.optLong("networkPauseBytes", 0),
                 totalBytesEstimated = o.optBoolean("totalBytesEstimated", false)
             )
         }.getOrNull()
