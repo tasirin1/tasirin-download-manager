@@ -192,7 +192,11 @@ object StoragePrefs {
         prefs(context).safeString(KEY_INTENT_SIG, null)
 
     fun storeIntentSig(context: Context, sig: String) {
-        prefs(context).edit().putString(KEY_INTENT_SIG, sig).apply()
+        // Tulis sinkron (issue #1570): apply() asinkron bisa kehilangan
+        // sidik ini bila proses mati cepat sesudah intent ditangani,
+        // sehingga intent yang sama tertangani dua kali (dialog tambah
+        // muncul lagi). Frekuensi panggilnya rendah, biaya commit kecil.
+        prefs(context).edit().putString(KEY_INTENT_SIG, sig).commit()
     }
 
     fun getTextFolder(context: Context): String? =
