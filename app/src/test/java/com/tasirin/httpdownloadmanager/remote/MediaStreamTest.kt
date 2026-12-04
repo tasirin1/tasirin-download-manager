@@ -71,6 +71,51 @@ class MediaStreamTest {
     }
 
     @Test
+    fun streamMedia_xmlSelaluAttachmentWalauDownloadFalse() {
+        // Issue #1736 (susulan E17 #1684, kelas stored XSS yang sama):
+        // /file/ tanpa ?dl=1 (download=false) dulu meng-serve .xml
+        // inline sebagai application/xml di origin remote — XSLT/XHTML
+        // tertanam berpotensi mengeksekusi skrip dengan hak origin itu.
+        ByteArrayInputStream(ByteArray(25)).use { input ->
+            val response = streamMedia(
+                name = "x.xml",
+                mime = "application/xml",
+                input = input,
+                total = 25L,
+                rangeHeader = null,
+                download = false
+            )
+            val header = response.getHeader("Content-Disposition")
+            assertTrue(header!!.startsWith("attachment;"))
+        }
+        // Varian huruf besar MIME ikut dipaksa (pemanggil lain bisa
+        // mengoper "Application/XML").
+        ByteArrayInputStream(ByteArray(25)).use { input ->
+            val response = streamMedia(
+                name = "x.xml",
+                mime = "Application/XML",
+                input = input,
+                total = 25L,
+                rangeHeader = null,
+                download = false
+            )
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("attachment;"))
+        }
+        // Bukan over-broad: video tanpa download tetap inline.
+        ByteArrayInputStream(ByteArray(4)).use { input ->
+            val response = streamMedia(
+                name = "film.mp4",
+                mime = "video/mp4",
+                input = input,
+                total = 4L,
+                rangeHeader = null,
+                download = false
+            )
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("inline;"))
+        }
+    }
+
+    @Test
     fun zipRangeStartOf_unitTidakPekaHuruf() {
         // Issue #1417: ekspektasi dibuktikan port-1417.py (port 1:1).
         assertEquals(-1L, zipRangeStartOf(null))

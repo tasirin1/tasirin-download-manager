@@ -40,7 +40,14 @@ internal fun streamMedia(
     // pemanggil (mis. /file/ tanpa ?dl=1). MIME lain yang inline
     // (video/gambar/teks) tetap inline karena tak mengeksekusi skrip
     // di origin ini.
-    val forceAttachment = mime.equals("text/html", ignoreCase = true)
+    // Issue #1736 (susulan E17, kelas yang sama): berkas .xml juga
+    // di-serve inline — MimeTypes.forFile memetakan .xml ke
+    // application/xml (satu-satunya MIME .xml dari forFile; text/xml
+    // tak pernah dihasilkannya), dan XML inline berpotensi mengeksekusi
+    // skrip lewat XSLT/XHTML tertanam di origin remote. application/xml
+    // ikut SELALU attachment, seperti text/html.
+    val forceAttachment = mime.equals("text/html", ignoreCase = true) ||
+        mime.equals("application/xml", ignoreCase = true)
     val disposition = if (download || forceAttachment) {
         "attachment; filename=\"$fallbackName\"; filename*=UTF-8''$encodedName"
     } else {
