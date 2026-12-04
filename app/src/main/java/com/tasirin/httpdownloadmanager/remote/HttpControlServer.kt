@@ -5382,7 +5382,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val signature = serveCrashSignature(e)
         val now = System.currentTimeMillis()
         if (shouldLogServeCrash(signature, now, serveCrashLastLogged)) {
-            if (signature !in serveCrashLastLogged &&
+            if (!serveCrashLastLogged.containsKey(signature) &&
                 serveCrashLastLogged.size >= MAX_SERVE_CRASH_SIGNATURES
             ) {
                 serveCrashLastLogged.minByOrNull { it.value }?.key?.let {
