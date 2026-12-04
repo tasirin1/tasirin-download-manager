@@ -2198,7 +2198,13 @@ class DownloadEngine(appContext: Context) {
         // konektivitas sudah turun — menahannya di sini tak mengubah
         // perilaku apa pun saat jaringan perangkat naik.
         val outageLocal = (isConnectError(message) || slowRejected) && !App.networkUp
-        if (allMirrors.isNotEmpty() && !outageLocal && (rangeRejected || slowRejected || isConnectError(message) ||
+        // Pindah mirror ikut memakai anggaran retry yang sama (issue
+        // #1612): tanpa gerbang ini, rantai mirror tak berbatas anggaran
+        // — maxRetries=0 pun tetap mencoba semua mirror, dan tiap switch
+        // dihitung di luar budget. Syaratnya sama dengan cabang retry di
+        // bawah (attempts <= maxRetries).
+        if (allMirrors.isNotEmpty() && !outageLocal && maxRetries > 0 && attempts <= maxRetries &&
+            (rangeRejected || slowRejected || isConnectError(message) ||
                 isHttpMirrorFailoverError(message))
         ) {
             val next = allMirrors.first()
@@ -2226,6 +2232,18 @@ class DownloadEngine(appContext: Context) {
                     bytesDownloaded = 0,
                     totalBytes = 0,
                     segments = emptyList(),
+                    // Counter retry TIDAK di-reset saat pindah mirror
+                    // (issue #1612): budget maxRetries pengguna adalah
+                    // SATU anggaran untuk origin + semua mirror — reset
+                    // tiap switch memberi tiap mirror jatah penuh lagi
+                    // (origin + 3 mirror ≈ 12 attempt + backoff sampai
+                    // 5 menit tiap attempt). Counter jalan terus DAN
+                    // switch digerbangi attempts <= maxRetries (sama
+                    // dengan cabang retry), jadi total attempt tetap
+                    // 1 + maxRetries apa pun jumlah mirrornya. Tampilan
+                    // ikut jujur (bagian dari #1623): retryCount memakai
+                    // hitungan attempt yang sama.
+                    retryCount = attempts,
                     speedBps = 0,
                     etaSeconds = 0,
                     // Etag host asal tak berlaku di host baru (issue
@@ -2235,7 +2253,6 @@ class DownloadEngine(appContext: Context) {
                     etag = ""
                 )
             }
-            retryAttempts.remove(id)
             // Jeda 1,5 dtk WAJIB didaftarkan sebagai token retry (issue
             // #1372): cabang ini berjalan di dalam job attempt yang gagal,
             // dan begitu handleFailure kembali, invokeOnCompletion langsung
