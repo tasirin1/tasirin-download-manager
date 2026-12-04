@@ -58,7 +58,12 @@ data class DownloadItem(
     // nyata antar-jeda mereset hitungan (lihat nextNetworkPauseCycles).
     val networkPauseCycles: Int = 0,
     val networkPauseBytes: Long = 0,
-    val totalBytesEstimated: Boolean = false
+    val totalBytesEstimated: Boolean = false,
+    // Terbit jatuh ke lokasi lain (#1643): folder yang diminta gagal
+    // dan berkas mendarat di kaskade berikutnya (lihat
+    // PublishResult.fellBack). Dicatat di item agar pengguna diberitahu
+    // lewat notifikasi selesai, bukan diam-diam.
+    val publishedToFallback: Boolean = false
 ) {
     val progressPercent: Int
         // Bila total asli tidak diketahui, persentase dihitung dari

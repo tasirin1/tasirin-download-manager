@@ -36,7 +36,14 @@ class FileSaver(context: Context) {
         // Penanda diisi organizeByType bila berkas sungguh berpindah folder:
         // perpindahan MediaStore tak mengubah contentUri maupun filePath,
         // jadi tanpa penanda ini pemanggil tak bisa tahu (issue #677).
-        val moved: Boolean = false
+        val moved: Boolean = false,
+        // Penanda jatuh ke lokasi lain (#1643): berkas terbit BUKAN di
+        // tujuan yang diminta (folder kustom/teks/MediaStore/publik
+        // gagal, kaskade jatuh ke langkah berikutnya). Perilaku #470
+        // tetap: unduhan tetap terbit, bukan gagal di garis finis —
+        // tetapi pengguna wajib diberitahu lewat item + notifikasi,
+        // bukan diam-diam.
+        val fellBack: Boolean = false
     )
 
     fun partialFile(fileName: String, segment: Int? = null): File {
@@ -156,7 +163,9 @@ class FileSaver(context: Context) {
         // seperti upload), bukan gagal di garis finis dengan pesan
         // folder tak valid.
         if (clean.startsWith("m:")) {
-            if (Build.VERSION.SDK_INT < 29) return publishToPublicDir(partial, fileName)
+            // Jatuh ke publik di API <29 (#1643): m: yang diminta tak bisa
+            // dipenuhi, sama seperti kompromi #470 di saveStream.
+            if (Build.VERSION.SDK_INT < 29) return publishToPublicDir(partial, fileName).copy(fellBack = true)
             val relative = clean.removePrefix("m:").trim().trim('/')
             // Validasi-ulang saat tulis (#1639): segmen `..` tersimpan
             // tak boleh lolos ke RELATIVE_PATH.
@@ -194,21 +203,38 @@ class FileSaver(context: Context) {
             }
             "internal" -> return publishToInternal(partial, fileName)
         }
+        // Kaskade tujuan (#1643): folder kustom -> folder teks ->
+        // MediaStore/publik. Tujuan yang DIMINTA adalah langkah pertama
+        // yang terkonfigurasi; hasil dari langkah berikutnya berarti
+        // tujuan itu gagal dan berkas mendarat di tempat lain — ditandai
+        // fellBack agar pengguna diberitahu. Perilaku #470 tetap: unduhan
+        // tetap terbit, bukan gagal di garis finis.
         val folderUri = customFolderUri()
+        var customFailed = false
         if (folderUri != null) {
             val result = publishToCustomFolder(partial, fileName, folderUri)
             if (result != null) return result
+            customFailed = true
         }
         val textFolder = StoragePrefs.getTextFolder(appContext)
+        var textFailed = false
         if (textFolder != null) {
             val result = publishToTextFolder(partial, fileName, textFolder)
-            if (result != null) return result
+            if (result != null) {
+                return result.copy(
+                    fellBack = publishCascadeFellBack(customFailed, false, result.fellBack)
+                )
+            }
+            textFailed = true
         }
-        return if (Build.VERSION.SDK_INT >= 29) {
+        val last = if (Build.VERSION.SDK_INT >= 29) {
             publishToMediaStore(partial, fileName)
         } else {
             publishToPublicDir(partial, fileName)
         }
+        return last.copy(
+            fellBack = publishCascadeFellBack(customFailed, textFailed, last.fellBack)
+        )
     }
 
     fun saveStream(
@@ -232,8 +258,11 @@ class FileSaver(context: Context) {
                     }
                     return saveToMediaStore(fileName, relative, writer)
                 }
-                writePublicDir(fileName, writer)?.let { return it }
-                return writeInternal(fileName, writer)
+                // Jatuh ke publik/internal di API <29 (#1643): m: yang
+                // diminta tak bisa dipenuhi (kompromi #470 yang sama
+                // seperti publishToPath di atas).
+                writePublicDir(fileName, writer)?.let { return it.copy(fellBack = true) }
+                return writeInternal(fileName, writer).copy(fellBack = true)
             }
             // Validasi-ulang saat tulis (#1639): folder tersimpan bisa
             // sudah diganti symlink ke luar root sesudah admission.
@@ -246,12 +275,19 @@ class FileSaver(context: Context) {
             "download" -> {
                 if (Build.VERSION.SDK_INT >= 29) return saveToMediaStore(fileName, null, writer)
                 writePublicDir(fileName, writer)?.let { return it }
-                return writeInternal(fileName, writer)
+                // Jatuh ke internal (#1643): Downloads yang diminta gagal.
+                return writeInternal(fileName, writer).copy(fellBack = true)
             }
         }
+        // Kaskade yang sama dengan publish() (#1643): folder kustom ->
+        // folder teks -> MediaStore/publik. Tujuan yang DIMINTA adalah
+        // langkah pertama yang terkonfigurasi.
+        var customFailed = false
         customFolderUri()?.let { uri ->
             writeCustomFolder(fileName, uri, writer)?.let { return it }
+            customFailed = true
         }
+        var textFailed = false
         StoragePrefs.getTextFolder(appContext)?.let { tf ->
             // Validasi-ulang saat tulis (#1639): folder teks di Settings
             // bisa menunjuk ke symlink — ikuti buta seperti dulu berarti
@@ -262,12 +298,21 @@ class FileSaver(context: Context) {
                 // Nama unik seperti cabang lain: impor upload jangan menimpa
                 // file senama yang sudah ada di folder teks.
                 return writePlainFileStaged(dir, fileName, writer)
+                    .copy(fellBack = publishCascadeFellBack(customFailed, false, false))
             }
+            textFailed = true
         }
         return if (Build.VERSION.SDK_INT >= 29) {
             saveToMediaStore(fileName, null, writer)
+                .copy(fellBack = publishCascadeFellBack(customFailed, textFailed, false))
         } else {
-            writePublicDir(fileName, writer) ?: writeInternal(fileName, writer)
+            val pub = writePublicDir(fileName, writer)
+            if (pub != null) {
+                pub.copy(fellBack = publishCascadeFellBack(customFailed, textFailed, false))
+            } else {
+                // Jatuh ke internal (#1643): publik yang diminta gagal.
+                writeInternal(fileName, writer).copy(fellBack = true)
+            }
         }
     }
 
@@ -1072,7 +1117,8 @@ class FileSaver(context: Context) {
             MediaLibrary.invalidateScanCache()
             return result
         }
-        return publishToInternal(partial, fileName)
+        // Jatuh ke internal (#1643): MediaStore yang diminta gagal.
+        return publishToInternal(partial, fileName).copy(fellBack = true)
     }
 
     @Suppress("DEPRECATION")
@@ -1086,7 +1132,8 @@ class FileSaver(context: Context) {
                     .getOrNull()?.let { return it }
             }
         }
-        return publishToInternal(partial, fileName)
+        // Jatuh ke internal (#1643): Downloads publik yang diminta gagal.
+        return publishToInternal(partial, fileName).copy(fellBack = true)
     }
 
     private fun publishToInternal(partial: File, fileName: String): PublishResult =
@@ -2000,6 +2047,16 @@ internal fun adaptiveTempsProtected(state: DownloadState): Boolean =
  *  (bug-99/port-temp-policy.py). */
 internal fun adaptiveTempsDisposable(state: DownloadState): Boolean =
     state == DownloadState.FAILED || state == DownloadState.CANCELLED
+
+/** Aturan kaskade publish (#1643), murni: berkas "jatuh" bila tujuan
+ *  terkonfigurasi mana pun gagal sebelum langkah berikutnya berhasil
+ *  ([customFailed]/[textFailed]), atau langkah terakhir sendiri jatuh
+ *  ke internal ([finalFellBack]). */
+internal fun publishCascadeFellBack(
+    customFailed: Boolean,
+    textFailed: Boolean,
+    finalFellBack: Boolean
+): Boolean = customFailed || textFailed || finalFellBack
 
 /** Batas ukuran sidecar checksum (#1641): pembaca (sidecarChecksum)
  *  dan pemindah (move) memakai SATU aturan ini — sidecar yang lebih

@@ -895,6 +895,7 @@ class DownloadEngine(appContext: Context) {
             filePath = published.filePath,
             nameIsCustom = true,
             autoResume = false,
+            publishedToFallback = published.fellBack,
             finishedAt = System.currentTimeMillis()
         )
         updateTransformed { cur -> ArrayList<DownloadItem>(cur.size + 1).apply { add(item); addAll(cur) } }
@@ -3663,6 +3664,7 @@ class DownloadEngine(appContext: Context) {
                 etaSeconds = 0,
                 progressPercentOverride = -1,
                 totalBytesEstimated = false,
+                publishedToFallback = published.fellBack,
                 finishedAt = System.currentTimeMillis()
             )
         }
@@ -3971,6 +3973,7 @@ class DownloadEngine(appContext: Context) {
                 // sudah terstempel probe (issue #573): monitor perubahan
                 // berbasis etag buta untuk item yang etag-nya terhapus.
                 etag = serverEtag.ifBlank { it.etag },
+                publishedToFallback = published.fellBack,
                 finishedAt = System.currentTimeMillis()
             )
         }
@@ -4265,6 +4268,7 @@ class DownloadEngine(appContext: Context) {
                 // Sama seperti runSingle (issue #573): headers null
                 // (probe HEAD segmen gagal) tak menghapus etag tersimpan.
                 etag = headers?.etag?.takeIf { e -> e.isNotBlank() } ?: it.etag,
+                publishedToFallback = published.fellBack,
                 finishedAt = System.currentTimeMillis()
             )
         }

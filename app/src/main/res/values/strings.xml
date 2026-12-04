@@ -253,6 +253,7 @@
         <item quantity="other">%d downloads completed</item>
     </plurals>
     <string name="notification_failed_title">Failed: %1$s</string>
+    <string name="notification_published_elsewhere">Published elsewhere, not the requested folder (%1$s)</string>
     <string name="notification_unknown_error">Unknown error</string>
     <string name="notification_service_running">Download service is running</string>
 

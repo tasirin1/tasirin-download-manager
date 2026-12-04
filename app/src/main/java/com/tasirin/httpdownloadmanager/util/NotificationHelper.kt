@@ -226,7 +226,17 @@ object NotificationHelper {
             context.getString(R.string.notification_failed_title, item.fileName)
         }
         val text = if (success) {
-            Formats.bytes(item.bytesDownloaded)
+            // Terbit jatuh ke lokasi lain (#1643): beri tahu pengguna —
+            // bukan sekadar ukuran — bahwa berkas tak mendarat di folder
+            // yang diminta. Lokasi aktual tetap tercatat di item.
+            if (item.publishedToFallback) {
+                context.getString(
+                    R.string.notification_published_elsewhere,
+                    Formats.bytes(item.bytesDownloaded)
+                )
+            } else {
+                Formats.bytes(item.bytesDownloaded)
+            }
         } else {
             item.error ?: context.getString(R.string.notification_unknown_error)
         }

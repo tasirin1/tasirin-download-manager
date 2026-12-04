@@ -40,7 +40,8 @@ class DownloadItemCodecTest {
         speedBps = 12_345,
         etaSeconds = 7,
         preferredHeight = 720,
-        totalBytesEstimated = true
+        totalBytesEstimated = true,
+        publishedToFallback = true
     )
 
     @Test
@@ -78,6 +79,13 @@ class DownloadItemCodecTest {
         val raw = "[{\"id\":\"1\",\"url\":\"https://a/x\",\"fileName\":\"x\",\"state\":\"PAUSED\",\"bytesDownloaded\":0,\"totalBytes\":0}]"
         val item = DownloadItemCodec.decode(raw, coerceActiveToPaused = false)[0]
         assertTrue(!item.totalBytesEstimated)
+    }
+
+    @Test
+    fun `decode - tanpa flag publishedToFallback = false (kompatibel data lama)`() {
+        val raw = "[{\"id\":\"1\",\"url\":\"https://a/x\",\"fileName\":\"x\",\"state\":\"PAUSED\",\"bytesDownloaded\":0,\"totalBytes\":0}]"
+        val item = DownloadItemCodec.decode(raw, coerceActiveToPaused = false)[0]
+        assertTrue(!item.publishedToFallback)
     }
 
     @Test
