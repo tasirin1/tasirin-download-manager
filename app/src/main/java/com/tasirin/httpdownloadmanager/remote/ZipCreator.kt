@@ -182,9 +182,20 @@ object ZipCreator {
             }
             var written = 0
             var skipped = 0
-            children.sortedWith(
-                Comparator { a, b -> a.name.compareTo(b.name, ignoreCase = true) }
-            ).forEach { child ->
+            // Enumerasi dibatasi anggaran (issue #1596): dulu listFiles +
+            // sortir atas SEMUA anak walau budget hampir habis — folder
+            // 200 ribu berkas mengalokasikan + menyortir semuanya di
+            // thread HTTP. Kini hanya sisa-anggaran terkecil yang diambil
+            // (seleksi heap, pola #993); sisanya dihitung terlewat (#884)
+            // tanpa pernah dikunjungi. Catatan: anak yang tak menulis
+            // entri (mis. symlink ke luar root) tak memakan budget —
+            // bila deretan awal penuh dengan anak seperti itu, ZIP bisa
+            // memuat lebih sedikit dari kode lama; arahnya fail-closed
+            // dan laporannya tetap jujur.
+            val take = (MAX_ZIP_ENTRIES - budget.count).coerceAtLeast(0)
+            val ordered = smallestChildren(children, take)
+            skipped += children.size - ordered.size
+            ordered.forEach { child ->
                 // Anak sesudah plafon tak pernah dikunjungi rekursi:
                 // hitung sebagai terlewat agar ekor budget tak hilang
                 // dari laporan (issue #884).
@@ -316,9 +327,14 @@ object ZipCreator {
                             zos.closeEntry()
                             dirWritten = 1
                         }
-                        children.sortedWith(
-                            Comparator { a, b -> a.name.compareTo(b.name, ignoreCase = true) }
-                        ).forEach { child ->
+                        // Enumerasi dibatasi anggaran (issue #1596):
+                        // sama seperti zipFile — hanya sisa-anggaran
+                        // terkecil yang diambil (seleksi heap); sisanya
+                        // dihitung terlewat (#884) tanpa dikunjungi.
+                        val take = (MAX_ZIP_ENTRIES - budget.count).coerceAtLeast(0)
+                        val ordered = smallestChildren(children, take)
+                        skippedItems += children.size - ordered.size
+                        ordered.forEach { child ->
                             // Anak sesudah plafon: terlewat, dihitung
                             // (issue #884); label kembali ke loop anak
                             // ini, bukan loop token.
@@ -482,6 +498,28 @@ object ZipCreator {
         if (c != 0) c else a.name.compareTo(b.name)
     }
 
+    /** Anak direktori terkecil menurut urutan nama (issue #1596):
+     *  seleksi heap terbatas (pola #993 di fase dangkal cap) — listFiles
+     *  + sortir penuh atas SEMUA anak membebani thread HTTP walau budget
+     *  entri sudah hampir habis. Hanya `limit` terkecil yang dipertahankan
+     *  (terurut); sisanya dihitung terlewat oleh pemanggil. Murni
+     *  (File polos) agar bisa di-unit-test. */
+    internal fun smallestChildren(children: Array<File>, limit: Int): List<File> {
+        if (limit <= 0) return emptyList()
+        if (children.size <= limit) return children.sortedWith(stampNameOrder)
+        val heap = java.util.PriorityQueue<File>(limit, stampNameOrder.reversed())
+        for (child in children) {
+            val top = heap.peek()
+            if (heap.size < limit) {
+                heap.add(child)
+            } else if (top != null && stampNameOrder.compare(child, top) < 0) {
+                heap.poll()
+                heap.add(child)
+            }
+        }
+        return heap.sortedWith(stampNameOrder)
+    }
+
     internal fun zipFsSourceStamp(root: File): String {
         if (root.isFile) return "f" + root.length() + ":" + root.lastModified()
         if (!root.isDirectory) return "none"
@@ -498,8 +536,13 @@ object ZipCreator {
             // Anak diurutkan lebih dulu (issue #980): listFiles tak
             // menjamin urutan dan lipatan hash peka-urutan — tanpa ini
             // cap folder yang diam bisa berdenyut antarpermintaan.
-            // Pola pengurutan yang sama dengan zipFile.
-            val children = dir.listFiles()?.sortedWith(stampNameOrder) ?: continue
+            // Pola pengurutan yang sama dengan zipFile. Enumerasi
+            // dibatasi anggaran (issue #1596): sortir penuh atas semua
+            // anak walau cap 8192 hampir habis diganti seleksi heap
+            // atas sisa-anggaran terkecil — lipatannya identik (kode
+            // lama berhenti melipat tepat di cap yang sama).
+            val stampTake = (ZIP_STAMP_MAX_ENTRIES - count).coerceAtLeast(0)
+            val children = dir.listFiles()?.let { smallestChildren(it, stampTake) } ?: continue
             for (child in children) {
                 if (count >= ZIP_STAMP_MAX_ENTRIES) {
                     truncated = true
@@ -511,6 +554,10 @@ object ZipCreator {
                 hash = zipStampFold(hash, child.lastModified().toString())
                 if (child.isDirectory) stack.add(child)
             }
+            // Cap tercapai tepat di akhir lipatan (issue #1596): tanpa ini
+            // putaran berikut memproses direktori terantre dengan take 0
+            // tanpa pernah menandai truncated.
+            if (count >= ZIP_STAMP_MAX_ENTRIES) truncated = true
         }
         if (truncated) {
             // Subpohon yang tak sempat dibuka tetap dilipat dangkal

@@ -159,6 +159,53 @@ class ZipCreatorTest {
     }
 
     @Test
+    fun `smallestChildren hanya mengambil terkecil menurut urutan nama`() {
+        // Issue #1596: seleksi heap terbatas — bukan sortir penuh.
+        val dir = temp.newFolder("sel")
+        val names = listOf("d.txt", "B.txt", "a.txt", "C.txt", "e.txt")
+        val files = names.map { java.io.File(dir, it).apply { writeText(it) } }.toTypedArray()
+        assertEquals(
+            listOf("a.txt", "B.txt"),
+            ZipCreator.smallestChildren(files, 2).map { it.name }
+        )
+        assertEquals(
+            listOf("a.txt", "B.txt", "C.txt", "d.txt", "e.txt"),
+            ZipCreator.smallestChildren(files, 99).map { it.name }
+        )
+        assertEquals(emptyList<java.io.File>(), ZipCreator.smallestChildren(files, 0))
+        assertEquals(emptyList<java.io.File>(), ZipCreator.smallestChildren(files, -3))
+    }
+
+    @Test
+    fun `zipFile dengan budget hampir habis hanya menulis sisa anggaran terkecil`() {
+        // Issue #1596: enumerasi dibatasi anggaran — ZIP berisi 2
+        // terkecil (f01, f02), sisanya terlewat; hasil sama seperti
+        // sortir-penuh kode lama, tanpa menyortir semua anak.
+        val root = temp.newFolder("cap")
+        (1..10).forEach { java.io.File(root, "f%02d.txt".format(it)).writeText("x$it") }
+        val budget = ZipCreator.ZipBudget(ZipCreator.MAX_ZIP_ENTRIES - 2)
+        var reported: Pair<Int, Int>? = null
+        val bytes = ByteArrayOutputStream().use { raw ->
+            ZipOutputStream(raw).use { zip ->
+                reported = ZipCreator.zipFile(zip, root, "", budget = budget) { true }
+            }
+            raw.toByteArray()
+        }
+        assertEquals(2 to 8, reported)
+        val names = mutableListOf<String>()
+        ByteArrayInputStream(bytes).use { input ->
+            ZipInputStream(input).use { zip ->
+                while (true) {
+                    val entry: ZipEntry = zip.nextEntry ?: break
+                    names.add(entry.name)
+                    zip.closeEntry()
+                }
+            }
+        }
+        assertEquals(listOf("cap/f01.txt", "cap/f02.txt"), names)
+    }
+
+    @Test
     fun `entry path blocks traversal separators and control chars`() {
         assertEquals("folder/file.txt", ZipCreator.safeEntryPath("../folder/..\\file.txt"))
         assertEquals("file.txt", ZipCreator.safeEntryPath("/../../file.txt"))
