@@ -137,6 +137,49 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `blocked redirect host covers hex and long ipv4-mapped loopback`() {
+        // #1636: bentuk heks/panjang mapped/compatible tak boleh hanya
+        // bertumpu pada InetAddress.isLoopbackAddress (DUGAAN: perilaku
+        // itu tak dijamin terdokumentasi di semua JVM/Android).
+        // Mapped heks (127.0.0.1 = 7f00:0001).
+        assertTrue(isBlockedRedirectHost("::ffff:7f00:1"))
+        assertTrue(isBlockedRedirectHost("[::ffff:7f00:1]"))
+        assertTrue(isBlockedRedirectHost("::ffff:7f00:0001"))
+        assertTrue(isBlockedRedirectHost("::FFFF:7F00:1"))
+        assertNull(redirectTarget("https://example.com/a", "http://[::ffff:7f00:1]/x"))
+        // Mapped bentuk penuh + dotted.
+        assertTrue(isBlockedRedirectHost("0:0:0:0:0:ffff:127.0.0.1"))
+        assertTrue(isBlockedRedirectHost("[0:0:0:0:0:ffff:127.0.0.1]"))
+        assertTrue(isBlockedRedirectHost("0:0:0:0:0:ffff:7f00:1"))
+        // Mapped metadata / link-local.
+        assertTrue(isBlockedRedirectHost("::ffff:a9fe:a9fe"))
+        assertTrue(isBlockedRedirectHost("::ffff:169.254.169.254"))
+        // Compatible (::/96) berbahaya.
+        assertTrue(isBlockedRedirectHost("::127.0.0.1"))
+        assertTrue(isBlockedRedirectHost("::7f00:1"))
+        // Bukan loopback: mapped publik/LAN dan compatible publik lolos.
+        assertFalse(isBlockedRedirectHost("::ffff:808:808"))
+        assertFalse(isBlockedRedirectHost("::ffff:8.8.8.8"))
+        assertFalse(isBlockedRedirectHost("::808:808"))
+        // Bentuk penuh ::1 tetap ditolak (jalur getByName).
+        assertTrue(isBlockedRedirectHost("0:0:0:0:0:0:0:1"))
+        // Helper murni: nilai IPv4 tertanam.
+        assertEquals(0x7f000001, ipv4MappedOf("::ffff:7f00:1"))
+        assertEquals(0x7f000001, ipv4MappedOf("0:0:0:0:0:ffff:127.0.0.1"))
+        assertNull(ipv4MappedOf("2001:db8::1"))
+        assertNull(ipv4MappedOf("::1"))
+        assertNull(ipv4MappedOf("::ffff:7f00:1:2"))
+        assertEquals(0x7f000001, ipv4CompatibleOf("::7f00:1"))
+        assertEquals(1, ipv4CompatibleOf("::1"))
+        assertNull(ipv4CompatibleOf("::ffff:7f00:1"))
+        assertTrue(isDangerousEmbeddedIpv4(0x7f000001))
+        assertTrue(isDangerousEmbeddedIpv4((169 shl 24) or (254 shl 16) or (169 shl 8) or 254))
+        assertTrue(isDangerousEmbeddedIpv4(0))
+        assertFalse(isDangerousEmbeddedIpv4(0x08080808))
+        assertFalse(isDangerousEmbeddedIpv4((192 shl 24) or (168 shl 16) or (1 shl 8) or 1))
+    }
+
+    @Test
     fun `ip literal helper membedakan nama vs literal`() {
         assertTrue(isIpLiteral("127.0.0.1"))
         assertTrue(isIpLiteral("127.1"))

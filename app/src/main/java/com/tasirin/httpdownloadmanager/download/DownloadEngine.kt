@@ -5892,6 +5892,18 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
     // Link-local (fe80::/10) SENGAJA lolos seperti LAN IPv4 — hanya loopback
     // dan unspecified yang ditolak.
     if (numeric.contains(':') && IPV6_LITERAL_RE.matches(numeric)) {
+        // IPv4-mapped/compatible bentuk heks/panjang (#1636): urai
+        // deterministik dulu — jangan hanya bertumpu pada
+        // InetAddress.isLoopbackAddress di bawah, yang tak dijamin
+        // mengenali alamat mapped sebagai loopback di semua
+        // JVM/Android. Mapped yang tak berbahaya diputus di sini
+        // (ia tak lebih dari IPv4 itu sendiri: publik/LAN lolos
+        // seperti biasa); compatible yang tak berbahaya jatuh ke
+        // getByName agar bentuk penuh ::1 tetap tertangkap.
+        val mapped = ipv4MappedOf(numeric)
+        if (mapped != null) return isDangerousEmbeddedIpv4(mapped)
+        val compatible = ipv4CompatibleOf(numeric)
+        if (compatible != null && isDangerousEmbeddedIpv4(compatible)) return true
         val addr = runCatching { java.net.InetAddress.getByName(numeric) }.getOrNull()
         if (addr != null && (addr.isLoopbackAddress || addr.isAnyLocalAddress)) return true
     }
@@ -5984,6 +5996,86 @@ internal fun parseIpv4Part(part: String): Int? {
 internal val IPV6_LITERAL_RE = Regex(
     "^([0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F:.]{0,45}$|^::[0-9a-fA-F:.]{0,45}$"
 )
+
+/** Urai literal IPv6 menjadi 8 grup 16-bit; null bila tak valid.
+ *  Menangani kompresi "::" dan ekor dotted-quad (IPv4-embedded).
+ *  Murni. */
+internal fun expandIpv6Groups(ipv6: String): List<Int>? {
+    val s = ipv6.trim()
+    if (s.isEmpty()) return null
+    // Pisahkan ekor dotted-quad bila ada (mis. ::ffff:127.0.0.1).
+    var dottedGroups: List<Int>? = null
+    var head = s
+    val lastColon = s.lastIndexOf(':')
+    val tail = if (lastColon >= 0) s.substring(lastColon + 1) else s
+    if ('.' in tail) {
+        val octets = tail.split('.')
+        if (octets.size != 4) return null
+        val vals = octets.map { parseIpv4Part(it) ?: return null }
+        if (vals.any { it !in 0..255 }) return null
+        dottedGroups = listOf((vals[0] shl 8) or vals[1], (vals[2] shl 8) or vals[3])
+        head = s.substring(0, lastColon)
+        // Quad langsung sesudah "::" (mis. "::127.0.0.1"): satu titik
+        // dua dari "::" ikut terpotong — kembalikan.
+        if (head.endsWith(':')) head += ":"
+    }
+    val doubleColon = head.contains("::")
+    if (doubleColon && head.indexOf("::") != head.lastIndexOf("::")) return null
+    fun parseGroups(seg: String): List<Int>? {
+        if (seg.isEmpty()) return emptyList()
+        return seg.split(':').map { g ->
+            if (g.isEmpty() || g.length > 4 ||
+                !g.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+            ) return null
+            g.toInt(16)
+        }
+    }
+    val totalGroups = 8 - (dottedGroups?.size ?: 0)
+    val groups: List<Int> = if (!doubleColon) {
+        val g = parseGroups(head) ?: return null
+        if (g.size != totalGroups) return null
+        g
+    } else {
+        val parts = head.split("::")
+        val left = parseGroups(parts[0]) ?: return null
+        val right = parseGroups(parts[1]) ?: return null
+        val missing = totalGroups - left.size - right.size
+        if (missing < 1) return null // "::" wajib mengembang >= 1 grup
+        left + List(missing) { 0 } + right
+    }
+    return groups + (dottedGroups ?: emptyList())
+}
+
+/** IPv4 tertanam dalam literal IPv6 bentuk mapped (::ffff:a.b.c.d),
+ *  sebagai Int 32-bit (network order); null bila bukan bentuk mapped.
+ *  Bentuk heks/panjang (::ffff:7f00:1, 0:0:0:0:0:ffff:127.0.0.1) diurai
+ *  deterministik di sini (#1636) — jangan bertumpu pada
+ *  InetAddress.isLoopbackAddress yang tak dijamin mengenali alamat
+ *  mapped sebagai loopback di semua JVM/Android. Murni. */
+internal fun ipv4MappedOf(ipv6: String): Int? {
+    val groups = expandIpv6Groups(ipv6) ?: return null
+    if (!groups.subList(0, 5).all { it == 0 } || groups[5] != 0xFFFF) return null
+    return (groups[6] shl 16) or groups[7]
+}
+
+/** IPv4 tertanam dalam literal IPv6 bentuk compatible (::a.b.c.d),
+ *  sebagai Int 32-bit; null bila bukan bentuk compatible. Murni. */
+internal fun ipv4CompatibleOf(ipv6: String): Int? {
+    val groups = expandIpv6Groups(ipv6) ?: return null
+    if (!groups.subList(0, 6).all { it == 0 }) return null
+    return (groups[6] shl 16) or groups[7]
+}
+
+/** True bila IPv4 32-bit adalah loopback/unspecified/link-local yang
+ *  wajib ditolak (aturan yang sama dengan cabang IPv4 dotted).
+ *  Murni. */
+internal fun isDangerousEmbeddedIpv4(v: Int): Boolean {
+    val first = (v ushr 24) and 0xFF
+    if (first == 127) return true
+    if (v == 0) return true
+    if (first == 169 && ((v ushr 16) and 0xFF) == 254) return true
+    return false
+}
 
 
 /**
