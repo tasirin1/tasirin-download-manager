@@ -32,7 +32,16 @@ internal fun streamMedia(
     val encodedName = URLEncoder
         .encode(name.take(180), "UTF-8")
         .replace("+", "%20")
-    val disposition = if (download) {
+    // Issue #1684 (stored XSS, keputusan pemilik: paksa download):
+    // berkas .html yang diunduh di-serve inline sebagai text/html di
+    // origin server remote — skrip di dalamnya berjalan dengan hak
+    // origin itu (bisa memanggil API remote: unduh, hapus, ubah PIN).
+    // text/html SELALU attachment, apa pun nilai flag download dari
+    // pemanggil (mis. /file/ tanpa ?dl=1). MIME lain yang inline
+    // (video/gambar/teks) tetap inline karena tak mengeksekusi skrip
+    // di origin ini.
+    val forceAttachment = mime.equals("text/html", ignoreCase = true)
+    val disposition = if (download || forceAttachment) {
         "attachment; filename=\"$fallbackName\"; filename*=UTF-8''$encodedName"
     } else {
         "inline; filename=\"$fallbackName\"; filename*=UTF-8''$encodedName"

@@ -26,6 +26,51 @@ class MediaStreamTest {
     }
 
     @Test
+    fun streamMedia_htmlSelaluAttachmentWalauDownloadFalse() {
+        // Issue #1684 + T7 (stored XSS, keputusan pemilik: paksa
+        // download): /file/ tanpa ?dl=1 (download=false) dulu meng-serve
+        // .html inline sebagai text/html di origin remote — skrip di
+        // dalamnya berjalan dengan hak origin itu.
+        ByteArrayInputStream(ByteArray(25)).use { input ->
+            val response = streamMedia(
+                name = "x.html",
+                mime = "text/html",
+                input = input,
+                total = 25L,
+                rangeHeader = null,
+                download = false
+            )
+            val header = response.getHeader("Content-Disposition")
+            assertTrue(header!!.startsWith("attachment;"))
+        }
+        // Varian huruf besar MIME ikut dipaksa (pemanggil lain bisa
+        // mengoper "Text/HTML").
+        ByteArrayInputStream(ByteArray(25)).use { input ->
+            val response = streamMedia(
+                name = "x.html",
+                mime = "Text/HTML",
+                input = input,
+                total = 25L,
+                rangeHeader = null,
+                download = false
+            )
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("attachment;"))
+        }
+        // Bukan over-broad: video tanpa download tetap inline.
+        ByteArrayInputStream(ByteArray(4)).use { input ->
+            val response = streamMedia(
+                name = "film.mp4",
+                mime = "video/mp4",
+                input = input,
+                total = 4L,
+                rangeHeader = null,
+                download = false
+            )
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("inline;"))
+        }
+    }
+
+    @Test
     fun zipRangeStartOf_unitTidakPekaHuruf() {
         // Issue #1417: ekspektasi dibuktikan port-1417.py (port 1:1).
         assertEquals(-1L, zipRangeStartOf(null))
