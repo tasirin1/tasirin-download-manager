@@ -615,6 +615,37 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `stripExtractCredentials - header kredensial nonstandar ikut dibuang`() {
+        // Issue #1564; nilai harapan dibuktikan port Python 1:1
+        // (audit-dm-20261204/port-1564.py).
+        val stripped = SocialMediaExtractor.stripExtractCredentials(
+            mapOf(
+                "Cookie" to "a", "Authorization" to "b", "Proxy-Authorization" to "c",
+                "X-Api-Key" to "k", "X-Auth-Token" to "t", "X-Session-Id" to "s",
+                "X-Secret" to "x", "Api-Token" to "y", "X-Password" to "z",
+                "x-api-KEY" to "k2", "AUTHORIZATION" to "b2"
+            )
+        )
+        assertTrue(stripped.isEmpty())
+        // Header standar yang dibutuhkan fetch/hotlink dipertahankan.
+        val kept = SocialMediaExtractor.stripExtractCredentials(
+            mapOf(
+                "User-Agent" to "UA", "Accept" to "*/*", "Accept-Language" to "en",
+                "Accept-Encoding" to "gzip", "Range" to "bytes=0-", "X-Custom" to "1",
+                "X-Goog-Visitor-Id" to "v"
+            )
+        )
+        assertEquals(7, kept.size)
+        assertEquals("UA", kept["User-Agent"])
+        assertEquals("v", kept["X-Goog-Visitor-Id"])
+        // Referer tetap diturunkan ke origin, bukan dibuang.
+        val ref = SocialMediaExtractor.stripExtractCredentials(
+            mapOf("Referer" to "https://a.com:8443/watch")
+        )
+        assertEquals("https://a.com:8443/", ref["Referer"])
+    }
+
+    @Test
     fun `isExtractRedirectAllowed - hanya http dan bukan loopback`() {
         assertTrue(SocialMediaExtractor.isExtractRedirectAllowed("https://cdn.example.com/v.mp4"))
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("http://127.0.0.1:8080/api/snapshot"))

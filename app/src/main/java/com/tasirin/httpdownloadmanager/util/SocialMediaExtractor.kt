@@ -2871,12 +2871,28 @@ object SocialMediaExtractor {
         } catch (_: Exception) { false }
     }
 
-    private fun stripExtractCredentials(headers: Map<String, String>): Map<String, String> {
-        var out = headers.filterKeys { k ->
-            !k.equals("Cookie", ignoreCase = true) &&
-                !k.equals("Authorization", ignoreCase = true) &&
-                !k.equals("Proxy-Authorization", ignoreCase = true)
-        }
+    /** Nama header yang berbau kredensial (issue #1564): tiga nama pasti
+     *  lama + pola nonstandar yang ditempel pengguna lewat parseUserHeaders
+     *  (X-Api-Key, X-Auth-Token, dst). Header standar yang dibutuhkan
+     *  fetch/cek hotlink dikecualikan lebih dulu agar tak ikut terbuang
+     *  hanya karena namanya kebetulan memuat pola. Murni. */
+    internal fun isExtractCredentialHeader(name: String): Boolean {
+        val n = name.lowercase(Locale.ROOT)
+        if (n in EXTRACT_HEADER_KEEP) return false
+        if (n == "cookie" || n == "authorization" || n == "proxy-authorization") return true
+        return EXTRACT_CREDENTIAL_HEADER_PARTS.any { n.contains(it) }
+    }
+
+    private val EXTRACT_HEADER_KEEP = setOf(
+        "user-agent", "accept", "accept-language", "accept-encoding", "range", "referer"
+    )
+    private val EXTRACT_CREDENTIAL_HEADER_PARTS = listOf(
+        "key", "token", "auth", "secret", "session", "password"
+    )
+
+    // internal agar bisa di-unit-test (issue #1564).
+    internal fun stripExtractCredentials(headers: Map<String, String>): Map<String, String> {
+        var out = headers.filterKeys { k -> !isExtractCredentialHeader(k) }
         // Referer lintas-host: turunkan ke origin saja (seperti browser
         // strict-origin-when-cross-origin) — URL watch penuh tak bocor ke
         // pihak ketiga, tapi cek hotlink berbasis origin/host tetap lolos.
