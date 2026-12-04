@@ -10,6 +10,44 @@ set -e
 # versi lama memasang core.hooksPath lebih dulu lalu chmod gagal
 # 'No such file' tanpa petunjuk dan repo tertinggal setengah terpasang.
 cd "$(git rev-parse --show-toplevel)"
+# Verifikasi ISI kait sebelum apa pun dipasang (issue #1713): dulu
+# installer hanya menjalankan --self-test tiap kait, yang semata
+# memeriksa keberadaan skrip target — kait yang terpotong, tertukar,
+# atau disusupi muatan lain tetap dilaporkan "terpasang dan TERBUKTI".
+# Hash SHA-256 tiap kait dipin di sini (jangkar kepercayaan di luar
+# berkas kait itu sendiri — kait tak bisa memverifikasi dirinya
+# sendiri). Bila isi kait berubah secara sah, perbarui pin di bawah
+# pada commit yang sama (tampilkan hash baru lewat `sha256sum
+# .githooks/pre-commit .githooks/pre-push`); perubahan pin tanpa
+# perubahan kait adalah sinyal untuk meninjau diff kait itu dulu.
+# Gagal verifikasi = pemasangan GAGAL sebelum core.hooksPath diubah.
+PIN_PRE_COMMIT="bb918a3d0e882aab400d2d4c4395be9422b3c37137fd1739e3308a9987227a79"
+PIN_PRE_PUSH="eb22271ef1755f43617e70f2a0431bbb1de4dbab1699c684173b1c153fcef85d"
+if command -v sha256sum >/dev/null 2>&1; then
+    SHA256="sha256sum"
+elif command -v shasum >/dev/null 2>&1; then
+    SHA256="shasum -a 256"
+else
+    echo "GAGAL: sha256sum/shasum tak ditemukan — isi kait tak bisa diverifikasi (fail-closed)"
+    exit 1
+fi
+ACT_PRE_COMMIT=$($SHA256 .githooks/pre-commit | awk '{print $1}')
+ACT_PRE_PUSH=$($SHA256 .githooks/pre-push | awk '{print $1}')
+if [ "$ACT_PRE_COMMIT" != "$PIN_PRE_COMMIT" ]; then
+    echo "GAGAL: isi .githooks/pre-commit tidak cocok dengan pin di tools/pasang-hook.sh"
+    echo "  pin: $PIN_PRE_COMMIT"
+    echo "  aktual: $ACT_PRE_COMMIT"
+    echo "  Bila perubahan kait ini sah, perbarui pin pada commit yang sama; bila tidak, tinjau 'git diff .githooks/pre-commit' dulu."
+    exit 1
+fi
+if [ "$ACT_PRE_PUSH" != "$PIN_PRE_PUSH" ]; then
+    echo "GAGAL: isi .githooks/pre-push tidak cocok dengan pin di tools/pasang-hook.sh"
+    echo "  pin: $PIN_PRE_PUSH"
+    echo "  aktual: $ACT_PRE_PUSH"
+    echo "  Bila perubahan kait ini sah, perbarui pin pada commit yang sama; bila tidak, tinjau 'git diff .githooks/pre-push' dulu."
+    exit 1
+fi
+echo "Isi kait terverifikasi cocok dengan pin (pre-commit + pre-push)."
 git config core.hooksPath .githooks
 LEGACY=".git/hooks/pre-push"
 if [ -f "$LEGACY" ] && grep -q "dipasang tools/pasang-hook.sh" "$LEGACY"; then
