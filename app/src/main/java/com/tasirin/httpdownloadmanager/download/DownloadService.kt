@@ -170,8 +170,16 @@ class DownloadService : Service() {
                             it.state == DownloadState.DOWNLOADING ||
                                 it.state == DownloadState.PENDING
                         }
-                        if (!freshActive && !isServerActive()) return@runCatching
-                        NotificationHelper.updateNotification(this@DownloadService, items, serverActive)
+                        // Isi notifikasi juga dari keadaan segar
+                        // (issue #1561): memposting komposisi snapshot
+                        // emisi di sini membuat notifikasi menampilkan
+                        // item yang baru saja selesai/mulai secara keliru
+                        // sampai emisi berikutnya.
+                        val freshServerActive = isServerActive()
+                        if (!freshActive && !freshServerActive) return@runCatching
+                        NotificationHelper.updateNotification(
+                            this@DownloadService, freshItems, freshServerActive
+                        )
                     }
                 }
             }
