@@ -311,6 +311,19 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - pesan error raksasa dipangkas ke plafon saat load`() {
+        // Issue #1675: error 2000 char dari blob lama tak boleh
+        // ter-encode ulang utuh selamanya.
+        val longError = "x".repeat(2000)
+        val item = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"FAILED","error":"$longError"}]"""
+        )[0]
+        assertEquals(DownloadItemCodec.MAX_ERROR_CHARS, item.error?.length)
+        val reencoded = DownloadItemCodec.decode(DownloadItemCodec.encode(listOf(item)))[0]
+        assertEquals(DownloadItemCodec.MAX_ERROR_CHARS, reencoded.error?.length)
+    }
+
+    @Test
     fun `decode - rencana segmen wajib menutup total, underrun dan overrun dibuang`() {
         // Issue #1674: total 200 — rencana yang berhenti di 99 (underrun)
         // atau melampaui 199 (overrun) bukan partisi [0,total) dan dibuang

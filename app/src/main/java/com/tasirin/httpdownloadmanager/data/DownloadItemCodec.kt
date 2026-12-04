@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import com.tasirin.httpdownloadmanager.util.FileNames
 
 /** Serialisasi daftar unduhan ke/dari JSON — murni JVM (tanpa Android),
  *  supaya roundtrip bisa diuji unit di CI. Format JSON identik dengan versi
@@ -16,6 +17,16 @@ object DownloadItemCodec {
 
     // Plafon kelayakan byte progres tersimpan (issue #1058): 2^40.
     private const val MAX_PLAUSIBLE_PROGRESS_BYTES = 1L shl 40
+
+    // Plafon panjang pesan error tersimpan (issue #1675): handleFailure
+    // dulu menyimpan pesan exception APA ADANYA ke item.error dan codec
+    // menulisnya verbatim ke blob JSON antrean — server nakal bisa
+    // membalas Content-Range malformed puluhan KB yang lalu tersimpan
+    // utuh dan ditulis ulang tiap save (termasuk flush sinkron di main
+    // thread). 500 char jauh di atas pesan terpanjang buatan aplikasi
+    // (~160 char untuk checksum mismatch) tapi membatasi gembung blob;
+    // pemangkasan sadar-surrogate lewat FileNames.take.
+    const val MAX_ERROR_CHARS = 500
 
     // Nilai progres blob utama di luar 0..plafon pasti korup (issue
     // #1095, menyelaraskan parseItem dengan overlayProgress #1058):
@@ -162,7 +173,11 @@ object DownloadItemCodec {
                 state = state,
                 bytesDownloaded = plausibleProgress(o.optLong("bytesDownloaded", 0)),
                 totalBytes = totalBytes,
-                error = o.optString("error").ifEmpty { null },
+                // Pesan error raksasa dari blob lama dipangkas saat decode
+                // (issue #1675): tanpa ini nilai yang pernah tersimpan
+                // utuh sebelum plafon ikut ter-encode ulang selamanya.
+                error = o.optString("error").ifEmpty { null }
+                    ?.let { FileNames.take(it, MAX_ERROR_CHARS) },
                 contentUri = o.optString("contentUri").ifEmpty { null },
                 filePath = o.optString("filePath").ifEmpty { null },
                 // Blob tanpa addedAt / bernilai tak positif (korup atau

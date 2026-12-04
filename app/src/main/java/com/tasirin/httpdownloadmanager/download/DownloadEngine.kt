@@ -10,6 +10,7 @@ import androidx.core.content.edit
 import androidx.core.net.toUri
 import com.tasirin.httpdownloadmanager.App
 import com.tasirin.httpdownloadmanager.data.DownloadItem
+import com.tasirin.httpdownloadmanager.data.DownloadItemCodec
 import com.tasirin.httpdownloadmanager.data.DownloadRepository
 import com.tasirin.httpdownloadmanager.data.DownloadSegment
 import com.tasirin.httpdownloadmanager.data.DownloadState
@@ -2386,8 +2387,11 @@ class DownloadEngine(appContext: Context) {
         // absolut (issue #1658): sensor SEBELUM disimpan ke kolom error
         // maupun ditulis ke log. Klasifikasi di atas sudah selesai
         // memakai pesan mentah; redaksi tak mengubah frasa
-        // klasifikasinya ("HTTP 403", "HTTP 416", ...).
-        val safeMessage = message?.let { ServerSecurity.redactLogTextForExport(it) }
+        // klasifikasinya ("HTTP 403", "HTTP 416", ...). Pesan juga
+        // dipangkas ke plafon codec (issue #1675): header server
+        // malformed bisa sepanjang puluhan KB dan dulu tersimpan utuh
+        // di prefs + tampil di UI/log.
+        val safeMessage = cappedErrorMessage(message)
         if (ytSignatureBlocked) {
             retryAttempts.remove(id)
             App.logEvent(
@@ -5335,6 +5339,18 @@ class DownloadEngine(appContext: Context) {
  *  melebihi ujung yang diminta. Murni agar bisa di-unit-test. */
 internal fun isSegmentEndAllowed(returnedEnd: Long?, requestedEnd: Long): Boolean =
     returnedEnd == null || returnedEnd <= requestedEnd
+
+/** Pesan error yang layak disimpan ke kolom error / prefs / log
+ *  (issue #1675): sensor dulu (#1658), lalu pangkas ke plafon codec —
+ *  urutan penting, redaksi bisa sedikit mengubah panjang. Null tetap
+ *  null. Murni agar bisa di-unit-test. */
+internal fun cappedErrorMessage(message: String?): String? =
+    message?.let {
+        FileNames.take(
+            ServerSecurity.redactLogTextForExport(it),
+            DownloadItemCodec.MAX_ERROR_CHARS
+        )
+    }
 
 /** True bila penghapusan massal/per-item boleh menyatakan antrean kosong
  *  dengan menimpa blob via clearAll (issue #1673): hanya bila ada yang
