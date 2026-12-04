@@ -15,6 +15,7 @@ import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.download.buangSufiksEkstensi
 import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.BufferedOutputStream
 import java.io.FilterOutputStream
@@ -315,7 +316,11 @@ class FileSaver(context: Context) {
             if (!staging.renameTo(target)) {
                 try {
                     staging.inputStream().use { ins ->
-                        target.outputStream().use { out -> ins.copyTo(out, IO_BUF) }
+                        // Salinan jalan terakhir (#1640): buka TANPA
+                        // mengikuti symlink — tautan yang ditanam di
+                        // antara delete() dan bukaan di atas ditolak,
+                        // bukan diikuti ke luar direktori tujuan.
+                        openNoFollowOutput(target).use { out -> ins.copyTo(out, IO_BUF) }
                     }
                     runCatching { staging.delete() }
                 } catch (e: Exception) {
@@ -1127,8 +1132,9 @@ class FileSaver(context: Context) {
                             completed = true
                         } else {
                             // Jalan terakhir (lihat KDoc): rename pun
-                            // ditolak sesudah klaim dihapus.
-                            target.outputStream().use { out -> staging.inputStream().use { it.copyTo(out, IO_BUF) } }
+                            // ditolak sesudah klaim dihapus. Buka TANPA
+                            // mengikuti symlink (#1640).
+                            openNoFollowOutput(target).use { out -> staging.inputStream().use { it.copyTo(out, IO_BUF) } }
                             completed = true
                         }
                     } finally {
@@ -1150,7 +1156,8 @@ class FileSaver(context: Context) {
                         if (staging.renameTo(target)) {
                             completed = true
                         } else {
-                            target.outputStream().use { out -> staging.inputStream().use { it.copyTo(out, IO_BUF) } }
+                            // Buka TANPA mengikuti symlink (#1640).
+                            openNoFollowOutput(target).use { out -> staging.inputStream().use { it.copyTo(out, IO_BUF) } }
                             completed = true
                         }
                     }
@@ -1862,6 +1869,33 @@ internal fun statFsDirForFolderPath(folderPath: String): java.io.File? {
     var cur: java.io.File? = dir
     while (cur != null && !cur.exists()) cur = cur.parentFile
     return cur?.takeIf { it.isDirectory }
+}
+
+/** Buka output stream ke berkas final yang BARU SAJA dikosongkan,
+ *  tanpa mengikuti symlink (#1640): `open(O_CREAT|O_EXCL|O_WRONLY|
+ *  O_NOFOLLOW)` atomik — symlink yang ditanam di antara `delete()`
+ *  dan pembukaan (jendela TOCTOU salinan fallback) membuat open GAGAL
+ *  alih-alih menulis mengikuti tautan ke luar direktori tujuan.
+ *  `FileOutputStream` polos mengikuti symlink. Mode 0644 seperti
+ *  berkas klaim createNewFile. `android.system.Os` tersedia sejak
+ *  API 21 (minSdk 23); `Files.newOutputStream` butuh API 26.
+ *  Murni JVM agar bisa di-unit-test (tanpa Context). */
+internal fun openNoFollowOutput(target: File): OutputStream {
+    val fd = try {
+        android.system.Os.open(
+            target.absolutePath,
+            android.system.OsConstants.O_CREAT or
+                android.system.OsConstants.O_EXCL or
+                android.system.OsConstants.O_WRONLY or
+                android.system.OsConstants.O_NOFOLLOW,
+            420 /* 0644 */
+        )
+    } catch (e: Exception) {
+        throw IOException(
+            "Refusing to open ${target.absolutePath} (may be a planted symlink)", e
+        )
+    }
+    return FileOutputStream(fd)
 }
 
 /** folderPath item -> direktori File persisnya: prefiks `f:` dibuang,
