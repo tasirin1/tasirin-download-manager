@@ -1773,8 +1773,10 @@ class DownloadEngine(appContext: Context) {
         // bagus sampai penerus terbukti terbit DAN lolos checksum. Bila
         // path-nya berkas biasa, berkas itu digeser ke nama cadangan
         // (nama tujuan bebas, byte utuh); publish yang melempar di sini
-        // memulihkan cadangan sendiri. Pendahulu murni URI MediaStore
-        // (tanpa path) tidak bisa digeser, jadi tetap dihapus di muka.
+        // memulihkan cadangan sendiri. Bila geser cadangan GAGAL, publish
+        // DIBATALKAN (issue #1615) — jangan hapus pendahulu tanpa
+        // cadangan. Pendahulu murni URI MediaStore (tanpa path) tidak
+        // bisa digeser, jadi tetap dihapus di muka.
         val predecessor = item.replacesItemId.takeIf { it.isNotEmpty() }
             ?.let { pid -> _items.value.find { it.id == pid } }
         var backup: File? = null
@@ -1801,32 +1803,37 @@ class DownloadEngine(appContext: Context) {
                     ) {
                         backup = aside
                         stale = staleFile
-                    } else {
+                    } else if (runCatching { predFile.renameTo(aside) }
+                            .getOrDefault(false)
+                    ) {
                         // Geser .stale gagal (kasus IO eksotik): kembali ke
                         // perilaku lama agar alur tetap satu cadangan.
-                        runCatching { aside.delete() }
-                        if (runCatching { predFile.renameTo(aside) }
-                                .getOrDefault(false)
-                        ) {
-                            backup = aside
-                        }
+                        // renameTo menimpa aside secara atomik, jadi aside
+                        // lama TIDAK dihapus dulu (issue #1615): bila
+                        // rename ini ikut gagal, byte ASLI di aside lama
+                        // tetap utuh dan publish dibatalkan di bawah.
+                        backup = aside
                     }
                 } else if (runCatching { predFile.renameTo(aside) }
                         .getOrDefault(false)
                 ) {
                     backup = aside
                 }
-            }
-            val b = backup
-            if (b == null) {
-                deletePublished(
-                    FileSaver.PublishResult(
-                        contentUri = predecessor.contentUri,
-                        filePath = predecessor.filePath,
-                        fileName = predecessor.fileName
+                val b = backup
+                if (b == null) {
+                    // Cadangan gagal diamankan (berkas terkunci / FS
+                    // read-only sesaat) dan tak ada .replaced lama:
+                    // JANGAN hapus pendahulu di muka (issue #1615).
+                    // Tanpa cadangan, publish yang kemudian gagal (disk
+                    // penuh) akan menghilangkan satu-satunya salinan
+                    // bagus — dan catch publish hanya memulihkan bila
+                    // backup != null. Batalkan publish; partial penerus
+                    // tetap tersimpan (desain #1434) untuk percobaan
+                    // ulang saat kunci lepas.
+                    throw IOException(
+                        "Cannot back up predecessor before publish: ${predecessor.fileName}"
                     )
-                )
-            } else {
+                }
                 // Entri pendahulu + berkas cadangan DIPARKIR sekarang —
                 // SEBELUM publish berjalan (issue #1408). Dulu parkiran
                 // baru dipasang sesudah publish kembali, tetapi publish
@@ -1842,6 +1849,17 @@ class DownloadEngine(appContext: Context) {
                 // bawah karena rollback-nya ditangani langsung di sana.
                 pendingReplacements[item.id] =
                     PendingReplacement(predecessor, b, stale)
+            } else {
+                // Pendahulu tanpa berkas lokal (murni URI MediaStore):
+                // tak ada yang bisa digeser ke cadangan, jadi tetap
+                // dihapus di muka (perilaku lama yang disengaja).
+                deletePublished(
+                    FileSaver.PublishResult(
+                        contentUri = predecessor.contentUri,
+                        filePath = predecessor.filePath,
+                        fileName = predecessor.fileName
+                    )
+                )
             }
         }
         val result = try {
