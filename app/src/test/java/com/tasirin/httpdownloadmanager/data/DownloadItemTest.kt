@@ -103,12 +103,18 @@ class DownloadItemTest {
     }
 
     @Test
-    fun `fileProgressByName - nama ganda pakai progres tertinggi`() {
+    fun `fileProgressByName - nama ganda tidak dipetakan (progres tak tertukar)`() {
         val a = item(bytesDownloaded = 200, totalBytes = 1000).copy(fileName = "video.mp4")
         val b = item(bytesDownloaded = 800, totalBytes = 1000).copy(fileName = "video.mp4")
-        assertEquals(80, fileProgressByName(listOf(a, b))["video.mp4"])
+        // #1647: dulu maxOf -> 80 (unduhan 20% tampil 80% karena
+        // kembarannya). Kini nama bertabrakan tak masuk peta — sel
+        // parsial tampil tanpa persen, bukan angka tebak-tebakan.
+        assertNull(fileProgressByName(listOf(a, b))["video.mp4"])
+        // Satu-satunya yang aktif (yang lain selesai) tetap dipetakan.
         val done = b.copy(state = DownloadState.COMPLETED)
         assertEquals(20, fileProgressByName(listOf(a, done))["video.mp4"])
+        // Nama tunggal tetap dipetakan seperti dulu.
+        assertEquals(80, fileProgressByName(listOf(b))["video.mp4"])
     }
 
     @Test

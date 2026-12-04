@@ -96,10 +96,21 @@ internal fun aggregateDownloadProgress(items: List<DownloadItem>): Int? {
     return ((done * 100) / total).toInt().coerceIn(0, 100)
 }
 
-/** Progres galeri per nama file: nama sama (duplikat sebelum unik-final atau
- *  hasil rename) memakai progres tertinggi agar sel tak tertukar angka basi.
- *  Item selesai dikecualikan — galeri memakai entry file asli, bukan parsial. */
+/** Progres galeri per nama file (#1647): nama HANYA dipetakan bila
+ *  dipakai SATU unduhan aktif. Dua unduhan berbeda yang kebetulan
+ *  bernama sama (mis. `video.mp4` dari dua URL/folder berbeda — bisa
+ *  terjadi lewat rename/import/restore yang lolos uniquifikasi saat
+ *  antre) dulu dipetakan ke progres TERTINGGI (`maxOf`), sehingga
+ *  unduhan yang macet di 5% tampil 80% karena kembarannya — galeri
+ *  tak bisa membedakan keduanya dari nama saja. Kini nama yang
+ *  bertabrakan TIDAK masuk peta: sel parsialnya tampil tanpa persen
+ *  (konsumen sudah menangani kunci hilang sebagai -1), bukan angka
+ *  tebak-tebakan. Progres per-item yang benar tetap tampil di daftar
+ *  unduhan utama (dikunci id item, bukan nama). Item selesai
+ *  dikecualikan — galeri memakai entry file asli, bukan parsial.
+ *  Murni agar bisa di-unit-test. */
 internal fun fileProgressByName(items: List<DownloadItem>): Map<String, Int> =
     items.filter { it.state != DownloadState.COMPLETED }
         .groupBy { it.fileName }
-        .mapValues { (_, group) -> group.maxOf { it.progressPercent } }
+        .filterValues { group -> group.size == 1 }
+        .mapValues { (_, group) -> group.single().progressPercent }
