@@ -20,11 +20,14 @@ import kotlin.concurrent.withLock
 object MediaLibrary {
 
     private const val SCAN_TTL_MS = 30_000L
-    /** Cache lebih lama untuk hasil fallback scan filesystem (MediaStore
-     *  kosong): traversal seluruh storage mahal (~2-3 dtk di TV box). Aman
-     *  karena perubahan MediaStore tetap membatalkan cache via ContentObserver
-     *  dan notification. */
-    private const val FALLBACK_SCAN_TTL_MS = 600_000L
+    // TTL fallback panjang (dulu 600_000L) DIHAPUS — issue #1648: ia
+    // dibenarkan dengan "perubahan MediaStore membatalkan cache via
+    // ContentObserver", tetapi isi hasil fallback BUKAN dari MediaStore —
+    // ia dari walk filesystem + folder SAF/teks, yang justru TIDAK
+    // diawasi observer. Akibatnya video yang dihapus aplikasi lain dari
+    // folder SAF tetap tercantum sampai 10 menit. Kini fallback memakai
+    // TTL yang sama (30 dtk); walk ~2-3 dtk hanya berjalan saat
+    // MediaStore kosong dan paling sering sekali per 30 dtk.
     /** Batas absolut entry yang di-hold di memori (galeri + remote web). */
     const val GALLERY_MAX_ENTRIES = 3000
     /** Batas baris kursor MediaStore yang DIPERIKSA per scan (issue
@@ -75,6 +78,11 @@ object MediaLibrary {
     // bisa dikumpulkan GC sehingga onChange berhenti dipanggil diam-diam dan
     // cache galeri basi sampai TTL habis (pola sama seperti NetworkCallback di App).
     @Volatile private var mediaObserver: ContentObserver? = null
+    /** Tree URI SAF yang sudah didaftarkan ke [mediaObserver] (issue
+     *  #1648) — bila pemilik memilih folder lain, URI baru didaftarkan
+     *  (aditif; URI lama yang tertinggal hanya tak pernah berbunyi lagi,
+     *  karena unregisterContentObserver melepas SEMUA uri sekaligus). */
+    @Volatile private var observedSafUri: Uri? = null
 
     /** Hasil scan galeri: [items] = daftar lengkap hingga GALLERY_MAX_ENTRIES
      *  (cache; pemotongan per halaman dilakukan di scanCached/scan),
@@ -501,14 +509,15 @@ object MediaLibrary {
     fun scanCacheUsable(ageMs: Long, ttlMs: Long, itemsSize: Int, total: Int, limit: Int): Boolean =
         ageMs < ttlMs && (itemsSize >= limit || itemsSize == total)
 
-    /** TTL cache untuk satu hasil scan (issue #1400), fungsi murni agar
-     *  bisa di-unit-test: TTL panjang hanya untuk fallback yang BERSIH.
-     *  Hasil fallback yang lahir dari kegagalan (kueri MediaStore
-     *  melempar / walk gagal) bisa "kosong karena gagal" — meng-cache-nya
-     *  10 menit menyembunyikan pemulihan MediaStore selama itu, jadi ia
-     *  hanya memakai TTL biasa seperti hasil MediaStore. */
-    internal fun scanTtlMs(usedFallback: Boolean, hadError: Boolean): Long =
-        if (usedFallback && !hadError) FALLBACK_SCAN_TTL_MS else SCAN_TTL_MS
+    /** TTL cache untuk satu hasil scan (issue #1400, #1648), fungsi murni
+     *  agar bisa di-unit-test: sejak #1648 SEMUA hasil memakai TTL biasa
+     *  30 detik — TTL panjang khusus fallback (dulu 10 menit) dihapus
+     *  karena sumber fallback (walk filesystem, folder SAF/teks) tidak
+     *  diawasi ContentObserver, jadi TTL 10 menit menyembunyikan
+     *  perubahan dari aplikasi lain selama itu. Parameter dipertahankan
+     *  agar pemanggil dan tes tak berubah bila suatu hari ada sumber
+     *  fallback yang terawasi. */
+    internal fun scanTtlMs(usedFallback: Boolean, hadError: Boolean): Long = SCAN_TTL_MS
 
     /** MediaStore bisa menyimpan baris lama setelah file dihapus/dipindah
      *  langsung oleh filesystem. Galeri hanya percaya URI bila file fisiknya
@@ -717,41 +726,64 @@ object MediaLibrary {
 
     /** Invalidasi cache saat ada foto/video/file baru atau terhapus. */
     private fun ensureObserver(context: Context) {
-        if (observerRegistered) return
         synchronized(this) {
-            if (observerRegistered) return
-            // Flag HANYA setelah sukses: gagal di tengah (mis. registrasi
-            // kedua melempar) lalu retry membuat observer ganda yang
-            // menumpuk selamanya (invalidate duplikat tiap perubahan media).
-            var ok = false
-            runCatching {
-                val appContext = context.applicationContext
-                val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-                    private var lastInvalidate = 0L
-                    override fun onChange(selfChange: Boolean) {
-                        val now = android.os.SystemClock.elapsedRealtime()
-                        if (now - lastInvalidate > 10_000L) {
-                            lastInvalidate = now
-                            scanLock.withLock { scanCache = null; scanCacheGeneration++ }
+            if (!observerRegistered) {
+                // Flag HANYA setelah sukses: gagal di tengah (mis. registrasi
+                // kedua melempar) lalu retry membuat observer ganda yang
+                // menumpuk selamanya (invalidate duplikat tiap perubahan media).
+                var ok = false
+                runCatching {
+                    val appContext = context.applicationContext
+                    val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                        private var lastInvalidate = 0L
+                        override fun onChange(selfChange: Boolean) {
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - lastInvalidate > 10_000L) {
+                                lastInvalidate = now
+                                scanLock.withLock { scanCache = null; scanCacheGeneration++ }
+                            }
                         }
                     }
-                }
-                val resolver = appContext.contentResolver
-                resolver.registerContentObserver(
-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer
-                )
-                if (Build.VERSION.SDK_INT >= 29) {
+                    val resolver = appContext.contentResolver
                     resolver.registerContentObserver(
-                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, true, observer
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer
                     )
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        resolver.registerContentObserver(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, true, observer
+                        )
+                    }
+                    mediaObserver = observer
+                }.onSuccess {
+                    ok = true
+                }.onFailure {
+                    ok = false
                 }
-                mediaObserver = observer
-            }.onSuccess {
-                ok = true
-            }.onFailure {
-                ok = false
+                observerRegistered = ok
             }
-            observerRegistered = ok
+            // Folder kustom SAF (issue #1648): tree URI ikut diawasi
+            // (notifyForDescendants=true) oleh observer YANG SAMA, supaya
+            // video yang ditambah/dihapus aplikasi lain di folder SAF
+            // menginvalidasi cache seperti halnya baris MediaStore —
+            // sebelumnya hanya MediaStore yang diawasi, jadi perubahan SAF
+            // hanya hilang sesudah TTL habis. Pendaftaran bersifat aditif:
+            // bila pemilik memilih folder lain, URI baru didaftarkan dan URI
+            // lama yang tertinggal hanya tak pernah berbunyi lagi (unregister
+            // akan melepas SEMUA uri sekaligus, jadi tak dipakai di sini).
+            // Gagal daftar (mis. izin tree dicabut) tak mengganggu observer
+            // MediaStore: observedSafUri tak maju, dicoba lagi saat scan
+            // berikut; provider yang memang tak mengirim notifikasi tetap
+            // dibatasi TTL 30 detik (lihat scanTtlMs). Folder teks + folder
+            // terpilih adalah path polos (bukan content URI) sehingga tak
+            // bisa diawasi ContentObserver — TTL 30 detik yang membatasi.
+            val safUri = runCatching { StoragePrefs.getFolderUri(context.applicationContext) }.getOrNull()
+            val observer = mediaObserver
+            if (safUri != null && observer != null && safUri != observedSafUri) {
+                runCatching {
+                    context.applicationContext.contentResolver
+                        .registerContentObserver(safUri, true, observer)
+                }.onSuccess { observedSafUri = safUri }
+            }
         }
     }
 

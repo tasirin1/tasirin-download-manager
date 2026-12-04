@@ -35,10 +35,13 @@ class ScanCacheTest {
     }
 
     @Test
-    fun `TTL scan - fallback bersih panjang, fallback dari kegagalan biasa`() {
-        // Issue #1400, dibuktikan port-1400.py: hasil "kosong karena
-        // gagal" tidak boleh di-cache 10 menit seperti fallback bersih.
-        assertEquals(600_000L, MediaLibrary.scanTtlMs(usedFallback = true, hadError = false))
+    fun `TTL scan - semua hasil 30 detik, fallback tak lagi panjang`() {
+        // Issue #1400: hasil "kosong karena gagal" tidak boleh di-cache
+        // 10 menit seperti fallback bersih. Issue #1648: TTL panjang
+        // fallback bersih juga dihapus — sumber fallback (walk filesystem,
+        // folder SAF/teks) tak diawasi ContentObserver, jadi 10 menit
+        // menyembunyikan perubahan aplikasi lain selama itu.
+        assertEquals(30_000L, MediaLibrary.scanTtlMs(usedFallback = true, hadError = false))
         assertEquals(30_000L, MediaLibrary.scanTtlMs(usedFallback = true, hadError = true))
         assertEquals(30_000L, MediaLibrary.scanTtlMs(usedFallback = false, hadError = false))
         assertEquals(30_000L, MediaLibrary.scanTtlMs(usedFallback = false, hadError = true))
