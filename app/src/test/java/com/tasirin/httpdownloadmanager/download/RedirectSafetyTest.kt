@@ -180,6 +180,46 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `blocked redirect host stays fail-open when dns fails - enforcement is at connect time`() {
+        // #1638: guard admission/penawaran SENGAJA tetap fail-open saat
+        // DNS gagal — fixture repo memakai host `.example` yang memang
+        // tak ter-resolve (tes isExtractRedirectAllowed memakai
+        // cdn.example.com), dan penawaran sah tak boleh tertahan saat
+        // DNS tersendat. Penegakan fail-closed-nya ada di titik konek
+        // engine (hostResolvesToLoopbackNow, diuji di bawah): di sana
+        // DNS gagal memang berarti konek gagal juga.
+        // Nama 263 karakter tak pernah ter-resolve di resolver mana pun
+        // (batas 253 DNS): vonis fail-open-nya deterministik, bukan
+        // bergantung pada perilaku resolver (`.invalid` pun gagal di
+        // resolver standar, tetapi wildcard bisa menjawabnya).
+        val unresolvable = ("a".repeat(63) + ".").repeat(4) + "invalid"
+        assertFalse(isBlockedRedirectHost(unresolvable))
+        assertFalse(isBlockedRedirectHost("tidak-ada.invalid"))
+        assertFalse(isBlockedRedirectHost("sub.tidak-ada.invalid"))
+        // Jalur sukses tak berubah: hostname sah tetap lolos.
+        assertFalse(isBlockedRedirectHost("example.com"))
+    }
+
+    @Test
+    fun `hostResolvesToLoopbackNow - vonis segar sebelum konek`() {
+        // #1638: literal dilewati (tak ada TOCTOU DNS — literal tak bisa
+        // berubah antara cek dan konek); hostname tak valid tak memicu
+        // DNS; localhost selalu loopback; DNS gagal = diblokir
+        // (fail-closed — di titik konek ini tak ada unduhan sah yang
+        // dikorbankan, konek pun akan gagal UnknownHost).
+        assertFalse(hostResolvesToLoopbackNow("127.0.0.1"))
+        assertFalse(hostResolvesToLoopbackNow("::1"))
+        assertFalse(hostResolvesToLoopbackNow("192.168.1.10"))
+        assertFalse(hostResolvesToLoopbackNow(""))
+        assertFalse(hostResolvesToLoopbackNow("bukan host!!"))
+        assertTrue(hostResolvesToLoopbackNow("localhost"))
+        // Nama 263 karakter = gagal resolve deterministik di semua
+        // resolver (kasus `.invalid` yang setara di resolver standar).
+        val unresolvable = ("a".repeat(63) + ".").repeat(4) + "invalid"
+        assertTrue(hostResolvesToLoopbackNow(unresolvable))
+    }
+
+    @Test
     fun `ip literal helper membedakan nama vs literal`() {
         assertTrue(isIpLiteral("127.0.0.1"))
         assertTrue(isIpLiteral("127.1"))

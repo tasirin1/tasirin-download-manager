@@ -980,6 +980,16 @@ class DownloadEngine(appContext: Context) {
         // hop ini agar penulis body bisa melewati hop yang sudah GET.
         var effectiveMethod = method
         repeat(MAX_REDIRECTS) {
+            // Gerbang SSRF per hop (#1638): URL awal hanya dicek sekali
+            // di sisi ekstraktor/admission, dan hop redirect dijaga
+            // redirectTarget yang fail-open saat DNS gagal — DNS bisa
+            // berubah (rebinding TTL pendek) atau sempat gagal di antara
+            // cek itu dan koneksi ini. Vonis DNS segar + fail-closed di
+            // sini, milidetik sebelum tiap konek (awal maupun redirect);
+            // literal IP dilewati (lihat hostResolvesToLoopbackNow).
+            if (hostResolvesToLoopbackNow(urlHostOf(current))) {
+                throw IOException("Host resolves to loopback or DNS failed — refusing to connect")
+            }
             val conn = openConn(current)
             conn.instanceFollowRedirects = false
             conn.requestMethod = effectiveMethod
@@ -5951,12 +5961,45 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
     // Literal IP tak perlu resolve (sudah diputus di atas); DNS gagal =
     // lolos (fail-open: konek pun akan gagal sendiri, dan guard ini tak boleh
     // memblokir redirect sah saat DNS tersendat).
+    // CATATAN #1638: fail-open di sini sengaja DIPERTAHANKAN — guard ini
+    // adalah gerbang admission/penawaran (ekstraktor, /api/add), dan
+    // fixture tes repo memakai host `.example` yang memang tak ter-resolve;
+    // fail-closed di sini memerahkan tes + menahan penawaran sah saat DNS
+    // tersendat. Penegakannya ada di titik konek engine:
+    // hostResolvesToLoopbackNow di openAuthenticatedConnection memvonis
+    // segar + fail-closed untuk SETIAP hop milidetik sebelum konek — di
+    // sana DNS gagal memang berarti konek gagal juga, jadi fail-closed
+    // gratis. Tanpa cek engine itu, hostname yang menunjuk loopback bisa
+    // lolos lewat jendela DNS-gagal-sesaat + rebinding ini.
     if (!isIpLiteral(numeric) && HOSTNAME_RE.matches(h)) {
         val addrs = runCatching { java.net.InetAddress.getAllByName(h) }.getOrNull()
             ?: return false
         if (addrs.any { it.isLoopbackAddress || it.isAnyLocalAddress }) return true
     }
     return false
+}
+
+/** True bila hostname [host] saat ini me-resolve ke loopback/unspecified
+ *  (#1638): vonis segar milidetik sebelum konek — TITIK PENEGAKAN
+ *  guard SSRF. Guard admission (isBlockedRedirectHost) sengaja fail-open
+ *  (lihat catatannya), jadi cek inilah yang menutup dua lubang itu:
+ *  (1) DNS gagal sesaat di admission lalu pulih sebelum konek, dan
+ *  (2) rebinding TTL pendek — jawaban DNS bisa berganti sesudah cek
+ *  pertama. DNS gagal DI SINI = diblokir (fail-closed): konek pun
+ *  akan gagal sendiri dengan UnknownHost, jadi tak ada unduhan sah
+ *  yang dikorbankan. Literal IP dilewati: literal tak bisa berubah
+ *  antara cek dan konek, dan loopback literal yang diketik pemilik di
+ *  UI native tetap jalurnya sendiri (blokir literal adalah urusan
+ *  admission #1576, bukan koneksi). Murni agar bisa di-unit-test
+ *  (kecuali resolve-nya sendiri). */
+internal fun hostResolvesToLoopbackNow(host: String): Boolean {
+    val h = host.trim().trimEnd('.').lowercase(Locale.ROOT)
+    if (h.isEmpty()) return false
+    if (isIpLiteral(h)) return false
+    if (!HOSTNAME_RE.matches(h)) return false
+    val addrs = runCatching { java.net.InetAddress.getAllByName(h) }.getOrNull()
+        ?: return true
+    return addrs.any { it.isLoopbackAddress || it.isAnyLocalAddress }
 }
 
 /** True bila host adalah literal IP (bukan nama yang butuh resolve DNS).
