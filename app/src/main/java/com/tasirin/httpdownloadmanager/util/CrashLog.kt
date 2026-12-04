@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.util
 
 import android.content.Context
 import android.util.Log
+import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
@@ -11,7 +12,10 @@ import java.util.Date
 import java.util.Locale
 
 /** Penulis log crash terpusat (dipakai App dan server remote; sebelumnya
- *  duplikat di dua tempat dengan format sama). */
+ *  duplikat di dua tempat dengan format sama). Isi disensor sebelum
+ *  ditulis (issue #1661): berkas tinggal di folder data eksternal
+ *  (terbaca aplikasi lain/USB, ikut ekspor log, terjangkau file
+ *  manager remote bila fsFullAccess aktif). */
 object CrashLog {
 
     private val trimLock = Any()
@@ -37,9 +41,16 @@ object CrashLog {
                     appendLine(Log.getStackTraceString(t))
                     appendLine()
                 }
+                // Sensor sebelum tulis (issue #1661): pesan exception
+                // umumnya memuat URL bertanda tangan / token — tak boleh
+                // tersimpan mentah di folder eksternal. Bingkai stack
+                // (kelas + baris) dan path absolut sengaja dibiarkan:
+                // dibutuhkan diagnosis, dan ekspor log (#1657) memakai
+                // redaksi yang sama (idempotent, jadi sensor ganda aman).
+                val safeText = ServerSecurity.redactLogTextForExport(text)
                 BufferedWriter(
                     OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8)
-                ).use { it.write(text) }
+                ).use { it.write(safeText) }
                 // Trim bila melebihi batas: baca dari akhir file (RandomAccessFile)
                 // supaya tidak perlu load seluruh file ke memori.
                 if (file.length() > MAX_BYTES * 1.5) {

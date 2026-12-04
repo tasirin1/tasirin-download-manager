@@ -119,6 +119,24 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogTextForExport_teksCrash_disensorBingkaiUtuh() {
+        // Bentuk teks yang ditulis CrashLog.append (issue #1661):
+        // URL bertanda tangan di pesan exception disamarkan, bingkai
+        // stack + path absolut tetap tampil untuk diagnosis.
+        val crash = "=== 2026-12-04 10:00:00 [onCreate] ===\n" +
+            "java.io.IOException: GET https://cdn.example.com/v.mp4?sig=ABC123&hd=1 failed\n" +
+            "\tat com.tasirin.httpdownloadmanager.MainActivity.onCreate(MainActivity.kt:123)\n" +
+            "\tat android.app.Activity.performCreate(Activity.java:8000)\n"
+        assertEquals(
+            "=== 2026-12-04 10:00:00 [onCreate] ===\n" +
+                "java.io.IOException: GET https://cdn.example.com/v.mp4?sig=<redacted>&hd=1 failed\n" +
+                "\tat com.tasirin.httpdownloadmanager.MainActivity.onCreate(MainActivity.kt:123)\n" +
+                "\tat android.app.Activity.performCreate(Activity.java:8000)\n",
+            ServerSecurity.redactLogTextForExport(crash)
+        )
+    }
+
+    @Test
     fun redactQuery_tokenUnduhDisamarkan_substringAman() {
         // zt ikut disamarkan (token sekali-pakai tak boleh bocor di log).
         assertEquals("?a=1&zt=<redacted>", ServerSecurity.redactQueryForLog("?a=1&zt=abc123"))

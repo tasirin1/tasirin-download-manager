@@ -15,7 +15,6 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.text.Editable
 import android.text.TextWatcher
-import android.util.Log
 import android.view.Menu
 import android.view.Window
 import android.view.WindowManager
@@ -48,6 +47,7 @@ import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.SocialMediaExtractor
 import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.remote.HttpControlServer
+import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import com.tasirin.httpdownloadmanager.databinding.ActivityMainBinding
 import com.tasirin.httpdownloadmanager.ui.DownloadAdapter
 import com.tasirin.httpdownloadmanager.ui.DownloadRow
@@ -435,21 +435,35 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
     @SuppressLint("SetTextI18n")
     private fun showFatalError(t: Throwable) {
         App.appendCrash(this, "onCreate", t)
-        val stack = Log.getStackTraceString(t)
+        // Layar hanya menampilkan ringkasan (issue #1661): stack
+        // trace penuh rentan intip bahu/screenshot — jejak
+        // lengkapnya (tersensor) tetap tersimpan di crash.log.
+        val summary = fatalSummary(t)
         runCatching {
             val tv = TextView(this)
             tv.setTextIsSelectable(true)
-            tv.text = getString(R.string.fatal_error_message) + "\n\n" + stack
+            tv.text = getString(R.string.fatal_error_message) + "\n\n" + summary
             tv.setPadding(24, 24, 24, 24)
             setContentView(tv)
         }
         runCatching {
             AlertDialog.Builder(this)
                 .setTitle(R.string.fatal_error_title)
-                .setMessage(stack)
+                .setMessage(summary)
                 .setPositiveButton(R.string.ok, null)
                 .show()
         }
+    }
+
+    /** Ringkasan satu baris exception untuk layar fatal (issue
+     *  #1661): nama kelas + baris pertama pesan, tersensor dan
+     *  dibatasi 160 karakter (sejajar ringkasan App.appendCrash).
+     *  Baris pesan berikutnya + bingkai stack tak ikut tampil. */
+    private fun fatalSummary(t: Throwable): String {
+        val msg = t.message?.lineSequence()?.firstOrNull()?.trim().orEmpty().take(160)
+        val raw = if (msg.isEmpty()) t.javaClass.simpleName
+            else "${t.javaClass.simpleName}: $msg"
+        return ServerSecurity.redactLogTextForExport(raw)
     }
 
     /** Buka halaman remote web di browser. */
