@@ -50,6 +50,31 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `url awal api-add memakai gerbang host yang sama dengan redirect`() {
+        // Issue #1576: /api/add kini menolak URL awal ke loopback/metadata
+        // dengan gerbang yang sama seperti redirect (urlHostOf +
+        // isBlockedRedirectHost); tanpa ini URL awal lolos begitu saja.
+        for (blocked in listOf(
+            "http://127.0.0.1:8080/api/snapshot",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://0/",
+            "http://2130706433/",
+            "http://[::1]/x",
+            "http://localhost:8080/x"
+        )) {
+            assertTrue(blocked, isBlockedRedirectHost(urlHostOf(blocked)))
+        }
+        // LAN privat + internet tetap lolos (unduhan NAS sah).
+        for (allowed in listOf(
+            "http://192.168.1.10/file.zip",
+            "http://10.0.0.5:5000/f.bin",
+            "https://example.com/file.bin"
+        )) {
+            assertFalse(allowed, isBlockedRedirectHost(urlHostOf(allowed)))
+        }
+    }
+
+    @Test
     fun `blocked redirect host covers short ipv4 forms`() {
         // Bentuk ringkas inet_aton: 127.1 dan 127.0.1 = 127.0.0.1.
         assertTrue(isBlockedRedirectHost("127.1"))

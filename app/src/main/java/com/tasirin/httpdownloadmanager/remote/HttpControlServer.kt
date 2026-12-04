@@ -18,6 +18,8 @@ import com.tasirin.httpdownloadmanager.App
 import com.tasirin.httpdownloadmanager.util.CrashLog
 import com.tasirin.httpdownloadmanager.data.DownloadItem
 import com.tasirin.httpdownloadmanager.data.DownloadState
+import com.tasirin.httpdownloadmanager.download.isBlockedRedirectHost
+import com.tasirin.httpdownloadmanager.download.urlHostOf
 import com.tasirin.httpdownloadmanager.util.FileSaver
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
 import com.tasirin.httpdownloadmanager.util.FileNames
@@ -1215,6 +1217,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             !url.startsWith("https://", ignoreCase = true)
         ) {
             return jsonResponse(JSONObject().put("ok", false).put("error", "only http(s) URLs supported"))
+        }
+        // SSRF loopback (issue #1576): gerbang isBlockedRedirectHost
+        // selama ini hanya dipanggil untuk target *redirect*; URL awal
+        // tak pernah melewatinya, jadi /api/add bisa menyuruh HP
+        // mengunduh dari layanan HTTP-nya sendiri (127.0.0.1, [::1],
+        // 0, 2130706433, 169.254.169.254) lalu berkasnya dibaca lewat
+        // File Manager — termasuk POST ber-header arbitrer ke layanan
+        // internal itu. Terapkan gerbang yang sama di sini; LAN privat
+        // (NAS 192.168.x/10.x) tetap lolos seperti redirect.
+        if (isBlockedRedirectHost(urlHostOf(url))) {
+            return jsonResponse(
+                JSONObject().put("ok", false).put("error", "loopback or metadata host not allowed")
+            )
         }
         val speed = params["speedLimitKbps"]?.toIntOrNull()?.coerceIn(0, 100_000) ?: 0
         val priority = params["priority"]?.toIntOrNull()?.coerceIn(-1, 1) ?: 0
