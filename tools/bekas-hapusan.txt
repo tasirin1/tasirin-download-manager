@@ -69,3 +69,4 @@ parseDigestHeader
 shouldBlockEmptySave
 normalizePinHash
 isPublishStagingName
+referenceFsStamp

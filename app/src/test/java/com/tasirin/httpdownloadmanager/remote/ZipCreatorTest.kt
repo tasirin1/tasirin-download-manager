@@ -331,109 +331,57 @@ class ZipCreatorTest {
         assertTrue(afterAdd != ZipCreator.zipFsSourceStamp(dir))
     }
 
-    // Implementasi acuan yang DIBEKUKAN di sisi uji (issue #991):
-    // salinan algoritma komposisi cap saat ini (basis, urutan lipat,
-    // plafon 8192, lipatan dangkal, sufiks). Uji paritas di bawah
-    // membandingkannya dengan produksi atas pohon yang sama, jadi
-    // perubahan komposisi produksi yang tak disengaja membuat CI
-    // merah walau nilai emas mentah tak bisa dipakai (path absolut
-    // folder sementara berbeda tiap mesin).
-    private fun referenceFsStamp(root: java.io.File): String {
+    // Oracle INDEPENDEN (issue #1698): acuan lama `referenceFsStamp`
+    // menyalin mentah algoritma produksi (tumpukan LIFO, plafon 8192,
+    // drain dangkal, agregat `kids:`) — bug yang sama di kedua sisi tetap
+    // hijau, mis. kesalahan agregat drain dangkal (#1223) lolos di
+    // produksi dan di acuan sekaligus. Oracle ini TIDAK menyalin
+    // mekanika itu: rekursi pre-order sederhana atas pohon kecil tanpa
+    // pemotongan, tanpa tumpukan/heap/drain, dengan lipatan FNV-1a yang
+    // ditulis sendiri (lipatan itu sendiri sudah dikunci vektor emas
+    // independen di tes `stamp fold matches fnv1a reference vectors`).
+    //
+    // Syarat sah: tiap direktori punya PALING BANYAK satu subdirektori
+    // DAN subdirektori itu terurut TERAKHIR di antara saudaranya — pada
+    // bentuk itu urutan tumpukan-LIFO produksi sama persis dengan
+    // pre-order rekursif (anak terlipat saat induk diproses, lalu satu
+    // subdirektori itu diproses). Pohon dengan dua subdirektori atau
+    // subdirektori di tengah urutan TIDAK BOLEH memakai oracle ini
+    // (produksi memproses subdirektori bernama terbesar dulu).
+    private val oracleNameOrder = Comparator<java.io.File> { a, b ->
+        val c = a.name.compareTo(b.name, ignoreCase = true)
+        if (c != 0) c else a.name.compareTo(b.name)
+    }
+
+    private fun independentFsStamp(root: java.io.File): String {
         if (root.isFile) return "f" + root.length() + ":" + root.lastModified()
         if (!root.isDirectory) return "none"
         var hash = -3750763034362895579L
         var count = 0
-        var truncated = false
-        val seen = mutableSetOf<String>()
-        val stack = ArrayDeque<java.io.File>()
-        stack.add(root)
-        while (stack.isNotEmpty() && !truncated) {
-            val dir = stack.removeLast()
-            val canon = runCatching { dir.canonicalPath }.getOrNull() ?: dir.absolutePath
-            if (!seen.add(canon)) continue
-            val children = dir.listFiles()?.sortedWith(
-                Comparator { a, b ->
-                    val c = a.name.compareTo(b.name, ignoreCase = true)
-                    if (c != 0) c else a.name.compareTo(b.name)
-                }
-            ) ?: continue
+        fun fold(text: String) {
+            for (ch in text) {
+                hash = hash xor ch.code.toLong()
+                hash *= 1099511628211L
+            }
+        }
+        fun walk(dir: java.io.File) {
+            val children = dir.listFiles()?.sortedWith(oracleNameOrder) ?: return
             for (child in children) {
-                if (count >= 8192) {
-                    truncated = true
-                    break
-                }
                 count++
-                hash = ZipCreator.zipStampFold(hash, child.absolutePath)
-                hash = ZipCreator.zipStampFold(hash, child.length().toString())
-                hash = ZipCreator.zipStampFold(hash, child.lastModified().toString())
-                if (child.isDirectory) stack.add(child)
+                fold(child.absolutePath)
+                fold(child.length().toString())
+                fold(child.lastModified().toString())
+                if (child.isDirectory) walk(child)
             }
         }
-        if (truncated) {
-            var shallowBudget = 8192
-            while (stack.isNotEmpty()) {
-                val queued = stack.removeLast()
-                hash = ZipCreator.zipStampFold(hash, queued.absolutePath)
-                hash = ZipCreator.zipStampFold(hash, queued.length().toString())
-                hash = ZipCreator.zipStampFold(hash, queued.lastModified().toString())
-                if (shallowBudget > 0) {
-                    val kidArr = queued.listFiles()
-                    if (kidArr != null) {
-                        // Agregat semua anak (issue #1223): cerminkan
-                        // lipatan produksi persis — jumlah anak, total
-                        // ukuran, mtime maksimum, sebelum seleksi.
-                        var sizeSum = 0L
-                        var maxMtime = 0L
-                        for (kid in kidArr) {
-                            sizeSum += kid.length()
-                            val mt = kid.lastModified()
-                            if (mt > maxMtime) maxMtime = mt
-                        }
-                        hash = ZipCreator.zipStampFold(hash, "kids:" + kidArr.size)
-                        hash = ZipCreator.zipStampFold(hash, sizeSum.toString())
-                        hash = ZipCreator.zipStampFold(hash, maxMtime.toString())
-                        val kids: List<java.io.File> = if (kidArr.size <= shallowBudget) {
-                            kidArr.sortedWith(
-                                Comparator { a, b ->
-                                    val c = a.name.compareTo(b.name, ignoreCase = true)
-                                    if (c != 0) c else a.name.compareTo(b.name)
-                                }
-                            )
-                        } else {
-                            val order = Comparator<java.io.File> { a, b ->
-                                val c = a.name.compareTo(b.name, ignoreCase = true)
-                                if (c != 0) c else a.name.compareTo(b.name)
-                            }
-                            val heap = java.util.PriorityQueue<java.io.File>(
-                                shallowBudget, order.reversed()
-                            )
-                            for (kid in kidArr) {
-                                val top = heap.peek()
-                                if (heap.size < shallowBudget) {
-                                    heap.add(kid)
-                                } else if (top != null && order.compare(kid, top) < 0) {
-                                    heap.poll()
-                                    heap.add(kid)
-                                }
-                            }
-                            heap.sortedWith(order)
-                        }
-                        for (kid in kids) {
-                            shallowBudget--
-                            hash = ZipCreator.zipStampFold(hash, kid.absolutePath)
-                            hash = ZipCreator.zipStampFold(hash, kid.length().toString())
-                            hash = ZipCreator.zipStampFold(hash, kid.lastModified().toString())
-                        }
-                    }
-                }
-            }
-        }
-        return "d" + count + ":" + hash + ":" + (if (truncated) "t" else "c") +
-            ":" + root.lastModified()
+        walk(root)
+        return "d" + count + ":" + hash + ":c:" + root.lastModified()
     }
 
     @Test
-    fun `fs stamp matches frozen reference composition and detects deletion`() {
+    fun `fs stamp matches independent oracle and detects deletion`() {
+        // Pohon memenuhi syarat oracle: tiap direktori paling banyak satu
+        // subdirektori dan `sub` terurut terakhir di antara saudaranya.
         val dir = temp.newFolder("parity")
         val sub = java.io.File(dir, "sub")
         assertTrue(sub.mkdir())
@@ -442,16 +390,30 @@ class ZipCreatorTest {
         victim.writeText("beta")
         java.io.File(sub, "c.txt").writeText("gamma")
         val before = ZipCreator.zipFsSourceStamp(dir)
-        assertEquals(referenceFsStamp(dir), before)
+        assertEquals(independentFsStamp(dir), before)
         // Hapus berkas menggerakkan cap (arah yang belum terkunci #979).
         assertTrue(victim.delete())
         val after = ZipCreator.zipFsSourceStamp(dir)
         assertTrue(before != after)
-        assertEquals(referenceFsStamp(dir), after)
+        assertEquals(independentFsStamp(dir), after)
     }
 
     @Test
-    fun `fs stamp parity holds through the shallow drain with queued folders`() {
+    fun `fs stamp matches independent oracle on a deeper single chain`() {
+        // Rantai tunggal: tiap tingkat satu subdirektori terurut terakhir.
+        val dir = temp.newFolder("chain")
+        java.io.File(dir, "a.txt").writeText("alpha")
+        val mid = java.io.File(dir, "m-mid")
+        assertTrue(mid.mkdir())
+        java.io.File(mid, "b.txt").writeText("beta")
+        val leaf = java.io.File(mid, "z-leaf")
+        assertTrue(leaf.mkdir())
+        java.io.File(leaf, "c.txt").writeText("gamma")
+        assertEquals(independentFsStamp(dir), ZipCreator.zipFsSourceStamp(dir))
+    }
+
+    @Test
+    fun `fs stamp shallow drain detects changes inside queued folders`() {
         // Pohon terpotong DENGAN direktori terantre (issue #1004):
         // uji terpotong lama menaruh semua berkas di akar sehingga
         // tumpukan kosong saat plafon tercapai dan drain dangkal
@@ -459,23 +421,50 @@ class ZipCreatorTest {
         // paling akhir menurut urutan sortir diproses lebih dulu
         // (tumpukan LIFO), menghabiskan plafon selagi dua folder
         // lain masih terantre untuk dilipat dangkal.
+        //
+        // Tanpa acuan beku (issue #1698): oracle rekursif tak bisa
+        // dipakai di sini — pohon bercabang tiga subdirektori, urutan
+        // LIFO produksi berbeda dari pre-order. Yang dikunci adalah
+        // PERILAKU: bendera terpotong + perubahan di dalam direktori
+        // terantre wajib menggerakkan cap.
         val dir = temp.newFolder("drained")
         val qa = java.io.File(dir, "a-queued")
         assertTrue(qa.mkdir())
         for (i in 1..40) java.io.File(qa, "qa" + i + ".bin").createNewFile()
-        // Pasangan seri ignoreCase di dalam direktori terantre:
-        // urutan lipatannya harus sama di produksi dan acuan.
+        // Pasangan seri ignoreCase di dalam direktori terantre.
         java.io.File(qa, "A.txt").writeText("upper")
         java.io.File(qa, "a.txt").writeText("lower")
         val qb = java.io.File(dir, "b-queued")
         assertTrue(qb.mkdir())
-        for (i in 1..40) java.io.File(qb, "qb" + i + ".bin").createNewFile()
+        // 9000 anak: drain hanya melipat 8192 terkecil secara individual,
+        // jadi anak bernama terbesar (qb999.bin, lihat di bawah) HANYA
+        // tercakup agregat `kids:` — kunci khusus untuk #1223.
+        for (i in 1..9000) java.io.File(qb, "qb" + i + ".bin").createNewFile()
         val big = java.io.File(dir, "z-big")
         assertTrue(big.mkdir())
         for (i in 1..8300) java.io.File(big, "z" + i + ".bin").createNewFile()
         val stamp = ZipCreator.zipFsSourceStamp(dir)
         assertTrue(stamp.contains(":t:"))
-        assertEquals(referenceFsStamp(dir), stamp)
+        // Tambah berkas ke direktori terantre menggerakkan cap
+        // (agregat `kids:` #1223: jumlah anak berubah).
+        java.io.File(qa, "qa41.bin").createNewFile()
+        assertTrue(stamp != ZipCreator.zipFsSourceStamp(dir))
+        // Hapus berkas dari direktori terantre lain juga menggerakkan cap.
+        val stamp2 = ZipCreator.zipFsSourceStamp(dir)
+        assertTrue(java.io.File(qb, "qb1.bin").delete())
+        assertTrue(stamp2 != ZipCreator.zipFsSourceStamp(dir))
+        // Perpanjang isi anak yang HANYA tercakup agregat `kids:` (#1223):
+        // qb999.bin adalah nama TERBESAR di antara qb1..qb9000 menurut
+        // urutan nama (ignoreCase lalu case-sensitive), jadi ia di luar
+        // 8192 anak terkecil yang dilipat individual — mtime/path
+        // direktori induknya TAK berubah dan ia tak dilipat individual,
+        // sehingga hanya agregat (total ukuran + mtime maksimum) yang
+        // bisa menggerakkan cap. Bila agregat itu hilang/rusak, tes ini
+        // merah; bila produksi dan acuan sama-sama salah di sini, tak ada
+        // acuan beku yang menutupi — inilah inti perbaikan #1698.
+        val stamp3 = ZipCreator.zipFsSourceStamp(dir)
+        java.io.File(qb, "qb999.bin").writeText("isi-lebih-panjang-dari-nol-byte")
+        assertTrue(stamp3 != ZipCreator.zipFsSourceStamp(dir))
     }
 
     @Test
@@ -487,7 +476,11 @@ class ZipCreatorTest {
         val stamp = ZipCreator.zipFsSourceStamp(dir)
         assertTrue(stamp.startsWith("d8192:"))
         assertTrue(stamp.contains(":t:"))
-        assertEquals(referenceFsStamp(dir), stamp)
+        // Perilaku, bukan paritas acuan (issue #1698): hapus berkas
+        // yang pasti masuk himpunan terlipat (f1.bin terurut pertama)
+        // wajib menggerakkan cap — himpunan 8192 terkecil bergeser.
+        assertTrue(java.io.File(dir, "f1.bin").delete())
+        assertTrue(stamp != ZipCreator.zipFsSourceStamp(dir))
     }
 
     @Test
