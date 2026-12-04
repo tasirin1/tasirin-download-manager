@@ -1743,6 +1743,33 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     JSONObject().put("ok", false).put("error", "Upload is being finalized")
                 )
             }
+            // Ikatan sesi upload (issue #1575): chunk pertama yang
+            // terlihat untuk ID ini mengikatnya ke pengirim itu (IP +
+            // nama/storage/folder/jumlah chunk); chunk susulan dari
+            // pengirim lain — atau yang membelokkan nama/folder tujuan
+            // finalisasi — ditolak SEBELUM tmp disentuh, jadi chunk 0
+            // penyerang tak lagi bisa memotong tmp korban dan tmp korban
+            // tak bisa diterbitkan ke folder pilihan penyerang. Ikatan
+            // hilang bersama lock-nya (restart server / idle > 4 jam):
+            // tmp yatim yang tersisa diklaim pengirim pertama sesudahnya
+            // — jendela sempit itu dicatat, bukan ditutup; menutupnya
+            // butuh ikatan persisten di disk.
+            val ip = session.remoteIpAddress.ifEmpty { "unknown" }
+            val bound = lock.binding
+            if (bound == null) {
+                lock.binding = ServerSecurity.UploadSessionBinding(
+                    ip, name, storage, folderPath, chunks
+                )
+            } else if (!ServerSecurity.isUploadSessionMatch(
+                    bound, ip, name, storage, folderPath, chunks
+                )
+            ) {
+                appendLog("UPLOAD #$id chunk ${chunkIdx + 1}/$chunks REJECTED: session mismatch (from $ip)")
+                drainBody(session)
+                return jsonResponse(
+                    JSONObject().put("ok", false).put("error", "Upload session mismatch")
+                ).closeConnection()
+            }
             return writeUploadChunk(
                 session, id, name, storage, folderPath,
                 chunkIdx, chunks, length, offset, lock.chunkTracker
@@ -4937,6 +4964,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private class UploadLock {
         val lock = Any()
         val lastUse = AtomicLong(System.currentTimeMillis())
+
+        // Ikatan sesi upload (issue #1575): identitas pengirim pertama
+        // ID ini; hanya disentuh di bawah lock di atas.
+        var binding: ServerSecurity.UploadSessionBinding? = null
 
         // Bukti kelengkapan chunk sesi ini (issue #1036); hanya disentuh
         // di bawah lock di atas.

@@ -367,6 +367,35 @@ object ServerSecurity {
         return StoragePrefs.constantEquals(parts[2], expected)
     }
 
+    /** Ikatan sesi satu upload chunk (issue #1575): identitas pengirim
+     *  yang pertama menulis ID ini — IP remote + nama/storage/folder/
+     *  jumlah chunk dari chunk pertamanya. Cookie `dm_pin` TIDAK bisa
+     *  dipakai sebagai sidik sesi: nilainya adalah secret sesi bersama
+     *  yang sama untuk semua klien yang login, jadi tak membedakan
+     *  dua perangkat. IP membedakan perangkat di LAN (tiap perangkat
+     *  punya IP sendiri); nama/folder/chunks mengunci tujuan finalisasi
+     *  ke yang dideklarasikan pengirim pertama, bukan parameter chunk
+     *  terakhir. Murni agar bisa diuji unit. */
+    data class UploadSessionBinding(
+        val remoteIp: String,
+        val name: String,
+        val storage: String,
+        val folderPath: String,
+        val chunks: Int
+    )
+
+    fun isUploadSessionMatch(
+        bound: UploadSessionBinding,
+        remoteIp: String,
+        name: String,
+        storage: String,
+        folderPath: String,
+        chunks: Int
+    ): Boolean =
+        bound.remoteIp == remoteIp && bound.name == name &&
+            bound.storage == storage && bound.folderPath == folderPath &&
+            bound.chunks == chunks
+
     /** Nonce CSRF halaman login (issue #1219): token HMAC tanpa state
      *  berbentuk "expiry.signature" dengan domain "login:". Form HTML
      *  polos tak bisa memasang header X-Requested-With, jadi /api/login

@@ -459,6 +459,46 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun uploadSessionBinding_hanyaPengirimPertamaYangBolehLanjut() {
+        // Issue #1575: chunk susulan wajib cocok dengan ikatan yang
+        // dibuat chunk pertama ID itu — IP lain, nama lain, folder lain,
+        // storage lain, atau jumlah chunk lain semuanya ditolak.
+        val bound = ServerSecurity.UploadSessionBinding(
+            "192.168.1.5", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+        )
+        assertTrue(
+            ServerSecurity.isUploadSessionMatch(
+                bound, "192.168.1.5", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadSessionMatch(
+                bound, "192.168.1.6", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadSessionMatch(
+                bound, "192.168.1.5", "lain.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadSessionMatch(
+                bound, "192.168.1.5", "video.mp4", "", "f:/storage/emulated/0/DCIM", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadSessionMatch(
+                bound, "192.168.1.5", "video.mp4", "sdcard", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadSessionMatch(
+                bound, "192.168.1.5", "video.mp4", "", "f:/storage/emulated/0/Download", 5
+            )
+        )
+    }
+
+    @Test
     fun uploadVerifyToken_terikatIdDanWaktu() {
         val token = ServerSecurity.createUploadVerifyToken("upload-id", 1000L, "secret")
         assertTrue(
