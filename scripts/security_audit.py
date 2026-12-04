@@ -778,6 +778,37 @@ def _compiled_for(language: str) -> list:
     return got
 
 
+# Temuan yang ditekan suppression, dicatat saat pemindaian (issue
+# #1714): dulu suppression tak pernah dilaporkan — `AUDIT SUMMARY`
+# hanya menghitung temuan yang lolos, jadi daftar `audit-ignore`
+# yang membengkak tak terlihat di CI. Entri di sini HANYA temuan yang
+# polanya benar-benar cocok lalu ditekan (marker yatim yang tak
+# menekan apa pun tidak dihitung). Di-reset tiap scan_path; kunci
+# _SUPPRESSED_KEYS mencegah satu temuan terhitung dua kali bila
+# lintasan per baris dan multi-baris sama-sama menekannya.
+SUPPRESSED: list[dict[str, object]] = []
+_SUPPRESSED_KEYS: set[tuple[str, int, str]] = set()
+
+
+def _catat_suppressed(path_posix: str, line: int, rule: Rule, via: str, excerpt: str) -> None:
+    key = (path_posix, line, rule.rule_id)
+    if key in _SUPPRESSED_KEYS:
+        return
+    _SUPPRESSED_KEYS.add(key)
+    text = excerpt.strip()
+    SUPPRESSED.append(
+        {
+            "path": path_posix,
+            "line": line,
+            "rule_id": rule.rule_id,
+            "severity": rule.severity,
+            "title": rule.title,
+            "suppressed_by": via,
+            "excerpt": text[:177] + "..." if len(text) > 180 else text,
+        }
+    )
+
+
 def scan_text(
     relative_path: Path,
     lines: list[str],
@@ -809,7 +840,20 @@ def scan_text(
         # jebakan laten yang membingungkan — diperbaiki di issue #150.
         prev_next_ignore = NEXT_IGNORE_RE.search(previous) if previous else None
         for rule, pattern in compiled:
+            match = pattern.search(line)
+            if not match:
+                continue
+            if rule.skip_in_strings and _in_string(line, match.start()):
+                continue
+            key = (relative_path, index + 1, rule.rule_id)
+            if key in seen:
+                continue
+            # Suppression HANYA dihitung bila pola benar-benar cocok
+            # (issue #1714): marker yang tak menekan apa pun bukan
+            # suppression. Urutan cek di sini tak mengubah vonis —
+            # cek-cek ini saling lepas — hanya alasan yang dicatat.
             if ignored_on_line(line, rule.rule_id):
+                _catat_suppressed(relative_posix, index + 1, rule, "audit-ignore", line)
                 continue
             # Token persis (belah koma + strip) seperti ignored_on_line:
             # pencocokan substring membuat prosa yang kebetulan memuat id
@@ -817,16 +861,10 @@ def scan_text(
             if prev_next_ignore and rule.rule_id in (
                 part.strip() for part in prev_next_ignore.group(1).split(",")
             ):
-                continue
-            match = pattern.search(line)
-            if not match:
-                continue
-            if rule.skip_in_strings and _in_string(line, match.start()):
+                _catat_suppressed(relative_posix, index + 1, rule, "audit-ignore-next", line)
                 continue
             if (rule.rule_id, relative_posix) in ACCEPTED_RISKS:
-                continue
-            key = (relative_path, index + 1, rule.rule_id)
-            if key in seen:
+                _catat_suppressed(relative_posix, index + 1, rule, "accepted-risk", line)
                 continue
             seen.add(key)
             excerpt = line.strip()
@@ -891,7 +929,15 @@ def scan_text(
             start_index = full.count("\n", 0, match.start())
             line = lines[start_index]
             previous = lines[start_index - 1] if start_index else None
+            line_start = full.rfind("\n", 0, match.start()) + 1
+            column = match.start() - line_start
+            if rule.skip_in_strings and _in_string(line, column):
+                continue
+            key = (relative_path, start_index + 1, rule.rule_id)
+            if key in seen:
+                continue
             if ignored_on_line(line, rule.rule_id):
+                _catat_suppressed(relative_posix, start_index + 1, rule, "audit-ignore", line)
                 continue
             prev_next_ignore = (
                 NEXT_IGNORE_RE.search(previous) if previous else None
@@ -899,15 +945,10 @@ def scan_text(
             if prev_next_ignore and rule.rule_id in (
                 part.strip() for part in prev_next_ignore.group(1).split(",")
             ):
+                _catat_suppressed(relative_posix, start_index + 1, rule, "audit-ignore-next", line)
                 continue
             if (rule.rule_id, relative_posix) in ACCEPTED_RISKS:
-                continue
-            key = (relative_path, start_index + 1, rule.rule_id)
-            if key in seen:
-                continue
-            line_start = full.rfind("\n", 0, match.start()) + 1
-            column = match.start() - line_start
-            if rule.skip_in_strings and _in_string(line, column):
+                _catat_suppressed(relative_posix, start_index + 1, rule, "accepted-risk", line)
                 continue
             seen.add(key)
             excerpt = line.strip()
@@ -929,6 +970,8 @@ def scan_text(
 
 
 def scan_path(root: Path, rules: Iterable[Rule] = RULES) -> list[dict[str, object]]:
+    SUPPRESSED.clear()
+    _SUPPRESSED_KEYS.clear()
     findings: list[dict[str, object]] = []
     for absolute in repository_files(root):
         relative = absolute.resolve().relative_to(root.resolve())
@@ -977,7 +1020,7 @@ def print_github_annotations(findings: list[dict[str, object]], limit: int = 50)
         )
 
 
-def print_report(findings: list[dict[str, object]]) -> None:
+def print_report(findings: list[dict[str, object]], suppressed: list[dict[str, object]] | None = None) -> None:
     errors = sum(item["severity"] == "error" for item in findings)
     warnings = sum(item["severity"] == "warning" for item in findings)
     for finding in findings:
@@ -987,7 +1030,19 @@ def print_report(findings: list[dict[str, object]]) -> None:
             f"[{finding['rule_id']}] {finding['title']}"
         )
         print(f"      {finding['excerpt']}")
-    print(f"AUDIT SUMMARY: {errors} error, {warnings} warning, {len(RULES)} rules.")
+    if suppressed is None:
+        suppressed = SUPPRESSED
+    print(f"AUDIT SUMMARY: {errors} error, {warnings} warning, {len(suppressed)} suppressed, {len(RULES)} rules.")
+    if suppressed:
+        # Suppression yang tak terlihat = risiko yang disetujui dalam
+        # diam (issue #1714): daftarkan tiap temuan yang ditekan supaya
+        # peninjau CI bisa menilai apakah alasannya masih berlaku.
+        print("SUPPRESSED: temuan berikut ditekan audit-ignore / audit-ignore-next / accepted-risk:")
+        for item in sorted(suppressed, key=lambda i: (str(i["path"]), int(i["line"]), str(i["rule_id"]))):  # type: ignore[arg-type]
+            print(
+                f"  - {item['path']}:{item['line']} [{item['rule_id']}] "
+                f"{item['title']} (via {item['suppressed_by']})"
+            )
 
 
 def run_self_test() -> int:
@@ -1265,6 +1320,28 @@ def run_self_test() -> int:
         and item["path"] == "sample.js"
         for item in findings
     )
+    # Hitungan suppression (issue #1714): SUPPRESSED wajib mencatat
+    # tiap temuan yang polanya cocok lalu ditekan — dan HANYA itu.
+    # sample.js:2 ditekan -next (satu-satunya marker yang benar-benar
+    # tertulis di ISI berkas sampel). Komentar `# audit-ignore: ...`
+    # di samping sampel extra.txt/extra.env/extra_hook/extra.py adalah
+    # komentar Python — bukan isi berkas — jadi temuan secret/shell di
+    # sana wajib tetap muncul sebagai temuan (0 tercatat). sample_leak.js:2
+    # (marker polos di baris SEBELUM) dan sample2.js:2 (id rule salah)
+    # wajib TIDAK tercatat.
+    supp_by_path = {}
+    for item in SUPPRESSED:
+        supp_by_path.setdefault(str(item["path"]), []).append(item)
+    supp_js_next = [
+        item for item in supp_by_path.get("sample.js", [])
+        if item["rule_id"] == "js_dynamic_exec" and item["line"] == 2
+        and item["suppressed_by"] == "audit-ignore-next"
+    ]
+    supp_extra_count = len(supp_by_path.get("extra.txt", []))
+    supp_extra_env = len(supp_by_path.get("extra.env", []))
+    supp_extra_hook = len(supp_by_path.get("extra_hook", []))
+    supp_extra_py = len(supp_by_path.get("extra.py", []))
+    supp_leak_wrong = supp_by_path.get("sample_leak.js", []) + supp_by_path.get("sample2.js", [])
     str_leak = [
         item
         for item in findings
@@ -1420,11 +1497,11 @@ def run_self_test() -> int:
         and item["path"] == "sample_strparen.kt"
         for item in findings
     )
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not xss_server_hit or not xss_safe_clean:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not xss_server_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, xss_server_hit={xss_server_hit}, xss_safe_clean={xss_safe_clean}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, xss_server_hit={xss_server_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}")
         return 1
-    print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif.")
+    print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
 
 
@@ -1443,7 +1520,7 @@ def main() -> int:
     warnings = sum(item["severity"] == "warning" for item in findings)
 
     if args.json:
-        print(json.dumps({"findings": findings, "errors": errors, "warnings": warnings}, indent=2))
+        print(json.dumps({"findings": findings, "errors": errors, "warnings": warnings, "suppressed": SUPPRESSED, "suppression_count": len(SUPPRESSED)}, indent=2))
     else:
         print_report(findings)
         print_github_annotations(findings)
