@@ -1739,9 +1739,34 @@ class DownloadEngine(appContext: Context) {
      *  refreshMaxConcurrent/refreshTimeouts/refreshUserAgent. */
     fun refreshSpeedLimit() {
         val limit = StoragePrefs.speedLimitKbps(context)
-        synchronized(limiterLock) {
-            if (limit <= 0) sharedLimiter = null
-            else sharedLimiter?.setLimit(limit) ?: run { sharedLimiter = GlobalRateLimiter(limit) }
+        // Ambil/buat instance limiter bersama di dalam kunci (pola
+        // globalRateLimiter): tanpa kunci, dua pemanggil bisa membuat dua
+        // instance dan throttle baru terikat ke instance yang berbeda.
+        val limiter = synchronized(limiterLock) {
+            if (limit <= 0) {
+                sharedLimiter = null
+                null
+            } else {
+                sharedLimiter?.apply { setLimit(limit) }
+                    ?: GlobalRateLimiter(limit).also { sharedLimiter = it }
+            }
+        }
+        // Ikat ulang throttle yang sedang berjalan (issue #1622): klaim
+        // "langsung berlaku" hanya benar bila limiter sudah ada — bila
+        // limit sebelumnya 0, throttle attempt berjalan memegang
+        // (limitKbps=0, shared=null) dan pembuatan instance baru di atas
+        // tak terlihat olehnya, jadi unduhan besar tetap full-speed
+        // sampai attempt berikutnya. Pola sama seperti setLimitAndPriority
+        // (#747) untuk limit per-item. Arah sebaliknya ikut: limit global
+        // yang dimatikan melepas throttle mode-global ke full-speed.
+        // Hanya item TANPA limit per-item yang diikat ulang (mode
+        // global); limit per-item menang atas global dan tak disentuh.
+        val currentItems = _items.value
+        activeThrottles.forEach { (id, throttle) ->
+            val itemLimit = currentItems.find { it.id == id }?.speedLimitKbps ?: return@forEach
+            refreshedGlobalThrottle(itemLimit, limit)?.let { effective ->
+                throttle.updateLimit(effective, limiter)
+            }
         }
     }
 
@@ -5455,6 +5480,14 @@ internal fun normalizeEtagForCompare(etag: String?): String? {
     if (t.isEmpty()) return null
     return if (t.startsWith("W/", ignoreCase = true)) t.substring(2).trim() else t
 }
+
+/** Batas efektif throttle sesudah limit global berubah (issue #1622):
+ *  item ber-limit per-item (>0) tak tersentuh — mode per-item menang
+ *  atas global, jadi kembalikan null (pemanggil melewatinya). Item
+ *  tanpa limit per-item mengikuti limit global (mode global, atau 0 =
+ *  mati bila global dimatikan). Murni agar bisa di-unit-test. */
+internal fun refreshedGlobalThrottle(itemLimitKbps: Int, globalLimitKbps: Int): Int? =
+    if (itemLimitKbps > 0) null else globalLimitKbps
 
 /** Siklus jeda-jaringan berikutnya (issue #1613): jeda yang datang
  *  sesudah progres nyata (byte bertambah sejak jeda terakhir) membuka
