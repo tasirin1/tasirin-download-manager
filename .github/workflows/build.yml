@@ -39,7 +39,8 @@ jobs:
     # (mis. gh api) menahan job — dan seluruh antrean build — sampai
     # batas default GitHub 360 menit. Job ini normalnya < 5 menit.
     timeout-minutes: 15
-    # Job ini mengeksekusi skrip dari checkout PR — baca saja (issue #185).
+    # Job ini baca saja (issue #185) — dan untuk PR, skrip guard-nya
+    # disalin dari base commit (issue #1732), bukan dari checkout PR.
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -49,6 +50,40 @@ jobs:
         with:
           # Guard CHANGELOG butuh history penuh supaya git diff tidak gagal.
           fetch-depth: 0
+
+      - name: Checkout guard dari base (issue #1732)
+        # (issue #1732) Skrip guard JANGAN dieksekusi dari checkout PR:
+        # PR yang mengubah scripts/check_repo.py atau
+        # scripts/security_audit.py bisa membuat guard lolos trivial
+        # (mis. check_repo.py diubah jadi selalu exit 0) — gerbang yang
+        # harus menggagalkan PR jahat justru dikendalikan PR itu.
+        # Untuk pull_request, checkout base commit ke guard-base lalu
+        # langkah berikut menimpa scripts/ + tools/ checkout PR dengan
+        # versi base: yang JALAN adalah guard versi base, yang DINILAI
+        # adalah kode PR. Perubahan guard sendiri baru berlaku untuk PR
+        # berikutnya (semantik standar). Untuk push langsung ke main
+        # langkah ini dilewati — hanya owner yang bisa push ke main,
+        # dan guard di sana memang versi yang sedang di-push.
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: guard-base
+          fetch-depth: 1
+
+      - name: Timpa skrip guard PR dengan versi base (issue #1732)
+        # Menimpa SELURUH scripts/ + tools/ (bukan hanya dua skrip yang
+        # disebut issue): check_repo.py mengeksekusi sub-guard dari
+        # kedua direktori itu (prepare_remote, verifikasi-path,
+        # cek-cepat, security_audit, check_readme_sync, jacoco_summary,
+        # upload_smoke_test, pasang-hook) — satu saja yang lolos dari
+        # penimpaan tetap bisa dineuter PR. guard-base dihapus sesudah
+        # disalin supaya pemindaian guard tak ikut memindai salinannya.
+        if: github.event_name == 'pull_request'
+        run: |
+          cp -r guard-base/scripts/. scripts/
+          cp -r guard-base/tools/. tools/
+          rm -rf guard-base
 
       - name: Pastikan CHANGELOG diperbarui untuk perubahan kode
         # PR Dependabot (bump dependensi) dikecualikan — changelog dirangkum di
