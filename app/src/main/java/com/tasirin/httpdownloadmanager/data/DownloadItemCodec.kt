@@ -135,7 +135,7 @@ object DownloadItemCodec {
         var dropped = 0
         val seenIds = HashSet<String>()
         for (i in 0 until arr.length()) {
-            val item = parseItem(arr.optJSONObject(i))
+            val item = parseItem(arr.optJSONObject(i), coerceActiveToPaused = true)
             if (item == null) {
                 dropped++
                 continue
