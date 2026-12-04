@@ -174,11 +174,38 @@ RULES = [
         "shell_true",
         "error",
         "Operating-system command runs through a shell",
-        r"\bsubprocess\.\w+\s*\([^;\n]*shell\s*=\s*True|\bRuntime\.getRuntime\(\)\.exec\s*\(",
+        # Bentuk shell lain di Python (issue #1717): os.system dan
+        # os.popen dulu tak ada aturannya — tanpa ini panggilan keduanya
+        # di skrip lolos hijau. Sama berbahayanya dengan shell=True.
+        r"\bsubprocess\.\w+\s*\([^;\n]*shell\s*=\s*True|\bRuntime\.getRuntime\(\)\.exec\s*\(|\bos\.system\s*\(|\bos\.popen\s*\(",
         frozenset({"python", "kotlin", "java"}),
         # Lintasan multi-baris yang sama seperti aturan sink lain
         # (issue #689): shell=True hasil bungkus formatter luput dari
         # pola per baris karena [^;\n]* berhenti di newline.
+        multiline=True,
+    ),
+    Rule(
+        "trust_all_certs",
+        "error",
+        "TrustManager/HostnameVerifier trusts all certificates",
+        # Trust-all laten (issue #1717): celah cakupan — tak ada aturan
+        # sama sekali untuk TrustManager yang memercayai semua sertifikat.
+        # Dua bentuk yang terdeteksi regex: (1) checkServerTrusted/
+        # checkClientTrusted berbadan kosong — override kosong TAK PERNAH
+        # sah (wajib melempar CertificateException bila tak percaya);
+        # badan berisi komentar saja ikut tertangkap lintasan multi-baris
+        # (komentar diblanko jadi spasi). (2) HostnameVerifier yang
+        # mengembalikan true tanpa syarat (`return true` / `-> true`).
+        # Yang diakui tak terdeteksi: checkServerTrusted yang return
+        # diam-diam tanpa throw, dan getAcceptedIssuers kosong saja —
+        # backstop CodeQL. TlsCompat memakai TrustManagerFactory sistem,
+        # jadi aturan ini nol temuan di repo saat ini. Perhatian: `\b`
+        # HANYA di cabang `return` — di depan `->` ia tak pernah cocok
+        # (`-` bukan karakter kata, jadi tak ada word boundary sebelum
+        # `->` yang didahului spasi; pola lama dengan `\b` di depan grup
+        # membuat HostnameVerifier lambda lolos total).
+        r"\bcheck(?:Server|Client)Trusted\s*\([^)]*\)\s*\{\s*\}|\bHostnameVerifier\s*(?:\(\))?\s*\{[^}]{0,500}?(?:\breturn\s+true|->\s*true)\b",
+        frozenset({"kotlin", "java"}),
         multiline=True,
     ),
     Rule(
@@ -226,10 +253,13 @@ RULES = [
         # (noopener milik panggilan LAIN di baris yang sama menekan
         # temuan) dan false-positive pada panggilan sah yang dipecah
         # formatter. Kini: lookahead hanya memindai rentang argumen
-        # panggilan ini sendiri (<=200 char, satu tingkat sarang), lalu
+        # panggilan ini sendiri (<=2000 char, satu tingkat sarang), lalu
         # pola wajib mencapai kurung tutup panggilan — panggilan yang
-        # terpecah baris dinilai lintasan multi-baris.
-        r"\bwindow\.open\s*\((?!(?:[^()]|\([^()]*\)){0,200}noopener)(?:[^()]|\([^()]*\)){0,200}\)",
+        # terpecah baris dinilai lintasan multi-baris. Batas 200 dulu
+        # (issue #1717): window.open dengan URL >200 karakter tanpa
+        # noopener lolos total — 2000 menutup URL panjang realistis
+        # (pemakaian nyata di repo <200 karakter, semua ber-noopener).
+        r"\bwindow\.open\s*\((?!(?:[^()]|\([^()]*\)){0,2000}noopener)(?:[^()]|\([^()]*\)){0,2000}\)",
         frozenset({"javascript", "html"}),
         multiline=True,
     ),
@@ -292,7 +322,10 @@ RULES = [
         "unbounded_read_text",
         "warning",
         "Response/file body read without byte limit (OOM risk on bad server)",
-        "[.]readText[(][)]",
+        # readText(charset) dan readBytes() (issue #1717): pola lama
+        # hanya kenal `.readText()` tanpa argumen — charset tak membatasi
+        # byte, jadi kedua bentuk ini sama tak terbatasnya.
+        r"[.](?:readText|readBytes)\s*\([^)]*\)",
         frozenset({"kotlin", "java"}),
         excluded_paths=frozenset({"app/src/test/"}),
     ),
@@ -1230,6 +1263,14 @@ def run_self_test() -> int:
             "box.innerHTML = '<span>' + socialFavicon(it.url) + '</span>';",
             "row.innerHTML = '<span>' + escapeHtml(it.fileName) + '</span>';",
         ],
+        Path("sample_blank_long.js"): [
+            # window.open URL panjang (issue #1717): batas 200 dulu
+            # membuat URL >200 karakter tanpa noopener lolos total.
+            # Baris 1 (500 karakter, tanpa noopener) WAJIB menembak;
+            # baris 2 (500 karakter, ber-noopener) wajib bersih.
+            "window.open('https://example.com/" + "a" * 500 + "', '_blank');",
+            "window.open('https://example.com/" + "b" * 500 + "', '_blank', 'noopener');",
+        ],
         Path("sample.txt"): [
             f"GITHUB_TOKEN={github_token}",
             "TODO: validate this flow",  # audit-ignore: maintenance_marker
@@ -1291,13 +1332,41 @@ def run_self_test() -> int:
                 "val x = y!!",
                 'if (conn.getHeaderField("ETag") == "abc") { }',
                 "try { f() } catch (_: Exception) { }",
+                # Baca tak terbatas (issue #1717): readText(charset)
+                # dan readBytes() dulu lolos — charset tak membatasi byte.
+                "val a = conn.inputStream.readBytes()",
+                "val b = file.readText(Charsets.UTF_8)",
             ],
             "extra.xml": [
                 '<application android:allowBackup="true">',
                 '<base-config cleartextTrafficPermitted="true"/>',
             ],
-            "extra.py": ["subprocess.run(cmd, shell=True)"],  # audit-ignore: shell_true
+            "extra.py": [
+                # Marker audit-ignore di TIAP baris sampel (bukan di
+                # akhir list): baris-baris ini CONTOH yang sengaja
+                # menembak saat dipindai sebagai berkas extra.py di
+                # root temp — tetapi sebagai literal string di berkas
+                # ini mereka juga cocok dengan pola, jadi tanpa marker
+                # sebaris audit repo menembak dirinya sendiri.
+                "subprocess.run(cmd, shell=True)",  # audit-ignore: shell_true
+                # Bentuk shell lain (issue #1717): os.system/os.popen
+                # dulu tak ada aturannya.
+                "os.system(\"ls\")",  # audit-ignore: shell_true
+                "os.popen(\"id\").read()",  # audit-ignore: shell_true
+            ],
             "extra.js": ["window.open(url)"],
+            "extra_trust.kt": [
+                # Trust-all (issue #1717): check kosong + verifier
+                # yang selalu true wajib menembak; TrustManagerFactory
+                # sistem (pola TlsCompat) wajib bersih.
+                "object : X509TrustManager {",
+                "    override fun checkServerTrusted(c: Array<X509Certificate>, a: String) {}",
+                "    override fun checkClientTrusted(c: Array<X509Certificate>, a: String) {}",
+                "    override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()",
+                "}",
+                "val v = HostnameVerifier { _, _ -> true }",
+                "val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())",
+            ],
         }
         for path, lines in extra_samples.items():
             (root / path).write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1406,6 +1475,42 @@ def run_self_test() -> int:
         item["rule_id"] == "dom_xss_source" and item["path"] == "sample_xss_safe.js"
         for item in findings
     )
+    # Lubang laten (issue #1717): os.system/os.popen wajib menembak
+    # shell_true; readText(charset)/readBytes wajib menembak
+    # unbounded_read_text; window.open URL 500 karakter tanpa noopener
+    # wajib menembak (dengan noopener bersih); trust-all wajib menembak
+    # (check kosong baris 2-3, verifier true baris 6) sementara
+    # TrustManagerFactory sistem (baris 7) bersih.
+    shell_os_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "shell_true" and item["path"] == "extra.py"
+    } == {1, 2, 3}
+    unbounded_new_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "unbounded_read_text" and item["path"] == "extra.kt"
+    } == {9, 10}
+    blank_long_hit = any(
+        item["rule_id"] == "unsafe_blank_window" and item["path"] == "sample_blank_long.js"
+        and item["line"] == 1
+        for item in findings
+    )
+    blank_long_safe = not any(
+        item["rule_id"] == "unsafe_blank_window" and item["path"] == "sample_blank_long.js"
+        and item["line"] == 2
+        for item in findings
+    )
+    trust_all_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "trust_all_certs" and item["path"] == "extra_trust.kt"
+    } == {2, 3, 6}
+    trust_safe_clean = not any(
+        item["rule_id"] == "trust_all_certs" and item["path"] == "extra_trust.kt"
+        and item["line"] == 7
+        for item in findings
+    )
     unscanned_hit = any(
         item["rule_id"] == "file_unscanned" and item["path"] == "unscanned.js"
         for item in findings
@@ -1497,9 +1602,9 @@ def run_self_test() -> int:
         and item["path"] == "sample_strparen.kt"
         for item in findings
     )
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not xss_server_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not xss_server_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not trust_all_hit or not trust_safe_clean:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, xss_server_hit={xss_server_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, xss_server_hit={xss_server_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, trust_all_hit={trust_all_hit}, trust_safe_clean={trust_safe_clean}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
