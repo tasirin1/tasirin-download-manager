@@ -264,6 +264,13 @@
     <string name="notification_published_elsewhere">Published elsewhere, not the requested folder (%1$s)</string>
     <string name="notification_unknown_error">Unknown error</string>
     <string name="notification_service_running">Download service is running</string>
+    <!-- Versi publik notifikasi selesai (issue #1688): judul/teks generik
+         tanpa nama berkas dan tanpa pesan error — inilah yang tampil di
+         lockscreen bila perangkat mengizinkan notifikasi publik. -->
+    <string name="notification_finished_public_title">Download finished</string>
+    <string name="notification_finished_public_text">A download has finished — open the app for details</string>
+    <string name="notification_failed_public_title">Download failed</string>
+    <string name="notification_failed_public_text">A download has failed — open the app for details</string>
 
     <string-array name="segment_options">
         <item>1 (no parallel)</item>

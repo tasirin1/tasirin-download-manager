@@ -33,6 +33,18 @@ object NotificationHelper {
     internal fun wrapNotifId(current: Int): Int =
         if (current >= NOTIF_ID_MAX) NOTIF_ID_BASE else current + 1
 
+    /** Resource judul/teks versi PUBLIK notifikasi selesai (issue #1688):
+     *  generik tanpa nama berkas dan tanpa pesan error — inilah yang
+     *  tampil di lockscreen. Murni agar bisa di-unit-test (pemetaan
+     *  sukses→"finished", gagal→"failed" jangan sampai tertukar). */
+    internal fun publicFinishedTitleRes(success: Boolean): Int =
+        if (success) R.string.notification_finished_public_title
+        else R.string.notification_failed_public_title
+
+    internal fun publicFinishedTextRes(success: Boolean): Int =
+        if (success) R.string.notification_finished_public_text
+        else R.string.notification_failed_public_text
+
     const val CHANNEL_ID = "downloads"
     const val NOTIFICATION_ID = 1001
     const val ACTION_PAUSE_ALL = "com.tasirin.httpdownloadmanager.PAUSE_ALL"
@@ -253,6 +265,22 @@ object NotificationHelper {
             .setContentIntent(contentPendingIntent(context))
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+            // Issue #1688: nama berkas (bisa sensitif) + pesan error
+            // mentah tak boleh tampil di lockscreen. VISIBILITY_PRIVATE
+            // meminta sistem menyembunyikan konten di lockscreen;
+            // setPublicVersion adalah yang DITAMPILKAN di sana bila
+            // perangkat mengizinkan notifikasi publik — judul/teks
+            // generik tanpa nama berkas dan tanpa error.
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(context.getString(publicFinishedTitleRes(success)))
+                    .setContentText(context.getString(publicFinishedTextRes(success)))
+                    .setContentIntent(contentPendingIntent(context))
+                    .setAutoCancel(true)
+                    .build()
+            )
             .build()
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(id, notif)
