@@ -14,9 +14,23 @@ import androidx.core.net.toUri
  *  dan SettingsActivity). Android 6-12 tidak memakai notifikasi runtime,
  *  Android 6-9 tidak butuh WRITE_EXTERNAL_STORAGE diminta di runtime.
  *  Android 10+ (API 29+) memakai scoped storage / All-files-access:
- *  izin ini tak ada di manifest (maxSdkVersion 28) sehingga memintanya
- *  hanya dialog sampah — dibatasi ke API 23..28. */
+ *  WRITE tak ada di manifest (maxSdkVersion 28) sehingga memintanya
+ *  hanya dialog sampah — dibatasi ke API 23..28. Izin BACA media tetap
+ *  diminta sebagai fallback granular (issue #1690): tanpa All-files-access
+ *  pun galeri bisa menampilkan video aplikasi lain bila izin media
+ *  diberikan — API 33+ READ_MEDIA_VIDEO, API 29-32 READ_EXTERNAL_STORAGE. */
 object Permissions {
+
+    /** Izin baca media yang berlaku di [sdk], atau null bila tak ada
+     *  (issue #1690). API 33+ memakai izin granular READ_MEDIA_VIDEO;
+     *  API 29-32 masih READ_EXTERNAL_STORAGE (maxSdkVersion manifest
+     *  32); di bawah 29 galeri tak butuh izin baca terpisah di sini.
+     *  Murni agar bisa di-unit-test. */
+    internal fun mediaReadPermissionForSdk(sdk: Int): String? = when {
+        sdk >= 33 -> Manifest.permission.READ_MEDIA_VIDEO
+        sdk in 29..32 -> Manifest.permission.READ_EXTERNAL_STORAGE
+        else -> null
+    }
 
     fun missingRuntime(context: Context): Array<String> {
         val needed = mutableListOf<String>()
@@ -26,13 +40,16 @@ object Permissions {
         ) {
             needed.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        // Target SDK 36 selalu memakai scoped storage di Android 10; tanpa READ
-        // MediaStore hanya menampilkan video yang dibuat aplikasi ini sendiri.
-        if (Build.VERSION.SDK_INT == 29 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        // Izin baca media granular (issue #1690): fallback bila pengguna
+        // menolak All-files-access — tanpa ini galeri di Android 13+
+        // hanya menampilkan video buatan aplikasi sendiri, tanpa
+        // penawaran izin apa pun.
+        mediaReadPermissionForSdk(Build.VERSION.SDK_INT)?.let { permission ->
+            if (ContextCompat.checkSelfPermission(context, permission) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(permission)
+            }
         }
         if (Build.VERSION.SDK_INT in 23..28 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=

@@ -11,9 +11,13 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Wakelock parsial: jaga download tetap jalan saat layar mati (minSdk 23 = Android 6). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- Android 10 scoped storage: baca video milik aplikasi lain dari MediaStore. -->
+    <!-- Android 10 scoped storage: baca video milik aplikasi lain dari MediaStore.
+         API 30-32 masih memakai READ_EXTERNAL_STORAGE; API 33+ memakai izin
+         granular READ_MEDIA_VIDEO (issue #1690) sebagai fallback bila pengguna
+         menolak "All files access". -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="29" />
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
     <!-- MANAGE_EXTERNAL_STORAGE sengaja: targetSdk 36 wajib "Akses semua file" (lihat AGENTS.md). -->
