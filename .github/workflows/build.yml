@@ -153,10 +153,15 @@ jobs:
           # runner untuk langkah-langkah sesudahnya (#330): trap EXIT
           # menghapusnya apa pun hasil langkah ini; langkah build
           # men-decode ulang sendiri dari secret-nya.
+          # (issue #1729) Password TIDAK lagi lewat argv (`-storepass
+          # "$KEYSTORE_PASSWORD"` terbaca proses lain di runner yang
+          # sama via /proc/<pid>/cmdline) — keytool membaca password
+          # dari environment (`-storepass:env VAR`, JDK 9+; CI memakai
+          # JDK 17), jadi nilainya tak pernah muncul di argv.
           trap 'rm -f /tmp/keystore.jks' EXIT
           echo "$KEYSTORE_BASE64" | base64 -d > /tmp/keystore.jks
           EXPECT="c2785a618082683755eeae867e0a2e01f450b1fd448859d1ec21cf854c5713d1"
-          FP=$(keytool -exportcert -keystore /tmp/keystore.jks -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | openssl dgst -sha256 | awk '{print $2}')
+          FP=$(keytool -exportcert -keystore /tmp/keystore.jks -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD 2>/dev/null | openssl dgst -sha256 | awk '{print $2}')
           echo "Fingerprint sertifikat signing: ${FP:-<tidak terbaca>}"
           if [ -z "$FP" ] || [ "$FP" != "$EXPECT" ]; then
             echo "::error::Fingerprint keystore tidak cocok dengan kunci release resmi (expected $EXPECT, got $FP)"
@@ -165,7 +170,7 @@ jobs:
           echo "Keystore sehat: sesuai kunci release resmi."
 
           # Cek masa berlaku sertifikat: error bila < 90 hari, warning bila < 180 hari.
-          EXPIRY=$(keytool -list -v -keystore /tmp/keystore.jks -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" 2>/dev/null | sed -n 's/^Valid from: .* until: \(.*\)$/\1/p')
+          EXPIRY=$(keytool -list -v -keystore /tmp/keystore.jks -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD 2>/dev/null | sed -n 's/^Valid from: .* until: \(.*\)$/\1/p')
           if [ -n "$EXPIRY" ]; then
             EXP_EPOCH=$(date -d "$EXPIRY" +%s 2>/dev/null || echo "")
             if [ -n "$EXP_EPOCH" ]; then
@@ -232,17 +237,26 @@ jobs:
         if: env.HAS_KEYSTORE == 'true' && github.event_name != 'pull_request'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          # (issue #1729) Password/alias keystore TIDAK lagi lewat argv
+          # (`-PstorePassword=...` terbaca proses lain di runner yang
+          # sama via /proc/<pid>/cmdline). Gradle membaca properti
+          # proyek dari environment `ORG_GRADLE_PROJECT_<nama>` —
+          # `findProperty()` di app/build.gradle.kts menerimanya sama
+          # seperti `-P`, tanpa nilai yang muncul di argv.
+          ORG_GRADLE_PROJECT_storePassword: ${{ secrets.KEYSTORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_keyAlias: ${{ secrets.KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_keyPassword: ${{ secrets.KEY_PASSWORD }}
         run: |
           trap 'rm -f /tmp/keystore.jks' EXIT
           [ -f /tmp/keystore.jks ] || echo "$KEYSTORE_BASE64" | base64 -d > /tmp/keystore.jks
-          ./gradlew assembleRelease -PverCode="$VER_CODE" -PverName="$VER_NAME" \
-            -PstoreFile=/tmp/keystore.jks \
-            -PstorePassword="$KEYSTORE_PASSWORD" \
-            -PkeyAlias="$KEY_ALIAS" \
-            -PkeyPassword="$KEY_PASSWORD"
+          # (issue #1729) `--no-configuration-cache`: properti proyek
+          # yang dibaca saat konfigurasi (termasuk password signing)
+          # ikut terserialisasi ke entri configuration cache — dan
+          # setup-gradle mengunggah cache itu ke Actions cache. Build
+          # rilis (satu-satunya yang memegang secret signing) sengaja
+          # tanpa configuration cache; build debug/PR tetap memakainya.
+          ./gradlew --no-configuration-cache assembleRelease -PverCode="$VER_CODE" -PverName="$VER_NAME" \
+            -PstoreFile=/tmp/keystore.jks
           # Sinyal ke job publish (issue #1720): APK release ada.
           echo "apk_built=true" >> "$GITHUB_OUTPUT"
 
