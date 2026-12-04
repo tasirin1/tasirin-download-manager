@@ -89,6 +89,27 @@ class ServerSecurityTest {
             "?session=<redacted>&a=1",
             ServerSecurity.redactQueryForLog("?session=zzz999&a=1")
         )
+        // Nama rahasia tambahan (issue #1589): tokens media jamak dan
+        // nonce login — keduanya dulu tampil mentah di log/ekspor TXT.
+        assertEquals(
+            "?tokens=<redacted>",
+            ServerSecurity.redactQueryForLog("?tokens=Zjovc3RvcmFnZS9lbXVsYXRlZC8wL3YubXA0")
+        )
+        assertEquals(
+            "?a=1&tokens=<redacted>&b=2",
+            ServerSecurity.redactQueryForLog("?a=1&tokens=QUJD&b=2")
+        )
+        assertEquals(
+            "?nonce=<redacted>",
+            ServerSecurity.redactQueryForLog("?nonce=abc123def456")
+        )
+        // mytokens tetap aman (bukan nama param — delimiter harus tepat
+        // sebelum nama) — aturan delimiter tak berubah oleh penambahan
+        // nama baru di atas.
+        assertEquals(
+            "?mytokens=abc",
+            ServerSecurity.redactQueryForLog("?mytokens=abc")
+        )
         // Kredensial userinfo di dalam url= ikut disamarkan (#913):
         // bentuk terenkode penuh maupun mentah; URL ber-port tanpa
         // userinfo tidak berubah.

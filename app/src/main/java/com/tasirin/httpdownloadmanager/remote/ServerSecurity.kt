@@ -62,7 +62,10 @@ object ServerSecurity {
             // ikut tersamar di log — aman untuk sebuah peredaksi.
             // Nama diperluas (#310): lsig (YouTube), oh (Facebook),
             // x-amz-credential, access_token, api_key, session.
-            "(^|[?&]|%3F|%26)((?:token|pin|verify|zt|password|secret|auth|sig|signature|hmac|x-amz-signature|x-goog-signature|lsig|oh|x-amz-credential|access_token|api_key|session)(?:=|%3D))[^&]*",
+            // Nama diperluas (issue #1589): tokens (token media jamak di
+            // /api/media_zip — "token" saja tak cocok karena diikuti 's')
+            // dan nonce (nonce login).
+            "(^|[?&]|%3F|%26)((?:tokens|token|pin|verify|zt|password|secret|auth|sig|signature|hmac|x-amz-signature|x-goog-signature|lsig|oh|x-amz-credential|access_token|api_key|session|nonce)(?:=|%3D))[^&]*",
             RegexOption.IGNORE_CASE
         )
 
