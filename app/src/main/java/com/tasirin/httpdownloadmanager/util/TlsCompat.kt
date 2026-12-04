@@ -11,25 +11,35 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /**
- * Android 6-7 tidak menyimpan root CA Let's Encrypt (ISRG Root X1) dan beberapa
- * root modern lain, jadi HTTPS ke GitHub (release-assets, api, dll) gagal dengan
- * "Trust anchor for certification path not found". CDN XVideos/XNXX memakai rantai
- * Sectigo R46 yang juga belum ada di sebagian perangkat (termasuk yang dimatikan
- * manual di Trusted credentials), sehingga unduhan gagal dengan error yang sama.
- * Util ini menambah root CA yang di-bundle sebagai anchor tambahan. Hostname
- * verification tetap aktif — hanya menambah trust anchor, tidak menonaktifkan
- * verifikasi apa pun.
+ * Android 6-7 tidak menyimpan root CA Let's Encrypt (ISRG Root X1) dan
+ * DigiCert Global Root G2, jadi HTTPS ke GitHub (release-assets, api,
+ * dll) gagal dengan "Trust anchor for certification path not found".
+ * Util ini menambah kedua root itu sebagai anchor tambahan. Hostname
+ * verification tetap aktif — hanya menambah trust anchor, tidak
+ * menonaktifkan verifikasi apa pun.
+ *
+ * Residual yang disadari (issue #1686): kedua root ini pun secara
+ * teknis mengesampingkan root yang sengaja dimatikan pengguna di
+ * Trusted credentials — API publik tak bisa membedakan "root belum ada
+ * di perangkat lama" dari "root sengaja dimatikan", jadi pembedaan itu
+ * tak mungkin. Root Sectigo R46 sengaja TIDAK di-bundle (#1686):
+ * unduhan dari CDN berantai Sectigo R46 kini gagal validasi di
+ * Android 6-7; ISRG X1 + DigiCert G2 dipertahankan karena kanal
+ * update GitHub aplikasi sendiri membutuhkannya.
  */
 object TlsCompat {
 
     private val EXTRA_ROOTS = listOf(
         R.raw.isrg_root_x1,
-        R.raw.digicert_global_root_g2,
-        R.raw.sectigo_public_server_auth_root_r46
+        R.raw.digicert_global_root_g2
     )
 
     @Volatile
     private var sslContext: SSLContext? = null
+
+    /** Waktu build SSLContext yang sedang di-cache (issue #1686). */
+    @Volatile
+    private var sslContextBuiltAtMs = 0L
 
     /** Stempel kegagalan build terakhir untuk jeda coba ulang (#692). */
     @Volatile
@@ -37,28 +47,46 @@ object TlsCompat {
 
     private const val SSL_BUILD_RETRY_MS = 60_000L
 
+    /** Umur maksimum SSLContext hasil build (issue #1686): cache
+     *  selamanya berarti perubahan trust store sistem (mis. root
+     *  dimatikan pengguna) tak berlaku sampai proses mati. */
+    internal const val SSL_CONTEXT_MAX_AGE_MS = 24L * 60 * 60 * 1000
+
+    /** Murni agar bisa di-unit-test: true bila umur cache masih segar.
+     *  Umur negatif (jam mundur) dianggap basi — lebih aman membangun
+     *  ulang daripada memperpanjang kepercayaan. */
+    internal fun isCacheFresh(ageMs: Long): Boolean =
+        ageMs in 0 until SSL_CONTEXT_MAX_AGE_MS
+
     fun apply(conn: HttpsURLConnection, context: Context) {
         val ctx = sslContext(context) ?: return
         conn.sslSocketFactory = ctx.socketFactory
     }
 
     private fun sslContext(context: Context): SSLContext? {
-        sslContext?.let { return it }
+        sslContext?.let { ctx ->
+            if (isCacheFresh(System.currentTimeMillis() - sslContextBuiltAtMs)) return ctx
+        }
         synchronized(this) {
-            sslContext?.let { return it }
+            sslContext?.let { ctx ->
+                if (isCacheFresh(System.currentTimeMillis() - sslContextBuiltAtMs)) return ctx
+            }
             // Kegagalan build ikut di-cache sesaat (issue #692): hasil
             // null tak pernah disimpan, jadi perangkat yang TLS-nya
             // rusak membangun ulang KeyStore penuh di SETIAP koneksi.
             // Jeda coba ulang memberi jalan pulih tanpa badai bangun.
+            // Bila ada ctx basi, tetap pakai itu selama jeda (issue
+            // #1686) — lebih baik daripada tanpa anchor ekstra.
             val failedAt = sslBuildFailedAtMs
             if (failedAt != 0L &&
                 System.currentTimeMillis() - failedAt < SSL_BUILD_RETRY_MS
-            ) return null
+            ) return sslContext
             val built = build(context)
             if (built == null) {
                 sslBuildFailedAtMs = System.currentTimeMillis()
             } else {
                 sslContext = built
+                sslContextBuiltAtMs = System.currentTimeMillis()
             }
             return sslContext
         }

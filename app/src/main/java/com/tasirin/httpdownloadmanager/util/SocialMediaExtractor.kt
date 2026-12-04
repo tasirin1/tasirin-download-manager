@@ -24,7 +24,7 @@ import javax.net.ssl.HttpsURLConnection
 
 object SocialMediaExtractor {
 
-    /** Context aplikasi untuk trust anchor tambahan (Sectigo R46 dkk) pada
+    /** Context aplikasi untuk trust anchor tambahan (TlsCompat) pada
      *  API 21-23 yang mengabaikan network-security-config. Diisi sekali dari
      *  [App.onCreate] / [DownloadEngine]; null = pakai trust bawaan sistem. */
     @Volatile
@@ -35,8 +35,8 @@ object SocialMediaExtractor {
     }
 
     /** Buka koneksi HTTP; untuk HTTPS terapkan trust anchor bundle bila ada
-     *  context (tanpa ini halaman watch + API di perangkat lama / root
-     *  Sectigo hilang gagal dengan Trust anchor not found). */
+     *  context (tanpa ini halaman watch + API di perangkat lama gagal
+     *  dengan Trust anchor not found). */
     private fun openTlsConn(urlStr: String): HttpURLConnection {
         val conn = URL(urlStr).openConnection() as HttpURLConnection
         val ctx = appContext
