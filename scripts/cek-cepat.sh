@@ -38,11 +38,18 @@ fi
 # Kegagalan mktemp sendiri wajib bernama (issue #670): assignment polos
 # di bawah set -e membunuh skrip seketika dengan pesan mentah mktemp
 # dan tanpa satu pun cek berjalan.
+# Kunci privat (issue #1711): `.pem`/`.key`/`.kdbx` dan berkas tanpa
+# ekstensi `id_rsa`/`id_dsa`/`id_ecdsa`/`id_ed25519` ikut dilarang —
+# kunci biner/DER tanpa header `-----BEGIN ... PRIVATE KEY-----`
+# lolos backstop isi `secret_private_key` di security_audit.py.
+# Pengecualian SATU-SATUNYA: `.pem` di `app/src/main/res/raw/` adalah
+# trust anchor publik (root CA DigiCert/ISRG) yang memang terlacak;
+# kunci privat berkedok `.pem` di sana tetap tertangkap backstop isi.
 tmp_terlacak=$(mktemp) || { echo "GAGAL: mktemp gagal membuat berkas temp (periksa TMPDIR) — pindai berkas terlarang tak bisa menilai (fail-closed)"; exit 1; }
 if ! git ls-files -z > "$tmp_terlacak" 2>/dev/null; then
   echo "GAGAL: git ls-files gagal — pindai berkas terlarang tak bisa menilai (fail-closed)"; gagal=1;
-elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i -q '\.(apk|aab|dex|zip|jks|keystore|p12|pfx)$|(^|/)keystore$|(^|/)[^/]*keystore[^/]*\.b64$|\.env($|\.)|(^|/)\.envrc$'; then
-  echo "GAGAL: binary/APK/zip/secret terlacak di repo (jks|keystore|p12|pfx|.env|.envrc dilarang)"; gagal=1;
+elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|p12|pfx|pem|key|kdbx)$|(^|/)keystore$|(^|/)[^/]*keystore[^/]*\.b64$|\.env($|\.)|(^|/)\.envrc$|(^|/)id_(rsa|dsa|ecdsa|ed25519)$' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$' | grep -q .; then
+  echo "GAGAL: binary/APK/zip/secret terlacak di repo (jks|keystore|p12|pfx|pem|key|kdbx|id_rsa|.env|.envrc dilarang)"; gagal=1;
 fi
 rm -f "$tmp_terlacak"
 # 3. Struktur heading README Indonesia vs Inggris wajib sinkron.
