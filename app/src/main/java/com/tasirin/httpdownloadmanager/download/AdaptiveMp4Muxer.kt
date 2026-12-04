@@ -66,11 +66,17 @@ object AdaptiveMp4Muxer {
             muxer.start()
             // Kedua track wajib menghasilkan sampel (issue #1217).
             val totalSourceBytes = videoMp4.length() + audioMp4.length()
-            val videoResult = writeTrackPts(videoExt, muxer, videoTrack, 0L, totalSourceBytes, onProgress, isCancelled)
+            val videoResult = writeTrackPts(
+                videoExt, muxer, videoTrack, 0L, totalSourceBytes, onProgress, isCancelled,
+                durationUsOf(openedVideo.second)
+            )
             if (videoResult.first <= 0) {
                 throw IOException("remuxMp4s: no video samples in source")
             }
-            val audioResult = writeTrackPts(audioExt, muxer, audioTrack, videoResult.second, totalSourceBytes, onProgress, isCancelled)
+            val audioResult = writeTrackPts(
+                audioExt, muxer, audioTrack, videoResult.second, totalSourceBytes, onProgress, isCancelled,
+                durationUsOf(openedAudio.second)
+            )
             if (audioResult.first <= 0) {
                 throw IOException("remuxMp4s: no audio samples in source")
             }
@@ -142,7 +148,17 @@ object AdaptiveMp4Muxer {
      *  sudah tersalin, agar [onProgress] selalu menerima angka kumulatif
      *  gabungan. Cek batal + laporan progres berjalan berkala (tiap
      *  PROGRESS_STEP_SAMPLES sampel), bukan per sampel: di perangkat
-     *  lambat loop ini menulis ratusan ribu sampel. */
+     *  lambat loop ini menulis ratusan ribu sampel.
+     *
+     *  [declaredDurationUs] = durasi yang dinyatakan header kontainer
+     *  (KEY_DURATION_US, 0 bila tak dinyatakan). Sesudah loop, durasi
+     *  tersalin dibandingkan ke sana (issue #1606): total unduhan yang
+     *  tak diketahui (chunked tanpa Content-Length) membuat cek panjang
+     *  byte tak bisa berjalan, tetapi kontainer MP4/M4A sendiri tahu
+     *  berapa lama isinya — sisi yang terpotong bersih di tengah jalan
+     *  (EOF tanpa exception) menghasilkan sampel jauh lebih pendek dari
+     *  yang dinyatakan dan kini digagalkan, bukan di-remux jadi video
+     *  pendek yang terbit COMPLETED. */
     private fun writeTrackPts(
         ext: MediaExtractor,
         muxer: MediaMuxer,
@@ -150,7 +166,8 @@ object AdaptiveMp4Muxer {
         baseBytes: Long,
         totalBytes: Long,
         onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        declaredDurationUs: Long = 0L
     ): Pair<Int, Long> {
         var buffer = ByteBuffer.allocate(1 shl 20)
         val info = MediaCodec.BufferInfo()
@@ -225,10 +242,41 @@ object AdaptiveMp4Muxer {
             }
             if (!ext.advance()) break
         }
+        // Kelengkapan durasi (issue #1606): lihat KDoc fungsi. lastPts
+        // adalah PTS ternormalisasi sampel terakhir — untuk berkas utuh ia
+        // hanya tertinggal satu durasi sampel dari durasi yang dinyatakan.
+        if (!isTrackComplete(lastPts, declaredDurationUs)) {
+            throw IOException(
+                "track truncated: wrote ${lastPts}us of declared ${declaredDurationUs}us"
+            )
+        }
         onProgress(baseBytes + trackBytes, totalBytes)
         return written to trackBytes
     }
 
+    /** Durasi track yang dinyatakan kontainer (µs), 0 bila tak dinyatakan —
+     *  tanpa nilai ini cek kelengkapan #1606 dilewati (perilaku lama). */
+    private fun durationUsOf(format: MediaFormat): Long =
+        if (format.containsKey(MediaFormat.KEY_DURATION_US)) {
+            runCatching { format.getLong(MediaFormat.KEY_DURATION_US) }.getOrDefault(0L)
+        } else {
+            0L
+        }
+
     /** Jeda sampel antara cek batal + laporan progres di loop remux. */
     private const val PROGRESS_STEP_SAMPLES = 64
+}
+
+/** True bila durasi track yang tersalin cukup lengkap dibanding durasi yang
+ *  dinyatakan kontainer (issue #1606): tanpa durasi yang dinyatakan tak ada
+ *  yang diperiksa (true); bila tidak, sampel terakhir boleh tertinggal
+ *  paling banyak satu durasi sampel dari ujung — toleransi 2 detik atau
+ *  5% durasi, mana yang lebih besar, menutup jeda itu tanpa menutupi
+ *  pemotongan nyata (video 300 detik yang hanya tersalin 30 detik gagal
+ *  jauh di luar toleransi). Murni agar bisa di-unit-test. */
+internal fun isTrackComplete(writtenUs: Long, declaredUs: Long): Boolean {
+    if (declaredUs <= 0) return true
+    if (writtenUs < 0) return false
+    val toleranceUs = maxOf(2_000_000L, declaredUs / 20)
+    return writtenUs + toleranceUs >= declaredUs
 }
