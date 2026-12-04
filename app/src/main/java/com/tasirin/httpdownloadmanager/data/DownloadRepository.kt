@@ -82,7 +82,7 @@ class DownloadRepository(context: Context) {
                     "lost while decoding; saves blocked until explicit clear"
             )
         }
-        degradedLoad = dropped > 0 || (items.isEmpty() && (arr?.length() ?: -1) != 0)
+        degradedLoad = isDegradedLoad(dropped, items.size, arr?.length())
         storedCreds.clear()
         if (arr != null) storedCreds.putAll(readStoredCreds(arr))
         weakStorageFound = storedCreds.values.any { q ->
@@ -345,6 +345,15 @@ internal fun shouldRestoreStored(currentPlain: String, storedEnc: String?): Bool
  *  diuji. */
 internal fun shouldBlockDegradedSave(degraded: Boolean, userCleared: Boolean): Boolean =
     degraded && !userCleared
+
+/** Load terdegradasi bila ada entri yang hilang (issue #1701): kehilangan
+ *  SEBAGIAN (satu entri korup di tengah daftar sehat) maupun TOTAL, atau
+ *  blob sama sekali tak ter-parse (`arrLength` null). Antrean kosong
+ *  sungguhan (array kosong) BUKAN degradasi. Murni agar bisa diuji —
+ *  `load()` butuh Context sehingga rantai keputusan ini tak bisa diuji
+ *  unit tanpa Robolectric (yang tidak dipakai repo ini). */
+internal fun isDegradedLoad(dropped: Int, decodedCount: Int, arrLength: Int?): Boolean =
+    dropped > 0 || (decodedCount == 0 && arrLength != 0)
 
 /** Sumber progres saat load (issue #1433): berkas progres baru selalu
  *  menang; warisan di berkas antrean lama hanya dipakai (dan dimigrasi)
