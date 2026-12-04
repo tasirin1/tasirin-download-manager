@@ -257,6 +257,21 @@ def check_unreleased_bullets(lines) -> str | None:
     return None
 
 
+def count_unreleased_bullets(lines) -> int:
+    """Hitung bullet di seksi [Unreleased] (issue #1716): penilai
+    darurat saat base tak tersedia — tanpa diff, satu-satunya bukti
+    perubahan tercatat adalah entri di seksi ini."""
+    in_unreleased = False
+    count = 0
+    for line in lines:
+        if line.startswith("## "):
+            in_unreleased = line.strip() == "## [Unreleased]"
+            continue
+        if in_unreleased and line.startswith("- "):
+            count += 1
+    return count
+
+
 def main():
     # Struktur dinilai lebih dulu dan tanpa syarat (issue #1087):
     # vonis diff di bawah boleh melewatkan guard pada push pertama,
@@ -281,7 +296,27 @@ def main():
     if not base or base == "null":
         base = before
     if not base or base == "0000000000000000000000000000000000000000":
-        print("Base commit tidak tersedia (push pertama / manual) — lewati guard CHANGELOG.")
+        # Tanpa base, guard tak bisa menilai diff (issue #1716): dulu
+        # kasus ini dilewati diam-diam (return 0) — satu-satunya jalan
+        # memutar guard CHANGELOG (push pertama / workflow_dispatch /
+        # manual tanpa argumen). Gagal-TERTUTUP sebagian: nilai apa yang
+        # BISA dinilai — seksi [Unreleased] saat ini wajib memuat
+        # sedikitnya satu entri. [Unreleased] repo ini tak pernah
+        # dikosongkan saat rilis (entri menumpuk; catatan rilis hanya
+        # mengambil diff), jadi push/dispatch yang sah selalu lolos di
+        # sini; yang gagal hanyalah push tanpa satu pun entri.
+        if lines_now is None:
+            print("::error::Base commit tidak tersedia dan CHANGELOG.md tak terbaca — "
+                  "guard CHANGELOG gagal-tertutup.")
+            return 1
+        entries = count_unreleased_bullets(lines_now)
+        if entries == 0:
+            print("::error::Base commit tidak tersedia (push pertama / manual) dan "
+                  "seksi [Unreleased] CHANGELOG.md kosong — guard CHANGELOG gagal-tertutup: "
+                  "tambahkan entri untuk perubahan ini atau panggil dengan base SHA eksplisit.")
+            return 1
+        print("Base commit tidak tersedia (push pertama / manual) — guard dinilai dari "
+              f"seksi [Unreleased] saat ini: {entries} entri.")
         return 0
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", base],
                        capture_output=True).returncode != 0:
