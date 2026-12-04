@@ -1907,8 +1907,12 @@ class DownloadEngine(appContext: Context) {
                 // commit/rollback penerus menjadi no-op bersih).
                 // Kegagalan publish melepaskan parkiran ini di catch di
                 // bawah karena rollback-nya ditangani langsung di sana.
-                pendingReplacements[item.id] =
-                    PendingReplacement(predecessor, b, stale)
+                // Pemasangan parkiran lewat monitor yang sama dengan
+                // remove()/commit/rollback (issue #1619).
+                synchronized(pendingReplacements) {
+                    pendingReplacements[item.id] =
+                        PendingReplacement(predecessor, b, stale)
+                }
             } else {
                 // Pendahulu tanpa berkas lokal (murni URI MediaStore):
                 // tak ada yang bisa digeser ke cadangan, jadi tetap
@@ -1936,14 +1940,21 @@ class DownloadEngine(appContext: Context) {
             // dilepas — tanpa ini rollbackReplacement pemanggil akan
             // menilai ulang parkiran yang cadangannya sudah berpindah
             // dan bisa menghapus berkas pendahulu yang baru dipulihkan.
-            if (predecessor != null) pendingReplacements.remove(item.id)
-            val b = backup
-            val target = predecessor?.filePath
-                ?.takeIf { it.isNotEmpty() }?.let { File(it) }
-            if (b != null && target != null && !target.exists()) {
-                runCatching { b.renameTo(target) }
+            // Lepas-parkiran + pemulihan diserialkan terhadap remove()
+            // lewat monitor yang sama seperti rollback/commit (issue
+            // #1619): remove(pendahulu) yang menyela di antara keduanya
+            // akan menilai "parkiran tak ada" lalu menghapus berkas di
+            // path bersama yang baru dipulihkan.
+            synchronized(pendingReplacements) {
+                if (predecessor != null) pendingReplacements.remove(item.id)
+                val b = backup
+                val target = predecessor?.filePath
+                    ?.takeIf { it.isNotEmpty() }?.let { File(it) }
+                if (b != null && target != null && !target.exists()) {
+                    runCatching { b.renameTo(target) }
+                }
+                stale?.let { s -> runCatching { s.delete() } }
             }
-            stale?.let { s -> runCatching { s.delete() } }
             throw e
         }
         if (predecessor != null && backup == null) {
@@ -2109,29 +2120,40 @@ class DownloadEngine(appContext: Context) {
     }
 
     private fun rollbackReplacement(successorId: String) {
-        val pending = pendingReplacements.remove(successorId) ?: return
-        val target = pending.predecessor.filePath
-            ?.takeIf { it.isNotEmpty() }?.let { File(it) } ?: return
-        // Target yang masih ada di titik ini memuat byte penerus yang
-        // GAGAL verifikasi — pemanggil sudah mencoba deletePublished,
-        // tetapi kegagalannya ditelan diam-diam (#275). Singkirkan dulu
-        // agar cadangan bisa dipulihkan; tanpa ini byte korup bertahan
-        // menyamar sebagai versi lama yang bagus.
-        if (target.exists()) {
-            runCatching { target.delete() }
-        }
-        val restored = if (!target.exists()) {
-            runCatching { pending.backup.renameTo(target) }
-                .getOrDefault(false)
-        } else {
-            false
-        }
-        // Berkas percobaan (.stale) hanya dibuang bila pemulihan tuntas
-        // atau cadangan memang sudah hilang; bila cadangan masih ada
-        // (pemulihan gagal), keduanya dipertahankan agar rekonsiliasi
-        // start berikutnya (#237) masih bisa memulihkan versi lama.
-        if (restored || !pending.backup.exists()) {
-            pending.stale?.let { s -> runCatching { s.delete() } }
+        // Pengambilan parkiran + pemulihan berkas diserialkan terhadap
+        // remove()/commitReplacement lewat monitor yang sama (issue
+        // #1619): tanpa ini remove(pendahulu) bisa menyela di antara
+        // lepas-parkiran dan renameTo pemulihan, menilai "parkiran tak
+        // ada" lalu menghapus berkas di path bersama yang baru
+        // dipulihkan — sementara entri pendahulu tetap menunjuk berkas
+        // hilang. Di dalam monitor, vonis remove() tak ambigu: parkiran
+        // ada (rollback belum jalan) atau pemulihan sudah tuntas (hapus
+        // pendahulu yang baru dipulihkan memang niat pengguna).
+        synchronized(pendingReplacements) {
+            val pending = pendingReplacements.remove(successorId) ?: return
+            val target = pending.predecessor.filePath
+                ?.takeIf { it.isNotEmpty() }?.let { File(it) } ?: return
+            // Target yang masih ada di titik ini memuat byte penerus yang
+            // GAGAL verifikasi — pemanggil sudah mencoba deletePublished,
+            // tetapi kegagalannya ditelan diam-diam (#275). Singkirkan dulu
+            // agar cadangan bisa dipulihkan; tanpa ini byte korup bertahan
+            // menyamar sebagai versi lama yang bagus.
+            if (target.exists()) {
+                runCatching { target.delete() }
+            }
+            val restored = if (!target.exists()) {
+                runCatching { pending.backup.renameTo(target) }
+                    .getOrDefault(false)
+            } else {
+                false
+            }
+            // Berkas percobaan (.stale) hanya dibuang bila pemulihan tuntas
+            // atau cadangan memang sudah hilang; bila cadangan masih ada
+            // (pemulihan gagal), keduanya dipertahankan agar rekonsiliasi
+            // start berikutnya (#237) masih bisa memulihkan versi lama.
+            if (restored || !pending.backup.exists()) {
+                pending.stale?.let { s -> runCatching { s.delete() } }
+            }
         }
     }
 
