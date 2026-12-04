@@ -1784,8 +1784,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // ID baru paralel tak sama-sama lolos cek lalu melebihi MAX_UPLOAD_LOCKS.
         val lock = uploadLockFor(id) ?: run {
             appendLog("UPLOAD #$id chunk ${chunkIdx + 1}/$chunks REJECTED: too many active upload locks")
-            drainBody(session)
-            return jsonResponse(JSONObject().put("ok", false).put("error", "Too many uploads in progress"))
+            // Hasil drain dihormati (issue #1590): dulu diabaikan dan
+            // respons dikembalikan tanpa closeConnection — bila body tak
+            // terdrain (mis. CL negatif), byte sisa dibaca sebagai
+            // request berikutnya. Pola yang sama seperti cabang retry
+            // di atas (drained ? resp : resp.closeConnection()).
+            val drained = drainBody(session)
+            val resp = jsonResponse(JSONObject().put("ok", false).put("error", "Too many uploads in progress"))
+            return if (drained) resp else resp.closeConnection()
         }
         synchronized(lock.lock) {
             // Finalisasi ID ini sedang berjalan membaca tmp: chunk baru
@@ -1794,10 +1800,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // selesai dan entrinya terhapus (issue #173).
             if (finalizingUploads.containsKey(id)) {
                 appendLog("UPLOAD #$id chunk ${chunkIdx + 1}/$chunks REJECTED: finalization in progress")
-                drainBody(session)
-                return jsonResponse(
+                // Hasil drain dihormati (issue #1590): sama seperti cabang
+                // lock di atas — jangan pakai ulang koneksi bila body tak
+                // terdrain.
+                val drained = drainBody(session)
+                val resp = jsonResponse(
                     JSONObject().put("ok", false).put("error", "Upload is being finalized")
                 )
+                return if (drained) resp else resp.closeConnection()
             }
             // Ikatan sesi upload (issue #1575): chunk pertama yang
             // terlihat untuk ID ini mengikatnya ke pengirim itu (IP +

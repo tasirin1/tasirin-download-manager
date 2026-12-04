@@ -1,8 +1,32 @@
 package com.tasirin.httpdownloadmanager.remote
 
+import fi.iki.elonen.NanoHTTPD
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+/** Sesi HTTP palsu untuk menguji drainBody: header + body mentah. */
+private class FakeSession(
+    private val headers: Map<String, String>,
+    body: ByteArray
+) : NanoHTTPD.IHTTPSession {
+    val input = ByteArrayInputStream(body)
+    override fun execute() {}
+    override fun getCookies(): NanoHTTPD.CookieHandler? = null
+    override fun getHeaders(): Map<String, String> = headers
+    override fun getInputStream(): InputStream = input
+    override fun getMethod(): NanoHTTPD.Method = NanoHTTPD.Method.POST
+    override fun getParms(): Map<String, String> = emptyMap()
+    override fun getParameters(): Map<String, List<String>> = emptyMap()
+    override fun getQueryParameterString(): String? = null
+    override fun getRemoteIpAddress(): String = "127.0.0.1"
+    override fun getRemoteHostName(): String = "localhost"
+    override fun getUri(): String = "/api/x"
+    override fun parseBody(files: MutableMap<String, String>) {}
+}
 
 class HttpBodyTest {
     @Test
@@ -13,6 +37,32 @@ class HttpBodyTest {
         assertFalse(isChunkedBody(mapOf("transfer-encoding" to "identity")))
         assertFalse(isChunkedBody(mapOf("content-length" to "100")))
         assertFalse(isChunkedBody(emptyMap()))
+    }
+
+    @Test
+    fun `drainBody menolak content-length negatif`() {
+        // Issue #1590: CL -5 bukan "sudah terdrain" — byte body masih ada
+        // di stream dan akan dibaca sebagai request berikutnya bila
+        // koneksi dipakai ulang (NanoHTTPD tak menolak CL negatif lebih
+        // dulu: getBodySize = Long.parseLong mentah).
+        val body = "HELLO".toByteArray()
+        val s = FakeSession(mapOf("content-length" to "-5"), body)
+        assertFalse(drainBody(s))
+        assertEquals(5, s.input.available()) // tak satu byte pun dikonsumsi
+        // CL 0 tanpa chunked = tak ada body -> terdrain.
+        assertTrue(drainBody(FakeSession(mapOf("content-length" to "0"), ByteArray(0))))
+        // CL 5 + 5 byte -> terdrain; CL 5 + 2 byte lalu EOF -> gagal.
+        assertTrue(drainBody(FakeSession(mapOf("content-length" to "5"), "HELLO".toByteArray())))
+        assertFalse(drainBody(FakeSession(mapOf("content-length" to "5"), "HE".toByteArray())))
+        // CL 5 + chunked = ambigu -> tutup koneksi.
+        assertFalse(
+            drainBody(
+                FakeSession(
+                    mapOf("content-length" to "5", "transfer-encoding" to "chunked"),
+                    "HELLO".toByteArray()
+                )
+            )
+        )
     }
 
     @Test

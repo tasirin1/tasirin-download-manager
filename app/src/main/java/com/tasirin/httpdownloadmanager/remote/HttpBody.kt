@@ -165,7 +165,16 @@ internal fun NanoHTTPD.IHTTPSession.param(key: String): String? =
  *  (closeConnection) agar sisa byte tidak dibaca sebagai request berikutnya. */
 internal fun drainBody(session: NanoHTTPD.IHTTPSession): Boolean {
     val declared = session.headers["content-length"]?.toLongOrNull() ?: 0L
-    if (declared <= 0) {
+    if (declared < 0) {
+        // Content-Length negatif = header tak valid (issue #1590):
+        // readForm menolaknya, dan NanoHTTPD (getBodySize =
+        // Long.parseLong mentah, tanpa validasi) tidak menolak lebih
+        // dulu — jadi klaim "sudah terdrain" di sini akan membiarkan
+        // byte body dibaca sebagai request berikutnya di keep-alive.
+        // Tutup koneksi seperti stream terputus.
+        return false
+    }
+    if (declared == 0L) {
         // Tanpa Content-Length (mis. chunked) sisa body tak bisa dihitung:
         // paksa tutup koneksi agar byte body tak terbaca sebagai request berikutnya.
         if (isChunkedBody(session.headers)) return false
