@@ -180,6 +180,9 @@ object AdaptiveMp4Muxer {
         var firstPts = 0L
         var lastPts = -1L
         var drift = 0L
+        // Lompatan sampel korup (issue #1626): dihitung pencatat di bawah,
+        // bukan diam-diam — lihat CorruptSkipTracker.
+        val skips = CorruptSkipTracker()
         while (true) {
             buffer.clear()
             var size = ext.readSampleData(buffer, 0)
@@ -191,6 +194,7 @@ object AdaptiveMp4Muxer {
                 // memotong sisa track diam-diam sementara remux tetap
                 // dilaporkan sukses.
                 if (!ext.advance()) break
+                skips.onSkipped()
                 continue
             }
             // Sampel lebih besar dari buffer tetap 1 MiB (keyframe besar):
@@ -206,6 +210,7 @@ object AdaptiveMp4Muxer {
                 if (size < 0) {
                     // Sama seperti cabang korup utama di atas.
                     if (!ext.advance()) break
+                    skips.onSkipped()
                     continue
                 }
             }
@@ -232,6 +237,7 @@ object AdaptiveMp4Muxer {
             info.set(0, size, normalized, flags)
             muxer.writeSampleData(track, buffer, info)
             written++
+            skips.onSampleWritten()
             trackBytes += size
             if (written % PROGRESS_STEP_SAMPLES == 0) {
                 // Batal di tengah remux (diagnosis bug-99 B4): tanpa cek
@@ -248,6 +254,22 @@ object AdaptiveMp4Muxer {
         if (!isTrackComplete(lastPts, declaredDurationUs)) {
             throw IOException(
                 "track truncated: wrote ${lastPts}us of declared ${declaredDurationUs}us"
+            )
+        }
+        // Lompatan di tengah aliran (issue #1626): cek durasi di atas
+        // TIDAK menangkap korupsi tengah — sampel terakhir tetap dekat
+        // durasi yang dinyatakan walau tengahnya berlubang, jadi video
+        // patah-patah / audio bisu-sebagian lolos jadi COMPLETED. Satu
+        // lompatan tengah saja sudah berarti keluaran rusak: gagalkan
+        // remux (sisi unduhan dipertahankan #1434 untuk retry), bukan
+        // menerbitkan video berlubang diam-diam. Lompatan yang langsung
+        // diikuti EOS (sampah ekor) TIDAK dihitung di sini — ekor yang
+        // terpotong ditangkap cek durasi di atas, dan berkas tanpa
+        // durasi yang dinyatakan tetap memakai perilaku lama.
+        if (skips.midStreamSkips > 0) {
+            throw IOException(
+                "track has ${skips.midStreamSkips} corrupt samples skipped mid-stream " +
+                    "(wrote $written samples)"
             )
         }
         onProgress(baseBytes + trackBytes, totalBytes)
@@ -279,4 +301,38 @@ internal fun isTrackComplete(writtenUs: Long, declaredUs: Long): Boolean {
     if (writtenUs < 0) return false
     val toleranceUs = maxOf(2_000_000L, declaredUs / 20)
     return writtenUs + toleranceUs >= declaredUs
+}
+
+/** Pencatat lompatan sampel korup di tengah aliran (issue #1626).
+ *
+ *  MediaExtractor mengembalikan `size < 0` bukan hanya di EOS: sampel
+ *  korup di tengah pun begitu, dan bila `advance()` true loop melompati
+ *  sampel itu lalu berlanjut — diam-diam. Yang membedakan lompatan
+ *  tengah (berlubang: video patah / audio bisu-sebagian) dari sampah
+ *  ekor (lompatan yang langsung diikuti EOS) adalah ADA TIDAKNYA
+ *  sampel baik sesudah lompatan: lompatan hanya dihitung sebagai
+ *  mid-stream bila sampel baik tertulis sesudahnya. Ekor yang terpotong
+ *  tetap ditangkap cek durasi `isTrackComplete` (#1606), jadi pencatat
+ *  ini tidak menghukumnya dua kali.
+ *
+ *  Murni (tanpa Android) agar bisa di-unit-test; `writeTrackPts` hanya
+ *  memanggil `onSkipped()` di kedua cabang korup dan `onSampleWritten()`
+ *  tiap sampel baik tertulis. */
+internal class CorruptSkipTracker {
+    private var pendingSkips = 0
+    private var midStreamCount = 0
+
+    /** Satu sampel korup dilompati (`readSampleData` < 0, `advance()` true). */
+    fun onSkipped() {
+        pendingSkips++
+    }
+
+    /** Satu sampel baik tertulis ke muxer. */
+    fun onSampleWritten() {
+        midStreamCount += pendingSkips
+        pendingSkips = 0
+    }
+
+    /** Lompatan korup di tengah aliran (diikuti sampel baik). */
+    val midStreamSkips: Int get() = midStreamCount
 }
