@@ -129,7 +129,10 @@ RULES = [
         "webview_javascript_enabled",
         "error",
         "WebView JavaScript execution is enabled",
-        r"\bsetJavaScriptEnabled\s*\(\s*true\s*\)",
+        # Bentuk Java + properti Kotlin (issue #1707): cara idiomatis
+        # Kotlin `settings.javaScriptEnabled = true` (WebExtractActivity)
+        # dulu lolos karena pola hanya kenal pemanggilan setter Java.
+        r"(?:\bsetJavaScriptEnabled\s*\(\s*true\s*\)|\bjavaScriptEnabled\s*=\s*true\b)",
         frozenset({"kotlin", "java"}),
     ),
     Rule(
@@ -1183,6 +1186,8 @@ def run_self_test() -> int:
             "extra.kt": [
                 'webView.addJavascriptInterface(bridge, "x")',
                 "settings.setJavaScriptEnabled(true)",
+                # Bentuk properti Kotlin (issue #1707): wajib menembak juga.
+                "settings.javaScriptEnabled = true",
                 "e.printStackTrace()",
                 "GlobalScope.launch { }",
                 "val x = y!!",
@@ -1289,6 +1294,14 @@ def run_self_test() -> int:
         "header_comparison_case_sensitive", "file_scoped_catch_all",
         "secret_slack_token", "secret_google_api_key", "secret_stripe_key",
     } <= by_rule
+    # Bentuk properti Kotlin (issue #1707): `javaScriptEnabled = true`
+    # di extra.kt baris 3 wajib menembak aturan yang sama dengan
+    # bentuk setter Java di baris 2.
+    kotlin_js_prop = any(
+        item["rule_id"] == "webview_javascript_enabled" and item["path"] == "extra.kt"
+        and item["line"] == 3
+        for item in findings
+    )
     # Cakupan ekstensi (#847): sampel di .env dan tanpa ekstensi menembak.
     env_hit = any(
         item["rule_id"] == "secret_github_token" and item["path"] == "extra.env"
@@ -1350,9 +1363,9 @@ def run_self_test() -> int:
         and item["path"] == "sample_strparen.kt"
         for item in findings
     )
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif.")
     return 0

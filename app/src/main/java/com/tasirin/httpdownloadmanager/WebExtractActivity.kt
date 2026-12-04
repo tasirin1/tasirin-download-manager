@@ -126,7 +126,7 @@ class WebExtractActivity : AppCompatActivity() {
         val closeButton: Button = findViewById(R.id.btn_web_close)
         statusText.text = getString(R.string.web_extract_loading)
         val settings = webView.settings
-        settings.javaScriptEnabled = true
+        settings.javaScriptEnabled = true // audit-ignore: webview_javascript_enabled (ekstraksi butuh JS; tanpa JS bridge — lihat komentar di bawah)
         // domStorage tetap aktif: challenge Cloudflare + player video butuh
         // localStorage/sessionStorage; tanpa JS bridge sehingga JS halaman
         // tak bisa memanggil kode aplikasi (hanya dibaca via evaluateJavascript).
