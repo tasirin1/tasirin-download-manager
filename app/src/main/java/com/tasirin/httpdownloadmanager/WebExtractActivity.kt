@@ -277,11 +277,29 @@ class WebExtractActivity : AppCompatActivity() {
         grabSuspended = true
         handler.removeCallbacks(grabLoop)
         handler.removeCallbacks(safetyStartGrab)
+        // Jeda WebView juga (issue #1665): tanpa ini timer JS,
+        // animasi, dan media halaman terus jalan di latar sesudah
+        // pengguna pindah aplikasi — audio video halaman bisa terus
+        // berbunyi, dan halaman mendapat waktu eksekusi latar gratis.
+        // onPause() menjeda pemrosesan WebView ini; pauseTimers()
+        // menjeda timer JS (dan media) — pendamping standarnya.
+        if (::webView.isInitialized) {
+            webView.onPause()
+            webView.pauseTimers()
+        }
         super.onStop()
     }
 
     override fun onStart() {
         super.onStart()
+        // Lanjutkan WebView yang dijeda onStop (issue #1665): urutan
+        // penting — WebView hidup dulu sebelum loop grab dimulai lagi
+        // di bawah, supaya timer JS halaman sudah berjalan saat grab
+        // pertama menembak.
+        if (::webView.isInitialized) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
         val wasSuspended = grabSuspended
         grabSuspended = false
         if (finished) return
