@@ -5337,6 +5337,20 @@ internal fun adaptiveResumeAction(
             // isi penuh atau sisa; menempelkannya mengkorup temp
             // (issue #1603). Tolak seperti CR malformed.
             rangeStart == null -> AdaptiveResumeAction.FAIL
+            // 206 yang mengklaim total LEBIH KECIL dari awal Range
+            // (issue #1627): server menyetujui resume dari byte
+            // `existing` atas resource yang katanya hanya `rangeTotal`
+            // — klaim yang bertentangan dengan dirinya sendiri.
+            // Server patuh menjawab 416 untuk Range di luar EOF; yang
+            // menjawab 206 begini berperilaku salah (resource menyusut).
+            // Temp tak mungkin prefix resource sekarang, jadi buang dan
+            // unduh ulang dari nol — vonis yang sama dengan temp basi
+            // pada 416 (RESTART), bukan APPEND yang mempertahankan
+            // prefix basi lalu lolos cek underrun satu arah
+            // (`writtenBytes >= total` selalu benar karena
+            // `total = rangeTotal` yang kecil).
+            rangeStart == existing && rangeTotal != null && rangeTotal < existing ->
+                AdaptiveResumeAction.RESTART
             rangeStart == existing -> AdaptiveResumeAction.APPEND
             // Server menghormati Range tetapi memulai dari byte 0:
             // badan = isi penuh, bisa ditulis segar seperti pola 200

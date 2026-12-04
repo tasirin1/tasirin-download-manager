@@ -20,6 +20,26 @@ class AdaptiveResumeTest {
             AdaptiveResumeAction.APPEND,
             adaptiveResumeAction(existing = 100, code = 206, rangeStart = 100, rangeTotal = 500)
         )
+        // Issue #1627: 206 yang mengklaim total LEBIH KECIL dari awal
+        // Range = resource menyusut, temp bukan prefix-nya lagi.
+        // Vonis RESTART (buang prefix basi + unduh ulang dari nol,
+        // sama seperti temp basi pada 416) — bukan APPEND yang
+        // mempertahankan prefix basi lalu lolos cek underrun satu arah.
+        assertEquals(
+            AdaptiveResumeAction.RESTART,
+            adaptiveResumeAction(existing = 100, code = 206, rangeStart = 100, rangeTotal = 60)
+        )
+        // Batas: total SAMA dengan temp = sisa kosong, temp sudah utuh —
+        // APPEND (loop langsung berhenti, byte == total) tetap benar.
+        assertEquals(
+            AdaptiveResumeAction.APPEND,
+            adaptiveResumeAction(existing = 100, code = 206, rangeStart = 100, rangeTotal = 100)
+        )
+        // Total tak dinyatakan = tak bisa menilai — APPEND seperti dulu.
+        assertEquals(
+            AdaptiveResumeAction.APPEND,
+            adaptiveResumeAction(existing = 100, code = 206, rangeStart = 100, rangeTotal = null)
+        )
         // Issue #1603 + #1693 (keputusan pemilik): 206 tanpa Content-Range
         // DITOLAK seperti CR malformed — badan tak terverifikasi, jangan
         // dipercaya sebagai resume-append. Dulu kasus ini mengunci APPEND.
