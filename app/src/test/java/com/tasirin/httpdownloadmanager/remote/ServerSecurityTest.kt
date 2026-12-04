@@ -838,6 +838,19 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isFileNameValid_menolakNamaMelebihi255Byte() {
+        // Issue #1593: batas filesystem 255 byte, diukur UTF-8 — bukan
+        // karakter (200 char CJK = 600 byte tetap gagal ENAMETOOLONG).
+        assertTrue(ServerSecurity.isFileNameValid("a".repeat(255)))
+        assertFalse(ServerSecurity.isFileNameValid("a".repeat(256)))
+        assertFalse(ServerSecurity.isFileNameValid("a".repeat(5000)))
+        assertFalse(ServerSecurity.isFileNameValid("中".repeat(200)))
+        assertTrue(ServerSecurity.isFileNameValid("中".repeat(85))) // 255 byte
+        assertFalse(ServerSecurity.isFileNameValid("中".repeat(86))) // 258 byte
+        assertTrue(ServerSecurity.isFileNameValid("video.mp4"))
+    }
+
+    @Test
     fun isFileNameValid_menolakKontrolDanPemformatArah() {
         // Huruf Unicode biasa tetap sah (issue #1139 hanya menyasar
         // kontrol + pemformat arah, selaras saringan nama upload).

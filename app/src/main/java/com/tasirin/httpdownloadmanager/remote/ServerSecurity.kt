@@ -624,7 +624,14 @@ object ServerSecurity {
      *  kini menolaknya untuk rename/mkdir juga (issue #1139). Satu
      *  definisi di sini agar endpoint tidak memakai aturan inline yang
      *  berbeda-beda. */
+    /** Batas panjang nama berkas (issue #1593): komponen nama di
+     *  filesystem dibatasi 255 byte (NAME_MAX ext4/f2fs). Diukur dalam
+     *  byte UTF-8, bukan karakter — 200 char CJK = 600 byte (lihat
+     *  FileNames.safe yang memangkas ke 240 byte). */
+    private const val MAX_FILE_NAME_BYTES = 255
+
     fun isFileNameValid(name: String): Boolean =
+        name.toByteArray(Charsets.UTF_8).size <= MAX_FILE_NAME_BYTES &&
         name.isNotBlank() && '/' !in name && '\\' !in name &&
         name != "." && name != ".." && !name.startsWith("../") && !name.startsWith("..\\") &&
         !name.endsWith(" ") && !name.endsWith(".") &&
