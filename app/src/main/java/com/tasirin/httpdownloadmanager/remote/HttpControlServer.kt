@@ -4617,17 +4617,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     private fun allowedFsRoots(): List<File> {
         cachedFsRoots?.let { return it }
-        val roots = mutableListOf<File>()
-        roots.add(File(context.filesDir, "downloads"))
-        StoragePrefs.getTextFolder(context)?.let { roots.add(File(it)) }
-        StoragePrefs.getExtraFolders(context).forEach { roots.add(File(it)) }
-        if (StoragePrefs.isFsFullAccessEnabled(context)) {
-            roots.add(File("/storage/emulated/0"))
-        }
-        if (Build.VERSION.SDK_INT < 29) {
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                ?.let { roots.add(it) }
-        }
+        val roots = ServerSecurity.allowedFsRoots(context)
         cachedFsRoots = roots
         return roots
     }

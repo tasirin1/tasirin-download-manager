@@ -13,6 +13,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.tasirin.httpdownloadmanager.data.DownloadItem
 import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.download.buangSufiksEkstensi
+import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import java.io.File
 import java.io.IOException
 import java.io.BufferedOutputStream
@@ -95,6 +96,52 @@ class FileSaver(context: Context) {
     internal fun <T> withMediaStoreClaimLock(fileName: String, block: () -> T): T =
         synchronized(mergeLockFor(FileNames.safe(fileName))) { block() }
 
+    /** Root di-canonical SEGAR untuk validasi tulis (#1639): dibaca tiap
+     *  tulis supaya perubahan settings (cabut full access, ganti folder
+     *  teks/ekstra) langsung berlaku — bukan snapshot admission. */
+    private fun canonicalWriteRoots(): List<String> =
+        ServerSecurity.canonicalRootPaths(ServerSecurity.allowedFsRoots(appContext))
+
+    /** Direktori [dir] yang SUDAH divalidasi ulang saat tulis (#1639):
+     *  di-kanonikkan segar (symlink di tiap leluhur ikut terurai) lalu
+     *  dipastikan di dalam root yang diizinkan SAAT INI. Mengembalikan
+     *  direktori kanonikalnya bila lolos, null bila di luar root atau
+     *  tak bisa di-canonical (fail-closed). Validasi admission menilai
+     *  folder TERSIMPAN menit/jam lalu; sejak itu aplikasi lain bisa
+     *  mengganti folder itu dengan symlink ke luar root — tanpa cek
+     *  ulang ini byte unduhan/upload mendarat di luar root. */
+    private fun validatedWriteDir(dir: File): File? {
+        val canon = runCatching { dir.canonicalFile }.getOrNull() ?: return null
+        return if (ServerSecurity.isCanonicalAllowed(canon.absolutePath, canonicalWriteRoots())) canon
+        else null
+    }
+
+    /** Direktori tulis siap pakai (#1639): kanonikkan + validasi, buat
+     *  bila belum ada, lalu kanonikkan + validasi ULANG — symlink yang
+     *  ditanam di antara pembuatan dan tulis tetap tertangkap karena
+     *  kanonikal dibaca segar. Null bila di luar root pada cek mana pun
+     *  atau tak bisa dibuat. Mengembalikan direktori kanonikalnya. */
+    private fun preparedWriteDir(raw: File): File? {
+        val first = validatedWriteDir(raw) ?: return null
+        if (!first.isDirectory && !first.mkdirs()) return null
+        if (!first.isDirectory) return null
+        return validatedWriteDir(first)
+    }
+
+    /** Relative path MediaStore yang SUDAH divalidasi ulang saat tulis
+     *  (#1639): aturan yang SAMA dengan admission (HttpControlServer) —
+     *  tolak segmen `..`/backslash, dan tanpa full access wajib berada
+     *  di bawah root. Tanpa ini relativePath tersimpan (mis. berisi
+     *  `..`) diteruskan mentah ke RELATIVE_PATH dan lolos hanya karena
+     *  admission pernah menahannya. */
+    private fun isValidatedMediaRelative(relative: String): Boolean {
+        val roots = canonicalWriteRoots()
+        if (!ServerSecurity.isRemoteDestinationAllowedFast("m:$relative", roots)) return false
+        return ServerSecurity.isMediaStorePathAllowedFast(
+            relative, roots, StoragePrefs.isFsFullAccessEnabled(appContext)
+        )
+    }
+
     fun publishToPath(partial: File, fileName: String, folder: String): PublishResult? {
         val clean = folder.trim()
         // Bentuk MediaStore m:<relPath> — diterima validator server dan
@@ -110,6 +157,9 @@ class FileSaver(context: Context) {
         if (clean.startsWith("m:")) {
             if (Build.VERSION.SDK_INT < 29) return publishToPublicDir(partial, fileName)
             val relative = clean.removePrefix("m:").trim().trim('/')
+            // Validasi-ulang saat tulis (#1639): segmen `..` tersimpan
+            // tak boleh lolos ke RELATIVE_PATH.
+            if (!isValidatedMediaRelative(relative)) return null
             val published = runCatching {
                 val result = saveToMediaStore(fileName, relative.ifEmpty { null }) { out ->
                     partial.inputStream().use { it.copyTo(out, IO_BUF) }
@@ -124,9 +174,9 @@ class FileSaver(context: Context) {
         // Bentuk f:<path> dan path absolut polos: selesaikan lewat helper
         // bersama agar publish menilai folder yang sama dengan pemeriksa
         // ruang (statFsDirForFolderPath) dan sapuan yatim.
-        val dir = dirForFolderPath(clean) ?: return null
-        if (!dir.isDirectory && !dir.mkdirs()) return null
-        if (!dir.isDirectory) return null
+        // Validasi-ulang saat tulis (#1639): folder tersimpan bisa sudah
+        // diganti symlink ke luar root sesudah admission.
+        val dir = preparedWriteDir(dirForFolderPath(clean) ?: return null) ?: return null
         return runCatching {
             publishFileIntoDir(partial, dir, fileName)
         }.getOrNull()
@@ -173,15 +223,21 @@ class FileSaver(context: Context) {
                 // ada di API 29+: di Android 6-9 insert MediaStore bisa gagal,
                 // jadi fallback ke dir publik/internal seperti tujuan download.
                 if (Build.VERSION.SDK_INT >= 29) {
-                    return saveToMediaStore(fileName, cleanFolder.substring(2), writer)
+                    // Validasi-ulang saat tulis (#1639): segmen `..`
+                    // tersimpan tak boleh lolos ke RELATIVE_PATH.
+                    val relative = cleanFolder.substring(2)
+                    if (!isValidatedMediaRelative(relative)) {
+                        throw IOException("Destination folder is invalid or not writable: $cleanFolder")
+                    }
+                    return saveToMediaStore(fileName, relative, writer)
                 }
                 writePublicDir(fileName, writer)?.let { return it }
                 return writeInternal(fileName, writer)
             }
-            val dir = File(cleanFolder)
-            if (!dir.isDirectory && !dir.mkdirs()) {
-                throw IOException("Destination folder is invalid or not writable: $cleanFolder")
-            }
+            // Validasi-ulang saat tulis (#1639): folder tersimpan bisa
+            // sudah diganti symlink ke luar root sesudah admission.
+            val dir = preparedWriteDir(File(cleanFolder))
+                ?: throw IOException("Destination folder is invalid or not writable: $cleanFolder")
             return writePlainFileStaged(dir, fileName, writer)
         }
         when (destination) {
@@ -196,8 +252,12 @@ class FileSaver(context: Context) {
             writeCustomFolder(fileName, uri, writer)?.let { return it }
         }
         StoragePrefs.getTextFolder(appContext)?.let { tf ->
-            val dir = File(tf)
-            if (dir.isDirectory || dir.mkdirs()) {
+            // Validasi-ulang saat tulis (#1639): folder teks di Settings
+            // bisa menunjuk ke symlink — ikuti buta seperti dulu berarti
+            // menulis ke luar root. Bila tak valid, jatuh ke MediaStore
+            // seperti folder teks yang tak bisa dibuat (perilaku lama).
+            val dir = preparedWriteDir(File(tf))
+            if (dir != null) {
                 // Nama unik seperti cabang lain: impor upload jangan menimpa
                 // file senama yang sudah ada di folder teks.
                 return writePlainFileStaged(dir, fileName, writer)
@@ -695,8 +755,9 @@ class FileSaver(context: Context) {
         fileName: String,
         folder: String
     ): PublishResult? = runCatching {
-        val dir = File(folder)
-        if (!dir.isDirectory && !dir.mkdirs()) return null
+        // Validasi-ulang saat tulis (#1639): folder teks bisa menunjuk
+        // ke symlink yang ditanam sesudah admission.
+        val dir = preparedWriteDir(File(folder)) ?: return null
         publishFileIntoDir(partial, dir, fileName)
     }.getOrNull()
 

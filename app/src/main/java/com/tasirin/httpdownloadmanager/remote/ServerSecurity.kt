@@ -1,5 +1,8 @@
 package com.tasirin.httpdownloadmanager.remote
 
+import android.content.Context
+import android.os.Build
+import android.os.Environment
 import com.tasirin.httpdownloadmanager.util.Hex
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.sha256Hex
@@ -220,6 +223,29 @@ object ServerSecurity {
      *  Root yang gagal di-canonical dibuang (sama seperti cek per-panggilan). */
     fun canonicalRootPaths(roots: List<File>): List<String> =
         roots.mapNotNull { runCatching { it.canonicalFile.absolutePath }.getOrNull() }.distinct()
+
+    /** Root filesystem yang diizinkan untuk tulis (#1639): SATU sumber
+     *  untuk admission (HttpControlServer) dan validasi-ulang saat tulis
+     *  (FileSaver) — keputusan keamanan ini tak boleh didupkan di dua
+     *  tempat. Isinya: folder unduhan internal aplikasi, folder teks,
+     *  folder ekstra, /storage/emulated/0 bila full access aktif, dan
+     *  folder Downloads publik di API < 29. Butuh Context (bukan murni
+     *  JVM); daftarnya di-canonical pemanggil lewat [canonicalRootPaths]. */
+    fun allowedFsRoots(context: Context): List<File> {
+        val roots = mutableListOf<File>()
+        roots.add(File(context.filesDir, "downloads"))
+        StoragePrefs.getTextFolder(context)?.let { roots.add(File(it)) }
+        StoragePrefs.getExtraFolders(context).forEach { roots.add(File(it)) }
+        if (StoragePrefs.isFsFullAccessEnabled(context)) {
+            roots.add(File("/storage/emulated/0"))
+        }
+        if (Build.VERSION.SDK_INT < 29) {
+            @Suppress("DEPRECATION")
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                ?.let { roots.add(it) }
+        }
+        return roots
+    }
 
     /** Path dalam jangkauan root yang diizinkan (menangkal path
      *  traversal), dengan root yang sudah di-canonical lewat
