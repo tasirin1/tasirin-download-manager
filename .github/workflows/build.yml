@@ -1,5 +1,8 @@
 name: Build APK
 
+# Pemicu ulang 4 Des 2026: run sebelumnya (head b189e6f1) gagal 429 Maven Central
+# di konfigurasi Gradle — infra, bukan kode (tanpa perubahan perilaku).
+
 on:
   push:
     branches: ["main"]
