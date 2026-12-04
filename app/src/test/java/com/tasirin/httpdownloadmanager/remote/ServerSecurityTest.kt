@@ -294,6 +294,20 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun zipSourceTooLarge_ambang200MBdanTerpotong() {
+        // Issue #1579: pra-cek menolak sumber > 200 MB (cerminan penjaga
+        // klien) dan angka tak pasti (terpotong plafon) — keduanya
+        // sebelum kreasi ZIP dimulai.
+        val max = 200L * 1024 * 1024
+        assertFalse(ServerSecurity.isZipSourceTooLarge(0L, false, max))
+        assertFalse(ServerSecurity.isZipSourceTooLarge(max, false, max))
+        assertTrue(ServerSecurity.isZipSourceTooLarge(max + 1, false, max))
+        assertTrue(ServerSecurity.isZipSourceTooLarge(1024L * 1024 * 1024, false, max))
+        assertTrue(ServerSecurity.isZipSourceTooLarge(1L, true, max))
+        assertTrue(ServerSecurity.isZipSourceTooLarge(0L, true, max))
+    }
+
+    @Test
     fun socialProbeThrottle_jendela5Detik() {
         // Issue #1578: probe kedua dalam 5 detik dari IP yang sama
         // ditolak instan (tanpa menahan worker); sesudah jendela lolos.

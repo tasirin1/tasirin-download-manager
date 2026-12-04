@@ -2111,23 +2111,58 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 )
             }
         }
-        val (input, total, zipCreated) = openZipStream(key) {
-            val created = createTempZip { zos ->
-                // Hitungan kedua cabang dicatat dengan mekanisme yang
-                // sama seperti mediaZip (issue #886): ditulis di dalam
-                // lambda pembuat, dibaca untuk header/log di bawah.
-                val counts = if (raw.startsWith(MS_PREFIX)) {
-                    ZipCreator.zipMedia(zos, raw.removePrefix(MS_PREFIX), context)
-                } else {
-                    ZipCreator.zipFile(
-                        zos, File(raw.removePrefix(FS_PREFIX)), "",
-                        isFileAllowed = ::isFsPathAllowed
-                    )
-                }
-                zipWrittenCounts[key] = counts
-                zipWrittenCounts.keys.retainAll(zipCache.keys + zipInFlight + key)
+        // Pra-cek ukuran sumber (issue #1579): tanpa ini folder raksasa
+        // selalu membayar kreasi ZIP penuh (sampai 256 MB tulis) sebelum
+        // ditolak/di-prune — penjaga "ZIP too large" hanya ada di klien.
+        // Cerminan ambang klien (200 MB sumber): fsStats di-cache 10 detik
+        // dan biasanya sudah terisi dari listing yang dipakai memilih
+        // folder, jadi pra-cek ini murah (stat saja, tanpa baca/kompres).
+        // Angka tak pasti (terpotong plafon) ditolak seperti klien —
+        // undercount senyap adalah celah yang ditutup #415. Berkas
+        // tunggal dinilai dari panjangnya sendiri (fsStats atas berkas
+        // melaporkan gagal-list).
+        if (raw.startsWith(FS_PREFIX)) {
+            val srcFile = File(raw.removePrefix(FS_PREFIX))
+            val (_, totalSize, truncated) = if (srcFile.isFile) {
+                Triple(1, srcFile.length(), false)
+            } else {
+                fsStats(srcFile.absolutePath)
             }
-            created
+            if (ServerSecurity.isZipSourceTooLarge(totalSize, truncated, ZIP_SOURCE_MAX_BYTES)) {
+                appendLog(
+                    "ZIP REJECTED: source too large ($folderName, ${Formats.bytes(totalSize)}" +
+                        (if (truncated) ", truncated" else "") + ")"
+                )
+                return jsonResponse(
+                    JSONObject().put("ok", false)
+                        .put("error", "ZIP too large (max ${ZIP_SOURCE_MAX_MB} MB source)")
+                )
+            }
+        }
+        val (input, total, zipCreated) = try {
+            openZipStream(key) {
+                val created = createTempZip { zos ->
+                    // Hitungan kedua cabang dicatat dengan mekanisme yang
+                    // sama seperti mediaZip (issue #886): ditulis di dalam
+                    // lambda pembuat, dibaca untuk header/log di bawah.
+                    val counts = if (raw.startsWith(MS_PREFIX)) {
+                        ZipCreator.zipMedia(zos, raw.removePrefix(MS_PREFIX), context)
+                    } else {
+                        ZipCreator.zipFile(
+                            zos, File(raw.removePrefix(FS_PREFIX)), "",
+                            isFileAllowed = ::isFsPathAllowed
+                        )
+                    }
+                    zipWrittenCounts[key] = counts
+                    zipWrittenCounts.keys.retainAll(zipCache.keys + zipInFlight + key)
+                }
+                created
+            }
+        } catch (_: ZipBusyException) {
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "Server busy creating ZIPs, try again")
+            )
         } ?: return notFound()
         val fsSkipped = zipWrittenCounts[key]?.second ?: 0
         // Log pembuatan hanya saat ZIP benar-benar dibuat request ini
@@ -2170,6 +2205,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private val zipWrittenCounts = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
     private val zipLocks = Array(8) { Any() }
     private val zipEvictionLock = Any()
+
+    /** Kreasi ZIP ditolak karena semua slot kreasi paralel terisi (issue #1579). */
+    private class ZipBusyException : Exception("too many concurrent ZIP creations")
+
+    /** Batas kreasi ZIP paralel (issue #1579): 8 strip lock mengizinkan
+     *  8 kreasi paralel × 256 MB = ~2 GB tulis sebelum prune berjalan.
+     *  Semaphore global 2 izin membatasi tulis bersamaan ke ~512 MB. */
+    private val zipCreationSlots = java.util.concurrent.Semaphore(2)
 
     private fun zipLockFor(key: String): Any =
         zipLocks[(key.hashCode() and Int.MAX_VALUE) % zipLocks.size]
@@ -2339,20 +2382,38 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // sifat penelan-total createTempZip milik pemanggil.
             zipInFlight.add(key)
             try {
-                val file = create() ?: return null
-                // Satu stat saja: dipakai untuk guard ukuran dan disimpan agar
-                // prune berikutnya tak perlu stat ulang tiap entri cache.
-                val size = file.length()
-                if (size > ZIP_CACHE_MAX_BYTES) {
-                    runCatching { file.delete() }
-                    return null
+                // Batasi kreasi paralel (issue #1579): tanpa ini 8 kunci
+                // berbeda membuat ZIP bersamaan sampai ~2 GB sebelum
+                // prune berjalan. Menunggu izin di bawah strip lock aman
+                // dari deadlock: pemegang izin tak butuh lock ini (ia
+                // melepas izin sesudah create, sebelum kembali). Timeout
+                // 60 detik: yang menunggu lebih lama gagal cepat (503)
+                // daripada menahan worker tanpa batas.
+                val acquired = try {
+                    zipCreationSlots.tryAcquire(60, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    false
                 }
-                // Browser dapat membuka beberapa request Range sekaligus. Kunci per
-                // key benar-benar mencegah ZIP yang sama dibuat dua kali; cukup 8
-                // strip lock agar map kunci tidak tumbuh tanpa batas.
-                zipCache[key] = Triple(now, file, size)
-                pruneZipCache(now, key)
-                return file to true
+                if (!acquired) throw ZipBusyException()
+                try {
+                    val file = create() ?: return null
+                    // Satu stat saja: dipakai untuk guard ukuran dan disimpan agar
+                    // prune berikutnya tak perlu stat ulang tiap entri cache.
+                    val size = file.length()
+                    if (size > ZIP_CACHE_MAX_BYTES) {
+                        runCatching { file.delete() }
+                        return null
+                    }
+                    // Browser dapat membuka beberapa request Range sekaligus. Kunci per
+                    // key benar-benar mencegah ZIP yang sama dibuat dua kali; cukup 8
+                    // strip lock agar map kunci tidak tumbuh tanpa batas.
+                    zipCache[key] = Triple(now, file, size)
+                    pruneZipCache(now, key)
+                    return file to true
+                } finally {
+                    zipCreationSlots.release()
+                }
             } finally {
                 zipInFlight.remove(key)
             }
@@ -2524,20 +2585,27 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
         }
         val key = "tokens:" + sortedTokens.joinToString(",") + "|s:" + tokenStamp
-        val (input, total, zipCreated) = openZipStream(key) {
-            val created = createTempZip { zos ->
-                val r = ZipCreator.zipTokens(zos, tokens, context, ::isFsPathAllowed, ::isMediaUriAllowed)
-                // Hitungan ditulis DI DALAM lambda pembuat (issue
-                // #875/#876): lambda ini berjalan di dalam kunci
-                // zipCached, jadi tulisan tak bisa ditimpa tulisan
-                // basi dari permintaan yang lebih lambat, dan umurnya
-                // terikat pembuatan entri cache itu sendiri. Peta
-                // dibatasi ke kunci yang cachenya hidup (+ kunci ini)
-                // agar tak tumbuh sendiri.
-                zipWrittenCounts[key] = r.entriesWritten to r.skippedItems
-                zipWrittenCounts.keys.retainAll(zipCache.keys + zipInFlight + key)
+        val (input, total, zipCreated) = try {
+            openZipStream(key) {
+                val created = createTempZip { zos ->
+                    val r = ZipCreator.zipTokens(zos, tokens, context, ::isFsPathAllowed, ::isMediaUriAllowed)
+                    // Hitungan ditulis DI DALAM lambda pembuat (issue
+                    // #875/#876): lambda ini berjalan di dalam kunci
+                    // zipCached, jadi tulisan tak bisa ditimpa tulisan
+                    // basi dari permintaan yang lebih lambat, dan umurnya
+                    // terikat pembuatan entri cache itu sendiri. Peta
+                    // dibatasi ke kunci yang cachenya hidup (+ kunci ini)
+                    // agar tak tumbuh sendiri.
+                    zipWrittenCounts[key] = r.entriesWritten to r.skippedItems
+                    zipWrittenCounts.keys.retainAll(zipCache.keys + zipInFlight + key)
+                }
+                created
             }
-            created
+        } catch (_: ZipBusyException) {
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "Server busy creating ZIPs, try again")
+            )
         } ?: return notFound()
         // Hitungan aktual arsip (issue #864, diperdalam #874): entri
         // yang sungguh tertulis + item terlewat sampai granularitas
@@ -5138,6 +5206,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         private const val ZIP_STAMP_MEMO_TTL_MS = 3_000L
         private const val ZIP_CACHE_MAX = 8
         private const val ZIP_CACHE_MAX_BYTES = 256L * 1024 * 1024
+        /** Ambang pra-cek ukuran SUMBER zip (issue #1579): cerminan
+         *  penjaga klien (200 MB sumber) — sumber di atas ini ditolak
+         *  sebelum kreasi ZIP dimulai, bukan sesudah 256 MB tertulis. */
+        private const val ZIP_SOURCE_MAX_BYTES = 200L * 1024 * 1024
+        private const val ZIP_SOURCE_MAX_MB = 200
         private const val MAX_LOGIN_ATTEMPTS = 5
         private const val LOGIN_LOCK_MS = 30_000L
 

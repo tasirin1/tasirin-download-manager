@@ -455,6 +455,13 @@ object ServerSecurity {
     fun isSocialProbeThrottled(lastHitMs: Long, now: Long, rateMs: Long): Boolean =
         lastHitMs > 0L && now - lastHitMs < rateMs
 
+    /** Vonis pra-cek ukuran sumber ZIP (issue #1579): tolak bila ukuran
+     *  tak pasti (terpotong plafon — undercount senyap meloloskan folder
+     *  raksasa, #415) atau total sumber melewati ambang. Murni agar
+     *  bisa diuji; ambangnya cerminan penjaga klien (200 MB). */
+    fun isZipSourceTooLarge(totalSize: Long, truncated: Boolean, maxBytes: Long): Boolean =
+        truncated || totalSize > maxBytes
+
     /** Waktu lock baru bila percobaan gagal mencapai ambang; 0 = belum lock.
      *  Backoff progresif (issue #1577): kunci datar 30 detik memberi
      *  5 tebakan per 30 detik selamanya (PIN 4 digit habis ±17 jam).
