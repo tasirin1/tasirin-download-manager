@@ -1,0 +1,48 @@
+package com.tasirin.httpdownloadmanager.download
+
+import com.tasirin.httpdownloadmanager.data.DownloadState
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PauseResumeStateTest {
+
+    @Test
+    fun `pausable - hanya antrean aktif`() {
+        assertTrue(isPausableState(DownloadState.DOWNLOADING))
+        assertTrue(isPausableState(DownloadState.PENDING))
+        // Issue #1616: finalisasi yang mendarat di antara find() dan
+        // updateItem tak boleh ditimpa PAUSED.
+        assertFalse(isPausableState(DownloadState.COMPLETED))
+        assertFalse(isPausableState(DownloadState.PAUSED))
+        assertFalse(isPausableState(DownloadState.FAILED))
+        assertFalse(isPausableState(DownloadState.CANCELLED))
+    }
+
+    @Test
+    fun `resumable - PAUSED FAILED CANCELLED dan zombie tanpa job`() {
+        assertTrue(isResumableState(DownloadState.PAUSED, false))
+        assertTrue(isResumableState(DownloadState.FAILED, false))
+        assertTrue(isResumableState(DownloadState.CANCELLED, false))
+        // Zombie DOWNLOADING (proses mati saat aktif, tanpa job berjalan).
+        assertTrue(isResumableState(DownloadState.DOWNLOADING, false))
+        // DOWNLOADING dengan job aktif sudah berjalan — bukan resume.
+        assertFalse(isResumableState(DownloadState.DOWNLOADING, true))
+        // Issue #1616: COMPLETED tak pernah boleh dipaksa PENDING lagi.
+        assertFalse(isResumableState(DownloadState.COMPLETED, false))
+        assertFalse(isResumableState(DownloadState.COMPLETED, true))
+        assertFalse(isResumableState(DownloadState.PENDING, false))
+    }
+
+    @Test
+    fun `cancellable - semua kecuali COMPLETED`() {
+        assertTrue(isCancellableState(DownloadState.DOWNLOADING))
+        assertTrue(isCancellableState(DownloadState.PENDING))
+        assertTrue(isCancellableState(DownloadState.PAUSED))
+        assertTrue(isCancellableState(DownloadState.FAILED))
+        assertTrue(isCancellableState(DownloadState.CANCELLED))
+        // Issue #1616: cancel atas COMPLETED (dari snapshot basi) tak
+        // boleh menghapus berkas yang baru selesai diterbitkan.
+        assertFalse(isCancellableState(DownloadState.COMPLETED))
+    }
+}

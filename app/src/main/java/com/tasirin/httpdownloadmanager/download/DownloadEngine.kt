@@ -553,15 +553,25 @@ class DownloadEngine(appContext: Context) {
         // Hanya antrean aktif yang bisa dijeda: tanpa guard, item COMPLETED/
         // FAILED yang ter-pause (mis. via /api/action) kehilangan statusnya.
         if (target.state != DownloadState.DOWNLOADING && target.state != DownloadState.PENDING) return false
-        App.logEvent("DOWNLOAD PAUSED: ${target.fileName}")
         retryAttempts.remove(id)
         pendingRetryTokens.remove(id)
         speedTracker.reset(id)
         jobs.remove(id)?.cancel()
         disconnectActive(id)
-        updateItem(id) {
-            it.copy(state = DownloadState.PAUSED, autoResume = false, speedBps = 0, etaSeconds = 0)
+        // Cek ulang status SEGAR di dalam transform (pola #220, issue
+        // #1616): finalisasi (COMPLETED) yang mendarat di antara find()
+        // di atas dan updateItem ini tidak boleh ditimpa copy PAUSED —
+        // updateItem membaca item segar di dalam kunci, jadi vonis di
+        // sini atomik terhadap finalisasi konkuren.
+        val paused = updateItem(id) {
+            if (isPausableState(it.state)) {
+                it.copy(state = DownloadState.PAUSED, autoResume = false, speedBps = 0, etaSeconds = 0)
+            } else {
+                it
+            }
         }
+        if (paused?.state != DownloadState.PAUSED) return false
+        App.logEvent("DOWNLOAD PAUSED: ${target.fileName}")
         clearSegProgress(id)
         // Persist segera (issue #1558): transisi yang dipacu pengguna tak
         // boleh hilang bila proses mati sebelum debounce scheduleSave
@@ -581,11 +591,23 @@ class DownloadEngine(appContext: Context) {
         } else if (item.state != DownloadState.PAUSED && item.state != DownloadState.FAILED &&
             item.state != DownloadState.CANCELLED
         ) return false
-        App.logEvent("DOWNLOAD RESUMED: ${item.fileName}")
         retryAttempts.remove(id)
         pendingRetryTokens.remove(id)
         clearSegProgress(id)
-        updateItem(id) { it.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0) }
+        // Cek ulang status SEGAR di dalam transform (pola #220, issue
+        // #1616): item yang selesai (COMPLETED) di antara find() dan
+        // updateItem ini tidak boleh dipaksa PENDING — tanpa cek ulang,
+        // resume atas item COMPLETED mengantrekan ulang unduhan yang
+        // sudah selesai (dan bisa mengunduh ulang dari nol).
+        val resumed = updateItem(id) {
+            if (isResumableState(it.state, jobs[it.id]?.isActive == true)) {
+                it.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0)
+            } else {
+                it
+            }
+        }
+        if (resumed?.state != DownloadState.PENDING) return false
+        App.logEvent("DOWNLOAD RESUMED: ${item.fileName}")
         flushSave()
         attemptStart(id)
         return true
@@ -644,7 +666,6 @@ class DownloadEngine(appContext: Context) {
         // menyisakan status CANCELLED): tombol Cancel terasa instan walau
         // coroutine segmen masih menyelesaikan pembatalan di background.
         // State CANCELLED dipertahankan di enum untuk item lama yang tersimpan.
-        App.logEvent("DOWNLOAD CANCELLED: ${target.fileName}")
         retryAttempts.remove(id)
         pendingRetryTokens.remove(id)
         originalSocialUrls.remove(id)
@@ -652,7 +673,24 @@ class DownloadEngine(appContext: Context) {
         clearSegProgress(id)
         jobs.remove(id)?.cancel()
         disconnectActive(id)
-        updateTransformed { daftar -> daftar.filterNot { it.id == id } }
+        // Hapus dari daftar HANYA bila status SEGAR masih bukan COMPLETED
+        // (pola #220, issue #1616): finalisasi yang mendarat di antara
+        // find() di atas dan penghapusan ini tak boleh membuat berkas yang
+        // baru saja selesai ikut terhapus oleh deleteFiles di bawah
+        // (snapshot `target` membawa filePath lama yang menunjuk path
+        // tujuan yang sama dengan berkas terbitan baru pada unduhan ulang).
+        var removed = false
+        updateTransformed { daftar ->
+            val fresh = daftar.find { it.id == id }
+            if (fresh == null || !isCancellableState(fresh.state)) {
+                daftar
+            } else {
+                removed = true
+                daftar.filterNot { it.id == id }
+            }
+        }
+        if (!removed) return false
+        App.logEvent("DOWNLOAD CANCELLED: ${target.fileName}")
         if (activeConns[id] == null) cancelledConns.remove(id)
         // Temp adaptif SELALU dibuang saat batal (diagnosis bug-99 B1):
         // nama temp terikat id item yang baru saja dibuang dari daftar,
@@ -5274,6 +5312,27 @@ internal fun isTailIncompleteError(message: String?): Boolean {
  *  sama diunduh ulang tiap siklus) menaikkan hitungan. */
 internal fun nextNetworkPauseCycles(bytesNow: Long, bytesAtLastPause: Long, cyclesSoFar: Int): Int =
     if (bytesNow > bytesAtLastPause) 1 else cyclesSoFar + 1
+
+/** Status yang boleh dijeda (issue #1616, pola #220): hanya antrean
+ *  aktif. Dipakai pause() di dalam transform updateItem agar finalisasi
+ *  yang mendarat di antara find() dan updateItem tak bisa ditimpa
+ *  copy PAUSED. */
+internal fun isPausableState(state: DownloadState): Boolean =
+    state == DownloadState.DOWNLOADING || state == DownloadState.PENDING
+
+/** Status yang boleh di-resume (issue #1616, pola #220): PAUSED/FAILED/
+ *  CANCELLED, plus DOWNLOADING zombie (tanpa job aktif). COMPLETED tak
+ *  pernah boleh dipaksa PENDING lagi. */
+internal fun isResumableState(state: DownloadState, hasActiveJob: Boolean): Boolean =
+    state == DownloadState.PAUSED || state == DownloadState.FAILED ||
+        state == DownloadState.CANCELLED ||
+        (state == DownloadState.DOWNLOADING && !hasActiveJob)
+
+/** Status yang boleh di-cancel (issue #1616, pola #220): semua kecuali
+ *  COMPLETED — berkas selesai hanya boleh dihapus lewat remove/delete,
+ *  bukan lewat cancel yang memakai snapshot basi untuk deleteFiles. */
+internal fun isCancellableState(state: DownloadState): Boolean =
+    state != DownloadState.COMPLETED
 
 /** True bila pesan galat menunjuk kegagalan fase CONNECT (host tak
  *  terjangkau sama sekali) — gerbang pindah mirror (issue #1614).
