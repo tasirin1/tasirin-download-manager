@@ -1,6 +1,23 @@
 # Mapping path -> label otomatis (workflow .github/workflows/labeler.yml).
 # Label di bawah harus sudah ada di repository (Issues -> Labels),
 # kecuali `dependencies` yang dibuat otomatis oleh Dependabot.
+security:
+  # (issue #1731) PR yang menyentuh logika keamanan server selama ini
+  # hanya terlabel `remote-web` (via remote/**) — triase "mana PR yang
+  # sensitif keamanan" bergantung pelabelan manual. Label `security`
+  # sudah ada di repo (dipakai semua issue audit); pemetaan ini hanya
+  # menambahkannya otomatis ke PR yang menyentuh permukaan keamanan:
+  # otentikasi server + secret sesi/PIN + TLS + pemindai keamanan.
+  # Berkas yang cocok di sini TETAP mendapat label lamanya juga
+  # (labeler menerapkan semua label yang cocok, bukan yang pertama).
+  - any:
+      - app/src/main/java/com/tasirin/httpdownloadmanager/remote/ServerSecurity.kt
+      - app/src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt
+      - app/src/main/java/com/tasirin/httpdownloadmanager/remote/HttpBody.kt
+      - app/src/main/java/com/tasirin/httpdownloadmanager/util/TlsCompat.kt
+      - app/src/main/java/com/tasirin/httpdownloadmanager/util/StoragePrefs.kt
+      - scripts/security_audit.py
+
 remote-web:
   - any:
       - remote.src.html
