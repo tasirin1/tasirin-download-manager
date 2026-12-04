@@ -28,6 +28,20 @@ internal class BodyTooLargeException : IOException("Request body too large")
 internal fun isUnsafeMultipartLength(declared: Long, headers: Map<String, String>): Boolean =
     declared < 0 || (declared == 0L && isChunkedBody(headers))
 
+/** Content-Length + Transfer-Encoding: chunked sekaligus (issue #1583):
+ *  request ambigu (smuggling) — drainBody sudah menolak kombinasi ini,
+ *  tetapi readForm selama ini meloloskan di kedua cabangnya (multipart
+ *  maupun urlencoded). Tolak sebelum parseBody/baca body: pemanggil
+ *  menutup koneksi, jadi sisa byte tak terbaca sebagai request berikut.
+ *  Murni agar bisa di-unit-test tanpa sesi HTTP.
+ *
+ *  Catatan: skenario "CL kecil + body raksasa membengkak tmp" dari issue
+ *  yang sama GUGUR — parseBody NanoHTTPD 2.3.1 membaca paling banyak
+ *  Content-Length byte (loop `size` atas header itu), jadi tmp tak pernah
+ *  melewati deklarasi; yang ditutup di sini hanya kombinasi ambigu ini. */
+internal fun isSmugglingLength(declared: Long, headers: Map<String, String>): Boolean =
+    declared > 0 && isChunkedBody(headers)
+
 internal fun isChunkedBody(headers: Map<String, String>): Boolean {
     val encoding = headers.entries
         .firstOrNull { it.key.equals("transfer-encoding", ignoreCase = true) }
@@ -56,6 +70,10 @@ internal fun readForm(session: NanoHTTPD.IHTTPSession): Map<String, String> {
             throw BodyTooLargeException()
         }
         if (declared > MAX_BODY_SIZE) throw BodyTooLargeException()
+        // CL + chunked sekaligus = smuggling (issue #1583): tolak di
+        // sini seperti drainBody, bukan sesudah parseBody membaca
+        // framing chunked sebagai badan multipart.
+        if (isSmugglingLength(declared, session.headers)) throw BodyTooLargeException()
         // parseBody melempar saat body rusak/terpotong: teruskan sebagai
         // IOException agar pemanggil menutup koneksi, bukan diam-diam memakai
         // parameter query saja sebagai form valid (fail-open).
@@ -82,6 +100,9 @@ internal fun readForm(session: NanoHTTPD.IHTTPSession): Map<String, String> {
     val rawLength = session.headers["content-length"]?.toLongOrNull() ?: 0L
     if (rawLength < 0) throw IOException("Invalid content length")
     if (rawLength > MAX_BODY_SIZE) throw BodyTooLargeException()
+    // CL + chunked sekaligus = smuggling (issue #1583): sama seperti
+    // cabang multipart di atas — tolak sebelum membaca body.
+    if (isSmugglingLength(rawLength, session.headers)) throw BodyTooLargeException()
     if (rawLength == 0L && isChunkedBody(session.headers)) {
         // Body chunked tak bisa dibaca terbatas di sini: tolak eksplisit
         // (413 + tutup koneksi) agar form tak diparse diam-diam dari query saja.
