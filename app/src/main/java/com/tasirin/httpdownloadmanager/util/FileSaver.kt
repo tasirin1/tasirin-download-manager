@@ -842,7 +842,7 @@ class FileSaver(context: Context) {
             val side = File(parent, base + ext)
             if (side.exists()) {
                 // Sidecar checksum hanya butuh baris pertama; tolak file jumbo agar readText tak OOM.
-                if (side.length() > 8192) continue
+                if (!isSidecarWithinLimit(side.length())) continue
                 val first = runCatching {
                     side.readText().trim().split(WHITESPACE_RE).firstOrNull().orEmpty() // audit-ignore: unbounded_read_text (dibatasi length>8192 di atas)
                 }.getOrDefault("")
@@ -1480,6 +1480,7 @@ class FileSaver(context: Context) {
             // deleteFiles tetap menghapus sidecar sumber, sehingga
             // jaminan #1248 gugur tanpa jejak di provider aneh.
             val failedSidecars = mutableListOf<String>()
+            val skippedSidecars = mutableListOf<String>()
             val srcPath = item.filePath
             if (!srcPath.isNullOrEmpty()) {
                 val srcFile = File(srcPath)
@@ -1489,6 +1490,17 @@ class FileSaver(context: Context) {
                     for (ext in listOf(".sha256", ".sha1", ".md5")) {
                         val side = File(srcParent, srcFile.name + ext)
                         if (!side.exists()) continue
+                        // Batas yang sama dengan pembaca (#1641):
+                        // sidecar >8192 byte diabaikan sidecarChecksum,
+                        // jadi menyalinnya hanya memindahkan byte yang
+                        // tak pernah dibaca — dan salin tanpa batas bisa
+                        // mengisi disk tujuan dengan sidecar raksasa.
+                        // Dilewati (bukan gagal): verifikasi memang
+                        // sudah tak tersedia di sumber.
+                        if (!isSidecarWithinLimit(side.length())) {
+                            skippedSidecars.add(ext)
+                            continue
+                        }
                         val ok = runCatching {
                             // Dokumen senama di tujuan pasti yatim
                             // (issue #1323): nama utamanya unik hasil
@@ -1516,6 +1528,13 @@ class FileSaver(context: Context) {
                     "FileSaver",
                     "move(): sidecar copy failed for ${item.fileName} " +
                         "(${failedSidecars.joinToString()}), verification lost"
+                )
+            }
+            if (skippedSidecars.isNotEmpty()) {
+                android.util.Log.w(
+                    "FileSaver",
+                    "move(): sidecar skipped for ${item.fileName} " +
+                        "(${skippedSidecars.joinToString()}), oversize — ignored by reader"
                 )
             }
             deleteFiles(item)
@@ -1975,6 +1994,16 @@ internal fun adaptiveTempsProtected(state: DownloadState): Boolean =
  *  (bug-99/port-temp-policy.py). */
 internal fun adaptiveTempsDisposable(state: DownloadState): Boolean =
     state == DownloadState.FAILED || state == DownloadState.CANCELLED
+
+/** Batas ukuran sidecar checksum (#1641): pembaca (sidecarChecksum)
+ *  dan pemindah (move) memakai SATU aturan ini — sidecar yang lebih
+ *  besar tak pernah dibaca, jadi tak perlu disalin. 8192 byte jauh di
+ *  atas token checksum terpanjang (SHA-256: 64 heks + spasi + nama). */
+internal const val SIDECAR_MAX_BYTES = 8192L
+
+/** Sidecar ukuran [length] layak dibaca/disalin? (#1641) Murni. */
+internal fun isSidecarWithinLimit(length: Long): Boolean =
+    length <= SIDECAR_MAX_BYTES
 
 /** TTL memo ruang bebas penjaga berjalan (issue #1458). */
 internal const val FREE_BYTES_MEMO_TTL_MS = 1_000L
