@@ -843,9 +843,15 @@ class FileSaver(context: Context) {
             if (side.exists()) {
                 // Sidecar checksum hanya butuh baris pertama; tolak file jumbo agar readText tak OOM.
                 if (!isSidecarWithinLimit(side.length())) continue
-                val first = runCatching {
-                    side.readText().trim().split(WHITESPACE_RE).firstOrNull().orEmpty() // audit-ignore: unbounded_read_text (dibatasi length>8192 di atas)
-                }.getOrDefault("")
+                // Baca BERBATAS (#1642): cek length() di atas bukan
+                // jaminan — berkas bisa tumbuh/diganti sebelum dibaca,
+                // dan readText() tak terbatas akan mengalokasi string
+                // jauh lebih besar dari 8192 byte. null = melewati
+                // batas saat dibaca (TOCTOU) -> lewati seperti jumbo.
+                val bytes = runCatching {
+                    readBoundedBytes(side, SIDECAR_MAX_BYTES)
+                }.getOrNull() ?: continue
+                val first = String(bytes, Charsets.UTF_8).trim().split(WHITESPACE_RE).firstOrNull().orEmpty()
                 // Validasi eksak per algoritma (issue #347): token
                 // diterima hanya bila panjangnya pas (MD5 32, SHA-1 40,
                 // SHA-256 64) dan seluruhnya heksadesimal. Token cacat
@@ -2004,6 +2010,28 @@ internal const val SIDECAR_MAX_BYTES = 8192L
 /** Sidecar ukuran [length] layak dibaca/disalin? (#1641) Murni. */
 internal fun isSidecarWithinLimit(length: Long): Boolean =
     length <= SIDECAR_MAX_BYTES
+
+/** Baca paling banyak [maxBytes] byte pertama dari [file] (#1642):
+ *  cek `length()` lalu `readText()` punya jendela TOCTOU — berkas
+ *  yang tumbuh/diganti di antaranya membuat readText mengalokasi
+ *  string jauh lebih besar dari batas. Baca berbatas menutup jendela
+ *  itu: alokasi tak pernah melewati maxBytes + 1 byte pendeteksi
+ *  (byte ke-(maxBytes+1) menandakan berkas melewati batas).
+ *  Mengembalikan null bila berkas melewati batas; melempar
+ *  IOException bila tak bisa dibuka/dibaca. Murni. */
+internal fun readBoundedBytes(file: File, maxBytes: Long): ByteArray? {
+    val cap = maxBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val buf = ByteArray(cap + 1)
+    var read = 0
+    file.inputStream().use { ins ->
+        while (read < buf.size) {
+            val n = ins.read(buf, read, buf.size - read)
+            if (n < 0) break
+            read += n
+        }
+    }
+    return if (read > cap) null else buf.copyOf(read)
+}
 
 /** TTL memo ruang bebas penjaga berjalan (issue #1458). */
 internal const val FREE_BYTES_MEMO_TTL_MS = 1_000L
