@@ -42,7 +42,16 @@ object FileNames {
         var clean = fileName.replace('/', '_').replace('\\', '_')
         val sb = StringBuilder(clean.length)
         for (c in clean) {
-            if (c.code in 0x00..0x1F || c.code == 0x7F ||
+            // Karakter yang diganti '_' — selaras validator
+            // ServerSecurity.isFileNameValid (#1681): kontrol ISO C0+C1
+            // (dulu hanya C0+DEL, sehingga kontrol C1 0x80-0x9F lolos)
+            // plus pemformat arah Unicode yang tak terlihat tetapi bisa
+            // membalik tampilan nama dan menyamarkan ekstensi
+            // (U+200E-200F, U+202A-202E, U+2066-2069 — mis. server jahat
+            // menamai unduhan "film.mp4<U+202E>apk" agar tampil seolah
+            // video padahal APK).
+            if (c.isISOControl() || c in '\u200E'..'\u200F' ||
+                c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069' ||
                 c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|'
             ) sb.append('_')
             else sb.append(c)
@@ -50,6 +59,12 @@ object FileNames {
         clean = sb.toString().trim()
         clean = clean.trimEnd('.', ' ')
         if (clean.isEmpty() || clean == "." || clean == "..") return "download"
+        // Awalan ".." (mis. "..mp4" dari server) dinetralkan dengan '_'
+        // (issue #1681): sebagai anak File(dir, ...) ia satu komponen
+        // path — bukan traversal — tetapi menyesatkan dan jalur rename
+        // (FileSaver.rename) sampai harus menolaknya sendiri. Sejajar
+        // perlakuan nama reserved Windows di bawah.
+        if (clean.startsWith("..")) clean = "_$clean"
         // Basis untuk cek reserved ikut dipangkas ekor '.'/' '-nya
         // (issue #1477): Windows menilai "con .mp4" sebagai perangkat
         // CON (ia memangkas spasi/titik ekor komponen nama), tetapi

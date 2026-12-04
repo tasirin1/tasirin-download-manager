@@ -8,8 +8,29 @@ class FileNamesTest {
 
     @Test
     fun `safe - membuang traversal dan separator`() {
-        assertEquals(".._.._rahasia.txt", FileNames.safe("../..\\rahasia.txt"))
+        // Issue #1681: awalan ".." hasil sanitasi ikut dinetralkan
+        // dengan '_' (dulu ".._.._rahasia.txt").
+        assertEquals("_.._.._rahasia.txt", FileNames.safe("../..\\rahasia.txt"))
         assertEquals("download", FileNames.safe("   "))
+    }
+
+    @Test
+    fun `safe - bidi override, kontrol C1, dan awalan titik ganda dibuang`() {
+        // Issue #1681: validator lengkap isFileNameValid menolak karakter
+        // ini di jalur rename/remote, tetapi jalur pembuatan nama dari
+        // server (resolveFinalName -> safe) meloloskannya.
+        assertEquals("film.mp4_apk", FileNames.safe("film.mp4\u200Eapk"))
+        assertEquals("film.mp4_apk", FileNames.safe("film.mp4\u202Eapk"))
+        assertEquals("a_b.mp4", FileNames.safe("a\u0085b.mp4"))
+        assertEquals("_..mp4", FileNames.safe("..mp4"))
+        assertEquals("download", FileNames.safe(".."))
+        // Nama bertitik satu di depan (hidden file) tetap sah.
+        assertEquals(".hidden", FileNames.safe(".hidden"))
+        // Hasil sanitasi lolos validator lengkap.
+        assertTrue(
+            com.tasirin.httpdownloadmanager.remote.ServerSecurity
+                .isFileNameValid(FileNames.safe("film.mp4\u202Eapk"))
+        )
     }
 
     @Test
