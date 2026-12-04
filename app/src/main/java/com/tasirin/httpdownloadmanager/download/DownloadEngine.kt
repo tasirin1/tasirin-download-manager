@@ -1089,7 +1089,9 @@ class DownloadEngine(appContext: Context) {
      *  putus-paksa batal/jeda dari disconnectActive membuat percobaan
      *  pertama gagal dengan SocketException biasa, dan menelusuri ulang
      *  rantai penuh untuk job yang sudah mati hanya membuang satu
-     *  rantai redirect utuh (issue #1480). */
+     *  rantai redirect utuh (issue #1480). Pengecualian POST (issue
+     *  #1618): POST tak idempotent — fallback hanya bila body dipastikan
+     *  belum terkirim (lihat isAnchorFallbackAllowed). */
     private suspend fun openAttemptConnection(
         startUrl: String,
         anchorUrl: String,
@@ -1106,10 +1108,23 @@ class DownloadEngine(appContext: Context) {
                 configure = configure
             )
         }
+        // POST tak idempotent (issue #1618): configure hop POST menulis
+        // body — bila hop pertama sudah selesai, server mungkin sudah
+        // mengeksekusi aksinya, dan fallback ke anchor akan mengirim
+        // ulang body itu (aksi ganda: form/order ganda). Bendera ini
+        // naik hanya sesudah configure hop POST kembali normal; gagal
+        // DI DALAM configure (mis. DNS saat outputStream connect) tak
+        // menaikkannya — body dipastikan belum keluar.
+        var postBodySent = false
+        val guardedConfigure: (HttpURLConnection, String, String) -> Unit =
+            { conn, url, hopMethod ->
+                configure(conn, url, hopMethod)
+                if (method == "POST" && hopMethod == "POST") postBodySent = true
+            }
         return try {
             openAuthenticatedConnection(
                 startUrl, method, username, password, headers, presetRange,
-                authAnchorUrl = anchorUrl, configure = configure
+                authAnchorUrl = anchorUrl, configure = guardedConfigure
             )
         } catch (e: CancellationException) {
             throw e
@@ -1119,6 +1134,7 @@ class DownloadEngine(appContext: Context) {
             // fallback, sampaikan sebagai pembatalan (pola penilaian
             // identitas job #200, bukan bendera bersama).
             if (!coroutineContext.isActive) throw CancellationException()
+            if (!isAnchorFallbackAllowed(method, postBodySent, e)) throw e
             openAuthenticatedConnection(
                 anchorUrl, method, username, password, headers, presetRange,
                 configure = configure
@@ -5371,6 +5387,33 @@ internal fun isConnectError(message: String?): Boolean {
         message.contains("connection refused", ignoreCase = true) ||
         message.contains("network is unreachable", ignoreCase = true)
 }
+
+/** True bila galat terjadi SEBELUM byte body bisa terkirim (issue
+ *  #1618): DNS/connect — kegagalan fase-connect, termasuk yang muncul
+ *  di dalam configure saat outputStream connect. Galat tengah-aliran
+ *  (read timeout, reset, broken pipe — body mungkin sudah terkirim
+ *  sebagian) mengembalikan false. Tipe UnknownHost/ConnectException
+ *  ikut diterima karena pesannya bisa hanya berupa hostname (tanpa
+ *  frasa isConnectError); SocketTimeoutException TIDAK — pesannya yang
+ *  memutuskan (connect vs read timeout). */
+internal fun isPreBodyFailure(e: Exception): Boolean =
+    e is java.net.UnknownHostException || e is java.net.ConnectException ||
+        isConnectError(e.message)
+
+/** Bolehkah fallback anchor di openAttemptConnection (issue #1618)?
+ *  GET/HEAD idempotent: selalu boleh. POST tak idempotent: hanya bila
+ *  body dipastikan belum terkirim (tak ada configure hop POST yang
+ *  selesai) DAN galatnya pra-body. Bila body sudah terkirim (penuh
+ *  atau sebagian) atau galatnya tengah-aliran, fallback akan mengirim
+ *  ulang body ke URL lain — aksi server ganda — jadi lempar galat
+ *  asal dan biarkan handleFailure yang memutuskan (retry/PAUSED/
+ *  FAILED dalam anggaran pengguna). */
+internal fun isAnchorFallbackAllowed(
+    method: String,
+    postBodySent: Boolean,
+    failure: Exception
+): Boolean =
+    if (method == "POST") !postBodySent && isPreBodyFailure(failure) else true
 
 /** Ukuran file hasil re-extract wajib sama dengan file lama agar resume segmen
  *  tidak korup; freshTotal <= 0 = server tak memberi tahu (izinkan resume
