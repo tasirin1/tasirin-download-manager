@@ -4784,94 +4784,6 @@ class DownloadEngine(appContext: Context) {
     private fun createSegments(total: Long): List<DownloadSegment> =
         SegmentPlanner.plan(total, StoragePrefs.segmentCount(context))
 
-    private fun parseChecksum(raw: String): Pair<String, String>? {
-        val clean = raw.trim()
-        if (clean.isEmpty()) return null
-        // Label longgar (issue #925): md5:/sha1:/sha-1:/sha256:/sha-256:
-        // dengan spasi di sekitar titik dua ikut diterima — label
-        // 'SHA-256: <hex>' itulah yang ditampilkan banyak situs, dan
-        // sebelumnya gugur diam-diam menjadi "tanpa checksum".
-        val labelMatch = CHECKSUM_LABEL_RE.find(clean)
-        val labeledAlgo: String?
-        val rest0: String
-        if (labelMatch != null) {
-            labeledAlgo = when (
-                labelMatch.groupValues[1].lowercase(Locale.ROOT).replace("-", "")
-            ) {
-                "md5" -> "MD5"
-                "sha1" -> "SHA-1"
-                else -> "SHA-256"
-            }
-            rest0 = clean.substring(labelMatch.value.length)
-        } else {
-            labeledAlgo = null
-            rest0 = clean
-        }
-        // Token pertama ala keluaran sha256sum ('<hex>  file.zip' /
-        // '<hex> *file.zip', issue #925; pola yang sama dengan
-        // sidecarChecksum #347). Hex berkelompok-spasi diterima hanya
-        // bila SEMUA token hex dan gabungannya berpanjang sah.
-        val tokens = rest0.trim().split(WHITESPACE_RE).filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) return null
-        var candidate = tokens[0]
-        // Token pertama yang sudah utuh (panjang sah sendirian) selalu
-        // menang: gabungan hanya untuk hex yang memang terpotong
-        // kelompok, bukan untuk menelan nama berkas hex sesudah hash
-        // yang sudah lengkap (issue #927). Berlabel pun gabungan
-        // diizinkan, dengan syarat panjang gabungan persis panjang
-        // algoritma labelnya (issue #928).
-        if (tokens.size > 1) {
-            val labeledLen = when (labeledAlgo) {
-                "MD5" -> 32
-                "SHA-1" -> 40
-                "SHA-256" -> 64
-                else -> null
-            }
-            val joinWanted = if (labeledLen != null) {
-                candidate.length != labeledLen
-            } else {
-                candidate.length != 32 && candidate.length != 40 &&
-                    candidate.length != 64
-            }
-            if (joinWanted) {
-                val joined = tokens.joinToString("")
-                val lenOk = if (labeledLen != null) {
-                    joined.length == labeledLen
-                } else {
-                    joined.length == 32 || joined.length == 40 ||
-                        joined.length == 64
-                }
-                if (lenOk &&
-                    joined.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
-                ) {
-                    candidate = joined
-                }
-            }
-        }
-        // Tanpa label: tebak algoritma dari panjang hex polos
-        // (MD5 32, SHA-1 40, SHA-256 64). Sebelumnya nilai polos
-        // selalu ditafsir MD5 sehingga hash SHA polos mustahil
-        // cocok dan unduhan utuh terhapus (issue #342).
-        val algo = labeledAlgo ?: when (candidate.length) {
-            32 -> "MD5"
-            40 -> "SHA-1"
-            64 -> "SHA-256"
-            else -> return null
-        }
-        val value = candidate.lowercase(Locale.ROOT)
-        val expectedLen = when (algo) {
-            "MD5" -> 32
-            "SHA-1" -> 40
-            else -> 64
-        }
-        // Validasi format eksak per algoritma: nilai cacat/non-hex
-        // ditolak di muka sebagai "tanpa checksum", bukan disimpan
-        // sebagai ekspektasi yang mustahil cocok (issue #342).
-        if (value.length != expectedLen ||
-            !value.all { it in '0'..'9' || it in 'a'..'f' }
-        ) return null
-        return algo to value
-    }
 
     /** Hapus file yang baru terpublish bila checksum gagal: tanpa ini file korup
      *  tertinggal di pustaka dan retry membuat duplikat "nama (1)"
@@ -4896,6 +4808,18 @@ class DownloadEngine(appContext: Context) {
         // Sumber ekspektasi dicatat (issue #1630): checksum yang diketik
         // pengguna = niat eksplisit → mismatch menggagalkan; sidecar di
         // folder tujuan = tanpa provenans → mismatch hanya diperingatkan.
+        // Checksum yang DIISI tapi tak bisa di-parse (issue #1679) BUKAN
+        // "tanpa checksum": typo satu karakter dulu membuat parseChecksum
+        // mengembalikan null, verifyChecksum mengembalikan null, dan
+        // unduhan ditandai selesai seolah terverifikasi — tanpa peringatan
+        // apa pun (satu-satunya petunjuk: tak ada lencana ✓, yang sama
+        // persis dengan unduhan yang memang tanpa checksum). Kini gagal
+        // eksplisit SEBELUM sidecar sempat menutupi: niat eksplisit yang
+        // cacat tak boleh ditambal ekspektasi tanpa provenans.
+        if (isMalformedUserChecksum(current.checksum)) {
+            return "Invalid checksum format — expected MD5 (32 hex), SHA-1 (40 hex) or " +
+                "SHA-256 (64 hex), optionally labeled (e.g. sha256: <hex>)"
+        }
         val userChecksum = parseChecksum(current.checksum)
         val expected = userChecksum ?: saver.sidecarChecksum(
             current.copy(
@@ -5283,11 +5207,6 @@ class DownloadEngine(appContext: Context) {
     }
 
     companion object {
-        // Dikompilasi sekali: parseChecksum dipanggil per verifikasi
-        // (advis gerbang pola-boros atas Regex per-panggil, putaran 62).
-        private val CHECKSUM_LABEL_RE =
-            Regex("^(md5|sha-?1|sha-?256)\\s*:\\s*", RegexOption.IGNORE_CASE)
-        private val WHITESPACE_RE = Regex("\\s+")
         private val CONTENT_DISPOSITION_STAR = Regex("filename\\*=([^;]+)")
         private val DEFAULT_NAME_FORMAT: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
             SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
@@ -5756,6 +5675,116 @@ internal fun checksumMismatchAction(fromSidecar: Boolean): ChecksumMismatchActio
  *  ekspektasi tepercaya. Murni agar bisa di-unit-test. */
 internal fun sidecarMismatchWarning(algo: String): String =
     "Warning: sidecar checksum $algo mismatch — file kept (sidecar not trusted)"
+
+/** Parse checksum yang diketik pengguna (issue #342/#925/#927/#928).
+ *  Dipindah dari member privat ke top-level internal (issue #1679)
+ *  agar keputusan malformed-vs-absent bisa diuji unit: null = tak
+ *  ada checksum ATAU nilai cacat — pemanggil (verifyChecksum) wajib
+ *  membedakan keduanya lewat isMalformedUserChecksum di bawah.
+ *  Murni agar bisa di-unit-test. */
+// Dikompilasi sekali: parseChecksum dipanggil per verifikasi
+// (advis gerbang pola-boros atas Regex per-panggil, putaran 62).
+private val CHECKSUM_LABEL_RE =
+    Regex("^(md5|sha-?1|sha-?256)\\s*:\\s*", RegexOption.IGNORE_CASE)
+private val WHITESPACE_RE = Regex("\\s+")
+
+internal fun parseChecksum(raw: String): Pair<String, String>? {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return null
+    // Label longgar (issue #925): md5:/sha1:/sha-1:/sha256:/sha-256:
+    // dengan spasi di sekitar titik dua ikut diterima — label
+    // 'SHA-256: <hex>' itulah yang ditampilkan banyak situs, dan
+    // sebelumnya gugur diam-diam menjadi "tanpa checksum".
+    val labelMatch = CHECKSUM_LABEL_RE.find(clean)
+    val labeledAlgo: String?
+    val rest0: String
+    if (labelMatch != null) {
+        labeledAlgo = when (
+            labelMatch.groupValues[1].lowercase(Locale.ROOT).replace("-", "")
+        ) {
+            "md5" -> "MD5"
+            "sha1" -> "SHA-1"
+            else -> "SHA-256"
+        }
+        rest0 = clean.substring(labelMatch.value.length)
+    } else {
+        labeledAlgo = null
+        rest0 = clean
+    }
+    // Token pertama ala keluaran sha256sum ('<hex>  file.zip' /
+    // '<hex> *file.zip', issue #925; pola yang sama dengan
+    // sidecarChecksum #347). Hex berkelompok-spasi diterima hanya
+    // bila SEMUA token hex dan gabungannya berpanjang sah.
+    val tokens = rest0.trim().split(WHITESPACE_RE).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return null
+    var candidate = tokens[0]
+    // Token pertama yang sudah utuh (panjang sah sendirian) selalu
+    // menang: gabungan hanya untuk hex yang memang terpotong
+    // kelompok, bukan untuk menelan nama berkas hex sesudah hash
+    // yang sudah lengkap (issue #927). Berlabel pun gabungan
+    // diizinkan, dengan syarat panjang gabungan persis panjang
+    // algoritma labelnya (issue #928).
+    if (tokens.size > 1) {
+        val labeledLen = when (labeledAlgo) {
+            "MD5" -> 32
+            "SHA-1" -> 40
+            "SHA-256" -> 64
+            else -> null
+        }
+        val joinWanted = if (labeledLen != null) {
+            candidate.length != labeledLen
+        } else {
+            candidate.length != 32 && candidate.length != 40 &&
+                candidate.length != 64
+        }
+        if (joinWanted) {
+            val joined = tokens.joinToString("")
+            val lenOk = if (labeledLen != null) {
+                joined.length == labeledLen
+            } else {
+                joined.length == 32 || joined.length == 40 ||
+                    joined.length == 64
+            }
+            if (lenOk &&
+                joined.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+            ) {
+                candidate = joined
+            }
+        }
+    }
+    // Tanpa label: tebak algoritma dari panjang hex polos
+    // (MD5 32, SHA-1 40, SHA-256 64). Sebelumnya nilai polos
+    // selalu ditafsir MD5 sehingga hash SHA polos mustahil
+    // cocok dan unduhan utuh terhapus (issue #342).
+    val algo = labeledAlgo ?: when (candidate.length) {
+        32 -> "MD5"
+        40 -> "SHA-1"
+        64 -> "SHA-256"
+        else -> return null
+    }
+    val value = candidate.lowercase(Locale.ROOT)
+    val expectedLen = when (algo) {
+        "MD5" -> 32
+        "SHA-1" -> 40
+        else -> 64
+    }
+    // Validasi format eksak per algoritma: nilai cacat/non-hex
+    // mengembalikan null (issue #342) — verifyChecksum membedakan
+    // null ini dari "tak ada checksum" lewat isMalformedUserChecksum
+    // (#1679) dan menggagalkannya, bukan meloloskannya.
+    if (value.length != expectedLen ||
+        !value.all { it in '0'..'9' || it in 'a'..'f' }
+    ) return null
+    return algo to value
+}
+
+/** True bila pengguna mengisi checksum tetapi nilainya tak bisa
+ *  di-parse (issue #1679): typo satu karakter / label tak dikenal /
+ *  panjang salah. Nilai seperti ini dulu dianggap "tanpa checksum"
+ *  dan unduhan lolos tanpa verifikasi; kini verifyChecksum
+ *  menggagalkannya eksplisit. Murni agar bisa di-unit-test. */
+internal fun isMalformedUserChecksum(raw: String): Boolean =
+    raw.isNotBlank() && parseChecksum(raw) == null
 
 /** Siklus jeda-jaringan berikutnya (issue #1613): jeda yang datang
  *  sesudah progres nyata (byte bertambah sejak jeda terakhir) membuka
