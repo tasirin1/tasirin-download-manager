@@ -309,6 +309,22 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun pinLockUntilAfter_backoffProgresif_menggandaSampaiPlafon() {
+        // Issue #1577: kunci datar 30 detik memberi 5 tebakan/30 detik
+        // selamanya (PIN 4 digit habis ±17 jam). Tiap penguncian
+        // beruntun menggandakan masa kunci sampai plafon 16 menit.
+        assertEquals(1_000 + 30_000, ServerSecurity.pinLockUntilAfter(5, 5, 30_000, 1_000, 0))
+        assertEquals(1_000 + 60_000, ServerSecurity.pinLockUntilAfter(5, 5, 30_000, 1_000, 1))
+        assertEquals(1_000 + 120_000, ServerSecurity.pinLockUntilAfter(5, 5, 30_000, 1_000, 2))
+        assertEquals(1_000 + 480_000, ServerSecurity.pinLockUntilAfter(5, 5, 30_000, 1_000, 4))
+        assertEquals(1_000 + 960_000, ServerSecurity.pinLockUntilAfter(5, 5, 30_000, 1_000, 5))
+        // Di atas plafon tetap 16 menit, tak tumbuh tanpa batas.
+        assertEquals(1_000 + 960_000, ServerSecurity.pinLockUntilAfter(5, 5, 30_000, 1_000, 9))
+        // Di bawah ambang tetap 0 walau lockCount besar.
+        assertEquals(0L, ServerSecurity.pinLockUntilAfter(4, 5, 30_000, 1_000, 9))
+    }
+
+    @Test
     fun isUploadIdAllowed_menolakSeparatorDanTraversal() {
         assertTrue(ServerSecurity.isUploadIdAllowed("Abcdef1234567890"))
         assertTrue(ServerSecurity.isUploadIdAllowed("safe-upload_id-123"))

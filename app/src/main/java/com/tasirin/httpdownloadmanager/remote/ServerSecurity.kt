@@ -449,10 +449,17 @@ object ServerSecurity {
     /** Lock PIN masih aktif: percobaan login ditolak. */
     fun isPinLocked(now: Long, lockUntil: Long): Boolean = now < lockUntil
 
-    /** Waktu lock baru bila percobaan gagal mencapai ambang; 0 = belum lock. */
-    fun pinLockUntilAfter(failures: Int, maxAttempts: Int, lockMs: Long, now: Long): Long {
+    /** Waktu lock baru bila percobaan gagal mencapai ambang; 0 = belum lock.
+     *  Backoff progresif (issue #1577): kunci datar 30 detik memberi
+     *  5 tebakan per 30 detik selamanya (PIN 4 digit habis ±17 jam).
+     *  Tiap penguncian beruntun menggandakan masa kunci (30 dtk, 1 mnt,
+     *  2 mnt, 4 mnt, 8 mnt) sampai plafon 16 menit (32x); [lockCount]
+     *  adalah jumlah penguncian beruntun sebelumnya (direset saat login
+     *  berhasil). Default 0 mempertahankan perilaku kunci pertama. */
+    fun pinLockUntilAfter(failures: Int, maxAttempts: Int, lockMs: Long, now: Long, lockCount: Int = 0): Long {
         if (failures < maxAttempts) return 0L
-        return now + lockMs
+        val shift = lockCount.coerceIn(0, 5)
+        return now + lockMs * (1L shl shift)
     }
 
     /** Escape argumen LIKE SQLite (`\`, `%`, `_`): path dari request

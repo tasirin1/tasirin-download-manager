@@ -842,6 +842,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 attempt.failures = 0
                 attempt.lockedUntil = 0L
                 attempt.updatedAt = now
+                attempt.lockCount = 0
             }
             appendLog("LOGIN OK ($ip)")
             val r = newFixedLengthResponse(
@@ -860,16 +861,20 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 attempt.failures += 1
                 attempt.updatedAt = now
                 val lockUntil = ServerSecurity.pinLockUntilAfter(
-                    attempt.failures, MAX_LOGIN_ATTEMPTS, LOGIN_LOCK_MS, now
+                    attempt.failures, MAX_LOGIN_ATTEMPTS, LOGIN_LOCK_MS, now,
+                    attempt.lockCount
                 )
                 if (lockUntil > 0) {
                     attempt.lockedUntil = lockUntil
                     attempt.failures = 0
+                    // Backoff progresif (issue #1577): penguncian
+                    // berikutnya lebih lama; direset saat login berhasil.
+                    attempt.lockCount += 1
                 }
                 attempt.failures
             }
             if (attempt.lockedUntil > now) {
-                appendLog("LOGIN LOCKED $LOGIN_LOCK_MS ms (too many attempts, from $ip)")
+                appendLog("LOGIN LOCKED ${attempt.lockedUntil - now} ms (too many attempts, from $ip)")
             } else {
                 appendLog("LOGIN FAILED: wrong PIN (attempt $failures, from $ip)")
             }
@@ -4993,6 +4998,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         @Volatile var failures = 0
         @Volatile var lockedUntil = 0L
         @Volatile var updatedAt = 0L
+        /** Jumlah penguncian beruntun (issue #1577): penggerak backoff
+         *  progresif; direset saat login berhasil. */
+        @Volatile var lockCount = 0
     }
 
     companion object {
