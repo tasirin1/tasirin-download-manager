@@ -51,6 +51,11 @@ class Rule:
     languages: frozenset[str]
     flags: int = re.IGNORECASE
     excluded_paths: frozenset[str] = frozenset()
+    # Rentang maksimum (karakter) lintasan multi-baris untuk aturan ini
+    # (issue #1708): 300 bawaan tak mencapai sumber di pernyataan
+    # innerHTML galeri yang ~1000 karakter; aturan yang butuh lebih
+    # menaikannya sendiri, bukan plafon bersama.
+    range_chars: int = 300
     # True = abaikan match yang jatuh di dalam string "..." (mis. pola
     # `catch(e){}` pada JavaScript yang ditempel di literal string Kotlin).
     skip_in_strings: bool = False
@@ -192,9 +197,25 @@ RULES = [
         # rentang bersarang terbatas sehingga sink yang dipecah baris
         # formatter ikut tertangkap (issue #345); per baris pun rentang
         # berhenti di ';' sehingga tak menuduh pernyataan lain.
-        r"\binnerHTML\s*=[^;\n]*(location\.|location\[|window\.location|document\.URL|decodeURI|JSON\.parse|parms\[|request\.query)",
+        # Aliran data server (issue #1708): `fetch` -> item JSON -> `it`
+        # -> string `html` dirakit lintas baris -> `innerHTML`. Sumber
+        # literal lama (location/JSON.parse/dll.) tak mengenal `it.*`,
+        # jadi pencopotan satu `escapeHtml` (mis. `+ escapeHtml(it.name)`
+        # menjadi `+ it.name`) lolos hijau. Alternatif terakhir menutup
+        # bentuk berbahayanya: field string server (`it.name/fileName/
+        # url/path/title/label`) yang DIGABUNG TELANJANG ke HTML
+        # (`+ it.name`, `${it.name}`) — bukan yang dibungkus pemanggil
+        # aman (`escapeHtml(`, `encodeURIComponent(`, `socialFavicon(`,
+        # `fileIcon(`, `fileTypeBadge(`, `fmt(`, ...) yang mendahului
+        # field dengan `(`. `range_chars=1200` karena pernyataan
+        # innerHTML galeri ~1028 karakter (300 bawaan berhenti 28
+        # karakter sebelum `it.name` pertama). Sisa yang diakui buta:
+        # variabel perantara (`html` dirakit di tempat lain) dan
+        # pernyataan >1200 karakter — backstop-nya CodeQL.
+        r"\binnerHTML\s*=[^;\n]*(location\.|location\[|window\.location|document\.URL|decodeURI|JSON\.parse|parms\[|request\.query|(?:\+\s*|\$\{\s*)it\.(?:name|fileName|url|path|title|label)\b)",
         frozenset({"javascript", "html"}),
         multiline=True,
+        range_chars=1200,
     ),
     Rule(
         "unsafe_blank_window",
@@ -709,7 +730,7 @@ def ignored_on_line(line: str, rule_id: str) -> bool:
     return rule_id in markers
 
 
-def _pola_rentang_bersarang(kedalaman: int) -> str:
+def _pola_rentang_bersarang(kedalaman: int, batas: int = 300) -> str:
     """Pola rentang panggilan bersarang sampai [kedalaman] tingkat.
 
     Dibangun berjenjang: pasangan tingkat k hanya merujuk alternatif
@@ -718,13 +739,15 @@ def _pola_rentang_bersarang(kedalaman: int) -> str:
     backtracking tetap linear. Menggantikan pola tulis-tangan yang
     berhenti di sarang tiga (#272 menaikkan satu tingkat, bukan
     menutup kelasnya — sarang 4/5 lolos, issue #313).
+    [batas] = panjang rentang maksimum; 300 bawaan, aturan dengan
+    pernyataan panjang (dom_xss_source, #1708) menaikkannya sendiri.
     """
     alternatif = [r"[^()]"]
     pasangan = ""
     for _ in range(kedalaman):
         pasangan = r"\((?:" + "|".join(alternatif) + r")*\)"
         alternatif.append(pasangan)
-    return r"(?:" + pasangan + r"|[^();]){0,300}"
+    return r"(?:" + pasangan + r"|[^();]){0," + str(batas) + r"}"
 
 
 # Pola aturan dikompilasi SEKALI per bahasa per proses (issue #1315):
@@ -746,7 +769,7 @@ def _compiled_for(language: str) -> list:
                     long_pattern = re.compile(
                         rule.pattern.replace(
                             "[^;\\n]*",
-                            _pola_rentang_bersarang(10),
+                            _pola_rentang_bersarang(10, rule.range_chars),
                         ),
                         rule.flags,
                     )
@@ -860,7 +883,7 @@ def scan_text(
         long_pattern = long_by_id.get(rule.rule_id) or re.compile(
             rule.pattern.replace(
                 "[^;\\n]*",
-                _pola_rentang_bersarang(10),
+                _pola_rentang_bersarang(10, rule.range_chars),
             ),
             rule.flags,
         )
@@ -1132,6 +1155,26 @@ def run_self_test() -> int:
             "el.innerHTML =",
             "    location.hash;",
         ],
+        Path("sample_xss_server.js"): [
+            # Aliran data server multi-baris (issue #1708): skenario
+            # audit — pencopotan satu escapeHtml di pernyataan
+            # innerHTML lintas baris (pola remote.html:3620-3630).
+            # Baris 1-2: gabung telanjang `+ it.name` lintas baris.
+            "cell.innerHTML =",
+            "  '<div class=\"n\">' + it.name + '</div>';",
+            # Baris 3: bentuk satu baris yang sama.
+            "el.innerHTML = '<b>' + it.fileName + '</b>';",
+            # Baris 4: interpolasi template literal.
+            "el.innerHTML = `<b>${it.url}</b>`;",
+        ],
+        Path("sample_xss_safe.js"): [
+            # Pasangan aman (issue #1708): field server yang sama tetapi
+            # dibungkus pemanggil aman — TIDAK BOLEH menembak.
+            "cell.innerHTML =",
+            "  '<div class=\"n\">' + escapeHtml(it.name) + '</div>';",
+            "box.innerHTML = '<span>' + socialFavicon(it.url) + '</span>';",
+            "row.innerHTML = '<span>' + escapeHtml(it.fileName) + '</span>';",
+        ],
         Path("sample.txt"): [
             f"GITHUB_TOKEN={github_token}",
             "TODO: validate this flow",  # audit-ignore: maintenance_marker
@@ -1272,6 +1315,20 @@ def run_self_test() -> int:
         item["rule_id"] == "dom_xss_source" and item["path"] == "sample_multi.js"
         for item in findings
     )
+    # Aliran data server (issue #1708): mutasi `+ it.name` telanjang
+    # lintas baris wajib menembak di baris sink (1), begitu pula bentuk
+    # satu baris (3) dan template literal (4); pasangan amannya
+    # (escapeHtml/socialFavicon) di berkas terpisah wajib bersih total.
+    xss_server_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "dom_xss_source"
+        and item["path"] == "sample_xss_server.js"
+    } == {1, 3, 4}
+    xss_safe_clean = not any(
+        item["rule_id"] == "dom_xss_source" and item["path"] == "sample_xss_safe.js"
+        for item in findings
+    )
     unscanned_hit = any(
         item["rule_id"] == "file_unscanned" and item["path"] == "unscanned.js"
         for item in findings
@@ -1363,9 +1420,9 @@ def run_self_test() -> int:
         and item["path"] == "sample_strparen.kt"
         for item in findings
     )
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not xss_server_hit or not xss_safe_clean:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, xss_server_hit={xss_server_hit}, xss_safe_clean={xss_safe_clean}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif.")
     return 0
