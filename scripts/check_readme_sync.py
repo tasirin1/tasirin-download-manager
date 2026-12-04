@@ -33,14 +33,18 @@ def headings(path: Path) -> list[int]:
     # vonis "tidak sinkron". Byte non-UTF-8 sungguhan tetap melempar
     # UnicodeDecodeError seperti sebelumnya (vonis bernama #613).
     for line in path.read_text(encoding="utf-8-sig").splitlines():
-        stripped = line.lstrip()
-        fm = re.match(r"^(`{3,}|~{3,})", stripped)
+        # Pagar HANYA dikenali dengan indentasi 0-3 spasi (issue #1719):
+        # CommonMark menganggap ``` terindentasi 4+ spasi sebagai blok
+        # kode terindentasi, BUKAN pagar — versi lama memakai
+        # line.lstrip() sehingga pagar di dalam contoh kode terindentasi
+        # membuka/menutup fence hantu dan mengacaukan hitungan heading.
+        fm = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
         if fence_char:
             if (
                 fm
                 and fm.group(1)[0] == fence_char
                 and len(fm.group(1)) >= fence_len
-                and not stripped[len(fm.group(1)):].strip()
+                and not line[fm.end():].strip()
             ):
                 fence_char = ""
                 fence_len = 0
@@ -54,6 +58,17 @@ def headings(path: Path) -> list[int]:
         bq = re.match(r"^>\s*(#{1,6})\s+", line)
         if bq:
             levels.append(len(bq.group(1)))
+            prev_text = False
+            continue
+        # Heading HTML mentah (issue #1719): <h2>Judul</h2> dirender
+        # GitHub sebagai heading sungguhan — tanpa ini dua README yang
+        # memakai <h2> dengan struktur berbeda terbaca "0 vs 0" dan
+        # lolos sebagai sinkron. Tag pembuka saja cukup (tutup boleh
+        # absen — blok HTML tetap heading), atribut dan huruf besar
+        # diizinkan; di dalam pagar sudah ditangani di atas.
+        hm = re.match(r"^ {0,3}<h([1-6])(\s[^>]*)?>", line, re.I)
+        if hm:
+            levels.append(int(hm.group(1)))
             prev_text = False
             continue
         # ATX boleh terindentasi 0-3 spasi menurut CommonMark

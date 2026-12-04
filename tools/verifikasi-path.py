@@ -1406,7 +1406,16 @@ def cek_import_mati(gagal):
     for path in jalan_repo("app", ext=(".kt",)):
         bersih = kupas_komentar(baca(path))
         tanpa = re.sub(r"^\s*import\s+.*$", "", bersih, flags=re.M)
-        for m in re.finditer(r"^\s*import\s+([\w.]+)\s*(?:as\s+\w+)?\s*$", bersih, flags=re.M):
+        # Akhir baris longgar (issue #1719): pola lama menuntut akhir
+        # baris (`\s*$`) sesudah path/alias — import yang lolos dari
+        # kupasan komentar (atau ber-`;`, satu-satunya token akhir
+        # lain yang sah di Kotlin) tak pernah diperiksa mati/hidup.
+        # `//` akhir baris SENDIRI sudah dibuang kupas_komentar
+        # (probe: `import foo.Bar // alasan` cocok), tetapi toleransi
+        # komentar ditulis eksplisit di sini supaya cek ini tak berhenti
+        # bekerja diam-diam bila kupasan komentar berubah; `;` adalah
+        # lubang nyatanya (probe: `import foo.Bar;` tak cocok).
+        for m in re.finditer(r"^\s*import\s+([\w.]+)\s*(?:as\s+\w+)?\s*;?\s*(?://.*)?$", bersih, flags=re.M):
             jalan_imp = m.group(1)
             if jalan_imp.endswith(".*"):
                 continue
