@@ -2140,23 +2140,12 @@ class DownloadEngine(appContext: Context) {
             return
         }
         // Fitur mirror: gagal dari URL aktif -> pindah ke URL cadangan berikutnya.
-        // Bila host GitHub tak terjangkau, buat mirror proxy otomatis.
-        // Item berkredensial/header kustom TIDAK mendapat auto-mirror
-        // (issue #948): sesudah switch, item.url adalah URL proxy dan
-        // anchor auth ikut berpindah ke sana, jadi username/password +
-        // seluruh header kustom (Authorization/Cookie) akan terkirim ke
-        // operator proxy publik yang tidak pernah dipilih pengguna.
-        // Mirror manual tetap jalan: host-nya dipilih pengguna sendiri.
-        val autoMirrors = if (item.mirrors.isEmpty() &&
-            (isConnectError(message) || isSlowError(message)) && isGitHubUrl(item.url) &&
-            item.username.isEmpty() && item.password.isEmpty() && item.headers.isBlank()
-        ) {
-            githubMirrors(item.url)
-        } else {
-            emptyList()
-        }
-        val allMirrors = (if (item.mirrors.isNotEmpty()) item.mirrors else autoMirrors)
-            .filterNot { isFailedUrl(item.id, it) }
+        // Auto-mirror GitHub ke proxy pihak ketiga DIHAPUS (issue #1602,
+        // keputusan pemilik): engine tidak lagi membuat mirror otomatis ke
+        // ghfast.top/gh-proxy.com/ghproxy.net dan tidak lagi menimpa
+        // item.url dengan URL proxy. Hanya mirror MANUAL (host yang
+        // dipilih pengguna sendiri di item.mirrors) yang boleh dipakai.
+        val allMirrors = failoverMirrors(item.mirrors) { isFailedUrl(item.id, it) }
         // Error Range pasti gagal lagi di URL yang sama, dan mirror yang pernah
         // gagal tidak perlu dicoba ulang: langsung coba cadangan berikutnya.
         // Kegagalan HTTP per-URL (issue #544) ikut memicu: skenario utama
@@ -2336,27 +2325,6 @@ class DownloadEngine(appContext: Context) {
             message.contains("timeout", ignoreCase = true)
     }
 
-
-    private fun githubMirrors(url: String): List<String> {
-        // URL signed release-asset (release-assets.githubusercontent.com) hanya
-        // bisa di-proxy oleh gh-proxy.com; mirror lain menolak (403/501).
-        val signedAsset = url.contains("release-assets.githubusercontent.com") ||
-            url.contains("/github-production-release-asset/")
-        val prefixes = if (signedAsset) {
-            listOf(
-                "https://gh-proxy.com/",
-                "https://ghfast.top/",
-                "https://ghproxy.net/"
-            )
-        } else {
-            listOf(
-                "https://ghfast.top/",
-                "https://gh-proxy.com/",
-                "https://ghproxy.net/"
-            )
-        }
-        return prefixes.map { it + url }
-    }
 
     private fun isNetworkError(message: String?): Boolean {
         if (message.isNullOrBlank()) return false
@@ -5411,16 +5379,13 @@ private class SpeedThrottle(
     }
 }
 
-/** True bila host URL adalah GitHub (termasuk subdomain/asset host): cek host
- *  persis, bukan substring full URL — `https://evil.com/?x=github.com` tidak
- *  boleh memicu mirror proxy pihak ketiga. Internal agar bisa di-unit-test. */
-internal fun isGitHubUrl(url: String): Boolean {
-    if (!url.startsWith("https://", ignoreCase = true)) return false
-    val host = runCatching { java.net.URL(url).host }.getOrDefault("").lowercase(Locale.ROOT)
-    return host == "github.com" || host.endsWith(".github.com") ||
-        host == "githubusercontent.com" || host.endsWith(".githubusercontent.com") ||
-        host == "github.io" || host.endsWith(".github.io")
-}
+/** Mirror yang boleh dipakai saat attempt gagal (issue #1602): HANYA mirror
+ *  manual yang dipilih pengguna (item.mirrors), dikurangi URL yang sudah
+ *  gagal. Auto-mirror GitHub ke proxy pihak ketiga dihapus atas keputusan
+ *  pemilik — daftar kosong tetap kosong, tak ada URL proxy yang dibuat.
+ *  Internal agar bisa di-unit-test. */
+internal fun failoverMirrors(manualMirrors: List<String>, isFailed: (String) -> Boolean): List<String> =
+    manualMirrors.filterNot(isFailed)
 
 // Internal (bukan private) agar bisa di-unit-test langsung (lihat WatchdogTest).
 /** Watchdog per-unduhan: mendeteksi koneksi macet (tanpa byte baru) atau

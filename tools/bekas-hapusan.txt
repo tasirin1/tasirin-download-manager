@@ -60,3 +60,5 @@ reportHlsProgress
 finishHls
 extractNonHlsYouTube
 mergeSegments
+githubMirrors
+isGitHubUrl
