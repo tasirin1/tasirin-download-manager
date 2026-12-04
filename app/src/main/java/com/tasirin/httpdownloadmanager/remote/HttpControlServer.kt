@@ -3718,11 +3718,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun fsListMedia(relative: String, offset: Int, limit: Int): Response {
         val items = JSONArray()
         var total = 0
-        // Penjaga jalur MediaStore (hindari nama helper privat
-        // isMediaStorePathAllowed: namanya tercatat di
-        // tools/bekas-hapusan.txt untuk varian ServerSecurity yang
-        // dihapus #1387, dan baris baru yang memakainya digagalkan
-        // gerbang — panggil Fast langsung seperti helper itu sendiri).
+        // Penjaga jalur MediaStore: panggil Fast langsung seperti helper
+        // privat isMediaStorePathAllowed itu sendiri (yang mendelegasikan
+        // ke Fast dengan argumen yang sama) — tanpa perantara.
         if (!ServerSecurity.isMediaStorePathAllowedFast(
                 relative, canonicalFsRoots(),
                 StoragePrefs.isFsFullAccessEnabled(context)
@@ -3892,11 +3890,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun fsListMediaFullScan(relative: String, offset: Int, limit: Int): Response {
         val items = JSONArray()
         var total = 0
-        // Penjaga jalur MediaStore (hindari nama helper privat
-        // isMediaStorePathAllowed: namanya tercatat di
-        // tools/bekas-hapusan.txt untuk varian ServerSecurity yang
-        // dihapus #1387, dan baris baru yang memakainya digagalkan
-        // gerbang — panggil Fast langsung seperti helper itu sendiri).
+        // Penjaga jalur MediaStore: panggil Fast langsung seperti helper
+        // privat isMediaStorePathAllowed itu sendiri (yang mendelegasikan
+        // ke Fast dengan argumen yang sama) — tanpa perantara.
         if (!ServerSecurity.isMediaStorePathAllowedFast(
                 relative, canonicalFsRoots(),
                 StoragePrefs.isFsFullAccessEnabled(context)

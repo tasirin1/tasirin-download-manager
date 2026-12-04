@@ -32,7 +32,6 @@ isPathAllowed
 isBrowseableAncestor
 setTextFolder
 saveFolder
-isMediaStorePathAllowed
 downloadHls
 downloadSegmentsToFile
 parseHlsPlan

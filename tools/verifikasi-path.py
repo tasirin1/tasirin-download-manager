@@ -1318,6 +1318,14 @@ def cek_panggil_bekas_hapusan(gagal, diff):
                 isi, kosongkan_string=True
             ).splitlines()
     for nama in sorted(BEKAS_HAPUSAN):
+        # Nama yang masih didefinisikan bukan hapusan (issue #1709):
+        # daftar tak boleh menggagalkan pemakaian helper yang masih
+        # hidup — sejajar cek_fun_hilang yang lebih dulu mengecek
+        # masih_didefinisikan. Tanpa ini satu baris basi di daftar
+        # (isMediaStorePathAllowed) menggagalkan tiap baris baru yang
+        # memanggil helper privat yang masih ada itu.
+        if masih_didefinisikan(nama):
+            continue
         pola = re.compile(r"\b%s\s*\(" % re.escape(nama))
         ketemu = None
         for path, daftar in per_path.items():
