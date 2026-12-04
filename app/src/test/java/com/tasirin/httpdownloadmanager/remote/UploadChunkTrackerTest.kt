@@ -3,6 +3,7 @@ package com.tasirin.httpdownloadmanager.remote
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /** Issue #1036: finalisasi upload wajib menolak berkas yang chunk-nya
@@ -95,6 +96,60 @@ class UploadChunkTrackerTest {
         t.reset(4)
         t.seedPrefix(2, 4 * mb, 6 * mb)
         assertEquals(2, t.receivedCount)
+    }
+
+    @Test
+    fun `reset menolak jumlah chunk negatif atau raksasa`() {
+        // Issue #1592: negatif = NegativeArraySizeException, raksasa =
+        // alokasi LongArray/BooleanArray sebesar itu — kini ditolak
+        // eksplisit sebelum alokasi.
+        val t = UploadChunkTracker()
+        try {
+            t.reset(-1)
+            fail("reset(-1) harus menolak")
+        } catch (_: IllegalArgumentException) {
+            // diharapkan
+        }
+        try {
+            t.reset(1025)
+            fail("reset(1025) harus menolak")
+        } catch (_: IllegalArgumentException) {
+            // diharapkan
+        }
+        t.reset(1024)
+        assertEquals(1024, t.missingCount())
+        t.reset(0)
+        assertEquals(0, t.missingCount())
+        assertFalse(t.isComplete(0))
+    }
+
+    @Test
+    fun `seedPrefix tak pernah OOB bila chunkIdx melebihi sesi`() {
+        // Issue #1592: present = min(chunkIdx, tmp/chunkSize) bisa
+        // melebihi expectedChunks -> ArrayIndexOutOfBoundsException.
+        val t = UploadChunkTracker()
+        t.reset(3)
+        t.seedPrefix(5, 500, 1000) // chunk 100 byte, tmp 1000 byte
+        assertEquals(3, t.receivedCount)
+        assertEquals(300L, t.totalBytes)
+        t.record(0, 100)
+        assertEquals(3, t.receivedCount)
+    }
+
+    @Test
+    fun `record mengabaikan panjang negatif dan indeks luar sesi`() {
+        // Issue #1592: panjang negatif merusak totalBytes; indeks luar
+        // sesi sudah diabaikan sebelumnya (pertahankan).
+        val t = UploadChunkTracker()
+        t.reset(2)
+        t.record(0, -5)
+        assertEquals(0, t.receivedCount)
+        assertEquals(0L, t.totalBytes)
+        t.record(2, 100)
+        t.record(-1, 100)
+        assertEquals(0, t.receivedCount)
+        t.record(0, 100)
+        assertEquals(1, t.receivedCount)
     }
 
     @Test

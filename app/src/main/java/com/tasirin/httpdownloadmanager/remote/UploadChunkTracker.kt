@@ -1,5 +1,12 @@
 package com.tasirin.httpdownloadmanager.remote
 
+/** Batas alokasi sesi (issue #1592): cermin MAX_UPLOAD_CHUNKS pemanggil
+ *  (HttpControlServer: 1024 chunk per upload = 2 GB / 2 MB). Tracker
+ *  menolak sesi di luar batas ini sendiri, supaya pemanggil baru yang
+ *  lupa memvalidasi tak memicu NegativeArraySizeException (negatif)
+ *  atau alokasi raksasa (OOB). */
+private const val MAX_TRACKER_CHUNKS = 1024
+
 /** Bukti kelengkapan satu sesi upload chunk (issue #1036): mencatat indeks
  *  chunk yang sungguh diterima server beserta panjangnya, supaya finalisasi
  *  bisa menolak berkas yang potongan tengahnya tak pernah tiba. Sebelumnya
@@ -20,8 +27,15 @@ class UploadChunkTracker {
     var totalBytes = 0L
         private set
 
-    /** Mulai sesi baru dengan jumlah chunk [chunks] (0 = kosongkan). */
+    /** Mulai sesi baru dengan jumlah chunk [chunks] (0 = kosongkan).
+     *  Menolak jumlah di luar 0..MAX_TRACKER_CHUNKS (issue #1592):
+     *  negatif melempar NegativeArraySizeException, raksasa mengalokasi
+     *  LongArray/BooleanArray sebesar itu — keduanya kini ditolak
+     *  eksplisit sebelum alokasi. */
     fun reset(chunks: Int) {
+        require(chunks in 0..MAX_TRACKER_CHUNKS) {
+            "chunks di luar batas tracker: $chunks (0..$MAX_TRACKER_CHUNKS)"
+        }
         expectedChunks = chunks
         lengths = LongArray(chunks)
         received = BooleanArray(chunks)
@@ -49,7 +63,10 @@ class UploadChunkTracker {
         if (offset % chunkIdx != 0L) return
         val chunkSize = offset / chunkIdx
         if (chunkSize <= 0L) return
-        val present = minOf(chunkIdx.toLong(), tmpLength / chunkSize).toInt()
+        // Dijepit ke expectedChunks (issue #1592): chunkIdx boleh
+        // melebihi sesi (pemanggil baru tanpa validasi) — dulu
+        // received[0..present) bisa OOB bila present > expectedChunks.
+        val present = minOf(chunkIdx.toLong(), tmpLength / chunkSize, expectedChunks.toLong()).toInt()
         for (i in 0 until present) {
             if (!received[i]) {
                 received[i] = true
@@ -64,7 +81,9 @@ class UploadChunkTracker {
      *  yang sama tak menggandakan hitungan; panjang yang berubah menyesuaikan
      *  total (selisihnya nanti tertangkap isComplete melawan panjang tmp). */
     fun record(chunkIdx: Int, length: Long) {
-        if (chunkIdx < 0 || chunkIdx >= expectedChunks) return
+        // Panjang negatif juga ditolak (issue #1592): ia merusak
+        // totalBytes dan bisa membuat isComplete salah menilai.
+        if (chunkIdx < 0 || chunkIdx >= expectedChunks || length < 0) return
         if (received[chunkIdx]) {
             totalBytes += length - lengths[chunkIdx]
         } else {
