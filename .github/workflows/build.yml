@@ -91,11 +91,19 @@ jobs:
     # menit; build+test+lint+rilis normal jauh di bawah 60 menit
     # (sejajar batas job CodeQL).
     timeout-minutes: 60
-    # Satu-satunya job yang butuh tulis (rilis GitHub) (issue #185).
+    # Job ini TIDAK menulis apa pun (issue #1720): dulu ia memegang
+    # contents:write juga saat PR — padahal publish dilewati di PR —
+    # sehingga action/dependensi yang terkompromi di run PR bisa push
+    # ke main lalu menerbitkan APK berbahaya. Izin tulis kini hanya
+    # dimiliki job `publish` di bawah.
     permissions:
-      contents: write
+      contents: read
     runs-on: ubuntu-24.04
     needs: verify
+    outputs:
+      # 'true' bila APK release berhasil dibangun — job publish memakai
+      # ini sebagai gerbang (sekaligus penanda secret signing tersedia).
+      apk_built: ${{ steps.build_release.outputs.apk_built }}
     env:
       # Hanya bendera kehadiran di level job (#297): nilai secret
       # keystore sendiri TIDAK lagi terekspos ke semua langkah — ia
@@ -217,6 +225,7 @@ jobs:
           python3 scripts/jacoco_summary.py
 
       - name: Build release APK (jika secret signing tersedia)
+        id: build_release
         # Dilewati di PR: debug sudah verifikasi compile (hemat 1x build R8).
         if: env.HAS_KEYSTORE == 'true' && github.event_name != 'pull_request'
         env:
@@ -232,6 +241,8 @@ jobs:
             -PstorePassword="$KEYSTORE_PASSWORD" \
             -PkeyAlias="$KEY_ALIAS" \
             -PkeyPassword="$KEY_PASSWORD"
+          # Sinyal ke job publish (issue #1720): APK release ada.
+          echo "apk_built=true" >> "$GITHUB_OUTPUT"
 
       - name: Verifikasi tanda tangan APK release (kunci resmi)
         if: env.HAS_KEYSTORE == 'true' && github.event_name != 'pull_request'
@@ -282,24 +293,95 @@ jobs:
           name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Siapkan paket publish (APK release + mapping)
+        # Paket transfer ke job publish (issue #1720): APK + mapping.txt
+        # transit lewat artifact karena job publish berjalan di runner
+        # lain (filesystem tidak berbagi dengan job build).
+        if: env.HAS_KEYSTORE == 'true' && github.event_name != 'pull_request'
+        run: |
+          mkdir -p publish-pkg
+          cp app/build/outputs/apk/release/app-release.apk publish-pkg/app-release.apk
+          if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
+            cp app/build/outputs/mapping/release/mapping.txt publish-pkg/mapping.txt
+          else
+            echo "::warning::mapping.txt tidak dihasilkan build ini — audit rilis di job publish akan menolak."
+          fi
+
+      - name: Upload paket publish (untuk job publish)
+        if: env.HAS_KEYSTORE == 'true' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: app-release
+          path: publish-pkg/
+          # Transit antar-job saja (issue #1720): artifact ini BUKAN
+          # arsip rilis — dihapus otomatis sesudah 1 hari.
+          retention-days: 1
+
+  publish:
+    name: Publish rilis
+    # Satu-satunya job yang memegang contents:write (issue #1720).
+    # Job build kini contents:read — token bertulis tak lagi beredar di
+    # langkah build/PR, jadi action/dependensi yang terkompromi di run PR
+    # tak bisa push ke main. Job ini hanya jalan di luar PR, sesudah
+    # job build berhasil, dan APK release transit lewat artifact
+    # `app-release` (retention 1 hari).
+    needs: build
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Pastikan APK release tersedia
+        # Gerbang eksplisit, bukan sekadar skip (issue #1720): tanpa
+        # secret signing, build release dilewati job build — job ini
+        # harus GAGAL dengan pesan yang sama seperti dulu, bukan
+        # diam-diam tanpa rilis.
+        if: needs.build.outputs.apk_built != 'true'
+        run: |
+          echo "::error::Secret signing tidak tersedia — tak ada APK release untuk dipublish (debug hanya dibangun di PR)."
+          exit 1
+
+      - name: Checkout
+        if: needs.build.outputs.apk_built == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Catatan rilis memakai git diff CHANGELOG — history penuh.
+          fetch-depth: 0
+
+      - name: Unduh paket publish
+        if: needs.build.outputs.apk_built == 'true'
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: app-release
+          path: publish-pkg
+
+      - name: Siapkan nomor versi (env VER_CODE/VER_NAME)
+        if: needs.build.outputs.apk_built == 'true'
+        # Ekspresi GitHub tak mendukung aritmetika `+` di sini (run gagal
+        # startup 0-job) — hitung di shell, teruskan via GITHUB_ENV.
+        run: |
+          echo "VER_CODE=$((100000 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+          # Skema rollover (keputusan owner 2026-10-28): komponen ketiga
+          # TIDAK mencapai 1000 — nomor lari 999 = v1.0.999, berikutnya
+          # v1.1.0, lalu naik terus (minor = lari/1000, patch = sisa).
+          # VER_CODE tetap 100000+lari (monoton, tak berubah maknanya).
+          echo "VER_NAME=1.$(( ${{ github.run_number }} / 1000 )).$(( ${{ github.run_number }} % 1000 ))" >> "$GITHUB_ENV"
+
       - name: Publish & audit rilis
-        # Hanya PR yang tidak publish (push main + manual publish lalu audit).
-        if: github.event_name != 'pull_request'
+        # Gerbang PR sudah di level job (issue #1720); gerbang ketiadaan
+        # APK ada di langkah "Pastikan APK release tersedia" di atas.
+        if: needs.build.outputs.apk_built == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VER="$VER_NAME"
           CODE="$VER_CODE"
           OUT="tasirin-download-manager-v${VER}.apk"
-          # Cukup bendera kehadiran job (#330): nilai secret TIDAK
-          # disuntikkan ke langkah yang menjalankan rangkaian gh
-          # release ini — prinsip #297 (secret hanya di langkah yang
-          # benar-benar memakainya).
-          if [ "$HAS_KEYSTORE" != "true" ]; then
-            echo "::error::Secret signing tidak tersedia — tak ada APK release untuk dipublish (debug hanya dibangun di PR)."
-            exit 1
-          fi
-          cp app/build/outputs/apk/release/app-release.apk "$OUT"
+          # (issue #1720) Cek secret signing TIDAK lagi di sini: gerbang
+          # ketiadaan APK ada di langkah "Pastikan APK release tersedia"
+          # di atas (gagal dengan pesan yang sama seperti dulu).
+          cp publish-pkg/app-release.apk "$OUT"
           NOTES=""
           # Catatan rilis = entri CHANGELOG yang ditambah push ini saja (maks 15
           # baris), bukan seluruh seksi [Unreleased] yang menumpuk. Push tanpa
@@ -342,8 +424,8 @@ jobs:
           fi
           # Lampirkan mapping.txt (deobfuscation R8) bila ada — tidak masuk APK.
           MAPPING_ARGS=""
-          if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
-            MAPPING_ARGS="app/build/outputs/mapping/release/mapping.txt"
+          if [ -f publish-pkg/mapping.txt ]; then
+            MAPPING_ARGS="publish-pkg/mapping.txt"
           fi
           # Tag unik per build (v<VER_NAME>) -- rilis lama dipertahankan
           # sebagai riwayat. Upsert TANPA delete (issue #589): pasangan

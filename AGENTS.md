@@ -424,8 +424,9 @@ tangan APK** (`keytool -printcert -jarfile` vs `c2785a61...`) → **cek batas
 ukuran** (APK maks 3,5 MB + `remote.html`) → **publish & audit rilis** (APK
 signed + **`mapping.txt`**; audit memvalidasi judul/status latest,
 versionCode, dan asset; publish gagal-cepat bila keystore kosong). Artifact
-`app-release` tidak lagi di-upload (duplikat asset rilis); hanya `app-debug`
-(PR) dan `lint-report` (saat lint gagal). Rilis lama tidak dihapus.
+`app-release` hanya transit antar-job build → publish (retention 1 hari,
+issue #1720), bukan arsip rilis; hanya `app-debug` (PR) dan `lint-report`
+(saat lint gagal) yang dipertahankan sebagai artifact. Rilis lama tidak dihapus.
 
 Catatan: workflow memakai `concurrency` (run lama di ref sama dibatalkan).
 Build hanya berjalan saat ada perubahan (push/PR) atau dipicu manual —
