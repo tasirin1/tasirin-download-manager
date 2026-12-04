@@ -67,6 +67,12 @@ object SocialMediaExtractor {
     private const val FALLBACK_RACE_BUDGET_MS = 20_000L
     private const val FALLBACK_RACE_POLL_MS = 50L
 
+    // Cadangan perakitan antar-tahap untuk cap balapan strategi 3 (#1634,
+    // pola #1525): hasil balapan yang tiba sesudah cap total 60 dtk
+    // dibuang timeout luar, jadi balapan tak dijalankan bila sisanya
+    // sudah di bawah cadangan ini.
+    private const val FALLBACK_ASSEMBLY_RESERVE_MS = 4_000L
+
     /** Timeout HTTP halaman/API per request (dipakai 5+ situs, satu tempat). */
     private const val PAGE_TIMEOUT_MS = 20000
 
@@ -921,6 +927,9 @@ object SocialMediaExtractor {
 
     private fun extractAllYouTube(url: String, user: Map<String, String> = emptyMap()): List<Result> {
         val videoId = extractYouTubeId(url) ?: return emptyList()
+        // Jam tahap untuk strategi 3 (#1634): cap balapan dihitung dari
+        // sisa anggaran total, bukan angka tetap.
+        val ytStartNanos = System.nanoTime()
 
         // Strategi 1: VISIONOS player API — URL stream tanpa n-signature.
         // URL adaptif dari client ini bisa langsung di-download (tidak 403).
@@ -940,10 +949,34 @@ object SocialMediaExtractor {
         // #1413): satu unduhan halaman per ekstraksi bila isinya cukup;
         // strategi halaman tetap mengunduh halaman watch sendiri bila
         // halaman pakai-ulang tak memuat player response.
-        return runStageCapped(30_000L) {
+        val page = runStageCapped(30_000L) {
             extractYouTubeFromPage(url, videoId, user, prefetchedPage = visionPage)
         } ?: emptyList()
+        if (page.isNotEmpty()) return page
+
+        // Strategi 3: balapan Piped/Invidious/Cobalt (#1634). Dulu balapan
+        // ini hanya jalan dari DALAM strategi halaman bila opsi halaman
+        // ada tapi semua 403 (:1072) — halaman gagal-parse/kosong
+        // (age-gate/consent/region-block, format halaman berubah) langsung
+        // gagal total walau ketiga layanan ini tersedia. Kini halaman
+        // kosong pun jatuh ke balapan; cap-nya sisa anggaran total supaya
+        // hasilnya tak dibuang timeout luar (#1525).
+        val elapsedMs = (System.nanoTime() - ytStartNanos) / 1_000_000
+        val raceCapMs = youtubeFallbackRaceCapMs(elapsedMs)
+        if (raceCapMs <= 0L) return emptyList()
+        return runStageCapped(raceCapMs) {
+            extractYouTubeViaFallbackRace(videoId)
+        } ?: emptyList()
     }
+
+    /** Cap tahap balapan fallback YouTube strategi 3 (#1634): sisa
+     *  anggaran total 60 dtk dikurangi yang sudah terbakar strategi 1+2,
+     *  minus cadangan perakitan, dibatasi anggaran balapan sendiri
+     *  (20 dtk). Nol = jangan jalankan balapan: hasilnya pasti dibuang
+     *  timeout luar (pelajaran #1525). Murni. */
+    internal fun youtubeFallbackRaceCapMs(elapsedMs: Long): Long =
+        (EXTRACT_TOTAL_TIMEOUT_MS - elapsedMs - FALLBACK_ASSEMBLY_RESERVE_MS)
+            .coerceIn(0L, FALLBACK_RACE_BUDGET_MS)
 
     /** ytInitialPlayerResponse dari HTML halaman: ekstraksi seimbang
      *  lebih dulu, lalu dua regex cadangan. Null bila tak ditemukan. */
@@ -1083,8 +1116,9 @@ object SocialMediaExtractor {
             // progresif 720p) menghasilkan nama identik dari
             // youtubeFileName yang murni (judul, label, ekstensi).
             return withNumberedFileNames(alive)
-        } catch (_: Exception) { // audit-ignore: file_scoped_catch_all, kotlin_empty_catch (gagal parse halaman YouTube: biarkan fallback lain lanjut)
-            // Gagal mem-parse halaman/response YouTube — biarkan fallback lain lanjut.
+        } catch (_: Exception) { // audit-ignore: file_scoped_catch_all, kotlin_empty_catch (gagal parse halaman YouTube: lanjut ke balapan fallback strategi 3 di extractAllYouTube, #1634)
+            // Gagal mem-parse halaman/response YouTube — extractAllYouTube
+            // melanjutkan ke balapan fallback (strategi 3, #1634).
         }
         return emptyList()
     }

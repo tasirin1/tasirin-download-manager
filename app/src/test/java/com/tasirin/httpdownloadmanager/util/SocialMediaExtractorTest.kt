@@ -1046,6 +1046,20 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `youtubeFallbackRaceCapMs - cap balapan dari sisa anggaran total`() {
+        // #1634: sisa besar dibatasi anggaran balapan sendiri (20 dtk).
+        assertEquals(20_000L, SocialMediaExtractor.youtubeFallbackRaceCapMs(0L))
+        assertEquals(20_000L, SocialMediaExtractor.youtubeFallbackRaceCapMs(30_000L))
+        // Sisa di bawah anggaran balapan dipakai apa adanya (60-45-4).
+        assertEquals(11_000L, SocialMediaExtractor.youtubeFallbackRaceCapMs(45_000L))
+        // Sisa habis / negatif = jangan jalankan balapan (hasilnya pasti
+        // dibuang timeout luar, #1525).
+        assertEquals(0L, SocialMediaExtractor.youtubeFallbackRaceCapMs(56_000L))
+        assertEquals(0L, SocialMediaExtractor.youtubeFallbackRaceCapMs(59_000L))
+        assertEquals(0L, SocialMediaExtractor.youtubeFallbackRaceCapMs(70_000L))
+    }
+
+    @Test
     fun `parseDriveDisplayName - nama dari halaman perantara`() {
         val html = """<span class="uc-name-size"><a href="/open?id=x">My Video.mp4</a> (700M)</span>"""
         assertEquals("My Video.mp4", SocialMediaExtractor.parseDriveDisplayName(html))
