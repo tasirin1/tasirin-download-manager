@@ -85,6 +85,8 @@ jobs:
           python3 scripts/check_repo.py
 
   build:
+    # Nama job ini dipakai auto-merge.yml sebagai check wajib (issue #1721)
+    # — bila diganti, perbarui daftar WAJIB di sana.
     name: Build APK
     # Batas keras seperti job verify (issue #334/#380): tanpa ini proses
     # yang menggantung menahan rilis sampai batas default GitHub 360

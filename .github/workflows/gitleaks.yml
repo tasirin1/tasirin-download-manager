@@ -23,6 +23,8 @@ permissions:
 
 jobs:
   scan:
+    # Nama job ini dipakai auto-merge.yml sebagai check wajib (issue #1721)
+    # — bila diganti, perbarui daftar WAJIB di sana.
     name: Scan secret
     runs-on: ubuntu-24.04
     timeout-minutes: 15

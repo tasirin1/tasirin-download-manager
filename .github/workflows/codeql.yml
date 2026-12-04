@@ -26,6 +26,8 @@ permissions:
 
 jobs:
   analyze:
+    # Nama job ini dipakai auto-merge.yml sebagai check wajib (issue #1721)
+    # — bila diganti, perbarui daftar WAJIB di sana.
     name: Analyze (java-kotlin)
     runs-on: ubuntu-24.04
     timeout-minutes: 60

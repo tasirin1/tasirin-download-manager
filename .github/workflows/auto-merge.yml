@@ -2,7 +2,9 @@ name: Auto-merge dependabot
 
 # Hanya untuk PR Dependabot. PR yang mengubah dependensi Gradle runtime tetap
 # manual (wajib regenerasi verification-metadata dulu — lihat AGENTS.md);
-# yang aman (mis. update GitHub Actions) di-auto-merge setelah CI hijau.
+# yang aman (mis. update GitHub Actions) digabung sesudah workflow ini
+# MEMERIKSA SENDIRI bahwa CI hijau lalu merge langsung (issue #1721) —
+# bukan `--auto` yang bergantung pada branch protection.
 on:
   pull_request_target:
     types: [opened, synchronize, labeled, ready_for_review]
@@ -15,7 +17,10 @@ jobs:
   auto-merge:
     name: Auto-merge PR Dependabot
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # 60 menit (issue #1721): langkah merge menunggu CI selesai (poll
+    # 50 menit) — build APK di PR bisa makan waktu lama; timeout harus
+    # di atas anggaran tunggu supaya job tak mati di tengah penantian.
+    timeout-minutes: 60
     if: github.actor == 'dependabot[bot]'
     steps:
       # Murni API (tanpa checkout): semua perintah gh memakai -R eksplisit.
@@ -51,9 +56,88 @@ jobs:
           3. Setelah CI hijau, merge manual.
           Lihat AGENTS.md → 'Setiap perubahan dependensi wajib ikut regenerasi metadata verifikasi'."
 
-      - name: Auto-merge setelah CI hijau (bukan dependensi Gradle)
+      - name: Tunggu CI hijau lalu merge langsung (bukan dependensi Gradle)
         if: env.GRADLE_DEPS != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh pr merge ${{ github.event.pull_request.number }} -R ${{ github.repository }} --merge --auto
+          PR=${{ github.event.pull_request.number }}
+          REPO=${{ github.repository }}
+          # (issue #1721) Dulu langkah ini langsung `gh pr merge --auto`
+          # tanpa memeriksa CI — komentarnya mengklaim "setelah CI hijau",
+          # tetapi itu hanya benar bila branch protection main mewajibkan
+          # status check tertentu; bila protection kosong/rusak, --auto
+          # menggabungkan PR seketika tanpa menunggu CI apa pun. Kini
+          # workflow MEMERIKSA SENDIRI lalu merge LANGSUNG (bukan --auto):
+          # --auto yang dibiarkan aktif adalah status persisten — push baru
+          # sesudah verifikasi bisa tergabung tanpa verifikasi ulang.
+          # Merge dipin ke SHA kepala yang terverifikasi (API merge menolak
+          # bila kepala berubah di antara verifikasi dan merge).
+          #
+          # Kategori `bucket` dari `gh pr checks --json` (sumber: gh
+          # v2.102.0 pkg/cmd/pr/checks/aggregate.go): pass, fail, pending,
+          # skipping (SKIPPED/NEUTRAL), cancel. Check workflow ini sendiri
+          # dikecualikan dari penantian: ia masih berjalan (pending)
+          # selama langkah ini menunggu — tanpa pengecualian ia menunggu
+          # dirinya sendiri selamanya.
+          WAJIB="Build APK
+          Analyze (java-kotlin)
+          Scan secret"
+          BATAS=$(( $(date +%s) + 50 * 60 )) # 50 mnt, di bawah timeout job 60
+          while :; do
+            if ! SEMUA=$(gh pr checks "$PR" -R "$REPO" --json name,bucket --jq \
+              'map(select(.name != "Auto-merge PR Dependabot"))'); then
+              echo "::error::Gagal membaca status check PR - auto-merge dibatalkan."
+              exit 1
+            fi
+            MENUNGGU=$(echo "$SEMUA" | jq -r '[.[] | select(.bucket == "pending")] | length')
+            if [ "$MENUNGGU" != "0" ]; then
+              if [ "$(date +%s)" -ge "$BATAS" ]; then
+                echo "::error::CI belum selesai sesudah 50 menit - auto-merge dibatalkan (tanpa merge)."
+                exit 1
+              fi
+              echo "Menunggu $MENUNGGU check selesai (cek lagi 60 dtk)..."
+              sleep 60
+              continue
+            fi
+            MERAH=$(echo "$SEMUA" | jq -r '[.[] | select(.bucket != "pass" and .bucket != "skipping")] | map(.name + " (" + .bucket + ")") | join(", ")')
+            if [ -n "$MERAH" ]; then
+              echo "::error::Check PR tidak hijau: $MERAH - auto-merge dibatalkan."
+              exit 1
+            fi
+            # Check wajib harus HIJAU persis (bukan sekadar "skipping"):
+            # daftar kosong / workflow dimatikan tak boleh lolos sebagai
+            # "hijau", dan build yang ter-skip bukan build yang jalan.
+            HILANG=""
+            while IFS= read -r nama; do
+              if ! echo "$SEMUA" | jq -e --arg n "$nama" \
+                'any(.[]; .name == $n and .bucket == "pass")' >/dev/null; then
+                HILANG="$HILANG [$nama]"
+              fi
+            done <<< "$WAJIB"
+            if [ -n "$HILANG" ]; then
+              echo "::error::Check wajib tak hijau:$HILANG auto-merge dibatalkan."
+              exit 1
+            fi
+            break
+          done
+          # --jq mencetak string JSON ber-tanda-kutip, jadi kepala dibaca
+          # lewat `jq -r` (tanpa -r, pin sha berisi kutip dan API merge
+          # selalu menolak "Head SHA didn't match").
+          KEPALA=$(gh pr view "$PR" -R "$REPO" --json headRefOid | jq -r '.headRefOid')
+          if [ -z "$KEPALA" ]; then
+            echo "::error::Gagal membaca kepala PR - auto-merge dibatalkan."
+            exit 1
+          fi
+          echo "Semua check PR hijau (kepala $KEPALA) - merge langsung."
+          if ! HASIL=$(gh api "repos/$REPO/pulls/$PR/merge" -X PUT \
+            -f merge_method=merge -f "sha=$KEPALA" --jq '.merged' 2>/tmp/merge.err); then
+            echo "::error::Merge gagal:"
+            cat /tmp/merge.err
+            exit 1
+          fi
+          if [ "$HASIL" != "true" ]; then
+            echo "::error::Merge tidak terjadi (merged=$HASIL) - auto-merge dibatalkan."
+            exit 1
+          fi
+          echo "PR #$PR digabung."
