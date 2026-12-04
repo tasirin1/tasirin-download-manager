@@ -1609,7 +1609,27 @@ class DownloadEngine(appContext: Context) {
                 (it.url.startsWith("http://", ignoreCase = true) ||
                     it.url.startsWith("https://", ignoreCase = true))
         }
-        for (item in targets) {
+        // Batas waktu total satu tick (issue #1621): probe berurutan
+        // (HEAD 8 dtk + fallback GET per item, sampai 5 hop) membuat
+        // satu tick molor berjam-jam untuk puluhan item — delay 30 menit
+        // dihitung SESUDAH cek selesai, jadi interval efektif jauh
+        // lebih panjang dan server yang lambat menahan semua item
+        // sesudahnya. Tick berhenti di batas ini; item yang belum
+        // terprobe ikut tick berikutnya. Jam monotonik (kebal lompatan
+        // jam dinding) seperti penghitung progres.
+        val deadline = monotonicNow() + MONITOR_TICK_BUDGET_MS
+        for ((index, item) in targets.withIndex()) {
+            if (monotonicNow() >= deadline) {
+                App.logEvent(
+                    "MONITOR: tick budget ${MONITOR_TICK_BUDGET_MS / 1000}s reached, " +
+                        "${targets.size - index} item(s) deferred to next tick"
+                )
+                break
+            }
+            // Pembatalan scope harus menghentikan tick di antara item
+            // (pola #1132): probeUrl sendiri blocking, jadi tanpa ini
+            // tick yang dibatalkan tetap menghabiskan semua item.
+            coroutineContext.ensureActive()
             runCatching {
                 // Jangan tumpuk bila versi baru sudah sedang diunduh/diantre.
                 val alreadyActive = _items.value.any {
@@ -1620,8 +1640,13 @@ class DownloadEngine(appContext: Context) {
                 val probe = probeUrl(item.url, item.username, item.password, item.headers) ?: return@runCatching
                 val sizeChanged = item.totalBytes > 0 && probe.sizeBytes > 0 &&
                     probe.sizeBytes != item.totalBytes
+                // ETag dibandingkan sesudah normalisasi (issue #1621):
+                // `W/"abc"` dan `"abc"` adalah validator yang sama untuk
+                // perbandingan lemah (RFC 9110) — server yang berganti
+                // bentuk tak boleh memicu "versi baru" + unduh ulang tiap
+                // tick.
                 val etagChanged = item.etag.isNotBlank() && !probe.etag.isNullOrBlank() &&
-                    probe.etag != item.etag
+                    normalizeEtagForCompare(probe.etag) != normalizeEtagForCompare(item.etag)
                 if (sizeChanged || etagChanged) {
                     App.logEvent(
                         "MONITOR: new version detected for ${item.fileName} " +
@@ -1672,6 +1697,13 @@ class DownloadEngine(appContext: Context) {
                         monitorSentuhanPengguna.remove(item.id)
                     }
                 }
+            }.onFailure { e ->
+                // Kegagalan probe per item dulu ditelan diam-diam (issue
+                // #1621): tanpa log, tick yang molor/macet tak bisa
+                // didiagnosis. CancellationException diteruskan (pola
+                // #1132) supaya pembatalan scope menghentikan tick.
+                if (e is CancellationException) throw e
+                App.logEvent("MONITOR: probe failed for ${item.fileName}: ${e.message?.take(120)}")
             }
         }
     }
@@ -5095,6 +5127,12 @@ class DownloadEngine(appContext: Context) {
             itemCount == 0 && hadStored
 
         private const val MONITOR_INTERVAL_MS = 30 * 60 * 1000L
+        // Batas waktu total satu tick monitor (issue #1621): 10 menit
+        // dari interval 30 menit — cukup untuk puluhan probe normal
+        // (HEAD 8 dtk), tetapi tick tak bisa molor berjam-jam oleh
+        // segelintir server lambat. Item yang belum terprobe ikut tick
+        // berikutnya.
+        internal const val MONITOR_TICK_BUDGET_MS = 10 * 60 * 1000L
         // User-Agent realistis agar situs download tidak memblokir koneksi.
         private const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
@@ -5402,6 +5440,20 @@ internal fun shouldRestorePredecessor(
         return false
     }
     return true
+}
+
+/** Samakan ETag untuk perbandingan lemah (issue #1621): prefix `W/`
+ *  (weak validator, RFC 9110) dicopot + spasi dipangkas — `W/"abc"`
+ *  dan `"abc"` adalah validator yang sama untuk perbandingan lemah,
+ *  jadi server yang berganti-ganti bentuk tak boleh memicu "versi
+ *  baru" (dan unduh ulang) tiap tick. Tanda kutip dipertahankan:
+ *  `"abc"` vs `abc` tanpa kutip adalah nilai yang berbeda. Blank
+ *  (null/kosong) tetap null — pemanggil sudah menjaga sisi blank
+ *  dengan isNotBlank/isNullOrBlank. Murni agar bisa di-unit-test. */
+internal fun normalizeEtagForCompare(etag: String?): String? {
+    val t = etag?.trim() ?: return null
+    if (t.isEmpty()) return null
+    return if (t.startsWith("W/", ignoreCase = true)) t.substring(2).trim() else t
 }
 
 /** Siklus jeda-jaringan berikutnya (issue #1613): jeda yang datang
