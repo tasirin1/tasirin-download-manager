@@ -1488,6 +1488,28 @@ class DownloadEngine(appContext: Context) {
 
     private suspend fun invalidateChangedResume(item: DownloadItem, etag: String?) {
         if (!shouldInvalidateResume(item, etag)) return
+        clearResumeState(item)
+    }
+
+    /** Batalkan resume bila ukuran resource berubah (issue #1608): probe
+     *  HEAD tahu total segar, tetapi runSegmented dipanggil dengan total
+     *  LAMA — resource yang membesar tanpa ETag lalu di-resume memakai
+     *  partisi lama dan terbit sebagai prefix terpotong berstatus
+     *  COMPLETED (verifySize hanya membandingkan terhadap total lama).
+     *  Perlakukan seperti ETag berubah: buang partial + rencana segmen,
+     *  jatuh ke jalur segar yang membuat partisi dari total segar. */
+    private suspend fun invalidateChangedTotal(item: DownloadItem, freshTotal: Long) {
+        if (freshTotal <= 0 || item.totalBytes <= 0 || freshTotal == item.totalBytes) return
+        App.logEvent(
+            "DOWNLOAD ${item.fileName}: resource size changed " +
+                "(${Formats.bytes(item.totalBytes)} -> ${Formats.bytes(freshTotal)}) — discarding resume"
+        )
+        clearResumeState(item)
+    }
+
+    /** Buang state resume (partial + rencana segmen + total + etag) —
+     *  dipakai bersama invalidateChangedResume dan invalidateChangedTotal. */
+    private suspend fun clearResumeState(item: DownloadItem) {
         val saver = fileSaver
         saver.partialFiles(item).forEach { runCatching { it.delete() } }
         updateItem(item.id) {
@@ -2516,6 +2538,7 @@ class DownloadEngine(appContext: Context) {
                         segFreshRanges = segProbe.getHeaderField("Accept-Ranges")
                             .equals("bytes", ignoreCase = true)
                         invalidateChangedResume(_items.value.find { it.id == item.id } ?: item, h.etag)
+                        invalidateChangedTotal(_items.value.find { it.id == item.id } ?: item, segFreshTotal)
                         val probedEtag = h.etag?.takeIf { it.isNotBlank() }
                         if (probedEtag != null) {
                             updateItem(item.id) { it.copy(etag = probedEtag) }
@@ -2601,6 +2624,7 @@ class DownloadEngine(appContext: Context) {
             // tetap dilempar (pola #1132).
             try {
                 invalidateChangedResume(_items.value.find { it.id == item.id } ?: item, freshHeaders.etag)
+                invalidateChangedTotal(_items.value.find { it.id == item.id } ?: item, freshTotal)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) { // audit-ignore: file_scoped_catch_all, kotlin_empty_catch (invalidasi gagal tak boleh menggagalkan attempt)
@@ -3729,6 +3753,22 @@ class DownloadEngine(appContext: Context) {
         coroutineContext.ensureActive()
         var fileName = item.fileName
         var segments = item.segments
+        if (segments.isNotEmpty() && total > 0 && !isSegmentPartitionValid(segments, total)) {
+            // Partisi segmen tak menutupi [0, total) utuh (issue #1608):
+            // gap/tumpang-tindih/ujung salah dari rencana tersimpan (blob
+            // korup/migrasi) — byte lama tak bisa dipercaya posisinya dan
+            // lubang akan terbit sebagai nol pra-alokasi berstatus
+            // COMPLETED. Buang partial + rencana, buat ulang dari total.
+            App.logEvent(
+                "DOWNLOAD ${item.fileName}: segment partition invalid for total " +
+                    "${Formats.bytes(total)} — discarding resume"
+            )
+            saver.partialFiles(item).forEach { runCatching { it.delete() } }
+            updateItem(item.id) {
+                it.copy(segments = emptyList(), bytesDownloaded = 0, totalBytes = 0, speedBps = 0, etaSeconds = 0)
+            }
+            segments = emptyList()
+        }
         if (segments.isEmpty()) {
             val resolvedName = FileNames.unique(resolveFinalName(item, headers)) { n ->
                 _items.value.any { it.id != item.id && it.fileName == n }
@@ -4916,6 +4956,32 @@ internal fun segmentLength(start: Long, end: Long): Long {
 
 internal fun isSegmentComplete(start: Long, end: Long, downloaded: Long): Boolean =
     downloaded >= segmentLength(start, end)
+
+/** Partisi segmen menutupi [0, total) utuh tanpa gap/tumpang-tindih (issue
+ *  #1608): rencana segmen tersimpan (blob korup/migrasi) yang berlubang
+ *  akan menerbitkan berkas berlubang — nol pra-alokasi di celah — yang
+ *  lolos verifySize karena byte tercatat dijumlah, bukan cakupan.
+ *  Segmen terbuka (end == Long.MAX_VALUE, warisan #748) diterima hanya
+ *  sebagai segmen TERAKHIR — ia menutupi sampai EOF. Murni agar bisa
+ *  di-unit-test. */
+internal fun isSegmentPartitionValid(segments: List<DownloadSegment>, total: Long): Boolean {
+    if (total <= 0 || segments.isEmpty()) return false
+    val sorted = segments.sortedBy { it.start }
+    if (sorted.first().start != 0L) return false
+    for (i in sorted.indices) {
+        val seg = sorted[i]
+        if (seg.start < 0 || seg.end < seg.start) return false
+        if (i > 0) {
+            val prev = sorted[i - 1]
+            if (prev.end == Long.MAX_VALUE) return false // terbuka bukan terakhir
+            if (seg.start != prev.end + 1) return false
+        }
+        if (i == sorted.lastIndex && seg.end != Long.MAX_VALUE && seg.end != total - 1) {
+            return false
+        }
+    }
+    return true
+}
 
 /** Byte resume segmen yang boleh dipercaya (issue #1427): catatan tak
  *  pernah negatif, tak melebihi byte yang sungguh tersedia ([available] =
