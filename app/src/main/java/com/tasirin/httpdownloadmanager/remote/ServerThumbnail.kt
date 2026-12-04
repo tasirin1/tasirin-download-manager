@@ -33,6 +33,27 @@ private class ThumbLock {
 
 private const val THUMB_FAILURE_TTL_MS = 30L * 60 * 1000
 
+/** Jumlah thumbnail terbaru yang dipertahankan + umur maksimum
+ *  (issue #1599): dipakai cleanupCache saat start dan pruneThumbCache
+ *  tiap 5 menit — satu definisi supaya kebijakannya tak menyimpang. */
+internal const val THUMB_CACHE_KEEP = 300
+internal const val THUMB_CACHE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+
+/** Berkas thumb yang harus dihapus (issue #1599): di luar [keep]
+ *  terbaru atau lebih tua dari [maxAgeMs]. Murni atas pasangan
+ *  (berkas, mtime) supaya bisa di-unit-test tanpa Context. */
+internal fun thumbPruneVictims(
+    files: List<Pair<File, Long>>,
+    nowMs: Long,
+    keep: Int = THUMB_CACHE_KEEP,
+    maxAgeMs: Long = THUMB_CACHE_MAX_AGE_MS
+): List<File> {
+    val sorted = files.sortedByDescending { it.second }
+    return sorted.mapIndexedNotNull { i, (f, modified) ->
+        if (i >= keep || nowMs - modified > maxAgeMs) f else null
+    }
+}
+
 /** Cache kegagalan generate thumbnail per file: video korup / format yang
  *  tidak bisa di-decode tidak perlu dicoba ulang pada tiap request galeri
  *  (sebelumnya tiap scroll memicu MediaMetadataRetriever + tidak ada hasil).

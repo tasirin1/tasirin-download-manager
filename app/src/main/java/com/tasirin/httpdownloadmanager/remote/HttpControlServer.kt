@@ -550,21 +550,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun cleanupCache() {
         if (cacheCleanupDone) return
         cacheCleanupDone = true
+        pruneThumbCache()
         runCatching {
             val now = System.currentTimeMillis()
-            val thumbs = File(context.cacheDir, "thumbs")
-            if (thumbs.isDirectory) {
-                // Satu stat per file: sortedByDescending memanggil lastModified()
-                // di tiap perbandingan (O(n log n) stat). Petakan dulu ke Pair.
-                val files = thumbs.listFiles()?.mapNotNull { f ->
-                    if (!f.isFile) null else f to f.lastModified()
-                }?.sortedByDescending { it.second } ?: return
-                val keep = 300
-                val maxAge = 7L * 24 * 60 * 60 * 1000
-                files.forEachIndexed { i, (f, modified) ->
-                    if (i >= keep || now - modified > maxAge) f.delete()
-                }
-            }
             val tmpMaxAge = 24L * 60 * 60 * 1000
             context.cacheDir.listFiles()?.forEach { f ->
                 if (f.isFile && now - f.lastModified() > tmpMaxAge &&
@@ -573,6 +561,26 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     f.delete()
                 }
             }
+        }
+    }
+
+    /** Pangkas folder thumbs (issue #1599): 300 terbaru / umur 7 hari.
+     *  Dipanggil sekali saat start (cleanupCache) DAN tiap 5 menit
+     *  (periodicCleanup) — dulu hanya saat start, jadi server yang
+     *  jalan berminggu-minggu menumpuk thumbnail tanpa batas. Berkas
+     *  staging ".tmp" yang sedang ditulis aman: mtime-nya terbaru
+     *  sehingga selalu masuk 300 yang dipertahankan; rename sesudahnya
+     *  mengganti target lama apa pun yang terhapus lebih dulu. */
+    private fun pruneThumbCache() {
+        runCatching {
+            val thumbs = File(context.cacheDir, "thumbs")
+            if (!thumbs.isDirectory) return
+            // Satu stat per file: sortedByDescending memanggil lastModified()
+            // di tiap perbandingan (O(n log n) stat). Petakan dulu ke Pair.
+            val files = thumbs.listFiles()?.mapNotNull { f ->
+                if (!f.isFile) null else f to f.lastModified()
+            } ?: return
+            thumbPruneVictims(files, System.currentTimeMillis()).forEach { it.delete() }
         }
     }
 
@@ -681,6 +689,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // lastDynamicUpdate yang tak pernah diperbarui jalur mana pun
         // (selalu 0), sehingga syaratnya selalu benar dan cache dibuang
         // di setiap siklus cleanup — memaksa bangun ulang tanpa perubahan.
+        // Folder thumbs (issue #1599): pangkas tiap tick, bukan hanya
+        // saat start — server yang jalan lama menumpuk JPEG tanpa batas.
+        pruneThumbCache()
     }
 
     /** Snapshot tautan share aktif untuk dibawa ke instance baru saat ganti

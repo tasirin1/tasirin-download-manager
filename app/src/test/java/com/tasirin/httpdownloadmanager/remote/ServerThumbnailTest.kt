@@ -1,10 +1,41 @@
 package com.tasirin.httpdownloadmanager.remote
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerThumbnailTest {
+
+    @Test
+    fun `prune thumbs hanya membuang di luar 300 terbaru atau 7 hari`() {
+        // Issue #1599: kebijakan pemangkasan — peringkat + umur.
+        val now = 1_000_000_000L
+        val day = 24L * 60 * 60 * 1000
+        fun f(name: String, ageDays: Long) =
+            java.io.File(name) to (now - ageDays * day)
+        // keep 3, maxAge 2 hari: tepat 2 hari TIDAK lebih tua (batas
+        // eksklusif, sama seperti kode lama: now - modified > maxAge).
+        val files = listOf(f("a", 0), f("b", 1), f("c", 2), f("d", 3), f("e", 4))
+        assertEquals(
+            listOf(java.io.File("d"), java.io.File("e")),
+            thumbPruneVictims(files, now, keep = 3, maxAgeMs = 2 * day)
+        )
+        // Hanya peringkat yang bicara (semua baru): di luar keep dibuang.
+        assertEquals(
+            listOf(java.io.File("c"), java.io.File("d"), java.io.File("e")),
+            thumbPruneVictims(files, now, keep = 2, maxAgeMs = 365 * day)
+        )
+        // Hanya umur yang bicara (keep besar): yang tua dibuang.
+        assertEquals(
+            listOf(java.io.File("d"), java.io.File("e")),
+            thumbPruneVictims(files, now, keep = 99, maxAgeMs = 2 * day)
+        )
+        assertEquals(emptyList<java.io.File>(), thumbPruneVictims(emptyList(), now))
+        // Default: 300 terbaru / 7 hari.
+        assertEquals(300, THUMB_CACHE_KEEP)
+        assertEquals(7 * day, THUMB_CACHE_MAX_AGE_MS)
+    }
 
     @Test
     fun `oom thumbnail tidak dicatat sebagai kegagalan permanen`() {
