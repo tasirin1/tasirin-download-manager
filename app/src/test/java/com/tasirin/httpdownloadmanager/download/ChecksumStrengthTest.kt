@@ -1,0 +1,22 @@
+package com.tasirin.httpdownloadmanager.download
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChecksumStrengthTest {
+
+    @Test
+    fun `hanya SHA-256 yang cukup kuat untuk lencana terverifikasi`() {
+        // Issue #1605: MD5/SHA-1 rentan collision — cocoknya bukan bukti
+        // integritas. Ketidakcocokan tetap menggagalkan unduhan (aturan
+        // itu ada di verifyChecksum, bukan di sini).
+        assertTrue(isStrongChecksumAlgo("SHA-256"))
+        assertTrue(isStrongChecksumAlgo("sha-256"))
+        assertFalse(isStrongChecksumAlgo("MD5"))
+        assertFalse(isStrongChecksumAlgo("SHA-1"))
+        assertFalse(isStrongChecksumAlgo("sha1"))
+        assertFalse(isStrongChecksumAlgo("sha256"))
+        assertFalse(isStrongChecksumAlgo(""))
+    }
+}

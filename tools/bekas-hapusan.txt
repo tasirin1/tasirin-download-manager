@@ -62,3 +62,7 @@ extractNonHlsYouTube
 mergeSegments
 githubMirrors
 isGitHubUrl
+captureHeaderChecksum
+checksumHeadersOf
+fromHeaders
+parseDigestHeader

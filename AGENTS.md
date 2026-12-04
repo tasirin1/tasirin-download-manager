@@ -215,7 +215,7 @@ kuat dan tanpa diskusi:
 | File Manager MediaStore bypass | endpoint menerima semua path `m:` meski root FS dibatasi | Listing/ZIP/move/upload MediaStore wajib lewat `ServerSecurity.isMediaStorePathAllowed()` |
 | Batas buffer upload dilompati request paralel | pengecekan disk dilakukan sebelum write tanpa reservasi global | Reservasi byte chunk di bawah `uploadBufferReservation`, lalu lepaskan setelah chunk selesai/gagal |
 | `GALLERY SCAN` berulang tiap request galeri | cache scan dianggap "belum lengkap" karena `items.size >= limit` gagal saat total file < limit → scan MediaStore penuh berulang dalam masa TTL | kondisi cache juga menerima scan tuntas: `items.size == total` (di `MediaLibrary.scanCached` + `scannedGallery`) |
-| Checksum dari header server salah di-parse (Digest/Content-MD5/X-Checksum-*) | base64 vs hex, huruf besar/kecil, preferensi sha-256 | unit test `ChecksumsTest` — format output wajib "algo:hex" huruf kecil (dipahami `parseChecksum` engine) |
+| Checksum dari header server otomatis dipercaya (Digest/Content-MD5/X-Checksum-*) | klaim server yang sama dengan konten — MD5/SHA-1 pula rentan collision | jalur auto-trust DIHAPUS (issue #1605): `captureHeaderChecksum` + parser header `Checksums` tidak ada lagi; verifikasi hanya dari checksum isi pengguna/sidecar, dan lencana "Checksum verified" hanya untuk SHA-256 |
 | Tujuan tulis remote keluar root | validasi lama hanya cek prefix `f:` | gunakan `ServerSecurity.isRemoteDestinationAllowed(folderPath, allowedFsRoots())` untuk semua tujuan download/upload |
 | Koneksi segmen bocor saat pause/cancel | satu ID hanya menyimpan koneksi terakhir sehingga segmen lain tetap hidup | semua koneksi disimpan di set per-ID melalui `trackConnection()`/`disconnectActive()`; jangan tulis langsung ke `activeConns` |
 | File hasil merge korup saat gagal | bagian `.part.*` dihapus di tengah merge | merge ke staging dulu, finalisasi via rename, hapus parts hanya setelah sukses (`FileSaver.mergeSegments`) |
@@ -559,7 +559,7 @@ jangan digabung dengan PR fitur lain.
    bar stuck, jangan tambahkan `invalidate()` di UI; cari root cause-nya
    (StateFlow tidak emit karena copy tidak berubah).
 6. **Tambah unit test bila memungkinkan** — terutama untuk logika murni
-   (`ServerSecurity`, `Checksums`, `DownloadItemCodec`).
+   (`ServerSecurity`, `DownloadItemCodec`).
    Jalankan `python3 scripts/check_repo.py --android` untuk verifikasi.
 7. **Jangan hapus unit test yang ada** — kalau test gagal karena kode berubah,
    fix test-nya, bukan hapus test-nya.

@@ -17,7 +17,6 @@ import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.FileSaver
 import com.tasirin.httpdownloadmanager.util.Formats
-import com.tasirin.httpdownloadmanager.util.Checksums
 import com.tasirin.httpdownloadmanager.util.Hex
 import com.tasirin.httpdownloadmanager.util.MimeTypes
 import com.tasirin.httpdownloadmanager.util.StorageCleanup
@@ -1563,10 +1562,11 @@ class DownloadEngine(appContext: Context) {
                         // pendahulu adalah sidik jari isi versi LAMA,
                         // sedangkan pemicu penerus justru perubahan isi —
                         // mewarisinya membuat verifikasi penerus mustahil
-                        // lolos. Kosong di sini agar captureHeaderChecksum
-                        // menangkap checksum segar versi baru dari header
-                        // responsnya; server tanpa checksum = penerus
-                        // terbit tanpa verifikasi, seperti unduhan biasa.
+                        // lolos. Checksum header server tidak lagi
+                        // diisi otomatis (issue #1605); penerus hanya
+                        // terverifikasi bila pengguna mengisi checksum
+                        // baru atau ada sidecar — tanpa itu terbit tanpa
+                        // verifikasi, seperti unduhan biasa.
                         checksum = "",
                         destination = item.destination,
                         folderPath = item.folderPath,
@@ -2511,7 +2511,6 @@ class DownloadEngine(appContext: Context) {
                         capturedAttemptUrl = segProbe.url?.toString()
                         val h = headersOf(segProbe)
                         segHeaders = h
-                        captureHeaderChecksum(item, segProbe)
                         segFreshHeaders = h
                         segFreshTotal = contentLength(segProbe)
                         segFreshRanges = segProbe.getHeaderField("Accept-Ranges")
@@ -2578,7 +2577,6 @@ class DownloadEngine(appContext: Context) {
                     val code = probe.responseCode
                     if (code in 200..299) {
                         capturedAttemptUrl = probe.url?.toString()
-                        captureHeaderChecksum(item, probe)
                         probeHeaders = headersOf(probe)
                         freshTotal = contentLength(probe)
                         freshRanges = probe.getHeaderField("Accept-Ranges")
@@ -3430,7 +3428,6 @@ class DownloadEngine(appContext: Context) {
 
         val code = conn.responseCode
         if (code !in 200..299) throw IOException("HTTP $code")
-        captureHeaderChecksum(item, conn)
 
         val resolvedName = FileNames.unique(resolveFinalName(item, headersOf(conn))) { n ->
             _items.value.any { it.id != item.id && it.fileName == n }
@@ -4472,8 +4469,13 @@ class DownloadEngine(appContext: Context) {
         if (!digest.equals(hex, ignoreCase = true)) {
             return "Checksum $algo mismatch (expected $hex, got $digest)"
         }
-        updateItem(itemId) { it.copy(checksumVerified = true) }
-        flushSave()
+        // MD5/SHA-1 rentan collision (issue #1605): cocoknya bukan bukti
+        // integritas — ketidakcocokan di atas tetap menggagalkan unduhan,
+        // tetapi lencana "Checksum verified" hanya untuk SHA-256.
+        if (isStrongChecksumAlgo(algo)) {
+            updateItem(itemId) { it.copy(checksumVerified = true) }
+            flushSave()
+        }
         return null
     }
 
@@ -4526,24 +4528,6 @@ class DownloadEngine(appContext: Context) {
 
     private fun contentLength(conn: HttpURLConnection): Long {
         return conn.getHeaderField("Content-Length")?.trim()?.toLongOrNull() ?: -1L
-    }
-
-    /** Header yang bisa membawa checksum file — dipakai untuk deteksi otomatis
-     *  (server mengirim Digest/Content-MD5/X-Checksum-*). */
-    private fun checksumHeadersOf(conn: HttpURLConnection): Map<String, String> {
-        val map = HashMap<String, String>(CHECKSUM_HEADER_NAMES.size)
-        for (n in CHECKSUM_HEADER_NAMES) {
-            conn.getHeaderField(n)?.let { map[n] = it }
-        }
-        return map
-    }
-
-    /** Isi checksum item dari header respons bila user belum mengisinya manual. */
-    private fun captureHeaderChecksum(item: DownloadItem, conn: HttpURLConnection) {
-        if (item.checksum.isNotBlank()) return
-        val detected = Checksums.fromHeaders(checksumHeadersOf(conn)) ?: return
-        updateItem(item.id) { it.copy(checksum = detected) }
-        App.logEvent("DOWNLOAD ${item.fileName}: checksum ${detected.substringBefore(':')} detected from server headers")
     }
 
     private fun headersOf(conn: HttpURLConnection): ServerHeaders {
@@ -4840,10 +4824,6 @@ class DownloadEngine(appContext: Context) {
         private const val SAVE_DEBOUNCE_MS = 400L
         private const val PROGRESS_SAVE_INTERVAL_MS = 2_000L
         private const val EXTERNAL_SWEEP_DELAY_MS = 60_000L
-        private val CHECKSUM_HEADER_NAMES = listOf(
-            "Digest", "X-Checksum-Sha256", "X-Checksum-Sha1",
-            "X-Checksum-MD5", "Content-MD5"
-        )
         private const val SEG_FLUSH_INTERVAL_MS = 500L
         private const val COOKIE_WRITE_DEBOUNCE_MS = 2_000L
         /** Umur fallback cookie format lama (tanpa maxAge tersimpan). */
@@ -5432,6 +5412,14 @@ private class SpeedThrottle(
         if (delayMs > 0) delay(delayMs)
     }
 }
+
+/** Algoritma checksum yang cukup kuat untuk lencana "Checksum verified"
+ *  (issue #1605): hanya SHA-256. MD5/SHA-1 rentan collision — cocoknya
+ *  bukan bukti integritas (ketidakcocokannya tetap menggagalkan unduhan,
+ *  karena beda isi terbukti apa pun algoritmanya). Internal agar bisa
+ *  di-unit-test. */
+internal fun isStrongChecksumAlgo(algo: String): Boolean =
+    algo.equals("SHA-256", ignoreCase = true)
 
 /** Mirror yang boleh dipakai saat attempt gagal (issue #1602): HANYA mirror
  *  manual yang dipilih pengguna (item.mirrors), dikurangi URL yang sudah
