@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
 import com.tasirin.httpdownloadmanager.remote.ServerSecurity
+import com.tasirin.httpdownloadmanager.remote.ServerThumbnail
 import java.io.File
 import kotlin.concurrent.withLock
 
@@ -1142,10 +1143,14 @@ object MediaLibrary {
             if (!dir.isDirectory) return freed
             val now = System.currentTimeMillis()
             dir.listFiles()?.forEach { f ->
-                if (f.isFile && now - f.lastModified() > maxAgeMs) {
+                if (f.isFile) {
                     runCatching {
                         val size = f.length()
-                        if (f.delete()) freed += size
+                        // Hapus DI DALAM kunci per-thumbnail (issue #1649):
+                        // cek umur + hapus atomik terhadap generate/saji
+                        // yang memegang kunci yang sama (lihat
+                        // ServerThumbnail.deleteThumbCacheFileIfOld).
+                        if (ServerThumbnail.deleteThumbCacheFileIfOld(f, now, maxAgeMs)) freed += size
                     }
                 }
             }

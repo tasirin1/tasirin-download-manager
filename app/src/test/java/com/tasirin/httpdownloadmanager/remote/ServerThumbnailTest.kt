@@ -94,4 +94,54 @@ class ServerThumbnailTest {
         assertFalse(isThumbFailureFresh(now + 86_400_000, now, ttl))
         assertTrue(isThumbFailureFresh(now, now, ttl))
     }
+
+    @Test
+    fun `kunci thumbnail diturunkan dari nama berkas cache`() {
+        // Issue #1649: hapus di bawah kunci yang sama dengan saji —
+        // kunci harus cocok dengan nama berkas yang ditulis
+        // getOrCreateThumb (`<key>.jpg`, `<key>.once.jpg` #1390/#1418,
+        // staging `<key>.jpg.tmp`).
+        assertEquals("abc123", thumbKeyOfFile("abc123.jpg"))
+        assertEquals("abc123", thumbKeyOfFile("abc123.once.jpg"))
+        assertEquals("abc123", thumbKeyOfFile("abc123.jpg.tmp"))
+        assertEquals("aneh", thumbKeyOfFile("aneh"))
+        assertEquals("x.png", thumbKeyOfFile("x.png"))
+    }
+
+    @Test
+    fun `hapus thumbnail tua di bawah kunci, yang segar dipertahankan`() {
+        // Issue #1649: cek umur + hapus harus atomik di dalam kunci
+        // per-thumbnail (bukan cek di luar lalu hapus polos) — di sini
+        // diuji vonis umurnya pada berkas nyata; serialisasi lawan saji
+        // dibuktikan probe model kunci (probe_1649.py).
+        val day = 24L * 60 * 60 * 1000
+        val now = System.currentTimeMillis()
+        val dir = java.nio.file.Files.createTempDirectory("thumb1649").toFile()
+        try {
+            val old = java.io.File(dir, "aa.jpg").apply {
+                writeText("lama")
+                setLastModified(now - 8 * day)
+            }
+            val fresh = java.io.File(dir, "bb.jpg").apply {
+                writeText("baru")
+                setLastModified(now - 1 * day)
+            }
+            val edge = java.io.File(dir, "cc.jpg").apply {
+                writeText("tepi")
+                setLastModified(now - 7 * day)
+            }
+            assertTrue(deleteThumbCacheFileIfOld(old, now, 7 * day))
+            assertFalse(old.exists())
+            assertFalse(deleteThumbCacheFileIfOld(fresh, now, 7 * day))
+            assertTrue(fresh.exists())
+            // Tepat 7 hari TIDAK lebih tua (batas eksklusif, sama seperti
+            // kode lama: now - modified > maxAge).
+            assertFalse(deleteThumbCacheFileIfOld(edge, now, 7 * day))
+            assertTrue(edge.exists())
+            // Berkas yang sudah tak ada -> false, bukan lempar.
+            assertFalse(deleteThumbCacheFileIfOld(old, now, 7 * day))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

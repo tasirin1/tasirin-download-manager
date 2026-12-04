@@ -126,6 +126,46 @@ private fun thumbLockFor(key: String): ThumbLock {
     }.also { it.lastUse.set(now) }
 }
 
+/** Jalankan [block] DI DALAM kunci per-thumbnail [key] (disiplin yang
+ *  sama dengan getOrCreateThumb): ambil kunci lewat [thumbLockFor]
+ *  (inUse naik — kunci tak bisa dieviksi selama dipakai, issue #898),
+ *  perbarui lastUse sesudah blok, turunkan inUse di finally. Dipakai
+ *  juga oleh pembersih thumbnail (issue #1649) supaya hapus-vs-saji
+ *  terserialisasi pada kunci yang sama. */
+private fun <T> withThumbLock(key: String, block: () -> T): T {
+    val lock = thumbLockFor(key)
+    try {
+        return synchronized(lock) { block() }.also { lock.lastUse.set(System.currentTimeMillis()) }
+    } finally {
+        lock.inUse.decrementAndGet()
+    }
+}
+
+/** Turunkan kunci cache thumbnail dari nama berkas di folder thumbs
+ *  (issue #1649). Murni agar bisa di-unit-test: `<key>.jpg` dan
+ *  `<key>.once.jpg` (u: tanpa cap, #1390/#1418) -> key; `<key>.jpg.tmp`
+ *  (staging generate) -> key; nama lain -> nama apa adanya (kunci yang
+ *  tak dipakai siapa pun — hapusnya tetap jalan seperti dulu). */
+internal fun thumbKeyOfFile(fileName: String): String = when {
+    fileName.endsWith(".jpg.tmp") -> fileName.removeSuffix(".jpg.tmp")
+    fileName.endsWith(".once.jpg") -> fileName.removeSuffix(".once.jpg")
+    fileName.endsWith(".jpg") -> fileName.removeSuffix(".jpg")
+    else -> fileName
+}
+
+/** Hapus berkas cache thumbnail [file] bila lebih tua dari [maxAgeMs],
+ *  dengan cek umur + hapus DI DALAM kunci per-thumbnail-nya (issue
+ *  #1649): tanpa kunci, pembersih bisa menghapus berkas tepat di antara
+ *  getOrCreateThumb mengembalikannya dan serveThumb membukanya -> 404
+ *  sesaat. Di dalam kunci, hapus-vs-buka terserialisasi: hapus dulu
+ *  berarti saji men-generate ulang di dalam kunci yang sama; buka dulu
+ *  berarti FD sudah terbuka dan hapus nama berkas tak mengganggu
+ *  stream yang sedang mengalir. */
+internal fun deleteThumbCacheFileIfOld(file: File, nowMs: Long, maxAgeMs: Long): Boolean =
+    withThumbLock(thumbKeyOfFile(file.name)) {
+        if (file.isFile && nowMs - file.lastModified() > maxAgeMs) file.delete() else false
+    }
+
 /** Cap identitas isi sumber thumbnail: mtime+ukuran untuk path berkas,
  *  DATE_MODIFIED+SIZE MediaStore untuk URI media. Kosong bila tak bisa
  *  dibaca (kunci jatuh ke path saja seperti perilaku lama). */
@@ -176,12 +216,31 @@ internal fun isThumbStampGrowing(stamp: String, nowMs: Long): Boolean {
     return age < THUMB_GROWING_WINDOW_MS && age > -THUMB_FUTURE_SKEW_MS
 }
 
+/** Jalur lama: kembalikan File thumbnail (dipakai galeri native).
+ *  Pemanggil yang membuka stream dari File ini tetap menanggung
+ *  jendela kecil antara kembali dan buka — untuk serve HTTP pakai
+ *  [withThumbFile] supaya buka terjadi di dalam kunci. */
 internal fun getOrCreateThumb(
     ctx: Context,
     raw: String,
     isFsPathAllowed: (String) -> Boolean,
     isMediaUriAllowed: (Uri) -> Boolean
-): File? {
+): File? = withThumbFile(ctx, raw, isFsPathAllowed, isMediaUriAllowed) { it }
+
+/** Resolve (atau generate) thumbnail lalu jalankan [block] atas berkas
+ *  hasilnya DI DALAM kunci per-thumbnail (issue #1649): pemanggil yang
+ *  butuh membuka stream (serveThumb) wajib membuka di dalam [block] —
+ *  bila dibuka sesudah fungsi ini kembali, kunci sudah lepas dan
+ *  pembersih thumbnail bisa menghapus berkas tepat sebelum dibuka
+ *  (404 sesaat). Blok yang hanya butuh path (galeri native, lewat
+ *  [getOrCreateThumb]) tak berubah perilakunya. */
+internal fun <T> withThumbFile(
+    ctx: Context,
+    raw: String,
+    isFsPathAllowed: (String) -> Boolean,
+    isMediaUriAllowed: (Uri) -> Boolean,
+    block: (File) -> T
+): T? {
     // Nama tampil sumber u: dihitung SEKALI di sini (issue #794) lalu
     // diteruskan ke kedua konsumennya — dulu isThumbSourceAllowed dan
     // generateThumb sama-sama me-resolusi (DocumentFile + query
@@ -236,9 +295,7 @@ internal fun getOrCreateThumb(
     val dir = File(ctx.cacheDir, "thumbs").apply { runCatching { mkdirs() } }
     if (!dir.isDirectory) return null
     val cached = File(dir, "$key.jpg")
-    val lock = thumbLockFor(key)
-    try {
-        return synchronized(lock) {
+    return withThumbLock(key) {
         // Slot path-saja basi bila inode sumbernya bukan yang menghasilkan
         // isi slot (issue #735): catatan hilang (proses baru) juga dianggap
         // basi — dibuat ulang sekali lebih aman daripada menyajikan
@@ -246,7 +303,7 @@ internal fun getOrCreateThumb(
         // seperti perilaku lama.
         val slotStale = growing && slotInode != null && thumbSlotInodes[key] != slotInode
         if (cached.isFile && cached.length() > 0 && !slotStale) {
-            cached
+            block(cached)
         } else {
             // Cek ulang cache kegagalan DI DALAM kunci (issue #753):
             // thread pendahulu di kunci yang sama bisa baru saja
@@ -255,7 +312,7 @@ internal fun getOrCreateThumb(
             // decode MediaMetadataRetriever mahal satu per satu, persis
             // beban yang hendak dicegah cache kegagalan itu.
             thumbFailures[key]?.let { at ->
-                if (isThumbFailureFresh(at, System.currentTimeMillis())) return@synchronized null
+                if (isThumbFailureFresh(at, System.currentTimeMillis())) return@withThumbLock null
             }
             val decode = generateThumb(ctx, raw, isFsPathAllowed, isMediaUriAllowed, mediaName)
             val bmp = when (decode) {
@@ -285,7 +342,7 @@ internal fun getOrCreateThumb(
                             }
                         }
                     }
-                    return@synchronized null
+                    return@withThumbLock null
                 }
             }
             thumbFailures.remove(key)
@@ -343,14 +400,14 @@ internal fun getOrCreateThumb(
                     if (staging.exists()) runCatching { staging.delete() }
                 }
                 serveTarget
-            }.getOrElse {
-                runCatching { serveTarget.delete() }
-                null
-            }
+            }.fold(
+                onSuccess = block,
+                onFailure = {
+                    runCatching { serveTarget.delete() }
+                    null
+                }
+            )
         }
-        }.also { lock.lastUse.set(System.currentTimeMillis()) }
-    } finally {
-        lock.inUse.decrementAndGet()
     }
 }
 

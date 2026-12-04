@@ -2985,27 +2985,42 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (token.isEmpty()) return notFound()
         val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context)) ?: return notFound()
         return safeRun("serveThumb") {
-            val thumb = getOrCreateThumb(context, raw, ::isFsPathAllowed, ::isMediaUriAllowed)
-            if (thumb == null) {
-                notFound()
-            } else {
+            // Stream DIBUKA di dalam kunci per-thumbnail (issue #1649):
+            // getOrCreateThumb melepas kunci saat mengembalikan File,
+            // sehingga pembersih thumbnail bisa menghapus berkas tepat
+            // sebelum FileInputStream dibuka -> 404 sesaat. withThumbFile
+            // membuka stream + membaca ukuran FD di dalam kunci yang sama
+            // dengan cek/generate cache, dan cleanupOldThumbs menghapus
+            // di bawah kunci yang sama — hapus-vs-buka terserialisasi:
+            // hapus dulu -> generate ulang di dalam kunci; buka dulu ->
+            // FD sudah terbuka dan hapus nama berkas tak mengganggu
+            // stream yang sedang mengalir.
+            val opened = withThumbFile(context, raw, ::isFsPathAllowed, ::isMediaUriAllowed) { thumb ->
                 // Total dari FD yang dibuka (issue #1385, pola #792/#815/
                 // #1044 di jalur serve lain): thumb.length() adalah stat
                 // path terpisah dari stream yang disajikan — berkas yang
                 // ditimpa di antara keduanya membuat Content-Length tak
                 // cocok dengan byte yang mengalir. Gagal baca ukuran FD:
                 // tutup stream, jawab 404.
-                val input = FileInputStream(thumb)
-                val total = runCatching { input.channel.size() }.getOrDefault(-1L)
-                if (total < 0) {
-                    runCatching { input.close() }
-                    notFound()
-                } else {
-                    newFixedLengthResponse(
-                        Response.Status.OK,
-                        "image/jpeg",
-                        input,
-                        total
+                runCatching { FileInputStream(thumb) }.getOrNull()?.let { input ->
+                    val total = runCatching { input.channel.size() }.getOrDefault(-1L)
+                    if (total < 0) {
+                        runCatching { input.close() }
+                        null
+                    } else {
+                        input to total
+                    }
+                }
+            }
+            if (opened == null) {
+                notFound()
+            } else {
+                val (input, total) = opened
+                newFixedLengthResponse(
+                    Response.Status.OK,
+                    "image/jpeg",
+                    input,
+                    total
                     // max-age pendek (issue #755): URL thumbnail adalah
                     // fungsi murni path, jadi cache peramban 24 jam
                     // mengalahkan invalidasi sisi server (#399/#735) saat
@@ -3013,7 +3028,6 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     // menampilkan thumbnail lama sampai sehari. 300 detik
                     // tetap menghemat request dalam satu sesi telusur.
                     ).also { it.addHeader("Cache-Control", "public, max-age=300") }
-                }
             }
         } ?: notFound()
     }
