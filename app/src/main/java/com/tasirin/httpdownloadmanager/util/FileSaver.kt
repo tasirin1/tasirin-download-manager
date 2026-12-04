@@ -1148,6 +1148,14 @@ class FileSaver(context: Context) {
         }
     }
 
+    /** Ada temp adaptif milik item ini di downloadDir (issue #1620):
+     *  temp video/audio/muxed baru dibuang SESUDAH publish sukses, jadi
+     *  di jendela verifikasi (publish sudah, commit belum) temp masih
+     *  ada — penanda bahwa penerus ini jalur muxed dan ukuran berkas
+     *  terbitnya (hasil remux) tak sama dengan total tercatat. */
+    fun hasAdaptiveTemps(item: DownloadItem): Boolean =
+        adaptiveTempNames(item).any { name -> File(downloadDir, name).exists() }
+
     fun deleteFiles(item: DownloadItem) {
         deleteFilesInternal(item) { downloadDir.listFiles() }
     }

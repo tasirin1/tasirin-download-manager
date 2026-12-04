@@ -2038,7 +2038,33 @@ class DownloadEngine(appContext: Context) {
                 }
                 continue
             }
-            if (target.exists()) runCatching { target.delete() }
+            // Target JANGAN dihapus tanpa memeriksa isinya (issue #1620):
+            // sesudah proses mati, pengguna/aplikasi lain bisa menulis
+            // berkas baru yang sah ke path ini (unduh ulang manual nama
+            // sama) — memulihkan versi lama di atasnya menghilangkan
+            // berkas baru itu permanen. Lewati pemulihan bila target
+            // tampak bukan byte penerus yang gagal (milik item hidup
+            // lain, atau ukurannya tak sama dengan total tercatat);
+            // cadangan (.replaced) tetap ada untuk percobaan ulang
+            // penerus, dan keputusan ini dicatat di log server.
+            if (target.exists()) {
+                val ownedByOther = snapshot.any {
+                    it.id != predecessor.id && it.id != successor.id &&
+                        it.filePath?.takeIf { p -> p.isNotEmpty() } == path
+                }
+                if (!shouldRestorePredecessor(
+                        target.exists(), target.length(), successor.totalBytes,
+                        fileSaver.hasAdaptiveTemps(successor), ownedByOther
+                    )
+                ) {
+                    App.logEvent(
+                        "REPLACE RECONCILE: skip restore ${target.name} — target " +
+                            "looks like a newer file, keeping backup ${aside.name}"
+                    )
+                    continue
+                }
+                runCatching { target.delete() }
+            }
             val restored = runCatching { aside.renameTo(target) }
                 .getOrDefault(false)
             if (!restored) continue
@@ -5346,6 +5372,36 @@ internal fun isTailIncompleteError(message: String?): Boolean {
     // pernah tampil sebagai FAILED.
     return message.startsWith("Size mismatch") ||
         SEGMENT_INCOMPLETE_RE.containsMatchIn(message)
+}
+
+/** Layakkah rekonsiliasi startup memulihkan cadangan pendahulu ke
+ *  target (issue #1620)? Target yang dihapus tanpa periksa berarti
+ *  berkas baru yang sah (ditulis sesudah proses mati — mis. unduh
+ *  ulang manual nama sama) ikut hilang permanen. Pulihkan hanya bila
+ *  target masih tampak seperti byte penerus yang gagal:
+ *  - tak ada item hidup lain yang menunjuk path ini sebagai berkas
+ *    terbitnya (unduh ulang via aplikasi yang sudah selesai), dan
+ *  - bila total tercatat bermakna (total > 0, jalur bukan muxed),
+ *    ukuran target sama dengan total itu — berkas terbitan penerus
+ *    yang gagal ukurannya == total (verifySize lolos sebelum publish).
+ *  Tanpa sinyal (total tak diketahui / muxed — remux mengubah ukuran),
+ *  perilaku lama dipertahankan (pulihkan). Bila ragu, JANGAN hapus:
+ *  melewatkan pemulihan hanya menunda (cadangan tetap ada untuk
+ *  percobaan ulang penerus), sementara menghapus berkas baru tak bisa
+ *  diurungkan. Murni agar bisa di-unit-test. */
+internal fun shouldRestorePredecessor(
+    targetExists: Boolean,
+    targetLength: Long,
+    successorTotalBytes: Long,
+    successorIsMuxed: Boolean,
+    pathOwnedByOtherLiveItem: Boolean
+): Boolean {
+    if (!targetExists) return true
+    if (pathOwnedByOtherLiveItem) return false
+    if (!successorIsMuxed && successorTotalBytes > 0 && targetLength != successorTotalBytes) {
+        return false
+    }
+    return true
 }
 
 /** Siklus jeda-jaringan berikutnya (issue #1613): jeda yang datang
