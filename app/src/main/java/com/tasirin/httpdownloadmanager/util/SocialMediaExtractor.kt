@@ -2123,9 +2123,16 @@ object SocialMediaExtractor {
     data class EpisodeLink(val url: String, val title: String)
 
     /** Parse daftar episode titipan WebView: hanya http(s) ber-path `/watch/`,
-     *  buang halaman aktif & duplikat (tanpa I/O sehingga bisa di-unit-test). */
+     *  buang halaman aktif & duplikat (tanpa I/O sehingga bisa di-unit-test).
+     *  Bila excludeUrl tersedia, host-nya menjadi jangkar (issue #1567):
+     *  tautan hanya diterima bila host-nya sama dengan host halaman
+     *  sumber atau subdomainnya (semantik yang sama seperti gerbang
+     *  WebExtract) — halaman yang dimanipulasi tak bisa menanam episode
+     *  /watch/ dari host asing. Tanpa jangkar, perilaku lama berlaku. */
     internal fun parseEpisodeLinks(json: String, excludeUrl: String = ""): List<EpisodeLink> {
         val arr = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+        val anchorHost = runCatching { URL(excludeUrl).host }
+            .getOrDefault("").lowercase(Locale.ROOT)
         val seen = LinkedHashSet<String>()
         val out = mutableListOf<EpisodeLink>()
         for (i in 0 until arr.length()) {
@@ -2135,6 +2142,11 @@ object SocialMediaExtractor {
             if (url.startsWith("//")) url = "https:$url"
             if (!url.startsWith("http://") && !url.startsWith("https://")) continue
             if (!url.contains("/watch/")) continue
+            if (anchorHost.isNotEmpty()) {
+                val host = runCatching { URL(url).host }
+                    .getOrDefault("").lowercase(Locale.ROOT)
+                if (host != anchorHost && !host.endsWith(".$anchorHost")) continue
+            }
             if (url == excludeUrl) continue
             if (!seen.add(url)) continue
             out.add(EpisodeLink(url, FileNames.take(obj.optString("title").trim(), 80)))

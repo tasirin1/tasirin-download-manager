@@ -455,6 +455,20 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `parseEpisodeLinks - host asing dibuang bila ada jangkar halaman`() {
+        // Issue #1567: excludeUrl adalah URL halaman sumber; episode
+        // /watch/ dari host lain tak boleh lolos, subdomain jangkar boleh.
+        val json = "[{\\\"url\\\":\\\"https://$hhDomain/watch/ep-2/\\\",\\\"title\\\":\\\"Ep 2\\\"}," +
+            "{\\\"url\\\":\\\"https://evil.example/watch/ep-9/\\\",\\\"title\\\":\\\"Asing\\\"}," +
+            "{\\\"url\\\":\\\"https://cdn.$hhDomain/watch/ep-3/\\\",\\\"title\\\":\\\"Ep 3\\\"}," +
+            "{\\\"url\\\":\\\"https://$hhDomain.evil.example/watch/ep-4/\\\",\\\"title\\\":\\\"Mirip\\\"}]"
+        val eps = SocialMediaExtractor.parseEpisodeLinks(json, "https://$hhDomain/watch/ep-1/")
+        assertEquals(2, eps.size)
+        assertEquals("https://$hhDomain/watch/ep-2/", eps[0].url)
+        assertEquals("https://cdn.$hhDomain/watch/ep-3/", eps[1].url)
+    }
+
+    @Test
     fun `parseEpisodeLinks - json rusak dan batas 50`() {
         assertTrue(SocialMediaExtractor.parseEpisodeLinks("bukan json").isEmpty())
         assertTrue(SocialMediaExtractor.parseEpisodeLinks("[]").isEmpty())
