@@ -1447,7 +1447,14 @@ def cek_remote_dm(gagal):
         # (issue #616): vonis bernama, bukan LOLOS semu.
         gagal.append("remote.src.html hilang atau kosong — cek remote tak bisa berjalan")
     if src:
-        defs = re.findall(r"function\s+fmtDate\b|fmtDate\s*=\s*function|const\s+fmtDate\s*=|let\s+fmtDate\s*=", src)
+        # Bentuk yang dihitung (issue #725 + #1710): deklarasi function,
+        # penugasan ke function, deklarasi const/let/var (apa pun RHS-nya
+        # — arrow function ikut), dan penugasan telanjang (arrow maupun
+        # nilai lain — keduanya menimpa definisi pertama via hoisting).
+        # `fmtDate = ...` telanjang memakai `[^=]` sesudah `=` supaya
+        # perbandingan `==`/`===` tak terhitung; `var` dan penugasan
+        # telanjang dulu lolos sebagai "tepat 1".
+        defs = re.findall(r"function\s+fmtDate\b|fmtDate\s*=\s*function|(?:const|let|var)\s+fmtDate\s*=|fmtDate\s*=[^=]", src)
         if len(defs) != 1:
             # Tepat satu (issue #725): nol definisi dulu lolos karena
             # hanya >1 yang digagalkan — padahal fmtDate hilang memecah
