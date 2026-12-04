@@ -21,10 +21,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.tasirin.httpdownloadmanager.databinding.ActivityLogBinding
 import com.tasirin.httpdownloadmanager.remote.ServerSecurity
+import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.versionCodeCompat
 import com.tasirin.httpdownloadmanager.util.packageInfoCompat
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -204,30 +206,59 @@ class LogActivity : AppCompatActivity() {
                         }
                         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                             ?: return@runCatching false
-                        // Stream null (tanpa exception) atau tulis gagal tidak
-                        // boleh lolos sebagai sukses: hapus entri yatim dan
-                        // laporkan gagal agar user tidak menerima file 0-byte.
-                        val stream = resolver.openOutputStream(uri)
-                        if (stream == null) {
-                            resolver.delete(uri, null, null)
-                            return@runCatching false
-                        }
-                        val wrote = runCatching {
-                            stream.use { it.write(exportText.toByteArray()) }
+                        // Entri yatim (issue #1671): sesudah insert, tiap
+                        // jalan keluar yang gagal WAJIB mengakhiri entri
+                        // — bukan hanya yang mengembalikan false. update /
+                        // openOutputStream yang MELEMPAR (bukan hanya
+                        // mengembalikan null/0) dulu lolos ke runCatching
+                        // luar tanpa menghapus, dan entri tetap
+                        // IS_PENDING=1: tak kasatmata di Files, tak pernah
+                        // dibersihkan, memakan ruang. Satu titik bersih
+                        // di finally, bukan hapus tersebar di tiap cabang.
+                        // Jendela batal yang disebut di issue (Back di
+                        // antara tulis dan update) ikut tertutup: finally
+                        // jalan saat coroutine dibatalkan. Catatan baris
+                        // pending (pola #734 FileSaver): bila PROSES mati
+                        // sebelum IS_PENDING dicabut, sapuan
+                        // sweepStalePendingMediaStoreRows pada
+                        // bersih-bersih berikutnya menghapusnya (> 2 jam).
+                        var published = false
+                        try {
+                            StoragePrefs.notePendingMediaStoreRow(
+                                this@LogActivity, uri.toString()
+                            )
+                            val stream = resolver.openOutputStream(uri)
+                                ?: return@runCatching false
+                            val wrote = runCatching {
+                                stream.use { it.write(exportText.toByteArray()) }
+                                true
+                            }.getOrDefault(false)
+                            // Tulis gagal tidak boleh lolos sebagai sukses:
+                            // laporkan gagal agar user tidak menerima file
+                            // 0-byte (finally yang menghapus entrinya).
+                            if (!wrote) return@runCatching false
+                            val done = ContentValues().apply {
+                                put(MediaStore.Downloads.IS_PENDING, 0)
+                            }
+                            // Update mengembalikan <= 0: IS_PENDING tak
+                            // bisa dibuka, file terkunci tak kasatmata
+                            // selamanya — laporkan gagal (finally yang
+                            // menghapus entrinya).
+                            if (resolver.update(uri, done, null, null) <= 0) {
+                                return@runCatching false
+                            }
+                            published = true
                             true
-                        }.getOrDefault(false)
-                        if (!wrote) {
-                            resolver.delete(uri, null, null)
-                            return@runCatching false
+                        } finally {
+                            if (!published) {
+                                runCatching { resolver.delete(uri, null, null) }
+                            }
+                            runCatching {
+                                StoragePrefs.forgetPendingMediaStoreRow(
+                                    this@LogActivity, uri.toString()
+                                )
+                            }
                         }
-                        val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-                        if (resolver.update(uri, done, null, null) <= 0) {
-                            // IS_PENDING tak bisa dibuka: file terkunci tak kasatmata
-                            // selamanya — hapus entri yatim dan laporkan gagal.
-                            resolver.delete(uri, null, null)
-                            return@runCatching false
-                        }
-                        true
                     } else {
                         val dir = Environment.getExternalStoragePublicDirectory(
                             Environment.DIRECTORY_DOWNLOADS
@@ -243,7 +274,12 @@ class LogActivity : AppCompatActivity() {
                             false
                         }
                     }
-                }.getOrDefault(false)
+                }
+                    // CancellationException tak boleh tertelan runCatching
+                    // (issue #1671, pola #1132): scope yang dibatalkan
+                    // harus membatalkan ekspor, bukan lolos sebagai gagal.
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrDefault(false)
             }
             val messageRes = if (exported) {
                 R.string.log_exported
