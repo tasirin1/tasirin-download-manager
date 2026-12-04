@@ -3030,6 +3030,21 @@ object SocialMediaExtractor {
         } catch (_: Exception) { false }
     }
 
+    /** Kredensial tontonan WebExtract (Cookie + Referer) hanya boleh
+     *  dikirim bila host video SAMA PERSIS dengan host situs tontonan
+     *  (issue #1651): cookie WebView (termasuk HttpOnly seperti
+     *  `cf_clearance`, yang JS halaman sendiri tak bisa baca) sebelumnya
+     *  diteruskan aplikasi ke host video mana pun yang dinominasikan DOM
+     *  halaman — penyerang yang menguasai halaman tontonan bisa me-replay
+     *  sesi itu ke situs tontonan. Subdomain/CDN pihak ketiga SENGAJA tak
+     *  diloloskan (berbeda dengan `cookieJarVisible` yang mengizinkan
+     *  satu domain teregistrasi): bila itu memutus ekstraksi CDN sah,
+     *  pemilik yang memutuskan daftar host yang diizinkan, bukan
+     *  perbaikan ini. Murni agar bisa di-unit-test. */
+    internal fun watchCredentialsAllowed(videoUrl: String, watchUrl: String): Boolean {
+        return isExtractSameHost(videoUrl, watchUrl)
+    }
+
     /** Nama header yang berbau kredensial (issue #1564): tiga nama pasti
      *  lama + pola nonstandar yang ditempel pengguna lewat parseUserHeaders
      *  (X-Api-Key, X-Auth-Token, dst). Header standar yang dibutuhkan

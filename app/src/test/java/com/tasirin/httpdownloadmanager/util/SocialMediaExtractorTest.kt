@@ -1426,6 +1426,35 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `watchCredentialsAllowed - hanya host video sama persis dengan host tontonan`() {
+        // Host sama persis: Cookie + Referer boleh dikirim.
+        assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://watch.example.com/v.mp4", "https://watch.example.com/watch/1"))
+        // Skema/port beda tak masalah: yang dibandingkan hanya host.
+        assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
+            "http://watch.example.com:8080/v.mp4", "https://watch.example.com/watch/1"))
+        // Host tak peka huruf besar-kecil.
+        assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://WATCH.example.com/v.mp4", "https://watch.example.com/"))
+        // Host video lain (CDN/subdomain/penyerang pilihan DOM):
+        // kredensial TIDAK dikirim — subdomain pun bukan host sama.
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://cdn.watch.example.com/v.mp4", "https://watch.example.com/watch/1"))
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://evil.example/v.mp4", "https://watch.example.com/watch/1"))
+        // Akhiran menipu: watch.example.com.evil.com bukan host yang sama.
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://watch.example.com.evil.com/v.mp4", "https://watch.example.com/"))
+        // Tanpa URL tontonan / URL rusak: fail-closed.
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://watch.example.com/v.mp4", ""))
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://watch.example.com/v.mp4", "bukan-url"))
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "bukan-url", "https://watch.example.com/"))
+    }
+
+    @Test
     fun `bestAdaptivePair - seri codec dimenangkan height lalu bitrate tertinggi`() {
         // Urutan itag menaik seperti respons Innertube nyata: 144p AVC
         // datang lebih dulu, tetapi 1080p AVC wajib menang (issue #388);

@@ -192,11 +192,17 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         )
         if (videoUrl.isNotBlank()) {
             val cookies = data?.getStringExtra(WebExtractActivity.EXTRA_COOKIES).orEmpty()
+            // Kredensial tontonan hanya ke host video yang sama persis
+            // dengan situs tontonan (issue #1651): cookie WebView
+            // (termasuk HttpOnly) tak boleh diteruskan ke host pilihan
+            // DOM halaman.
             val headers = buildString {
-                if (cookies.isNotBlank()) append("Cookie: ").append(cookies)
-                if (watch.isNotBlank()) {
-                    if (isNotEmpty()) append("\n")
-                    append("Referer: ").append(watch)
+                if (SocialMediaExtractor.watchCredentialsAllowed(videoUrl, watch)) {
+                    if (cookies.isNotBlank()) append("Cookie: ").append(cookies)
+                    if (watch.isNotBlank()) {
+                        if (isNotEmpty()) append("\n")
+                        append("Referer: ").append(watch)
+                    }
                 }
             }
             val title = data?.getStringExtra(WebExtractActivity.EXTRA_TITLE)
@@ -963,11 +969,15 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 if (video.startsWith("http")) {
                     val cookies = data?.getStringExtra(WebExtractActivity.EXTRA_COOKIES).orEmpty()
                     val referer = data?.getStringExtra(WebExtractActivity.EXTRA_WATCH_URL).orEmpty()
+                    // Kredensial tontonan hanya ke host video yang sama
+                    // persis dengan situs tontonan (issue #1651).
                     val headers = buildString {
-                        if (cookies.isNotBlank()) append("Cookie: ").append(cookies)
-                        if (referer.isNotBlank()) {
-                            if (isNotEmpty()) append("\n")
-                            append("Referer: ").append(referer)
+                        if (SocialMediaExtractor.watchCredentialsAllowed(video, referer)) {
+                            if (cookies.isNotBlank()) append("Cookie: ").append(cookies)
+                            if (referer.isNotBlank()) {
+                                if (isNotEmpty()) append("\n")
+                                append("Referer: ").append(referer)
+                            }
                         }
                     }
                     val epTitle = data?.getStringExtra(WebExtractActivity.EXTRA_TITLE)
@@ -1018,11 +1028,15 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                     urlInput.setText(videoUrl)
                     urlInput.setSelection(videoUrl.length)
                     val cookies = data?.getStringExtra(WebExtractActivity.EXTRA_COOKIES).orEmpty()
+                    // Kredensial tontonan hanya ke host video yang sama
+                    // persis dengan situs tontonan (issue #1651).
                     val extra = buildString {
-                        if (cookies.isNotBlank()) append("Cookie: ").append(cookies)
-                        if (watch.isNotBlank()) {
-                            if (isNotEmpty()) append("\n")
-                            append("Referer: ").append(watch)
+                        if (SocialMediaExtractor.watchCredentialsAllowed(videoUrl, watch)) {
+                            if (cookies.isNotBlank()) append("Cookie: ").append(cookies)
+                            if (watch.isNotBlank()) {
+                                if (isNotEmpty()) append("\n")
+                                append("Referer: ").append(watch)
+                            }
                         }
                     }
                     if (extra.isNotBlank()) {
