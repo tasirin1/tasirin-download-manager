@@ -239,6 +239,16 @@ object ZipCreator {
             }
             return written to skipped
         } else if (file.isFile) {
+            // Dedup isi (issue #1598): berkas yang kanonikalnya sudah
+            // tertulis di arsip ini dilewati — dulu symlink ke berkas yang
+            // sama menulis isinya N kali sampai plafon 256 MB lalu seluruh
+            // ZIP gagal total. `seen` dipakai bersama direktori (siklus)
+            // dan berkas: satu kanonikal = satu entri (yang pertama menang,
+            // sisanya terlewat). Dicek SEBELUM buka + ambil budget supaya
+            // duplikat tak memakan FD maupun jatah. Catatan: hardlink tak
+            // tertangkap cara ini (tiap hardlink punya canonical berbeda;
+            // butuh inode via Os.stat yang akan merusak uji JVM ZipCreator).
+            if (!seen.add(canonicalForAllow)) return 0 to 1
             // Gagal MEMBUKA sumber = berkas terlewat (issue #866, selaras
             // #857 untuk token flat): berkas yang hilang di antara
             // listing dan buka tak boleh membunuh seluruh ZIP folder.

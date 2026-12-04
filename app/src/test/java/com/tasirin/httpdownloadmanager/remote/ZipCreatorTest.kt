@@ -177,6 +177,39 @@ class ZipCreatorTest {
     }
 
     @Test
+    fun `zipFile menulis symlink ke berkas sama sekali saja`() {
+        // Issue #1598: 3 symlink ke video yang sama dulu menulis isinya
+        // 3x sampai plafon 256 MB lalu ZIP gagal total. Kini yang pertama
+        // (menurut urutan nama) menang, sisanya terlewat.
+        val root = temp.newFolder("dup")
+        val target = java.io.File(root, "video.mp4").apply { writeText("isi-video") }
+        Files.createSymbolicLink(root.toPath().resolve("tautan1.mp4"), target.toPath())
+        Files.createSymbolicLink(root.toPath().resolve("tautan2.mp4"), target.toPath())
+        val allowedPath = root.absolutePath
+        var reported: Pair<Int, Int>? = null
+        val bytes = ByteArrayOutputStream().use { raw ->
+            ZipOutputStream(raw).use { zip ->
+                reported = ZipCreator.zipFile(zip, root, "") { path ->
+                    path == allowedPath || path.startsWith("$allowedPath/")
+                }
+            }
+            raw.toByteArray()
+        }
+        assertEquals(1 to 2, reported)
+        val names = mutableListOf<String>()
+        ByteArrayInputStream(bytes).use { input ->
+            ZipInputStream(input).use { zip ->
+                while (true) {
+                    val entry: ZipEntry = zip.nextEntry ?: break
+                    names.add(entry.name)
+                    zip.closeEntry()
+                }
+            }
+        }
+        assertEquals(listOf("dup/tautan1.mp4"), names)
+    }
+
+    @Test
     fun `zipFile dengan budget hampir habis hanya menulis sisa anggaran terkecil`() {
         // Issue #1596: enumerasi dibatasi anggaran — ZIP berisi 2
         // terkecil (f01, f02), sisanya terlewat; hasil sama seperti
