@@ -361,7 +361,12 @@ object StoragePrefs {
             bytes,
             Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
         )
-        prefs(context).edit { putString(KEY_PARTIAL_STREAM_SECRET, value) }
+        // Penulisan pertama sinkron (issue #1571): secret ini harus
+        // persis satu kali seumur instalasi — apply() asinkron yang
+        // hilang karena proses mati cepat akan membuat secret
+        // tergenerasi ulang dan semua URL stream parsial bertanda
+        // tangan lama mati. Cabang ini hanya berjalan sekali.
+        prefs(context).edit(commit = true) { putString(KEY_PARTIAL_STREAM_SECRET, value) }
         partialSecretCache = value
         return value
     }
