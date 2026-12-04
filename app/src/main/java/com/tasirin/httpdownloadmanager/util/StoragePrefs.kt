@@ -283,10 +283,19 @@ object StoragePrefs {
             return
         }
         val hash = clean?.let { PinHash.hash(it) }
-        rotateServerSessionSecret(context)
-        prefs(context).edit {
+        // Rotasi secret + tulis PIN dalam SATU commit() (issue #1677):
+        // dulu dua apply() terpisah (rotate lalu tulis PIN) — proses
+        // yang mati di antara keduanya meninggalkan pasangan
+        // setengah-jadi: PIN baru tersimpan tapi sesi lama tetap valid,
+        // atau sebaliknya. Satu transaksi commit menjamin keduanya
+        // mendarat bersama atau tak satu pun; cache ikut diperbarui
+        // sesudah tulis berhasil.
+        val newSecret = newServerSessionSecret()
+        prefs(context).edit(commit = true) {
             putString(KEY_SERVER_PIN, hash)
+            putString(KEY_SERVER_SESSION_SECRET, newSecret)
         }
+        sessionSecretCache = newSecret
     }
 
     /** Verifikasi MURNI PIN terhadap nilai tersimpan (tanpa migrasi,
@@ -373,8 +382,20 @@ object StoragePrefs {
 
     /** Cache in-memory secret sesi: pinOk() server memanggil ini tiap request.
      *  Aman di-cache karena SEMUA penulisan lewat rotateServerSessionSecret
-     *  (termasuk setServerPin) yang ikut memperbarui cache — tak ada basi. */
+     *  atau transaksi PIN+secret di setServerPin yang ikut memperbarui
+     *  cache — tak ada basi. */
     @Volatile private var sessionSecretCache: String? = null
+
+    /** Bangkitkan nilai secret sesi baru (acak 32 byte) TANPA menulis:
+     *  dipakai setServerPin agar rotasi + tulis PIN bisa satu commit. */
+    private fun newServerSessionSecret(): String {
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(
+            bytes,
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+    }
 
     /** Cookie sesi remote harus token acak, bukan turunan langsung dari PIN. */
     fun serverSessionSecret(context: Context): String {
@@ -391,13 +412,12 @@ object StoragePrefs {
 
     @Synchronized
     fun rotateServerSessionSecret(context: Context): String {
-        val bytes = ByteArray(32)
-        SecureRandom().nextBytes(bytes)
-        val value = Base64.encodeToString(
-            bytes,
-            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
-        )
-        prefs(context).edit { putString(KEY_SERVER_SESSION_SECRET, value) }
+        val value = newServerSessionSecret()
+        // Tulis sinkron (issue #1677): rotasi ini membatalkan semua sesi
+        // remote (logout / ganti PIN) — apply() asinkron yang hilang
+        // karena proses mati cepat membuat sesi lama tetap valid padahal
+        // pengguna sudah logout/ganti PIN. Frekuensi panggilnya rendah.
+        prefs(context).edit(commit = true) { putString(KEY_SERVER_SESSION_SECRET, value) }
         sessionSecretCache = value
         return value
     }
