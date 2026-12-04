@@ -151,7 +151,7 @@ object AdaptiveMp4Muxer {
      *  lambat loop ini menulis ratusan ribu sampel.
      *
      *  [declaredDurationUs] = durasi yang dinyatakan header kontainer
-     *  (KEY_DURATION_US, 0 bila tak dinyatakan). Sesudah loop, durasi
+     *  (KEY_DURATION, 0 bila tak dinyatakan). Sesudah loop, durasi
      *  tersalin dibandingkan ke sana (issue #1606): total unduhan yang
      *  tak diketahui (chunked tanpa Content-Length) membuat cek panjang
      *  byte tak bisa berjalan, tetapi kontainer MP4/M4A sendiri tahu
@@ -279,8 +279,8 @@ object AdaptiveMp4Muxer {
     /** Durasi track yang dinyatakan kontainer (µs), 0 bila tak dinyatakan —
      *  tanpa nilai ini cek kelengkapan #1606 dilewati (perilaku lama). */
     private fun durationUsOf(format: MediaFormat): Long =
-        if (format.containsKey(MediaFormat.KEY_DURATION_US)) {
-            runCatching { format.getLong(MediaFormat.KEY_DURATION_US) }.getOrDefault(0L)
+        if (format.containsKey(MediaFormat.KEY_DURATION)) {
+            runCatching { format.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(0L)
         } else {
             0L
         }
