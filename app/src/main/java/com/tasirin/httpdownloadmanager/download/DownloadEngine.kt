@@ -2784,6 +2784,13 @@ class DownloadEngine(appContext: Context) {
                 presetRange = existing.takeIf { it > 0 }
             )
         )
+        // Kepemilikan soket di ujung alur (issue #1609, pola runSingle
+        // #1447): hanya badan yang teronsumsi PENUH (loop berakhir di
+        // read == -1) yang soketnya boleh kembali ke pool keep-alive —
+        // keluar loop lewat `toWrite < read` (budget Content-Range habis,
+        // badan belum habis) wajib disconnect, kalau tidak byte sisa
+        // respons meracuni pemakai soket berikutnya di host yang sama.
+        var bodyFullyConsumed = false
         try {
             val code = conn.responseCode
             val cr = conn.getHeaderField("Content-Range")
@@ -2922,7 +2929,10 @@ class DownloadEngine(appContext: Context) {
                     var lastAdaptiveCheckAt = monotonicNow()
                     while (true) {
                         val read = input.read(buffer)
-                        if (read == -1) break
+                        if (read == -1) {
+                            bodyFullyConsumed = true
+                            break
+                        }
                         // Guard zero-read (issue #389), pola yang sama
                         // seperti loop streaming lain di berkas ini.
                         if (read == 0) {
@@ -2997,6 +3007,9 @@ class DownloadEngine(appContext: Context) {
             runCatching { conn.disconnect() }
             throw e
         } finally {
+            // Keluar loop tanpa EOF (budget habis, `toWrite < read`) juga
+            // menyisakan byte badan — soket kotor yang sama (issue #1609).
+            if (!bodyFullyConsumed) runCatching { conn.disconnect() }
             untrackConnection(item.id, conn)
         }
     }
@@ -4069,6 +4082,13 @@ class DownloadEngine(appContext: Context) {
         // menunggu GC. Sesudah aliran dibuka, penutupan aliran di loop
         // dan untrackConnection yang mengatur.
         var streamOpened = false
+        // Kepemilikan soket di ujung alur (issue #1609, pola runSingle
+        // #1447): hanya badan yang teronsumsi PENUH (loop berakhir di
+        // read == -1) yang soketnya boleh kembali ke pool — keluar lewat
+        // lemparan (`capped < read`, macet, ruang habis) menyisakan byte
+        // badan dan wajib disconnect di finally, bukan hanya saat
+        // `!streamOpened`.
+        var segBodyFullyConsumed = false
         try {
             val code = conn.responseCode
             if (code != 206) throw IOException("Server does not support Range (HTTP $code)")
@@ -4128,7 +4148,10 @@ class DownloadEngine(appContext: Context) {
                 raf.seek(segment.start + downloaded)
                 while (true) {
                     val read = input.read(buffer)
-                    if (read == -1) break
+                    if (read == -1) {
+                        segBodyFullyConsumed = true
+                        break
+                    }
                     // Kontrak InputStream membolehkan read() = 0 (bukan EOF):
                     // tanpa guard, socket macet membuat loop busy-spin CPU
                     // sampai watchdog 30 dtk. Gagal cepat agar retry/mirror
@@ -4194,7 +4217,7 @@ class DownloadEngine(appContext: Context) {
             if (!coroutineContext.isActive) throw CancellationException()
             throw e
         } finally {
-            if (!streamOpened) runCatching { conn.disconnect() }
+            if (!streamOpened || !segBodyFullyConsumed) runCatching { conn.disconnect() }
             untrackConnection(id, conn)
         }
     }
