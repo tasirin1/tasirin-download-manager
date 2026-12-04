@@ -2789,7 +2789,8 @@ class DownloadEngine(appContext: Context) {
                 throw IOException("Malformed Content-Range: $cr")
             }
             val rangeTotal = cr?.substringAfter('/')?.trim()?.toLongOrNull()?.takeIf { it > 0 }
-            when (adaptiveResumeAction(existing, code, rangeStart, rangeTotal)) {
+            val action = adaptiveResumeAction(existing, code, rangeStart, rangeTotal)
+            when (action) {
                 AdaptiveResumeAction.COMPLETE -> {
                     // 416 + total server == ukuran temp: berkas sudah
                     // utuh dari attempt sebelumnya, tak ada yang diunduh.
@@ -2825,7 +2826,10 @@ class DownloadEngine(appContext: Context) {
                 }
                 AdaptiveResumeAction.APPEND, AdaptiveResumeAction.FRESH -> Unit
             }
-            val append = code == 206
+            // Append mengikuti VONIS, bukan kode mentah (issue #1560):
+            // 206 yang memulai dari byte 0 ber-vonis FRESH — menempelkan
+            // badannya ke temp akan mengkorup berkas.
+            val append = action == AdaptiveResumeAction.APPEND
             if (!append && existing > 0) {
                 // Range diabaikan server: restart dari nol eksplisit
                 // (pola runSingle) — FileOutputStream tanpa append di
@@ -4936,11 +4940,13 @@ internal fun segmentResumeBytes(recorded: Long, available: Long, segLen: Long): 
 /** Keputusan resume adaptif (issue #1434) dari keadaan temp + respons:
  *  APPEND = lanjutkan temp pada offsetnya (206 dengan awal cocok, atau
  *  tanpa Content-Range — dipercaya seperti pola runSingle); FRESH =
- *  tulis respons ini dari nol (Range diabaikan server / unduhan baru);
- *  COMPLETE = temp sudah utuh (416 dengan total == ukuran temp);
- *  RESTART = temp tak cocok (416 lain) — buang temp, ulangi tanpa Range;
- *  FAIL = respons tak bisa dipakai. Murni agar bisa di-unit-test; nilai
- *  harapan dibuktikan port Python 1:1 (audit-dm-r14/port-1434.py). */
+ *  tulis respons ini dari nol (Range diabaikan server / unduhan baru /
+ *  206 yang memulai dari byte 0 walau temp berisi — badan adalah isi
+ *  penuh dari awal, issue #1560); COMPLETE = temp sudah utuh (416
+ *  dengan total == ukuran temp); RESTART = temp tak cocok (416 lain)
+ *  — buang temp, ulangi tanpa Range; FAIL = respons tak bisa dipakai.
+ *  Murni agar bisa di-unit-test; nilai harapan dibuktikan port Python
+ *  1:1 (audit-dm-r14/port-1434.py; tabel #1560 di audit-dm-20261204/port-1560.py). */
 internal enum class AdaptiveResumeAction { APPEND, FRESH, COMPLETE, RESTART, FAIL }
 
 internal fun adaptiveResumeAction(
@@ -4950,8 +4956,14 @@ internal fun adaptiveResumeAction(
     rangeTotal: Long?
 ): AdaptiveResumeAction = when {
     code == 206 ->
-        if (rangeStart == null || rangeStart == existing) AdaptiveResumeAction.APPEND
-        else AdaptiveResumeAction.FAIL
+        when {
+            rangeStart == null || rangeStart == existing -> AdaptiveResumeAction.APPEND
+            // Server menghormati Range tetapi memulai dari byte 0:
+            // badan = isi penuh, bisa ditulis segar seperti pola 200
+            // (issue #1560). Offset menyimpang lain tetap FAIL.
+            rangeStart == 0L -> AdaptiveResumeAction.FRESH
+            else -> AdaptiveResumeAction.FAIL
+        }
     code == 416 -> when {
         existing <= 0L -> AdaptiveResumeAction.FAIL
         rangeTotal != null && rangeTotal == existing -> AdaptiveResumeAction.COMPLETE

@@ -28,6 +28,17 @@ class AdaptiveResumeTest {
             AdaptiveResumeAction.FAIL,
             adaptiveResumeAction(existing = 100, code = 206, rangeStart = 50, rangeTotal = 500)
         )
+        // Issue #1560: 206 yang memulai dari byte 0 atas temp berisi =
+        // badan isi penuh — FRESH, bukan FAIL. Offset acak lain tetap FAIL.
+        // (Nilai dibuktikan port Python 1:1 audit-dm-20261204/port-1560.py.)
+        assertEquals(
+            AdaptiveResumeAction.FRESH,
+            adaptiveResumeAction(existing = 100, code = 206, rangeStart = 0, rangeTotal = 500)
+        )
+        assertEquals(
+            AdaptiveResumeAction.FAIL,
+            adaptiveResumeAction(existing = 100, code = 206, rangeStart = 1, rangeTotal = 500)
+        )
         assertEquals(
             AdaptiveResumeAction.FAIL,
             adaptiveResumeAction(existing = 0, code = 206, rangeStart = 5, rangeTotal = 500)
