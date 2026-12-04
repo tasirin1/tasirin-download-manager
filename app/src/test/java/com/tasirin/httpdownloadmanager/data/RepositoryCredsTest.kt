@@ -7,10 +7,21 @@ import org.junit.Test
 class RepositoryCredsTest {
 
     @Test
-    fun `simpanan tak kosong tapi polos kosong - pulihkan`() {
+    fun `simpanan terenkripsi gagal decrypt - pulihkan`() {
+        // Issue #1676: hanya payload v1: yang bisa gagal decrypt
+        // (encrypt("") tak pernah menghasilkan v1:), jadi polos kosong
+        // + simpanan v1: = kegagalan decrypt — pertahankan simpanan.
         assertTrue(shouldRestoreStored("", "v1:abc"))
-        assertTrue(shouldRestoreStored("", "plain:user"))
-        assertTrue(shouldRestoreStored("", "legacy-plaintext"))
+    }
+
+    @Test
+    fun `simpanan plaintext dikosongkan - jangan bangkitkan lagi`() {
+        // Issue #1676: plaintext/legacy lolos decrypt apa adanya, jadi
+        // polos kosong di sini hanya bisa berarti pengosongan eksplisit
+        // (atau memang kosong) — menghormatinya.
+        assertFalse(shouldRestoreStored("", "plain:user"))
+        assertFalse(shouldRestoreStored("", "legacy-plaintext"))
+        assertFalse(shouldRestoreStored("", "plain:"))
     }
 
     @Test

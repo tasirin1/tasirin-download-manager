@@ -318,14 +318,27 @@ class DownloadRepository(context: Context) {
     }
 }
 
-/** Pulihkan nilai tersimpan bila field polos kosong tapi simpanan tak kosong:
- *  decrypt yang gagal tak pernah menghasilkan "" dari simpanan tak kosong
- *  (plaintext lama lolos apa adanya, prefix "plain:" kembali "" hanya bila
- *  aslinya memang kosong), dan engine tak pernah mengosongkan kredensial
- *  item yang sudah ada — jadi ini selalu berarti kegagalan decrypt, bukan
- *  pengosongan oleh user. */
+/** Pulihkan nilai tersimpan hanya bila ia payload terenkripsi v1: yang
+ *  GAGAL di-decrypt (issue #1676): enkripsi tak pernah menghasilkan
+ *  "v1:" dari plaintext kosong (`Crypto.encrypt("")` mengembalikan
+ *  ""), jadi polos kosong + simpanan v1: hanya bisa berarti kegagalan
+ *  decrypt (keystore invalid / blob korup) — simpanan wajib
+ *  dipertahankan agar save tak menimpanya permanen dengan "".
+ *  Sebaliknya nilai plaintext/legacy lolos decrypt apa adanya, jadi
+ *  polos kosong + simpanan plaintext HANYA bisa berarti pengosongan
+ *  eksplisit (atau memang kosong): menghormatinya, jangan
+ *  membangkitkan kredensial lama. Dulu predikatnya "simpanan tak
+ *  kosong" — pengosongan field auth oleh fitur edit di masa depan
+ *  akan diam-diam dibatalkan (password lama tetap tersimpan dan
+ *  tetap dikirim saat resume).
+ *  Residu yang disadari: untuk simpanan v1:, "decrypt gagal" dan
+ *  "pengguna mengosongkan" tetap tak terbedakan di titik ini — hari
+ *  ini tak ada jalur edit kredensial, jadi hanya gagal-decrypt yang
+ *  mungkin. Fitur edit kredensial di masa depan WAJIB memakai jalur
+ *  eksplisit di repository (mis. membuang entri storedCreds item itu)
+ *  untuk pengosongan, bukan sekadar mengosongkan field in-memory. */
 internal fun shouldRestoreStored(currentPlain: String, storedEnc: String?): Boolean =
-    currentPlain.isEmpty() && !storedEnc.isNullOrEmpty()
+    currentPlain.isEmpty() && Crypto.isEncrypted(storedEnc)
 
 /** Tulis apa pun diblokir bila load terakhir terdegradasi (blob korup),
  *  kecuali penghapusan eksplisit pengguna (issue #1610). Murni agar bisa
