@@ -364,24 +364,25 @@ jobs:
           SHA="${{ github.sha }}"
           REPO="${{ github.repository }}"
           # Nama check persis seperti di workflow masing-masing (sama
-          # dengan daftar WAJIB auto-merge #1721) — bila sebuah job
-          # diganti namanya, perbarui di sini juga.
+          # dengan daftar WAJIB auto-merge #1721, ditambah leg javascript
+          # #1723) — bila sebuah job diganti namanya, perbarui di sini juga.
           BATAS=$(( $(date +%s) + 50 * 60 )) # 50 mnt, di bawah timeout job 60
           while :; do
             if ! HASIL=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
-              --jq '[.check_runs[] | select(.name == "Analyze (java-kotlin)" or .name == "Scan secret")] | map({name, status, conclusion})'); then
+              --jq '[.check_runs[] | select(.name == "Analyze (java-kotlin)" or .name == "Analyze (javascript)" or .name == "Scan secret")] | map({name, status, conclusion})'); then
               echo "::error::Gagal membaca hasil check CodeQL/gitleaks - rilis dibatalkan."
               exit 1
             fi
             ADA_ANALYZE=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (java-kotlin)")] | length')
+            ADA_JS=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (javascript)")] | length')
             ADA_SCAN=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Scan secret")] | length')
             BELUM=$(echo "$HASIL" | jq -r '[.[] | select(.status != "completed")] | length')
-            if [ "$ADA_ANALYZE" = "0" ] || [ "$ADA_SCAN" = "0" ] || [ "$BELUM" != "0" ]; then
+            if [ "$ADA_ANALYZE" = "0" ] || [ "$ADA_JS" = "0" ] || [ "$ADA_SCAN" = "0" ] || [ "$BELUM" != "0" ]; then
               if [ "$(date +%s)" -ge "$BATAS" ]; then
                 echo "::error::CodeQL/gitleaks belum selesai sesudah 50 menit - rilis dibatalkan (tanpa publish)."
                 exit 1
               fi
-              echo "Menunggu CodeQL + gitleaks selesai (analyze: $ADA_ANALYZE, scan: $ADA_SCAN, belum: $BELUM) - cek lagi 60 dtk..."
+              echo "Menunggu CodeQL + gitleaks selesai (analyze: $ADA_ANALYZE, js: $ADA_JS, scan: $ADA_SCAN, belum: $BELUM) - cek lagi 60 dtk..."
               sleep 60
               continue
             fi

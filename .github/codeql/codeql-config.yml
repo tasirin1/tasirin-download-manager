@@ -1,0 +1,6 @@
+# Konfigurasi CodeQL (issue #1723): jangan pindai berkas generated.
+# app/src/main/assets/remote.html digenerasi dari remote.src.html
+# (scripts/prepare_remote.py) — temuan di berkas minified hanya duplikat
+# dari sumbernya, jadi sumbernya saja yang dipindai.
+paths-ignore:
+  - app/src/main/assets/remote.html

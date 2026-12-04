@@ -3,19 +3,19 @@ name: CodeQL
 on:
   push:
     branches: ["main"]
-    # Samakan pola build.yml (issue #381): push/PR docs-only tidak
-    # mengubah kode yang dianalisis — analisis terjadwal mingguan tetap
-    # menangkap keadaan pohon apa pun.
+    # Samakan pola build.yml (issue #381) KECUALI docs/ (issue #1723):
+    # docs/sw.js ADALAH kode yang dianalisis sejak CodeQL memindai
+    # JavaScript — push/PR yang hanya menyentuh docs/ tetap memicu
+    # analisis. Analisis terjadwal mingguan tetap menangkap keadaan
+    # pohon apa pun.
     paths-ignore:
       - "**.md"
       - "LICENSE"
-      - "docs/**"
       - ".gitignore"
   pull_request:
     paths-ignore:
       - "**.md"
       - "LICENSE"
-      - "docs/**"
       - ".gitignore"
   schedule:
     - cron: "0 5 * * 1"
@@ -27,14 +27,21 @@ permissions:
 jobs:
   analyze:
     # Nama job ini dipakai auto-merge.yml sebagai check wajib (issue #1721)
-    # — bila diganti, perbarui daftar WAJIB di sana.
-    name: Analyze (java-kotlin)
+    # — bila diganti, perbarui daftar WAJIB di sana. Matriks dua bahasa
+    # (issue #1723): java-kotlin (kode aplikasi) + javascript (remote web
+    # dan skrip JS) — nama check menjadi "Analyze (java-kotlin)" dan
+    # "Analyze (javascript)".
+    name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       actions: read
       contents: read
       security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [java-kotlin, javascript]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -42,15 +49,20 @@ jobs:
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
-          languages: java-kotlin
+          languages: ${{ matrix.language }}
+          # Jangan pindai berkas generated (issue #1723): remote.html
+          # digenerasi dari remote.src.html — temuannya hanya duplikat.
+          config-file: ./.github/codeql/codeql-config.yml
 
       - name: Set up JDK 17
+        if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
 
       - name: Set up Android SDK
+        if: matrix.language == 'java-kotlin'
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           # Paket "tools" sudah dihapus dari repositori Google (deprecated);
@@ -61,12 +73,16 @@ jobs:
       # langkah ini autobuild mengunduh distribusi Gradle + seluruh
       # dependensi dari nol pada setiap push/PR/run mingguan.
       - name: Set up Gradle (cache + verifikasi wrapper)
+        if: matrix.language == 'java-kotlin'
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
 
+      # Hanya bahasa kompilasi yang butuh build (issue #1723): JavaScript
+      # diekstrak langsung saat analisis, tanpa autobuild.
       - name: Autobuild
+        if: matrix.language == 'java-kotlin'
         uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v4
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
-          category: "/language:java-kotlin"
+          category: "/language:${{ matrix.language }}"

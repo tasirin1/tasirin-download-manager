@@ -82,6 +82,7 @@ jobs:
           # dirinya sendiri selamanya.
           WAJIB="Build APK
           Analyze (java-kotlin)
+          Analyze (javascript)
           Scan secret"
           BATAS=$(( $(date +%s) + 50 * 60 )) # 50 mnt, di bawah timeout job 60
           while :; do

@@ -28,7 +28,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── .github/workflows/build.yml       # CI: guard CHANGELOG → cek remote web → bump versi (name+code) → build APK → release
 ├── .github/workflows/update-deps-verification.yml  # (manual) generate gradle/verification-metadata.xml
 ├── .github/workflows/auto-merge.yml  # Auto-merge PR Dependabot yang aman (non-Gradle)
-├── .github/workflows/codeql.yml       # CodeQL: analisis keamanan statis Java/Kotlin (push, PR, mingguan)
+├── .github/workflows/codeql.yml       # CodeQL: analisis keamanan statis Java/Kotlin + JavaScript (push, PR, mingguan)
 ├── .github/workflows/gitleaks.yml     # Deteksi secret ter-commit (push & PR)
 ├── .github/workflows/stale.yml       # Tutup PR/issue tidak aktif (mingguan)
 ├── .github/workflows/labeler.yml     # Label otomatis per path (config: .github/labeler.yml)
@@ -430,7 +430,7 @@ issue #1720), bukan arsip rilis; hanya `app-debug` (PR) dan `lint-report`
 
 Catatan: workflow memakai `concurrency` (run lama di ref sama dibatalkan).
 Build hanya berjalan saat ada perubahan (push/PR) atau dipicu manual —
-tidak ada build terjadwal. **CodeQL** (Java/Kotlin) dan **gitleaks**
+tidak ada build terjadwal. **CodeQL** (Java/Kotlin + JavaScript) dan **gitleaks**
 (deteksi secret) berjalan di tiap push/PR; temuan CodeQL muncul di tab
 Security & alerts repositori.
 
