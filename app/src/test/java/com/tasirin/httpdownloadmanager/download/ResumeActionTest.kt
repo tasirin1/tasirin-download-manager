@@ -29,4 +29,22 @@ class ResumeActionTest {
     fun `file lebih panjang dari catatan - pangkas ke posisi catatan`() {
         assertEquals(ResumeAction.TRUNCATE_TO_RECORD, resumeAction(recorded = 500L, fileLength = 900L))
     }
+
+    // Issue #1628: vonis yang sama dipakai runSingle untuk partial TUJUAN
+    // sesudah rename ke nama Content-Disposition — prepareResumeOffset
+    // hanya memeriksa partial LAMA.
+    @Test
+    fun `tujuan rename berisi byte yatim saat catatan nol - buang yatim`() {
+        // Unduhan segar (catatan 0) yang tujuannya sudah ada sebagai
+        // berkas yatim N byte dari item lain: byte itu BUKAN prefix kita
+        // — RESTART membuangnya sebelum append, bukan menempel di belakang.
+        assertEquals(ResumeAction.RESTART, resumeAction(recorded = 0L, fileLength = 4096L))
+    }
+
+    @Test
+    fun `tujuan rename sama dengan catatan - lanjut tanpa aksi`() {
+        // renameTo POSIX menimpa tujuan: partial tujuan == partial lama
+        // yang sudah diselaraskan — KEEP, cek #1628 no-op di jalur ini.
+        assertEquals(ResumeAction.KEEP, resumeAction(recorded = 500L, fileLength = 500L))
+    }
 }

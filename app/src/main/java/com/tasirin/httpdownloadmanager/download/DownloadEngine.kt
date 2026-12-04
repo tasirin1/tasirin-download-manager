@@ -1538,26 +1538,36 @@ class DownloadEngine(appContext: Context) {
      *  kedua selalu KEEP). Dipanggil SEBELUM membuka koneksi agar header
      *  Range bisa di-preset (lihat presetRange). */
     private fun prepareResumeOffset(item: DownloadItem, saver: FileSaver): Long {
-        var downloaded = item.bytesDownloaded
         val partialFile = saver.partialFile(item.fileName)
+        return alignPartialToRecord(partialFile, item.bytesDownloaded)
+    }
+
+    /** Selaraskan satu berkas partial dengan catatan byte (issue #1628):
+     *  pangkas bila berkas lebih maju dari catatan, buang + kembali 0
+     *  bila data hilang atau pangkas gagal. Dipakai prepareResumeOffset
+     *  untuk partial LAMA dan runSingle untuk partial TUJUAN sesudah
+     *  rename — keduanya wajib memakai vonis yang sama (resumeAction),
+     *  kalau tidak byte yatim di tujuan lolos tanpa terlihat. */
+    private fun alignPartialToRecord(partialFile: File, downloaded: Long): Long {
+        var aligned = downloaded
         when (resumeAction(downloaded, partialFile.length())) {
             ResumeAction.TRUNCATE_TO_RECORD -> {
                 val truncated = runCatching {
-                    RandomAccessFile(partialFile, "rw").use { it.setLength(downloaded) }
+                    RandomAccessFile(partialFile, "rw").use { it.setLength(aligned) }
                     true
                 }.getOrDefault(false)
                 if (!truncated) {
-                    downloaded = 0
+                    aligned = 0
                     partialFile.delete()
                 }
             }
             ResumeAction.RESTART -> {
-                downloaded = 0
+                aligned = 0
                 partialFile.delete()
             }
             ResumeAction.KEEP -> Unit
         }
-        return downloaded
+        return aligned
     }
 
     private suspend fun invalidateChangedResume(item: DownloadItem, etag: String?) {
@@ -3748,6 +3758,21 @@ class DownloadEngine(appContext: Context) {
                 updateItem(item.id) { it.copy(fileName = fileName) }
             }
         }
+        // Periksa ulang panjang partial TUJUAN (issue #1628):
+        // prepareResumeOffset di atas hanya menyelaraskan partial LAMA.
+        // Sesudah rename/pindah nama, tujuan bisa berupa berkas yatim
+        // dari item lain (atau sisa attempt yang crash antara rename dan
+        // updateItem): byte yatim itu BUKAN prefix kita. Tanpa cek ini,
+        // FileOutputStream(..., append) di bawah menempelkan unduhan baru
+        // di belakang byte yatim sementara penghitung `downloaded` dan
+        // verifySize tak melihatnya — berkas final berawalan sampah lolos
+        // COMPLETED. Vonis sama seperti partial lama (resumeAction):
+        // catatan 0 + yatim N byte = RESTART (yatim dibuang); tujuan
+        // lebih panjang dari catatan = pangkas; sama = lanjut.
+        // renameTo POSIX yang menimpa tujuan membuat cek ini no-op
+        // (KEEP) pada jalur rename-sukses — ia hanya menggigit saat
+        // tujuan memang bukan berkas kita.
+        downloaded = alignPartialToRecord(partialFile, downloaded)
 
         val lengthHeader = contentLength(conn)
         var total = if (lengthHeader > 0) lengthHeader else 0L
