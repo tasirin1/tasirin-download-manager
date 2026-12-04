@@ -47,13 +47,26 @@ class ServerLogTest {
     }
 
     @Test
-    fun `request rutin media dan polling - tidak dicatat`() {
+    fun `request rutin polling dan thumb - tidak dicatat`() {
         listOf(
             "/api/snapshot", "/api/events", "/api/pin_enabled",
-            "/api/thumb", "/api/media", "/api/fs",
-            "/api/gallery?page=0&type=video"
+            "/api/thumb"
         ).forEach { uri ->
             assertTrue(shouldSkipRequestLog("GET", 200, uri))
+            assertFalse(shouldSkipRequestLog("GET", 500, uri))
+        }
+    }
+
+    @Test
+    fun `akses file dan media sukses - dicatat sebagai jejak`() {
+        // Issue #1594: dulu GET 200 ke /api/fs, /api/media, /api/gallery
+        // dibuang semua — penjelajahan dengan PIN bocor tak berjejak.
+        // Ketiganya user-paced (bukan polling mesin), jadi dicatat.
+        listOf(
+            "/api/media", "/api/fs",
+            "/api/gallery?page=0&type=video"
+        ).forEach { uri ->
+            assertFalse(shouldSkipRequestLog("GET", 200, uri))
             assertFalse(shouldSkipRequestLog("GET", 500, uri))
         }
     }

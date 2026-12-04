@@ -445,8 +445,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     }
 
     private fun appendRequestLog(session: IHTTPSession, response: Response, elapsedMs: Long) {
-        // Endpoint polling/media/thumb/listing dipanggil terus saat halaman
-        // aktif; tanpa filter ini buffer hanya berisi request rutin.
+        // Endpoint polling/thumb dipanggil terus saat halaman aktif;
+        // tanpa filter ini buffer hanya berisi request rutin. Akses
+        // berkas/media sukses (/api/fs, /api/media, /api/gallery*)
+        // sengaja TIDAK difilter (issue #1594): jejak forensik.
         if (shouldSkipRequestLog(
                 session.method.name, response.status.requestStatus, session.uri,
                 session.param("chunk")?.toIntOrNull(),

@@ -7,13 +7,19 @@ import java.util.Locale
 
 /** Buffer log realtime server: aman multi-thread, baris terpotong, daftar
  *  dibatasi supaya snapshot tidak boros memori. */
-/** Endpoint polling/media sukses bisa ratusan request per menit; log hanya
+/** Endpoint polling/thumb sukses bisa ratusan request per menit; log hanya
  *  bila gagal atau endpoint lain agar buffer tetap berisi kejadian penting.
  *  Chunk upload tengah rangkaian diperlakukan sama (issue #1454): satu
  *  upload besar = hingga 1.024 request chunk, jadi hanya chunk pertama
  *  dan terakhir yang tercatat sebagai tonggak; kegagalan handler chunk
- *  sendiri menulis baris FAILED/REJECTED eksplisit di handler. Nilai
- *  harapan dibuktikan port Python 1:1 (audit-dm-r15/port-1454.py). */
+ *  sendiri menulis baris FAILED/REJECTED eksplisit di handler.
+ *  Akses BERKAS dan MEDIA yang berhasil (/api/fs, /api/media,
+ *  /api/gallery*) TIDAK di-skip (issue #1594): dulu semua GET 200 ke
+ *  sana dibuang, jadi penjelajahan File Manager / pemutaran media oleh
+ *  pemegang PIN bocor tak meninggalkan jejak forensik apa pun. Ketiganya
+ *  user-paced (satu request per klik/buka), bukan polling mesin tiap
+ *  2 detik seperti snapshot — jadi tak membanjiri buffer 300 baris.
+ *  Nilai harapan dibuktikan port Python 1:1 (audit-dm-r15/port-1454.py). */
 internal fun shouldSkipRequestLog(
     httpMethod: String,
     statusCode: Int,
@@ -28,10 +34,11 @@ internal fun shouldSkipRequestLog(
         return true
     }
     if (httpMethod != "GET" || statusCode != 200) return false
+    // Hanya polling mesin + thumbnail turunan yang di-skip (issue #1594):
+    // /api/fs, /api/media, /api/gallery* yang berhasil kini DICATAT
+    // sebagai jejak akses berkas/media.
     return uri == "/api/snapshot" || uri == "/api/events" ||
-        uri == "/api/pin_enabled" || uri == "/api/thumb" ||
-        uri == "/api/media" || uri == "/api/fs" ||
-        uri.startsWith("/api/gallery")
+        uri == "/api/pin_enabled" || uri == "/api/thumb"
 }
 
 class ServerLog(
