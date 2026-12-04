@@ -62,6 +62,12 @@ object StoragePrefs {
     private const val KEY_INTENT_SIG = "last_intent_sig"
     private const val KEY_PENDING_MEDIASTORE_ROWS = "pending_mediastore_rows"
     private const val KEY_PENDING_FINAL_CLAIMS = "pending_final_claims"
+    private const val KEY_EXTERNAL_STAGING_CLAIMS = "external_staging_claims"
+    /** Batas catatan klaim staging eksternal (issue #1682): klaim
+     *  dilupakan di semua jalan normal (rename sukses / dibuang /
+     *  tersapu), jadi yang menetap hanyalah yatim akibat proses mati —
+     *  batas ini hanya pengaman bila sesuatu bocor. */
+    private const val MAX_EXTERNAL_STAGING_CLAIMS = 256
     private const val KEY_AUTO_OPEN_COMPLETE = "auto_open_on_complete"
     private const val KEY_BATTERY_EXEMPT = "battery_exempt"
     private const val KEY_SERVER_PIN = "server_pin"
@@ -655,6 +661,50 @@ object StoragePrefs {
             if (kept.size == entries.size) return
             prefs(context).edit {
                 putString(KEY_PENDING_FINAL_CLAIMS, kept.joinToString("\n"))
+            }
+        }
+    }
+
+    /** Catatan klaim staging publish eksternal (issue #1682), format
+     *  per baris "kunci|epochMs" — pola yang sama seperti klaim nama
+     *  final di atas. Kunci = path absolut staging File (folder
+     *  berkas polos) atau "uriPohon|nama.part" (SAF, bentuk yang sama
+     *  seperti kunci in-flight stageIntoDoc). Dicatat FileSaver saat
+     *  staging dibuat (publishFileIntoDir, writePlainFileStaged,
+     *  stageIntoDoc) dan dilupakan saat staging hilang (rename sukses
+     *  / dibuang / tersapu), agar sapuan folder luar hanya menghapus
+     *  staging yang kuncinya TERCATAT: berkas .part asing (mis. partial
+     *  browser) yang kebetulan bernama sama dengan item dikenal tidak
+     *  pernah tercatat, sehingga tidak lagi ikut terhapus. */
+    fun externalStagingClaimEntries(context: Context): List<String> =
+        prefs(context).safeString(KEY_EXTERNAL_STAGING_CLAIMS, null)
+            ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?: emptyList()
+
+    fun noteExternalStagingClaim(context: Context, key: String) {
+        synchronized(prefsLock) {
+            // Pemisahan entri selalu pada '|' terakhir (issue #1140):
+            // kunci boleh memuat '|' (path berkas / URI SAF), stempel
+            // waktu di akhir tidak.
+            var kept = externalStagingClaimEntries(context)
+                .filterNot { it.substringBeforeLast('|') == key }
+            if (kept.size >= MAX_EXTERNAL_STAGING_CLAIMS) {
+                kept = kept.takeLast(MAX_EXTERNAL_STAGING_CLAIMS - 1)
+            }
+            val entry = key + "|" + System.currentTimeMillis()
+            prefs(context).edit {
+                putString(KEY_EXTERNAL_STAGING_CLAIMS, (kept + entry).joinToString("\n"))
+            }
+        }
+    }
+
+    fun forgetExternalStagingClaim(context: Context, key: String) {
+        synchronized(prefsLock) {
+            val entries = externalStagingClaimEntries(context)
+            val kept = entries.filterNot { it.substringBeforeLast('|') == key }
+            if (kept.size == entries.size) return
+            prefs(context).edit {
+                putString(KEY_EXTERNAL_STAGING_CLAIMS, kept.joinToString("\n"))
             }
         }
     }

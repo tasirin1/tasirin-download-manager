@@ -342,11 +342,21 @@ class FileSaver(context: Context) {
         // finally: klaim yang terbit menjadi berkas sungguhan tak boleh
         // tersapu, yang gagal sudah terhapus di cabang catch.
         StoragePrefs.noteFinalClaim(appContext, target.absolutePath)
+        // Cermin path staging aktual untuk finally (issue #1682):
+        // uniqueTargetFile bisa mengembalikan nama bersufiks bila
+        // "<final>.part" sudah ada, jadi rekonstruksi
+        // "target.name + .part" di finally akan salah.
+        var stagingPath: String? = null
         try {
             // Klaim nama staging juga (pola publishFileIntoDir): "<final>.part"
             // adalah namespace partial unduhan, jadi nama polos + delete() buta
             // bisa menghapus partial unduhan aktif yang bernama sama (issue #744).
+            // Catat staging sebagai milik aplikasi (issue #1682): sapuan
+            // folder luar hanya menghapus staging yang kuncinya tercatat,
+            // jadi berkas .part asing senama tak lagi ikut terhapus.
             val staging = uniqueTargetFile(File(dir, target.name + ".part"))
+            stagingPath = staging.absolutePath
+            StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
             try {
                 BufferedOutputStream(staging.outputStream()).use { out -> writer(out) }
             } catch (e: Exception) {
@@ -377,6 +387,11 @@ class FileSaver(context: Context) {
             return PublishResult(filePath = target.absolutePath, fileName = target.name)
         } finally {
             StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            // Staging di titik ini sudah tak ada (rename sukses / dibuang di
+            // cabang gagal) — lupakan klaimnya (issue #1682); bila proses
+            // mati sebelum finally ini, klaim menetap dan sapuan folder
+            // luar membuang staging yatimnya berdasar catatan ini.
+            stagingPath?.let { StoragePrefs.forgetExternalStagingClaim(appContext, it) }
         }
     }
 
@@ -645,7 +660,11 @@ class FileSaver(context: Context) {
                 null
             }
         } ?: return StageResult.Unavailable
-        inFlightStagingNames.add(tree.uri.toString() + "|" + "$unique.part")
+        val stagingKey = tree.uri.toString() + "|" + "$unique.part"
+        inFlightStagingNames.add(stagingKey)
+        // Catat staging milik aplikasi (issue #1682) — sapuan folder luar
+        // (SAF) hanya menghapus staging yang kuncinya tercatat.
+        StoragePrefs.noteExternalStagingClaim(appContext, stagingKey)
         try {
             // openOutputStream juga bisa melempar pada provider yang
             // sama (issue #1462): jalur null di bawah sudah menghapus
@@ -673,7 +692,12 @@ class FileSaver(context: Context) {
                 return StageResult.Unavailable
             }
         } finally {
-            inFlightStagingNames.remove(tree.uri.toString() + "|" + "$unique.part")
+            inFlightStagingNames.remove(stagingKey)
+            // Staging di titik ini sudah tak ada (rename sukses / dibuang
+            // di cabang gagal) — lupakan klaimnya (issue #1682); bila
+            // proses mati sebelum finally ini, klaim menetap dan sapuan
+            // folder luar membuang staging yatimnya berdasar catatan ini.
+            StoragePrefs.forgetExternalStagingClaim(appContext, stagingKey)
         }
         // URI otoritatif dari pohon: objek hasil rename bisa menyimpan
         // URI lama di sebagian provider.
@@ -960,36 +984,36 @@ class FileSaver(context: Context) {
             // Direktori tujuan publish di LUAR downloadDir (issue #402):
             // staging `<nama>.part` dari publishFileIntoDir bisa tertinggal
             // di folder publik/teks/kustom saat proses mati di tengah
-            // salin. Sapu HANYA nama yang basisnya persis nama final item
-            // yang dikenal (isPublishStagingName) dan sudah tua >2 jam —
-            // di folder milik pengguna pola longgar tak aman. Tujuan milik
-            // item yang sudah tak ada di daftar memang tak terjangkau
-            // sapuan ini; itu batas yang disadari.
-            // Cakupan nama PER DIREKTORI (issue #412): folder induk
-            // filePath sebuah item hanya boleh menyapu staging milik item
-            // ITU — bukan nama semua item — agar berkas .part asing milik
-            // pengguna yang kebetulan bernama sama dengan item LAIN di
-            // folder itu tak ikut terhapus. Dua tujuan publish bawaan
-            // aplikasi (Download publik + folder teks) tetap memakai
-            // himpunan global karena item mana pun bisa terbit ke sana.
-            val finalNames = items.map { FileNames.safe(it.fileName) }.toSet()
-            val namesByDir = mutableMapOf<File, Set<String>>()
-            fun addSweepNames(dir: File, names: Set<String>) {
-                namesByDir[dir] = (namesByDir[dir] ?: emptySet()) + names
+            // salin. Sapu HANYA staging yang kuncinya TERCATAT sebagai
+            // klaim milik aplikasi (issue #1682,
+            // shouldSweepExternalStaging) dan sudah tua >2 jam — di
+            // folder milik pengguna pola nama saja tak aman: berkas
+            // .part asing (mis. partial browser) yang kebetulan bernama
+            // sama dengan item dikenal dulu ikut terhapus. Karena kunci
+            // klaim adalah path/URI persis, cakupan per-direktori
+            // (issue #412) kini melekat pada kuncinya sendiri. Sapuan
+            // tak lagi bergantung pada daftar item: staging milik item
+            // yang sudah tak ada di daftar pun tersapu selama klaimnya
+            // tercatat. Batas yang disadari: folder tujuan yang tak
+            // lagi dirujuk item mana pun dan bukan salah satu dari dua
+            // tujuan bawaan tetap tak terjangkau.
+            val recordedStaging = StoragePrefs.externalStagingClaimEntries(appContext)
+                .map(::stagingClaimKey).toSet()
+            val sweepDirs = mutableSetOf<File>()
+            fun addSweepDir(dir: File) {
+                sweepDirs.add(dir)
             }
             @Suppress("DEPRECATION")
-            addSweepNames(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                finalNames
+            addSweepDir(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             )
-            StoragePrefs.getTextFolder(appContext)?.let { addSweepNames(File(it), finalNames) }
+            StoragePrefs.getTextFolder(appContext)?.let { addSweepDir(File(it)) }
             items.forEach { item ->
                 // Folder tujuan publish kustom item (issue #445): publish
                 // yang mati di tengah salin meninggalkan staging di folder
                 // folderPath, tetapi filePath item belum berpindah ke sana
                 // sehingga folder itu tak pernah masuk peta sapu dan
-                // staging-nya yatim permanen. Nama tetap dibatasi per item
-                // seperti aturan #412.
+                // staging-nya yatim permanen.
                 // Lewat dirForFolderPath (issue #460): File() mentah atas
                 // bentuk f:/storage/... adalah path relatif yang tak
                 // pernah ditemukan loop sapu, sehingga folder f: lolos
@@ -997,11 +1021,11 @@ class FileSaver(context: Context) {
                 // File dan helper mengembalikannya null.
                 item.folderPath?.takeIf { it.isNotBlank() }
                     ?.let { dirForFolderPath(it) }
-                    ?.let { addSweepNames(it, setOf(FileNames.safe(item.fileName))) }
+                    ?.let { addSweepDir(it) }
                 item.filePath?.takeIf { it.startsWith("/") }
                     ?.let {
                         File(it).parentFile?.let { p ->
-                            addSweepNames(p, setOf(FileNames.safe(item.fileName)))
+                            addSweepDir(p)
                         }
                     }
             }
@@ -1010,12 +1034,13 @@ class FileSaver(context: Context) {
             // sapuan File di atas karena DocumentFile bukan
             // java.io.File — proses mati di tengah salin meninggalkannya
             // yatim permanen. Aturan sama persis dengan sapuan folder
-            // tujuan: hanya nama staging yang basisnya nama final item
-            // dikenal dan berumur >2 jam. lastModified 0 (provider tak
-            // memberi cap waktu) TIDAK disapu: lebih aman yatim
-            // tertinggal daripada menghapus staging yang sedang hidup.
-            // Tujuan move() sekali-pakai tak tersimpan URI-nya, jadi di
-            // luar jangkauan sapuan ini (batas yang disadari).
+            // tujuan: hanya staging yang kuncinya tercatat sebagai klaim
+            // milik aplikasi (issue #1682) dan berumur >2 jam.
+            // lastModified 0 (provider tak memberi cap waktu) TIDAK
+            // disapu: lebih aman yatim tertinggal daripada menghapus
+            // staging yang sedang hidup. Tujuan move() sekali-pakai tak
+            // tersimpan URI-nya, jadi di luar jangkauan sapuan ini
+            // (batas yang disadari).
             if (includeExternalDirs) customFolderUri()?.let { uri ->
                 runCatching {
                     val tree = DocumentFile.fromTreeUri(appContext, uri)
@@ -1050,7 +1075,10 @@ class FileSaver(context: Context) {
                                 }
                                 if (!doc.isFile) continue
                                 val name = doc.name ?: continue
-                                if (!isPublishStagingName(name, finalNames)) continue
+                                val stagingKey = dir.uri.toString() + "|" + name
+                                val modified = doc.lastModified()
+                                if (modified <= 0L) continue
+                                if (!shouldSweepExternalStaging(stagingKey, recordedStaging, now - modified)) continue
                                 // Sedang ditulis = bukan yatim (issue #1249).
                                 // Kunci memakai URI DIREKTORI PEMILIK berkas
                                 // (issue #1300): pendaftaran in-flight memakai
@@ -1058,14 +1086,13 @@ class FileSaver(context: Context) {
                                 // (mis. hasil organize) itu URI subfolder,
                                 // bukan tree akar sapuan; kunci akar di sini
                                 // membuat penjaga buta di semua subfolder.
-                                if ((dir.uri.toString() + "|" + name) in inFlightStagingNames) continue
-                                val modified = doc.lastModified()
-                                if (modified <= 0L ||
-                                    now - modified <= 2L * 60 * 60 * 1000
-                                ) continue
+                                if (stagingKey in inFlightStagingNames) continue
                                 runCatching {
                                     val size = doc.length()
-                                    if (doc.delete()) freed += size
+                                    if (doc.delete()) {
+                                        freed += size
+                                        StoragePrefs.forgetExternalStagingClaim(appContext, stagingKey)
+                                    }
                                 }
                             }
                         }
@@ -1074,20 +1101,33 @@ class FileSaver(context: Context) {
                 }
             }
             val downloadCanon = runCatching { downloadDir.canonicalFile }.getOrNull()
-            if (includeExternalDirs) namesByDir.forEach { (dir, dirNames) ->
+            if (includeExternalDirs) sweepDirs.forEach { dir ->
                 if (!dir.isDirectory) return@forEach
                 if (downloadCanon != null &&
                     runCatching { dir.canonicalFile }.getOrNull() == downloadCanon
                 ) return@forEach
                 runCatching { dir.listFiles() }.getOrNull()?.forEach { f ->
                     if (!f.isFile) return@forEach
-                    if (!isPublishStagingName(f.name, dirNames)) return@forEach
                     val age = System.currentTimeMillis() - f.lastModified()
-                    if (age > 2L * 60 * 60 * 1000) {
-                        runCatching {
-                            val size = f.length()
-                            if (f.delete()) freed += size
+                    if (!shouldSweepExternalStaging(f.absolutePath, recordedStaging, age)) return@forEach
+                    runCatching {
+                        val size = f.length()
+                        if (f.delete()) {
+                            freed += size
+                            StoragePrefs.forgetExternalStagingClaim(appContext, f.absolutePath)
                         }
+                    }
+                }
+            }
+            // Pangkas klaim basi (issue #1682): kunci path-File yang
+            // berkasnya sudah tak ada tak akan pernah tersapu lagi —
+            // lupakan agar prefs tak membengkak. Klaim SAF
+            // ("content://…") tak dipangkas di sini: keberadaannya tak
+            // bisa dicek tanpa DocumentFile.
+            if (includeExternalDirs) {
+                recordedStaging.forEach { key ->
+                    if (key.startsWith("/") && !File(key).exists()) {
+                        StoragePrefs.forgetExternalStagingClaim(appContext, key)
                     }
                 }
             }
@@ -1178,6 +1218,9 @@ class FileSaver(context: Context) {
                     // writePlainFileStaged): nama mentah menempatkan
                     // staging di namespace partial unduhan senama.
                     val staging = uniqueTargetFile(File(dir, target.name + ".part"))
+                    // Catat staging milik aplikasi (issue #1682) — lihat
+                    // writePlainFileStaged untuk alasannya.
+                    StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
                     try {
                         staging.outputStream().use { out -> partial.inputStream().use { it.copyTo(out, IO_BUF) } }
                         target.delete()
@@ -1192,11 +1235,15 @@ class FileSaver(context: Context) {
                         }
                     } finally {
                         runCatching { staging.delete() }
+                        StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
                     }
                     partial.delete()
                 }
             } else {
                 val staging = uniqueTargetFile(File(dir, target.name + ".part"))
+                // Catat staging milik aplikasi (issue #1682) — lihat
+                // writePlainFileStaged untuk alasannya.
+                StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
                 try {
                     staging.outputStream().use { out -> partial.inputStream().use { it.copyTo(out, IO_BUF) } }
                     if (staging.renameTo(target)) {
@@ -1218,6 +1265,7 @@ class FileSaver(context: Context) {
                     // Sesudah rename berhasil path staging sudah tidak ada;
                     // sesudah salinan fallback staging dibuang di sini.
                     runCatching { staging.delete() }
+                    StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
                 }
                 partial.delete()
             }
@@ -2127,26 +2175,22 @@ internal fun isProtectedPartialName(name: String, protectedNames: Set<String>): 
     return name in protectedNames
 }
 
-private val UNIQUE_SUFFIX_RE = Regex("""^(.+) \([^()]+\)$""")
+/** Umur minimum staging publish eksternal sebelum boleh disapu (2 jam,
+ *  disamakan dengan ambang sapuan partial lain). */
+internal const val EXTERNAL_STAGING_MIN_AGE_MS = 2L * 60 * 60 * 1000
 
-/** true bila [name] adalah staging publish (`<nama final>.part`, termasuk
- *  varian unik `<nama final> (n).part` dari uniqueTargetFile) milik salah
- *  satu nama final yang dikenal. Dipakai menyapu direktori TUJUAN di luar
- *  downloadDir (issue #402): di folder milik pengguna, pola longgar
- *  ".part" saja terlalu berbahaya — hanya staging yang basisnya persis
- *  nama final item dikenal yang boleh dihapus. Murni, bisa di-unit-test. */
-internal fun isPublishStagingName(name: String, knownFinalNames: Set<String>): Boolean {
-    if (!name.endsWith(".part")) return false
-    val base = name.removeSuffix(".part")
-    if (base in knownFinalNames) return true
-    // Kupas sufiks unik BERULANG (issue #1193): jalur kalah-lomba
-    // uniqueTargetFile bisa membangkitkan sufiks bertumpuk
-    // ("film.mp4 (1) (1).part"); satu kupasan saja membuat staging
-    // seperti itu tak pernah cocok dan yatim selamanya tak tersapu.
-    var stripped = base
-    while (true) {
-        val m = UNIQUE_SUFFIX_RE.find(stripped) ?: return false
-        stripped = m.groupValues[1]
-        if (stripped in knownFinalNames) return true
-    }
-}
+/** Kunci dari satu entri klaim staging "kunci|epochMs" (issue #1682):
+ *  pisah pada '|' TERAKHIR — kunci boleh memuat '|' (path berkas /
+ *  URI SAF), stempel waktu di akhir tidak (pola issue #1140). Murni
+ *  agar bisa di-unit-test. */
+internal fun stagingClaimKey(entry: String): String = entry.substringBeforeLast('|')
+
+/** True bila staging publish di folder luar boleh disapu (issue
+ *  #1682): kuncinya (path absolut / "uriPohon|nama.part") TERCATAT
+ *  sebagai klaim staging milik aplikasi ini DAN sudah tua. Nama saja
+ *  tak cukup: berkas .part asing (mis. partial browser) yang kebetulan
+ *  bernama sama dengan item dikenal dulu ikut terhapus karena sapuan
+ *  hanya mencocokkan nama (isPublishStagingName, kini dihapus).
+ *  Murni agar bisa di-unit-test. */
+internal fun shouldSweepExternalStaging(key: String, recordedClaims: Set<String>, ageMs: Long): Boolean =
+    key in recordedClaims && ageMs > EXTERNAL_STAGING_MIN_AGE_MS

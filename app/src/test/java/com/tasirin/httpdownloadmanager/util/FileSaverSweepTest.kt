@@ -36,20 +36,70 @@ class FileSaverSweepTest {
     }
 
     @Test
-    fun `staging publish di folder luar hanya cocok untuk nama final dikenal`() {
-        val known = setOf("film.mp4", "lagu.mp3")
-        assertTrue(isPublishStagingName("film.mp4.part", known))
-        assertTrue(isPublishStagingName("film.mp4 (1).part", known))
-        assertTrue(isPublishStagingName("lagu.mp3 (12).part", known))
-        // Bukan staging kita: nama asing, ekstensi lain, atau .part di tengah.
-        assertFalse(isPublishStagingName("dokumen lain.mp4.part", known))
-        assertFalse(isPublishStagingName("film.mp4.part.0", known))
-        assertFalse(isPublishStagingName("film.mp4", known))
-        assertFalse(isPublishStagingName("film (1).mp4.part", known))
-        // Sufiks bertumpuk dari jalur kalah-lomba ikut cocok (issue #1193).
-        assertTrue(isPublishStagingName("film.mp4 (1) (1).part", known))
-        assertTrue(isPublishStagingName("film.mp4 (1) (2).part", setOf("film.mp4 (1)")))
-        assertFalse(isPublishStagingName("lain.mp4 (1) (1).part", known))
+    fun `staging publish di folder luar hanya disapu bila kuncinya tercatat`() {
+        // Issue #1682: dulu sapuan hanya mencocokkan NAMA staging
+        // dengan nama final item dikenal — berkas .part asing (mis.
+        // partial browser) yang kebetulan bernama sama dengan item
+        // ikut terhapus. Kini yang menentukan adalah klaim tercatat:
+        // path absolut staging File, atau "uriPohon|nama.part" SAF.
+        val hour = 60L * 60 * 1000
+        val recorded = setOf(
+            "/storage/emulated/0/Download/film.mp4.part",
+            "content://com.android.externalstorage.documents/tree/primary%3ADownload|lagu.mp3.part"
+        )
+        // Staging kita yang yatim (>2 jam) tersapu.
+        assertTrue(
+            shouldSweepExternalStaging(
+                "/storage/emulated/0/Download/film.mp4.part",
+                recorded, 3 * hour
+            )
+        )
+        assertTrue(
+            shouldSweepExternalStaging(
+                "content://com.android.externalstorage.documents/tree/primary%3ADownload|lagu.mp3.part",
+                recorded, 3 * hour
+            )
+        )
+        // Nama SAMA persis dengan item dikenal, tetapi kuncinya tak
+        // tercatat (partial browser / aplikasi lain) — TIDAK disapu.
+        assertFalse(
+            shouldSweepExternalStaging(
+                "/storage/emulated/0/Download/dokumen lain.mp4.part",
+                recorded, 3 * hour
+            )
+        )
+        assertFalse(
+            shouldSweepExternalStaging(
+                "/sdcard/Download/film.mp4.part",
+                recorded, 3 * hour
+            )
+        )
+        // Tercatat tetapi masih segar (sedang ditulis) — TIDAK disapu.
+        assertFalse(
+            shouldSweepExternalStaging(
+                "/storage/emulated/0/Download/film.mp4.part",
+                recorded, 30L * 60 * 1000
+            )
+        )
+        // Tepat di ambang tidak disapu (harus LEBIH dari 2 jam).
+        assertFalse(
+            shouldSweepExternalStaging(
+                "/storage/emulated/0/Download/film.mp4.part",
+                recorded, 2 * hour
+            )
+        )
+    }
+
+    @Test
+    fun `stagingClaimKey memisah pada pemisah terakhir`() {
+        // Pola issue #1140: kunci boleh memuat '|' (path berkas /
+        // URI SAF), stempel waktu di akhir tidak.
+        assertEquals("a|b.txt", stagingClaimKey("a|b.txt|1733300000000"))
+        assertEquals(
+            "content://x/tree/y|film.mp4.part",
+            stagingClaimKey("content://x/tree/y|film.mp4.part|1733300000000")
+        )
+        assertEquals("tanpa-pemisah", stagingClaimKey("tanpa-pemisah"))
     }
 
     @Test

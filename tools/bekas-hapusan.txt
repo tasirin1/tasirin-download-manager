@@ -68,3 +68,4 @@ fromHeaders
 parseDigestHeader
 shouldBlockEmptySave
 normalizePinHash
+isPublishStagingName
