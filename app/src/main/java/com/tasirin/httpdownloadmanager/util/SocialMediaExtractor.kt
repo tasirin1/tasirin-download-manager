@@ -1684,7 +1684,10 @@ object SocialMediaExtractor {
                 val status = obj.optString("status", "")
                 val url = obj.optString("url", "")
                 if (status.isNotEmpty() && isExtractRedirectAllowed(url)) {
-                    val fileName = obj.optString("filename", "YouTube_$videoId.mp4")
+                    // Nama dari server pihak ketiga disanitasi di sumber
+                    // seperti jalur lain (issue #1565), bukan diteruskan
+                    // mentah — default tetap bila field absen.
+                    val fileName = sanitizeFileName(obj.optString("filename", "YouTube_$videoId.mp4"))
                     Result(url, fileName, "YouTube_$videoId", "Auto", MIME_MP4)
                 } else {
                     null
@@ -2821,7 +2824,8 @@ object SocialMediaExtractor {
                 val status = obj.optString("status", "")
                 val mediaUrl = obj.optString("url", "")
                 if (status.isNotEmpty() && isExtractRedirectAllowed(mediaUrl)) {
-                    val fileName = obj.optString("filename", "Facebook.mp4")
+                    // Sama seperti jalur Cobalt YouTube (issue #1565).
+                    val fileName = sanitizeFileName(obj.optString("filename", "Facebook.mp4"))
                     Result(mediaUrl, fileName, "Facebook", "Auto", MIME_MP4)
                 } else {
                     null
