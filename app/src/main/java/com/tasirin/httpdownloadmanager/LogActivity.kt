@@ -15,10 +15,12 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.widget.Toast
 import android.view.View
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.tasirin.httpdownloadmanager.databinding.ActivityLogBinding
+import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.versionCodeCompat
 import com.tasirin.httpdownloadmanager.util.packageInfoCompat
@@ -70,7 +72,15 @@ class LogActivity : AppCompatActivity() {
             App.httpServer.clearLog()
             refreshLog()
         }
-        binding.logExport.setOnClickListener { exportLogTxt() }
+        binding.logExport.setOnClickListener {
+            // Ekspor menulis ke folder Download publik (bisa dibaca
+            // aplikasi lain) — minta konfirmasi dulu (issue #1657).
+            AlertDialog.Builder(this)
+                .setMessage(R.string.confirm_log_export)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.remote_log_export) { _, _ -> exportLogTxt() }
+                .show()
+        }
         binding.logSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -152,6 +162,11 @@ class LogActivity : AppCompatActivity() {
                     }
                     appendLine()
                 }
+                // Sensor ulang sebelum tulis (issue #1657): snapshot log
+                // + crash log ditulis dari banyak jalur tanpa redaksi
+                // (pesan error engine mentah, URL bertanda tangan) —
+                // berkas ini mendarat di Download publik.
+                val exportText = ServerSecurity.redactLogTextForExport(header)
                 val stamp = SimpleDateFormat(EXPORT_STAMP_PATTERN, Locale.US).format(Date())
                 runCatching {
                     if (Build.VERSION.SDK_INT >= 29) {
@@ -173,7 +188,7 @@ class LogActivity : AppCompatActivity() {
                             return@runCatching false
                         }
                         val wrote = runCatching {
-                            stream.use { it.write(header.toByteArray()) }
+                            stream.use { it.write(exportText.toByteArray()) }
                             true
                         }.getOrDefault(false)
                         if (!wrote) {
@@ -195,7 +210,7 @@ class LogActivity : AppCompatActivity() {
                         if (!dir.isDirectory && !dir.mkdirs()) return@runCatching false
                         val target = File(dir, "httpdm-serverlog-$stamp.txt")
                         runCatching {
-                            target.writeText(header)
+                            target.writeText(exportText)
                             true
                         }.getOrElse {
                             // Tulis gagal di tengah: buang file setengah jadi.

@@ -72,6 +72,53 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogTextForExport_urlDanTokenPathDisamarkan_jinakTampil() {
+        // URL bertanda tangan di dalam baris log: query rahasia
+        // disamarkan, host + path + param jinak tetap tampil.
+        assertEquals(
+            "DOWNLOAD FAILED: https://cdn.example.com/v.mp4?sig=<redacted>&hd=1",
+            ServerSecurity.redactLogTextForExport(
+                "DOWNLOAD FAILED: https://cdn.example.com/v.mp4?sig=ABC123&hd=1"
+            )
+        )
+        // Userinfo + tanda tangan AWS disamarkan.
+        assertEquals(
+            "ERROR https://<redacted>@nas.local/f.zip?X-Amz-Signature=<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "ERROR https://user:pass123@nas.local/f.zip?X-Amz-Signature=ABCDEF"
+            )
+        )
+        // Token path server di dalam teks: /share/ + /stream_part/.
+        assertEquals(
+            "GET /share/<redacted>/view",
+            ServerSecurity.redactLogTextForExport("GET /share/AbC123xYz/view")
+        )
+        assertEquals(
+            "PLAY http://127.0.0.1:8080/stream_part/<redacted>?token=<redacted>&expires=123",
+            ServerSecurity.redactLogTextForExport(
+                "PLAY http://127.0.0.1:8080/stream_part/abc9?token=HMACXYZ&expires=123"
+            )
+        )
+        // Path absolut + IP klien sengaja dibiarkan (diagnosis).
+        assertEquals(
+            "FS move: /storage/emulated/0/Download/a.mp4",
+            ServerSecurity.redactLogTextForExport(
+                "FS move: /storage/emulated/0/Download/a.mp4"
+            )
+        )
+        assertEquals(
+            "LOGIN FAILED from 192.168.1.5",
+            ServerSecurity.redactLogTextForExport("LOGIN FAILED from 192.168.1.5")
+        )
+        // URL tanpa rahasia + teks kosong utuh.
+        assertEquals(
+            "GET https://cdn.example.com/v.mp4?hd=1 ok",
+            ServerSecurity.redactLogTextForExport("GET https://cdn.example.com/v.mp4?hd=1 ok")
+        )
+        assertEquals("", ServerSecurity.redactLogTextForExport(""))
+    }
+
+    @Test
     fun redactQuery_tokenUnduhDisamarkan_substringAman() {
         // zt ikut disamarkan (token sekali-pakai tak boleh bocor di log).
         assertEquals("?a=1&zt=<redacted>", ServerSecurity.redactQueryForLog("?a=1&zt=abc123"))

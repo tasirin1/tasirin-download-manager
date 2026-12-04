@@ -162,6 +162,36 @@ object ServerSecurity {
         return LOG_PATH_TOKEN_RE.replace(uri, "$1$2/<redacted>")
     }
 
+    /** Sensor ulang isi log sebelum diekspor ke TXT publik (issue
+     *  #1657): baris log ditulis dari banyak jalur (request-log
+     *  teredaksi, tetapi pesan error engine mentah dan crash log
+     *  tidak), jadi redaksi tak boleh hanya mengandalkan titik tulis.
+     *  Diterapkan ke SELURUH teks ekspor: token path server
+     *  (`/share/`, `/stream_part/`) dan URL lengkap (query rahasia +
+     *  userinfo disamarkan, fragmen dibuang) lewat helper yang sama
+     *  dengan jalur log. Path absolut dan IP klien SENGAJA dibiarkan
+     *  — keduanya dibutuhkan untuk diagnosis dan sudah terlihat di
+     *  layar log itu sendiri. Parameter query telanjang di luar URL
+     *  (mis. `GET /api/x?token=...`) TIDAK disensor di sini — bentuk
+     *  itu sudah teredaksi di `appendRequestLog`; menerapkan
+     *  LOG_SECRET_RE mentah ke teks bebas berbahaya karena nilainya
+     *  berjalan sampai `&` berikut atau akhir teks. Murni agar bisa
+     *  di-unit-test. */
+    fun redactLogTextForExport(text: String): String {
+        if (text.isEmpty()) return text
+        // URUTAN PENTING: URL dulu, baru token path. redactUriForLog
+        // menyisipkan "<redacted>" — kurung sudut itu memutus run URL
+        // (LOG_URL_IN_TEXT_RE berhenti di < >), sehingga query token
+        // sesudah token path yang sudah disensor lolos tak tersensor.
+        val urlRedacted = LOG_URL_IN_TEXT_RE.replace(text) { m -> redactUrlForLog(m.value) }
+        return redactUriForLog(urlRedacted)
+    }
+
+    /** URL http(s) di dalam teks bebas: berhenti di whitespace atau
+     *  pembatas markup — cukup untuk baris log. */
+    private val LOG_URL_IN_TEXT_RE =
+        Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+
     /** Redaksi URL lengkap untuk log (issue #1611): query disamarkan
      *  seperti redactQueryForLog (token/sig/signature/hmac/X-Amz-Signature
      *  dsb.), userinfo otoritas disamarkan, fragmen dibuang. Path
