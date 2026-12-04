@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.util
 
 import java.io.ByteArrayInputStream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StreamsTest {
@@ -68,7 +69,7 @@ class StreamsTest {
             }
         }
         assertEquals("", readBounded(stall, 1024))
-        assert(calls in 1..64)
+        assertTrue("read() nol beruntun harus berhenti cepat, bukan busy-loop", calls in 1..64)
     }
 
     @Test
@@ -96,6 +97,10 @@ class StreamsTest {
         val text = "indonesia☕kopi"
         val bytes = text.toByteArray(Charsets.UTF_8)
         val half = readBounded(ByteArrayInputStream(bytes), bytes.size / 2)
-        assert(half.isNotEmpty())
+        // "indonesia" 9 byte + "☕" 3 byte + "kopi" 4 byte = 16 byte; potongan
+        // 8 byte pertama tepat "indonesi" (tanpa karakter multibyte terbelah).
+        // assertEquals nyata (bukan assert() Kotlin yang no-op tanpa -ea):
+        // bila readBounded mengembalikan string kosong, tes ini kini merah.
+        assertEquals("indonesi", half)
     }
 }
