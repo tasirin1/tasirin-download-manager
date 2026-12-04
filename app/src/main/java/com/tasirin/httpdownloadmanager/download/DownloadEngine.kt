@@ -2202,7 +2202,11 @@ class DownloadEngine(appContext: Context) {
                 isHttpMirrorFailoverError(message))
         ) {
             val next = allMirrors.first()
-            App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${message ?: "?"} (switching to mirror: $next)")
+            // URL mirror dicatat TEREDAKSI (issue #1611): URL bertanda
+            // tangan (mis. release-asset GitHub) membawa token di query —
+            // mencetak $next mentah membocorkannya ke log server yang
+            // bisa diekspor ke TXT. Host + path jinak tetap tampil.
+            App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${message ?: "?"} (switching to mirror: ${ServerSecurity.redactUrlForLog(next)})")
             // Ketidakpercayaan pada byte host asal ditegakkan SEKARANG
             // (issue #572): dulu ia digantungkan ke probe mirror lewat
             // aturan provenans shouldInvalidateResume, tetapi gerbang

@@ -155,6 +155,41 @@ object ServerSecurity {
         return LOG_PATH_TOKEN_RE.replace(uri, "$1$2/<redacted>")
     }
 
+    /** Redaksi URL lengkap untuk log (issue #1611): query disamarkan
+     *  seperti redactQueryForLog (token/sig/signature/hmac/X-Amz-Signature
+     *  dsb.), userinfo otoritas disamarkan, fragmen dibuang. Path
+     *  dibiarkan — segmen path tak bisa dibedakan generik dari nama
+     *  berkas (rute token server sendiri ditangani redactUriForLog).
+     *  URL tanpa query/userinfo dikembalikan utuh. */
+    fun redactUrlForLog(url: String): String {
+        if (url.isEmpty()) return url
+        val noFrag = url.substringBefore('#')
+        val qIdx = noFrag.indexOf('?')
+        val beforeQuery = if (qIdx >= 0) noFrag.substring(0, qIdx) else noFrag
+        val query = if (qIdx >= 0) noFrag.substring(qIdx) else ""
+        // Samarkan userinfo: semua sebelum '@' terakhir di otoritas.
+        val schemeIdx = beforeQuery.indexOf("://")
+        val maskedBase = if (schemeIdx >= 0) {
+            val afterScheme = schemeIdx + 3
+            val slashIdx = beforeQuery.indexOf('/', afterScheme)
+            val authority = if (slashIdx >= 0) {
+                beforeQuery.substring(afterScheme, slashIdx)
+            } else {
+                beforeQuery.substring(afterScheme)
+            }
+            val at = authority.lastIndexOf('@')
+            if (at >= 0) {
+                beforeQuery.substring(0, afterScheme) + "<redacted>" + authority.substring(at) +
+                    if (slashIdx >= 0) beforeQuery.substring(slashIdx) else ""
+            } else {
+                beforeQuery
+            }
+        } else {
+            beforeQuery
+        }
+        return maskedBase + if (query.isEmpty()) "" else redactQueryForLog(query)
+    }
+
     /** True bila salah satu segmen path adalah ".." (traversal), tanpa menolak
      *  nama sah yang hanya mengandung titik ganda seperti "my..video".
      *  Pindai manual tanpa split/trim: dipanggil di jalur request upload

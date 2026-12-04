@@ -40,6 +40,38 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
+        // Issue #1611: token query URL bertanda tangan tak boleh bocor
+        // ke log server (bisa diekspor TXT).
+        assertEquals(
+            "https://release-assets.githubusercontent.com/x/app.apk?token=<redacted>",
+            ServerSecurity.redactUrlForLog(
+                "https://release-assets.githubusercontent.com/x/app.apk?token=SECRET123"
+            )
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?X-Amz-Signature=<redacted>&X-Amz-Expires=3600",
+            ServerSecurity.redactUrlForLog(
+                "https://cdn.example.com/v.mp4?X-Amz-Signature=ABCDEF&X-Amz-Expires=3600"
+            )
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?hd=1",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?hd=1")
+        )
+        // Userinfo disamarkan, fragmen dibuang, URL polos utuh.
+        assertEquals(
+            "https://<redacted>@nas.local/f.zip",
+            ServerSecurity.redactUrlForLog("https://user:pass123@nas.local/f.zip")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4#frag=SECRET")
+        )
+        assertEquals("", ServerSecurity.redactUrlForLog(""))
+    }
+
+    @Test
     fun redactQuery_tokenUnduhDisamarkan_substringAman() {
         // zt ikut disamarkan (token sekali-pakai tak boleh bocor di log).
         assertEquals("?a=1&zt=<redacted>", ServerSecurity.redactQueryForLog("?a=1&zt=abc123"))
