@@ -67,52 +67,83 @@ BANNED_ID = [
 ]
 
 
-def shield_calc(css: str, protected: list) -> str:
-    """Ganti tiap calc(...) utuh (kurung seimbang) dengan penanda
-    perisai yang sama seperti shield() pada minify_css."""
-    out = []
-    i = 0
-    while True:
-        j = css.find("calc(", i)
-        if j < 0:
-            out.append(css[i:])
-            break
-        out.append(css[i:j])
-        depth = 0
-        k = j
-        while k < len(css):
-            if css[k] == "(":
-                depth += 1
-            elif css[k] == ")":
-                depth -= 1
-                if depth == 0:
-                    k += 1
-                    break
-            k += 1
-        protected.append(css[j:k])
-        out.append("\x00%d\x00" % (len(protected) - 1))
-        i = k
-    return "".join(out)
-
-
 def minify_css(css: str) -> str:
-    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
     protected = []
 
-    def shield(match):
-        protected.append(match.group(0))
+    def shield(text):
+        protected.append(text)
         return "\x00%d\x00" % (len(protected) - 1)
 
-    # Lindungi url(), calc(), dan string dulu supaya isinya tidak diubah.
-    css = re.sub(r"url\([^)]*\)", shield, css)
-    # calc() dilindungi dengan pemindai sadar kurung (issue #1312):
-    # regex [^)]* berhenti di kurung tutup var(--x) pertama sehingga
-    # sisa ekspresi (+ 10px) lolos dari perisai dan spasinya di sekitar
-    # +/- dibuang langkah di bawah — calc yang dihasilkan tidak valid
-    # (CSS mewajibkan spasi di sekitar + dan -).
-    css = shield_calc(css, protected)
-    css = re.sub(r"'[^']*'", shield, css)
-    css = re.sub(r'"[^"]*"', shield, css)
+    # Satu lintasan sadar-konteks (issue #1718): pemisahan komentar dan
+    # perisai string DULU dikerjakan dua regex berurutan — buang komentar
+    # dulu memakan isi string yang memuat /*...*/; lindungi string dulu
+    # membuat quote di DALAM komentar membuka string palsu (komentar CSS
+    # repo sendiri memuat quote). Kini satu pemindai membedakan komentar,
+    # string (sadar escape), dan url()/calc() (kurung seimbang, sadar
+    # quote) dalam sekali jalan, jadi kedua arah tertutup — termasuk
+    # `url(` ber-quote di dalam string (dulu perisai url mendahului
+    # perisai string sehingga placeholder bersarang bocor ke output).
+    # shield_calc yang lama dilebur ke pemindai ini.
+    out = []
+    i = 0
+    n = len(css)
+    while i < n:
+        if css.startswith("/*", i):
+            end = css.find("*/", i + 2)
+            if end < 0:
+                # Komentar tak tertutup: regex lama (`.*?` butuh penutup)
+                # tak cocok dan membiarkan teksnya utuh — pertahankan.
+                out.append(css[i:])
+                break
+            i = end + 2
+            continue
+        ch = css[i]
+        if ch in "'\"":
+            j = i + 1
+            while j < n:
+                if css[j] == "\\":
+                    j += 2
+                    continue
+                if css[j] == ch:
+                    j += 1
+                    break
+                j += 1
+            out.append(shield(css[i:j]))
+            i = j
+            continue
+        if css.startswith("url(", i) or css.startswith("calc(", i):
+            # Kurung seimbang + sadar quote (issue #1312 untuk calc:
+            # regex [^)]* berhenti di kurung tutup var(--x) pertama
+            # sehingga sisa ekspresi lolos dari perisai dan spasinya di
+            # sekitar + dan - dibuang — calc yang dihasilkan tidak valid,
+            # CSS mewajibkan spasi di sekitar + dan -).
+            depth = 0
+            j = i
+            quote = None
+            while j < n:
+                c = css[j]
+                if quote is not None:
+                    if c == "\\":
+                        j += 2
+                        continue
+                    if c == quote:
+                        quote = None
+                elif c in "'\"":
+                    quote = c
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                j += 1
+            out.append(shield(css[i:j]))
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    css = "".join(out)
     css = re.sub(r"\s+", " ", css)
     css = re.sub(r"\s*([{};,:+>~])\s*", r"\1", css)
     css = re.sub(r"\s*\{\s*", "{", css)
@@ -175,19 +206,17 @@ def check_minify_assumptions(src_text: str) -> list:
     for block in re.findall(r"<script[^>]*>(.*?)</script>", src_text, re.S):
         if "<!--" in block:
             problems.append(
-                "blok <script> memuat '<!--' \u2014 minify_html membuang "
-                "teks <!--...--> dari seluruh dokumen SEBELUM blok "
-                "script dilindungi, jadi isi string JS yang memuatnya "
-                "terpotong diam-diam; hindari '<!--' di dalam script "
-                "atau perbarui minifier dulu (issue #1102)"
+                "blok <script> memuat '<!--' \u2014 minify_html kini melindungi "
+                "blok script dulu sebelum membuang komentar (issue #1718), "
+                "tetapi '<!--' di dalam script tetap dilarang sebagai lapis "
+                "kedua: hindari '<!--' di dalam script atau perbarui "
+                "minifier dulu (issue #1102)"
             )
             break
     return problems
 
 
 def minify_html(html: str) -> str:
-    # Komentar HTML dibuang (sumber readable tetap di remote.src.html).
-    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
     scripts = []
 
     def shield_script(match):
@@ -198,9 +227,17 @@ def minify_html(html: str) -> str:
         scripts.append(block)
         return "\x01%d\x01" % (len(scripts) - 1)
 
-    # Blok <script> dijaga utuh: minifier tidak boleh menyentuh isi JS
-    # (string JS bisa mengandung "> <" yang harus tetap utuh).
+    # Blok <script> dijaga DULU (issue #1718): dulu komentar HTML
+    # dibuang sebelum blok script dilindungi — string JS yang memuat
+    # <!--...--> terpotong diam-diam. Kini perisai dipasang sebelum
+    # komentar dibuang, jadi isi script tak tersentuh. check_minify_
+    # assumptions (#1102) tetap melarang '<!--' di script sebagai lapis
+    # kedua. (Komentar yang MEMUAT teks <script>...</script> tetap
+    # hilang utuh bersama komentarnya — teks itu bukan script nyata,
+    # dan placeholder perisainya ikut terbuang bersama komentar.)
     html = re.sub(r"<script[^>]*>.*?</script>", shield_script, html, flags=re.S)
+    # Komentar HTML dibuang (sumber readable tetap di remote.src.html).
+    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
 
     def css_repl(match):
         return match.group(1) + minify_css(match.group(2)) + "</style>"
