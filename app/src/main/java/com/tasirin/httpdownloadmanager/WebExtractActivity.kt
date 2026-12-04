@@ -165,7 +165,28 @@ class WebExtractActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 !isAllowedTarget(request.url.toString())
 
+            override fun onPageStarted(view: WebView, url: String) {
+                // Redirect server 3xx untuk frame utama TIDAK melewati
+                // shouldOverrideUrlLoading (issue #1569): gerbang di atas
+                // hanya menyaring navigasi klien. Periksa host URL yang
+                // benar-benar mulai dimuat di sini; halaman yang mendarat
+                // di host asing dihentikan sebelum DOM-nya sempat dibaca
+                // ekstraksi. URL non-http (about:blank dari pemblokiran
+                // ini sendiri) dilewati agar tak berputar.
+                if (url.startsWith("http", ignoreCase = true) && !isAllowedTarget(url)) {
+                    view.stopLoading()
+                    view.loadUrl("about:blank")
+                    statusText.text = getString(R.string.web_extract_failed)
+                    progress.isVisible = false
+                }
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
+                // Pasangan gerbang #1569: halaman asing/non-http yang
+                // tetap selesai dimuat tak boleh memulai loop ekstraksi.
+                if (!url.startsWith("http", ignoreCase = true) || !isAllowedTarget(url)) {
+                    return
+                }
                 // Batas halaman = batas akumulasi episode (issue
                 // #1533): lastEpisodesJson tak pernah direset, jadi
                 // navigasi dalam-WebView ke halaman LAIN pada host
