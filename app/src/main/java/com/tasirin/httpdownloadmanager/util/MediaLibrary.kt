@@ -494,6 +494,27 @@ object MediaLibrary {
         return false
     }
 
+    /** Vonis serve untuk satu video galeri (#1644, keputusan pemilik:
+     *  TEGAKKAN), murni: tanpa folder terpilih semua video lolos (A1 —
+     *  galeri memindai semua video); bila ada, video wajib berada di
+     *  dalam folder terpilih. Memakai fungsi yang SAMA dengan saringan
+     *  scan (inSelectedFoldersPrecomputed) atas kolom MediaStore yang
+     *  sama (DATA + RELATIVE_PATH + VOLUME_NAME), supaya daftar dan
+     *  serve tak pernah berselisih. Dipakai isMediaUriAllowedFresh —
+     *  satu gerbang untuk serveMedia, serveThumb, dan mediaZip. */
+    internal fun isGalleryVideoAllowed(
+        selectedFolders: List<String>,
+        dataPath: String?,
+        relativePath: String?,
+        volumeName: String?,
+        externalRoot: String
+    ): Boolean {
+        if (selectedFolders.isEmpty()) return true
+        return inSelectedFoldersPrecomputed(
+            dataPath, relativePath, allowedFoldersFor(selectedFolders, externalRoot), volumeName
+        )
+    }
+
     /** Cocokkan path absolut file dengan folder galeri. Tiga strategi:
      *  1) awalan langsung (kasus standar);
      *  2) case-insensitive — konsisten dengan SQLite LIKE NOCASE di API < 29

@@ -4613,6 +4613,39 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
     }.getOrNull()
 
+    /** Kolom MediaStore satu URI untuk gerbang folder galeri (#1644):
+     *  DATA + RELATIVE_PATH + VOLUME_NAME — masukan yang sama dengan
+     *  saringan scan (inSelectedFoldersPrecomputed). Dipakai hanya untuk
+     *  URI koleksi video; URI lain cukup mediaStoreRelativePath. */
+    private data class MediaStoreRow(
+        val dataPath: String?,
+        val relativePath: String?,
+        val volumeName: String?
+    )
+
+    private fun mediaStoreRow(uri: Uri): MediaStoreRow? = runCatching {
+        val projection = if (Build.VERSION.SDK_INT >= 29) {
+            arrayOf(
+                MediaStore.MediaColumns.DATA,
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.VOLUME_NAME
+            )
+        } else {
+            arrayOf(MediaStore.MediaColumns.DATA)
+        }
+        context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+            if (!c.moveToFirst()) return@runCatching null
+            val iData = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+            val iRel = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+            val iVol = c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+            MediaStoreRow(
+                dataPath = c.getString(iData)?.takeIf { it.isNotBlank() },
+                relativePath = if (iRel >= 0) c.getString(iRel) else null,
+                volumeName = if (iVol >= 0) c.getString(iVol) else null
+            )
+        }
+    }.getOrNull()
+
     // ---------- Keamanan FS: hanya izinkan path di dalam root yang sah ----------
 
     private fun allowedFsRoots(): List<File> {
@@ -4652,11 +4685,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** URI konten hanya sah bila berasal dari MediaStore (koleksi video yang
      *  sama dengan yang ditampilkan galeri) atau dokumen SAF yang memang diberi
      *  izin oleh pengguna. Batasan top-folder lama (Download/Pictures/Movies/
-     *  DCIM) dihapus: galeri memindai SEMUA video MediaStore sehingga thumb/
-     *  media video di folder lain (ScreenRecordings, WhatsApp, Telegram, ...)
-     *  selalu 404 walau daftarnya tampil. Endpoint ini sudah di belakang
-     *  login PIN ([pinOk]), jadi menyajikan video yang memang terdaftar di
-     *  galeri adalah perilaku yang benar. */
+     *  DCIM) dihapus — tetapi filter folder galeri pilihan pemilik TETAP
+     *  berlaku di serve (#1644, keputusan pemilik): video di luar folder
+     *  terpilih ditolak walau tokennya valid, karena token u: Base64 polos
+     *  + ID berurutan membuat filter daftar tak ada artinya bila serve
+     *  meloloskan semuanya. Tanpa folder terpilih, galeri memindai semua
+     *  video (A1, disengaja) dan serve ikut meloloskan semuanya. Endpoint
+     *  ini sudah di belakang login PIN ([pinOk]), jadi menyajikan video
+     *  yang memang terdaftar di galeri adalah perilaku yang benar. */
     /** URI koleksi video MediaStore: segmen koleksi "video" pada
      *  content://media/<volume>/video/... (galeri perangkat). */
     private fun isVideoCollectionUri(uri: Uri): Boolean =
@@ -4691,10 +4727,27 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             when (uri.authority) {
                 MediaStore.AUTHORITY -> {
                     if (Build.VERSION.SDK_INT >= 29) {
-                        // Koleksi video galeri boleh di folder mana pun
-                        // (desain galeri perangkat); validasi baca penuh
-                        // tetap malas saat serve/thumbnail (openInputStream
-                        // gagal -> notFound + invalidasi cache galeri).
+                        // Koleksi video galeri DITEGAKKAN filter foldernya
+                        // (#1644, keputusan pemilik): daftar galeri
+                        // mematuhi folder terpilih, serve sebelumnya
+                        // meloloskan semua video — token u: Base64 polos
+                        // + ID berurutan membuat batas itu tak ada
+                        // artinya. Validasi baca penuh tetap malas saat
+                        // serve/thumbnail (openInputStream gagal ->
+                        // notFound + invalidasi cache galeri).
+                        val relative = mediaStoreRelativePath(uri)
+                            ?: return@runCatching false
+                        if (isVideoCollectionUri(uri)) {
+                            // Baris tak terbaca = folder tak bisa
+                            // dibuktikan -> tolak (fail-closed).
+                            val row = mediaStoreRow(uri)
+                                ?: return@runCatching false
+                            return@runCatching MediaLibrary.isGalleryVideoAllowed(
+                                StoragePrefs.getGalleryFolders(context),
+                                row.dataPath, relative, row.volumeName,
+                                MediaLibrary.externalRootPath()
+                            )
+                        }
                         // Koleksi LAIN (gambar/audio/unduhan) TIDAK ikut
                         // dilonggarkan (issue #1289): token u: hanya Base64
                         // polos sehingga klien bersesi bisa menempa token
@@ -4702,13 +4755,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // di dalam root yang sama seperti jalur tulis,
                         // atau tercakup izin baca persisten (berkas yang
                         // dipilih pengguna untuk dibagikan).
-                        val relative = mediaStoreRelativePath(uri)
-                            ?: return@runCatching false
-                        isVideoCollectionUri(uri) ||
-                            ServerSecurity.isMediaStorePathAllowedFast(
-                                relative.trim('/'), canonicalFsRoots(),
-                                StoragePrefs.isFsFullAccessEnabled(context)
-                            ) ||
+                        ServerSecurity.isMediaStorePathAllowedFast(
+                            relative.trim('/'), canonicalFsRoots(),
+                            StoragePrefs.isFsFullAccessEnabled(context)
+                        ) ||
                             context.contentResolver.persistedUriPermissions.any {
                                 it.isReadPermission && it.uri == uri
                             }
@@ -4717,6 +4767,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // aplikasi disimpan lewat path/SAF. Token u: MediaStore
                         // buatan = akses baca media umum -> wajib cocok dengan root.
                         val data = mediaStoreData(uri) ?: return@runCatching false
+                        if (isVideoCollectionUri(uri)) {
+                            // Saringan yang sama dengan scan API <29:
+                            // DATA absolut (alias root + case-insensitive).
+                            return@runCatching MediaLibrary.isGalleryVideoAllowed(
+                                StoragePrefs.getGalleryFolders(context),
+                                data, null, null,
+                                MediaLibrary.externalRootPath()
+                            )
+                        }
                         isFsPathAllowed(data)
                     }
                 }
