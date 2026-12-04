@@ -3271,6 +3271,10 @@ class DownloadEngine(appContext: Context) {
             if (total > 0 && writtenBytes < total) {
                 throw IOException("adaptive file truncated: got $writtenBytes of $total bytes")
             }
+            // Overrun sisi adaptif (issue #1629): jalur ini dulu bahkan
+            // tanpa baris log — kelebihan byte kini diperingatkan ke
+            // pengguna sama seperti jalur single/segmen (recordSizeOverrun).
+            recordSizeOverrun(item.id, writtenBytes, total, item.fileName)
             bytesSink?.set(target.length())
             progress.downloaded.addAndGet(target.length())
             return target.length() > 0L
@@ -3937,7 +3941,7 @@ class DownloadEngine(appContext: Context) {
         serverEtag: String
     ) {
         ensureItemPresent(item.id, partialFile)
-        verifySize(downloaded, total, fileName)
+        verifySize(item.id, downloaded, total, fileName)
 
         val (published, finalName) = publishCommitOrganize(item, saver, partialFile, fileName)
         completePublished(item, afterPersist = {
@@ -4224,7 +4228,7 @@ class DownloadEngine(appContext: Context) {
 
         ensureItemPresent(item.id)
         val current = _items.value.find { it.id == item.id } ?: return
-        verifySize(current.bytesDownloaded, current.totalBytes, current.fileName)
+        verifySize(current.id, current.bytesDownloaded, current.totalBytes, current.fileName)
 
         // Tak ada merge (issue #1427): berkas .part tunggal yang ditulis
         // segmen pada offset absolutnya SUDAH merupakan berkas utuh —
@@ -4677,18 +4681,29 @@ class DownloadEngine(appContext: Context) {
         segFlushJobs.remove(id)?.cancel()
     }
 
-    private fun verifySize(downloaded: Long, total: Long, label: String) {
+    private fun verifySize(itemId: String, downloaded: Long, total: Long, label: String) {
         // total = klaim Content-Length. Underrun sekecil apa pun berarti file
         // terpotong dan tidak boleh dilaporkan COMPLETED (toleransi lama
         // menutupi video korup). Overrun tetap diterima (klaim bisa basi,
-        // mis. gzip/proxy) tapi dicatat: tanpa checksum, kelebihan byte
-        // injeksi tak terdeteksi sehingga layak terlihat di log.
+        // mis. gzip/proxy) tapi dicatat + diperingatkan ke pengguna
+        // (issue #1629): tanpa checksum, kelebihan byte injeksi tak
+        // terdeteksi sehingga layak terlihat di luar log.
         if (total > 0 && downloaded < total) {
             throw IOException("Size mismatch: expected $total (Content-Length), received $downloaded")
         }
-        if (total > 0 && downloaded > total) {
-            App.logEvent("SIZE OVERRUN: $label — received $downloaded > claimed $total (kept, no checksum)")
-        }
+        recordSizeOverrun(itemId, downloaded, total, label)
+    }
+
+    /** Catat overrun ukuran ke log + ke item (issue #1629): kelebihan byte
+     *  tetap diterima (klaim bisa basi) tetapi kini terlihat pengguna
+     *  sebagai peringatan pada item COMPLETED — `error` dirender untuk
+     *  COMPLETED di UI native maupun remote — bukan hanya baris log.
+     *  Peringatan bersifat sementara: checksum yang cocok mencabutnya
+     *  di verifyChecksum; retry berikutnya menghapusnya (error = null). */
+    private fun recordSizeOverrun(itemId: String, downloaded: Long, total: Long, label: String) {
+        val warning = sizeOverrunWarning(downloaded, total) ?: return
+        App.logEvent("SIZE OVERRUN: $label — received $downloaded > claimed $total (kept, no checksum)")
+        updateItem(itemId) { it.copy(error = warning) }
     }
 
     private fun applyAuthHeaders(
@@ -4852,6 +4867,13 @@ class DownloadEngine(appContext: Context) {
             ?: return "Cannot read file for checksum verification"
         if (!digest.equals(hex, ignoreCase = true)) {
             return "Checksum $algo mismatch (expected $hex, got $digest)"
+        }
+        // Checksum cocok = byte terbit terbukti sesuai yang dimaksud
+        // penulis checksum — klaim Content-Length yang basi bukan masalah
+        // lagi, jadi peringatan overrun #1629 dicabut bila error saat ini
+        // memang peringatan itu (error lain tak disentuh).
+        updateItem(itemId) {
+            if (it.error?.startsWith(SIZE_OVERRUN_WARNING_PREFIX) == true) it.copy(error = null) else it
         }
         // MD5/SHA-1 rentan collision (issue #1605): cocoknya bukan bukti
         // integritas — ketidakcocokan di atas tetap menggagalkan unduhan,
@@ -5583,6 +5605,25 @@ internal fun refreshedGlobalThrottle(itemLimitKbps: Int, globalLimitKbps: Int): 
  *  Murni agar bisa di-unit-test. */
 internal fun isStorageAlmostFull(freeBytes: Long?, minFreeBytes: Long): Boolean =
     freeBytes != null && freeBytes < minFreeBytes
+
+/** Awalan peringatan overrun ukuran (issue #1629) — dipakai
+ *  verifyChecksum untuk mencabut peringatan hanya bila error saat ini
+ *  memang peringatan itu. */
+internal const val SIZE_OVERRUN_WARNING_PREFIX = "Warning: received "
+
+/** Peringatan overrun ukuran untuk pengguna (issue #1629): bila byte yang
+ *  diterima melebihi klaim Content-Length, kembalikan kalimat peringatan;
+ *  bila tidak (pas / kurang / total tak dikenal), null. Underrun bukan
+ *  peringatan — ia digagalkan langsung oleh verifySize. Murni agar bisa
+ *  di-unit-test. */
+internal fun sizeOverrunWarning(downloaded: Long, total: Long): String? =
+    if (total > 0 && downloaded > total) {
+        SIZE_OVERRUN_WARNING_PREFIX +
+            "${Formats.bytes(downloaded)}, server claimed ${Formats.bytes(total)} — " +
+            "kept without checksum verification"
+    } else {
+        null
+    }
 
 /** Siklus jeda-jaringan berikutnya (issue #1613): jeda yang datang
  *  sesudah progres nyata (byte bertambah sejak jeda terakhir) membuka
