@@ -628,7 +628,13 @@ object SocialMediaExtractor {
             val pageCookies = httpResult?.cookies.orEmpty()
             val pageHtml = httpResult?.body
             if (pageHtml != null && pageHtml.length > 1000) {
-                val displayUrls = extractAllDisplayUrlsFromPage(pageHtml)
+                // Konteks post pada halaman utama (bila ter-parse) menjadi
+                // daftar putih ID berkas untuk pindai di bawah (issue
+                // #1568): foto scontent milik kiriman lain yang kebetulan
+                // ada di halaman yang sama tak lagi teratribusi ke post ini.
+                val contextIds = extractContextJson(pageHtml)
+                    ?.let { igContextFileIds(it) }.orEmpty()
+                val displayUrls = extractAllDisplayUrlsFromPage(pageHtml, contextIds)
                 displayUrls.forEachIndexed { idx, imgUrl ->
                     options.add(Result(imgUrl, "Instagram_${shortcode}_${idx+1}.jpg",
                         "Instagram $shortcode", "Photo ${idx+1}", "image/jpeg", cookies = pageCookies))
@@ -662,7 +668,35 @@ object SocialMediaExtractor {
         return options
     }
 
-    private fun extractAllDisplayUrlsFromPage(html: String): List<String> {
+    /** ID berkas milik post dari objek media contextJSON (issue #1568):
+     *  display_url/video_url media utama + semua node sidecar, dipetakan
+     *  lewat pola ID yang sama seperti dedup pindai halaman. Murni. */
+    internal fun igContextFileIds(media: JSONObject): Set<String> {
+        val urls = mutableListOf<String>()
+        fun collect(obj: JSONObject?) {
+            if (obj == null) return
+            obj.optString("display_url").takeIf { it.isNotEmpty() }?.let { urls.add(it) }
+            obj.optString("video_url").takeIf { it.isNotEmpty() }?.let { urls.add(it) }
+        }
+        collect(media)
+        val edges = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
+        if (edges != null) {
+            for (i in 0 until edges.length()) {
+                collect(edges.optJSONObject(i)?.optJSONObject("node"))
+            }
+        }
+        val ids = mutableSetOf<String>()
+        for (u in urls) {
+            IG_FILE_ID_RE.find(u)?.groupValues?.get(1)?.let { ids.add(it) }
+        }
+        return ids
+    }
+
+    // internal agar bisa di-unit-test (issue #1568).
+    internal fun extractAllDisplayUrlsFromPage(
+        html: String,
+        onlyFileIds: Set<String> = emptySet()
+    ): List<String> {
         // Semua URL gambar dari CDN Instagram (scontent*.cdninstagram.com).
         // Path CDN bervariasi (t39.30808-6, t51.82787-15, t51.82787-19, dst),
         // jadi jangan dikunci ke satu pola path. Buang profil pic (t51.2885-*),
@@ -697,7 +731,18 @@ object SocialMediaExtractor {
             val fid = idRegex.find(url)?.groupValues?.get(1) ?: url
             byFileId[fid] = pickIgVariant(byFileId[fid], url)
         }
-        return byFileId.values.take(20).toList()
+        val all = byFileId.values.take(20).toList()
+        // Pembatasan atribusi (issue #1568): bila ID milik post dari
+        // konteks tersedia dan beririsan dengan hasil pindai, hanya ID
+        // itu yang menjadi opsi — foto kiriman terkait/pratinjau lain
+        // di halaman yang sama gugur. Irisan kosong berarti bentuk ID
+        // konteks tak sejajar pindai; daftar penuh dipertahankan agar
+        // strategi cadangan ini tak patah.
+        if (onlyFileIds.isEmpty()) return all
+        val restricted = byFileId.entries
+            .filter { it.key in onlyFileIds }
+            .map { it.value }
+        return if (restricted.isNotEmpty()) restricted.take(20) else all
     }
 
     /** Luas varian foto Instagram dari penanda sNNNxNNN (issue #1414);

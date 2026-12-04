@@ -756,6 +756,45 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `igContextFileIds - kumpulkan ID media utama dan sidecar`() {
+        // Issue #1568: ekspektasi dibuktikan port-1568.py (port 1:1).
+        val media = org.json.JSONObject(
+            """{"display_url":"https://scontent.cdninstagram.com/v/t51.82787-15/111_222_333_n.jpg",""" +
+                """"edge_sidecar_to_children":{"edges":[""" +
+                """{"node":{"display_url":"https://scontent.cdninstagram.com/v/t51.82787-15/444_555_666_n.jpg"}},""" +
+                """{"node":{"video_url":"https://scontent.cdninstagram.com/v/t50.2886-16/777_888_999_n.mp4",""" +
+                """"display_url":"https://scontent.cdninstagram.com/v/t51.82787-15/777_888_999_n.jpg"}}]}}"""
+        )
+        assertEquals(
+            setOf("111_222_333", "444_555_666", "777_888_999"),
+            SocialMediaExtractor.igContextFileIds(media)
+        )
+    }
+
+    @Test
+    fun `extractAllDisplayUrlsFromPage - dibatasi ID konteks post`() {
+        // Issue #1568: ekspektasi dibuktikan port-1568.py (port 1:1).
+        val a = "https://scontent.cdninstagram.com/v/t51.82787-15/111_222_333_n.jpg"
+        val b = "https://scontent.cdninstagram.com/v/t51.82787-15/444_555_666_n.jpg"
+        val asing = "https://scontent.cdninstagram.com/v/t51.82787-15/999_000_111_n.jpg"
+        val html = "x \"$a\" y \"$asing\" z \"$b\" w"
+        // Tanpa konteks: semua URL halaman (perilaku lama).
+        assertEquals(listOf(a, asing, b), SocialMediaExtractor.extractAllDisplayUrlsFromPage(html))
+        // Dengan konteks post: foto milik kiriman lain gugur.
+        assertEquals(
+            listOf(a, b),
+            SocialMediaExtractor.extractAllDisplayUrlsFromPage(
+                html, setOf("111_222_333", "444_555_666")
+            )
+        )
+        // Irisan kosong (bentuk ID tak sejajar): daftar penuh dipertahankan.
+        assertEquals(
+            listOf(a, asing, b),
+            SocialMediaExtractor.extractAllDisplayUrlsFromPage(html, setOf("000_000_000"))
+        )
+    }
+
+    @Test
     fun `scanEscapedJsString - berhenti di kutip tak ter-escape`() {
         // Bentuk format 2: contextJSON = "{...JSON ter-escape...}".
         // Ekspektasi dibuktikan port 1:1 sebelum uji ditulis.
