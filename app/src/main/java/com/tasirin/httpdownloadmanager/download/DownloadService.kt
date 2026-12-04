@@ -329,6 +329,14 @@ class DownloadService : Service() {
         // start berikutnya, sama seperti jalur proses mati mendadak.
         runCatching { App.engine.pauseAll(keepAutoResume = true) }
         App.stopHttpServer()
+        // Pasang latch berhenti di dalam gerbang yang sama seperti
+        // stopSelfIfNoWork (issue #1562): tanpa ini kolektor items
+        // yang masih hidup sampai onDestroy bisa menilai ulang dari
+        // emisi pauseAll di atas dan memposting ulang notifikasi
+        // sesudah foreground dicabut di bawah. Latch membuat penilai
+        // berikutnya berhenti total; start baru tetap meresetnya
+        // lewat onStartCommand (#1515).
+        synchronized(stopDecisionGuard) { stopSelfDone = true }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }
