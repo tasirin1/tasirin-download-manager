@@ -812,10 +812,22 @@ class DownloadEngine(appContext: Context) {
     fun clearFailed() {
         // Hanya membersihkan daftar item gagal; file parsial ikut dibersihkan.
         // CANCELLED ikut (issue #556): sejajar grup seksi "Failed".
-        val failed = _items.value.filter {
-            it.state == DownloadState.FAILED || it.state == DownloadState.CANCELLED
+        // Efek samping (cancel job, disconnect, hapus partial) HANYA untuk
+        // item yang benar-benar terhapus (issue #1617): dulu semuanya
+        // berjalan dari snapshot — item FAILED yang di-resume (→ PENDING
+        // → DOWNLOADING, job baru berjalan) di antara snapshot dan
+        // forEach/deleteFiles kehilangan job barunya, koneksinya diputus,
+        // DAN partialnya dihapus di tengah unduhan berjalan. Kini daftar
+        // yang terhapus diputuskan atomik di dalam updateTransformed
+        // (pola #220), baru efek samping berjalan untuk daftar itu.
+        // Seleksi + penghapusan memakai satu predikat yang sama sehingga
+        // keduanya tak bisa meleset lagi (pelajaran #566).
+        val removed = mutableListOf<DownloadItem>()
+        updateTransformed { daftar ->
+            removed.addAll(daftar.filter { isClearFailedState(it.state) })
+            daftar.filterNot { isClearFailedState(it.state) }
         }
-        failed.forEach { item ->
+        removed.forEach { item ->
             retryAttempts.remove(item.id)
             pendingRetryTokens.remove(item.id)
             originalSocialUrls.remove(item.id)
@@ -828,24 +840,18 @@ class DownloadEngine(appContext: Context) {
         }
         // Batch delete: varian massal FileSaver — satu listing folder
         // bersama untuk semua item (issue #1452), bukan satu per item.
-        fileSaver.deleteFiles(failed)
-        // Transformasi sejajar seleksi di atas (issue #566): dulu hanya
-        // FAILED yang terhapus dari daftar, sehingga item CANCELLED
-        // tertinggal selamanya padahal berkas parsialnya sudah dibersihkan.
-        updateTransformed { daftar ->
-            daftar.filterNot {
-                it.state == DownloadState.FAILED || it.state == DownloadState.CANCELLED
-            }
-        }
+        fileSaver.deleteFiles(removed)
         // Penerus monitor yang ikut terhapus massal (issue #530):
         // hidupkan lagi pemantauan pendahulunya, sama seperti
         // cancel/remove per item (#520) — membersihkan daftar gagal
         // tidak boleh membuang langganan pemantauan diam-diam.
         // Helper menghormati tanda sentuhan pengguna #521/#528.
-        failed.forEach { hidupkanLagiMonitorPendahulu(it) }
+        // Hanya untuk yang benar-benar terhapus: penerus yang sempat
+        // di-resume masih hidup dan mengurus pendahulunya sendiri.
+        removed.forEach { hidupkanLagiMonitorPendahulu(it) }
         // scheduleSave sudah terjadi di dalam updateTransformed (#1489).
         // flushSave hanya bila benar-benar ada transisi (issue #1558).
-        if (failed.isNotEmpty()) flushSave()
+        if (removed.isNotEmpty()) flushSave()
         if (_items.value.isEmpty() && loadGate.isCompleted) repository.clearAll()
     }
 
@@ -5333,6 +5339,15 @@ internal fun isResumableState(state: DownloadState, hasActiveJob: Boolean): Bool
  *  bukan lewat cancel yang memakai snapshot basi untuk deleteFiles. */
 internal fun isCancellableState(state: DownloadState): Boolean =
     state != DownloadState.COMPLETED
+
+/** Status yang dibersihkan clearFailed (issue #1617): FAILED + CANCELLED
+ *  (sejajar grup seksi "Failed", #556). COMPLETED tak ikut — itu urusan
+ *  clearCompleted; status lain (PENDING/DOWNLOADING/PAUSED) adalah item
+ *  yang sempat di-resume sesudah snapshot dan wajib dipertahankan
+ *  beserta job + partialnya. Satu predikat untuk seleksi DAN penghapusan
+ *  supaya keduanya tak bisa meleset lagi (pelajaran #566). */
+internal fun isClearFailedState(state: DownloadState): Boolean =
+    state == DownloadState.FAILED || state == DownloadState.CANCELLED
 
 /** True bila pesan galat menunjuk kegagalan fase CONNECT (host tak
  *  terjangkau sama sekali) — gerbang pindah mirror (issue #1614).
