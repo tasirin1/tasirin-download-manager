@@ -228,6 +228,13 @@ internal fun copyUploadBody(session: NanoHTTPD.IHTTPSession, length: Long, out: 
         }
         return
     }
+    // Batas ditegakkan di sini juga (issue #1591): dulu hanya cabang
+    // length <= 0 yang memeriksa MAX_UPLOAD_BYTES, sedangkan cabang ini
+    // menulis length byte apa pun yang diminta — pemanggil baru yang lupa
+    // memvalidasi bisa memenuhi disk. Tolak sebelum satu byte pun dibaca;
+    // pemanggil hari ini sudah memvalidasi, jadi ini pertahanan lapis
+    // kedua (laten).
+    if (length > MAX_UPLOAD_BYTES) throw BodyTooLargeException()
     var remaining = length
     var zeroStreak = 0
     while (remaining > 0) {

@@ -40,6 +40,29 @@ class HttpBodyTest {
     }
 
     @Test
+    fun `copyUploadBody menolak length di atas batas sebelum membaca`() {
+        // Issue #1591: cabang length > 0 dulu menulis length byte apa
+        // pun — batas 2 GB hanya ditegakkan cabang chunked/EOF dan
+        // pemanggil. Kini helper sendiri yang menolak.
+        val out = java.io.ByteArrayOutputStream()
+        val s = FakeSession(mapOf("content-length" to "5"), "HELLO".toByteArray())
+        try {
+            copyUploadBody(s, 2L * 1024 * 1024 * 1024 + 1, out)
+            throw AssertionError("harusnya BodyTooLargeException")
+        } catch (_: BodyTooLargeException) {
+            // diharapkan
+        }
+        assertEquals(0, out.size())
+        assertEquals(5, s.input.available()) // tak satu byte pun dibaca
+        // Perilaku normal kedua cabang tetap jalan.
+        copyUploadBody(FakeSession(mapOf("content-length" to "5"), "HELLO".toByteArray()), 5, out)
+        assertEquals("HELLO", out.toString(Charsets.UTF_8))
+        val out2 = java.io.ByteArrayOutputStream()
+        copyUploadBody(FakeSession(emptyMap(), "HE".toByteArray()), 0, out2)
+        assertEquals("HE", out2.toString(Charsets.UTF_8))
+    }
+
+    @Test
     fun `drainBody menolak content-length negatif`() {
         // Issue #1590: CL -5 bukan "sudah terdrain" — byte body masih ada
         // di stream dan akan dibaca sebagai request berikutnya bila
