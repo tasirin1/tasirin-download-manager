@@ -23,7 +23,7 @@ class DownloadRepository(context: Context) {
     private val credCache = Collections.synchronizedMap(HashMap<String, Quad>())
 
     // True bila load terakhir terdegradasi (blob ada tapi tak terbaca):
-    // save kosong diblokir agar tak menimpa blob mentah secara permanen.
+    // SEMUA save diblokir agar tak menimpa blob mentah secara permanen.
     @Volatile private var degradedLoad = false
     // Kredensial terenkripsi apa adanya per id, untuk memulihkan field yang
     // gagal di-decrypt (keystore invalid) agar save tak menimpa permanen "".
@@ -186,11 +186,15 @@ class DownloadRepository(context: Context) {
 
     @Synchronized
     private fun preparePersist(items: List<DownloadItem>, userCleared: Boolean): PreparedSave? {
-        // Load terdegradasi + daftar kosong = blob corrupt, bukan antrean
-        // kosong sungguhan: jangan timpa blob mentah (forensik + pemulihan).
-        // Pengecualian: penghapusan eksplisit pengguna (niat jelas) agar
-        // blob korup tak menetap selamanya dan tak bisa pulih via clear.
-        if (shouldBlockEmptySave(items.isEmpty(), degradedLoad, userCleared)) return null
+        // Load terdegradasi = blob corrupt, bukan antrean kosong sungguhan:
+        // BLOKIR SEMUA save (issue #1610) — bukan hanya yang kosong.
+        // Dulu hanya save kosong yang ditolak, sehingga save non-empty
+        // pertama sesudah load terdegradasi (mis. satu unduhan baru di
+        // jendela muat awal) menimpa blob mentah dan menghapus seluruh
+        // antrean lama permanen, lalu mematikan flag degraded selamanya.
+        // Blob mentah dipertahankan untuk forensik + pemulihan sampai
+        // penghapusan eksplisit pengguna (niat jelas, via clearAll).
+        if (shouldBlockDegradedSave(degradedLoad, userCleared)) return null
         val encItems = items.map { item ->
             val stored = storedCreds[item.id]
             if (stored != null && (shouldRestoreStored(item.username, stored.first) ||
@@ -307,10 +311,11 @@ class DownloadRepository(context: Context) {
 internal fun shouldRestoreStored(currentPlain: String, storedEnc: String?): Boolean =
     currentPlain.isEmpty() && !storedEnc.isNullOrEmpty()
 
-/** Tulis daftar kosong diblokir bila load terakhir terdegradasi (blob
- *  korup), kecuali penghapusan eksplisit pengguna. Murni agar bisa diuji. */
-internal fun shouldBlockEmptySave(itemsEmpty: Boolean, degraded: Boolean, userCleared: Boolean): Boolean =
-    itemsEmpty && degraded && !userCleared
+/** Tulis apa pun diblokir bila load terakhir terdegradasi (blob korup),
+ *  kecuali penghapusan eksplisit pengguna (issue #1610). Murni agar bisa
+ *  diuji. */
+internal fun shouldBlockDegradedSave(degraded: Boolean, userCleared: Boolean): Boolean =
+    degraded && !userCleared
 
 /** Sumber progres saat load (issue #1433): berkas progres baru selalu
  *  menang; warisan di berkas antrean lama hanya dipakai (dan dimigrasi)

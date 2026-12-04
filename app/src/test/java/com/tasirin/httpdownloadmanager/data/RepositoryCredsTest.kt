@@ -14,20 +14,21 @@ class RepositoryCredsTest {
     }
 
     @Test
-    fun `kosong terdegradasi tanpa clear - blokir tulis`() {
-        assertTrue(shouldBlockEmptySave(true, true, false))
+    fun `terdegradasi tanpa clear - blokir tulis apa pun`() {
+        // Issue #1610: dulu hanya save kosong yang diblokir — save
+        // non-empty pertama menimpa blob mentah dan menghapus antrean.
+        assertTrue(shouldBlockDegradedSave(true, false))
     }
 
     @Test
-    fun `kosong terdegradasi via clear eksplisit - tulis`() {
-        assertFalse(shouldBlockEmptySave(true, true, true))
+    fun `terdegradasi via clear eksplisit - tulis`() {
+        assertFalse(shouldBlockDegradedSave(true, true))
     }
 
     @Test
-    fun `kosong sehat atau isi - tulis`() {
-        assertFalse(shouldBlockEmptySave(true, false, false))
-        assertFalse(shouldBlockEmptySave(false, true, false))
-        assertFalse(shouldBlockEmptySave(false, false, false))
+    fun `sehat - tulis`() {
+        assertFalse(shouldBlockDegradedSave(false, false))
+        assertFalse(shouldBlockDegradedSave(false, true))
     }
 
     @Test
