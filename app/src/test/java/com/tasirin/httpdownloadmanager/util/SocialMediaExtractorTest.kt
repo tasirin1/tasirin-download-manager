@@ -127,9 +127,13 @@ class SocialMediaExtractorTest {
 
     @Test
     fun `parseXnxxPage - prefix XNXX dan suffix judul`() {
+        // Host CDN asli tak dipakai: vonis guard isBlockedRedirectHost
+        // tergantung DNS resolver (domain dewasa disinkhole ke loopback);
+        // cdn.example.com tak kena sinkhole itu sehingga deterministik.
+        // Tes ini menguji judul/prefix, bukan host.
         val html = "<html><head><title>Great video - XNXX.COM</title></head><body>" +
-            "<script>html5player.setVideoUrlHigh('https://cdn.xnxx-cdn.com/high.mp4');" +
-            "html5player.setVideoUrlLow('https://cdn.xnxx-cdn.com/low.mp4');</script></body></html>"
+            "<script>html5player.setVideoUrlHigh('https://cdn.example.com/high.mp4');" +
+            "html5player.setVideoUrlLow('https://cdn.example.com/low.mp4');</script></body></html>"
         val opts = SocialMediaExtractor.parseXnxxPage(html)
         assertEquals(2, opts.size)
         assertEquals("Great video", opts[0].title)
@@ -155,9 +159,11 @@ class SocialMediaExtractorTest {
 
     @Test
     fun `parseXVideosPage - fallback og video`() {
+        // Host CDN asli diganti cdn.example.com (alasan sama seperti tes
+        // XNXX di atas); tes ini menguji jalur fallback og:video, bukan host.
         val html = "<html><head>" +
             "<meta property=\"og:title\" content=\"OG Title\"/>" +
-            "<meta property=\"og:video\" content=\"https://cdn.xvideos-cdn.com/og.mp4\"/>" +
+            "<meta property=\"og:video\" content=\"https://cdn.example.com/og.mp4\"/>" +
             "</head><body>watch</body></html>"
         val opts = SocialMediaExtractor.parseXVideosPage(html)
         assertEquals(1, opts.size)
@@ -458,10 +464,10 @@ class SocialMediaExtractorTest {
     fun `parseEpisodeLinks - host asing dibuang bila ada jangkar halaman`() {
         // Issue #1567: excludeUrl adalah URL halaman sumber; episode
         // /watch/ dari host lain tak boleh lolos, subdomain jangkar boleh.
-        val json = "[{\\\"url\\\":\\\"https://$hhDomain/watch/ep-2/\\\",\\\"title\\\":\\\"Ep 2\\\"}," +
-            "{\\\"url\\\":\\\"https://evil.example/watch/ep-9/\\\",\\\"title\\\":\\\"Asing\\\"}," +
-            "{\\\"url\\\":\\\"https://cdn.$hhDomain/watch/ep-3/\\\",\\\"title\\\":\\\"Ep 3\\\"}," +
-            "{\\\"url\\\":\\\"https://$hhDomain.evil.example/watch/ep-4/\\\",\\\"title\\\":\\\"Mirip\\\"}]"
+        val json = "[{\"url\":\"https://$hhDomain/watch/ep-2/\",\"title\":\"Ep 2\"}," +
+            "{\"url\":\"https://evil.example/watch/ep-9/\",\"title\":\"Asing\"}," +
+            "{\"url\":\"https://cdn.$hhDomain/watch/ep-3/\",\"title\":\"Ep 3\"}," +
+            "{\"url\":\"https://$hhDomain.evil.example/watch/ep-4/\",\"title\":\"Mirip\"}]"
         val eps = SocialMediaExtractor.parseEpisodeLinks(json, "https://$hhDomain/watch/ep-1/")
         assertEquals(2, eps.size)
         assertEquals("https://$hhDomain/watch/ep-2/", eps[0].url)
