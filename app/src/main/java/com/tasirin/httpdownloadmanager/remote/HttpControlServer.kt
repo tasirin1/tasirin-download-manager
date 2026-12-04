@@ -59,12 +59,19 @@ import java.util.zip.ZipOutputStream
 import java.net.NetworkInterface
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.Collections
 
 class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort(appContext)) {
     // Object ini hidup seumur proses (disimpan statis di App.httpServer):
     // simpan Application context saja, jangan pernah Activity (anti-leak).
     @SuppressLint("StaticFieldLeak")
     private val context: Context = appContext.applicationContext
+
+    // Runner HTTP berbatas koneksi global (issue #1563): dipasang
+    // sekali saat konstruksi, sebelum start() mana pun.
+    init {
+        setAsyncRunner(BoundedHttpRunner())
+    }
 
     @Volatile
     var lastError: String? = null
@@ -200,6 +207,50 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         synchronized(lifecycleLock) {
             if (statPoolEnabled && statPool.isShutdown) statPool = newStatPool()
             return statPool
+        }
+    }
+
+    /** Pool pekerja HTTP global (issue #1563): thread tetap + antrean
+     *  terbatas. Tak pernah di-shutdown (preseden probeExecutor) agar
+     *  stop/start pada instance yang sama tetap aman — closeAll pada
+     *  runner hanya menutup handler yang sedang berjalan. */
+    private val httpWorkerPool = ThreadPoolExecutor(
+        HTTP_WORKER_THREADS, HTTP_WORKER_THREADS,
+        0L, TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue(HTTP_WORKER_QUEUE_MAX),
+        { r -> Thread(r, "http-worker").apply { isDaemon = true } }
+    )
+
+    /** AsyncRunner NanoHTTPD berbatas koneksi (issue #1563): runner
+     *  bawaan membuat thread baru per koneksi tanpa batas, jadi banjir
+     *  koneksi dari LAN bisa menguras thread + memori HP kelas bawah.
+     *  Runner ini mencatat tiap ClientHandler selama hidupnya (untuk
+     *  closeAll saat stop, meniru DefaultAsyncRunner) dan menjalankannya
+     *  di pool terbatas; submit yang ditolak (pool + antrean penuh)
+     *  menutup handler agar soket koneksi berlebih langsung lepas. */
+    private inner class BoundedHttpRunner : NanoHTTPD.AsyncRunner {
+        private val running =
+            Collections.synchronizedList(mutableListOf<NanoHTTPD.ClientHandler>())
+
+        override fun exec(clientHandler: NanoHTTPD.ClientHandler) {
+            running.add(clientHandler)
+            try {
+                httpWorkerPool.execute(clientHandler)
+            } catch (e: RejectedExecutionException) {
+                running.remove(clientHandler)
+                runCatching { clientHandler.close() }
+            }
+        }
+
+        override fun closed(clientHandler: NanoHTTPD.ClientHandler) {
+            running.remove(clientHandler)
+        }
+
+        override fun closeAll() {
+            // Salin dulu: closed() mengubah daftar selama iterasi.
+            for (handler in ArrayList(running)) {
+                runCatching { handler.close() }
+            }
         }
     }
     private var cachedHtml: String? = null
@@ -4918,6 +4969,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         private const val SERVER_IO_BUF = 64 * 1024
         private val LOG_SANITIZE_RE = Regex("[\r\n\t]+")
         private const val SERVER_SOCKET_TIMEOUT_MS = 60_000
+        /** Batas pekerja HTTP (issue #1563): 32 pekerja + antrean 32
+         *  jauh di atas kebutuhan remote satu pengguna (browser ±6
+         *  koneksi + SSE + streaming Range), dan menjadi plafon keras
+         *  jumlah thread/koneksi yang bisa ditahan satu server. */
+        private const val HTTP_WORKER_THREADS = 32
+        private const val HTTP_WORKER_QUEUE_MAX = 32
         private const val FS_PREFIX = "f:"
         private const val MS_PREFIX = "m:"
         private const val MAX_UPLOAD_BYTES = 2L * 1024 * 1024 * 1024
