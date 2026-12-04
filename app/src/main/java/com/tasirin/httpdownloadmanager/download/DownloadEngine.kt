@@ -2410,18 +2410,6 @@ class DownloadEngine(appContext: Context) {
             message.contains("stalled (zero reads)", ignoreCase = true)
     }
 
-    private fun isConnectError(message: String?): Boolean {
-        if (message.isNullOrEmpty()) return false
-        return message.contains("failed to connect", ignoreCase = true) ||
-            message.contains("unable to resolve host", ignoreCase = true) ||
-            message.contains("unknownhost", ignoreCase = true) ||
-            message.contains("connect timed out", ignoreCase = true) ||
-            message.contains("connection refused", ignoreCase = true) ||
-            message.contains("network is unreachable", ignoreCase = true) ||
-            message.contains("timeout", ignoreCase = true)
-    }
-
-
     private fun isNetworkError(message: String?): Boolean {
         if (message.isNullOrBlank()) return false
         // Veto refused (issue #988): pesan refused sungguhan di
@@ -5268,6 +5256,29 @@ internal fun isTailIncompleteError(message: String?): Boolean {
  *  sama diunduh ulang tiap siklus) menaikkan hitungan. */
 internal fun nextNetworkPauseCycles(bytesNow: Long, bytesAtLastPause: Long, cyclesSoFar: Int): Int =
     if (bytesNow > bytesAtLastPause) 1 else cyclesSoFar + 1
+
+/** True bila pesan galat menunjuk kegagalan fase CONNECT (host tak
+ *  terjangkau sama sekali) — gerbang pindah mirror (issue #1614).
+ *  Hanya frasa fase-connect yang dipercaya: substring telanjang
+ *  "timeout" DILARANG di sini karena di Android HttpURLConnection
+ *  (okio) melempar read-timeout di TENGAH unduhan sebagai
+ *  SocketTimeoutException("timeout") — pesan yang sama persis dengan
+ *  connect-timeout, sehingga tak bisa dibedakan lewat pesan. Read
+ *  timeout adalah host yang sehat + partial yang resume-able: ia harus
+ *  lewat cabang retry biasa (URL sama, lanjutkan partial), bukan
+ *  membakar mirror + membuang puluhan MB partial. Frasa "connection
+ *  timed out" (ETIMEDOUT saat connect) tetap diterima — berbeda dari
+ *  "Read timed out". Murni agar bisa di-unit-test. */
+internal fun isConnectError(message: String?): Boolean {
+    if (message.isNullOrEmpty()) return false
+    return message.contains("failed to connect", ignoreCase = true) ||
+        message.contains("unable to resolve host", ignoreCase = true) ||
+        message.contains("unknownhost", ignoreCase = true) ||
+        message.contains("connect timed out", ignoreCase = true) ||
+        message.contains("connection timed out", ignoreCase = true) ||
+        message.contains("connection refused", ignoreCase = true) ||
+        message.contains("network is unreachable", ignoreCase = true)
+}
 
 /** Ukuran file hasil re-extract wajib sama dengan file lama agar resume segmen
  *  tidak korup; freshTotal <= 0 = server tak memberi tahu (izinkan resume
