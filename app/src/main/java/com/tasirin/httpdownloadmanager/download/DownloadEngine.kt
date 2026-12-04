@@ -788,7 +788,7 @@ class DownloadEngine(appContext: Context) {
         // Wajib menunggu loadGate (#261): sebelum muatan awal terpasang,
         // daftar yang kosong belum tentu antrean memang kosong — clearAll
         // di jendela itu menimpa blob antrean tersimpan yang belum dibaca.
-        if (_items.value.isEmpty() && loadGate.isCompleted) repository.clearAll()
+        if (shouldWipeBlobAfterClear(1, _items.value.size, loadGate.isCompleted)) repository.clearAll()
         return true
     }
 
@@ -813,7 +813,12 @@ class DownloadEngine(appContext: Context) {
         // scheduleSave sudah terjadi di dalam updateTransformed (#1489).
         // flushSave hanya bila benar-benar ada transisi (issue #1558).
         if (removed.isNotEmpty()) flushSave()
-        if (_items.value.isEmpty() && loadGate.isCompleted) repository.clearAll()
+        // Tap no-op tak boleh menimpa blob (issue #1673): dulu clearAll
+        // jalan walau removed kosong — blob korup yang membuat daftar
+        // tampak kosong terhapus permanen oleh ketukan "bersihkan" yang
+        // secara semantik tak menghapus apa pun. Hanya penghapusan
+        // nyata yang boleh menyatakan antrean kosong.
+        if (shouldWipeBlobAfterClear(removed.size, _items.value.size, loadGate.isCompleted)) repository.clearAll()
     }
 
     fun clearFailed() {
@@ -859,7 +864,9 @@ class DownloadEngine(appContext: Context) {
         // scheduleSave sudah terjadi di dalam updateTransformed (#1489).
         // flushSave hanya bila benar-benar ada transisi (issue #1558).
         if (removed.isNotEmpty()) flushSave()
-        if (_items.value.isEmpty() && loadGate.isCompleted) repository.clearAll()
+        // Sama seperti clearCompleted (issue #1673): tap no-op tak boleh
+        // menimpa blob korup yang membuat daftar tampak kosong.
+        if (shouldWipeBlobAfterClear(removed.size, _items.value.size, loadGate.isCompleted)) repository.clearAll()
     }
 
     fun importStream(
@@ -5328,6 +5335,16 @@ class DownloadEngine(appContext: Context) {
  *  melebihi ujung yang diminta. Murni agar bisa di-unit-test. */
 internal fun isSegmentEndAllowed(returnedEnd: Long?, requestedEnd: Long): Boolean =
     returnedEnd == null || returnedEnd <= requestedEnd
+
+/** True bila penghapusan massal/per-item boleh menyatakan antrean kosong
+ *  dengan menimpa blob via clearAll (issue #1673): hanya bila ada yang
+ *  benar-benar terhapus, daftar kini kosong, DAN muatan awal selesai.
+ *  Tap "bersihkan" yang no-op (removed = 0) tak boleh menimpa blob —
+ *  daftar yang tampak kosong bisa jadi blob korup (degraded), dan
+ *  clearAll akan menghapus satu-satunya salinan blob itu selamanya.
+ *  Murni agar bisa di-unit-test. */
+internal fun shouldWipeBlobAfterClear(removed: Int, remaining: Int, loadComplete: Boolean): Boolean =
+    removed > 0 && remaining == 0 && loadComplete
 
 /** Porsi baca yang boleh ditulis ke file parsial segmen: tak pernah melebihi
  *  sisa budget Range. Nol/negatif berarti budget habis — pemanggil wajib gagal

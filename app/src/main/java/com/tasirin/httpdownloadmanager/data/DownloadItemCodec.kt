@@ -113,6 +113,27 @@ object DownloadItemCodec {
         return items
     }
 
+    /** Jumlah entri blob yang hilang saat decode: gagal parse ATAU id
+     *  duplikat (issue #1673). Dipakai load untuk menandai degradasi
+     *  SEBAGIAN — sebelumnya hanya kehilangan TOTAL yang terdeteksi
+     *  (`items.isEmpty() && arr.length() != 0`), sehingga satu entri
+     *  korup hilang diam-diam dan save berikutnya menimpa blob. Duplikat
+     *  ikut dihitung karena decode hanya mempertahankan entri pertama
+     *  per id (#942), jadi entri kedua juga data yang hilang. */
+    fun countDropped(arr: JSONArray): Int {
+        var dropped = 0
+        val seenIds = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            val item = parseItem(arr.optJSONObject(i))
+            if (item == null) {
+                dropped++
+                continue
+            }
+            if (!seenIds.add(item.id)) dropped++
+        }
+        return dropped
+    }
+
     private fun parseItem(o: JSONObject?, coerceActiveToPaused: Boolean): DownloadItem? {
         if (o == null) return null
         return runCatching {

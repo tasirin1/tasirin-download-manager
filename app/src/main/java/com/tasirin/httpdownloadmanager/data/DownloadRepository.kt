@@ -1,6 +1,7 @@
 package com.tasirin.httpdownloadmanager.data
 
 import android.content.Context
+import android.util.Log
 import androidx.core.content.edit
 import com.tasirin.httpdownloadmanager.util.Crypto
 import java.util.Collections
@@ -66,7 +67,22 @@ class DownloadRepository(context: Context) {
                 postBody = Crypto.decrypt(item.postBody)
             )
         } else emptyList()
-        degradedLoad = items.isEmpty() && (arr?.length() ?: -1) != 0
+        // Degradasi SEBAGIAN ikut memblokir save (issue #1673): dulu
+        // hanya kehilangan TOTAL yang terdeteksi (items kosong tapi blob
+        // tak kosong), sehingga satu entri korup hilang diam-diam dan
+        // save terjadwal berikutnya menimpa blob mentah. Entri yang
+        // hilang dicatat agar tak senyap — codec sendiri murni JVM
+        // tanpa logger, jadi pencatatan di sini.
+        val arrLen = arr?.length() ?: 0
+        val dropped = arr?.let { DownloadItemCodec.countDropped(it) } ?: 0
+        if (dropped > 0) {
+            Log.w(
+                "DownloadRepository",
+                "Degraded queue blob: $dropped of $arrLen entries " +
+                    "lost while decoding; saves blocked until explicit clear"
+            )
+        }
+        degradedLoad = dropped > 0 || (items.isEmpty() && (arr?.length() ?: -1) != 0)
         storedCreds.clear()
         if (arr != null) storedCreds.putAll(readStoredCreds(arr))
         weakStorageFound = storedCreds.values.any { q ->

@@ -263,6 +263,23 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `countDropped - entri korup dan duplikat dihitung, entri sehat nol`() {
+        // Issue #1673: penjaga degradasi sebagian — satu entri korup
+        // (tanpa url) + satu id duplikat dari tiga entri = 2 hilang.
+        val arr = org.json.JSONArray(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED"},""" +
+                """{"id":"2","fileName":"y","state":"PAUSED"},""" +
+                """{"id":"1","url":"https://a/z","fileName":"z","state":"PAUSED"}]"""
+        )
+        assertEquals(2, DownloadItemCodec.countDropped(arr))
+        val sehat = org.json.JSONArray(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED"}]"""
+        )
+        assertEquals(0, DownloadItemCodec.countDropped(sehat))
+        assertEquals(0, DownloadItemCodec.countDropped(org.json.JSONArray("[]")))
+    }
+
+    @Test
     fun `decode - rencana segmen partisi persis dipertahankan dan diurutkan`() {
         // Urutan blob terbalik pun diterima: validasi menilai himpunan,
         // hasil dikembalikan terurut menurut indeks.
