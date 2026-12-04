@@ -26,6 +26,25 @@ object CrashLog {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
     }
 
+    /** Offset awal jendela yang dipertahankan saat trim (issue #1733,
+     *  E22): cari newline pertama di jendela 100 KB terakhir, lalu
+     *  mulai sesudahnya supaya baris terpotong di awal tak tersisa
+     *  setengah. Tanpa newline di jendela: pertahankan SELURUH
+     *  jendela (0), bukan memangkas log jadi kosong. Murni agar bisa
+     *  di-unit-test. */
+    internal fun crashLogTrimStart(buf: ByteArray): Int {
+        var start = 0
+        while (start < buf.size && buf[start] != '\n'.code.toByte()) start++
+        return if (start < buf.size) start + 1 else 0
+    }
+
+    /** True bila berkas crash.log harus di-trim (issue #1733, E22):
+     *  ambang 1,5x plafon — ekspresi persis seperti di `append`,
+     *  supaya pemindahan ke fungsi murni tak mengubah ambang. Murni
+     *  agar bisa di-unit-test. */
+    internal fun shouldTrimCrashLog(lengthBytes: Long): Boolean =
+        lengthBytes > MAX_BYTES * 1.5
+
     fun append(context: Context, tag: String, t: Throwable) {
         synchronized(trimLock) {
             runCatching {
@@ -53,17 +72,13 @@ object CrashLog {
                 ).use { it.write(safeText) }
                 // Trim bila melebihi batas: baca dari akhir file (RandomAccessFile)
                 // supaya tidak perlu load seluruh file ke memori.
-                if (file.length() > MAX_BYTES * 1.5) {
+                if (shouldTrimCrashLog(file.length())) {
                     java.io.RandomAccessFile(file, "rw").use { raf ->
                         val len = raf.length()
                         val buf = ByteArray(MAX_BYTES)
                         raf.seek(len - MAX_BYTES)
                         raf.readFully(buf)
-                        var start = 0
-                        while (start < buf.size && buf[start] != '\n'.code.toByte()) start++
-                        // Tanpa newline di jendela 100KB: pertahankan seluruh
-                        // jendela, bukan memangkas log jadi kosong.
-                        if (start < buf.size) start++ else start = 0
+                        val start = crashLogTrimStart(buf)
                         val keep = buf.size - start
                         raf.setLength(keep.toLong())
                         raf.seek(0)

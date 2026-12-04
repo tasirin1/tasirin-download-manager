@@ -1,0 +1,56 @@
+package com.tasirin.httpdownloadmanager.util
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Pengunci trim crash.log (issue #1733, E22).
+ *
+ * `CrashLog.append` menulis tiap crash ke berkas 100 KB di folder data
+ * eksternal; tanpa trim, crash loop membanjiri storage. Logika trim
+ * (ambang + offset awal jendela) diekstrak jadi fungsi murni supaya
+ * bisa diuji unit — `append` sendiri butuh Context + File sehingga
+ * tak bisa diuji JVM tanpa Robolectric (yang tidak dipakai repo ini).
+ * Throttle crash serve per tanda tangan dikunci terpisah di
+ * `ServeCrashThrottleTest` (#1689); yang dikunci di sini adalah
+ * penjaga ukuran berkasnya.
+ */
+class CrashLogTrimTest {
+
+    @Test
+    fun `trim mulai sesudah newline pertama`() {
+        // "ab\ncd" -> mulai di 3 (sesudah \n), sisakan "cd".
+        assertEquals(3, CrashLog.crashLogTrimStart("ab\ncd".toByteArray()))
+        assertEquals(1, CrashLog.crashLogTrimStart("\nabcdef".toByteArray()))
+        // Newline pertama yang dipakai, bukan yang terakhir.
+        assertEquals(2, CrashLog.crashLogTrimStart("a\nb\nc".toByteArray()))
+    }
+
+    @Test
+    fun `tanpa newline seluruh jendela dipertahankan`() {
+        // Satu baris raksasa tanpa newline: memangkas jadi kosong
+        // justru menghapus satu-satunya bukti crash.
+        assertEquals(0, CrashLog.crashLogTrimStart("abcdef".toByteArray()))
+        assertEquals(0, CrashLog.crashLogTrimStart(ByteArray(0)))
+    }
+
+    @Test
+    fun `newline di byte terakhir berarti jendela habis`() {
+        // Perilaku saat ini (dipertahankan apa adanya): bila satu-satunya
+        // newline adalah byte terakhir jendela, tak ada sisa sesudahnya.
+        val buf = "abcdef\n".toByteArray()
+        assertEquals(buf.size, CrashLog.crashLogTrimStart(buf))
+    }
+
+    @Test
+    fun `ambang trim 150 ribu byte`() {
+        // MAX_BYTES 100_000 x 1,5: tepat di ambang belum di-trim.
+        assertFalse(CrashLog.shouldTrimCrashLog(0L))
+        assertFalse(CrashLog.shouldTrimCrashLog(100_000L))
+        assertFalse(CrashLog.shouldTrimCrashLog(150_000L))
+        assertTrue(CrashLog.shouldTrimCrashLog(150_001L))
+        assertTrue(CrashLog.shouldTrimCrashLog(1_000_000L))
+    }
+}
