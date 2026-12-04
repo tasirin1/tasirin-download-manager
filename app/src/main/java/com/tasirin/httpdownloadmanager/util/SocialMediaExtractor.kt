@@ -2061,8 +2061,14 @@ object SocialMediaExtractor {
         if (found.isEmpty()) {
             addCandidate(HH_TWITTER_STREAM_RE.find(html)?.groupValues?.getOrNull(1), 0)
         }
+        // Fallback generik (#1635): hanya jalan bila semua sumber
+        // terstruktur kosong — URL mp4 apa pun di HTML mentah (iklan,
+        // komentar, konten pihak ketiga) bisa masuk, jadi hasilnya
+        // TIDAK membawa cookie sesi.
+        var fromGenericFallback = false
         if (found.isEmpty()) {
             HH_GENERIC_MEDIA_RE.findAll(html).forEach { addCandidate(it.value, 0) }
+            fromGenericFallback = found.isNotEmpty()
         }
         // Kandidat manifes (m3u8) dibuang: aplikasi hanya mengunduh
         // yang ditawarkan hanya berkas MP4 progresif langsung.
@@ -2088,7 +2094,10 @@ object SocialMediaExtractor {
                 val n = (usedLabels[baseLabel] ?: 0) + 1
                 usedLabels[baseLabel] = n
                 val label = if (n > 1) "$baseLabel-$n" else baseLabel
-                Result(url, "Pornhub_${safeName}_${label}.mp4", title, label, MIME_MP4, cookies = cookies)
+                // Cookie sesi hanya untuk hasil terstruktur (#1635):
+                // kandidat fallback generik (iklan/pihak ketiga di HTML
+                // mentah) tak boleh menerima cookie sesi pengguna.
+                Result(url, "Pornhub_${safeName}_${label}.mp4", title, label, MIME_MP4, cookies = if (fromGenericFallback) "" else cookies)
             }
     }
 
@@ -2809,10 +2818,16 @@ object SocialMediaExtractor {
         // Cadangan: URL mp4 langsung yang diapit tanda kutip di halaman.
         // Hanya bila belum ada HD — temuan HD dari sini pun tak akan
         // menggeser HD regex yang sudah terkumpul lebih dulu.
+        // (#1635) URL dari pindai mentah ini tak membawa cookie sesi:
+        // sumbernya HTML mentah, bukan field media terstruktur situs —
+        // cookie sesi pengguna tak boleh terkirim ke host sebarang yang
+        // tertanam di halaman (iklan/komentar). URL yang sudah lebih
+        // dulu ditemukan lewat regex terstruktur tetap ber-cookie.
+        val genericUrls = mutableSetOf<String>()
         if (found.values.none { it == "HD" }) {
             extractFacebookMp4Urls(html).forEach { mediaUrl ->
                 val q = if (mediaUrl.contains("quality=hd") || mediaUrl.contains("_hd")) "HD" else "SD"
-                found.putIfAbsent(mediaUrl, q)
+                if (found.putIfAbsent(mediaUrl, q) == null) genericUrls.add(mediaUrl)
             }
         }
         // Nama berkas memuat label kualitas + penomoran tabrakan
@@ -2828,7 +2843,8 @@ object SocialMediaExtractor {
         }
         val names = numberFileNameCollisions(baseNames)
         return found.entries.mapIndexed { i, (mediaUrl, quality) ->
-            Result(mediaUrl, names[i], "Facebook $videoId", quality, MIME_MP4, cookies)
+            // Cookie sesi hanya untuk hasil terstruktur (#1635).
+            Result(mediaUrl, names[i], "Facebook $videoId", quality, MIME_MP4, if (mediaUrl in genericUrls) "" else cookies)
         }
     }
 

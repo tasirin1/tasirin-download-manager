@@ -1150,6 +1150,44 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `parsePornhubPage - fallback generik tak membawa cookie sesi`() {
+        // #1635: sumber terstruktur membawa cookie; fallback regex
+        // generik (iklan/pihak ketiga di HTML mentah) tidak.
+        val cookies = "session=abc123"
+        val structured = "<html><head><title>Clip - Pornhub.com</title></head><body><script>" +
+            "{\"mediaDefinitions\":[{\"videoUrl\":\"https://cdn.ph.com/a.mp4\",\"quality\":\"720\"}]}" +
+            "</script></body></html>"
+        val opts = SocialMediaExtractor.parsePornhubPage(structured, cookies)
+        assertEquals(1, opts.size)
+        assertEquals(cookies, opts[0].cookies)
+        // Hanya URL mp4 mentah di HTML (tanpa sumber terstruktur) = generik.
+        val generic = "<html><head><title>Clip - Pornhub.com</title></head><body>" +
+            "<p>Lihat iklan ini https://cdn.example.com/promo.mp4 menarik</p>" +
+            "</body></html>"
+        val gOpts = SocialMediaExtractor.parsePornhubPage(generic, cookies)
+        assertEquals(1, gOpts.size)
+        assertTrue(gOpts[0].directUrl.endsWith("promo.mp4"))
+        assertEquals("", gOpts[0].cookies)
+    }
+
+    @Test
+    fun `parseFacebookPage - fallback mp4 mentah tak membawa cookie sesi`() {
+        // #1635: URL dari pindai mentah (bukan field media terstruktur)
+        // tidak membawa cookie sesi.
+        val cookies = "c_user=1"
+        val generic = """{"data":"https://cdn.example.com/ad.mp4","pad":"${"x".repeat(200)}"}"""
+        val opts = SocialMediaExtractor.parseFacebookPage(generic, "123", cookies)
+        assertEquals(1, opts.size)
+        assertTrue(opts[0].directUrl.endsWith("ad.mp4"))
+        assertEquals("", opts[0].cookies)
+        // Hasil terstruktur tetap ber-cookie (kunci perilaku lama).
+        val structured = """{"video":{"browser_native_hd_url":"https:\/\/video-jkt-1.xx.fbcdn.net\/o1\/v\/t2\/hd.mp4"},"pad":"${"x".repeat(200)}"}"""
+        val sOpts = SocialMediaExtractor.parseFacebookPage(structured, "123", cookies)
+        assertEquals(1, sOpts.size)
+        assertEquals(cookies, sOpts[0].cookies)
+    }
+
+    @Test
     fun `numberFileNameCollisions - nama pertama utuh, tabrakan bernomor sebelum ekstensi`() {
         // Nilai harapan dibuktikan port Python 1:1
         // (audit-dm-r19/port_number_collisions.py, 11 kasus cocok).
