@@ -62,11 +62,15 @@ class LogActivity : AppCompatActivity() {
             logAutoScroll = checked
         }
         binding.logCopy.setOnClickListener {
-            val text = App.httpServer.snapshotLog()
-                .ifEmpty { getString(R.string.remote_log_empty) }
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("server log", text))
-            Toast.makeText(this, R.string.remote_log_copied, Toast.LENGTH_SHORT).show()
+            // Salin menaruh seluruh isi log ke clipboard sistem (bisa
+            // dibaca aplikasi foreground lain / tertempel tanpa sadar
+            // ke aplikasi lain) — minta konfirmasi dulu (issue #1666),
+            // sejajar konfirmasi ekspor #1657.
+            AlertDialog.Builder(this)
+                .setMessage(R.string.confirm_log_copy)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.remote_log_copy) { _, _ -> copyLogToClipboard() }
+                .show()
         }
         binding.logClear.setOnClickListener {
             App.httpServer.clearLog()
@@ -127,6 +131,17 @@ class LogActivity : AppCompatActivity() {
         // Hentikan polling saat layar log tidak terlihat (hemat CPU/baterai).
         binding.log.removeCallbacks(pollLog)
         super.onStop()
+    }
+
+    /** Salin isi log ke clipboard (issue #1666): snapshot diambil
+     *  saat konfirmasi, bukan saat ketuk — log terus bertambah dan
+     *  salinan harus yang terbaru. */
+    private fun copyLogToClipboard() {
+        val text = App.httpServer.snapshotLog()
+            .ifEmpty { getString(R.string.remote_log_empty) }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("server log", text))
+        Toast.makeText(this, R.string.remote_log_copied, Toast.LENGTH_SHORT).show()
     }
 
     /** Ekspor log error (crash + error server) ke file .txt di folder Download. */
