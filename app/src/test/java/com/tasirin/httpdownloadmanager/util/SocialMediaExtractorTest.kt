@@ -1365,6 +1365,20 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `mergeCookiesIntoHeaders - cookie WebExtract digabung saat submit (issue 1662)`() {
+        // Dialog pasca-#1662: kolom hanya menampilkan Referer, cookie
+        // sesi disimpan terpisah; submit menggabungkannya ke headers.
+        assertEquals("Referer: https://watch.example/v\nCookie: session=abc123",
+            SocialMediaExtractor.mergeCookiesIntoHeaders(
+                "Referer: https://watch.example/v", "session=abc123"))
+        // Gabung ganda (corong submit + cookie opsi sosial): pasangan
+        // yang sudah ada tak digandakan, nama baru opsi ditambahkan.
+        assertEquals("Referer: https://watch.example/v\nCookie: session=abc123; NID=xyz",
+            SocialMediaExtractor.mergeCookiesIntoHeaders(
+                "Referer: https://watch.example/v\nCookie: session=abc123", "NID=xyz"))
+    }
+
+    @Test
     fun `mergeCookiePairs - pasangan user menang, nama baru ditambahkan`() {
         assertEquals("session=U; NID=1",
             SocialMediaExtractor.mergeCookiePairs("session=U", "session=J; NID=1"))

@@ -643,6 +643,10 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // pilihan sosial hanya boleh dihormati submitDownload bila
         // pemiliknya sama dengan URL yang tertulis di field saat itu.
         var socialProbedUrl: String = ""
+        // Cookie sesi WebExtract untuk unduhan dialog ini (issue
+        // #1662): disimpan terpisah dari kolom headers agar tak
+        // tampil polos; digabung saat submit (lihat bawah).
+        var webExtractCookies: String = ""
         var socialJob: Job? = null
         var socialDebounce: Job? = null
         // Memo hasil probe per URL (issue #1473): URL yang sama dalam
@@ -1052,18 +1056,23 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                     val cookies = data?.getStringExtra(WebExtractActivity.EXTRA_COOKIES).orEmpty()
                     // Kredensial tontonan hanya ke host video yang sama
                     // persis dengan situs tontonan (issue #1651).
-                    val extra = buildString {
-                        if (SocialMediaExtractor.watchCredentialsAllowed(videoUrl, watch)) {
-                            if (cookies.isNotBlank()) append("Cookie: ").append(cookies)
-                            if (watch.isNotBlank()) {
-                                if (isNotEmpty()) append("\n")
-                                append("Referer: ").append(watch)
-                            }
+                    if (SocialMediaExtractor.watchCredentialsAllowed(videoUrl, watch)) {
+                        // Cookie sesi disimpan, BUKAN ditempel ke kolom
+                        // (issue #1662): cookie adalah kredensial login
+                        // situs — tak boleh tampil polos di layar / bisa
+                        // disalin utuh. Nilainya digabung ke headers
+                        // saat submit (pola yang sama dengan cookie opsi
+                        // sosial). Ekstraksi ulang mengganti simpanan
+                        // dengan cookie sesi terbaru.
+                        if (cookies.isNotBlank()) webExtractCookies = cookies
+                        // Referer bukan kredensial: tetap tampil di kolom.
+                        if (watch.isNotBlank()) {
+                            val refererLine = "Referer: $watch"
+                            val cur = headersInput.text?.toString().orEmpty()
+                            headersInput.setText(
+                                if (cur.isBlank()) refererLine else cur + "\n" + refererLine
+                            )
                         }
-                    }
-                    if (extra.isNotBlank()) {
-                        val cur = headersInput.text?.toString().orEmpty()
-                        headersInput.setText(if (cur.isBlank()) extra else cur + "\n" + extra)
                     }
                     val title = data?.getStringExtra(WebExtractActivity.EXTRA_TITLE)
                         ?.substringBefore(" - ").orEmpty().trim().let { FileNames.take(it, 80) }
@@ -1169,7 +1178,16 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             val name = nameInput.text?.toString()?.trim().orEmpty()
             val username = usernameInput.text?.toString()?.trim().orEmpty()
             val password = passwordInput.text?.toString()?.trim().orEmpty()
-            val headers = headersInput.text?.toString()?.trim().orEmpty()
+            // Cookie WebExtract digabung di sini (issue #1662):
+            // nilainya disimpan terpisah dari kolom (bukan ditempel
+            // polos) dan baru digabung saat submit — satu corong
+            // untuk keempat cabang submit di bawah (YouTube,
+            // carousel, opsi sosial, addAll). Cabang opsi sosial
+            // menggabung lagi cookie opsi di atasnya; pasangan yang
+            // sudah ada tak digandakan (mergeCookiesIntoHeaders).
+            val headers = SocialMediaExtractor.mergeCookiesIntoHeaders(
+                headersInput.text?.toString()?.trim().orEmpty(), webExtractCookies
+            )
             val checksum = checksumInput.text?.toString()?.trim().orEmpty()
             // Guard indeks: jumlah opsi spinner berasal dari resources yang bisa
             // berubah tanpa ikut mengubah konstanta (pola showLimitPriorityDialog).
