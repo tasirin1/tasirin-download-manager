@@ -1175,10 +1175,14 @@ class SocialMediaExtractorTest {
         // #1635: URL dari pindai mentah (bukan field media terstruktur)
         // tidak membawa cookie sesi.
         val cookies = "c_user=1"
-        val generic = """{"data":"https://cdn.example.com/ad.mp4","pad":"${"x".repeat(200)}"}"""
+        // URL ber-query-string seperti URL CDN asli: pemindai mentah
+        // mensyaratkan >=1 karakter sesudah ".mp4" sebelum kutip penutup
+        // (gate pre-existing `end > idx + 4` di extractFacebookMp4Urls);
+        // URL .mp4 polos tak pernah dikembalikan pemindai itu.
+        val generic = """{"data":"https://cdn.example.com/ad.mp4?oh=abc123","pad":"${"x".repeat(200)}"}"""
         val opts = SocialMediaExtractor.parseFacebookPage(generic, "123", cookies)
         assertEquals(1, opts.size)
-        assertTrue(opts[0].directUrl.endsWith("ad.mp4"))
+        assertTrue(opts[0].directUrl.startsWith("https://cdn.example.com/ad.mp4"))
         assertEquals("", opts[0].cookies)
         // Hasil terstruktur tetap ber-cookie (kunci perilaku lama).
         val structured = """{"video":{"browser_native_hd_url":"https:\/\/video-jkt-1.xx.fbcdn.net\/o1\/v\/t2\/hd.mp4"},"pad":"${"x".repeat(200)}"}"""
