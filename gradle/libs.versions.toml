@@ -4,6 +4,14 @@
 agp = "9.5.1"
 coreKtx = "1.19.1"
 documentfile = "1.1.0"
+# NanoHTTPD 2.3.1 adalah RILIS TERAKHIR (2016) — library tidak lagi
+# dirawat, jadi kerentanan baru takkan punya versi perbaikan (issue
+# #1726). App HANYA memakai kelas dasar NanoHTTPD + serve() sendiri
+# (HttpControlServer) — JANGAN PERNAH pakai RouterNanoHTTPD /
+# GeneralHandler (CVE-2020-13697, XSS); aturan `nanohttpd_router` di
+# scripts/security_audit.py menggagalkan pemakaiannya. Mengganti
+# library server HTTP adalah keputusan pemilik di masa depan, bukan
+# bagian commit ini.
 nanohttpd = "2.3.1"
 appcompat = "1.8.0"
 recyclerview = "1.4.0"
