@@ -93,7 +93,7 @@ class ServerSecurityTest {
         // nonce login — keduanya dulu tampil mentah di log/ekspor TXT.
         assertEquals(
             "?tokens=<redacted>",
-            ServerSecurity.redactQueryForLog("?tokens=Zjovc3RvcmFnZS9lbXVsYXRlZC8wL3YubXA0")
+            ServerSecurity.redactQueryForLog("?tokens=tok123")
         )
         assertEquals(
             "?a=1&tokens=<redacted>&b=2",
