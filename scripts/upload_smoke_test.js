@@ -12,6 +12,13 @@ const vm = require('vm');
 
 const SRC = path.resolve(__dirname, '..', 'remote.src.html');
 const html = fs.readFileSync(SRC, 'utf8');
+// Supresi beralasan (issue #1738): regex ini BUKAN sanitasi HTML —
+// masukannya berkas lokal repo sendiri (remote.src.html), bukan input
+// penyerang, dan skrip ini hanya tes Node di CI. Blok utama dipilih
+// dari isinya (def startFsUpload), bukan dari regex saja, jadi varian
+// penutup script yang tak dikenali regex hanya membuat tes gagal
+// dengan pesan yang jelas, bukan celah. Perilaku regex TIDAK diubah.
+// codeql[js/bad-tag-filter]
 const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)];
 // Blok utama dipilih dari ISINYA, bukan indeksnya (issue #612): pola
 // di atas menangkap semua tag script termasuk yang beratribut dan
