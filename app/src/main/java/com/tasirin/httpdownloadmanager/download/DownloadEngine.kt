@@ -564,6 +564,10 @@ class DownloadEngine(appContext: Context) {
             it.copy(state = DownloadState.PAUSED, autoResume = false, speedBps = 0, etaSeconds = 0)
         }
         clearSegProgress(id)
+        // Persist segera (issue #1558): transisi yang dipacu pengguna tak
+        // boleh hilang bila proses mati sebelum debounce scheduleSave
+        // jalan — pola yang sama seperti add/import.
+        flushSave()
         return true
     }
 
@@ -583,6 +587,7 @@ class DownloadEngine(appContext: Context) {
         pendingRetryTokens.remove(id)
         clearSegProgress(id)
         updateItem(id) { it.copy(state = DownloadState.PENDING, autoResume = true) }
+        flushSave()
         attemptStart(id)
         return true
     }
@@ -669,6 +674,7 @@ class DownloadEngine(appContext: Context) {
         // agar membatalkan unduhan pembaruan tidak membunuh langganan
         // pemantauan secara diam-diam. No-op untuk item biasa.
         hidupkanLagiMonitorPendahulu(target)
+        flushSave()
         return true
     }
 
@@ -722,6 +728,9 @@ class DownloadEngine(appContext: Context) {
         }
         updateTransformed { daftar -> daftar.filterNot { it.id == id } }
         if (activeConns[id] == null) cancelledConns.remove(id)
+        // Persist segera (issue #1558); clearAll di bawah tetap kata
+        // terakhir bila daftar menjadi kosong.
+        flushSave()
         // Sama seperti cancel (issue #520): menghapus penerus monitor
         // menghidupkan lagi pemantauan pendahulu. Pause sengaja tidak
         // (penerus ter-pause + pendahulu hidup melahirkan penerus
@@ -758,6 +767,8 @@ class DownloadEngine(appContext: Context) {
         }
         updateTransformed { daftar -> daftar.filterNot { it.state == DownloadState.COMPLETED } }
         // scheduleSave sudah terjadi di dalam updateTransformed (#1489).
+        // flushSave hanya bila benar-benar ada transisi (issue #1558).
+        if (removed.isNotEmpty()) flushSave()
         if (_items.value.isEmpty() && loadGate.isCompleted) repository.clearAll()
     }
 
@@ -796,6 +807,8 @@ class DownloadEngine(appContext: Context) {
         // Helper menghormati tanda sentuhan pengguna #521/#528.
         failed.forEach { hidupkanLagiMonitorPendahulu(it) }
         // scheduleSave sudah terjadi di dalam updateTransformed (#1489).
+        // flushSave hanya bila benar-benar ada transisi (issue #1558).
+        if (failed.isNotEmpty()) flushSave()
         if (_items.value.isEmpty() && loadGate.isCompleted) repository.clearAll()
     }
 
