@@ -5604,8 +5604,12 @@ internal fun shouldRestorePredecessor(
     successorIsMuxed: Boolean,
     pathOwnedByOtherLiveItem: Boolean
 ): Boolean {
-    if (!targetExists) return true
+    // Kepemilikan menang duluan: path milik item hidup lain JANGAN
+    // dipulihkan apa pun kondisi target — bila target tak ada pun
+    // pemulihan tak punya arti, dan bila ada itu berkas item lain
+    // yang sah (issue #1620). Cek !targetExists baru sesudahnya.
     if (pathOwnedByOtherLiveItem) return false
+    if (!targetExists) return true
     if (!successorIsMuxed && successorTotalBytes > 0 && targetLength != successorTotalBytes) {
         return false
     }
