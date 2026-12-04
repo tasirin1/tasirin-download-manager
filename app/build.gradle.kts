@@ -105,8 +105,14 @@ android {
         // Sengaja dinonaktifkan:
         // - OldTargetApi: targetSdk 36 sengaja (naik 37 menyusul setelah uji manual
         //   Android 16 sesuai peta jalan AGENTS.md), bukan bug.
-        // - GradleDependency: update dependensi dikelola Dependabot (PR lewat CI).
-        disable += setOf("OldTargetApi", "GradleDependency")
+        // GradleDependency SENGAJA diaktifkan lagi (issue #1728): dulu
+        // dimatikan karena "update dikelola Dependabot", tapi Dependabot
+        // mingguan (maks 5 PR Gradle terbuka) bisa tertunda/penuh,
+        // sehingga dependensi usang menua tanpa sinyal apa pun. Sebagai
+        // warning lint (bukan error) ia kini tampil sebagai annotation
+        // CI tanpa menggagalkan build (`abortOnError` hanya untuk
+        // error) — Dependabot tetap yang memperbarui versinya.
+        disable += setOf("OldTargetApi")
     }
 }
 
