@@ -294,6 +294,17 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun socialProbeThrottle_jendela5Detik() {
+        // Issue #1578: probe kedua dalam 5 detik dari IP yang sama
+        // ditolak instan (tanpa menahan worker); sesudah jendela lolos.
+        assertFalse(ServerSecurity.isSocialProbeThrottled(0L, 10_000L, 5_000L))
+        assertTrue(ServerSecurity.isSocialProbeThrottled(10_000L, 12_000L, 5_000L))
+        assertTrue(ServerSecurity.isSocialProbeThrottled(10_000L, 14_999L, 5_000L))
+        assertFalse(ServerSecurity.isSocialProbeThrottled(10_000L, 15_000L, 5_000L))
+        assertFalse(ServerSecurity.isSocialProbeThrottled(10_000L, 20_000L, 5_000L))
+    }
+
+    @Test
     fun pinLockUntilAfter_belumAmbang_0() {
         assertEquals(0L, ServerSecurity.pinLockUntilAfter(4, 5, 30_000, 1234))
     }

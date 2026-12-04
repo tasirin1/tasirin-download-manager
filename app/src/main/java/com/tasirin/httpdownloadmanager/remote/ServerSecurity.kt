@@ -449,6 +449,12 @@ object ServerSecurity {
     /** Lock PIN masih aktif: percobaan login ditolak. */
     fun isPinLocked(now: Long, lockUntil: Long): Boolean = now < lockUntil
 
+    /** Throttle probe /api/social_options (issue #1578): true bila probe
+     *  terakhir dari IP ini masih di dalam jendela [rateMs] — request
+     *  itu ditolak instan tanpa menyentuh probe. Murni agar bisa diuji. */
+    fun isSocialProbeThrottled(lastHitMs: Long, now: Long, rateMs: Long): Boolean =
+        lastHitMs > 0L && now - lastHitMs < rateMs
+
     /** Waktu lock baru bila percobaan gagal mencapai ambang; 0 = belum lock.
      *  Backoff progresif (issue #1577): kunci datar 30 detik memberi
      *  5 tebakan per 30 detik selamanya (PIN 4 digit habis ±17 jam).

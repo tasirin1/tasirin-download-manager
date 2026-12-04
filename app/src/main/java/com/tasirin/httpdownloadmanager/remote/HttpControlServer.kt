@@ -174,6 +174,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // Rate limiter per-IP untuk /api/snapshot: cegah client hammered dengan
     // polling cepat (1 req/detik/IP sudah cukup untuk UI responsif).
     private val snapshotLastHit = ConcurrentHashMap<String, Long>()
+    // Rate limiter per-IP untuk probe /api/social_options (issue #1578):
+    // satu probe menahan 1 worker HTTP sampai 20 detik, jadi tanpa
+    // throttle satu IP bisa menghabiskan seluruh pool 32 worker.
+    private val socialLastHit = ConcurrentHashMap<String, Long>()
     // Cache allowedFsRoots: dibangun ulang hanya saat settings berubah,
     // bukan setiap request (16x per request file manager). Varian canonical
     // di-cache sejajar agar cek path tak membayar canonicalize N root
@@ -585,6 +589,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (snapshotLastHit.size > 32) {
             val cutoff60 = now - 60_000L
             snapshotLastHit.entries.removeIf { it.value < cutoff60 }
+        }
+        // socialLastHit (issue #1578): entry > 60 detik
+        if (socialLastHit.size > 32) {
+            val cutoff60 = now - 60_000L
+            socialLastHit.entries.removeIf { it.value < cutoff60 }
         }
         // loginAttempts: entry > 15 menit (konstanta yang sama dengan
         // pruneLoginAttempts, issue #1030)
@@ -1299,6 +1308,30 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             )
         }
         // Platform lain: ekstrak opsi dari social media extractor (blokir worker NanoHTTPD, bukan main thread).
+        // Throttle per-IP (issue #1578): probe menahan 1 worker HTTP
+        // sampai 20 detik; tanpa throttle ~32 request paralel (atau
+        // ~2/detik berkelanjutan) menghabiskan seluruh pool 32 worker
+        // dan semua endpoint macet. Satu IP kini hanya boleh memulai
+        // satu probe per 5 detik — penyerang satu IP menahan maks ~4
+        // worker — dan request yang ditolak dijawab instan tanpa
+        // menyentuh probe. Cabang murah di atas (YouTube statis /
+        // platform none) tidak ikut di-throttle.
+        val socialIp = session.remoteIpAddress.ifEmpty { "unknown" }
+        val socialNow = System.currentTimeMillis()
+        val socialThrottled = synchronized(socialLastHit) {
+            val last = socialLastHit.getOrDefault(socialIp, 0L)
+            if (ServerSecurity.isSocialProbeThrottled(last, socialNow, SOCIAL_OPTIONS_RATE_MS)) true
+            else {
+                socialLastHit[socialIp] = socialNow
+                false
+            }
+        }
+        if (socialThrottled) {
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "Too many requests, try again in a few seconds")
+            )
+        }
         val results = probeSocialOptionsBlocking(url)
         val photos = JSONArray()
         val videos = JSONArray()
@@ -5054,6 +5087,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         private const val SHARE_TTL_MS = SHARE_TTL_HOURS * 60L * 60 * 1000
         private const val PERIODIC_CLEANUP_MS = 5 * 60 * 1000L
         private const val SNAPSHOT_RATE_MS = 1_000L
+        /** Jeda minimum antar probe /api/social_options per IP (issue
+         *  #1578): 5 detik membatasi satu IP menahan maks ~4 dari 32
+         *  worker HTTP (probe maks 20 detik). */
+        private const val SOCIAL_OPTIONS_RATE_MS = 5_000L
         private const val SERVER_RETRY_DELAY_MS = 200L
         private const val SERVER_STOP_GRACE_MS = 200L
         private const val STAT_FUTURE_TIMEOUT_SEC = 15L
