@@ -505,6 +505,23 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun partialToken_hanyaLoopbackYangBolehMemakai() {
+        // Issue #1586: satu-satunya pemint token adalah GalleryActivity
+        // (URL 127.0.0.1 ke pemutar eksternal) — request dari LAN bukan
+        // konsumen sah walau tokennya valid.
+        assertTrue(ServerSecurity.isLoopbackAddress("127.0.0.1"))
+        assertTrue(ServerSecurity.isLoopbackAddress("127.0.0.2"))
+        assertTrue(ServerSecurity.isLoopbackAddress("::1"))
+        assertTrue(ServerSecurity.isLoopbackAddress("0:0:0:0:0:0:0:1"))
+        assertFalse(ServerSecurity.isLoopbackAddress("192.168.1.5"))
+        assertFalse(ServerSecurity.isLoopbackAddress("10.0.0.2"))
+        assertFalse(ServerSecurity.isLoopbackAddress("172.16.0.9"))
+        assertFalse(ServerSecurity.isLoopbackAddress(""))
+        assertFalse(ServerSecurity.isLoopbackAddress("unknown"))
+        assertFalse(ServerSecurity.isLoopbackAddress("1270.0.0.1"))
+    }
+
+    @Test
     fun partialToken_validDanKedaluwarsa() {
         val token = ServerSecurity.createPartialToken("abc", 1000L, "secret")
         assertTrue(ServerSecurity.isPartialTokenValid(token, "abc", 999L, "secret"))

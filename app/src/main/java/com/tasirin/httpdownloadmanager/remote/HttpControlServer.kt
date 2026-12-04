@@ -2855,6 +2855,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     private fun servePartial(session: IHTTPSession): Response {
         val id = session.uri.removePrefix("/stream_part/")
+        // Token hanya pernah diterbitkan untuk pemutar di perangkat ini
+        // (GalleryActivity memakai URL 127.0.0.1 — issue #1586): tolak
+        // dari LAN SEBELUM cek token, supaya token yang bocor ke
+        // histori/share tak bisa dipakai perangkat lain — dan penyerang
+        // LAN tak mendapat oracle valid/tidaknya token.
+        val ip = session.remoteIpAddress.ifEmpty { "unknown" }
+        if (!ServerSecurity.isLoopbackAddress(ip)) return notFound()
         val now = System.currentTimeMillis()
         val secret = partialStreamSecret()
         val token = session.param("token").orEmpty()

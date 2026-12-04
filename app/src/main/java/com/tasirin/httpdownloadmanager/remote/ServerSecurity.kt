@@ -376,6 +376,18 @@ object ServerSecurity {
         return StoragePrefs.constantEquals(parts[2], expected)
     }
 
+    /** true bila IP adalah loopback perangkat ini (issue #1586): token
+     *  stream_part hanya pernah diterbitkan untuk pemutar di perangkat
+     *  ini (GalleryActivity memakai URL 127.0.0.1), jadi request dari
+     *  LAN bukan konsumen sah — tolak sebelum cek token supaya token
+     *  bocor tak bisa dipakai dari perangkat lain. Terima seluruh
+     *  127/8 + ::1 (dua ejaan host address Java). Murni. */
+    fun isLoopbackAddress(ip: String): Boolean {
+        val clean = ip.substringBefore('%').trim()
+        return clean.startsWith("127.") || clean == "::1" ||
+            clean == "0:0:0:0:0:0:0:1"
+    }
+
     /** Token status upload mencegah enumerasi ID oleh klien lain di LAN. */
     fun createUploadVerifyToken(uploadId: String, expiresAt: Long, secret: String): String {
         val payload = "$uploadId.$expiresAt"
