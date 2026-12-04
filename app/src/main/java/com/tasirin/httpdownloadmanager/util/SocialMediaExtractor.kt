@@ -306,13 +306,31 @@ object SocialMediaExtractor {
         "gitlab.io", "netlify.app", "vercel.app", "pages.dev",
         "web.app", "firebaseapp.com", "azurewebsites.net",
         "herokuapp.com", "glitch.me", "surge.sh", "onrender.com",
-        "fly.dev", "pythonanywhere.com"
+        "fly.dev", "pythonanywhere.com",
+        // Akhiran multi-penyewa yang sama (#1637): tenant App Engine,
+        // distribusi CloudFront, dan bucket S3 adalah pemilik berbeda.
+        "appspot.com", "cloudfront.net"
+    )
+
+    /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
+     *  `s3.amazonaws.com` — bucket adalah subdomain langsung
+     *  (`mybucket.s3.amazonaws.com`), jadi domain teregistrasi
+     *  adalah EMPAT label. Dipisah dari daftar dua lapis karena
+     *  `registrableDomainOf` menghitung dari dua label terakhir. */
+    private val THREE_LEVEL_PUBLIC_SUFFIXES = setOf(
+        "s3.amazonaws.com"
     )
 
     /** Domain teregistrasi [host]: dua label terakhir, atau tiga bila
-     *  dua label terakhirnya akhiran publik dua lapis (#285). */
+     *  dua label terakhirnya akhiran publik dua lapis (#285), atau
+     *  empat bila tiga label terakhirnya akhiran publik tiga lapis
+     *  (#1637). */
     private fun registrableDomainOf(host: String): String {
         val labels = host.split('.')
+        val last3 = labels.takeLast(3).joinToString(".")
+        if (last3 in THREE_LEVEL_PUBLIC_SUFFIXES) {
+            return labels.takeLast(4).joinToString(".")
+        }
         val last2 = labels.takeLast(2).joinToString(".")
         return if (last2 in TWO_LEVEL_PUBLIC_SUFFIXES) {
             labels.takeLast(3).joinToString(".")

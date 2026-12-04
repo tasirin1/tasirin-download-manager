@@ -1398,6 +1398,24 @@ class SocialMediaExtractorTest {
             "a.example.co.uk", "b.example.co.uk"))
         assertFalse(SocialMediaExtractor.cookieJarVisible(
             "tenant1.github.io", "tenant2.github.io"))
+        // Akhiran multi-penyewa yang tertinggal (#1637): tenant App
+        // Engine / distribusi CloudFront / bucket S3 adalah pemilik
+        // berbeda — cookie tenant A tak boleh terlihat tenant B.
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.appspot.com", "b.appspot.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.appspot.com", "a.appspot.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "d111.cloudfront.net", "d222.cloudfront.net"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.d111.cloudfront.net", "d111.cloudfront.net"))
+        // S3: suffix tiga lapis — domain teregistrasi empat label.
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "mybucket.s3.amazonaws.com", "other.s3.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "mybucket.s3.amazonaws.com", "cdn.mybucket.s3.amazonaws.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "s3.amazonaws.com", "mybucket.s3.amazonaws.com"))
         // Alamat IP hanya terlihat oleh dirinya sendiri (#285).
         assertFalse(SocialMediaExtractor.cookieJarVisible("10.0.0.7", "192.168.0.7"))
         assertTrue(SocialMediaExtractor.cookieJarVisible("10.0.0.7", "10.0.0.7"))
