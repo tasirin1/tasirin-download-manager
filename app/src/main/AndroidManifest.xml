@@ -41,6 +41,17 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
+    <!-- Izin kustom lapis kedua untuk BootReceiver (issue #1669):
+         protectionLevel signature = hanya aplikasi bertanda tangan
+         sama yang bisa memegangnya, jadi pengirim non-sistem tak bisa
+         memicu receiver walau ada ROM/celah yang melonggarkan
+         protected broadcast. Broadcast sistem tetap lolos:
+         ActivityManagerService.checkComponentPermission memberi
+         GRANTED untuk UID 0 / SYSTEM_UID / proses sendiri. -->
+    <permission
+        android:name="com.tasirin.httpdownloadmanager.permission.BOOT_BROADCAST"
+        android:protectionLevel="signature" />
+
     <application
         android:name=".App"
         android:allowBackup="false"
@@ -121,7 +132,8 @@
         <receiver
             android:name=".receiver.BootReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="true"
+            android:permission="com.tasirin.httpdownloadmanager.permission.BOOT_BROADCAST">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
