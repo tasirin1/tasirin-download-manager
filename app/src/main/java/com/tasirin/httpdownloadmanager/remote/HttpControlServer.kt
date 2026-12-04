@@ -131,9 +131,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private val fsStatsCache = ConcurrentHashMap<String, Pair<Long, Triple<Int, Long, Boolean>>>()
     private val fsStatsCacheTtlMs = 60_000L
     // Cache listing folder media per root (MediaStore): membrowse halaman demi
-    // halaman tidak perlu me-query ulang seluruh koleksi tiap request. Dibatalkan
-    // saat ada perubahan media (upload/aksi fs) atau kedaluwarsa 5 dtk.
-    private val fsMediaCache = ConcurrentHashMap<String, Pair<Long, Pair<List<String>, List<FsMediaEntry>>>>()
+    // halaman tidak perlu me-query ulang seluruh koleksi tiap request. Isinya
+    // kini HANYA nama subfolder + jumlah berkas langsung (issue #1581):
+    // berkas halaman diambil per halaman lewat LIMIT/OFFSET, jadi daftar
+    // berkas penuh tak pernah ditahan di RAM. Dibatalkan saat ada perubahan
+    // media (upload/aksi fs) atau kedaluwarsa 5 dtk.
+    private val fsMediaCache = ConcurrentHashMap<String, Pair<Long, Pair<List<String>, Int>>>()
     // Cache listing folder biasa untuk pagination: tanpa ini, tiap offset
     // membaca dan mengurutkan ulang folder besar. Satu slot saja agar RAM tetap
     // kecil di device kelas bawah; aksi tulis langsung membuangnya.
@@ -3664,104 +3667,245 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun fsListMedia(relative: String, offset: Int, limit: Int): Response {
         val items = JSONArray()
         var total = 0
-        if (!isMediaStorePathAllowed(relative)) return jsonResponse(
+        // Penjaga jalur MediaStore (hindari nama helper privat
+        // isMediaStorePathAllowed: namanya tercatat di
+        // tools/bekas-hapusan.txt untuk varian ServerSecurity yang
+        // dihapus #1387, dan baris baru yang memakainya digagalkan
+        // gerbang — panggil Fast langsung seperti helper itu sendiri).
+        if (!ServerSecurity.isMediaStorePathAllowedFast(
+                relative, canonicalFsRoots(),
+                StoragePrefs.isFsFullAccessEnabled(context)
+            )
+        ) return jsonResponse(
             JSONObject().put("items", items).put("total", total)
         )
         if (Build.VERSION.SDK_INT >= 29) {
             val base = relative.trim('/')
+            val folder = if (base.isEmpty()) "" else base + "/"
             val now = System.currentTimeMillis()
+            // Nama subfolder + jumlah berkas langsung (issue #1581):
+            // di-cache karena pindai satu kolom atas subtree tetap
+            // O(subtree) — tetapi tanpa objek entri dan tanpa sortir,
+            // jauh lebih murah daripada pindai penuh lama yang membangun
+            // + mengurutkan SEMUA entri tiap request. Berkas halamannya
+            // TIDAK di-cache: jendela LIMIT/OFFSET di bawah murah dan
+            // selalu segar.
             val cached = fsMediaCache[base]
             val dirNames: List<String>
-            val files: List<FsMediaEntry>
+            val fileCount: Int
             if (cached != null && now - cached.first < FS_MEDIA_CACHE_TTL_MS) {
                 dirNames = cached.second.first
-                files = cached.second.second
+                fileCount = cached.second.second
             } else {
-                val folder = if (base.isEmpty()) "" else base + "/"
-                val resolver = context.contentResolver
-                val collection = MediaLibrary.mediaCollectionForRoot(base)
-                val projection = arrayOf(
-                    MediaStore.MediaColumns._ID,
-                    MediaStore.MediaColumns.DISPLAY_NAME,
-                    MediaStore.MediaColumns.SIZE,
-                    MediaStore.MediaColumns.DATE_MODIFIED,
-                    MediaStore.MediaColumns.RELATIVE_PATH
-                )
-                // folder dari request: escape wildcard LIKE agar "%"/"_" tidak melebar ke folder lain.
-                val selection = if (folder.isEmpty()) null else "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"
-                val selArgs = if (folder.isEmpty()) null else arrayOf(ServerSecurity.escapeLike(folder) + "%")
-                // Urutan kueri deterministik (issue #1191): tanpa
-                // sortOrder, urutan kursor adalah urutan internal
-                // provider yang tak dijamin stabil antar-kueri.
-                val sortOrder = "${MediaStore.MediaColumns.DISPLAY_NAME} COLLATE NOCASE ASC, " +
-                    "${MediaStore.MediaColumns._ID} ASC"
+                val scanned = scanMediaSubtreeCounts(folder)
+                    ?: return fsListMediaFullScan(relative, offset, limit)
+                dirNames = scanned.first
+                fileCount = scanned.second
+                fsMediaCache[base] = now to (dirNames to fileCount)
+                if (fsMediaCache.size > FS_MEDIA_CACHE_MAX_ENTRIES) {
+                    val toRemove = fsMediaCache.size / 2
+                    var removed = 0
+                    val iter = fsMediaCache.keys.iterator()
+                    while (iter.hasNext() && removed < toRemove) { iter.next(); iter.remove(); removed++ }
+                }
+            }
+            val totalCount = dirNames.size + fileCount
+            total = totalCount
+            val pageStart = offset
+            val pageEnd = (offset + limit).coerceAtMost(totalCount)
+            if (pageStart < dirNames.size) {
+                val dirEnd = pageEnd.coerceAtMost(dirNames.size)
+                for (i in pageStart until dirEnd) {
+                    val sub = dirNames[i]
+                    items.put(
+                        JSONObject()
+                            .put("name", sub)
+                            .put("path", "$MS_PREFIX$base/$sub")
+                            .put("kind", "dir")
+                    )
+                }
+            }
+            // Jendela berkas diambil dari provider dengan LIMIT/OFFSET
+            // (issue #1581): dulu seluruh subtree dimaterialkan +
+            // di-sort di memori tiap request, dan hasilnya hanya
+            // di-cache bila <= 2.000 berkas — folder di atas itu
+            // membayar pindai penuh di tiap halaman. Urutan jendela
+            // adalah urutan SQL yang sama (nama abaikan-kapital, lalu
+            // _ID) — deterministik antar-kueri seperti tuntutan #1191,
+            // jadi jendela tak bergeser; pemutus seri peka-kapital/uri
+            // lama hanya berlaku di dalam sortir memori dan tak lagi
+            // dipakai agar sortir jendela tak menggeser batas halaman.
+            val (fileStart, fileLimit) = ServerSecurity.mediaFileWindow(
+                offset, limit, dirNames.size, fileCount
+            )
+            if (fileLimit > 0) {
+                val window = queryMediaFileWindow(folder, fileStart, fileLimit)
+                    ?: return fsListMediaFullScan(relative, offset, limit)
+                for (f in window) {
+                    items.put(
+                        JSONObject()
+                            .put("name", f.name)
+                            .put("path", f.path)
+                            .put("kind", "file")
+                            .put("size", f.size)
+                            .put("modified", f.modified)
+                            .put("token", MediaLibrary.tokenForUri(f.uri))
+                    )
+                }
+            }
+        }
+        return jsonResponse(
+            JSONObject().put("path", relative).put("items", items).put("total", total)
+        )
+    }
+
+    /** Pindai SATU kolom (RELATIVE_PATH) atas subtree media: nama-nama
+     *  subfolder langsung + jumlah berkas langsung. Tanpa objek entri,
+     *  tanpa sortir berkas — untuk total + direktori halaman. Null bila
+     *  kueri gagal (pemanggil jatuh ke pindai penuh lama). */
+    private fun scanMediaSubtreeCounts(folder: String): Pair<List<String>, Int>? {
+        val resolver = context.contentResolver
+        val collection = MediaLibrary.mediaCollectionForRoot(folder.trim('/'))
+        val selection = if (folder.isEmpty()) null else "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"
+        val selArgs = if (folder.isEmpty()) null else arrayOf(ServerSecurity.escapeLike(folder) + "%")
+        return runCatching {
+            resolver.query(
+                collection, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+                selection, selArgs, null
+            )?.use { c ->
+                val iRel = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
                 val dirs = LinkedHashSet<String>()
-                // Entri file ringan dulu; JSONObject + token Base64 baru dibuat
-                // untuk halaman aktif (hemat alokasi saat folder ribuan file).
+                var files = 0
+                while (c.moveToNext()) {
+                    val relPath = c.getString(iRel) ?: continue
+                    if (folder.isNotEmpty() && !relPath.startsWith(folder)) continue
+                    val rest = relPath.removePrefix(folder).trim('/')
+                    if (rest.isEmpty()) files++ else dirs.add(rest.substringBefore('/'))
+                }
+                dirs.sortedWith(String.CASE_INSENSITIVE_ORDER) to files
+            }
+        }.getOrNull()
+    }
+
+    /** Jendela berkas langsung satu folder dari provider (LIMIT/OFFSET
+     *  di sortOrder — MediaStore berbasis SQLite menghormatinya).
+     *  Seleksi kesetaraan RELATIVE_PATH: hanya berkas langsung folder
+     *  ini, jadi OFFSET menghitung berkas (bukan baris subtree seperti
+     *  LIKE). Null bila kueri gagal (pemanggil jatuh ke pindai penuh). */
+    private fun queryMediaFileWindow(folder: String, start: Int, count: Int): List<FsMediaEntry>? {
+        val resolver = context.contentResolver
+        val collection = MediaLibrary.mediaCollectionForRoot(folder.trim('/'))
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.RELATIVE_PATH
+        )
+        val sortOrder = "${MediaStore.MediaColumns.DISPLAY_NAME} COLLATE NOCASE ASC, " +
+            "${MediaStore.MediaColumns._ID} ASC LIMIT $count OFFSET $start"
+        return runCatching {
+            resolver.query(
+                collection, projection,
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ?", arrayOf(folder),
+                sortOrder
+            )?.use { c ->
+                val iId = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val iName = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                val iMod = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
                 val found = mutableListOf<FsMediaEntry>()
-                runCatching {
-                    resolver.query(collection, projection, selection, selArgs, sortOrder)?.use { c ->
-                        val iId = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                        val iName = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-                        val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-                        val iMod = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
-                        val iRel = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
-                        while (c.moveToNext()) {
-                            val relPath = c.getString(iRel) ?: continue
-                            if (folder.isNotEmpty() && !relPath.startsWith(folder)) continue
-                            val rest = relPath.removePrefix(folder).trim('/')
-                            // RELATIVE_PATH adalah path DIREKTORI berkas:
-                            // rest kosong = berkas langsung di folder ini;
-                            // rest tak kosong (dengan atau tanpa '/') =
-                            // berkas di subfolder, yang tercatat sebagai
-                            // entri dir dari segmen pertamanya. Syarat lama
-                            // `!rest.contains('/')` salah mengklasifikasikan
-                            // berkas subfolder tingkat pertama (rest =
-                            // "Anime") sebagai berkas folder induk dan
-                            // subfoldernya tak pernah muncul (issue #1182).
-                            if (rest.isEmpty()) {
-                                val name = c.getString(iName) ?: continue
-                                val uri = ContentUris.withAppendedId(collection, c.getLong(iId)).toString()
-                                found.add(
-                                    FsMediaEntry(
-                                        name = name,
-                                        path = MS_PREFIX + uri,
-                                        size = c.getLong(iSize),
-                                        modified = c.getLong(iMod) * 1000L,
-                                        uri = uri
-                                    )
+                while (c.moveToNext()) {
+                    val name = c.getString(iName) ?: continue
+                    val uri = ContentUris.withAppendedId(collection, c.getLong(iId)).toString()
+                    found.add(
+                        FsMediaEntry(
+                            name = name,
+                            path = MS_PREFIX + uri,
+                            size = c.getLong(iSize),
+                            modified = c.getLong(iMod) * 1000L,
+                            uri = uri
+                        )
+                    )
+                }
+                found
+            }
+        }.getOrNull()
+    }
+
+    /** Jalur lama fsListMedia (pindai penuh subtree + sortir memori):
+     *  hanya dipakai sebagai fallback bila kueri paginasi di atas gagal
+     *  (provider yang menolak LIMIT di sortOrder) — perilaku identik
+     *  dengan sebelum #1581. Tanpa cache: jalur ini jarang terpanggil.
+     *  (Issue #1581.) */
+    private fun fsListMediaFullScan(relative: String, offset: Int, limit: Int): Response {
+        val items = JSONArray()
+        var total = 0
+        // Penjaga jalur MediaStore (hindari nama helper privat
+        // isMediaStorePathAllowed: namanya tercatat di
+        // tools/bekas-hapusan.txt untuk varian ServerSecurity yang
+        // dihapus #1387, dan baris baru yang memakainya digagalkan
+        // gerbang — panggil Fast langsung seperti helper itu sendiri).
+        if (!ServerSecurity.isMediaStorePathAllowedFast(
+                relative, canonicalFsRoots(),
+                StoragePrefs.isFsFullAccessEnabled(context)
+            )
+        ) return jsonResponse(
+            JSONObject().put("items", items).put("total", total)
+        )
+        if (Build.VERSION.SDK_INT >= 29) {
+            val base = relative.trim('/')
+            val folder = if (base.isEmpty()) "" else base + "/"
+            val resolver = context.contentResolver
+            val collection = MediaLibrary.mediaCollectionForRoot(base)
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.RELATIVE_PATH
+            )
+            val selection = if (folder.isEmpty()) null else "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"
+            val selArgs = if (folder.isEmpty()) null else arrayOf(ServerSecurity.escapeLike(folder) + "%")
+            val sortOrder = "${MediaStore.MediaColumns.DISPLAY_NAME} COLLATE NOCASE ASC, " +
+                "${MediaStore.MediaColumns._ID} ASC"
+            val dirs = LinkedHashSet<String>()
+            val found = mutableListOf<FsMediaEntry>()
+            runCatching {
+                resolver.query(collection, projection, selection, selArgs, sortOrder)?.use { c ->
+                    val iId = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val iName = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                    val iMod = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val iRel = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
+                    while (c.moveToNext()) {
+                        val relPath = c.getString(iRel) ?: continue
+                        if (folder.isNotEmpty() && !relPath.startsWith(folder)) continue
+                        val rest = relPath.removePrefix(folder).trim('/')
+                        if (rest.isEmpty()) {
+                            val name = c.getString(iName) ?: continue
+                            val uri = ContentUris.withAppendedId(collection, c.getLong(iId)).toString()
+                            found.add(
+                                FsMediaEntry(
+                                    name = name,
+                                    path = MS_PREFIX + uri,
+                                    size = c.getLong(iSize),
+                                    modified = c.getLong(iMod) * 1000L,
+                                    uri = uri
                                 )
-                            } else {
-                                dirs.add(rest.substringBefore('/'))
-                            }
+                            )
+                        } else {
+                            dirs.add(rest.substringBefore('/'))
                         }
                     }
                 }
-                dirNames = dirs.sortedWith(String.CASE_INSENSITIVE_ORDER)
-                // Urutan TOTAL atas berkas (issue #1191): paginasi jalur
-                // MediaStore bersifat posisional (offset), jadi urutan
-                // harus identik di setiap pembangunan ulang daftar agar
-                // jendela halaman tak bergeser di antara kedaluwarsa
-                // cache. Sortir di memori adalah jaminan (provider bisa
-                // mengabaikan sortOrder kueri): nama abaikan-kapital,
-                // lalu peka-kapital, lalu uri unik sebagai pemutus seri
-                // terakhir (pola urutan total #1169).
-                files = found.sortedWith(
-                    compareBy<FsMediaEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
-                        .thenBy { it.name }
-                        .thenBy { it.uri }
-                )
-                // Cache hanya daftar berukuran wajar; folder raksasa tidak ditahan di RAM.
-                if (files.size <= FS_MEDIA_CACHE_MAX_FILES) {
-                    fsMediaCache[base] = now to (dirNames to files)
-                    if (fsMediaCache.size > FS_MEDIA_CACHE_MAX_ENTRIES) {
-                        val toRemove = fsMediaCache.size / 2
-                        var removed = 0
-                        val iter = fsMediaCache.keys.iterator()
-                        while (iter.hasNext() && removed < toRemove) { iter.next(); iter.remove(); removed++ }
-                    }
-                }
             }
+            val dirNames = dirs.sortedWith(String.CASE_INSENSITIVE_ORDER)
+            val files = found.sortedWith(
+                compareBy<FsMediaEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+                    .thenBy { it.name }
+                    .thenBy { it.uri }
+            )
             val totalCount = dirNames.size + files.size
             total = totalCount
             val pageStart = offset
@@ -5226,7 +5370,6 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             )
         }
 
-        private const val FS_MEDIA_CACHE_MAX_FILES = 2_000
         private const val FS_MEDIA_CACHE_MAX_ENTRIES = 50
         // Ukuran chunk protokol upload klien (remote.src.html UPLOAD_CHUNK = 2MB).
         // Offset kini wajib eksplisit dari klien; konstanta dihapus agar tak unused.

@@ -294,6 +294,20 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun mediaFileWindow_jendelaHalamanMedia() {
+        // Issue #1581: halaman atas (5 dir + 100 berkas) dipetakan ke
+        // jendela berkas yang diambil provider — halaman yang hanya
+        // berisi direktori mengambil 0 berkas.
+        assertEquals(0 to 295, ServerSecurity.mediaFileWindow(0, 300, 5, 20_000))
+        assertEquals(0 to 0, ServerSecurity.mediaFileWindow(0, 3, 5, 100))
+        assertEquals(0 to 2, ServerSecurity.mediaFileWindow(4, 3, 5, 100))
+        assertEquals(5 to 10, ServerSecurity.mediaFileWindow(10, 10, 5, 100))
+        assertEquals(95 to 5, ServerSecurity.mediaFileWindow(100, 10, 5, 100))
+        assertEquals(0 to 0, ServerSecurity.mediaFileWindow(500, 10, 5, 100))
+        assertEquals(0 to 100, ServerSecurity.mediaFileWindow(0, 5000, 0, 100))
+    }
+
+    @Test
     fun zipSourceTooLarge_ambang200MBdanTerpotong() {
         // Issue #1579: pra-cek menolak sumber > 200 MB (cerminan penjaga
         // klien) dan angka tak pasti (terpotong plafon) — keduanya

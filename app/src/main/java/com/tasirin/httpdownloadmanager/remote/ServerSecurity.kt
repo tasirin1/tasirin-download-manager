@@ -462,6 +462,19 @@ object ServerSecurity {
     fun isZipSourceTooLarge(totalSize: Long, truncated: Boolean, maxBytes: Long): Boolean =
         truncated || totalSize > maxBytes
 
+    /** Jendela berkas halaman media (issue #1581): dari (offset, limit)
+     *  halaman atas daftar [dirCount] direktori + [fileCount] berkas,
+     *  kembalikan (awalBerkas, jumlahBerkas) yang harus diambil provider
+     *  — (…, 0) bila halaman tak memuat berkas. Murni agar bisa diuji. */
+    fun mediaFileWindow(offset: Int, limit: Int, dirCount: Int, fileCount: Int): Pair<Int, Int> {
+        val pageStart = offset.coerceAtLeast(0)
+        val pageEnd = (offset + limit).coerceAtMost(dirCount + fileCount)
+        val fileStart = (pageStart - dirCount).coerceAtLeast(0)
+        val fileEnd = (pageEnd - dirCount).coerceAtMost(fileCount).coerceAtLeast(0)
+        val count = (fileEnd - fileStart).coerceAtLeast(0)
+        return if (count == 0) 0 to 0 else fileStart to count
+    }
+
     /** Waktu lock baru bila percobaan gagal mencapai ambang; 0 = belum lock.
      *  Backoff progresif (issue #1577): kunci datar 30 detik memberi
      *  5 tebakan per 30 detik selamanya (PIN 4 digit habis ±17 jam).
