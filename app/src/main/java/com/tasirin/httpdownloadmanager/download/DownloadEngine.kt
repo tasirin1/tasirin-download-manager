@@ -4101,8 +4101,23 @@ class DownloadEngine(appContext: Context) {
                 }
             }
         } catch (e: IOException) {
-            val current = _items.value.find { it.id == item.id }
             if (isRangeRejectError(e.message)) {
+                // Siram progres segmen tertunda DULU (issue #1625):
+                // byte per-chunk hanya masuk penyangga segProgress dan
+                // diterbitkan ke item.segments oleh job flush 500 ms —
+                // keptBytes dari item.segments bisa tertinggal ~0,5–1,5
+                // dtk dari byte yang sudah di disk. Bila penolakan Range
+                // mendarat sebelum flush pertama, keptBytes == 0 lalu
+                // vonis "server memang tak dukung Range" salah: semua
+                // partial dihapus + unduh ulang penuh, padahal refresh
+                // URL segar + resume adalah jalur yang benar. Flush ini
+                // sinkron dan monoton (tak pernah memundurkan progres),
+                // jadi vonis di bawah memakai byte yang benar-benar ada.
+                // Bila state sudah bukan DOWNLOADING (jeda/batal
+                // bersamaan) flush dilewati dan vonis memakai nilai lama
+                // — sama seperti sebelum perbaikan, tanpa regresi.
+                flushSegmentProgress(item.id)
+                val current = _items.value.find { it.id == item.id }
                 val keptBytes = (current?.segments ?: item.segments).sumOf { it.downloaded }
                 if (shouldKeepPartialOnRangeReject(keptBytes)) {
                     // URL ini sebelumnya MELAYANI Range (progres sudah masuk)
