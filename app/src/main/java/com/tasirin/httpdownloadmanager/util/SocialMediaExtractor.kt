@@ -494,16 +494,19 @@ object SocialMediaExtractor {
         // dulu bernama persis sama ("$namePrefix.mp4") sehingga dua
         // unduhan dari video yang sama tak terbedakan dari namanya —
         // kelas cacat yang sudah ditutup situs lain (#1461/#1511).
+        // URL dari respons API pihak ketiga wajib lolos saringan host
+        // yang sama seperti redirect (issue #1559): cek startsWith("http")
+        // saja membiarkan URL loopback/metadata menjadi opsi unduhan.
         val hdUrl = data.optString("hdplay", "")
-        if (hdUrl.startsWith("http")) {
+        if (isExtractRedirectAllowed(hdUrl)) {
             options.add(Result(hdUrl, "${namePrefix}_HD.mp4", title, "HD", MIME_MP4))
         }
         val sdUrl = data.optString("play", "")
-        if (sdUrl.startsWith("http")) {
+        if (isExtractRedirectAllowed(sdUrl)) {
             options.add(Result(sdUrl, "${namePrefix}_SD.mp4", title, "SD", MIME_MP4))
         }
         val wmUrl = data.optString("wmplay", "")
-        if (wmUrl.startsWith("http") && wmUrl != sdUrl) {
+        if (isExtractRedirectAllowed(wmUrl) && wmUrl != sdUrl) {
             options.add(Result(wmUrl, "${namePrefix}_wm.mp4", title, "SD (watermark)", MIME_MP4))
         }
         // Posting foto/slideshow (issue #1469): field images respons
@@ -544,7 +547,7 @@ object SocialMediaExtractor {
         val out = mutableListOf<Result>()
         for (i in 0 until images.length()) {
             val img = images.optString(i, "")
-            if (!img.startsWith("http")) continue
+            if (!isExtractRedirectAllowed(img)) continue
             val n = out.size + 1
             out.add(Result(img, "${namePrefix}_$n.jpg", title, "Photo $n", "image/jpeg"))
         }
@@ -622,7 +625,7 @@ object SocialMediaExtractor {
                         "Instagram $shortcode", "Photo ${idx+1}", "image/jpeg", cookies = pageCookies))
                 }
                 val videoUrl = extractVideoFromPage(pageHtml)
-                if (videoUrl != null) {
+                if (videoUrl != null && isExtractRedirectAllowed(videoUrl)) {
                     val videoResult = Result(videoUrl, "Instagram_${shortcode}.mp4",
                         "Instagram $shortcode", "Video", MIME_MP4, cookies = pageCookies)
                     // Video disisipkan di depan HANYA bila tak ada
@@ -666,7 +669,7 @@ object SocialMediaExtractor {
         val fallback = mutableListOf<String>()
         IG_IMG_URL_FALLBACK_RE.findAll(html).forEach { match ->
             val raw = unescapePlayer(match.value)
-            if (raw.startsWith("http") && !raw.contains("/t51.2885-")) {
+            if (raw.startsWith("http") && isExtractRedirectAllowed(raw) && !raw.contains("/t51.2885-")) {
                 if (IG_IMG_URL_RE.containsMatchIn(match.value)) {
                     primary.add(raw)
                 } else {
@@ -827,7 +830,7 @@ object SocialMediaExtractor {
                 val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
                 if (node.optBoolean("is_video", false)) {
                     val cv = node.optString("video_url", "")
-                    if (cv.startsWith("http")) {
+                    if (isExtractRedirectAllowed(cv)) {
                         // Berindeks seperti node foto di loop yang sama:
                         // carousel berisi >=2 video sebelumnya menghasilkan
                         // nama + label yang persis sama (issue #432).
@@ -835,7 +838,7 @@ object SocialMediaExtractor {
                     }
                 } else {
                     val img = node.optString("display_url", "")
-                    if (img.startsWith("http")) {
+                    if (isExtractRedirectAllowed(img)) {
                         results.add(Result(img, "Instagram_${shortcode}_${i+1}.jpg", "Instagram $shortcode", "Photo ${i+1}", "image/jpeg", cookies = cookies))
                     }
                 }
@@ -844,11 +847,11 @@ object SocialMediaExtractor {
         if (results.isEmpty()) {
             // Single video atau foto
             val videoUrl = media.optString("video_url", "")
-            if (videoUrl.startsWith("http")) {
+            if (isExtractRedirectAllowed(videoUrl)) {
                 results.add(Result(videoUrl, "Instagram_${shortcode}.mp4", "Instagram $shortcode", "Video", MIME_MP4, cookies = cookies))
             }
             val displayUrl = media.optString("display_url", "")
-            if (displayUrl.startsWith("http") && results.isEmpty()) {
+            if (isExtractRedirectAllowed(displayUrl) && results.isEmpty()) {
                 results.add(Result(displayUrl, "Instagram_${shortcode}.jpg", "Instagram $shortcode", "Photo", "image/jpeg", cookies = cookies))
             }
         }
@@ -952,7 +955,7 @@ object SocialMediaExtractor {
 
             for (fmt in allFormats) {
                 val videoUrl = fmt.optString("url", "")
-                if (videoUrl.startsWith("http")) {
+                if (isExtractRedirectAllowed(videoUrl)) {
                     val quality = fmt.optString("qualityLabel", "Unknown")
                     val mimeType = fmt.optString("mimeType", MIME_MP4)
                     val ext = if (mimeType.contains("webm")) "webm" else "mp4"
@@ -974,7 +977,7 @@ object SocialMediaExtractor {
                 for (i in 0 until adaptiveFormats.length()) {
                     val fmt = adaptiveFormats.optJSONObject(i) ?: continue
                     val videoUrl = fmt.optString("url", "")
-                    if (!videoUrl.startsWith("http")) continue
+                    if (!isExtractRedirectAllowed(videoUrl)) continue
                     val quality = fmt.optString("qualityLabel", "Unknown")
                     val mimeType = fmt.optString("mimeType", MIME_MP4)
                     val ext = if (mimeType.contains("webm")) "webm" else "mp4"
@@ -1250,7 +1253,7 @@ object SocialMediaExtractor {
             val fmt = adaptive.optJSONObject(i) ?: continue
             val mime = fmt.optString("mimeType", "")
             val url = fmt.optString("url", "")
-            if (!url.startsWith("http")) continue
+            if (!isExtractRedirectAllowed(url)) continue
             when {
                 mime.contains("video/") -> {
                     val rank = when {
@@ -1529,7 +1532,7 @@ object SocialMediaExtractor {
         for (i in 0 until audioStreams.length()) {
             val a = audioStreams.optJSONObject(i) ?: continue
             val u = a.optString("url", "")
-            if (!u.startsWith("http")) continue
+            if (!isExtractRedirectAllowed(u)) continue
             val mime = a.optString("mimeType", "")
             val codec = a.optString("codec", "")
             if (!mime.contains("mp4") && !codec.startsWith("mp4a")) continue
@@ -1588,7 +1591,7 @@ object SocialMediaExtractor {
                 for (i in 0 until streams.length()) {
                     val s = streams.optJSONObject(i) ?: continue
                     val u = s.optString("url", "")
-                    if (u.startsWith("http")) {
+                    if (isExtractRedirectAllowed(u)) {
                         val mime = s.optString("mimeType", MIME_MP4)
                         val ext = if (mime.contains("webm")) "webm" else "mp4"
                         val quality = s.optString("quality", "Unknown")
@@ -1680,7 +1683,7 @@ object SocialMediaExtractor {
                 val obj = JSONObject(resp)
                 val status = obj.optString("status", "")
                 val url = obj.optString("url", "")
-                if (status.isNotEmpty() && url.startsWith("http")) {
+                if (status.isNotEmpty() && isExtractRedirectAllowed(url)) {
                     val fileName = obj.optString("filename", "YouTube_$videoId.mp4")
                     Result(url, fileName, "YouTube_$videoId", "Auto", MIME_MP4)
                 } else {
@@ -1839,16 +1842,16 @@ object SocialMediaExtractor {
         val safeName = sanitizeFileName(title)
         val options = mutableListOf<Result>()
         val high = HP_URL_HIGH_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
-        if (!high.isNullOrEmpty() && high.startsWith("http")) {
+        if (!high.isNullOrEmpty() && isExtractRedirectAllowed(high)) {
             options.add(Result(high, "${namePrefix}_${safeName}_HD.mp4", title, "HD", MIME_MP4))
         }
         val low = HP_URL_LOW_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
-        if (!low.isNullOrEmpty() && low.startsWith("http") && low != high) {
+        if (!low.isNullOrEmpty() && isExtractRedirectAllowed(low) && low != high) {
             options.add(Result(low, "${namePrefix}_${safeName}_SD.mp4", title, "SD", MIME_MP4))
         }
         if (options.isEmpty()) {
             val ogVideo = HP_OG_VIDEO_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
-            if (!ogVideo.isNullOrEmpty() && ogVideo.startsWith("http")) {
+            if (!ogVideo.isNullOrEmpty() && isExtractRedirectAllowed(ogVideo)) {
                 if (!ogVideo.contains(".m3u8")) {
                     options.add(Result(ogVideo, "${namePrefix}_${safeName}.mp4", title, "Video", MIME_MP4))
                 }
@@ -1925,7 +1928,7 @@ object SocialMediaExtractor {
         fun addCandidate(raw: String?, quality: Int) {
             if (raw.isNullOrBlank()) return
             val url = unescapePlayer(raw.trim())
-            if (!url.startsWith("http")) return
+            if (!isExtractRedirectAllowed(url)) return
             val prev = found[url]
             if (prev == null || quality > prev) found[url] = quality
         }
@@ -2061,7 +2064,7 @@ object SocialMediaExtractor {
         }
         val seen = mutableSetOf<String>()
         val distinct = candidates
-            .filter { url -> url.startsWith("http") && seen.add(url) }
+            .filter { url -> isExtractRedirectAllowed(url) && seen.add(url) }
         if (distinct.size <= 1) {
             return distinct.map { url ->
                 Result(url, "HentaiHaven_${safeName}.mp4", title, "Video", MIME_MP4)
@@ -2177,13 +2180,13 @@ object SocialMediaExtractor {
                 // khusus GIF gagal diekstrak total (daftar opsi kosong).
                 "video", "gif" -> {
                     val directUrl = item.optString("url")
-                    if (directUrl.startsWith("http")) {
+                    if (isExtractRedirectAllowed(directUrl)) {
                         options.add(Result(directUrl, "Twitter_${safeUser}$suffix.mp4", text, "Video", MIME_MP4))
                     }
                 }
                 "photo" -> {
                     val directUrl = item.optString("url")
-                    if (directUrl.startsWith("http")) {
+                    if (isExtractRedirectAllowed(directUrl)) {
                         options.add(Result(directUrl, "Twitter_${safeUser}$suffix.jpg", text, "Photo", "image/jpeg"))
                     }
                 }
@@ -2748,6 +2751,10 @@ object SocialMediaExtractor {
      *  buang. Murni. */
     internal fun isValidFacebookMediaUrl(url: String): Boolean {
         if (!url.startsWith("http") || url.length > 2000) return false
+        // Host literal berbahaya (loopback/metadata) ditolak seperti URL
+        // hasil ekstrak lain (issue #1559): halaman yang dimanipulasi tak
+        // boleh mengarahkan unduhan ke server lokal pengguna.
+        if (!isExtractRedirectAllowed(url)) return false
         // Hasil dekode unescapeFb bisa memuat karakter hasil escape yang
         // tidak sah di URL sungguhan (issue #351): tanda kutip dari
         // u0022 serta karakter kontrol dari u0000-u001F/u007F. Validator
@@ -2813,7 +2820,7 @@ object SocialMediaExtractor {
                 val obj = JSONObject(resp)
                 val status = obj.optString("status", "")
                 val mediaUrl = obj.optString("url", "")
-                if (status.isNotEmpty() && mediaUrl.startsWith("http")) {
+                if (status.isNotEmpty() && isExtractRedirectAllowed(mediaUrl)) {
                     val fileName = obj.optString("filename", "Facebook.mp4")
                     Result(mediaUrl, fileName, "Facebook", "Auto", MIME_MP4)
                 } else {
@@ -2845,7 +2852,10 @@ object SocialMediaExtractor {
     /** Redirect ekstraktor hanya boleh ke http(s) dan bukan host literal
      *  berbahaya (loopback/metadata), selaras `redirectTarget` jalur unduh
      *  utama. Tanpa ini fetch halaman bisa dibelokkan ke server lokal sendiri
-     *  atau skema aneh. Murni agar bisa di-unit-test. */
+     *  atau skema aneh. Murni agar bisa di-unit-test. Sejak issue #1559
+     *  fungsi ini juga menjadi gerbang URL HASIL ekstrak dari respons API
+     *  perantara/halaman pihak ketiga sebelum URL itu menjadi opsi unduhan
+     *  (bukan hanya target redirect). */
     internal fun isExtractRedirectAllowed(target: String): Boolean {
         return try {
             val u = URL(target)

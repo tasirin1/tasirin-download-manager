@@ -206,6 +206,32 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `url hasil ekstrak - host terblokir dibuang dari opsi`() {
+        // Issue #1559: URL dari respons API perantara tak cukup dicek
+        // startsWith("http") — loopback/metadata harus gugur di gerbang
+        // yang sama seperti redirect (isExtractRedirectAllowed).
+        val data = org.json.JSONObject(
+            """{"images":["http://127.0.0.1:8080/a.jpg","https://a/1.jpg",""" +
+                """"http://169.254.169.254/b.jpg","https://a/2.jpg"]}"""
+        )
+        val out = SocialMediaExtractor.tikTokImageResults(data, "TikTok_9", "T")
+        assertEquals(2, out.size)
+        assertEquals("https://a/1.jpg", out[0].directUrl)
+        assertEquals("TikTok_9_1.jpg", out[0].fileName)
+        assertEquals("https://a/2.jpg", out[1].directUrl)
+        assertEquals("TikTok_9_2.jpg", out[1].fileName)
+        // Parser halaman: satu-satunya kandidat loopback -> tanpa opsi.
+        val html = "<html><head><title>Hot video - Pornhub.com</title></head><body><script>" +
+            "{\\\"mediaDefinitions\\\":[{\\\"videoUrl\\\":\\\"http://127.0.0.1:8080/x.mp4\\\",\\\"quality\\\":\\\"720\\\"}]}" +
+            "</script></body></html>"
+        assertTrue(SocialMediaExtractor.parsePornhubPage(html).isEmpty())
+        // Validator Facebook ikut menolak host terblokir.
+        assertFalse(
+            SocialMediaExtractor.isValidFacebookMediaUrl("http://169.254.169.254/v.mp4?x=1")
+        )
+    }
+
+    @Test
     fun `filterForbiddenProbe - audio pasangan terbukti 403 ikut membuang kandidat`() {
         fun res(v: String, a: String = "") =
             SocialMediaExtractor.Result(v, "f.mp4", "t", audioUrl = a)
