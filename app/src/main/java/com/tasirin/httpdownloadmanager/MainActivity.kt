@@ -541,11 +541,15 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // submit dialog mengekstrak semua URL dari teks input, jadi
         // mengambil firstOrNull di sini membuang tautan ke-2 dan
         // seterusnya dari share multi-URL secara diam-diam.
-        showAddDialog(raw)
+        // Tanpa auto-probe (issue #1659): URL datang dari aplikasi
+        // lain lewat intent eksplisit — permintaan jaringan (ekstraksi
+        // sosial) tak boleh jalan sebelum pengguna bertindak di dialog;
+        // probe tetap jalan saat pengguna mengedit URL (watcher).
+        showAddDialog(raw, autoProbe = false)
     }
 
     @SuppressLint("InflateParams") // Inflate dialog dengan root null adalah pola standar.
-    private fun showAddDialog(prefillUrl: String? = null) {
+    private fun showAddDialog(prefillUrl: String? = null, autoProbe: Boolean = true) {
         // Sheet ini Dialog polos, BUKAN AlertDialog: alertDialogTheme tak
         // pernah menjangkaunya, jadi kursor/gagang EditText di dalamnya
         // membaca colorAccent ORANYE tema induk — bertentangan dengan
@@ -880,7 +884,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // (username/password/headers) tidak perlu karena tiap ketikan di sana
         // akan membatalkan & memulai ulang ekstraksi jaringan tanpa mengubah URL.
         urlInput.addTextChangedListener(socialWatcher)
-        probeSocialQuality()
+        // Probe awal hanya bila dialog dibuka dari aksi pengguna di
+        // dalam aplikasi (issue #1659): dialog dari intent eksternal
+        // (autoProbe=false) tidak menembak jaringan sebelum pengguna
+        // mengedit URL — watcher di atas tetap mem-probe tiap editan.
+        if (autoProbe) probeSocialQuality()
 
         fun parseMirrors(): List<String> =
             extractUrls(mirrorInput.text?.toString()?.trim().orEmpty())
