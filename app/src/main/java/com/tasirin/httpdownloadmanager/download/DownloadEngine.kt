@@ -3443,10 +3443,16 @@ class DownloadEngine(appContext: Context) {
         var rangeBudget: Long? = null
         if (code == 206) {
             // Verifikasi server benar-benar melanjutkan dari posisi kita.
+            // 206 tanpa Content-Range tak bisa diverifikasi (issue #1603):
+            // badan bisa isi penuh dari byte 0 atau sisa — menempelkannya
+            // ke partial mengkorup berkas. Tolak seperti CR malformed.
             val cr = conn.getHeaderField("Content-Range")
             val actualStart = cr?.substringAfter("bytes ")?.substringBefore("-")?.trim()?.toLongOrNull()
-            if (cr != null && actualStart == null) {
-                throw IOException("Malformed Content-Range: $cr")
+            if (actualStart == null) {
+                throw IOException(
+                    if (cr == null) "206 without Content-Range"
+                    else "Malformed Content-Range: $cr"
+                )
             }
             if (actualStart != null && actualStart != downloaded) {
                 throw IOException("Server resumed from byte $actualStart, not $downloaded")
@@ -4000,16 +4006,18 @@ class DownloadEngine(appContext: Context) {
             val code = conn.responseCode
             if (code != 206) throw IOException("Server does not support Range (HTTP $code)")
             // Verifikasi server melanjutkan dari offset segmen yang benar
-            // (seperti runSingle): respons 206 tanpa Content-Range dibiarkan,
-            // tapi offset salah berarti byte korup bila diteruskan.
+            // (seperti runSingle). 206 tanpa Content-Range DITOLAK
+            // (issue #1603): awal tak diketahui, badan tak terverifikasi —
+            // offset salah berarti byte korup bila diteruskan.
             val segStart = segment.start + downloaded
             val segCr = conn.getHeaderField("Content-Range")
-            if (segCr != null) {
-                val segActual = segCr.substringAfter("bytes ").substringBefore("-").trim().toLongOrNull()
-                if (segActual == null) throw IOException("Malformed Content-Range: $segCr")
-                if (segActual != segStart) {
-                    throw IOException("Segment ${segment.index} resumed from byte $segActual, not $segStart")
-                }
+            if (segCr == null) {
+                throw IOException("Segment ${segment.index} 206 without Content-Range")
+            }
+            val segActual = segCr.substringAfter("bytes ").substringBefore("-").trim().toLongOrNull()
+            if (segActual == null) throw IOException("Malformed Content-Range: $segCr")
+            if (segActual != segStart) {
+                throw IOException("Segment ${segment.index} resumed from byte $segActual, not $segStart")
             }
             // Ujung respons tak boleh melebihi yang diminta: server yang
             // mengirim di luar Range (body lebih panjang) akan korup bila
@@ -4906,15 +4914,18 @@ internal fun segmentResumeBytes(recorded: Long, available: Long, segLen: Long): 
     )
 
 /** Keputusan resume adaptif (issue #1434) dari keadaan temp + respons:
- *  APPEND = lanjutkan temp pada offsetnya (206 dengan awal cocok, atau
- *  tanpa Content-Range — dipercaya seperti pola runSingle); FRESH =
- *  tulis respons ini dari nol (Range diabaikan server / unduhan baru /
- *  206 yang memulai dari byte 0 walau temp berisi — badan adalah isi
- *  penuh dari awal, issue #1560); COMPLETE = temp sudah utuh (416
- *  dengan total == ukuran temp); RESTART = temp tak cocok (416 lain)
- *  — buang temp, ulangi tanpa Range; FAIL = respons tak bisa dipakai.
- *  Murni agar bisa di-unit-test; nilai harapan dibuktikan port Python
- *  1:1 (audit-dm-r14/port-1434.py; tabel #1560 di audit-dm-20261204/port-1560.py). */
+ *  APPEND = lanjutkan temp pada offsetnya (206 dengan awal cocok);
+ *  206 TANPA Content-Range = FAIL (issue #1603, keputusan pemilik):
+ *  badan tak terverifikasi — bisa isi penuh dari byte 0 atau sisa —
+ *  jadi jangan dipercaya sebagai resume-append, tolak seperti CR
+ *  malformed; FRESH = tulis respons ini dari nol (Range diabaikan
+ *  server / unduhan baru / 206 yang memulai dari byte 0 walau temp
+ *  berisi — badan adalah isi penuh dari awal, issue #1560); COMPLETE
+ *  = temp sudah utuh (416 dengan total == ukuran temp); RESTART =
+ *  temp tak cocok (416 lain) — buang temp, ulangi tanpa Range; FAIL =
+ *  respons tak bisa dipakai. Murni agar bisa di-unit-test; nilai
+ *  harapan dibuktikan port Python 1:1 (audit-dm-r14/port-1434.py;
+ *  tabel #1560 di audit-dm-20261204/port-1560.py). */
 internal enum class AdaptiveResumeAction { APPEND, FRESH, COMPLETE, RESTART, FAIL }
 
 internal fun adaptiveResumeAction(
@@ -4925,7 +4936,11 @@ internal fun adaptiveResumeAction(
 ): AdaptiveResumeAction = when {
     code == 206 ->
         when {
-            rangeStart == null || rangeStart == existing -> AdaptiveResumeAction.APPEND
+            // 206 tanpa Content-Range: awal tak diketahui — badan bisa
+            // isi penuh atau sisa; menempelkannya mengkorup temp
+            // (issue #1603). Tolak seperti CR malformed.
+            rangeStart == null -> AdaptiveResumeAction.FAIL
+            rangeStart == existing -> AdaptiveResumeAction.APPEND
             // Server menghormati Range tetapi memulai dari byte 0:
             // badan = isi penuh, bisa ditulis segar seperti pola 200
             // (issue #1560). Offset menyimpang lain tetap FAIL.

@@ -20,9 +20,16 @@ class AdaptiveResumeTest {
             AdaptiveResumeAction.APPEND,
             adaptiveResumeAction(existing = 100, code = 206, rangeStart = 100, rangeTotal = 500)
         )
+        // Issue #1603 + #1693 (keputusan pemilik): 206 tanpa Content-Range
+        // DITOLAK seperti CR malformed — badan tak terverifikasi, jangan
+        // dipercaya sebagai resume-append. Dulu kasus ini mengunci APPEND.
         assertEquals(
-            AdaptiveResumeAction.APPEND,
+            AdaptiveResumeAction.FAIL,
             adaptiveResumeAction(existing = 100, code = 206, rangeStart = null, rangeTotal = null)
+        )
+        assertEquals(
+            AdaptiveResumeAction.FAIL,
+            adaptiveResumeAction(existing = 0, code = 206, rangeStart = null, rangeTotal = null)
         )
         assertEquals(
             AdaptiveResumeAction.FAIL,
