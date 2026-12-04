@@ -1537,9 +1537,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
     /** Dialog konfirmasi Delete bersama (issue #1513): dipakai tombol
      *  baris, menu tekan-lama, dan semantik yang sama seperti geser
      *  kiri (confirmSwipeDelete) — penghapusan permanen selalu
-     *  dikonfirmasi dulu. */
+     *  dikonfirmasi dulu. Judul menampilkan nama berkas (issue #1668):
+     *  tanpa itu dialog hanya bertanya generik dan pengguna yang salah
+     *  ketuk baris bersebelahan tak punya kesempatan terakhir untuk
+     *  sadar berkas yang salah yang akan dihapus. */
     private fun confirmDeleteDownload(item: DownloadItem) {
         AlertDialog.Builder(this)
+            .setTitle(item.fileName)
             .setMessage(R.string.confirm_delete)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.delete) { _, _ ->
