@@ -30,15 +30,28 @@ jobs:
         # dari nol pada setiap jalan, dan wrapper tidak terverifikasi.
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
 
-      - name: Generate metadata (sha256 semua dependency)
+      - name: Generate metadata (pgp + sha256 semua dependency)
         # Task build (bukan help) supaya semua artifact yang dipakai CI tercatat:
         # aapt2 binary, lint, unit test, debug+release, dll. Metadata yang
         # dihasilkan ini di-commit ke repo untuk verifikasi dependensi.
-        run: ./gradlew --write-verification-metadata sha256 build --no-daemon
+        # (issue #1724) Dulu hanya `sha256` — metadata hanya merekam hash
+        # apa pun yang terunduh saat regenerasi (TOFU): artefak berbahaya
+        # dari upstream yang dibajak ikut tercatat sebagai "benar".
+        # Kini `pgp,sha256 --export-keys`: Gradle memverifikasi tanda
+        # tangan artefak terhadap kunci tepercaya, merekam kunci yang
+        # dipakai (<pgp> per artefak + blok trusted-keys), dan mengekspor
+        # keyring-nya — jadi regenerasi berikutnya atas artefak yang
+        # ditandatangani kunci TAK dikenal akan GAGAL, bukan merekamnya.
+        # Catatan: bootstrap ini optimistis (docs Gradle) — kunci yang
+        # dihasilkan HARUS diperiksa manusianya (bandingkan fingerprint
+        # dengan halaman KEYS resmi tiap penerbit) sebelum di-commit.
+        run: ./gradlew --write-verification-metadata pgp,sha256 --export-keys build --no-daemon
 
-      - name: Upload gradle/verification-metadata.xml
+      - name: Upload verification-metadata.xml + verification-keyring.keys
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: verification-metadata
-          path: gradle/verification-metadata.xml
+          path: |
+            gradle/verification-metadata.xml
+            gradle/verification-keyring.keys
           if-no-files-found: error

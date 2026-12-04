@@ -1,8 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Verifikasi tanda tangan (issue #1724): verify-signatures MASIH false
+     dengan sengaja — flip ke true TANPA trusted keys akan menggagalkan
+     semua build (Gradle menolak artefak bertanda tangan yang kuncinya tak
+     dipercaya). Urutan yang benar: (1) workflow update-deps-verification
+     kini membangkitkan pgp,sha256 + export-keys, (2) jalankan workflow itu
+     lalu commit metadata + gradle/verification-keyring.keys hasil
+     regenerasi, (3) BARU flip verify-signatures ke true. -->
 <verification-metadata xmlns="https://schema.gradle.org/dependency-verification" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="https://schema.gradle.org/dependency-verification https://schema.gradle.org/dependency-verification/dependency-verification-1.4.xsd">
    <configuration>
       <verify-metadata>true</verify-metadata>
       <verify-signatures>false</verify-signatures>
+      <!-- Format keyring hasil export-keys (issue #1724): armored
+           (teks biasa, bukan biner) supaya diff-nya bisa di-review. -->
+      <keyring-format>armored</keyring-format>
    </configuration>
    <components>
       <component group="androidx.activity" name="activity" version="1.7.0">

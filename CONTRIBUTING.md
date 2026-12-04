@@ -55,7 +55,8 @@ unit test bila Java/Gradle tersedia.
 - Update dependensi Gradle **tidak** di-auto-merge: verifikasi dependensi
   strict aktif, jadi wajib regenerasi `gradle/verification-metadata.xml`
   (workflow *Update dependency verification metadata* dengan `--ref` branch
-  PR, commit artifact hasilnya) sebelum CI bisa hijau. Panduan otomatis
+  PR, commit artifact hasilnya — termasuk `gradle/verification-keyring.keys`
+  bila dihasilkan) sebelum CI bisa hijau. Panduan otomatis
   dikirim sebagai komentar di PR.
 
 ## Label otomatis & issue/PR lama

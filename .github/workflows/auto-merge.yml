@@ -52,7 +52,7 @@ jobs:
         run: |
           gh pr comment ${{ github.event.pull_request.number }} -R ${{ github.repository }} --body "PR ini mengubah dependensi Gradle. Verifikasi dependensi strict aktif, jadi sebelum merge:
           1. Jalankan workflow *Update dependency verification metadata* (Actions → pilih workflow → Run workflow) dengan \`--ref\` branch PR ini.
-          2. Unduh artifact \`verification-metadata\`, commit \`gradle/verification-metadata.xml\`, push ke branch PR.
+          2. Unduh artifact \`verification-metadata\`, commit \`gradle/verification-metadata.xml\`, push ke branch PR. Bila workflow menghasilkan gradle/verification-keyring.keys, commit juga berkas itu (kepercayaan PGP, issue #1724).
           3. Setelah CI hijau, merge manual.
           Lihat AGENTS.md → 'Setiap perubahan dependensi wajib ikut regenerasi metadata verifikasi'."
 

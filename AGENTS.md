@@ -100,7 +100,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── app/src/test/                     # Unit test JVM (junit4): download queue/resume/speed,
 │                                     # item codec, formats/names/mime/hex/pin,
 │                                     # checksums, streams, scan cache, server log/security/stream
-├── gradle/verification-metadata.xml  # Checksum sha256 semua dependensi (verifikasi strict di CI)
+├── gradle/verification-metadata.xml  # Checksum sha256 + kepercayaan PGP semua dependensi (verifikasi strict di CI; keyring: gradle/verification-keyring.keys)
 └── gradle wrapper                    # build via ./gradlew (CI saja untuk rilis)
 ```
 
@@ -393,7 +393,12 @@ kuat dan tanpa diskusi:
   (`gradle/verification-metadata.xml`) — verifikasi strict aktif, jadi
   dependensi baru/tanpa checksum membuat CI gagal. Alur: jalankan workflow
   manual `update-deps-verification.yml` (pakai `--ref <branch>`), unduh
-  artifact, commit metadata, lalu push bersama PR-nya.
+  artifact, commit metadata + `gradle/verification-keyring.keys` (bila
+  dihasilkan), lalu push bersama PR-nya. Regenerasi kini merekam tanda
+  tangan PGP (`pgp,sha256 --export-keys`, issue #1724) — periksa
+  fingerprint kunci baru terhadap halaman KEYS resmi penerbit sebelum
+  commit; `verify-signatures` baru boleh di-flip ke `true` sesudah
+  metadata hasil regenerasi (dengan trusted keys) ter-commit.
 - **Manual**: GitHub → Actions → *Build APK* → *Run workflow*
   (atau `gh workflow run build.yml -R tasirin1/tasirin-download-manager`).
 - **Jangan edit release manual** — selalu lewat workflow.
