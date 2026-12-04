@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.provider.MediaStore
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
+import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import java.io.File
 import java.io.IOException
 import java.util.zip.ZipEntry
@@ -310,7 +311,7 @@ object ZipCreator {
                 skippedItems += tokens.size - index
                 return ZipTokensResult(entriesWritten, skippedItems)
             }
-            val raw = MediaLibrary.decodeToken(token)
+            val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context))
             if (raw == null) {
                 skippedItems++
                 return@forEachIndexed

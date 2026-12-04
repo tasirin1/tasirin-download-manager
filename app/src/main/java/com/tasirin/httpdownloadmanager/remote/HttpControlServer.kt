@@ -2550,7 +2550,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Token media wajib melewati validasi yang sama dengan endpoint stream:
      * client tidak boleh membungkus path/URI sembarang menjadi token ZIP. */
     private fun isMediaTokenAllowed(token: String): Boolean {
-        val raw = MediaLibrary.decodeToken(token) ?: return false
+        val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context)) ?: return false
         return when {
             raw.startsWith(FS_PREFIX) -> isFsPathAllowed(raw.removePrefix(FS_PREFIX))
             raw.startsWith("u:") -> isMediaUriAllowed(raw.substring(2).toUri())
@@ -2579,22 +2579,22 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             if (!p.startsWith(FS_PREFIX)) return@mapNotNull null
             val f = File(p.removePrefix(FS_PREFIX))
             if (f.exists() && isFsPathAllowed(f.absolutePath)) {
-                MediaLibrary.tokenForPath(f.absolutePath)
+                MediaLibrary.tokenForPath(f.absolutePath, StoragePrefs.serverSessionSecret(context))
             } else null
         }
         val tokens = (requestedTokens.filter(::isMediaTokenAllowed) + pathTokens).distinct()
         if (tokens.isEmpty()) return notFound()
         // Cap sumber per token (issue #961), dilipat dalam urutan
         // terurut yang sama dengan kunci agar deterministik. Token
-        // WAJIB di-decode dulu (issue #968): token yang beredar selalu
-        // Base64 dari raw 'f:'/'u:' (MediaLibrary.cachedToken) dan
-        // alfabet Base64 tak memuat ':' — memeriksa awalan pada string
-        // encode membuat kedua cabang tak pernah tercapai dan cap
+        // WAJIB di-decode dulu (issue #968): token yang beredar adalah
+        // segel "v1." (MediaLibrary.sealMediaToken, #1645) dan alfabet
+        // Base64 tak memuat ':' — memeriksa awalan pada string
+        // tersegel membuat kedua cabang tak pernah tercapai dan cap
         // selalu 'x'. Pola sama dengan isMediaTokenAllowed.
         val sortedTokens = tokens.sorted()
         val tokenStamp = sortedTokens.joinToString(";") { token ->
             memoizedZipStamp("tok:$token") {
-                val raw = MediaLibrary.decodeToken(token)
+                val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context))
                 when {
                     raw != null && raw.startsWith(FS_PREFIX) -> {
                         // Kanonikkan seperti fsZip (issue #992):
@@ -2983,7 +2983,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun serveThumb(session: IHTTPSession): Response {
         val token = session.param("token").orEmpty()
         if (token.isEmpty()) return notFound()
-        val raw = MediaLibrary.decodeToken(token) ?: return notFound()
+        val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context)) ?: return notFound()
         return safeRun("serveThumb") {
             val thumb = getOrCreateThumb(context, raw, ::isFsPathAllowed, ::isMediaUriAllowed)
             if (thumb == null) {
@@ -3066,7 +3066,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun serveMedia(session: IHTTPSession): Response {
         val token = session.param("token").orEmpty()
         if (token.isEmpty()) return notFound()
-        val raw = MediaLibrary.decodeToken(token) ?: return notFound()
+        val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context)) ?: return notFound()
         val download = session.param("dl") == "1"
         val rangeHeader = session.headers["range"]
         val total: Long
@@ -3661,7 +3661,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         o.put("totalSize", totalSize)
                         if (sizeTruncated) o.put("sizeTruncated", true)
                     } else if (allowed) {
-                        o.put("token", MediaLibrary.tokenForPath(f.absolutePath))
+                        o.put("token", MediaLibrary.tokenForPath(f.absolutePath, StoragePrefs.serverSessionSecret(context)))
                     }
                     items.put(o)
                 }
@@ -3784,7 +3784,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             .put("kind", "file")
                             .put("size", f.size)
                             .put("modified", f.modified)
-                            .put("token", MediaLibrary.tokenForUri(f.uri))
+                            .put("token", MediaLibrary.tokenForUri(f.uri, StoragePrefs.serverSessionSecret(context)))
                     )
                 }
             }
@@ -3969,7 +3969,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             .put("kind", "file")
                             .put("size", f.size)
                             .put("modified", f.modified)
-                            .put("token", MediaLibrary.tokenForUri(f.uri))
+                            .put("token", MediaLibrary.tokenForUri(f.uri, StoragePrefs.serverSessionSecret(context)))
                     )
                 }
             }

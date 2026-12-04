@@ -936,4 +936,30 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isFileNameValid("a\nb.mp4"))
         assertFalse(ServerSecurity.isFileNameValid("video\u007F.mp4"))
     }
+
+    @Test
+    fun aesGcmSeal_roundtripDanGagalTertutup() {
+        val secret = "secret-sesi-uji-1645"
+        val raw = "f:/storage/emulated/0/WhatsApp/Media/video.mp4"
+        val sealed = ServerSecurity.aesGcmSeal(secret, raw)
+        // IV 12 + ciphertext (panjang plaintext) + tag 16.
+        assertEquals(12 + raw.toByteArray(Charsets.UTF_8).size + 16, sealed.size)
+        assertEquals(raw, ServerSecurity.aesGcmUnseal(secret, sealed))
+        // IV acak: dua segel plaintext sama berbeda byte, keduanya terbuka.
+        val sealed2 = ServerSecurity.aesGcmSeal(secret, raw)
+        assertFalse(sealed.contentEquals(sealed2))
+        assertEquals(raw, ServerSecurity.aesGcmUnseal(secret, sealed2))
+        // Secret lain (ganti PIN / rotate) -> token lama tak terbuka.
+        assertNull(ServerSecurity.aesGcmUnseal("secret-lain", sealed))
+        assertNull(ServerSecurity.aesGcmUnseal("", sealed))
+        // Satu byte dirusak (ciphertext/tag) -> tag GCM gagal.
+        val tampered = sealed.copyOf().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 0x01).toByte() }
+        assertNull(ServerSecurity.aesGcmUnseal(secret, tampered))
+        val tamperedIv = sealed.copyOf().also { it[0] = (it[0].toInt() xor 0x01).toByte() }
+        assertNull(ServerSecurity.aesGcmUnseal(secret, tamperedIv))
+        // Blob terpotong / kosong -> null, bukan exception.
+        assertNull(ServerSecurity.aesGcmUnseal(secret, sealed.copyOf(20)))
+        assertNull(ServerSecurity.aesGcmUnseal(secret, ByteArray(0)))
+        assertNull(ServerSecurity.aesGcmUnseal(secret, ByteArray(28)))
+    }
 }

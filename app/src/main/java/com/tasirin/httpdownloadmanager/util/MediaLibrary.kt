@@ -13,6 +13,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
+import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import java.io.File
 import kotlin.concurrent.withLock
 
@@ -312,30 +313,64 @@ object MediaLibrary {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>): Boolean = size > 4000
         })
 
-    private fun cachedToken(raw: String): String {
-        tokenCache[raw]?.let { return it }
-        val v = Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP or Base64.URL_SAFE)
-        tokenCache[raw] = v
-        return v
+    /** Secret yang menyegel isi tokenCache (#1645): ganti PIN/logout
+     *  me-rotate secret sesi, jadi token lama yang tersimpan di memo
+     *  wajib dibuang — kalau tidak galeri menyajikan token mati sampai
+     *  proses restart / eviksi LRU. */
+    private var tokenCacheSecret: String? = null
+
+    private fun cachedToken(raw: String, secret: String): String {
+        synchronized(tokenCache) {
+            if (tokenCacheSecret != secret) {
+                tokenCache.clear()
+                tokenCacheSecret = secret
+            }
+            tokenCache[raw]?.let { return it }
+            val v = sealMediaToken(secret, raw)
+            tokenCache[raw] = v
+            return v
+        }
     }
 
-    fun tokenForPath(path: String): String = cachedToken("f:$path")
+    fun tokenForPath(path: String, secret: String): String = cachedToken("f:$path", secret)
 
-    fun tokenForUri(uri: String): String = cachedToken("u:$uri")
+    fun tokenForUri(uri: String, secret: String): String = cachedToken("u:$uri", secret)
+
+    /** Awalan token media tersegel (#1645): token lama Base64 polos
+     *  (tanpa awalan) DITOLAK — itulah yang mematikan token yang sudah
+     *  beredar saat PIN diganti / secret di-rotate. */
+    private const val MEDIA_TOKEN_PREFIX = "v1."
+
+    /** Segel satu token media (#1645): AES-256-GCM atas kunci turunan
+     *  secret sesi (ServerSecurity.aesGcmSeal) — isi (path absolut /
+     *  URI) tak lagi terbaca dari token, dan token tak bisa ditempa
+     *  tanpa secret. IV acak per token; memo di cachedToken menjaga
+     *  satu target satu token selama secret sama. */
+    internal fun sealMediaToken(secret: String, raw: String): String =
+        MEDIA_TOKEN_PREFIX + Base64.encodeToString(
+            ServerSecurity.aesGcmSeal(secret, raw),
+            Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING
+        )
 
     /** Token query terpanjang yang masih di-decode: token asli (base64
      *  path/URI) selalu pendek; tanpa batas, token raksasa di query langsung
      *  menjadi byte[] di RAM sebelum validasi apa pun. */
     const val MAX_TOKEN_LENGTH = 4096
 
-    fun decodeToken(token: String): String? {
+    /** Buka token media (#1645): hanya token tersegel "v1." yang
+     *  diterima, dibuka dengan secret sesi SAAT INI — token lama
+     *  (Base64 polos), token hasil secret lama, dan token yang
+     *  dirusak semuanya null (fail-closed). */
+    fun decodeToken(token: String, secret: String): String? {
         if (token.length > MAX_TOKEN_LENGTH) return null
-        return runCatching {
-            String(
-                Base64.decode(token, Base64.URL_SAFE or Base64.NO_WRAP),
-                Charsets.UTF_8
+        if (!token.startsWith(MEDIA_TOKEN_PREFIX)) return null
+        val blob = runCatching {
+            Base64.decode(
+                token.removePrefix(MEDIA_TOKEN_PREFIX),
+                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
             )
-        }.getOrNull()
+        }.getOrNull() ?: return null
+        return ServerSecurity.aesGcmUnseal(secret, blob)
     }
 
     /** Scan dengan cache 30 detik + auto-invalidasi saat MediaStore berubah.
@@ -661,6 +696,10 @@ object MediaLibrary {
 
     private fun scanUncached(context: Context, selectedFolders: List<String> = emptyList()): MediaScanResult {
         val list = mutableListOf<MediaEntry>()
+        // Secret sesi SEKALI per scan (#1645): semua token galeri
+        // disegel dengan secret ini; ganti PIN/logout me-rotate-nya
+        // sehingga token lama mati (memo ikut dibuang di cachedToken).
+        val secret = StoragePrefs.serverSessionSecret(context)
 
         fun addFile(f: File, isPartial: Boolean = false) {
             if (!f.isFile) return
@@ -672,7 +711,7 @@ object MediaLibrary {
                     size = f.length(),
                     modified = f.lastModified(),
                     isVideo = true,
-                    token = tokenForPath(f.absolutePath),
+                    token = tokenForPath(f.absolutePath, secret),
                     filePath = f.absolutePath,
                     isPartial = isPartial,
                     progressPercent = -1
@@ -691,7 +730,7 @@ object MediaLibrary {
                     size = runCatching { df.length() }.getOrDefault(0L),
                     modified = runCatching { df.lastModified() }.getOrDefault(0L),
                     isVideo = true,
-                    token = tokenForUri(uri),
+                    token = tokenForUri(uri, secret),
                     contentUri = uri
                 )
             )
@@ -871,7 +910,7 @@ object MediaLibrary {
                             size = c.getLong(iSize),
                             modified = c.getLong(iMod) * 1000L,
                             isVideo = true,
-                            token = tokenForUri(uri),
+                            token = tokenForUri(uri, secret),
                             filePath = filePath,
                             contentUri = uri,
                             durationMs = if (iDur >= 0) c.getLong(iDur) else 0L,

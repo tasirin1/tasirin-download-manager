@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.core.net.toUri
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
+import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.readBounded
 import org.json.JSONObject
 import java.io.File
@@ -384,7 +385,7 @@ class ServerVideoDurations(
      *  wajar untuk video korup/format tidak dikenal, tidak perlu dicetak di
      *  log server (dulu "ERROR setDataSource failed" spam tiap request). */
     fun probeDurationMs(token: String): Long {
-        val raw = MediaLibrary.decodeToken(token) ?: return 0L
+        val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context)) ?: return 0L
         return runCatching {
             val mmr = MediaMetadataRetriever()
             try {

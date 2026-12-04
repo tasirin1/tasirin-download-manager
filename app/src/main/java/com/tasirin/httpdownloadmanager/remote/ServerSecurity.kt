@@ -7,7 +7,11 @@ import com.tasirin.httpdownloadmanager.util.Hex
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.sha256Hex
 import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /** Logika keamanan & validasi server remote yang murni (bisa diuji tanpa Android). */
@@ -539,6 +543,47 @@ object ServerSecurity {
         val mac = hmacMac.get() ?: Mac.getInstance("HmacSHA256").also { hmacMac.set(it) }
         mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
         return Hex.encode(mac.doFinal(data.toByteArray(Charsets.UTF_8)))
+    }
+
+    /** Segel token media byte-level (#1645), murni JVM: AES-256-GCM atas
+     *  kunci SHA-256(secret sesi). Kunci diturunkan dari secret acak
+     *  32 byte (bukan PIN) — ganti PIN/logout me-rotate secret sehingga
+     *  token lama tak lagi terbuka. Hasil = IV 12 byte acak ||
+     *  ciphertext || tag 16 byte; IV acak membuat tiap segel berbeda
+     *  walau plaintext sama. Dipakai MediaLibrary (bungkus "v1." +
+     *  Base64 URL-safe di sana, karena android.util.Base64 adalah stub
+     *  di unit test JVM — inti byte di sini tetap teruji penuh). */
+    private const val GCM_IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+    private const val GCM_TAG_BYTES = 16
+
+    private fun mediaTokenKey(secret: String): SecretKeySpec {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return SecretKeySpec(digest.digest(secret.toByteArray(Charsets.UTF_8)), "AES")
+    }
+
+    internal fun aesGcmSeal(secret: String, plaintext: String): ByteArray {
+        val iv = ByteArray(GCM_IV_BYTES).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, mediaTokenKey(secret), GCMParameterSpec(GCM_TAG_BITS, iv))
+        return iv + cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+    }
+
+    /** Buka segel; null bila blob terlalu pendek, kunci salah (tag GCM
+     *  gagal), atau plaintext bukan UTF-8 valid — semua fail-closed. */
+    internal fun aesGcmUnseal(secret: String, blob: ByteArray): String? {
+        if (blob.size < GCM_IV_BYTES + GCM_TAG_BYTES + 1) return null
+        return runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE, mediaTokenKey(secret),
+                GCMParameterSpec(GCM_TAG_BITS, blob, 0, GCM_IV_BYTES)
+            )
+            String(
+                cipher.doFinal(blob, GCM_IV_BYTES, blob.size - GCM_IV_BYTES),
+                Charsets.UTF_8
+            )
+        }.getOrNull()
     }
 
     /** Paginasi galeri murni: clamp mentah ke >=0 agar endpoint tak duplikasi logika. */
