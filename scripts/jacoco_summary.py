@@ -11,6 +11,11 @@ import xml.etree.ElementTree as ET
 
 def main():
     files = glob.glob("app/build/reports/jacoco/jacocoTestReport/jacocoTestReport.xml")
+    if len(files) > 1:
+        # Pola glob saat ini literal (maksimal 1 hasil), tetapi bila
+        # polanya kelak memakai wildcard, sisanya tak boleh hilang
+        # diam-diam (issue #1715): sebutkan yang diabaikan.
+        print(f"::warning::Ditemukan {len(files)} laporan JaCoCo; hanya {files[0]} yang dibaca")
     if not files:
         print("::warning::Laporan JaCoCo tidak ditemukan")
         return 0
@@ -32,6 +37,8 @@ def main():
         print(f"::warning::Laporan JaCoCo tak terbaca: {exc}")
         return 0
     summary = []
+    all_counters = len(root.findall("counter"))
+    tracked_counters = 0
     for ctype in ("LINE", "BRANCH", "INSTRUCTION", "METHOD"):
         covered = missed = 0
         # HANYA counter anak langsung <report> (issue #378): root.iter
@@ -40,6 +47,7 @@ def main():
         # cakupan sejati (9/10)); persen kebetulan mirip, hitungannya salah.
         for counter in root.findall("counter"):
             if counter.get("type") == ctype:
+                tracked_counters += 1
                 try:
                     covered += int(counter.get("covered", 0))
                     missed += int(counter.get("missed", 0))
@@ -51,7 +59,29 @@ def main():
             summary.append(line)
             print(f"JaCoCo {ctype}: {covered / (covered + missed):.1%} ({covered}/{covered + missed})")
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if step_summary and summary:
+    if not summary:
+        # Laporan KOSONG (issue #1715): XML sah tetapi tak satu pun
+        # counter terukur — dulu diam-diam exit 0 tanpa angka, sehingga
+        # pembaca job summary tak tahu cakupannya 0% atau tak terukur.
+        # Tetap exit 0 (verifikasi ambang sungguhan ada di Gradle —
+        # langkah ini pelapor, bukan gerbang, #615), tetapi kekosongan
+        # wajib terlihat: ::warning:: di log + catatan di job summary.
+        if tracked_counters:
+            reason = "semua counter 0/0 (tidak ada kode terukur)"
+        elif all_counters:
+            reason = "hanya counter di luar LINE/BRANCH/INSTRUCTION/METHOD"
+        else:
+            reason = "tidak ada elemen <counter> di <report>"
+        print(f"::warning::Laporan JaCoCo kosong ({reason}); cakupan tidak terukur, bukan 0%")
+        if step_summary:
+            try:
+                with open(step_summary, "a", encoding="utf-8") as fh:
+                    fh.write("### JaCoCo coverage (unit test)\n\nLaporan kosong "
+                             f"({reason}); cakupan tidak terukur, bukan 0%.\n")
+            except OSError as exc:
+                print(f"PERINGATAN: gagal menulis GITHUB_STEP_SUMMARY: {exc}")
+        return 0
+    if step_summary:
         # Penulisan ringkasan dijaga (issue #688): skrip pelaporan murni
         # tak boleh memerahkan langkah Coverage — OSError di berkas
         # GITHUB_STEP_SUMMARY (hilang/rotasi/tak bisa ditulis) cukup
