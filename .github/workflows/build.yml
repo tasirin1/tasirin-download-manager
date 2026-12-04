@@ -332,7 +332,10 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # 60 menit (issue #1722): gerbang CodeQL/gitleaks di bawah menunggu
+    # hasil scan (poll 50 menit) — analisis CodeQL bisa makan waktu lama;
+    # timeout harus di atas anggaran tunggu.
+    timeout-minutes: 60
     steps:
       - name: Pastikan APK release tersedia
         # Gerbang eksplisit, bukan sekadar skip (issue #1720): tanpa
@@ -343,6 +346,53 @@ jobs:
         run: |
           echo "::error::Secret signing tidak tersedia — tak ada APK release untuk dipublish (debug hanya dibangun di PR)."
           exit 1
+
+      - name: Tunggu hasil CodeQL + gitleaks (gerbang rilis)
+        # (issue #1722) CodeQL dan gitleaks berjalan di workflow terpisah
+        # yang tak bisa di-`needs:` dari sini — jadi job publish MEMERIKSA
+        # SENDIRI hasil keduanya untuk SHA ini sebelum menerbitkan apa
+        # pun. Tanpa ini, temuan CodeQL atau secret yang ter-commit
+        # (gitleaks merah) tetap ikut terbit bersama APK. Sisi PR sudah
+        # dijaga auto-merge (#1721: check wajib Analyze + Scan secret);
+        # sisi merge manual dijaga di sini — merge manual atas PR merah
+        # tetap takkan menerbitkan rilis. Branch protection tetap lapisan
+        # tambahan yang hanya pemilik bisa pastikan di Settings.
+        if: needs.build.outputs.apk_built == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA="${{ github.sha }}"
+          REPO="${{ github.repository }}"
+          # Nama check persis seperti di workflow masing-masing (sama
+          # dengan daftar WAJIB auto-merge #1721) — bila sebuah job
+          # diganti namanya, perbarui di sini juga.
+          BATAS=$(( $(date +%s) + 50 * 60 )) # 50 mnt, di bawah timeout job 60
+          while :; do
+            if ! HASIL=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+              --jq '[.check_runs[] | select(.name == "Analyze (java-kotlin)" or .name == "Scan secret")] | map({name, status, conclusion})'); then
+              echo "::error::Gagal membaca hasil check CodeQL/gitleaks - rilis dibatalkan."
+              exit 1
+            fi
+            ADA_ANALYZE=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (java-kotlin)")] | length')
+            ADA_SCAN=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Scan secret")] | length')
+            BELUM=$(echo "$HASIL" | jq -r '[.[] | select(.status != "completed")] | length')
+            if [ "$ADA_ANALYZE" = "0" ] || [ "$ADA_SCAN" = "0" ] || [ "$BELUM" != "0" ]; then
+              if [ "$(date +%s)" -ge "$BATAS" ]; then
+                echo "::error::CodeQL/gitleaks belum selesai sesudah 50 menit - rilis dibatalkan (tanpa publish)."
+                exit 1
+              fi
+              echo "Menunggu CodeQL + gitleaks selesai (analyze: $ADA_ANALYZE, scan: $ADA_SCAN, belum: $BELUM) - cek lagi 60 dtk..."
+              sleep 60
+              continue
+            fi
+            MERAH=$(echo "$HASIL" | jq -r '[.[] | select(.conclusion != "success")] | map(.name + " (" + (.conclusion // "-") + ")") | join(", ")')
+            if [ -n "$MERAH" ]; then
+              echo "::error::CodeQL/gitleaks tidak hijau: $MERAH - rilis dibatalkan."
+              exit 1
+            fi
+            break
+          done
+          echo "CodeQL + gitleaks hijau untuk $SHA - lanjut publish."
 
       - name: Checkout
         if: needs.build.outputs.apk_built == 'true'
