@@ -287,6 +287,12 @@ class SocialMediaExtractorTest {
         assertEquals("TikTok_budi", SocialMediaExtractor.tikTokNamePrefix("budi", ""))
         assertEquals("TikTok", SocialMediaExtractor.tikTokNamePrefix(null, ""))
         assertEquals("TikTok_budi_123", SocialMediaExtractor.tikTokNamePrefix("  budi  ", " 123 "))
+        // Issue #1566: komponen kotor dari respons tikwm disanitasi di
+        // sumber (slash/karakter liar -> underscore, spasi -> underscore);
+        // input bersih di atas identik dengan perilaku lama.
+        assertEquals("TikTok_a_b_12_3", SocialMediaExtractor.tikTokNamePrefix("a/b", "12/3"))
+        assertEquals("TikTok_a_b_c_123", SocialMediaExtractor.tikTokNamePrefix("a?b*c", "123"))
+        assertEquals("TikTok_john_doe_123", SocialMediaExtractor.tikTokNamePrefix("john doe", "123"))
     }
 
     @Test

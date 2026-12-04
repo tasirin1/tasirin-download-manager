@@ -557,11 +557,20 @@ object SocialMediaExtractor {
     /** Awalan nama berkas TikTok (murni, issue #1466): komponen kosong/
      *  absen dibuang sehingga nama tak memuat literal "null" dan tak
      *  meninggalkan underscore ganda; author + id lengkap menghasilkan
-     *  bentuk lama "TikTok_<author>_<id>". */
-    internal fun tikTokNamePrefix(author: String?, id: String): String =
-        listOf("TikTok", author?.trim().orEmpty(), id.trim())
+     *  bentuk lama "TikTok_<author>_<id>". Author/id berasal dari
+     *  respons API pihak ketiga (tikwm) sehingga disanitasi di sumber
+     *  dengan sanitizeFileName seperti jalur Twitter (issue #1566);
+     *  untuk unique_id/id sah (huruf/angka/titik/underscore) hasilnya
+     *  identik dengan bentuk lama. */
+    internal fun tikTokNamePrefix(author: String?, id: String): String {
+        fun clean(s: String?): String {
+            val t = s?.trim().orEmpty()
+            return if (t.isEmpty()) "" else sanitizeFileName(t)
+        }
+        return listOf("TikTok", clean(author), clean(id))
             .filter { it.isNotBlank() }
             .joinToString("_")
+    }
 
     // ── Instagram ────────────────────────────────────────────────────────
 
