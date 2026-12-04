@@ -566,6 +566,20 @@ object ServerSecurity {
     /** Token share kedaluwarsa (expiresAt == now masih dianggap valid). */
     fun isShareExpired(expiresAt: Long, now: Long): Boolean = expiresAt < now
 
+    /** Cap isi untuk tautan share (issue #1588): "inode:ukuran:mtime" —
+     *  inode berubah saat ganti via rename, mtime saat timpa di tempat,
+     *  ukuran saat isi berubah panjang. Sama kekuatannya dengan identitas
+     *  isi cache thumbnail (#399/#897) yang sudah dipercaya repo ini.
+     *  Murni; stat berkas dilakukan pemanggil. */
+    fun shareContentStamp(inode: Long?, size: Long, mtime: Long): String =
+        "${inode ?: -1}:$size:$mtime"
+
+    /** true bila cap isi saat ini masih sama dengan cap saat token dibuat
+     *  (issue #1588). Cap kosong = item tanpa berkas (contentUri): tak ada
+     *  yang bisa dicocokkan, lolos seperti perilaku lama. Murni. */
+    fun isShareStampMatch(stored: String, current: String): Boolean =
+        stored.isEmpty() || stored == current
+
     /** ID pendek publik untuk satu token share (issue #259): 12 hex
      *  pertama SHA-256(token). Token adalah rahasia pembawa — daftar
      *  share di UI hanya membawa id turunan ini, dan pencabutan per id

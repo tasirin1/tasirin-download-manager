@@ -505,6 +505,25 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun shareStamp_mengikatIsiBukanPath() {
+        // Issue #1588: tautan dibuat untuk ISI saat itu — ganti isi di
+        // path yang sama (rename, timpa di tempat, atau ubah ukuran)
+        // harus membuat tautan lama tak berlaku lagi.
+        val stamp = ServerSecurity.shareContentStamp(100L, 1024L, 9_999L)
+        assertEquals("100:1024:9999", stamp)
+        assertTrue(ServerSecurity.isShareStampMatch(stamp, stamp))
+        // Inode ganti (ganti via rename), mtime ganti (timpa di tempat),
+        // ukuran ganti — ketiganya membatalkan tautan lama.
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(101L, 1024L, 9_999L)))
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(100L, 1024L, 10_000L)))
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(100L, 2048L, 9_999L)))
+        // Cap kosong (contentUri, tanpa berkas): tak diikat, lolos
+        // seperti perilaku lama. Stat gagal -> inode -1.
+        assertTrue(ServerSecurity.isShareStampMatch("", "apa pun"))
+        assertEquals("-1:0:0", ServerSecurity.shareContentStamp(null, 0L, 0L))
+    }
+
+    @Test
     fun partialToken_hanyaLoopbackYangBolehMemakai() {
         // Issue #1586: satu-satunya pemint token adalah GalleryActivity
         // (URL 127.0.0.1 ke pemutar eksternal) — request dari LAN bukan

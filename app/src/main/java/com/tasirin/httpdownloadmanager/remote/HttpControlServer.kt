@@ -5068,6 +5068,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     // ---------- Berbagi file via tautan sementara ----------
 
+    /** Cap isi berkas untuk tautan share (issue #1588): inode:ukuran:mtime
+     *  via ServerSecurity.shareContentStamp. Stat gagal -> inode -1
+     *  (cap tetap deterministik untuk keadaan itu). */
+    private fun shareStampFor(file: File): String {
+        val inode = runCatching { android.system.Os.stat(file.absolutePath).st_ino }.getOrNull()
+        return ServerSecurity.shareContentStamp(inode, file.length(), file.lastModified())
+    }
+
     private fun createShare(session: IHTTPSession): Response {
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
         val params = readForm(session)
@@ -5078,6 +5086,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         synchronized(shareLock) { pruneShares() }
         val token = UUID.randomUUID().toString().replace("-", "")
         val expiresAt = System.currentTimeMillis() + SHARE_TTL_MS
+        // Ikat tautan ke ISI saat dibuat (issue #1588): cap inode:ukuran:
+        // mtime dari berkas saat ini; contentUri tanpa berkas -> cap
+        // kosong (tak diikat, seperti perilaku lama).
+        val stamp = item.filePath?.let { shareStampFor(File(it)) }.orEmpty()
         // Penuh sesudah prune = tolak pembuatan baru (#235): dulu entri
         // ber-expiresAt terdekat dibuang diam-diam, jadi mencetak share
         // sampah bisa mematikan tautan sah yang sedang beredar.
@@ -5085,7 +5097,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             if (shareTokens.size >= MAX_SHARE_TOKENS) {
                 true
             } else {
-                shareTokens[token] = ShareEntry(item.id, expiresAt)
+                shareTokens[token] = ShareEntry(item.id, expiresAt, stamp)
                 false
             }
         }
@@ -5197,6 +5209,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // boleh bocor lewat tautan share (berlaku 24 jam, tanpa PIN).
             val canon = runCatching { file.canonicalPath }.getOrNull()
             if (!file.exists() || !file.isFile || canon == null || !isFsPathAllowed(canon)) {
+                return notFound()
+            }
+            // Ikatan isi (issue #1588): tautan dibuat untuk ISI saat itu —
+            // berkas yang tertimpa/diganti di path yang sama (unduhan ulang
+            // nama sama, upload menimpa) tak boleh tersaji lewat tautan
+            // lama; pemilik membuat tautan baru untuk isi baru. Dicek
+            // sebelum stream dibuka.
+            if (!ServerSecurity.isShareStampMatch(entry.stamp, shareStampFor(file))) {
                 return notFound()
             }
             // Open terbungkus (issue #827): berkas terhapus di antara
