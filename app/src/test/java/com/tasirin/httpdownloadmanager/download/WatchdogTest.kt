@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.download
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -10,12 +11,31 @@ class WatchdogTest {
         val w = DownloadHealthWatchdog(0)
         var downloaded = 0L
         var t = 0L
-        repeat(120) {
-            t += 1000
-            downloaded += 1500
-            w.check(t, downloaded, 1_000_000L, 1500L)
+        try {
+            repeat(120) {
+                t += 1000
+                downloaded += 1500
+                w.check(t, downloaded, 1_000_000L, 1500L)
+            }
+        } catch (e: IOException) {
+            fail("byte bergerak 120 detik tak boleh divonis: ${e.message}")
         }
-        assertTrue(downloaded > 0)
+        // Asersi nilai nyata (bukan `downloaded > 0` yang trivial):
+        // 120 panggilan x 1500 byte = 180.000 byte terakumulasi.
+        assertEquals(180_000L, downloaded)
+        // Kontrol positif: byte yang sama-sama lambat tetapi MACET wajib
+        // divonis — bila check() jadi no-op, kontrol ini yang memerahkan tes.
+        val beku = DownloadHealthWatchdog(0)
+        var tb = 0L
+        repeat(19) {
+            tb += 1000
+            beku.check(tb, 5000L, 1_000_000L, 1500L)
+        }
+        try {
+            beku.check(22_000L, 5000L, 1_000_000L, 1500L)
+            fail("kontrol: byte macet 20 detik harus divonis")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
+        }
     }
 
     @Test fun macetDenganSpeedBasi_divonis20Detik() {
@@ -53,9 +73,25 @@ class WatchdogTest {
     @Test fun limitUserRendah_bebasVonisLambat() {
         val w = DownloadHealthWatchdog(1)
         var t = 0L
-        repeat(25) {
-            t += 1000
-            w.check(t, 5000L, 1_000_000L, 1000L)
+        try {
+            repeat(25) {
+                t += 1000
+                w.check(t, 5000L, 1_000_000L, 1000L)
+            }
+        } catch (e: IOException) {
+            fail("limit 1 KB/s membebaskan vonis lambat: ${e.message}")
+        }
+        // Kontrol positif: tanpa limit, kecepatan yang sama wajib divonis.
+        val tanpaLimit = DownloadHealthWatchdog(0)
+        var tc = 0L
+        repeat(19) {
+            tc += 1000
+            tanpaLimit.check(tc, 5000L, 1_000_000L, 1000L)
+        }
+        try {
+            tanpaLimit.check(22_000L, 5000L, 1_000_000L, 1000L)
+            fail("kontrol: kecepatan 1000 B/s tanpa limit harus divonis lambat")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
         }
     }
 
@@ -79,14 +115,30 @@ class WatchdogTest {
         var limit = 0
         val w = DownloadHealthWatchdog { limit }
         var t = 0L
-        repeat(10) {
-            t += 1000
-            w.check(t, 5000L, 1_000_000L, 1500L)
+        try {
+            repeat(10) {
+                t += 1000
+                w.check(t, 5000L, 1_000_000L, 1500L)
+            }
+            limit = 1
+            repeat(30) {
+                t += 1000
+                w.check(t, 5000L, 1_000_000L, 1000L)
+            }
+        } catch (e: IOException) {
+            fail("limit turun ke 1 KB/s di tengah harus membebaskan vonis: ${e.message}")
         }
-        limit = 1
-        repeat(30) {
-            t += 1000
-            w.check(t, 5000L, 1_000_000L, 1000L)
+        // Kontrol positif: limit tetap 0, kecepatan yang sama wajib divonis.
+        val tetapTanpaLimit = DownloadHealthWatchdog(0)
+        var tc = 0L
+        repeat(19) {
+            tc += 1000
+            tetapTanpaLimit.check(tc, 5000L, 1_000_000L, 1500L)
+        }
+        try {
+            tetapTanpaLimit.check(22_000L, 5000L, 1_000_000L, 1500L)
+            fail("kontrol: kecepatan 1500 B/s tanpa limit harus divonis lambat")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
         }
     }
 
@@ -118,8 +170,21 @@ class WatchdogTest {
 
     @Test fun selesaiAtauTotalNol_tidakDivonis() {
         val w = DownloadHealthWatchdog(0)
-        w.check(100_000L, 1_000_000L, 1_000_000L, 0L)
-        w.check(100_000L, 0L, 0L, 0L)
+        try {
+            w.check(100_000L, 1_000_000L, 1_000_000L, 0L)
+            w.check(100_000L, 0L, 0L, 0L)
+        } catch (e: IOException) {
+            fail("unduhan selesai / total nol tak boleh divonis: ${e.message}")
+        }
+        // Kontrol positif: unduhan yang BELUM selesai dan macet 30 detik
+        // dengan parameter yang sama wajib divonis stall.
+        val belumSelesai = DownloadHealthWatchdog(0)
+        belumSelesai.check(1_000L, 5000L, 1_000_000L, 0L)
+        try {
+            belumSelesai.check(31_000L, 5000L, 1_000_000L, 0L)
+            fail("kontrol: byte macet 30 detik sebelum selesai harus divonis stall")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
+        }
     }
 
     @Test fun melewatiTotalLaluMacet_divonisStall() {
@@ -142,10 +207,24 @@ class WatchdogTest {
         val w = DownloadHealthWatchdog(0)
         var downloaded = 150_000L
         var t = 0L
-        while (t <= 120_000L) {
-            w.check(t, downloaded, 100_000L, 1500L)
-            downloaded += 150L
-            t += 1_000L
+        try {
+            while (t <= 120_000L) {
+                w.check(t, downloaded, 100_000L, 1500L)
+                downloaded += 150L
+                t += 1_000L
+            }
+        } catch (e: IOException) {
+            fail("byte melewati total tapi bergerak tak boleh divonis lambat: ${e.message}")
+        }
+        // 121 panggilan x 150 byte: nilai akhir membuktikan loop benar jalan.
+        assertEquals(150_000L + 121L * 150L, downloaded)
+        // Kontrol positif: byte melewati total lalu MACET wajib divonis stall.
+        val macet = DownloadHealthWatchdog(0)
+        macet.check(1_000L, 150_000L, 100_000L, 0L)
+        try {
+            macet.check(31_000L, 150_000L, 100_000L, 0L)
+            fail("kontrol: byte macet 30 detik sesudah melewati total harus divonis stall")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
         }
     }
 
@@ -156,10 +235,23 @@ class WatchdogTest {
         val w = DownloadHealthWatchdog(0)
         var downloaded = 0L
         var t = 0L
-        repeat(60) {
-            t += 1000
-            downloaded += 1500
-            w.check(t, downloaded, 0L, 1500L)
+        try {
+            repeat(60) {
+                t += 1000
+                downloaded += 1500
+                w.check(t, downloaded, 0L, 1500L)
+            }
+        } catch (e: IOException) {
+            fail("total tak diketahui tapi byte bergerak tak boleh divonis: ${e.message}")
+        }
+        assertEquals(90_000L, downloaded)
+        // Kontrol positif: total tak diketahui tapi byte MACET wajib divonis stall.
+        val macet = DownloadHealthWatchdog(0)
+        macet.check(1_000L, 5000L, 0L, 0L)
+        try {
+            macet.check(31_000L, 5000L, 0L, 0L)
+            fail("kontrol: total tak diketahui tapi stall 30 detik harus divonis")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
         }
     }
 
