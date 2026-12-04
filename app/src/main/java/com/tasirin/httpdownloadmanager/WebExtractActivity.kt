@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -165,7 +166,7 @@ class WebExtractActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 !isAllowedTarget(request.url.toString())
 
-            override fun onPageStarted(view: WebView, url: String) {
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 // Redirect server 3xx untuk frame utama TIDAK melewati
                 // shouldOverrideUrlLoading (issue #1569): gerbang di atas
                 // hanya menyaring navigasi klien. Periksa host URL yang
