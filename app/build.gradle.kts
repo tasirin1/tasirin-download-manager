@@ -179,8 +179,13 @@ tasks.register<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
             limit {
                 counter = "LINE"
                 value = "COVEREDRATIO"
-                // Naik bertahap seiring tambah test (ServerSecurity, SegmentPlanner): 8% -> 8.5%.
-                minimum = "0.085".toBigDecimal()
+                // Naik bertahap seiring tambah test (issue #1727): 8,5% ->
+                // 15%. Cakupan LINE aktual 17,9% (2957/16521) di CI run
+                // 47307810981, head 17777cb2, 4 Des 2026 — ambang 15%
+                // menyisakan margin ~3 poin untuk fluktuasi PR normal,
+                // tapi menggagalkan regresi besar (hapus separuh test
+                // akan menjatuhkan cakupan jauh di bawah 15%).
+                minimum = "0.15".toBigDecimal()
             }
         }
     }
