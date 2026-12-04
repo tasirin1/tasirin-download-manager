@@ -11,22 +11,32 @@ class SseStreamTest {
         val s = SseStream()
         repeat(40) { s.push("data: $it\n\n") }
         assertTrue(s.isClosed)
-        // Sesudah #288 frame yang terantre SEBELUM penutupan tetap
-        // disajikan lebih dulu (uji lama mengharap -1 langsung —
-        // perilaku pra-#288 yang memang diubah #288, ujinya tertinggal).
-        // Pil tutup mengakhiri aliran sesudah antrean habis, tanpa
-        // menunggu timeout 25 dtk.
+        // Jejak antrean (kapasitas 32, issue #1706): 32 push pertama
+        // mengisi antrean; push ke-33 gagal sehingga pil tutup menyisip
+        // dengan membuang frame TERLAMA ("data: 0") — yang tersaji
+        // adalah frame 1..31, total byte-nya eksak dan deterministik.
+        val expectedBytes = (1..31).sumOf {
+            "data: $it\n\n".toByteArray(Charsets.UTF_8).size
+        }
         val t0 = System.currentTimeMillis()
+        val out = java.io.ByteArrayOutputStream()
         val buf = ByteArray(8192)
-        var total = 0
         while (true) {
             val n = s.read(buf, 0, buf.size)
             if (n < 0) break
-            total += n
+            out.write(buf, 0, n)
         }
-        assertTrue(total > 0)
+        val text = String(out.toByteArray(), Charsets.UTF_8)
+        assertEquals(expectedBytes, out.size())
+        assertTrue(text.contains("data: 31"))
+        assertTrue(!text.contains("data: 0\n"))
         assertEquals(-1, s.read())
-        assertTrue(System.currentTimeMillis() - t0 < 5000)
+        // Batas waktu hanya penjaga gantung, bukan asersi kinerja:
+        // drain murni-memori selesai dalam milidetik; bila pil tutup
+        // hilang, read() menunggu timeout 25 dtk — 20 dtk menangkap
+        // regresi itu sambil 4x lebih toleran dari 5 dtk lama terhadap
+        // CI lambat (yang dulu bisa merah palsu).
+        assertTrue(System.currentTimeMillis() - t0 < 20_000)
     }
 
     @Test

@@ -1,9 +1,8 @@
 package com.tasirin.httpdownloadmanager.download
 
-import java.io.File
+import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -20,16 +19,13 @@ class GatePlacementTest {
 
     private fun engineSource(): String {
         val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
-        repeat(8) {
-            val d = dir ?: return@repeat
-            for (candidate in listOf(File(d, "app/$rel"), File(d, rel))) {
-                if (candidate.isFile) return candidate.readText()
-            }
-            dir = d.parentFile
-        }
-        fail("DownloadEngine.kt tidak ditemukan dari user.dir=${System.getProperty("user.dir")}")
-        error("unreachable")
+        val found = SourceLocator.findSource(rel)
+        assertTrue(
+            "DownloadEngine.kt tidak ditemukan (user.dir=" +
+                "${System.getProperty("user.dir")})",
+            found != null
+        )
+        return found!!.readText()
     }
 
     /** Buang isi komentar + literal string/char dari sumber (issue

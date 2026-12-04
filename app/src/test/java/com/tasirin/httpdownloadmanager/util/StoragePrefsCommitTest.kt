@@ -1,6 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
-import java.io.File
+import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -23,16 +23,13 @@ class StoragePrefsCommitTest {
 
     private fun prefsSource(): String {
         val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/StoragePrefs.kt"
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
-        repeat(8) {
-            val d = dir ?: return@repeat
-            for (candidate in listOf(File(d, "app/$rel"), File(d, rel))) {
-                if (candidate.isFile) return candidate.readText()
-            }
-            dir = d.parentFile
-        }
-        fail("StoragePrefs.kt tidak ditemukan dari user.dir=${System.getProperty("user.dir")}")
-        error("unreachable")
+        val found = SourceLocator.findSource(rel)
+        assertTrue(
+            "StoragePrefs.kt tidak ditemukan (user.dir=" +
+                "${System.getProperty("user.dir")})",
+            found != null
+        )
+        return found!!.readText()
     }
 
     /** Buang komentar + literal string/char: komentar di ketiga fungsi
