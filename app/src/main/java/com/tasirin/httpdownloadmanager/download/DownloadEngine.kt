@@ -4856,17 +4856,41 @@ class DownloadEngine(appContext: Context) {
         saver: FileSaver
     ): String? {
         val current = _items.value.find { it.id == itemId } ?: return null
-        val expected = parseChecksum(current.checksum) ?: saver.sidecarChecksum(
+        // Sumber ekspektasi dicatat (issue #1630): checksum yang diketik
+        // pengguna = niat eksplisit → mismatch menggagalkan; sidecar di
+        // folder tujuan = tanpa provenans → mismatch hanya diperingatkan.
+        val userChecksum = parseChecksum(current.checksum)
+        val expected = userChecksum ?: saver.sidecarChecksum(
             current.copy(
                 contentUri = published.contentUri ?: current.contentUri,
                 filePath = published.filePath ?: current.filePath
             )
         ) ?: return null
+        val fromSidecar = userChecksum == null
         val (algo, hex) = expected
         val digest = computeDigest(published, algo, saver)
             ?: return "Cannot read file for checksum verification"
         if (!digest.equals(hex, ignoreCase = true)) {
-            return "Checksum $algo mismatch (expected $hex, got $digest)"
+            when (checksumMismatchAction(fromSidecar)) {
+                ChecksumMismatchAction.FAIL ->
+                    return "Checksum $algo mismatch (expected $hex, got $digest)"
+                ChecksumMismatchAction.WARN_AND_KEEP -> {
+                    // Sidecar bisa tanaman/basi (siapa pun berakses tulis
+                    // ke folder tujuan bisa menanam <nama>.sha256 berisi
+                    // hash salah): ekspektasi tanpa provenans tak boleh
+                    // menggagalkan permanen unduhan sah — berkas dihapus
+                    // + retry + FAILED tiap percobaan. Berkas dipertahankan
+                    // dan mismatch diperingatkan ke pengguna (menimpa
+                    // peringatan overrun #1629 bila ada — yang ini lebih
+                    // spesifik: berkas sempat diperiksa dan tak cocok).
+                    App.logEvent(
+                        "SIDECAR CHECKSUM MISMATCH: $algo mismatch for ${current.fileName} " +
+                            "(expected $hex, got $digest) — file kept, sidecar not trusted"
+                    )
+                    updateItem(itemId) { it.copy(error = sidecarMismatchWarning(algo)) }
+                    return null
+                }
+            }
         }
         // Checksum cocok = byte terbit terbukti sesuai yang dimaksud
         // penulis checksum — klaim Content-Length yang basi bukan masalah
@@ -5624,6 +5648,25 @@ internal fun sizeOverrunWarning(downloaded: Long, total: Long): String? =
     } else {
         null
     }
+
+/** Aksi atas mismatch checksum (issue #1630). */
+internal enum class ChecksumMismatchAction { FAIL, WARN_AND_KEEP }
+
+/** Aksi atas mismatch checksum menurut sumber ekspektasi (issue #1630):
+ *  checksum yang diketik pengguna = niat eksplisit → gagalkan unduhan
+ *  (FAIL, perilaku lama); sidecar di folder tujuan = tanpa provenans —
+ *  siapa pun berakses tulis ke folder itu bisa menanam hash salah, dan
+ *  sidecar basi dari versi lama berkas yang sama pun membingungkan —
+ *  → peringatkan + pertahankan berkas (WARN_AND_KEEP). Murni agar bisa
+ *  di-unit-test. */
+internal fun checksumMismatchAction(fromSidecar: Boolean): ChecksumMismatchAction =
+    if (fromSidecar) ChecksumMismatchAction.WARN_AND_KEEP else ChecksumMismatchAction.FAIL
+
+/** Peringatan mismatch sidecar untuk pengguna (issue #1630): berkas
+ *  dipertahankan walau tak cocok dengan sidecar, karena sidecar bukan
+ *  ekspektasi tepercaya. Murni agar bisa di-unit-test. */
+internal fun sidecarMismatchWarning(algo: String): String =
+    "Warning: sidecar checksum $algo mismatch — file kept (sidecar not trusted)"
 
 /** Siklus jeda-jaringan berikutnya (issue #1613): jeda yang datang
  *  sesudah progres nyata (byte bertambah sejak jeda terakhir) membuka
