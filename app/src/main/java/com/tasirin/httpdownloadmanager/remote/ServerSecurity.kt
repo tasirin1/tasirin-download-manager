@@ -354,6 +354,39 @@ object ServerSecurity {
         return canonicalRoots.any { rp -> rp.startsWith(target + File.separator) }
     }
 
+    /** Folder pilihan pengguna (ekstra/galeri/penyimpanan) hanya boleh
+     *  menjadi root FS remote bila berada DI DALAM penyimpanan bersama
+     *  dan DI BAWAH akar volume (issue #1655): path kanonik wajib
+     *  `/storage/emulated/0/<nama>/...` atau
+     *  `/storage/<volume>/<nama>/...` dengan `<nama>` satu segmen
+     *  bukan `Android`. Ditolak: `/`, `/data`, `/storage`,
+     *  `/storage/emulated`, `/storage/emulated/0` dan
+     *  `/storage/<volume>` (akar volume utuh — padanan full-access,
+     *  yang punya gerbang izin sistemnya sendiri), serta subtree
+     *  `Android/` (data privat aplikasi lain). Dipanggil dari
+     *  `normalizeFolderPaths` SEBELUM `mkdirs`, supaya salah ketik
+     *  tak menciptakan direktori sembarang. Murni agar bisa
+     *  di-unit-test. */
+    fun isUserFolderPathAllowed(canonicalPath: String): Boolean {
+        val p = canonicalPath.trim()
+        if (p.isEmpty()) return false
+        // Akar volume primer: wajib satu segmen nama di bawahnya.
+        val primary = "/storage/emulated/0/"
+        if (p.startsWith(primary)) {
+            val first = p.removePrefix(primary).substringBefore('/')
+            return first.isNotEmpty() && first != "Android"
+        }
+        // Volume sekunder (/storage/<uuid>/...): uuid satu segmen,
+        // lalu minimal satu segmen nama di bawahnya.
+        if (!p.startsWith("/storage/")) return false
+        val parts = p.removePrefix("/storage/").split('/')
+        if (parts.size < 2) return false
+        val volume = parts[0]
+        if (volume.isEmpty() || volume == "emulated") return false
+        val first = parts[1]
+        return first.isNotEmpty() && first != "Android"
+    }
+
     /** Validasi tujuan tulis dari remote: blank memakai default, `m:` hanya
      * relative path MediaStore, sedangkan path file harus di dalam root.
      * Varian List<File> ini MENDELEGASIKAN ke varian Fast (issue #793):

@@ -298,6 +298,36 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isUserFolderPathAllowed_batasAdmission() {
+        // Sah: satu segmen nama (atau lebih) di bawah akar volume primer.
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/Download"))
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/Download/Video"))
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/DCIM/Camera"))
+        // Sah: volume sekunder (SD/USB-OTG) dengan segmen nama.
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD/Movies"))
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD/Movies/Action"))
+        // Ditolak: akar filesystem / di luar penyimpanan bersama.
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/data"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/data/data/com.example"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/system"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed(""))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("   "))
+        // Ditolak: akar penyimpanan bersama / akar volume utuh.
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD"))
+        // Ditolak: subtree Android (data privat aplikasi lain).
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/Android"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/Android/data"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/Android/data/com.example"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD/Android/obb"))
+        // "android" huruf kecil bukan direktori sistem — bukan target blokir.
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/android"))
+    }
+
+    @Test
     fun isPathAllowed_diDalamRoot_true() {
         val r = root()
         val child = File(r, "sub/file.txt")

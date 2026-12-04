@@ -37,6 +37,7 @@ import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.databinding.ActivitySettingsBinding
 import com.tasirin.httpdownloadmanager.download.DownloadService
 import com.tasirin.httpdownloadmanager.remote.HttpControlServer
+import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import com.tasirin.httpdownloadmanager.util.Formats
 import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.PinHash
@@ -473,12 +474,15 @@ class SettingsActivity : AppCompatActivity() {
      *  dari Dispatchers.IO (issue #400). null bila ADA satu path tak
      *  sah, meniru perilaku lama: kategori itu tak disimpan sama sekali.
      *  canonicalPath bisa melempar IOException untuk path aneh, jadi
-     *  kegagalannya berarti tak sah, bukan crash. */
+     *  kegagalannya berarti tak sah, bukan crash. Batas admission
+     *  (issue #1655) dicek SEBELUM mkdirs, supaya salah ketik tak
+     *  menciptakan direktori sembarang di disk. */
     private fun normalizeFolderPaths(raws: List<String>, createMissing: Boolean): List<String>? {
         val paths = mutableListOf<String>()
         for (path in raws) {
             val normalized = runCatching { java.io.File(path).canonicalPath }.getOrNull()
             if (normalized.isNullOrEmpty()) return null
+            if (!ServerSecurity.isUserFolderPathAllowed(normalized)) return null
             val dir = java.io.File(normalized)
             if (!dir.isDirectory && !(createMissing && dir.mkdirs())) return null
             paths.add(normalized)
