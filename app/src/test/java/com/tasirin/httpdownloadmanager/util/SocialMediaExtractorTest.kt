@@ -1002,6 +1002,50 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `parseDriveConfirmUrl - action menipu ditolak, form sah sesudahnya tetap dipakai`() {
+        // #1633: cek substring lama menerima action yang menempelkan
+        // "usercontent.google.com/download" di path/query host lain.
+        fun form(action: String) = """
+            <form action="$action" method="get">
+            <input type="hidden" name="id" value="FILEID">
+            <input type="hidden" name="export" value="download">
+            <input type="hidden" name="uuid" value="UUID-1">
+            </form>
+        """.trimIndent()
+        val good = form("https://drive.usercontent.google.com/download")
+        // Host asing dengan path menipu.
+        assertEquals(null, SocialMediaExtractor.parseDriveConfirmUrl(
+            form("https://evil.example/usercontent.google.com/download?x=1")))
+        // Loopback dengan path menipu.
+        assertEquals(null, SocialMediaExtractor.parseDriveConfirmUrl(
+            form("http://127.0.0.1/usercontent.google.com/download?id=x")))
+        // Subdomain menipu (host berakhiran domain sah).
+        assertEquals(null, SocialMediaExtractor.parseDriveConfirmUrl(
+            form("https://drive.usercontent.google.com.evil.example/download")))
+        // Path bukan /download persis.
+        assertEquals(null, SocialMediaExtractor.parseDriveConfirmUrl(
+            form("https://drive.usercontent.google.com/download/evil")))
+        assertEquals(null, SocialMediaExtractor.parseDriveConfirmUrl(
+            form("https://drive.usercontent.google.com/downloadx")))
+        // Action relatif (bukan URL absolut) ditolak fail-closed.
+        assertEquals(null, SocialMediaExtractor.parseDriveConfirmUrl(
+            form("/download")))
+        // Form menipu lebih dulu tidak menggugurkan form sah sesudahnya.
+        assertEquals(
+            "https://drive.usercontent.google.com/download?id=FILEID&export=download&uuid=UUID-1",
+            SocialMediaExtractor.parseDriveConfirmUrl(
+                form("https://evil.example/usercontent.google.com/download") + good)
+        )
+        // Predikatnya sendiri: host sah + skema http lolos, sisanya tidak.
+        assertEquals(true, SocialMediaExtractor.isDriveConfirmAction(
+            "http://drive.usercontent.google.com/download?at=xyz"))
+        assertEquals(true, SocialMediaExtractor.isDriveConfirmAction(
+            "https://DRIVE.USERCONTENT.GOOGLE.COM/download"))
+        assertEquals(false, SocialMediaExtractor.isDriveConfirmAction(
+            "https://drive.usercontent.google.com/dl#frag"))
+    }
+
+    @Test
     fun `parseDriveDisplayName - nama dari halaman perantara`() {
         val html = """<span class="uc-name-size"><a href="/open?id=x">My Video.mp4</a> (700M)</span>"""
         assertEquals("My Video.mp4", SocialMediaExtractor.parseDriveDisplayName(html))

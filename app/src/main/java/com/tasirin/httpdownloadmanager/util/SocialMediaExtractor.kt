@@ -2327,9 +2327,25 @@ object SocialMediaExtractor {
     private val GD_FORM_FIELD_B_RE =
         Regex("<input[^>]+value=\"([^\"]*)\"[^>]+name=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
 
+    /** Action form konfirmasi Drive yang sah (#1633): URL absolut ke
+     *  host `drive.usercontent.google.com` dengan path persis `/download`.
+     *  Cek substring lama lolos untuk host menipu yang menempelkan
+     *  `usercontent.google.com/download` di path/query. Murni. */
+    internal fun isDriveConfirmAction(action: String): Boolean = runCatching {
+        val u = URL(action)
+        val scheme = u.protocol.lowercase(Locale.ROOT)
+        (scheme == "http" || scheme == "https") &&
+            u.host.equals("drive.usercontent.google.com", ignoreCase = true) &&
+            u.path == "/download"
+    }.getOrDefault(false)
+
     /** Rakit URL unduh terkonfirmasi dari halaman perantara Drive
      *  (peringatan pemindaian virus untuk berkas besar): form GET ke
      *  drive.usercontent.google.com dengan field id/export/confirm/uuid.
+     *  Action form divalidasi host+path persis (#1633): cek substring
+     *  lama menerima action menipu seperti
+     *  `https://evil.example/usercontent.google.com/download` atau
+     *  `http://127.0.0.1/usercontent.google.com/download`.
      *  Mengembalikan null bila form unduh tidak ada (halaman kuota habis,
      *  wajib masuk, atau berkas tidak ditemukan). Murni. */
     internal fun parseDriveConfirmUrl(html: String): String? {
@@ -2340,7 +2356,7 @@ object SocialMediaExtractor {
         // atau menimpa nilai aslinya.
         for (form in GD_FORM_BLOCK_RE.findAll(html)) {
             val action = form.groupValues[1].replace("&amp;", "&")
-            if (!action.contains("usercontent.google.com/download")) continue
+            if (!isDriveConfirmAction(action)) continue
             val body = form.groupValues[2]
             val fields = LinkedHashMap<String, String>()
             for (m in GD_FORM_FIELD_A_RE.findAll(body)) {
@@ -2541,6 +2557,11 @@ object SocialMediaExtractor {
             // Halaman perantara: hanya berguna bila memuat form konfirmasi
             // unduh; halaman kuota/masuk/tidak-ditemukan gagal dengan jujur.
             val confirmUrl = parseDriveConfirmUrl(html) ?: return emptyList()
+            // Gerbang yang sama seperti semua Result lain (#1559, #1633):
+            // confirmUrl rakitan wajib lolos guard host sebelum jadi opsi
+            // unduh — host action sudah dipin di parseDriveConfirmUrl,
+            // ini lapis keduanya.
+            if (!isExtractRedirectAllowed(confirmUrl)) return emptyList()
             val name = parseDriveDisplayName(html)
             return listOf(Result(confirmUrl, name, name, "Original", "", first.cookies))
         }
