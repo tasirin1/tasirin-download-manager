@@ -78,6 +78,7 @@ object DownloadItemCodec {
             if (item.networkPauseBytes > 0) o.put("networkPauseBytes", item.networkPauseBytes)
             if (item.totalBytesEstimated) o.put("totalBytesEstimated", true)
             if (item.publishedToFallback) o.put("publishedToFallback", true)
+            if (item.addedViaRemote) o.put("addedViaRemote", true)
             arr.put(o)
         }
         return arr.toString()
@@ -172,7 +173,8 @@ object DownloadItemCodec {
                 networkPauseCycles = o.optInt("networkPauseCycles", 0),
                 networkPauseBytes = o.optLong("networkPauseBytes", 0),
                 totalBytesEstimated = o.optBoolean("totalBytesEstimated", false),
-                publishedToFallback = o.optBoolean("publishedToFallback", false)
+                publishedToFallback = o.optBoolean("publishedToFallback", false),
+                addedViaRemote = o.optBoolean("addedViaRemote", false)
             )
         }.getOrNull()
     }

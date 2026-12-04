@@ -1287,7 +1287,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             checksum = checksum,
             destination = storage,
             folderPath = folderPath,
-            preferredHeight = preferredHeight
+            preferredHeight = preferredHeight,
+            // Ditambahkan dari remote (issue #1660): tak ikut auto-open.
+            addedViaRemote = true
         )
         return jsonResponse(JSONObject().put("ok", true))
     }

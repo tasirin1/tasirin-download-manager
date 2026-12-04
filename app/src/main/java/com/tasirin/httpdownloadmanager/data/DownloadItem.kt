@@ -63,7 +63,13 @@ data class DownloadItem(
     // dan berkas mendarat di kaskade berikutnya (lihat
     // PublishResult.fellBack). Dicatat di item agar pengguna diberitahu
     // lewat notifikasi selesai, bukan diam-diam.
-    val publishedToFallback: Boolean = false
+    val publishedToFallback: Boolean = false,
+    // Ditambahkan lewat remote web /api/add (issue #1660): unduhan
+    // dari sesi remote TIDAK ikut auto-open (installer/pemutar tak
+    // boleh muncul sendiri atas berkas yang dipilih sesi remote,
+    // bukan pemilik HP). Default false = ditambahkan di aplikasi
+    // (atau antrean lama sebelum flag ini ada).
+    val addedViaRemote: Boolean = false
 ) {
     val progressPercent: Int
         // Bila total asli tidak diketahui, persentase dihitung dari

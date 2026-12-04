@@ -482,7 +482,8 @@ class DownloadEngine(appContext: Context) {
         monitor: Boolean = false,
         replacesItemId: String = "",
         preferredHeight: Int = 0,
-        preferredAudioLang: String = ""
+        preferredAudioLang: String = "",
+        addedViaRemote: Boolean = false
     ): String {
         val cleanUrl = url.trim()
         // Hanya http(s) yang didukung engine; skema lain (file/ftp/…) hanya
@@ -535,7 +536,8 @@ class DownloadEngine(appContext: Context) {
                 monitor = monitor,
                 replacesItemId = replacesItemId,
                 preferredHeight = preferredHeight,
-                preferredAudioLang = preferredAudioLang
+                preferredAudioLang = preferredAudioLang,
+                addedViaRemote = addedViaRemote
             )
             addedItem = newItem
             ArrayList<DownloadItem>(cur.size + 1).apply { add(newItem); addAll(cur) }
@@ -1713,7 +1715,11 @@ class DownloadEngine(appContext: Context) {
                         destination = item.destination,
                         folderPath = item.folderPath,
                         monitor = true,
-                        replacesItemId = item.id
+                        replacesItemId = item.id,
+                        // Asal diwarisi (issue #1660): penerus adalah
+                        // versi baru unduhan yang sama — bila pendahulu
+                        // dari remote, penerusnya pun tak ikut auto-open.
+                        addedViaRemote = item.addedViaRemote
                     )
                     if (newId.isNotEmpty()) {
                         updateItem(item.id) { it.copy(monitor = false) }

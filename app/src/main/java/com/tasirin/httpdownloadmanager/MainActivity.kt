@@ -1903,7 +1903,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 prev != null && prev != DownloadState.COMPLETED
             ) {
                 autoOpenedIds.add(item.id)
-                if (!openedThisEmission) {
+                // Unduhan dari remote web tak ikut auto-open (issue
+                // #1660): installer/pemutar tak boleh muncul sendiri
+                // atas berkas yang dipilih sesi remote, bukan pemilik
+                // HP — item tetap ditandai ditangani dan bisa dibuka
+                // manual dari daftar. Slot satu-bukaan-per-emisi tak
+                // termakan item remote.
+                if (!openedThisEmission && !item.addedViaRemote) {
                     openedThisEmission = true
                     runCatching {
                         autoOpenSingle(item)
