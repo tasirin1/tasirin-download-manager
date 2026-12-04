@@ -3227,6 +3227,21 @@ class DownloadEngine(appContext: Context) {
                                 } else 0L
                                 lastAdaptiveCheckBytes = bytes
                                 lastAdaptiveCheckAt = now
+                                // Penjaga ruang berjalan (issue #1624):
+                                // pola yang sama dengan runSingle dan
+                                // downloadSegment. byteCap di atas hanya
+                                // snapshot awal attempt — dua attempt
+                                // adaptif konkuren (atau adaptif + unduhan
+                                // lain) yang menghitung cap dari snapshot
+                                // ruang yang sama bisa mendorong volume
+                                // ke 0; ENOSPC baru muncul mentah saat
+                                // flush. Berhenti rapi di MIN_FREE_BYTES;
+                                // partial dipertahankan untuk resume.
+                                // Baca gagal (null) = lewati cek tick ini.
+                                val freeNow = fileSaver.freeBytesOrNullMemoized()
+                                if (isStorageAlmostFull(freeNow, MIN_FREE_BYTES)) {
+                                    throw IOException("Storage almost full (free ${Formats.bytes(freeNow ?: 0)})")
+                                }
                                 health.check(now, bytes, total, speed)
                             }
                         }
@@ -5505,6 +5520,15 @@ internal fun normalizeEtagForCompare(etag: String?): String? {
  *  mati bila global dimatikan). Murni agar bisa di-unit-test. */
 internal fun refreshedGlobalThrottle(itemLimitKbps: Int, globalLimitKbps: Int): Int? =
     if (itemLimitKbps > 0) null else globalLimitKbps
+
+/** Berhenti menulis karena ruang berjalan menipis (issue #1624)?
+ *  Aturan yang sama dengan penjaga di runSingle dan downloadSegment:
+ *  berhenti begitu ruang bebas volume tulis menyentuh cadangan
+ *  MIN_FREE_BYTES. Baca gagal (null) = lewati cek tick ini
+ *  — kegagalan StatFs sesaat tak boleh terbaca ruang 0 (issue #810).
+ *  Murni agar bisa di-unit-test. */
+internal fun isStorageAlmostFull(freeBytes: Long?, minFreeBytes: Long): Boolean =
+    freeBytes != null && freeBytes < minFreeBytes
 
 /** Siklus jeda-jaringan berikutnya (issue #1613): jeda yang datang
  *  sesudah progres nyata (byte bertambah sejak jeda terakhir) membuka
