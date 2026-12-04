@@ -52,7 +52,6 @@ object StoragePrefs {
     private fun SharedPreferences.safeStringSet(key: String, def: Set<String>?): Set<String>? =
         try { getStringSet(key, def) } catch (e: ClassCastException) { def }
 
-    private const val HEX_CHARS = "0123456789abcdef"
     private const val KEY_FOLDER_URI = "folder_uri"
     private const val KEY_BACKGROUND = "background_download"
     private const val KEY_AUTOSTART = "auto_start_boot"
@@ -269,19 +268,10 @@ object StoragePrefs {
         // PIN tak berubah (termasuk kosong->kosong): jangan rotate secret sesi —
         // tanpanya tiap simpan Pengaturan menendang semua sesi remote dan
         // memaksa login ulang padahal PIN sama. Ceknya wajib MURNI
-        // (verifyStoredPin): pinMatches punya efek samping migrasi yang
-        // ikut me-rotate secret untuk nilai warisan, sehingga memakainya
-        // di sini diam-diam membatalkan janji baris di atas (issue #375).
+        // (verifyStoredPin, tanpa efek samping — pola #375).
         val unchanged = (clean == null && old == null) ||
             (clean != null && old != null && verifyStoredPin(old, clean))
-        if (unchanged) {
-            // Nilai warisan yang tak berubah tetap dimigrasikan formatnya
-            // ke PBKDF2 — TANPA rotate secret, sesi remote tidak tertendang.
-            if (clean != null && old != null && !PinHash.isModern(old)) {
-                prefs(context).edit { putString(KEY_SERVER_PIN, PinHash.hash(clean)) }
-            }
-            return
-        }
+        if (unchanged) return
         val hash = clean?.let { PinHash.hash(it) }
         // Rotasi secret + tulis PIN dalam SATU commit() (issue #1677):
         // dulu dua apply() terpisah (rotate lalu tulis PIN) — proses
@@ -299,12 +289,16 @@ object StoragePrefs {
     }
 
     /** Verifikasi MURNI PIN terhadap nilai tersimpan (tanpa migrasi,
-     *  tanpa rotate): modern lewat PinHash.verify, warisan lewat hash
-     *  SHA-256 ternormalisasi seperti jalur migrasi pinMatches. */
+     *  tanpa rotate): HANYA format modern PBKDF2 yang diterima (issue
+     *  #1678, keputusan pemilik 4 Des 2026). Nilai warisan — plaintext
+     *  era lama / SHA-256 64-hex tanpa salt — DITOLAK sebagai kredensial,
+     *  walau PIN-nya benar: untuk PIN 4 digit, SHA-256 tanpa salt bisa
+     *  di-brute-force offline dalam hitungan detik bila prefs bocor.
+     *  Instalasi lama yang PIN-nya masih format warisan wajib menyetel
+     *  ulang PIN di Settings (PIN baru minimal 6 digit). */
     internal fun verifyStoredPin(stored: String, pin: String): Boolean {
-        if (PinHash.isModern(stored)) return PinHash.verify(pin, stored)
-        val expected = normalizePinHash(stored) ?: return false
-        return constantEquals(sha256Hex(pin), expected)
+        if (!PinHash.isModern(stored)) return false
+        return PinHash.verify(pin, stored)
     }
 
     /** Nilai kredensial tersimpan; cukup untuk cek ada/tidaknya PIN. */
@@ -313,39 +307,16 @@ object StoragePrefs {
     }
 
     /** Cek PIN yang dimasukkan terhadap yang tersimpan dengan pembandingan
-     *  constant-time (anti timing attack lewat perbedaan panjang loop). */
+     *  constant-time (anti timing attack lewat perbedaan panjang loop).
+     *  Hanya format modern PBKDF2 yang diterima (issue #1678): nilai
+     *  warisan ditolak — migrasi otomatis sesudah login benar (#1514)
+     *  DIHAPUS, karena justru itulah yang membuat hash warisan tetap
+     *  berlaku selamanya sampai pengguna kebetulan login remote sekali.
+     *  Pemilik PIN warisan wajib menyetel ulang PIN di Settings. */
     fun pinMatches(context: Context, pin: String): Boolean {
         val stored = getServerPin(context) ?: return false
-        if (PinHash.isModern(stored)) return PinHash.verify(pin, stored)
-
-        // Nilai lama dimigrasikan sekali setelah PIN benar, tanpa memaksa logout.
-        // Hash yang bocor tidak boleh dipakai sebagai PIN: hanya terima hash
-        // SHA-256 dari input, jangan pernah bandingkan input langsung dengan
-        // nilai tersimpan 64-hex (itu membuat hash menjadi password).
-        // Migrasi format TANPA rotate secret sesi (issue #1499),
-        // menyamai jalur migrasi setServerPin: rotate di sini
-        // menendang semua sesi remote lain pada login pertama sesudah
-        // upgrade format — bertentangan dengan janji "tanpa memaksa
-        // logout" di atas. PIN-nya sendiri tidak berubah, jadi tak
-        // ada alasan keamanan untuk merotasi secret.
-        if (!verifyStoredPin(stored, pin)) return false
-        // Migrasi compare-and-set (issue #1514): hash dihitung di luar
-        // kunci (PBKDF2 mahal), lalu ditulis HANYA bila nilai tersimpan
-        // masih persis nilai warisan yang baru diverifikasi ini. Tanpa
-        // syarat itu, jendela hitung yang lebar (ratusan ms sampai
-        // detik di CPU kelas STB) bisa ditimpa penggantian/penghapusan
-        // PIN oleh pengguna lewat setServerPin di tengah — lalu edit
-        // migrasi mendarat sesudahnya dan diam-diam membatalkan PIN
-        // baru itu. Bila nilai sudah berubah, migrasi dilewati: PIN
-        // lama memang benar pada saat verifikasi, jadi hasil tetap
-        // true, dan nilai baru pengguna yang berkuasa.
-        val newHash = PinHash.hash(pin)
-        synchronized(prefsLock) {
-            if (getServerPin(context) == stored) {
-                prefs(context).edit { putString(KEY_SERVER_PIN, newHash) }
-            }
-        }
-        return true
+        if (!PinHash.isModern(stored)) return false
+        return PinHash.verify(pin, stored)
     }
 
     /** Cache in-memory secret stream parsial (issue #1456), pola yang
@@ -589,14 +560,6 @@ object StoragePrefs {
     fun setThumbCleanupDone(context: Context, timeMs: Long) {
         prefs(context)
             .edit { putLong(KEY_THUMB_CLEANUP_LAST, timeMs) }
-    }
-
-    /** Murni (tanpa Context) supaya bisa diuji unit: nilai kosong -> null,
-     *  hash 64-hex -> langsung dipakai, selain itu (plaintext lama) -> di-hash. */
-    internal fun normalizePinHash(stored: String): String? {
-        if (stored.isEmpty()) return null
-        return if (stored.length == 64 && stored.all { it in HEX_CHARS }) stored
-        else sha256Hex(stored)
     }
 
     fun getUserAgent(context: Context): String =

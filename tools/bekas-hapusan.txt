@@ -67,3 +67,4 @@ checksumHeadersOf
 fromHeaders
 parseDigestHeader
 shouldBlockEmptySave
+normalizePinHash

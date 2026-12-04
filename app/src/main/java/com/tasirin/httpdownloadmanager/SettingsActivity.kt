@@ -40,7 +40,6 @@ import com.tasirin.httpdownloadmanager.remote.HttpControlServer
 import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import com.tasirin.httpdownloadmanager.util.Formats
 import com.tasirin.httpdownloadmanager.util.FileNames
-import com.tasirin.httpdownloadmanager.util.PinHash
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.Updater
@@ -1380,12 +1379,15 @@ class SettingsActivity : AppCompatActivity() {
             // bisa diketik selama normalisasi folder berjalan, dan
             // ketikan di jendela itu bukan nilai saat ketuk Simpan.
             val newPin = requestedPin
-            // Panjang minimum PIN (issue #903): PIN 1-3 karakter
+            // Panjang minimum PIN (issue #903, dinaikkan 4 -> 6 pada
+            // #1678, keputusan pemilik 4 Des 2026): PIN 1-5 karakter
             // memberi perlindungan praktis nol untuk server berakses
             // berkas (lockout login 5x/30 dtk tak menolong pada ruang
-            // tebak sekecil itu). Terlalu pendek = bagian PIN dilewati
-            // seperti port tak sah (#547), bagian lain tetap tersimpan
-            // dan toast akhir menyebut bagian yang belum tersimpan.
+            // tebak sekecil itu — dan PBKDF2 tak menyelamatkan PIN
+            // pendek dari brute-force offline bila prefs bocor).
+            // Terlalu pendek = bagian PIN dilewati seperti port tak sah
+            // (#547), bagian lain tetap tersimpan dan toast akhir
+            // menyebut bagian yang belum tersimpan.
             val pinTooShort = newPin.isNotEmpty() && newPin.length < MIN_SERVER_PIN_LENGTH
             // PBKDF2 150k iterasi berat di HP lama: hash/verify di IO agar save tak jank.
             // (Tombol nonaktif + re-enable dijamin wireSave via try/finally.)
@@ -1399,23 +1401,26 @@ class SettingsActivity : AppCompatActivity() {
                 withContext(Dispatchers.IO) {
                     val oldPinHash = StoragePrefs.storedPinHash(this@SettingsActivity)
                     // Cek MURNI verifyStoredPin, BUKAN pinMatches (issue
-                    // #414): pinMatches memigrasi + me-rotate secret sesi
-                    // untuk hash warisan walau PIN-nya sama, sehingga
-                    // menyimpan ulang PIN yang sama diam-diam menendang
-                    // semua sesi remote — melawan janji #375 yang
-                    // setServerPin sendiri jaga dengan cek murni.
+                    // #414): pinMatches dulu memigrasi hash warisan
+                    // walau PIN-nya sama, sehingga menyimpan ulang PIN
+                    // yang sama diam-diam menendang semua sesi remote —
+                    // melawan janji #375 yang setServerPin sendiri jaga
+                    // dengan cek murni. (Sejak #1678 verifyStoredPin
+                    // hanya menerima format modern, jadi "tak berubah"
+                    // di sini sekaligus berarti "sudah modern".)
                     val pinUnchanged =
                         oldPinHash != null && StoragePrefs.verifyStoredPin(oldPinHash, newPin)
                     val event = if (pinUnchanged) null else "PIN SET"
                     // setServerPin menjalankan verify yang sama lagi di
                     // cek tak-berubahnya (issue #1118): PBKDF2 dibayar
                     // dua kali per Simpan. Bila PIN terbukti tak berubah
-                    // di sini DAN hash tersimpan sudah format modern,
-                    // isi setServerPin tinggal no-op (tak ada migrasi
-                    // warisan yang tertunda) sehingga panggilan bisa
-                    // dilewati; jalur berubah dan warisan tetap lewat
-                    // setServerPin penuh.
-                    if (!pinUnchanged || !PinHash.isModern(oldPinHash!!)) {
+                    // di sini, isi setServerPin tinggal no-op sehingga
+                    // panggilan bisa dilewati; jalur berubah tetap lewat
+                    // setServerPin penuh (termasuk pemilik PIN warisan
+                    // yang mengetik ulang PIN lamanya — itulah cara
+                    // migrasi paksa #1678 bekerja: Simpan menulis hash
+                    // modern + merotasi secret).
+                    if (!pinUnchanged) {
                         StoragePrefs.setServerPin(this@SettingsActivity, newPin)
                     }
                     event
@@ -1693,7 +1698,7 @@ class SettingsActivity : AppCompatActivity() {
     companion object {
         private const val STATE_EXTRA_FOLDERS = "state_extra_folders"
         private const val STATE_GALLERY_FOLDERS = "state_gallery_folders"
-        private const val MIN_SERVER_PIN_LENGTH = 4
+        private const val MIN_SERVER_PIN_LENGTH = 6
         private val PART_PATTERN = Regex("\\.part(\\.\\d+)?$")
     }
 }

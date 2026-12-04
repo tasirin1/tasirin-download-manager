@@ -3,44 +3,23 @@ package com.tasirin.httpdownloadmanager.util
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PinUtilTest {
 
     @Test
-    fun normalizePinHash_kosong_returnsNull() {
-        assertNull(StoragePrefs.normalizePinHash(""))
-    }
-
-    @Test
-    fun normalizePinHash_spasi_dihashBukanNull() {
-        // normalisasi murni tidak trim (trim dilakukan getServerPin sebelum
-        // memanggilnya): string spasi tetap menjadi hash.
-        assertEquals(sha256Hex("  "), StoragePrefs.normalizePinHash("  "))
-    }
-
-    @Test
-    fun normalizePinHash_hash64hex_dipakaiLangsung() {
-        val hash = sha256Hex("1234")
-        assertEquals(hash, StoragePrefs.normalizePinHash(hash))
-    }
-
-    @Test
-    fun normalizePinHash_plaintextLama_dihash() {
-        assertEquals(sha256Hex("1234"), StoragePrefs.normalizePinHash("1234"))
-    }
-
-    @Test
-    fun verifyStoredPin_modernDanWarisan_tanpaEfekSamping() {
+    fun verifyStoredPin_modernDiterima_warisanDitolak() {
+        // Issue #1678 + T2 #1694 (keputusan pemilik 4 Des 2026): hash
+        // PIN warisan (SHA-256 tanpa salt / plaintext lama) DITOLAK
+        // walau PIN-nya benar — instalasi lama wajib menyetel ulang PIN.
         val modern = PinHash.hash("123456")
         assertTrue(StoragePrefs.verifyStoredPin(modern, "123456"))
         assertFalse(StoragePrefs.verifyStoredPin(modern, "123457"))
-        // Warisan: hash SHA-256 polos dan plaintext lama sama-sama terverifikasi
-        // lewat normalisasi yang sama seperti jalur migrasi pinMatches.
-        assertTrue(StoragePrefs.verifyStoredPin(sha256Hex("1234"), "1234"))
-        assertTrue(StoragePrefs.verifyStoredPin("1234", "1234"))
+        // Warisan: hash SHA-256 polos dan plaintext lama sama-sama
+        // ditolak — dulu keduanya terverifikasi (tes ini menguncinya).
+        assertFalse(StoragePrefs.verifyStoredPin(sha256Hex("1234"), "1234"))
+        assertFalse(StoragePrefs.verifyStoredPin("1234", "1234"))
         assertFalse(StoragePrefs.verifyStoredPin(sha256Hex("1234"), "9999"))
         assertFalse(StoragePrefs.verifyStoredPin("", "1234"))
     }
