@@ -878,33 +878,16 @@ class SettingsActivity : AppCompatActivity() {
         // adalah aksi eksplisit lewat tombol Remove PIN di bawah.
         binding.inputPin.setText("")
         binding.btnRemovePin.setOnClickListener {
-            // Hapus PIN + pref penegakan diterapkan SINKRON di main lebih
-            // dulu (issue #1294): pola sebelumnya menghapus PIN di dalam
-            // hop IO yang bisa batal — menekan Back di jendela itu membuat
-            // lifecycleScope batal sesudah PIN terhapus tetapi sebelum
-            // blok penegakan berjalan, sehingga server tetap hidup tanpa
-            // PIN wajib. Pola aman yang sama seperti handler penegakan
-            // lain di berkas ini: pref dulu, efek berat belakangan.
-            StoragePrefs.setServerPin(this, null)
-            App.logEvent("PIN REMOVED")
-            // Sama seperti blok penegakan di saveSettings: PIN wajib
-            // yang hilang mematikan server agar tak berjalan terbuka.
-            val enforceStop = StoragePrefs.isPinEnforced(this) &&
-                StoragePrefs.getServerPin(this).isNullOrEmpty()
-            if (enforceStop) {
-                StoragePrefs.setServerBackgroundEnabled(this, false)
-                StoragePrefs.setServerAutoStartEnabled(this, false)
-            }
-            lifecycleScope.launch {
-                if (enforceStop) {
-                    // NonCancellable (issue #832, kelas #823): PIN sudah
-                    // terhapus dan pref sudah mati di atas; stop yang
-                    // terbatalkan membuat server berjalan terbuka.
-                    withContext(NonCancellable + Dispatchers.IO) { App.stopHttpServer() }
-                    stopServiceIfIdle()
+            // Menghapus PIN permanen dan tak bisa dipulihkan — minta
+            // konfirmasi dulu (issue #1653), pola dialog yang sama
+            // dengan aksi destruktif lain di aplikasi (#1513).
+            AlertDialog.Builder(this)
+                .setMessage(R.string.confirm_remove_pin)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.delete) { _, _ ->
+                    removeServerPin()
                 }
-                renderServer()
-            }
+                .show()
         }
         // Penanda kotor kolom port (issue #1552): ketikan pengguna
         // menyalakan formEdited; pengisian programatik ditahan
@@ -918,6 +901,41 @@ class SettingsActivity : AppCompatActivity() {
         })
         refreshPortInput()
         renderChecks()
+    }
+
+    /** Hapus PIN server (dipanggil sesudah konfirmasi, issue #1653).
+     *  Hapus PIN + pref penegakan diterapkan SINKRON di main lebih
+     *  dulu (issue #1294): pola sebelumnya menghapus PIN di dalam
+     *  hop IO yang bisa batal — menekan Back di jendela itu membuat
+     *  lifecycleScope batal sesudah PIN terhapus tetapi sebelum
+     *  blok penegakan berjalan, sehingga server tetap hidup tanpa
+     *  PIN wajib. Pola aman yang sama seperti handler penegakan
+     *  lain di berkas ini: pref dulu, efek berat belakangan. */
+    private fun removeServerPin() {
+        StoragePrefs.setServerPin(this, null)
+        App.logEvent("PIN REMOVED")
+        // Kolom PIN dikosongkan: PIN yang sempat diketik (belum
+        // disimpan) tak boleh tersimpan diam-diam lewat Simpan
+        // berikutnya (issue #1653).
+        binding.inputPin.setText("")
+        // Sama seperti blok penegakan di saveSettings: PIN wajib
+        // yang hilang mematikan server agar tak berjalan terbuka.
+        val enforceStop = StoragePrefs.isPinEnforced(this) &&
+            StoragePrefs.getServerPin(this).isNullOrEmpty()
+        if (enforceStop) {
+            StoragePrefs.setServerBackgroundEnabled(this, false)
+            StoragePrefs.setServerAutoStartEnabled(this, false)
+        }
+        lifecycleScope.launch {
+            if (enforceStop) {
+                // NonCancellable (issue #832, kelas #823): PIN sudah
+                // terhapus dan pref sudah mati di atas; stop yang
+                // terbatalkan membuat server berjalan terbuka.
+                withContext(NonCancellable + Dispatchers.IO) { App.stopHttpServer() }
+                stopServiceIfIdle()
+            }
+            renderServer()
+        }
     }
 
     private fun wireDownloadSettings() {
