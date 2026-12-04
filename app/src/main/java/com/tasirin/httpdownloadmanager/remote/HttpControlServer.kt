@@ -3984,7 +3984,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (!isFsPathAllowed(path)) return false
         val file = File(path)
         return when (action) {
-            "delete" -> runCatching {
+            "delete" -> synchronized(fsModifyGate) {
+                // Cek + hapus kini atomik dalam proses (issue #1580):
+                // dulu pra-cek symlink berjalan di LUAR gate sementara
+                // rename/move (di dalam gate) bisa memindahkan direktori
+                // berisi symlink ke dalam target di sela cek dan hapus,
+                // lalu deleteRecursively mengikuti symlink itu ke luar
+                // root. Kini tak ada operasi pindah yang bisa menyela
+                // antara vonis aman dan penghapusan.
+                runCatching {
                 if (file.isDirectory) {
                     // Pra-cek kanonikal: symlink-direktori di dalam root bisa
                     // menyeret deleteRecursively ke target di luar root.
@@ -4009,7 +4017,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     MediaLibrary.notifyMediaChanged(context, file.absolutePath)
                 }
                 gone
-            }.getOrDefault(false)
+                }.getOrDefault(false)
+            }
             "rename" -> {
                 if (!isNameValid(name)) return false
                 // Root yang diizinkan itu sendiri tak boleh diganti namanya:
@@ -4028,6 +4037,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     runCatching {
                         val target = File(file.parentFile, name)
                         if (target.exists()) return@runCatching false
+                        // Symlink lepas (issue #1580): rename tak pernah
+                        // memeriksa symlink — direktori berisi symlink ke
+                        // luar root bisa dipindah ke mana pun di dalam
+                        // root, lalu operasi berikutnya (mis. delete atas
+                        // induk barunya) mengikuti symlink itu. Tolak
+                        // sebelum renameTo, di dalam gate yang sama.
+                        if (file.isDirectory &&
+                            ServerSecurity.hasEscapingSymlink(file, canonicalFsRoots())
+                        ) return@runCatching false
                         val ok = file.renameTo(target)
                         if (ok) {
                             invalidateFsMediaCache()
@@ -4088,6 +4106,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     if (target.exists()) {
                         targetSudahAda = true
                         false
+                    } else if (file.isDirectory &&
+                        ServerSecurity.hasEscapingSymlink(file, canonicalFsRoots())
+                    ) {
+                        // Symlink lepas (issue #1580): jalur cepat renameTo
+                        // tak pernah memeriksa symlink (cek itu hanya ada
+                        // di fallback salin, #172) — direktori berisi
+                        // symlink ke luar root tak boleh dipindah lewat
+                        // sini. Tolak langsung dari fungsi (fallback akan
+                        // menolak juga, jadi tak perlu jatuh ke sana).
+                        return false
                     } else {
                         file.renameTo(target)
                     }
