@@ -3549,7 +3549,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val browseOnly = !allowed && isFsBrowseAncestor(path)
         if (dir.isDirectory && (allowed || browseOnly)) {
             val listing = cachedDirectoryListing(path)
-            total = listing?.first ?: 0
+            // Mode browse-only (issue #1585): total + halaman hanya
+            // berisi folder — berkas di luar root disembunyikan beserta
+            // nama/ukuran/mtime-nya. Total dihitung dari entri yang
+            // tampil, bukan dari listing penuh, supaya paginasi konsisten.
+            val visible = ServerSecurity.visibleFsEntries(allowed, listing?.second.orEmpty())
+            total = if (allowed) listing?.first ?: 0 else visible.size
             // Hanya halaman aktif yang dibangun JSON-nya; statistik subfolder
             // (itemCount/totalSize) dihitung paralel untuk halaman itu saja.
             // Kursor keyset: posisi mulai = entri pertama yang urutannya
@@ -3565,7 +3570,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // Clip.mp4/clip.mp4 yang terbelah batas halaman tak ada
             // yang hilang dari semua halaman.
             val start = if (after != null) {
-                listing?.second?.indexOfFirst { e ->
+                visible.indexOfFirst { e ->
                     // Kelompok yang sama dengan sortir + kind: folder dulu,
                     // lalu kelompok berkas (issue #186).
                     val grupE = if (e.isDirectory) 0 else 1
@@ -3584,7 +3589,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             } else {
                 offset
             }
-            val page = listing?.second?.drop(start)?.take(limit).orEmpty()
+            val page = visible.drop(start).take(limit)
             val statFutures = if (allowed) {
                 page.filter { it.isDirectory }.associateWith { f ->
                     runCatching { liveStatPool().submit<Triple<Int, Long, Boolean>> { fsStats(f.absolutePath) } }

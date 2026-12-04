@@ -767,6 +767,20 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun visibleFsEntries_browseOnlyHanyaFolder() {
+        // Issue #1585: nama/ukuran/mtime berkas di luar root yang
+        // diizinkan tak boleh tampil di listing browse-only — hanya
+        // folder (navigasi menuju root) yang tampil.
+        val r = root()
+        val folder = File(r, "sub").apply { mkdirs() }
+        val berkas = File(r, "rahasia.mp4").apply { writeText("x") }
+        val semua = listOf(folder, berkas)
+        assertEquals(listOf(folder), ServerSecurity.visibleFsEntries(false, semua))
+        assertEquals(semua, ServerSecurity.visibleFsEntries(true, semua))
+        assertEquals(emptyList<File>(), ServerSecurity.visibleFsEntries(false, listOf(berkas)))
+    }
+
+    @Test
     fun isFileNameValid_menolakKontrolDanPemformatArah() {
         // Huruf Unicode biasa tetap sah (issue #1139 hanya menyasar
         // kontrol + pemformat arah, selaras saringan nama upload).

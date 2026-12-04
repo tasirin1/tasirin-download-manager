@@ -603,4 +603,13 @@ object ServerSecurity {
             c.isISOControl() || c in '\u200E'..'\u200F' || c in '\u202A'..'\u202E' ||
                 c in '\u2066'..'\u2069'
         }
+
+    /** Entri yang boleh tampil di listing fsList (issue #1585): mode
+     *  browse-only (folder induk di atas root yang diizinkan) hanya
+     *  menampilkan FOLDER — nama/ukuran/mtime BERKAS di luar root bukan
+     *  milik klien remote, dan berkas di sana pun tak bisa dibuka (tanpa
+     *  token, aksi ditolak). Folder tetap tampil agar navigasi menuju
+     *  root yang diizinkan tetap bisa. Murni (java.io.File polos). */
+    fun visibleFsEntries(allowed: Boolean, entries: List<File>): List<File> =
+        if (allowed) entries else entries.filter { it.isDirectory }
 }
