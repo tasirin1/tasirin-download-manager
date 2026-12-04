@@ -565,7 +565,7 @@ class DownloadEngine(appContext: Context) {
         // sini atomik terhadap finalisasi konkuren.
         val paused = updateItem(id) {
             if (isPausableState(it.state)) {
-                it.copy(state = DownloadState.PAUSED, autoResume = false, speedBps = 0, etaSeconds = 0)
+                it.copy(state = DownloadState.PAUSED, autoResume = false, speedBps = 0, etaSeconds = 0, retryCount = 0)
             } else {
                 it
             }
@@ -601,7 +601,10 @@ class DownloadEngine(appContext: Context) {
         // sudah selesai (dan bisa mengunduh ulang dari nol).
         val resumed = updateItem(id) {
             if (isResumableState(it.state, jobs[it.id]?.isActive == true)) {
-                it.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0)
+                // Siklus baru (issue #1623): counter retry direset di atas,
+                // tampilan retryCount ikut direset supaya tak menunjukkan
+                // hitungan siklus lama ("attempt 2/2") pada attempt ke-1.
+                it.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
             } else {
                 it
             }
@@ -647,7 +650,9 @@ class DownloadEngine(appContext: Context) {
                             item.state == DownloadState.PENDING ||
                             item.state == DownloadState.DOWNLOADING)
                     if (stillTarget) {
-                        item.copy(state = DownloadState.PENDING, autoResume = true)
+                        // Siklus baru sesudah restart (issue #1623):
+                        // counter retry direset, tampilan ikut direset.
+                        item.copy(state = DownloadState.PENDING, autoResume = true, retryCount = 0)
                     } else {
                         item
                     }
@@ -1196,7 +1201,9 @@ class DownloadEngine(appContext: Context) {
                         state = DownloadState.PAUSED,
                         autoResume = keepAutoResume && item.autoResume,
                         speedBps = 0,
-                        etaSeconds = 0
+                        etaSeconds = 0,
+                        // Siklus baru bila dilanjutkan lagi (issue #1623).
+                        retryCount = 0
                     )
                 } else {
                     item
@@ -1243,7 +1250,7 @@ class DownloadEngine(appContext: Context) {
                         item.state == DownloadState.CANCELLED ||
                         (item.state == DownloadState.DOWNLOADING &&
                             jobs[item.id]?.isActive != true))
-                if (stillTarget) item.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0) else item
+                if (stillTarget) item.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0) else item
             }
         }
         startQueued()
@@ -1343,7 +1350,8 @@ class DownloadEngine(appContext: Context) {
                     // hitungan siklus jeda-jaringan ikut direset supaya
                     // item yang pernah zombie tidak langsung FAILED lagi
                     // pada jeda jaringan pertamanya sesudah retry.
-                    item.copy(state = DownloadState.PENDING, autoResume = true, error = null, networkPauseCycles = 0, networkPauseBytes = 0)
+                    // Tampilan retryCount ikut direset (issue #1623).
+                    item.copy(state = DownloadState.PENDING, autoResume = true, error = null, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
                 } else {
                     item
                 }
@@ -1387,7 +1395,9 @@ class DownloadEngine(appContext: Context) {
                 val stillTarget = item.id in idSet && item.autoResume &&
                     item.state == DownloadState.PAUSED
                 if (stillTarget) {
-                    item.copy(state = DownloadState.PENDING, autoResume = true, error = null)
+                    // Siklus baru (issue #1623): counter retry direset di
+                    // atas, tampilan retryCount ikut direset.
+                    item.copy(state = DownloadState.PENDING, autoResume = true, error = null, retryCount = 0)
                 } else {
                     item
                 }
@@ -2558,6 +2568,13 @@ class DownloadEngine(appContext: Context) {
                         autoResume = true,
                         networkPauseCycles = cycles,
                         networkPauseBytes = item.bytesDownloaded,
+                        // Tampilan ikut direset bersama counter (issue
+                        // #1623): tanpa ini daftar menunjukkan "attempt
+                        // 2/2" padahal siklus baru mulai dari attempt 1.
+                        // Cabang FAILED terminal di atas sengaja TIDAK
+                        // mereset — hitungan terakhir di sana adalah
+                        // riwayat, bukan awal siklus baru.
+                        retryCount = 0,
                         speedBps = 0,
                         etaSeconds = 0
                     )
