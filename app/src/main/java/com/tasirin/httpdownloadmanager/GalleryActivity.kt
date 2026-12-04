@@ -422,8 +422,17 @@ class GalleryActivity : AppCompatActivity() {
 
                 // Satu generator/cache disk dipakai remote web & galeri native;
                 // ini menghindari dua file thumbnail berbeda untuk video sama.
+                // Token entri tersegel "v1." (#1645) — buka dulu ke bentuk
+                // mentah f:/u: yang dituntut galleryThumbFile (issue
+                // #1656): token mentah sebelumnya diteruskan langsung dan
+                // isThumbSourceAllowed menolaknya, jadi galeri native tak
+                // pernah menampilkan thumbnail. Token tak terbukakan
+                // (secret lama/dirusak) = tanpa thumbnail, fail-closed.
                 val thumb = runCatching {
-                    App.httpServer.galleryThumbFile(e.token)
+                    val raw = MediaLibrary.decodeToken(
+                        e.token, StoragePrefs.serverSessionSecret(context)
+                    ) ?: return@withContext null
+                    App.httpServer.galleryThumbFile(raw)
                 }.getOrNull() ?: return@withContext null
 
                 // Thumbnail kecil: decode langsung tanpa pass bounds ganda (hemat 1x I/O).
