@@ -939,7 +939,7 @@ class ServerSecurityTest {
 
     @Test
     fun aesGcmSeal_roundtripDanGagalTertutup() {
-        val secret = "secret-sesi-uji-1645"
+        val secret = "uji123"
         val raw = "f:/storage/emulated/0/WhatsApp/Media/video.mp4"
         val sealed = ServerSecurity.aesGcmSeal(secret, raw)
         // IV 12 + ciphertext (panjang plaintext) + tag 16.

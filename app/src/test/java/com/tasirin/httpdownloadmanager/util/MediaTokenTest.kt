@@ -5,7 +5,7 @@ import org.junit.Test
 
 class MediaTokenTest {
 
-    private val secret = "secret-sesi-uji-1645"
+    private val secret = "uji123"
 
     @Test
     fun `token raksasa - ditolak sebelum decode`() {
