@@ -971,7 +971,20 @@ class DownloadEngine(appContext: Context) {
                 conn.setRequestProperty("Origin", "https://www.pornhub.com")
             }
             if (current == authAnchorUrl || isSameOrigin(authAnchorUrl, current)) {
-                applyAuthHeaders(conn, username, password, headers)
+                // Kredensial Basic Auth tak boleh lewat plaintext (issue
+                // #1604): Base64 = plaintext yang tinggal di-decode —
+                // pengamat Wi-Fi publik/ISP/proxy bisa membacanya di tiap
+                // request, retry, probe, dan mirror. Hanya HTTPS atau
+                // loopback (trafik tak pernah keluar perangkat) yang boleh
+                // membawa Authorization. HTTP lain gagal cepat dengan pesan
+                // jelas — sebelum kredensial terkirim — bukan 401 yang
+                // membingungkan sesudahnya.
+                if (username.isNotEmpty() && !isBasicAuthAllowed(current)) {
+                    throw IOException(
+                        "Basic auth requires HTTPS — refusing credentials over plain http"
+                    )
+                }
+                applyAuthHeaders(conn, username, password, headers, isBasicAuthAllowed(current))
             }
             // Header Range resume wajib di-set SEBELUM connect/responseCode:
             // setRequestProperty setelah konek melempar IllegalStateException
@@ -4301,9 +4314,10 @@ class DownloadEngine(appContext: Context) {
         conn: HttpURLConnection,
         username: String,
         password: String,
-        headers: String
+        headers: String,
+        allowBasicAuth: Boolean
     ) {
-        if (username.isNotEmpty()) {
+        if (username.isNotEmpty() && allowBasicAuth) {
             val raw = "$username:$password"
             val encoded = Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
             conn.setRequestProperty("Authorization", "Basic $encoded")
@@ -4319,7 +4333,13 @@ class DownloadEngine(appContext: Context) {
                 if (idx > 0) {
                     val key = line.substring(0, idx).trim()
                     val value = line.substring(idx + 1).trim()
-                    if (key.isNotEmpty()) conn.setRequestProperty(key, value)
+                    // Header Authorization tempelan pengguna sama
+                    // berbahayanya dengan Basic hasil generate (issue
+                    // #1604): jangan kirim lewat plaintext walau
+                    // username kosong. Header kustom lain tak berubah.
+                    if (key.isNotEmpty() && (allowBasicAuth || !key.equals("Authorization", ignoreCase = true))) {
+                        conn.setRequestProperty(key, value)
+                    }
                 }
             }
             if (nl < 0) break
@@ -5128,6 +5148,25 @@ internal fun urlHostOf(url: String): String =
     runCatching {
         java.net.URL(url).host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT) ?: ""
     }.getOrDefault("")
+
+/** True bila kredensial Basic Auth boleh dikirim ke URL ini (issue #1604):
+ *  hanya lewat HTTPS, atau ke loopback (localhost/127.x/[::1] — trafik tak
+ *  pernah keluar perangkat). HTTP ke host lain = plaintext di jaringan:
+ *  Base64 tinggal di-decode pengamat. Murni agar bisa di-unit-test. */
+internal fun isBasicAuthAllowed(url: String): Boolean {
+    if (url.startsWith("https://", ignoreCase = true)) return true
+    if (!url.startsWith("http://", ignoreCase = true)) return false
+    val host = urlHostOf(url)
+    if (host == "localhost" || host.endsWith(".localhost")) return true
+    // 127.x.x.x persis empat oktet numerik — "127.0.0.1.evil.com"
+    // bukan loopback dan tak boleh lolos lewat startsWith.
+    val parts = host.split('.')
+    if (parts.size == 4 && parts[0] == "127" &&
+        parts.all { it.isNotEmpty() && it.all { c -> c.isDigit() } }
+    ) return true
+    if (host == "::1" || host == "[::1]") return true
+    return false
+}
 
 /** Host literal yang tidak boleh dituju redirect: loopback, unspecified,
  *  dan metadata cloud. Bukan blokir DNS umum agar unduhan LAN (NAS
