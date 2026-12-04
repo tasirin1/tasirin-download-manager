@@ -3915,28 +3915,45 @@ class DownloadEngine(appContext: Context) {
         // awal dengan segmen bisu. Pemanggil jatuh ke fallback
         // satu-alur yang aman.
         if (result.directUrl == item.url || result.audioUrl.isNotEmpty()) return null
-        if (item.totalBytes > 0) {
-            // Validasi HEAD tak boleh melempar: openAuthenticatedConnection
-            // ikut menyambung + membaca responseCode saat redirect, sehingga
-            // blip jaringan di sini harus berarti "tak ada URL segar" (jatuh
-            // ke fallback satu-alur di pemanggil), bukan meledak keluar dan
-            // melewatkan fallback lalu retry-Range berulang sampai FAILED.
-            val probe = runCatching {
-                openAuthenticatedConnection(
-                    result.directUrl, method = "HEAD",
-                    username = item.username, password = item.password, headers = item.headers
-                )
-            }.getOrNull() ?: return null
-            var probeOk = false
-            try {
-                if (probe.responseCode !in 200..299) return null
-                if (!isFreshResumeSizeValid(item.totalBytes, contentLength(probe))) return null
-                probeOk = true
-            } catch (_: Exception) {
-                return null
-            } finally {
-                releaseProbeConnection(probe, probeOk)
-            }
+        // Validasi URL segar DI trust boundary ini (issue #1607):
+        // perlindungan per-jalur ekstraktor bersifat insidental — refresh
+        // wajib menegakkannya sendiri sebelum URL dipakai: hanya http(s),
+        // bukan loopback/metadata. Host LAN privat sengaja tetap lolos
+        // (unduhan NAS); perbandingan host dengan URL lama tak dipaksakan
+        // karena host CDN sah berotasi antar subdomain.
+        if (!isFreshCdnUrlAllowed(result.directUrl)) return null
+        // Validasi HEAD kini selalu jalan (issue #1607): dulu dilewati
+        // bila total tak diketahui, sehingga URL segar diterima tanpa
+        // pemeriksaan apa pun. Probe memakai anchor autentikasi URL LAMA
+        // (item.url): kredensial/header item hanya terkirim ke hop yang
+        // se-origin dengan URL lama — tanpa anchor, anchor default adalah
+        // URL segar itu sendiri dan Basic auth + Cookie terkirim ke host
+        // segar tanpa syarat. Validasi HEAD tak boleh melempar:
+        // openAuthenticatedConnection ikut menyambung + membaca
+        // responseCode saat redirect, sehingga blip jaringan di sini
+        // harus berarti "tak ada URL segar" (jatuh ke fallback satu-alur
+        // di pemanggil), bukan meledak keluar dan melewatkan fallback
+        // lalu retry-Range berulang sampai FAILED.
+        val probe = runCatching {
+            openAuthenticatedConnection(
+                result.directUrl, method = "HEAD",
+                username = item.username, password = item.password, headers = item.headers,
+                authAnchorUrl = item.url
+            )
+        }.getOrNull() ?: return null
+        var probeOk = false
+        try {
+            if (probe.responseCode !in 200..299) return null
+            if (!isFreshResumeSizeValid(item.totalBytes, contentLength(probe))) return null
+            // ETag: ukuran sama tak menjamin resource sama — bila kedua
+            // sisi mengirim ETag dan berbeda, resource berganti; tolak
+            // agar resume tak menggabung file beda berukuran sama.
+            if (!isFreshResumeEtagValid(item.etag, probe.getHeaderField("ETag"))) return null
+            probeOk = true
+        } catch (_: Exception) {
+            return null
+        } finally {
+            releaseProbeConnection(probe, probeOk)
         }
         return result.directUrl
     }
@@ -5092,6 +5109,23 @@ internal fun isTailIncompleteError(message: String?): Boolean {
  *  best-effort). Murni agar bisa di-unit-test. */
 internal fun isFreshResumeSizeValid(storedTotal: Long, freshTotal: Long): Boolean =
     freshTotal <= 0 || storedTotal <= 0 || freshTotal == storedTotal
+
+/** URL segar hasil re-extract layak dipakai (issue #1607): gerbang trust
+ *  boundary refresh — hanya http(s) dan bukan loopback/metadata
+ *  (isExtractRedirectAllowed). Host LAN privat sengaja tetap lolos
+ *  (unduhan NAS); host CDN sah berotasi, jadi tak ada syarat host sama
+ *  dengan URL lama. Murni agar bisa di-unit-test. */
+internal fun isFreshCdnUrlAllowed(freshUrl: String): Boolean =
+    SocialMediaExtractor.isExtractRedirectAllowed(freshUrl)
+
+/** ETag resource segar cocok dengan yang tersimpan (issue #1607): ukuran
+ *  sama tak menjamin resource sama — bila kedua sisi mengirim ETag dan
+ *  berbeda, resource berganti dan resume segmen akan menggabung file
+ *  beda. Kosong di salah satu sisi = tak ada yang dibandingkan (perilaku
+ *  lama). Perbandingan mentah seperti shouldInvalidateResume; normalisasi
+ *  prefix W/ milik #1621, bukan di sini. Murni agar bisa di-unit-test. */
+internal fun isFreshResumeEtagValid(storedEtag: String?, freshEtag: String?): Boolean =
+    storedEtag.isNullOrBlank() || freshEtag.isNullOrBlank() || storedEtag == freshEtag
 
 internal fun monotonicNow(): Long =
     runCatching { SystemClock.elapsedRealtime() }.getOrDefault(System.currentTimeMillis())

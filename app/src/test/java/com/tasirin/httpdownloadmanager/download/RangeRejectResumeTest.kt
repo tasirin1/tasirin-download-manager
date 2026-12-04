@@ -25,6 +25,28 @@ class RangeRejectResumeTest {
         assertTrue(isFreshResumeSizeValid(0, 61_147_728))
     }
 
+    @Test fun freshCdnUrlMustPassRedirectGuard() {
+        // Issue #1607: validasi URL segar di trust boundary refresh —
+        // hanya http(s), bukan loopback/metadata. Host CDN sah berotasi,
+        // jadi host lain dari URL lama tetap boleh; LAN privat sengaja
+        // lolos (unduhan NAS).
+        assertTrue(isFreshCdnUrlAllowed("https://cdn.example.com/v.mp4?sig=abc"))
+        assertTrue(isFreshCdnUrlAllowed("http://192.168.1.1/v.mp4"))
+        assertFalse(isFreshCdnUrlAllowed("http://127.0.0.1:8080/api/snapshot"))
+        assertFalse(isFreshCdnUrlAllowed("http://localhost/v.mp4"))
+        assertFalse(isFreshCdnUrlAllowed("ftp://cdn.example.com/v.mp4"))
+        assertFalse(isFreshCdnUrlAllowed(""))
+    }
+
+    @Test fun freshEtagMismatchRejectsChangedResource() {
+        // Issue #1607: ukuran sama tak menjamin resource sama.
+        assertTrue(isFreshResumeEtagValid("\"abc\"", "\"abc\""))
+        assertFalse(isFreshResumeEtagValid("\"abc\"", "\"def\""))
+        assertTrue(isFreshResumeEtagValid("\"abc\"", null))
+        assertTrue(isFreshResumeEtagValid("", "\"def\""))
+        assertTrue(isFreshResumeEtagValid(null, null))
+    }
+
     @Test fun rangeRejectMatchesRawErrorsOnly() {
         assertTrue(isRangeRejectError("Server does not support Range (HTTP 200)"))
         assertTrue(isRangeRejectError("Server does not support Range (HTTP 501)"))
