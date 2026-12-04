@@ -54,6 +54,19 @@ android {
     }
 
     buildTypes {
+        debug {
+            // (issue #1730) APK debug yang diunggah sebagai artifact PR
+            // harus TIDAK debuggable: debuggable=true mengizinkan
+            // inspeksi data aplikasi via run-as/JDWP pada perangkat
+            // yang memasangnya — terbukti dari APK artifact PR run
+            // 46292084197 (android:debuggable = true di <application>).
+            // Properti `-PciNonDebuggable` hanya disetel langkah build
+            // PR di CI; tanpa properti itu debug tetap debuggable
+            // seperti biasa (debugging lokal di Android Studio tak
+            // terganggu).
+            isDebuggable =
+                (project.findProperty("ciNonDebuggable") as String?)?.toBoolean() != true
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
