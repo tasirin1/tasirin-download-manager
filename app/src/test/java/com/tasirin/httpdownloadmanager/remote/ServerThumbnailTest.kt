@@ -7,6 +7,17 @@ import org.junit.Test
 class ServerThumbnailTest {
 
     @Test
+    fun `oom thumbnail tidak dicatat sebagai kegagalan permanen`() {
+        // Issue #1584: OOM = tekanan memori sesaat, bukan video korup.
+        // Hanya gagal decode permanen pada berkas diam yang dicatat
+        // (aturan #1419 untuk berkas bertumbuh tetap berlaku).
+        assertTrue(shouldRecordThumbFailure(ThumbDecode.Failed, growing = false))
+        assertFalse(shouldRecordThumbFailure(ThumbDecode.Failed, growing = true))
+        assertFalse(shouldRecordThumbFailure(ThumbDecode.OutOfMemory, growing = false))
+        assertFalse(shouldRecordThumbFailure(ThumbDecode.OutOfMemory, growing = true))
+    }
+
+    @Test
     fun `kegagalan thumbnail masih dalam TTL - tidak dicoba ulang`() {
         val ttl = 30L * 60 * 1000
         val now = System.currentTimeMillis()

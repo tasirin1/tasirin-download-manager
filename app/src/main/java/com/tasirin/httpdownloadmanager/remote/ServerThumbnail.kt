@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
@@ -235,17 +236,21 @@ internal fun getOrCreateThumb(
             thumbFailures[key]?.let { at ->
                 if (isThumbFailureFresh(at, System.currentTimeMillis())) return@synchronized null
             }
-            val bmp = generateThumb(ctx, raw, isFsPathAllowed, isMediaUriAllowed, mediaName)
-                ?: run {
+            val decode = generateThumb(ctx, raw, isFsPathAllowed, isMediaUriAllowed, mediaName)
+            val bmp = when (decode) {
+                is ThumbDecode.Ok -> decode.bitmap
+                else -> {
                     // Kegagalan saat sumber MASIH BERTUMBUH tidak dicatat
                     // (issue #1419): kunci saat bertumbuh adalah kunci
                     // path-saja yang sama sepanjang masa bertumbuh, jadi
                     // satu kegagalan awal (header/moov belum lengkap)
                     // akan memblokir semua percobaan ulang selama sisa
                     // jendela + TTL 30 menit, padahal frame bisa sudah
-                    // ter-decode jauh sebelum unduhan selesai. Berkas
-                    // diam tetap tercatat seperti biasa.
-                    if (!growing) {
+                    // ter-decode jauh sebelum unduhan selesai. OOM juga
+                    // tidak dicatat (issue #1584): tekanan memori sesaat,
+                    // bukan video korup. Berkas diam yang gagal permanen
+                    // tetap tercatat seperti biasa.
+                    if (shouldRecordThumbFailure(decode, growing)) {
                         thumbFailures[key] = System.currentTimeMillis()
                         if (thumbFailures.size > 512) {
                             val cutoff = System.currentTimeMillis() - THUMB_FAILURE_TTL_MS
@@ -261,6 +266,7 @@ internal fun getOrCreateThumb(
                     }
                     return@synchronized null
                 }
+            }
             thumbFailures.remove(key)
             if (growing && slotInode != null) {
                 thumbSlotInodes[key] = slotInode
@@ -366,38 +372,55 @@ private fun isThumbSourceAllowed(
     }
 }
 
+/** Hasil decode thumbnail (issue #1584): OOM dibedakan dari gagal decode
+ *  permanen — OOM itu tekanan memori sesaat, bukan video korup; mencatatnya
+ *  di cache kegagalan 30 menit akan memblokir thumbnail video sehat hanya
+ *  karena memori sempat penuh. */
+internal sealed interface ThumbDecode {
+    class Ok(val bitmap: Bitmap) : ThumbDecode
+    object Failed : ThumbDecode
+    object OutOfMemory : ThumbDecode
+}
+
+/** true bila kegagalan thumbnail boleh dicatat di cache kegagalan
+ *  (issue #1584 + #1419): hanya gagal permanen pada berkas diam.
+ *  OOM tidak dicatat (sesaat), begitu pula kegagalan saat berkas masih
+ *  bertumbuh. Murni agar bisa di-unit-test. */
+internal fun shouldRecordThumbFailure(decode: ThumbDecode, growing: Boolean): Boolean =
+    decode == ThumbDecode.Failed && !growing
+
 internal fun generateThumb(
     ctx: Context,
     raw: String,
     isFsPathAllowed: (String) -> Boolean,
     isMediaUriAllowed: (Uri) -> Boolean,
     mediaName: String? = null
-): Bitmap? {
+): ThumbDecode {
     return runCatching {
         when {
             raw.startsWith("f:") -> {
                 val file = File(raw.substring(2))
-                if (!file.isFile || !isFsPathAllowed(file.absolutePath)) return null
-                if (MediaLibrary.mediaKind(file.name) != "video") return null
+                if (!file.isFile || !isFsPathAllowed(file.absolutePath)) return ThumbDecode.Failed
+                if (MediaLibrary.mediaKind(file.name) != "video") return ThumbDecode.Failed
                 videoThumb(ctx, path = file.absolutePath)
             }
             raw.startsWith("u:") -> {
                 val uri = raw.substring(2).toUri()
-                if (!isMediaUriAllowed(uri)) return null
-                if (MediaLibrary.mediaKind(mediaName ?: resolveMediaDisplayName(ctx, uri)) != "video") return null
+                if (!isMediaUriAllowed(uri)) return ThumbDecode.Failed
+                if (MediaLibrary.mediaKind(mediaName ?: resolveMediaDisplayName(ctx, uri)) != "video") return ThumbDecode.Failed
                 videoThumb(ctx, uri = uri)
             }
-            else -> null
+            else -> ThumbDecode.Failed
         }
-    }.getOrNull()
+    }.getOrElse { ThumbDecode.Failed }
 }
 
 internal fun videoThumb(
     ctx: Context,
     path: String? = null,
     uri: Uri? = null
-): Bitmap? {
-    if (path == null && uri == null) return null
+): ThumbDecode {
+    if (path == null && uri == null) return ThumbDecode.Failed
     val mmr = MediaMetadataRetriever()
     return try {
         if (path != null) {
@@ -405,12 +428,33 @@ internal fun videoThumb(
         } else {
             mmr.setDataSource(ctx, uri)
         }
-        val frame = mmr.getFrameAtTime(
-            1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-        ) ?: return null
-        scaleDown(frame, 480)
+        // Decode langsung ke ukuran thumbnail (issue #1584): dulu
+        // getFrameAtTime mendekode frame RESOLUSI PENUH (4K ≈ 33 MB
+        // ARGB_8888) baru scaleDown ke 480 — ditambah salinan scaleDown,
+        // puncaknya dua bitmap besar sekaligus. API 27+ mendekode
+        // langsung ke 480x480; API 23-26 memakai jalur lama + scaleDown.
+        val frame: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            mmr.getScaledFrameAtTime(
+                1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480
+            )
+        } else {
+            mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } ?: return ThumbDecode.Failed
+        try {
+            val scaled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) frame
+                else scaleDown(frame, 480)
+            ThumbDecode.Ok(scaled)
+        } catch (_: OutOfMemoryError) {
+            runCatching { frame.recycle() }
+            ThumbDecode.OutOfMemory
+        }
+    } catch (_: OutOfMemoryError) {
+        // Dulu catch (Exception) tak menangkap Error ini: OOM lolos dari
+        // videoThumb tanpa frame di-recycle, lalu dicatat sebagai gagal
+        // permanen 30 menit (issue #1584).
+        ThumbDecode.OutOfMemory
     } catch (_: Exception) {
-        null
+        ThumbDecode.Failed
     } finally {
         runCatching { mmr.release() }
     }
