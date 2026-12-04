@@ -30,11 +30,26 @@ object StorageCleanup {
     internal fun isThrottleOpen(nowElapsed: Long, lastRun: Long): Boolean =
         nowElapsed - lastRun >= MIN_INTERVAL_MS
 
+    /** Murni agar bisa diuji unit: true bila sapuan low-storage boleh
+     *  jalan (issue #1683). Ruang bebas harus TERBACA dan di bawah
+     *  ambang; bila tak terbaca (null), jangan sapu — StatFs yang gagal
+     *  bukan bukti ruang habis, dan sapuan di sini destruktif (partial
+     *  yatim + thumbnail lama + sisa upload dihapus). */
+    internal fun shouldRunLowStorageCleanup(freeBytes: Long?, thresholdBytes: Long): Boolean =
+        freeBytes != null && freeBytes <= thresholdBytes
+
     /** Jalankan bila free space di bawah ambang; kembalikan byte yang dibebaskan. */
     fun runIfLow(context: Context, items: List<DownloadItem>): Long {
         val saver = FileSaver(context)
-        val free = saver.destinationFreeBytes()
-        if (free > LOW_THRESHOLD_BYTES) return 0L
+        // Ruang tak terbaca = JANGAN sapu (issue #1683): dulu
+        // destinationFreeBytes() gagal-tertutup ke 0 bila StatFs
+        // downloadDir gagal, sehingga glitch baca sesaat langsung
+        // memicu sapuan destruktif walau storage sebenarnya lega.
+        val free = saver.destinationFreeBytesOrNull()
+        if (!shouldRunLowStorageCleanup(free, LOW_THRESHOLD_BYTES)) return 0L
+        // Di sini free pasti non-null (helper memastikan); penegas
+        // untuk compiler agar baris log di bawah tak perlu `?: 0L`.
+        val freeKnown = free ?: return 0L
         synchronized(throttleLock) {
             val now = android.os.SystemClock.elapsedRealtime()
             if (!isThrottleOpen(now, lastRunElapsed)) return 0L
@@ -46,7 +61,7 @@ object StorageCleanup {
         freed += cleanupUploadTemps(context)
         if (freed > 0) {
             App.logEvent(
-                "STORAGE LOW (${Formats.bytes(free)} free) — freed ${Formats.bytes(freed)}"
+                "STORAGE LOW (${Formats.bytes(freeKnown)} free) — freed ${Formats.bytes(freed)}"
             )
         }
         return freed

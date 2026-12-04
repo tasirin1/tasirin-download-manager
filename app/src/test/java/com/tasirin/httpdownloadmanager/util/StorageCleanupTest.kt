@@ -25,4 +25,32 @@ class StorageCleanupTest {
         assertTrue(StorageCleanup.isThrottleOpen(10 * 60 * 1000L, 5 * 60 * 1000L))
         assertTrue(StorageCleanup.isThrottleOpen(10 * 60 * 1000L + 1, 5 * 60 * 1000L))
     }
+
+    @Test
+    fun `cleanup - ruang tak terbaca berarti jangan sapu`() {
+        // Issue #1683: StatFs gagal bukan bukti ruang habis. Sapuan
+        // di sini destruktif, jadi "tidak tahu" = diam.
+        assertFalse(
+            StorageCleanup.shouldRunLowStorageCleanup(null, StorageCleanup.LOW_THRESHOLD_BYTES)
+        )
+    }
+
+    @Test
+    fun `cleanup - ruang terbaca di bawah ambang boleh sapu`() {
+        assertTrue(
+            StorageCleanup.shouldRunLowStorageCleanup(0L, StorageCleanup.LOW_THRESHOLD_BYTES)
+        )
+        assertTrue(
+            StorageCleanup.shouldRunLowStorageCleanup(
+                StorageCleanup.LOW_THRESHOLD_BYTES,
+                StorageCleanup.LOW_THRESHOLD_BYTES
+            )
+        )
+        assertFalse(
+            StorageCleanup.shouldRunLowStorageCleanup(
+                StorageCleanup.LOW_THRESHOLD_BYTES + 1,
+                StorageCleanup.LOW_THRESHOLD_BYTES
+            )
+        )
+    }
 }

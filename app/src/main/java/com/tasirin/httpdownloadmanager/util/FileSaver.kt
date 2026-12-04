@@ -869,22 +869,27 @@ class FileSaver(context: Context) {
         return value
     }
 
-    fun destinationFreeBytes(folderPath: String = ""): Long {
+    /** Ruang bebas minimum di semua volume tujuan, atau null bila
+     *  SEMUA volume gagal dibaca (issue #1683). Null ini penting:
+     *  StatFs yang gagal bukan bukti ruang habis — pemanggil yang
+     *  memicu aksi destruktif (StorageCleanup.runIfLow) wajib
+     *  membedakan 'tidak tahu' dari 0 dan tidak menyapu. */
+    fun destinationFreeBytesOrNull(folderPath: String = ""): Long? {
         // Partial download ditulis di downloadDir internal dan tmp upload di
         // cacheDir; folder teks hanya salah satu tujuan publish. Guard
         // storage-menipis harus memakai volume tersempit di antaranya,
         // bukan hanya folder teks (volume adopted bisa berbeda-beda).
-        var free = freeBytes()
+        var free: Long? = freeBytesOrNull()
         // Stat gagal (volume tak terpasang) jangan meracuni hitungan jadi 0
         // (semua download ditolak palsu): abaikan volume yang gagal dibaca.
         runCatching { StatFs(appContext.cacheDir.absolutePath).availableBytes }
-            .getOrNull()?.let { free = minOf(free, it) }
+            .getOrNull()?.let { free = minFreeBytes(free, it) }
         val textFolder = StoragePrefs.getTextFolder(appContext)
         if (textFolder != null) {
             val dir = File(textFolder)
             if (dir.isDirectory) {
                 runCatching { StatFs(dir.absolutePath).availableBytes }
-                    .getOrNull()?.let { free = minOf(free, it) }
+                    .getOrNull()?.let { free = minFreeBytes(free, it) }
             }
         }
         // Tujuan custom `f:` bisa berada di volume lain (SD card): tanpa ini,
@@ -892,10 +897,16 @@ class FileSaver(context: Context) {
         // atau menolak palsu saat internal sempit tapi kartu lega.
         statFsDirForFolderPath(folderPath)?.let { dir ->
             runCatching { StatFs(dir.absolutePath).availableBytes }
-                .getOrNull()?.let { free = minOf(free, it) }
+                .getOrNull()?.let { free = minFreeBytes(free, it) }
         }
         return free
     }
+
+    /** Varian gagal-tertutup (0) untuk pemanggil pra-terbang
+     *  (DownloadEngine.freeSpaceBytes / freeSpaceBytesFor): gagal baca
+     *  tetap menolak unduhan baru, seperti sebelumnya. */
+    fun destinationFreeBytes(folderPath: String = ""): Long =
+        destinationFreeBytesOrNull(folderPath) ?: 0L
 
     fun sidecarChecksum(item: DownloadItem): Pair<String, String>? {
         val path = item.filePath ?: return null
@@ -2194,3 +2205,16 @@ internal fun stagingClaimKey(entry: String): String = entry.substringBeforeLast(
  *  Murni agar bisa di-unit-test. */
 internal fun shouldSweepExternalStaging(key: String, recordedClaims: Set<String>, ageMs: Long): Boolean =
     key in recordedClaims && ageMs > EXTERNAL_STAGING_MIN_AGE_MS
+
+/** Gabung satu bacaan volume ke minimum berjalan (issue #1683):
+ *  bacaan yang GAGAL (null) dilewati, bukan dianggap 0 — 0 hanya
+ *  hasil bila ada volume yang benar-benar terbaca 0 byte. Inilah yang
+ *  dulu meracuni destinationFreeBytes: benihnya freeBytes() (= 0 bila
+ *  StatFs downloadDir gagal) tak pernah bisa naik lagi lewat minOf,
+ *  sehingga volume lain yang lega pun tetap terbaca 0 dan memicu
+ *  sapuan destruktif. Murni agar bisa di-unit-test. */
+internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
+    read == null -> current
+    current == null -> read
+    else -> minOf(current, read)
+}
