@@ -1314,7 +1314,15 @@ class SettingsActivity : AppCompatActivity() {
                     // suspensi berikutnya sehingga sebagian tersimpan
                     // diam-diam dan sebagian hilang tanpa sinyal.
                     withContext(NonCancellable) {
-                        saveSettings(binding.inputPort.text?.toString()?.trim()?.toIntOrNull())
+                        // Port + PIN dibekukan saat ketuk (issue
+                        // #1663, pola yang sama): saveSettings berjalan
+                        // lewat hop IO dengan kolom tetap bisa diketik
+                        // — membaca PIN sesudah hop berarti snapshot
+                        // port dan PIN dari dua waktu berbeda.
+                        saveSettings(
+                            binding.inputPort.text?.toString()?.trim()?.toIntOrNull(),
+                            binding.inputPin.text?.toString()?.trim().orEmpty()
+                        )
                     }
                 } finally {
                     savingSettings = false
@@ -1325,7 +1333,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /** Isi save dipisah agar suspend (hash PIN di IO) tanpa menahan main thread. */
-    private suspend fun saveSettings(requestedPort: Int?) {
+    private suspend fun saveSettings(requestedPort: Int?, requestedPin: String) {
             // Validasi port per-bagian (issue #547): dulu port tak
             // sah menggugurkan SELURUH Simpan di awal secara
             // diam-diam — perubahan PIN dan folder pada layar yang
@@ -1367,7 +1375,11 @@ class SettingsActivity : AppCompatActivity() {
             }
             App.httpServer.invalidateFsRootsCache()
             App.httpServer.invalidateStatusCache()
-            val newPin = binding.inputPin.text?.toString()?.trim().orEmpty()
+            // PIN yang dipakai adalah bekukan saat ketuk (issue #1663),
+            // bukan bacaan kolom sesudah hop IO di atas: kolom tetap
+            // bisa diketik selama normalisasi folder berjalan, dan
+            // ketikan di jendela itu bukan nilai saat ketuk Simpan.
+            val newPin = requestedPin
             // Panjang minimum PIN (issue #903): PIN 1-3 karakter
             // memberi perlindungan praktis nol untuk server berakses
             // berkas (lockout login 5x/30 dtk tak menolong pada ruang
@@ -1413,7 +1425,14 @@ class SettingsActivity : AppCompatActivity() {
             // PIN tidak boleh tertinggal terlihat di field setelah disimpan.
             // PIN yang ditolak (terlalu pendek) justru dipertahankan di
             // field agar pengguna bisa memperpanjangnya (#903).
-            if (!pinTooShort) binding.inputPin.setText("")
+            // Bila kolom berubah selama Simpan berjalan (issue #1663),
+            // ketikan baru itu BUKAN yang tersimpan — jangan hapus,
+            // supaya bisa disimpan pada Simpan berikutnya.
+            if (!pinTooShort &&
+                binding.inputPin.text?.toString()?.trim().orEmpty() == newPin
+            ) {
+                binding.inputPin.setText("")
+            }
             if (StoragePrefs.isPinEnforced(this) &&
                 StoragePrefs.getServerPin(this).isNullOrEmpty()
             ) {
