@@ -323,21 +323,32 @@ class DownloadEngine(appContext: Context) {
                 // (@Synchronized), supaya penambahan dari UI/remote yang
                 // masuk di antara keduanya tidak tertimpa salinan gabungan
                 // lalu hilang dari daftar dan penyimpanan sekaligus.
-                val extras = synchronized(this) {
-                    val ex = _items.value.filter { cur ->
-                        loaded.none { it.id == cur.id }
+                // Bungkus seperti tetangga init lain (issue #1753,
+                // pola #349/#368): blok gabungan ini satu-satunya
+                // langkah init yang belum terbungkus — eksepsinya
+                // keluar dari launch (finally hanya membuka loadGate)
+                // dan startBackgroundLoops() sesudah blok try tak
+                // pernah tercapai, mematikan monitorLoop untuk
+                // seluruh sesi proses.
+                val extras = runCatching {
+                    synchronized(this) {
+                        val ex = _items.value.filter { cur ->
+                            loaded.none { it.id == cur.id }
+                        }
+                        // Urutan blob ADALAH urutan pengguna (issue #1060):
+                        // encode menulis urutan daftar apa adanya dan
+                        // moveUp/moveDown mempersist tukarannya lewat
+                        // scheduleSave — mengurutkan ulang menurut addedAt
+                        // di sini membuang susunan manual itu tiap restart
+                        // proses. Extras (ditambahkan selama jendela muat)
+                        // adalah yang terbaru dan sudah berurutan tampil
+                        // di _items, jadi mereka tetap di depan tanpa sortir.
+                        _items.value = ex + loaded
+                        ex
                     }
-                    // Urutan blob ADALAH urutan pengguna (issue #1060):
-                    // encode menulis urutan daftar apa adanya dan
-                    // moveUp/moveDown mempersist tukarannya lewat
-                    // scheduleSave — mengurutkan ulang menurut addedAt
-                    // di sini membuang susunan manual itu tiap restart
-                    // proses. Extras (ditambahkan selama jendela muat)
-                    // adalah yang terbaru dan sudah berurutan tampil
-                    // di _items, jadi mereka tetap di depan tanpa sortir.
-                    _items.value = ex + loaded
-                    ex
-                }
+                }.onFailure {
+                    App.logEvent("LOAD MERGE: failed at startup: ${it.message}")
+                }.getOrDefault(emptyList())
                 // Rekonsiliasi cadangan .replaced yatim (issue #237):
                 // proses yang mati di jendela verifikasi checksum
                 // meninggalkan penggantian terparkir (pendingReplacements
