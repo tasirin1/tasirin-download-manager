@@ -207,6 +207,11 @@ RULES = [
         # `checkServerTrusted(...) throws CertificateException {}` dulu
         # lolos total karena pola menuntut `{` tepat sesudah `)`. (2) HostnameVerifier yang
         # mengembalikan true tanpa syarat (`return true` / `-> true`).
+        # Badan ekspresi Kotlin (issue #1807): override satu-ekspresi
+        # `verify(...): Boolean = true` adalah bentuk idiomatis yang
+        # sama berbahayanya tetapi tak cocok dua bentuk di atas —
+        # alternatif ketiga menambalnya, ditambatkan ke tanda tangan
+        # verify agar tak menuduh penugasan `= true` lain di badan.
         # Yang diakui tak terdeteksi: checkServerTrusted yang return
         # diam-diam tanpa throw, dan getAcceptedIssuers kosong saja —
         # backstop CodeQL. TlsCompat memakai TrustManagerFactory sistem,
@@ -215,7 +220,7 @@ RULES = [
         # (`-` bukan karakter kata, jadi tak ada word boundary sebelum
         # `->` yang didahului spasi; pola lama dengan `\b` di depan grup
         # membuat HostnameVerifier lambda lolos total).
-        r"\bcheck(?:Server|Client)Trusted\s*\([^)]*\)\s*(?:throws[^{]*)?\{\s*\}|\bHostnameVerifier\s*(?:\(\))?\s*\{[^}]{0,500}?(?:\breturn\s+true|->\s*true)\b",
+        r"\bcheck(?:Server|Client)Trusted\s*\([^)]*\)\s*(?:throws[^{]*)?\{\s*\}|\bHostnameVerifier\s*(?:\(\))?\s*\{[^}]{0,500}?(?:\breturn\s+true|->\s*true|\bverify\s*\([^)]*\)\s*:\s*Boolean\s*=\s*true)\b",
         frozenset({"kotlin", "java"}),
         multiline=True,
     ),
@@ -1473,6 +1478,9 @@ def run_self_test() -> int:
                 "}",
                 "val v = HostnameVerifier { _, _ -> true }",
                 "val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())",
+                # Badan ekspresi Kotlin (issue #1807): override
+                # verify satu-ekspresi `= true` WAJIB menembak.
+                "val hv = object : HostnameVerifier { override fun verify(h: String, s: SSLSession): Boolean = true }",
             ],
             "extra_trust.java": [
                 # Bentuk Java idiomatis (issue #1764): klausul throws di
@@ -1658,7 +1666,7 @@ def run_self_test() -> int:
         int(item["line"])
         for item in findings
         if item["rule_id"] == "trust_all_certs" and item["path"] == "extra_trust.kt"
-    } == {2, 3, 6}
+    } == {2, 3, 6, 8}
     trust_safe_clean = not any(
         item["rule_id"] == "trust_all_certs" and item["path"] == "extra_trust.kt"
         and item["line"] == 7
