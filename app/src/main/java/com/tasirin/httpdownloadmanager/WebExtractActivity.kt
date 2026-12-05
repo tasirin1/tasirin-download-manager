@@ -324,7 +324,11 @@ class WebExtractActivity : AppCompatActivity() {
         if (finished) return
         // Skrip dibaca dari assets/extract.js (bukan string inline): dex tak lagi
         // memuat blob skrip terpaket yang memicu heuristik antivirus (Wacatac).
-        val js = grabScript() ?: return
+        // Gagal muat -> bersihkan manualGrab lebih dulu (issue #1749):
+        // tanpa ini bendera basi tertinggal dan tick polling otomatis
+        // berikutnya memperlakukannya sebagai tekanan tombol grab
+        // (activity bisa menutup sendiri / status berubah failed).
+        val js = grabScript() ?: run { manualGrab = false; return }
         webView.evaluateJavascript(js) { raw ->
             if (finished) return@evaluateJavascript
             // raw adalah string JSON (evaluateJavascript meng-encode
