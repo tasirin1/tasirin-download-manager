@@ -328,7 +328,14 @@ object StoragePrefs {
      *  warisan ditolak — migrasi otomatis sesudah login benar (#1514)
      *  DIHAPUS, karena justru itulah yang membuat hash warisan tetap
      *  berlaku selamanya sampai pengguna kebetulan login remote sekali.
-     *  Pemilik PIN warisan wajib menyetel ulang PIN di Settings. */
+     *  Pemilik PIN warisan wajib menyetel ulang PIN di Settings.
+     *  `@Synchronized` pada monitor yang sama dengan setServerPin
+     *  (issue #1804): baca-verify-tulis-rehash di bawah wajib atomik
+     *  terhadap ganti PIN — tanpa kunci ini, rehash yang berjalan
+     *  selama verifikasi PBKDF2 bisa mendarat SESUDAH setServerPin
+     *  meng-commit PIN baru dan menimpanya dengan hash PIN lama
+     *  (PIN lama hidup lagi, PIN baru tertolak). */
+    @Synchronized
     fun pinMatches(context: Context, pin: String): Boolean {
         val stored = getServerPin(context) ?: return false
         if (!PinHash.isModern(stored)) return false
