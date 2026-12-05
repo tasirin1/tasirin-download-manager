@@ -239,6 +239,7 @@ def admin_consistency() -> Result:
         issue_days = pr_days = ""
         issue_msg = pr_msg = ""
         exempt_labels = ""
+        exempt_pr_labels = ""
         for line in stale.splitlines():
             s = line.strip()
             if s.startswith("days-before-issue-stale:"):
@@ -251,6 +252,8 @@ def admin_consistency() -> Result:
                 pr_msg = s.split(":", 1)[1]
             elif s.startswith("exempt-issue-labels:"):
                 exempt_labels = s.split(":", 1)[1].strip().strip('"').strip("'")
+            elif s.startswith("exempt-pr-labels:"):
+                exempt_pr_labels = s.split(":", 1)[1].strip().strip('"').strip("'")
         # Fail-closed + tepat sasaran (issue #196): baris konfigurasi yang
         # hilang adalah masalah (dulu cek terlewat diam-diam), dan angka
         # hari dicari HANYA di dalam pesan stale-nya (dulu di seluruh teks
@@ -274,6 +277,15 @@ def admin_consistency() -> Result:
             problems.append("stale.yml: baris exempt-issue-labels hilang")
         elif "security" not in [x.strip() for x in exempt_labels.split(",")]:
             problems.append("stale.yml: exempt-issue-labels tak memuat 'security' — issue audit tak terlindung dari penutupan otomatis")
+        # Sisi PR ikut dikunci (issue #1795): PR perbaikan keamanan
+        # berlabel `security` (labeler memetakan berkas sensitif ke
+        # label itu) sama rentannya — tanpa pengecualian ia tertutup
+        # otomatis sesudah 35 hari tak aktif walau pekerjaannya belum
+        # selesai, asimetris dengan sisi issue yang dijaga #1725.
+        if not exempt_pr_labels:
+            problems.append("stale.yml: baris exempt-pr-labels hilang")
+        elif "security" not in [x.strip() for x in exempt_pr_labels.split(",")]:
+            problems.append("stale.yml: exempt-pr-labels tak memuat 'security' — PR keamanan tak terlindung dari penutupan otomatis")
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"stale.yml tak terbaca: {exc}")
     try:
