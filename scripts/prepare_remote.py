@@ -303,6 +303,15 @@ _BANNED_PATTERNS = [
 ]
 
 
+def _chr_aman(m) -> str:
+    # chr() untuk escape \u{...}: nilai hex 6 digit bisa melewati
+    # U+10FFFF — biarkan teks aslinya daripada membuat guard crash.
+    try:
+        return chr(int(m.group(1), 16))
+    except ValueError:
+        return m.group(0)
+
+
 def _normalisasi_guard(text: str) -> str:
     # Normalisasi evasi guard bahasa (issue #335): kata terlarang yang
     # disamarkan lewat escape unicode/hex JS-Kotlin ("hap\\u0075s"),
@@ -316,6 +325,21 @@ def _normalisasi_guard(text: str) -> str:
                   lambda m: chr(int(m.group(1), 16)), text)
     text = re.sub(r"\\x([0-9a-fA-F]{2})",
                   lambda m: chr(int(m.group(1), 16)), text)
+    # Bentuk escape lain (issue #1819): kurung ES6 \u{...} dan oktal
+    # \NNN (1-3 digit) adalah samaran yang sama — "hap\u{75}s" dan
+    # "hap\165s" tampil sebagai "hapus" di layar. Oktal dijalankan
+    # sesudah \u/\x agar digitnya tak tertukar dengan kedua bentuk
+    # itu (keduanya diawali huruf, bukan digit). Nilai \u{...} di
+    # luar jangkauan chr() dibiarkan apa adanya.
+    text = re.sub(r"\\u\{([0-9a-fA-F]{1,6})\}",
+                  lambda m: _chr_aman(m), text)
+    text = re.sub(r"\\([0-7]{1,3})",
+                  lambda m: chr(int(m.group(1), 8)), text)
+    # Karakter zero-width (U+200B/200C/200D/FEFF) disisipkan di
+    # tengah kata untuk memecah pencocokan ("hap<ZW>us"): dibuang
+    # sesudah semua decode, karena escape yang ter-decode pun bisa
+    # menghasilkan karakter ini (\u200b dsb.).
+    text = re.sub("[\u200b\u200c\u200d\ufeff]", "", text)
     text = re.sub(r"""["']\s*\+\s*["']""", "", text)
     return text.replace("\x00", "\\\\")
 
