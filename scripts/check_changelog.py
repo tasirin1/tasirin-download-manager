@@ -197,9 +197,41 @@ def merges_clean(base):
     return True
 
 
+def git_status_paths(*args):
+    # Semua path yang terlibat diff, dari --name-status -z (issue
+    # #1816): --name-only hanya melaporkan path BARU sebuah rename,
+    # jadi mengganti nama berkas kode keluar dari CODE_PREFIXES
+    # (scripts/x.py -> docs/x.md) tampak sebagai perubahan non-kode
+    # murni dan lolos dari kewajiban CHANGELOG. --name-status
+    # melaporkan status + KEDUA path untuk entri R/C; daftar ini
+    # mengembalikan keduanya agar sisi mana pun yang kode terhitung.
+    # Token status R/C diikuti dua path, status lain satu path;
+    # keluaran -z memisahkan semuanya dengan NUL tanpa kutip.
+    proc = subprocess.run(
+        ["git", "diff", "--name-status", "-z", "-M", *args],
+        capture_output=True)
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout.decode("utf-8", "surrogateescape")
+    tokens = [t for t in raw.split("\0") if t]
+    paths = []
+    i = 0
+    while i < len(tokens):
+        status = tokens[i]
+        i += 1
+        if i >= len(tokens):
+            break
+        paths.append(tokens[i])
+        i += 1
+        if status[:1] in ("R", "C") and i < len(tokens):
+            paths.append(tokens[i])
+            i += 1
+    return paths
+
+
 def changed_files(base):
     for args in ((base + "...HEAD",), (base, "HEAD")):
-        got = git_names(*args)
+        got = git_status_paths(*args)
         if got is not None:
             return got
     return None
