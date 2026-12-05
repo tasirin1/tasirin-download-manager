@@ -103,6 +103,15 @@ const requests = [];
 //   - chunk wajib -1 (single-shot) atau dalam [0, chunks) — di luar itu
 //     200 + ok:false 'Invalid chunk index', seperti server nyata;
 //   - token verify wajib sama dengan yang diterbitkan chunk terakhir.
+//   - Semantik chunk server (issue #1800): offset WAJIB ada; chunk 0
+//     wajib offset 0; ikatan sesi chunk pertama (nama/path/jumlah
+//     chunk, #1575) mengikat chunk susulan — belok nama ditolak
+//     'Upload session mismatch'; offset tak boleh melampaui byte
+//     yang sudah diterima untuk id itu (lubang sparse ditolak
+//     server) dan di bawah total hanya boleh berupa pengulangan
+//     persis chunk yang sama (retry respons hilang) — sisanya
+//     ditolak 'invalid offset'. Dulu offset tak diperiksa sama
+//     sekali, jadi regresi klien pengirim offset salah lolos hijau.
 // Duplikat chunk SENGAJA tidak ditolak di sini — server nyata pun
 // menulis ulang chunk yang sama di offset yang sama — vonis di bawah
 // yang menangkapnya lewat label chunk + isi byte per chunk.
@@ -125,6 +134,7 @@ function cookieValue(header, name) {
 }
 const issuedVerify = {}; // id -> token verify chunk terakhir yang sukses
 const seenChunks = {}; // id -> { chunkIdx: true } (chunk sukses)
+const uploadState = {}; // id -> { name, path, chunks, total, sizes, offsets } (issue #1800)
 
 // Stub snapshot/SSE (issue #1406): jalur snapshot (pollSnapshot,
 // refresh, SSE) dulu tak teruji sama sekali — fetch menggantung dan
@@ -215,6 +225,48 @@ class FakeXHR {
     if (isNaN(chunks) || chunks < 1 || isNaN(chunk) || chunk < -1 || chunk >= chunks) {
       respond(200, { ok: false, error: 'Invalid chunk index' });
       return;
+    }
+    if (chunk >= 0) {
+      // Semantik chunk server nyata (issue #1800) — lihat blok
+      // komentar di atas class: offset wajib + ikatan sesi + offset
+      // tak melampaui akumulasi byte id ini.
+      const upName = u.searchParams.get('name');
+      const upPath = u.searchParams.get('path');
+      const offRaw = u.searchParams.get('offset');
+      const off = offRaw === null ? NaN : parseInt(offRaw, 10);
+      const clen = body && body.size ? body.size : 0;
+      if (isNaN(off)) {
+        respond(200, { ok: false, error: 'missing offset' });
+        return;
+      }
+      if (chunk === 0 && off !== 0) {
+        respond(200, { ok: false, error: 'invalid offset' });
+        return;
+      }
+      let st = uploadState[id];
+      if (st && (st.name !== upName || st.path !== upPath || st.chunks !== chunks)) {
+        respond(200, { ok: false, error: 'Upload session mismatch' });
+        return;
+      }
+      if (!st) {
+        st = uploadState[id] = { name: upName, path: upPath, chunks: chunks, total: 0, sizes: {}, offsets: {} };
+      }
+      if (chunk === 0 && off === 0 && st.total > 0) {
+        // Chunk 0 di atas tmp yang sudah ada = unggahan dimulai
+        // ulang: server memotong tmp ke nol (#160) — total mulai lagi.
+        st.total = 0; st.sizes = {}; st.offsets = {};
+      }
+      if (off > st.total) {
+        respond(200, { ok: false, error: 'invalid offset' });
+        return;
+      }
+      if (off < st.total && !(st.offsets[chunk] === off && st.sizes[chunk] === clen)) {
+        respond(200, { ok: false, error: 'invalid offset' });
+        return;
+      }
+      if (off === st.total) st.total += clen;
+      st.sizes[chunk] = clen;
+      st.offsets[chunk] = off;
     }
     if (chunk >= 0) {
       (seenChunks[id] = seenChunks[id] || {})[chunk] = true;
@@ -451,6 +503,21 @@ async function runNegativeProbes() {
   fsExpect(r.status === 401 && JSON.parse(r.text).ok === false,
     'cookie xdm_pin tidak boleh lolos sebagai dm_pin (dapat ' + r.status + ')');
   sandbox.document.cookie = savedCookie;
+  // 6. Semantik offset (issue #1800): chunk 0 sah (offset 0, 10 byte)
+  // diterima; chunk 1 ber-offset melampaui akumulasi (999 > 10)
+  // ditolak seperti server menolak lubang sparse.
+  r = await xhrOnce('POST', '/api/upload?name=p.bin&id=probe001&chunk=0&chunks=3&offset=0', { size: 10, data: 'xxxxxxxxxx' });
+  fsExpect(r.status === 200 && JSON.parse(r.text).ok === true,
+    'server palsu menerima chunk 0 ber-offset 0 (dapat ' + r.text + ')');
+  r = await xhrOnce('POST', '/api/upload?name=p.bin&id=probe001&chunk=1&chunks=3&offset=999', { size: 10, data: 'xxxxxxxxxx' });
+  fsExpect(r.status === 200 && JSON.parse(r.text).ok === false,
+    'server palsu menolak offset melampaui akumulasi byte (dapat ' + r.text + ')');
+  // 7. Ikatan sesi (issue #1800/#1575): chunk susulan dengan nama
+  // lain dari chunk pertama id yang sama ditolak walau offset benar.
+  r = await xhrOnce('POST', '/api/upload?name=belok.bin&id=probe001&chunk=1&chunks=3&offset=10', { size: 10, data: 'xxxxxxxxxx' });
+  fsExpect(r.status === 200 && JSON.parse(r.text).ok === false &&
+    JSON.parse(r.text).error === 'Upload session mismatch',
+    'server palsu menolak chunk yang membelokkan nama sesi (dapat ' + r.text + ')');
 }
 
 // Reset state agar tes upload di bawah tidak terpengaruh
