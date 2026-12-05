@@ -722,7 +722,19 @@ class DownloadEngine(appContext: Context) {
         // Opsi "Delete partial file when cancelled": tanpa ini toggle
         // Pengaturan tidak berpengaruh (partial menumpuk sampai cleanup).
         if (StoragePrefs.isDeletePartialOnCancel(context)) {
-            runCatching { fileSaver.deleteFiles(target) }
+            // Penjaga nama sama (issue #1825): partial dihitung dari
+            // NAMA berkas, jadi item LAIN yang kini terdaftar dengan
+            // fileName yang sama berbagi path partial yang sama —
+            // menghapus "partial milik item yang dibatalkan" akan
+            // membuang byte unduhan item lain itu. Lewati penghapusan
+            // berbasis nama ini bila nama itu masih dipakai; temp
+            // adaptif di atas terikat id dan tetap dibuang.
+            val namaDipakaiItemLain = _items.value.any {
+                it.id != id && it.fileName == target.fileName
+            }
+            if (!namaDipakaiItemLain) {
+                runCatching { fileSaver.deleteFiles(target) }
+            }
         }
         // Cancel atas penerus monitor (issue #520): flag pendahulu
         // dimatikan saat penerus dibuat sebagai detail implementasi,
