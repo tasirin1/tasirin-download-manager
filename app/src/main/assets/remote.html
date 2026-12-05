@@ -1339,7 +1339,8 @@ const FS_ICON_ARC = ['zip','rar','7z','tar','gz','bz2','xz'];
 const FS_ICON_DOC = ['txt','md','log','csv','json','xml','html','css','js','kt','java','py','sh','sql'];
 const FS_ICON_OFF = ['doc','docx','xls','xlsx','ppt','pptx','odt','rtf'];
 let fsLpTimer = null;
-let fsLpFired = false;
+let fsLpItem = null;
+let fsLpAt = 0;
 fsBtn.addEventListener('click', function () {
 location.hash = '#/files';
 });
@@ -1764,7 +1765,7 @@ fsIconFor(it) +
 (meta ? '<div class="fs-meta">' + meta + '</div>' : '') + '</div>' +
 (!fsSelectMode && ext && FS_MEDIA_EXTS.indexOf(ext) >= 0 ? '<button class="fs-stream-btn" type="button" title="Stream">' + UI_ICONS.play + '</button>' : '') + (!fsSelectMode ? '<button class="fs-more-btn" type="button" title="Actions">' + UI_ICONS.menu + '</button>' : '');
 row.addEventListener('click', function () {
-if (fsLpFired) { fsLpFired = false; return; }
+if (fsLpItem === it && Date.now() - fsLpAt <= 500) { fsLpItem = null; return; }
 if (fsSelectMode) {
 toggleFsSelect(it, row);
 } else if (it.kind === 'dir') {
@@ -1977,10 +1978,12 @@ fsList.appendChild(b);
 function attachFsLongPress(row, it) {
 const start = function (ev) {
 if (fsSelectMode || ev.target.closest('button,a')) return;
-fsLpFired = false;
+fsLpItem = null;
+fsLpAt = 0;
 clearTimeout(fsLpTimer);
 fsLpTimer = setTimeout(function () {
-fsLpFired = true;
+fsLpItem = it;
+fsLpAt = Date.now();
 enterFsSelect();
 fsSelected.clear();
 fsSelected.add(it);

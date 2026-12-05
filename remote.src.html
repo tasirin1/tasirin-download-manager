@@ -3899,7 +3899,12 @@ const FS_ICON_ARC = ['zip','rar','7z','tar','gz','bz2','xz'];
 const FS_ICON_DOC = ['txt','md','log','csv','json','xml','html','css','js','kt','java','py','sh','sql'];
 const FS_ICON_OFF = ['doc','docx','xls','xlsx','ppt','pptx','odt','rtf'];
 let fsLpTimer = null;
-let fsLpFired = false;
+// Penanda long-press FS (issue #1757): diikat ke ITEM yang ditekan
+// + cap waktu, bukan bendera global telanjang — bendera lama bisa
+// tertinggal selamanya bila klik susulan tak datang (atau datang
+// di baris lain), lalu menelan klik sah pertama berikutnya.
+let fsLpItem = null;
+let fsLpAt = 0;
 
 fsBtn.addEventListener('click', function () {
   location.hash = '#/files';
@@ -4394,7 +4399,11 @@ function fsAppendRow(box, it) {
       (meta ? '<div class="fs-meta">' + meta + '</div>' : '') + '</div>' +
       (!fsSelectMode && ext && FS_MEDIA_EXTS.indexOf(ext) >= 0 ? '<button class="fs-stream-btn" type="button" title="Stream">' + UI_ICONS.play + '</button>' : '') + (!fsSelectMode ? '<button class="fs-more-btn" type="button" title="Actions">' + UI_ICONS.menu + '</button>' : '');
     row.addEventListener('click', function () {
-      if (fsLpFired) { fsLpFired = false; return; }
+      // Telan HANYA klik susulan long-press pada item yang sama
+      // dalam jendela singkat sesudah ia menyala (issue #1757):
+      // klik di baris lain atau klik lama sesudahnya adalah klik
+      // sah dan harus berjalan normal.
+      if (fsLpItem === it && Date.now() - fsLpAt <= 500) { fsLpItem = null; return; }
       if (fsSelectMode) {
         toggleFsSelect(it, row);
       } else if (it.kind === 'dir') {
@@ -4648,10 +4657,12 @@ function fsUpdateLoadMore() {
 function attachFsLongPress(row, it) {
   const start = function (ev) {
     if (fsSelectMode || ev.target.closest('button,a')) return;
-    fsLpFired = false;
+    fsLpItem = null;
+    fsLpAt = 0;
     clearTimeout(fsLpTimer);
     fsLpTimer = setTimeout(function () {
-      fsLpFired = true;
+      fsLpItem = it;
+      fsLpAt = Date.now();
       enterFsSelect();
       fsSelected.clear();
       fsSelected.add(it);
