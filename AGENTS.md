@@ -463,8 +463,11 @@ issue #1720), bukan arsip rilis; hanya `app-debug` (PR) dan `lint-report`
 
 Catatan: workflow memakai `concurrency` (run lama di ref sama dibatalkan).
 Build hanya berjalan saat ada perubahan (push/PR) atau dipicu manual —
-tidak ada build terjadwal. **CodeQL** (Java/Kotlin + JavaScript) dan **gitleaks**
-(deteksi secret) berjalan di tiap push/PR; temuan CodeQL muncul di tab
+tidak ada build terjadwal. **CodeQL** (Java/Kotlin + JavaScript) berjalan di
+push/PR kecuali perubahan yang hanya menyentuh berkas terabaikan
+(`**.md`, `LICENSE`, `.gitignore` — paths-ignore di codeql.yml), plus jadwal
+mingguan dan dispatch manual; **gitleaks** (deteksi secret) berjalan di tiap
+push/PR (docs-only tetap terpindai); temuan CodeQL muncul di tab
 Security & alerts repositori.
 
 ## Secrets yang dibutuhkan (Settings → Secrets and variables → Actions)
