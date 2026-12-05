@@ -1231,6 +1231,11 @@ class DownloadEngine(appContext: Context) {
                 }
             }
         }
+        // Persist segera (issue #1739, pola #1558): transisi massal yang
+        // dipacu pengguna (termasuk jalur timeout keepAutoResume=true,
+        // yang memang harus menyimpan keadaan ter-pause) tak boleh hilang
+        // bila proses mati sebelum debounce scheduleSave jalan.
+        flushSave()
     }
 
     fun resumeAll() {
