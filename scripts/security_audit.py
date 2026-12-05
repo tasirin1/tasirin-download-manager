@@ -185,7 +185,7 @@ RULES = [
         # Bentuk shell lain di Python (issue #1717): os.system dan
         # os.popen dulu tak ada aturannya — tanpa ini panggilan keduanya
         # di skrip lolos hijau. Sama berbahayanya dengan shell=True.
-        r"\bsubprocess\.\w+\s*\([^;\n]*shell\s*=\s*True|\bRuntime\.getRuntime\(\)\.exec\s*\(|\bos\.system\s*\(|\bos\.popen\s*\(",
+        r"\bsubprocess\.\w+\s*\([^;\n]*shell\s*=\s*(?:True|1)\b|\bRuntime\.getRuntime\(\)\.exec\s*\(|\bos\.system\s*\(|\bos\.popen\s*\(",
         frozenset({"python", "kotlin", "java"}),
         # Lintasan multi-baris yang sama seperti aturan sink lain
         # (issue #689): shell=True hasil bungkus formatter luput dari
@@ -1423,6 +1423,9 @@ def run_self_test() -> int:
                 # dulu tak ada aturannya.
                 "os.system(\"ls\")",  # audit-ignore: shell_true
                 "os.popen(\"id\").read()",  # audit-ignore: shell_true
+                # Nilai truthy lain (issue #1781): shell=1 sama
+                # berbahayanya dengan shell=True di subprocess.
+                "subprocess.run(cmd, shell=1)",  # audit-ignore: shell_true
             ],
             "extra.js": ["window.open(url)"],
             "extra_trust.kt": [
@@ -1581,7 +1584,7 @@ def run_self_test() -> int:
         int(item["line"])
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra.py"
-    } == {1, 2, 3}
+    } == {1, 2, 3, 4}
     unbounded_new_hit = {
         int(item["line"])
         for item in findings
