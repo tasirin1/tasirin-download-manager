@@ -2415,20 +2415,30 @@ class DownloadEngine(appContext: Context) {
                 "Try again later or use another downloader."
             )
             val finished = updateItem(id) {
-                it.copy(
-                    state = DownloadState.FAILED,
-                    error = safeMessage,
-                    autoResume = false,
-                    speedBps = 0,
-                    etaSeconds = 0
-                )
+                // Penjaga status segar (issue #1769): pause/cancel yang
+                // menang balapan tak boleh ditimpa FAILED di sini.
+                if (isFailureOverwritableState(it.state)) {
+                    it.copy(
+                        state = DownloadState.FAILED,
+                        error = safeMessage,
+                        autoResume = false,
+                        speedBps = 0,
+                        etaSeconds = 0
+                    )
+                } else {
+                    it
+                }
             }
             flushSave()
             cleanAdaptiveTempsIfDisposable(finished)
             hidupkanLagiMonitorPendahulu(item)
             // Item terhapus di tengah pemrosesan gagal -> jangan kirim
             // notifikasi untuk unduhan yang sudah tidak ada (issue #392).
-            if (finished != null) NotificationHelper.notifyItemFinished(context, finished)
+            // finished.state wajib FAILED (issue #1769): item yang
+            // dimenangkan jeda/batal pengguna bukan kegagalan.
+            if (finished != null && finished.state == DownloadState.FAILED) {
+                NotificationHelper.notifyItemFinished(context, finished)
+            }
             return
         }
         // Fitur mirror: gagal dari URL aktif -> pindah ke URL cadangan berikutnya.
@@ -2487,40 +2497,47 @@ class DownloadEngine(appContext: Context) {
             // maxRetries=3 + 3 mirror, melanggar anggaran bersama #1612.
             // Sejajar penulisan di cabang retry di bawah.
             retryAttempts[id] = attempts
+            // Penjaga status segar (issue #1769): pause/cancel yang menang
+            // balapan tak boleh ditimpa PENDING mirror — token peluncuran
+            // di bawah memeriksa PENDING segar sebelum attemptStart.
             updateItem(id) {
-                it.copy(
-                    url = next,
-                    mirrors = allMirrors.drop(1),
-                    state = DownloadState.PENDING,
-                    error = null,
-                    autoResume = true,
-                    bytesDownloaded = 0,
-                    totalBytes = 0,
-                    segments = emptyList(),
-                    // Counter retry TIDAK di-reset saat pindah mirror
-                    // (issue #1612): budget maxRetries pengguna adalah
-                    // SATU anggaran untuk origin + semua mirror — reset
-                    // tiap switch memberi tiap mirror jatah penuh lagi
-                    // (origin + 3 mirror ≈ 12 attempt + backoff sampai
-                    // 5 menit tiap attempt). Counter jalan terus DAN
-                    // switch digerbangi attempts <= maxRetries (sama
-                    // dengan cabang retry), jadi total attempt tetap
-                    // 1 + maxRetries apa pun jumlah mirrornya. Tampilan
-                    // ikut jujur (bagian dari #1623): retryCount memakai
-                    // hitungan attempt yang sama.
-                    retryCount = attempts,
-                    // Host baru = riwayat jeda baru (issue #1613): siklus
-                    // jeda-jaringan milik host asal tak berlaku di mirror.
-                    networkPauseCycles = 0,
-                    networkPauseBytes = 0,
-                    speedBps = 0,
-                    etaSeconds = 0,
-                    // Etag host asal tak berlaku di host baru (issue
-                    // #552): kosongkan; byte parsial host asal sudah
-                    // dibuang di atas (issue #572) sehingga resume di
-                    // mirror selalu mulai segar.
-                    etag = ""
-                )
+                if (isFailureOverwritableState(it.state)) {
+                    it.copy(
+                        url = next,
+                        mirrors = allMirrors.drop(1),
+                        state = DownloadState.PENDING,
+                        error = null,
+                        autoResume = true,
+                        bytesDownloaded = 0,
+                        totalBytes = 0,
+                        segments = emptyList(),
+                        // Counter retry TIDAK di-reset saat pindah mirror
+                        // (issue #1612): budget maxRetries pengguna adalah
+                        // SATU anggaran untuk origin + semua mirror — reset
+                        // tiap switch memberi tiap mirror jatah penuh lagi
+                        // (origin + 3 mirror ≈ 12 attempt + backoff sampai
+                        // 5 menit tiap attempt). Counter jalan terus DAN
+                        // switch digerbangi attempts <= maxRetries (sama
+                        // dengan cabang retry), jadi total attempt tetap
+                        // 1 + maxRetries apa pun jumlah mirrornya. Tampilan
+                        // ikut jujur (bagian dari #1623): retryCount memakai
+                        // hitungan attempt yang sama.
+                        retryCount = attempts,
+                        // Host baru = riwayat jeda baru (issue #1613): siklus
+                        // jeda-jaringan milik host asal tak berlaku di mirror.
+                        networkPauseCycles = 0,
+                        networkPauseBytes = 0,
+                        speedBps = 0,
+                        etaSeconds = 0,
+                        // Etag host asal tak berlaku di host baru (issue
+                        // #552): kosongkan; byte parsial host asal sudah
+                        // dibuang di atas (issue #572) sehingga resume di
+                        // mirror selalu mulai segar.
+                        etag = ""
+                    )
+                } else {
+                    it
+                }
             }
             // Jeda 1,5 dtk WAJIB didaftarkan sebagai token retry (issue
             // #1372): cabang ini berjalan di dalam job attempt yang gagal,
@@ -2547,13 +2564,18 @@ class DownloadEngine(appContext: Context) {
             retryAttempts.remove(id)
             App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${safeMessage ?: "?"} (server refused resume; try another URL/mirror)")
             val finishedRange = updateItem(id) {
-                it.copy(
-                    state = DownloadState.FAILED,
-                    error = safeMessage,
-                    autoResume = false,
-                    speedBps = 0,
-                    etaSeconds = 0
-                )
+                // Penjaga status segar (issue #1769) seperti cabang lain.
+                if (isFailureOverwritableState(it.state)) {
+                    it.copy(
+                        state = DownloadState.FAILED,
+                        error = safeMessage,
+                        autoResume = false,
+                        speedBps = 0,
+                        etaSeconds = 0
+                    )
+                } else {
+                    it
+                }
             }
             flushSave()
             cleanAdaptiveTempsIfDisposable(finishedRange)
@@ -2563,7 +2585,9 @@ class DownloadEngine(appContext: Context) {
             // server yang isinya berubah) membunuh monitor diam-diam
             // dengan cara yang sama.
             hidupkanLagiMonitorPendahulu(item)
-            if (finishedRange != null) NotificationHelper.notifyItemFinished(context, finishedRange)
+            if (finishedRange != null && finishedRange.state == DownloadState.FAILED) {
+                NotificationHelper.notifyItemFinished(context, finishedRange)
+            }
             return
         }
         if (maxRetries > 0 && attempts <= maxRetries && item.autoResume) {
@@ -2579,7 +2603,14 @@ class DownloadEngine(appContext: Context) {
             // salinan daftar + dua emisi StateFlow + dua peluncuran ulang
             // debounce simpan untuk satu transisi yang sama.
             updateItem(id) {
-                it.copy(retryCount = attempts, state = DownloadState.PENDING, error = retryInfo)
+                // Penjaga status segar (issue #1769): tanpa ini, retry
+                // menimpa PAUSED pengguna menjadi PENDING dan jadwal di
+                // bawah menghidupkan lagi unduhan yang baru dijeda.
+                if (isFailureOverwritableState(it.state)) {
+                    it.copy(retryCount = attempts, state = DownloadState.PENDING, error = retryInfo)
+                } else {
+                    it
+                }
             }
             val retryToken = retryTokenSeq.incrementAndGet()
             pendingRetryTokens[id] = retryToken
@@ -2614,38 +2645,53 @@ class DownloadEngine(appContext: Context) {
                 retryAttempts.remove(id)
                 App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${safeMessage ?: "?"} (network failed $cycles cycles without progress)")
                 val finishedNoProgress = updateItem(id) {
-                    it.copy(
-                        state = DownloadState.FAILED,
-                        error = safeMessage,
-                        autoResume = false,
-                        speedBps = 0,
-                        etaSeconds = 0
-                    )
+                    // Penjaga status segar (issue #1769) seperti cabang lain.
+                    if (isFailureOverwritableState(it.state)) {
+                        it.copy(
+                            state = DownloadState.FAILED,
+                            error = safeMessage,
+                            autoResume = false,
+                            speedBps = 0,
+                            etaSeconds = 0
+                        )
+                    } else {
+                        it
+                    }
                 }
                 flushSave()
                 cleanAdaptiveTempsIfDisposable(finishedNoProgress)
                 hidupkanLagiMonitorPendahulu(item)
-                if (finishedNoProgress != null) NotificationHelper.notifyItemFinished(context, finishedNoProgress)
+                if (finishedNoProgress != null && finishedNoProgress.state == DownloadState.FAILED) {
+                    NotificationHelper.notifyItemFinished(context, finishedNoProgress)
+                }
             } else {
                 retryAttempts.remove(id)
                 App.logEvent("DOWNLOAD PAUSED (network): ${item.fileName} — ${safeMessage ?: "?"} (cycle $cycles/$MAX_NETWORK_PAUSE_CYCLES)")
                 updateItem(id) {
-                    it.copy(
-                        state = DownloadState.PAUSED,
-                        error = safeMessage,
-                        autoResume = true,
-                        networkPauseCycles = cycles,
-                        networkPauseBytes = item.bytesDownloaded,
-                        // Tampilan ikut direset bersama counter (issue
-                        // #1623): tanpa ini daftar menunjukkan "attempt
-                        // 2/2" padahal siklus baru mulai dari attempt 1.
-                        // Cabang FAILED terminal di atas sengaja TIDAK
-                        // mereset — hitungan terakhir di sana adalah
-                        // riwayat, bukan awal siklus baru.
-                        retryCount = 0,
-                        speedBps = 0,
-                        etaSeconds = 0
-                    )
+                    // Penjaga status segar (issue #1769): jeda-jaringan
+                    // tak boleh menulis ulang PAUSED pengguna dengan
+                    // autoResume=true (itu akan menghidupkannya lagi
+                    // saat jaringan pulih walau dijeda eksplisit).
+                    if (isFailureOverwritableState(it.state)) {
+                        it.copy(
+                            state = DownloadState.PAUSED,
+                            error = safeMessage,
+                            autoResume = true,
+                            networkPauseCycles = cycles,
+                            networkPauseBytes = item.bytesDownloaded,
+                            // Tampilan ikut direset bersama counter (issue
+                            // #1623): tanpa ini daftar menunjukkan "attempt
+                            // 2/2" padahal siklus baru mulai dari attempt 1.
+                            // Cabang FAILED terminal di atas sengaja TIDAK
+                            // mereset — hitungan terakhir di sana adalah
+                            // riwayat, bukan awal siklus baru.
+                            retryCount = 0,
+                            speedBps = 0,
+                            etaSeconds = 0
+                        )
+                    } else {
+                        it
+                    }
                 }
                 flushSave()
             }
@@ -2653,18 +2699,25 @@ class DownloadEngine(appContext: Context) {
             retryAttempts.remove(id)
             App.logEvent("DOWNLOAD FAILED: ${item.fileName} — ${safeMessage ?: "?"}")
             val finishedElse = updateItem(id) {
-                it.copy(
-                    state = DownloadState.FAILED,
-                    error = safeMessage,
-                    autoResume = false,
-                    speedBps = 0,
-                    etaSeconds = 0
-                )
+                // Penjaga status segar (issue #1769) seperti cabang lain.
+                if (isFailureOverwritableState(it.state)) {
+                    it.copy(
+                        state = DownloadState.FAILED,
+                        error = safeMessage,
+                        autoResume = false,
+                        speedBps = 0,
+                        etaSeconds = 0
+                    )
+                } else {
+                    it
+                }
             }
             flushSave()
             cleanAdaptiveTempsIfDisposable(finishedElse)
             hidupkanLagiMonitorPendahulu(item)
-            if (finishedElse != null) NotificationHelper.notifyItemFinished(context, finishedElse)
+            if (finishedElse != null && finishedElse.state == DownloadState.FAILED) {
+                NotificationHelper.notifyItemFinished(context, finishedElse)
+            }
         }
     }
 
@@ -5872,6 +5925,18 @@ internal fun nextNetworkPauseCycles(bytesNow: Long, bytesAtLastPause: Long, cycl
  *  yang mendarat di antara find() dan updateItem tak bisa ditimpa
  *  copy PAUSED. */
 internal fun isPausableState(state: DownloadState): Boolean =
+    state == DownloadState.DOWNLOADING || state == DownloadState.PENDING
+
+/** Status yang boleh ditimpa penulisan kegagalan (issue #1769, pola
+ *  #1616): hanya antrean aktif. handleFailure berjalan sinkron di
+ *  dalam job attempt yang sedang dibatalkan — pause() yang mendarat
+ *  di jendela itu menetapkan PAUSED + flushSave, tetapi kode
+ *  non-suspend handleFailure yang terlanjur berjalan tak berhenti
+ *  oleh cancel. Tanpa penjaga ini, cabang mirror/retry/terminal
+ *  menimpa PAUSED menjadi PENDING/FAILED (token peluncuran ulang lalu
+ *  menghidupkan lagi unduhan yang baru dijeda eksplisit) atau
+ *  membangkitkan notifikasi gagal untuk unduhan yang dijeda. */
+internal fun isFailureOverwritableState(state: DownloadState): Boolean =
     state == DownloadState.DOWNLOADING || state == DownloadState.PENDING
 
 /** Status yang boleh di-resume (issue #1616, pola #220): PAUSED/FAILED/

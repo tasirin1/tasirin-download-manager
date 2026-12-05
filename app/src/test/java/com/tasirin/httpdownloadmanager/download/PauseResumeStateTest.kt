@@ -35,6 +35,20 @@ class PauseResumeStateTest {
     }
 
     @Test
+    fun `failureOverwritable - hanya antrean aktif`() {
+        // Nilai harapan dibuktikan port Python 1:1
+        // (audit-dm-20261205-2/port-1769.py).
+        assertTrue(isFailureOverwritableState(DownloadState.DOWNLOADING))
+        assertTrue(isFailureOverwritableState(DownloadState.PENDING))
+        // Issue #1769: pause/cancel/finalisasi yang menang balapan
+        // melawan handleFailure tak boleh ditimpa PENDING/FAILED.
+        assertFalse(isFailureOverwritableState(DownloadState.PAUSED))
+        assertFalse(isFailureOverwritableState(DownloadState.COMPLETED))
+        assertFalse(isFailureOverwritableState(DownloadState.FAILED))
+        assertFalse(isFailureOverwritableState(DownloadState.CANCELLED))
+    }
+
+    @Test
     fun `cancellable - semua kecuali COMPLETED`() {
         assertTrue(isCancellableState(DownloadState.DOWNLOADING))
         assertTrue(isCancellableState(DownloadState.PENDING))
