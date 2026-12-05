@@ -487,6 +487,12 @@ def scan_xml() -> list:
         text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
         for m in re.finditer(r"<string[^>]*>(.*?)</string>|<item[^>]*>(.*?)</item>", text, re.S):
             value = (m.group(1) or m.group(2) or "")
+            # Buka bungkus CDATA dulu (issue #1818): tanpa ini, kupas
+            # tag di bawah menelan seluruh seksi CDATA sebagai satu
+            # "tag" raksasa — dari < pada <![CDATA[ sampai > pada ]]> —
+            # dan teks di dalamnya tak pernah sampai ke banned_hits.
+            # Isi CDATA dipertahankan, hanya penandanya yang dibuang.
+            value = value.replace("<![CDATA[", "").replace("]]>", "")
             # Kupas tag inline dulu (issue #1785): kata terlarang yang
             # terpecah tag pemformatan (mis. "ha<b>pus</b>") terbaca
             # sebagai dua fragmen tak berbahaya oleh banned_hits —
