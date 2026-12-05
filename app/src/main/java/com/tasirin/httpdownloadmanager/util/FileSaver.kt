@@ -10,6 +10,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
+import com.tasirin.httpdownloadmanager.App
 import com.tasirin.httpdownloadmanager.data.DownloadItem
 import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.download.buangSufiksEkstensi
@@ -1407,17 +1408,35 @@ class FileSaver(context: Context) {
             runCatching { appContext.contentResolver.delete(item.contentUri.toUri(), null, null) }
         }
         if (!item.filePath.isNullOrEmpty()) {
-            runCatching { File(item.filePath).delete() }
-            // Sidecar checksum ikut dihapus (issue #1221): tanpa ini
-            // sidecar basi tertinggal di sebelah nama yang sama dan
-            // meracuni verifikasi unduhan senama berikutnya dengan
-            // "Checksum mismatch" palsu (pembaca: sidecarChecksum).
+            // Validasi root jalur hapus (issue #1770): cerminkan
+            // validasi tulis #1639. filePath adalah string bebas dari
+            // data item — daftar impor/rusak bisa menanam path arbitrer
+            // (mis. /data/data/<aplikasi lain>/...) dan jalur ini dulu
+            // menghapusnya tanpa satu pun pemeriksaan root, asimetris
+            // dengan jalur tulis yang divalidasi dua lapis. Hapus hanya
+            // bila path KANONIKAL terbitan berada di bawah root yang
+            // diizinkan saat ini (akar segar yang sama dengan
+            // validatedWriteDir); di luar itu lewati + catat. Path
+            // terbitan sah selalu di bawah root itu, jadi perilaku
+            // untuk berkas sendiri tak berubah.
             val published = File(item.filePath)
-            val parent = published.parentFile
-            if (parent != null) {
-                for (ext in listOf(".sha256", ".sha1", ".md5")) {
-                    runCatching { File(parent, published.name + ext).delete() }
+            val canonPath = runCatching { published.canonicalFile.absolutePath }.getOrNull()
+            if (canonPath != null &&
+                ServerSecurity.isCanonicalAllowed(canonPath, canonicalWriteRoots())
+            ) {
+                runCatching { published.delete() }
+                // Sidecar checksum ikut dihapus (issue #1221): tanpa ini
+                // sidecar basi tertinggal di sebelah nama yang sama dan
+                // meracuni verifikasi unduhan senama berikutnya dengan
+                // "Checksum mismatch" palsu (pembaca: sidecarChecksum).
+                val parent = published.parentFile
+                if (parent != null) {
+                    for (ext in listOf(".sha256", ".sha1", ".md5")) {
+                        runCatching { File(parent, published.name + ext).delete() }
+                    }
                 }
+            } else {
+                App.logEvent("DELETE SKIPPED: filePath outside allowed roots: ${item.filePath}")
             }
         }
         // Berkas yang terlihat galeri ikut terhapus di atas (issue #595):
