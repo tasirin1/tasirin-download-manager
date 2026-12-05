@@ -66,9 +66,14 @@ def headings(path: Path) -> list[int]:
         # lolos sebagai sinkron. Tag pembuka saja cukup (tutup boleh
         # absen — blok HTML tetap heading), atribut dan huruf besar
         # diizinkan; di dalam pagar sudah ditangani di atas.
-        hm = re.match(r"^ {0,3}<h([1-6])(\s[^>]*)?>", line, re.I)
-        if hm:
-            levels.append(int(hm.group(1)))
+        # Tag boleh muncul DI MANA PUN pada baris (issue #1788):
+        # <div><h2>...</h2></div> sebaris sama-sama heading sungguhan
+        # di render GitHub — jangkar awal baris #1719 melewatkannya,
+        # jadi SEMUA kemunculan per baris dikumpulkan (satu baris bisa
+        # memuat dua heading sebaris).
+        hms = re.findall(r"<h([1-6])(\s[^>]*)?>", line, re.I)
+        if hms:
+            levels.extend(int(g[0]) for g in hms)
             prev_text = False
             continue
         # ATX boleh terindentasi 0-3 spasi menurut CommonMark
