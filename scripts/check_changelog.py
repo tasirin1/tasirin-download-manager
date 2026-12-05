@@ -299,30 +299,67 @@ def check_unreleased_bullets(lines) -> str | None:
     berdigit 6 atau 8 kini disaring keluar: itu panjang RRGGBB /
     AARRGGBB, sedangkan nomor issue repo ini jauh di bawah enam
     digit — token sepanjang itu di prosa bullet adalah warna,
-    bukan rujukan."""
+    bukan rujukan. Penilaian per BLOK bullet (issue #1834):
+    rujukan pada baris lanjutan bullet dihitung ke bullet
+    pemiliknya, bukan hanya baris pertamanya."""
     in_unreleased = False
+    # Blok bullet yang sedang terkumpul (issue #1834): rujukan di
+    # baris LANJUTAN bullet ikut dihitung ke bullet pemiliknya —
+    # penilaian per baris pertama saja membuat baris lanjutan
+    # tempat persembunyian rujukan tambahan yang lolos ambang.
+    # Blok berakhir di bullet berikutnya, heading berikutnya,
+    # baris kosong, atau akhir seksi; vonis menyebut baris MULAI
+    # bullet.
+    block_refs: set = set()
+    block_start = 0
+
+    def vonis_blok():
+        if len(block_refs) > 3:
+            return ("bullet [Unreleased] baris " + str(block_start) +
+                    " memuat " + str(len(block_refs)) + " rujukan issue "
+                    "berbeda (" +
+                    ", ".join("#" + r for r in
+                              sorted(block_refs, key=int)) +
+                    ") — satu bullet wajib satu entri; entri "
+                    "menyatu terdeteksi (issue #1531)")
+        return None
+
     for lineno, line in enumerate(lines, 1):
         if line.startswith("## "):
+            gagal = vonis_blok()
+            if gagal:
+                return gagal
+            block_refs, block_start = set(), 0
             in_unreleased = line.strip() == "## [Unreleased]"
             continue
-        if in_unreleased and line.startswith("- "):
-            # Semua rujukan berbeda di seluruh bullet (issue #1815);
-            # tak ada lagi pembuangan grup kurung atau syarat posisi.
-            # Token 6/8 digit disaring: warna hex numerik murni
-            # (#111111/#212121), bukan rujukan issue (issue #1833).
-            refs = {
+        if not in_unreleased:
+            continue
+        if line.startswith("- "):
+            gagal = vonis_blok()
+            if gagal:
+                return gagal
+            block_refs, block_start = set(), lineno
+            block_refs |= {
                 r for r in re.findall(r"#(\d+)(?![0-9A-Fa-f])", line)
                 if len(r) not in (6, 8)
             }
-            if len(refs) > 3:
-                return ("bullet [Unreleased] baris " + str(lineno) +
-                        " memuat " + str(len(refs)) + " rujukan issue "
-                        "berbeda (" +
-                        ", ".join("#" + r for r in
-                                  sorted(refs, key=int)) +
-                        ") — satu bullet wajib satu entri; entri "
-                        "menyatu terdeteksi (issue #1531)")
-    return None
+        elif not line.strip():
+            gagal = vonis_blok()
+            if gagal:
+                return gagal
+            block_refs, block_start = set(), 0
+            continue
+        elif not block_start:
+            continue
+        # Semua rujukan berbeda di seluruh bullet (issue #1815);
+        # tak ada lagi pembuangan grup kurung atau syarat posisi.
+        # Token 6/8 digit disaring: warna hex numerik murni
+        # (#111111/#212121), bukan rujukan issue (issue #1833).
+        block_refs |= {
+            r for r in re.findall(r"#(\d+)(?![0-9A-Fa-f])", line)
+            if len(r) not in (6, 8)
+        }
+    return vonis_blok()
 
 
 def count_unreleased_bullets(lines) -> int:
