@@ -400,6 +400,18 @@ kuat dan tanpa diskusi:
   fingerprint kunci baru terhadap halaman KEYS resmi penerbit sebelum
   commit; `verify-signatures` baru boleh di-flip ke `true` sesudah
   metadata hasil regenerasi (dengan trusted keys) ter-commit.
+- **Entri multi-versi di metadata itu WAJAR, bukan kotoran** (issue
+  #1802): metadata merekam SELURUH graf resolusi — termasuk versi
+  internal yang diminta AGP/lint dan dependensi transitif — jadi satu
+  grup bisa sah muncul dalam beberapa versi sekaligus. JANGAN
+  memangkas entri metadata dengan tangan agar terlihat ramping:
+  entri yang hilang = verifikasi strict gagal di CI. Tradeoff yang
+  diterima sadar: berkas besar dan sesekali berubah banyak demi
+  cakupan verifikasi penuh. Sebaliknya, **penurunan versi dependensi
+  katalog** (`gradle/libs.versions.toml`) adalah gerbang review
+  manusia — jangan diterima dari PR otomatis tanpa membaca alasan
+  penurunannya, karena metadata hasil regenerasi akan mengunci versi
+  yang lebih rendah itu dengan sah.
 - **Manual**: GitHub → Actions → *Build APK* → *Run workflow*
   (atau `gh workflow run build.yml -R tasirin1/tasirin-download-manager`).
 - **Jangan edit release manual** — selalu lewat workflow.
