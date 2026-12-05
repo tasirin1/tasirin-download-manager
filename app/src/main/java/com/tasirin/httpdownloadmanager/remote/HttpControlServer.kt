@@ -919,6 +919,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (!readOnly) {
             StoragePrefs.rotateServerSessionSecret(context)
             synchronized(sessionSecretLock) { cachedSessionSecret = null }
+        } else {
+            // Stream SSE yang sudah terbuka ikut dicabut (issue #1742):
+            // tanpa rotasi secret, pump pencabutan #731 tak punya
+            // pembeda untuk menutupnya, jadi tab yang ditinggalkan akan
+            // terus menerima snapshot unduhan sesudah logout walau
+            // cookie-nya sudah dihapus. Semua stream memakai secret
+            // bersama yang sama di mode ini, jadi tutup semuanya —
+            // pola yang sama seperti jalur stopServer.
+            val open = sseClients.toList()
+            if (open.isNotEmpty()) {
+                open.forEach { it.closeStream() }
+                sseClients.removeAll(open)
+            }
         }
         val r = newFixedLengthResponse(
             Response.Status.REDIRECT,
