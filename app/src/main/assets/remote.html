@@ -322,6 +322,10 @@ for (let i = 0; i < ids.length; i++) {
 const el = document.getElementById(ids[i]);
 if (el && !el.classList.contains('hidden')) { box = el; break; }
 }
+if (!box) {
+const mm = document.getElementById('mediaModal');
+if (mm && mm.classList.contains('open')) box = mm;
+}
 if (!box) return;
 const nodes = box.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
 const items = [];
