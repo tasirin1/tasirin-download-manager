@@ -58,7 +58,8 @@ class GalleryActivity : AppCompatActivity() {
     private var partialProgress: Map<String, Int> = emptyMap()
     private val adapter = GalleryAdapter(
         loader = { e -> loadThumb(this, e, THUMB_SIZE) },
-        onClick = { e -> openEntry(e) }
+        onClick = { e -> openEntry(e) },
+        progressProvider = { partialProgress }
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -472,6 +473,7 @@ class GalleryActivity : AppCompatActivity() {
 private class GalleryAdapter(
     private val loader: suspend (MediaLibrary.MediaEntry) -> Bitmap?,
     private val onClick: (MediaLibrary.MediaEntry) -> Unit,
+    private val progressProvider: () -> Map<String, Int> = { emptyMap() },
 ) : RecyclerView.Adapter<GalleryAdapter.Holder>() {
 
     companion object {
@@ -512,6 +514,26 @@ private class GalleryAdapter(
             items.clear()
             items.addAll(new)
             diff.dispatchUpdatesTo(this@GalleryAdapter)
+            // Pulihkan persen parsial terkini (issue #1751): tick
+            // progres yang berjalan SELAMA DiffUtil di atas terbang
+            // menerapkan persen baru ke daftar LAMA lewat
+            // updateProgressPercents, lalu tertimpa borongan oleh
+            // addAll(new) di sini — dan progressChanges() activity
+            // menilai terhadap fullList yang sudah diperbarui, jadi
+            // selisihnya tak pernah terdeteksi lagi (persen tampak
+            // mundur lalu macet). Terapkan ulang dari sumber progres
+            // yang sama, meniru rumus mergedProgress (parsial tanpa
+            // entri progres -> -1).
+            val now = progressProvider()
+            if (now.isNotEmpty()) {
+                val restore = HashMap<String, Int>()
+                for (e in items) {
+                    if (!e.isPartial) continue
+                    val pct = now[e.name] ?: -1
+                    if (pct != e.progressPercent) restore[e.name] = pct
+                }
+                updateProgressPercents(restore)
+            }
         }
     }
 
