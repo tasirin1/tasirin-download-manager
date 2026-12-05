@@ -101,10 +101,18 @@ fi
 # identifier fmtDate yang sama, tetapi grep atas teks mentah
 # menghitungnya 0 sehingga definisi ganda lolos terhitung 1.
 # Normalisasi yang sama seperti tools/verifikasi-path.py.
+# Bentuk kurung ES6 `\u{...}` ikut dinormalkan (issue #1817):
+# escape yang sama dengan \uXXXX, dulu lolos dari kedua gerbang.
 if [ -f remote.src.html ]; then
   n=$(python3 -c '
 import re
 src = open("remote.src.html", encoding="utf-8").read()
+def _u(m):
+    try:
+        return chr(int(m.group(1), 16))
+    except ValueError:
+        return m.group(0)
+src = re.sub(r"\\u\{([0-9A-Fa-f]{1,6})\}", _u, src)
 src = re.sub(r"\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), src)
 print(len(re.findall(r"function\s+fmtDate\b|fmtDate\s*=\s*function|(?:const|let|var)\s+fmtDate\s*=|fmtDate\s*=[^=]", src)))
 ' || true)

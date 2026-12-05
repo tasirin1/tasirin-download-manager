@@ -1479,8 +1479,20 @@ def cek_remote_dm(gagal):
         # JavaScript, tetapi teks mentahnya tak cocok pola mana pun —
         # definisi kedua lolos terhitung 1. Salinan khusus hitungan ini
         # di-decode escape-nya; sisa cek memakai src asli.
+        # Bentuk kurung ES6 `\u{...}` ikut dinormalkan (issue #1817):
+        # `fmtDat\u{65}` adalah escape yang sama dengan \u0065, dulu
+        # lolos dari kedua gerbang karena pola #1787 hanya mengenal
+        # tepat empat digit hex tanpa kurung. Nilai di luar jangkauan
+        # chr() dibiarkan apa adanya (teks tak valid tetap tak cocok
+        # pola definisi, dan gerbang tak boleh crash karenanya).
+        def _u_kurung(m):
+            try:
+                return chr(int(m.group(1), 16))
+            except ValueError:
+                return m.group(0)
+        src_ids = re.sub(r"\\u\{([0-9A-Fa-f]{1,6})\}", _u_kurung, src)
         src_ids = re.sub(r"\\u([0-9A-Fa-f]{4})",
-                         lambda m: chr(int(m.group(1), 16)), src)
+                         lambda m: chr(int(m.group(1), 16)), src_ids)
         defs = re.findall(r"function\s+fmtDate\b|fmtDate\s*=\s*function|(?:const|let|var)\s+fmtDate\s*=|fmtDate\s*=[^=]", src_ids)
         if len(defs) != 1:
             # Tepat satu (issue #725): nol definisi dulu lolos karena
