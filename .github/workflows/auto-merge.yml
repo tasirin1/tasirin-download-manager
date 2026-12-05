@@ -44,9 +44,25 @@ jobs:
           if echo "$FILES" | grep -qE '^(app/build\.gradle\.kts|build\.gradle\.kts|gradle/|gradle\.properties|settings\.gradle\.kts)'; then
             echo "GRADLE_DEPS=true" >> "$GITHUB_ENV"
           fi
+          # PR yang menyentuh .github/ (workflow/aksi CI) TIDAK
+          # auto-merge (issue #1772): perubahan pada pipa yang menilai
+          # PR itu sendiri adalah permukaan paling sensitif — ia wajib
+          # diperiksa dan di-merge manual oleh owner, bukan digabung
+          # mesin sesudah check hijau (check-nya pun didefinisikan
+          # berkas-berkas itu).
+          if echo "$FILES" | grep -qE '^\.github/'; then
+            echo "GITHUB_PATHS=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Komentar panduan (PR mengubah workflow/CI)
+        if: env.GITHUB_PATHS == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr comment ${{ github.event.pull_request.number }} -R ${{ github.repository }} --body "PR ini mengubah berkas di \`.github/\` (workflow/CI). Auto-merge dilewati dengan sengaja (issue #1772): perubahan pada pipa CI wajib diperiksa dan di-merge manual oleh owner."
 
       - name: Komentar panduan (PR dependensi Gradle)
-        if: env.GRADLE_DEPS == 'true'
+        if: env.GRADLE_DEPS == 'true' && env.GITHUB_PATHS != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -57,7 +73,7 @@ jobs:
           Lihat AGENTS.md → 'Setiap perubahan dependensi wajib ikut regenerasi metadata verifikasi'."
 
       - name: Tunggu CI hijau lalu merge langsung (bukan dependensi Gradle)
-        if: env.GRADLE_DEPS != 'true'
+        if: env.GRADLE_DEPS != 'true' && env.GITHUB_PATHS != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
