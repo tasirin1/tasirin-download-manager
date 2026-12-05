@@ -483,6 +483,28 @@ def admin_consistency() -> Result:
     return Result("admin konsisten", True, 0.0, "stale/CODEOWNERS/labeler/toolchain sinkron.")
 
 
+def _hook_shell(hook: Path) -> bool:
+    """True bila berkas .githooks adalah skrip shell (issue #1836):
+    shebang menyebut sh/bash, atau tanpa shebang bernama hook
+    standar tanpa ekstensi asing. Berkas bershebang interpreter
+    lain atau ber-ekstensi asing adalah pendamping, bukan hook
+    shell. Berkas tak terbaca dinilai saja — bash -n yang akan
+    melaporkan masalahnya."""
+    try:
+        first = hook.open("rb").readline().decode("utf-8", "replace")
+    except OSError:
+        return True
+    if first.startswith("#!"):
+        tokens = first[2:].split()
+        if not tokens:
+            return False
+        interp = tokens[0].rsplit("/", 1)[-1]
+        if interp == "env" and len(tokens) > 1:
+            interp = tokens[1].rsplit("/", 1)[-1]
+        return interp in ("sh", "bash", "dash")
+    return "." not in hook.name
+
+
 def tool_syntax() -> Result:
     """Sintaks perkakas yang tak dijalankan gerbang lain (issue #1055):
     scripts/jacoco_summary.py hanya jalan di CI sesudah Gradle dan
@@ -518,10 +540,16 @@ def tool_syntax() -> Result:
         # itulah yang benar-benar berjalan di mesin pengembang, tetapi
         # dulu hanya pemasangnya yang di-bash -n — hook rusak lolos
         # "SEMUA SEHAT" dan baru ketahuan saat git menolaknya jalan.
+        # Hanya skrip SHELL yang di-bash -n (issue #1836): berkas
+        # pendamping bershebang interpreter lain (python dsb.) atau
+        # ber-ekstensi asing bukan skrip shell — bash -n atas mereka
+        # menghasilkan positif palsu yang menggagalkan gerbang.
         hooks_dir = ROOT / ".githooks"
         if hooks_dir.is_dir():
             for hook in sorted(hooks_dir.iterdir()):
                 if not hook.is_file():
+                    continue
+                if not _hook_shell(hook):
                     continue
                 proc = subprocess.run(
                     ["bash", "-n", str(hook)],
