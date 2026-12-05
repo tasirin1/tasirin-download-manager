@@ -111,7 +111,13 @@ def minify_css(css: str) -> str:
             out.append(shield(css[i:j]))
             i = j
             continue
-        if css.startswith("url(", i) or css.startswith("calc(", i):
+        head5 = css[i:i + 5].lower()
+        if head5.startswith("url(") or head5.startswith("calc(") or head5.startswith("var("):
+            # Nama fungsi CSS tak peka huruf (issue #1783): `Calc(`/
+            # `URL(`/`Var(` kapital dulu lolos dari perisai sehingga
+            # spasi wajib di sekitar + dan - di dalam Calc ikut
+            # dibuang pemadatan — hasil CSS-nya tidak valid. var( kini
+            # ikut diperisai (dulu hanya selamat sebagai isi calc).
             # Kurung seimbang + sadar quote (issue #1312 untuk calc:
             # regex [^)]* berhenti di kurung tutup var(--x) pertama
             # sehingga sisa ekspresi lolos dari perisai dan spasinya di
