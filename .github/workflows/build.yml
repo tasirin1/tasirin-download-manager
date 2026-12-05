@@ -96,7 +96,15 @@ jobs:
         env:
           # Verifikasi API untuk pengecualian bot (#290) butuh token.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/check_changelog.py "${{ github.event.pull_request.base.sha }}" "${{ github.event.before }}"
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            # Dispatch manual tak punya base by-design: mode darurat
+            # eksplisit --tanpa-base-ok (issue #1765), bukan fallback
+            # diam-diam — tanpa flag, guard kini gagal-tertutup.
+            python3 scripts/check_changelog.py --tanpa-base-ok "" ""
+          else
+            python3 scripts/check_changelog.py "${{ github.event.pull_request.base.sha }}" "${{ github.event.before }}"
+          fi
 
       - name: Guard konsistensi repo (check_repo.py)
         # Dulu hanya jalan lewat hook pre-commit lokal yang opt-in —

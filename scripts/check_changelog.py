@@ -4,6 +4,14 @@
 Dipakai job `verify` di build.yml (tanpa SDK). Argumen: base-sha PR dan
 event.before push; salah satunya boleh kosong (skrip memilih yang valid).
 Keluar 1 + ::error:: bila kode berubah tanpa CHANGELOG.md.
+
+Tanpa base yang valid guard GAGAL-TERTUTUP (issue #1765): menilai diff
+mustahil, dan fallback lama (cukup [Unreleased] tak kosong) praktis
+selalu lolos karena seksi itu tak pernah dikosongkan di repo ini.
+Satu-satunya pengecualian adalah pemanggil yang memang tak punya base
+by-design (workflow_dispatch manual di build.yml) — ia wajib menyebut
+flag eksplisit `--tanpa-base-ok` agar mode darurat itu disengaja,
+bukan jalan memutar diam-diam.
 """
 import re
 import subprocess
@@ -276,8 +284,8 @@ def check_unreleased_bullets(lines) -> str | None:
 
 def count_unreleased_bullets(lines) -> int:
     """Hitung bullet di seksi [Unreleased] (issue #1716): penilai
-    darurat saat base tak tersedia — tanpa diff, satu-satunya bukti
-    perubahan tercatat adalah entri di seksi ini."""
+    darurat KHUSUS mode --tanpa-base-ok (issue #1765) — tanpa diff,
+    satu-satunya bukti perubahan tercatat adalah entri di seksi ini."""
     in_unreleased = False
     count = 0
     for line in lines:
@@ -308,31 +316,42 @@ def main():
         if bullet_error:
             print("::error::" + bullet_error)
             return 1
-    base = sys.argv[1] if len(sys.argv) > 1 else ""
-    before = sys.argv[2] if len(sys.argv) > 2 else ""
+    argv = [a for a in sys.argv[1:] if a != "--tanpa-base-ok"]
+    tanpa_base_ok = len(argv) != len(sys.argv[1:])
+    base = argv[0] if len(argv) > 0 else ""
+    before = argv[1] if len(argv) > 1 else ""
     if not base or base == "null":
         base = before
     if not base or base == "0000000000000000000000000000000000000000":
         # Tanpa base, guard tak bisa menilai diff (issue #1716): dulu
         # kasus ini dilewati diam-diam (return 0) — satu-satunya jalan
         # memutar guard CHANGELOG (push pertama / workflow_dispatch /
-        # manual tanpa argumen). Gagal-TERTUTUP sebagian: nilai apa yang
-        # BISA dinilai — seksi [Unreleased] saat ini wajib memuat
-        # sedikitnya satu entri. [Unreleased] repo ini tak pernah
-        # dikosongkan saat rilis (entri menumpuk; catatan rilis hanya
-        # mengambil diff), jadi push/dispatch yang sah selalu lolos di
-        # sini; yang gagal hanyalah push tanpa satu pun entri.
+        # manual tanpa argumen). Perbaikan #1716 hanya menggagalkan
+        # bila [Unreleased] kosong, padahal seksi itu tak pernah
+        # dikosongkan di repo ini — fallback-nya tetap fail-open
+        # praktis. Kini GAGAL-TERTUTUP penuh (issue #1765): base WAJIB
+        # diberikan, kecuali pemanggil sah yang memang tak punya base
+        # by-design menyebut --tanpa-base-ok secara eksplisit
+        # (workflow_dispatch di build.yml) — mode darurat itu lalu
+        # menilai apa yang BISA dinilai: [Unreleased] wajib memuat
+        # sedikitnya satu entri.
+        if not tanpa_base_ok:
+            print("::error::Base commit tidak tersedia — guard CHANGELOG gagal-tertutup "
+                  "(issue #1765): base SHA wajib diberikan agar diff bisa dinilai. "
+                  "Pemanggil yang memang tak punya base by-design (workflow_dispatch) "
+                  "wajib memakai flag --tanpa-base-ok secara eksplisit.")
+            return 1
         if lines_now is None:
             print("::error::Base commit tidak tersedia dan CHANGELOG.md tak terbaca — "
                   "guard CHANGELOG gagal-tertutup.")
             return 1
         entries = count_unreleased_bullets(lines_now)
         if entries == 0:
-            print("::error::Base commit tidak tersedia (push pertama / manual) dan "
+            print("::error::Base commit tidak tersedia (mode --tanpa-base-ok) dan "
                   "seksi [Unreleased] CHANGELOG.md kosong — guard CHANGELOG gagal-tertutup: "
                   "tambahkan entri untuk perubahan ini atau panggil dengan base SHA eksplisit.")
             return 1
-        print("Base commit tidak tersedia (push pertama / manual) — guard dinilai dari "
+        print("Base commit tidak tersedia (mode --tanpa-base-ok eksplisit) — guard dinilai dari "
               f"seksi [Unreleased] saat ini: {entries} entri.")
         return 0
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", base],
