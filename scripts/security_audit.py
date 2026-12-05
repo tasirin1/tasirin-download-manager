@@ -254,7 +254,16 @@ RULES = [
         # karakter sebelum `it.name` pertama). Sisa yang diakui buta:
         # variabel perantara (`html` dirakit di tempat lain) dan
         # pernyataan >1200 karakter — backstop-nya CodeQL.
-        r"\binnerHTML\s*=[^;\n]*(location\.|location\[|window\.location|document\.URL|decodeURI|JSON\.parse|parms\[|request\.query|(?:\+\s*|\$\{\s*)it\.(?:name|fileName|url|path|title|label)\b)",
+        # Perluasan issue #1763: penerima tak lagi hanya `it` — kode
+        # remote nyata juga memakai `item`/`part`/`r` (mis. part.label
+        # di breadcrumb, r.name/r.path di daftar root) plus `entry`/
+        # `row`/`node`/`data`/`f`; field ditambah `error`/`message`;
+        # bentuk kurung `it['name']` dan bentuk gabung array
+        # `['<b>', item.name].join('')` ikut ditangkap. `\b` di depan
+        # penerima menjaga nama seperti `other`/`metadata` tak ikut
+        # tertangkap lewat ekor katanya. Alias variabel
+        # (`const n = it.name; ... + n`) tetap buta — backstop CodeQL.
+        r"\binnerHTML\s*=[^;\n]*(location\.|location\[|window\.location|document\.URL|decodeURI|JSON\.parse|parms\[|request\.query|(?:\+\s*|\$\{\s*)\b(?:it|item|part|r|entry|row|node|data|f)\.(?:name|fileName|url|path|title|label|error|message)\b|(?:\+\s*|\$\{\s*)\b(?:it|item|part|r|entry|row|node|data|f)\[\s*['\"](?:name|fileName|url|path|title|label|error|message)['\"]\s*\]|(?:\[|,)\s*\b(?:it|item|part|r|entry|row|node|data|f)\.(?:name|fileName|url|path|title|label|error|message)\b[^;\n]*?\]\s*\.\s*join\s*\()",
         frozenset({"javascript", "html"}),
         multiline=True,
         range_chars=1200,
@@ -1277,6 +1286,19 @@ def run_self_test() -> int:
             "  '<div class=\"n\">' + escapeHtml(it.name) + '</div>';",
             "box.innerHTML = '<span>' + socialFavicon(it.url) + '</span>';",
             "row.innerHTML = '<span>' + escapeHtml(it.fileName) + '</span>';",
+            # Penerima baru #1763 yang dibungkus aman juga wajib bersih.
+            "row.innerHTML = '<span>' + escapeHtml(item.name) + '</span>';",
+        ],
+        Path("sample_xss_server2.js"): [
+            # Perluasan penerima/field/bentuk (issue #1763): semua baris
+            # WAJIB menembak dom_xss_source — penerima item/part/r,
+            # bentuk kurung it['name'], bentuk join array, field error.
+            "el.innerHTML = '<b>' + item.name + '</b>';",
+            "el.innerHTML = '<b>' + part.label + '</b>';",
+            "el.innerHTML = '<b>' + r.path + '</b>';",
+            "el.innerHTML = '<b>' + it['name'] + '</b>';",
+            "el.innerHTML = ['<b>', item.name].join('');",
+            "el.innerHTML = '<b>' + it.error + '</b>';",
         ],
         Path("sample_blank_long.js"): [
             # window.open URL panjang (issue #1717): batas 200 dulu
@@ -1501,6 +1523,15 @@ def run_self_test() -> int:
         item["rule_id"] == "dom_xss_source" and item["path"] == "sample_xss_safe.js"
         for item in findings
     )
+    # Perluasan #1763: keenam bentuk baru di sample_xss_server2.js
+    # (penerima item/part/r, kurung it['name'], join array, field
+    # error) wajib menembak semua.
+    xss_server2_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "dom_xss_source"
+        and item["path"] == "sample_xss_server2.js"
+    } == {1, 2, 3, 4, 5, 6}
     # Lubang laten (issue #1717): os.system/os.popen wajib menembak
     # shell_true; readText(charset)/readBytes wajib menembak
     # unbounded_read_text; window.open URL 500 karakter tanpa noopener
@@ -1641,9 +1672,9 @@ def run_self_test() -> int:
         and item["path"] == "sample_strparen.kt"
         for item in findings
     )
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not xss_server_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not trust_all_hit or not trust_safe_clean or not router_hit or not router_safe_clean:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not xss_server_hit or not xss_server2_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not trust_all_hit or not trust_safe_clean or not router_hit or not router_safe_clean:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, xss_server_hit={xss_server_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, trust_all_hit={trust_all_hit}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, trust_all_hit={trust_all_hit}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
