@@ -455,9 +455,17 @@ def scan_remote() -> list:
         # IGNORECASE (issue #550): nama properti CSS tidak peka
         # huruf — CONTENT: kapital ter-render sama persis tetapi
         # dulu lolos dari ekstraksi ini.
-        for decl in re.findall(r"content\s*:\s*([^;]+)", block, flags=re.IGNORECASE):
-            for dq, sq in re.findall(r'"([^"\n]*)"|\'([^\'\n]*)\'', decl):
-                hits += banned_hits(dq or sq)
+        # Ekstraksi sadar-kutip (issue #1786): pola lama memotong
+        # deklarasi di ';' pertama ([^;]+) sehingga nilai seperti
+        # content:"ok; hapus" kehilangan ekor stringnya — kata
+        # sesudah titik-koma di DALAM string tak pernah diekstrak,
+        # dan blok style dibuang dari sisa pindaian (lolos dua
+        # lapis). Kini nilai dikutip dibaca utuh dengan escape-nya.
+        for decl in re.finditer(
+            r"""content\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""",
+            block, flags=re.IGNORECASE,
+        ):
+            hits += banned_hits(decl.group(1)[1:-1])
     html = re.sub(r"<style[^>]*>.*?</style>", "", html, flags=re.S)
     return hits + banned_hits(strip_comments(html))
 
