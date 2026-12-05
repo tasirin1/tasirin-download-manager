@@ -311,6 +311,21 @@ object ServerSecurity {
     fun isAllowedRootItself(canonicalTarget: String, canonicalRoots: List<String>): Boolean =
         canonicalRoots.any { it == canonicalTarget }
 
+    /** True bila path KANONIKAL berada di penyimpanan eksternal
+     *  bersama (di bawah `/storage/` atau alias `/sdcard/`). Path
+     *  privat aplikasi — `/data/data/<paket>` dan sejenisnya — tak
+     *  pernah lolos: pembeda ini dipakai jalur hapus FileSaver
+     *  (issue #1811) untuk tetap bisa menghapus berkas TERBITAN
+     *  SENDIRI di penyimpanan eksternal walau root settings saat ini
+     *  sudah tak mencakupnya (pref full-access dimatikan, folder teks
+     *  diganti), tanpa membuka penghapusan ke wilayah privat aplikasi
+     *  lain. Awalan wajib batas segmen (`/storageevil` bukan
+     *  eksternal). Murni, bisa diuji; nilai harapan dibuktikan port
+     *  Python 1:1 (audit putaran 3, port-1811.py). */
+    fun isOnExternalStorage(canonicalPath: String): Boolean =
+        canonicalPath == "/storage" || canonicalPath.startsWith("/storage/") ||
+            canonicalPath == "/sdcard" || canonicalPath.startsWith("/sdcard/")
+
     /** True bila [dir] memuat direktori turunan (termasuk symlink direktori)
      *  yang lokasi kanonikalnya KELUAR dari root yang diizinkan.
      *  `deleteRecursively` mengikuti symlink direktori anak, jadi pra-cek

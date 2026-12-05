@@ -913,6 +913,27 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isOnExternalStorage_hanyaStorageDanSdcard() {
+        // Nilai harapan dibuktikan port Python 1:1 (audit putaran 3,
+        // port-1811.py, 13/13) sebelum asersi ini ditulis.
+        assertTrue(ServerSecurity.isOnExternalStorage("/storage/emulated/0/Download"))
+        assertTrue(ServerSecurity.isOnExternalStorage("/storage/emulated/0"))
+        assertTrue(ServerSecurity.isOnExternalStorage("/storage/1234-5678/Movies"))
+        assertTrue(ServerSecurity.isOnExternalStorage("/storage"))
+        assertTrue(ServerSecurity.isOnExternalStorage("/sdcard/Download"))
+        assertTrue(ServerSecurity.isOnExternalStorage("/sdcard"))
+        // Privat aplikasi lain tak pernah eksternal (penjaga #1811).
+        assertFalse(ServerSecurity.isOnExternalStorage("/data/data/com.other.app/files"))
+        assertFalse(ServerSecurity.isOnExternalStorage("/data/user/0/com.tasirin.httpdownloadmanager/files/downloads"))
+        // Awalan wajib batas segmen.
+        assertFalse(ServerSecurity.isOnExternalStorage("/storageevil/Download"))
+        assertFalse(ServerSecurity.isOnExternalStorage("/sdcardx"))
+        assertFalse(ServerSecurity.isOnExternalStorage("/system/media"))
+        assertFalse(ServerSecurity.isOnExternalStorage(""))
+        assertFalse(ServerSecurity.isOnExternalStorage("/"))
+    }
+
+    @Test
     fun hasEscapingSymlink_pohonNormalDanSymlinkKeDalam() {
         val rootDir = root()
         val sub = File(rootDir, "sub").apply { mkdirs() }

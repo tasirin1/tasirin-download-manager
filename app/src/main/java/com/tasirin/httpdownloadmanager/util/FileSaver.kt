@@ -1593,13 +1593,28 @@ class FileSaver(context: Context) {
             // dengan jalur tulis yang divalidasi dua lapis. Hapus hanya
             // bila path KANONIKAL terbitan berada di bawah root yang
             // diizinkan saat ini (akar segar yang sama dengan
-            // validatedWriteDir); di luar itu lewati + catat. Path
-            // terbitan sah selalu di bawah root itu, jadi perilaku
-            // untuk berkas sendiri tak berubah.
+            // validatedWriteDir); di luar itu lewati + catat.
+            // Perluasan terbatas (issue #1811): klaim lama "path
+            // terbitan sah selalu di bawah root itu" gugur lintas
+            // perubahan settings — berkas yang sah diterbitkan ke
+            // Download publik (API 30+, full-access aktif) keluar dari
+            // semua root begitu pref full-access dimatikan, dan folder
+            // teks yang diganti menggeser root dari berkas lama;
+            // berkas SENDIRI lalu tak pernah bisa dihapus. Karena itu
+            // direktori INDUK terbitan ini sendiri ikut diizinkan bila
+            // induk KANONIKALNYA berada di penyimpanan eksternal
+            // bersama: wilayah itu memang tempat aplikasi menerbitkan
+            // berkas, sementara path privat aplikasi lain
+            // (/data/data/<paket lain>) tak pernah berada di sana dan
+            // tetap tertolak. Sisanya tetap DELETE SKIPPED.
             val published = File(item.filePath)
             val canonPath = runCatching { published.canonicalFile.absolutePath }.getOrNull()
+            val parentCanon = runCatching {
+                published.parentFile?.canonicalFile?.absolutePath
+            }.getOrNull()
             if (canonPath != null &&
-                ServerSecurity.isCanonicalAllowed(canonPath, canonicalWriteRoots())
+                (ServerSecurity.isCanonicalAllowed(canonPath, canonicalWriteRoots()) ||
+                    (parentCanon != null && ServerSecurity.isOnExternalStorage(parentCanon)))
             ) {
                 runCatching { published.delete() }
                 // Sidecar checksum ikut dihapus (issue #1221): tanpa ini
