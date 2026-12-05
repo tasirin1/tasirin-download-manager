@@ -1515,7 +1515,41 @@ class FileSaver(context: Context) {
         adaptiveTempNames(item).any { name -> File(downloadDir, name).exists() }
 
     fun deleteFiles(item: DownloadItem) {
-        deleteFilesInternal(item) { downloadDir.listFiles() }
+        val knownDirs = knownPublishDirs(listOf(item))
+        deleteFilesInternal(item, knownDirs) { downloadDir.listFiles() }
+    }
+
+    /** Direktori kandidat terbit yang dikenal aplikasi, dikanonikkan
+     *  (issue #1838): mesin kandidat yang sama dengan perlindungan
+     *  sapuan #1805 — folder unduhan internal, Download publik,
+     *  folder teks saat ini, direktori partial teresolusi tiap item,
+     *  dan folder tujuan (folderPath) tiap item — ditambah direktori
+     *  WARISAN yang terbukti pernah menampung staging terbitan
+     *  aplikasi (induk kunci klaim #1682): folder teks lama yang
+     *  sudah diganti settings tetap dikenal dari catatan klaimnya
+     *  walau tak dirujuk pref mana pun lagi. Dipakai admission hapus
+     *  untuk membedakan terbitan sendiri dari berkas asing yang
+     *  ditanam daftar impor/rusak. */
+    private fun knownPublishDirs(items: List<DownloadItem>): Set<String> {
+        val dirs = buildSet {
+            add(downloadDir)
+            add(File(publicDownloadDirPath()))
+            StoragePrefs.getTextFolder(appContext)?.let { add(File(it)) }
+            items.forEach { item ->
+                add(partialDirReadOnly(item))
+                item.folderPath?.takeIf { it.isNotBlank() }
+                    ?.let { dirForFolderPath(it) }?.let { add(it) }
+            }
+            StoragePrefs.externalStagingClaimEntries(appContext).forEach { entry ->
+                val key = stagingClaimKey(entry)
+                if (key.startsWith("/")) {
+                    File(key).parentFile?.let { add(it) }
+                }
+            }
+        }
+        return dirs.mapNotNull {
+            runCatching { it.canonicalFile.absolutePath }.getOrNull()
+        }.toSet()
     }
 
     /** Varian massal (issue #1452): sapuan spool warisan di dalam
@@ -1528,6 +1562,7 @@ class FileSaver(context: Context) {
      *  semantiknya setara listing ulang per item. */
     fun deleteFiles(items: List<DownloadItem>) {
         if (items.isEmpty()) return
+        val knownDirs = knownPublishDirs(items)
         var cached: Array<File>? = null
         var fetched = false
         val sharedListing: () -> Array<File>? = {
@@ -1537,11 +1572,12 @@ class FileSaver(context: Context) {
             }
             cached
         }
-        items.forEach { deleteFilesInternal(it, sharedListing) }
+        items.forEach { deleteFilesInternal(it, knownDirs, sharedListing) }
     }
 
     private fun deleteFilesInternal(
         item: DownloadItem,
+        knownDirs: Set<String>,
         dirListing: () -> Array<File>?
     ) {
         partialFiles(item).forEach { runCatching { it.delete() } }
@@ -1607,6 +1643,16 @@ class FileSaver(context: Context) {
             // berkas, sementara path privat aplikasi lain
             // (/data/data/<paket lain>) tak pernah berada di sana dan
             // tetap tertolak. Sisanya tetap DELETE SKIPPED.
+            // Pengetatan (issue #1838): "di penyimpanan eksternal
+            // bersama" saja terlalu lebar — folder asing mana pun di
+            // /storage (DCIM, Pictures, Android/data aplikasi lain)
+            // ikut lolos, jadi daftar impor/rusak yang menanam
+            // filePath ke sana bisa menghapus berkas asing permanen.
+            // Induk kini WAJIB juga direktori kandidat terbit yang
+            // dikenal aplikasi (knownPublishDirs, mesin kandidat
+            // #1805 + warisan klaim staging): kasus asli #1811 tetap
+            // terhapus karena Download publik/folder warisan adalah
+            // kandidat, berkas asing tertolak.
             val published = File(item.filePath)
             val canonPath = runCatching { published.canonicalFile.absolutePath }.getOrNull()
             val parentCanon = runCatching {
@@ -1614,7 +1660,8 @@ class FileSaver(context: Context) {
             }.getOrNull()
             if (canonPath != null &&
                 (ServerSecurity.isCanonicalAllowed(canonPath, canonicalWriteRoots()) ||
-                    (parentCanon != null && ServerSecurity.isOnExternalStorage(parentCanon)))
+                    (parentCanon != null && ServerSecurity.isOnExternalStorage(parentCanon) &&
+                        ServerSecurity.isKnownPublishDir(parentCanon, knownDirs)))
             ) {
                 runCatching { published.delete() }
                 // Sidecar checksum ikut dihapus (issue #1221): tanpa ini

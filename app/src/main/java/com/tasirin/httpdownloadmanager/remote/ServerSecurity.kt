@@ -326,6 +326,25 @@ object ServerSecurity {
         canonicalPath == "/storage" || canonicalPath.startsWith("/storage/") ||
             canonicalPath == "/sdcard" || canonicalPath.startsWith("/sdcard/")
 
+    /** True bila direktori induk KANONIKAL adalah direktori kandidat
+     *  terbit yang dikenal aplikasi atau subfoldernya (issue #1838):
+     *  pengetatan admission hapus #1811 — berada di penyimpanan
+     *  eksternal bersama saja TIDAK cukup, karena daftar impor/rusak
+     *  bisa menanam filePath ke folder asing mana pun di /storage
+     *  (DCIM, Pictures, Android/data aplikasi lain) dan berkas asing
+     *  itu ikut terhapus permanen. Kandidat dibangun FileSaver dari
+     *  mesin kandidat #1805 (resolusi semua item: folder unduhan
+     *  internal, Download publik, folder teks, folder tujuan item,
+     *  direktori partial teresolusi) ditambah direktori warisan
+     *  yang terbukti pernah menampung staging terbitan (klaim
+     *  #1682). Batas segmen wajib: DownloadEvil bukan Download.
+     *  Murni, bisa diuji; nilai harapan dibuktikan port Python 1:1
+     *  (maraton putaran 4, port_1838.py). */
+    fun isKnownPublishDir(canonicalParent: String, knownCanonicalDirs: Collection<String>): Boolean =
+        knownCanonicalDirs.any { dir ->
+            canonicalParent == dir || canonicalParent.startsWith(dir + "/")
+        }
+
     /** True bila [dir] memuat direktori turunan (termasuk symlink direktori)
      *  yang lokasi kanonikalnya KELUAR dari root yang diizinkan.
      *  `deleteRecursively` mengikuti symlink direktori anak, jadi pra-cek

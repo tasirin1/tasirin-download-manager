@@ -934,6 +934,31 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isKnownPublishDir_hanyaKandidatDanSubfoldernya() {
+        // Nilai harapan dibuktikan port Python 1:1 (maraton putaran
+        // 4, port_1838.py, 10/10) sebelum asersi ini ditulis.
+        val known = setOf(
+            "/data/user/0/com.tasirin.httpdownloadmanager/files/downloads",
+            "/storage/emulated/0/Download",
+            "/storage/emulated/0/FolderTeks",
+            "/storage/emulated/0/Kustom",
+            "/storage/emulated/0/FolderLama"
+        )
+        // Kandidat persis + subfolder organize di dalamnya.
+        assertTrue(ServerSecurity.isKnownPublishDir("/storage/emulated/0/Download", known))
+        assertTrue(ServerSecurity.isKnownPublishDir("/storage/emulated/0/Download/Videos", known))
+        assertTrue(ServerSecurity.isKnownPublishDir("/storage/emulated/0/FolderLama", known))
+        assertTrue(ServerSecurity.isKnownPublishDir("/storage/emulated/0/FolderTeks", known))
+        // Folder asing di penyimpanan yang sama BUKAN kandidat.
+        assertFalse(ServerSecurity.isKnownPublishDir("/storage/emulated/0/DCIM", known))
+        assertFalse(ServerSecurity.isKnownPublishDir("/storage/emulated/0/Android/data/com.other.app/files", known))
+        // Awalan wajib batas segmen: DownloadEvil bukan Download.
+        assertFalse(ServerSecurity.isKnownPublishDir("/storage/emulated/0/DownloadEvil", known))
+        // Kandidat kosong menolak semuanya.
+        assertFalse(ServerSecurity.isKnownPublishDir("/storage/emulated/0/Download", emptySet()))
+    }
+
+    @Test
     fun hasEscapingSymlink_pohonNormalDanSymlinkKeDalam() {
         val rootDir = root()
         val sub = File(rootDir, "sub").apply { mkdirs() }
