@@ -251,7 +251,12 @@ object Updater {
     private fun loadCached(context: Context): UpdateInfo? = runCatching {
         val p = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
         val at = p.getLong("at", 0L)
-        if (at <= 0L || System.currentTimeMillis() - at > CACHE_MAX_AGE_MS) return null
+        // Umur negatif (jam mundur sesudah cache ditulis) juga basi
+        // (issue #1776): pola yang sama dengan TlsCompat.isCacheFresh —
+        // tanpa ini stempel masa depan membuat cache dianggap segar
+        // sampai jam perangkat melewati stempel itu + 24 jam.
+        val age = System.currentTimeMillis() - at
+        if (at <= 0L || age < 0L || age > CACHE_MAX_AGE_MS) return null
         val code = p.getInt("code", 0)
         val url = p.getString("url", "").orEmpty()
         if (code <= 0 || !isOfficialReleaseDownloadUrl(url)) return null
