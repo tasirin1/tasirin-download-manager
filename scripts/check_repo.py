@@ -436,6 +436,25 @@ def admin_consistency() -> Result:
                 problems.append("AGENTS.md ambang JaCoCo tak sinkron dengan app/build.gradle.kts")
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"cek toolchain tak terbaca: {exc}")
+    try:
+        # Pola penimpaan guard di verify.yml terkunci (issue #1793):
+        # langkah penimpaan scripts/+tools/ dari base WAJIB berbentuk
+        # rm + cp (direktori tujuan dihapus dulu) — bentuk cp -r di
+        # atas checkout PR (overlay) membiarkan berkas BARU dari PR
+        # di kedua direktori itu hidup di job verify. Regresi ke
+        # bentuk overlay wajib menggagalkan gerbang ini.
+        verify_yml = (ROOT / ".github/workflows/verify.yml").read_text(encoding="utf-8")
+        if "rm -rf scripts tools" not in verify_yml:
+            problems.append(
+                "verify.yml: langkah penimpaan guard tak memakai rm -rf scripts tools (issue #1793)"
+            )
+        if "cp -r guard-base/scripts/. scripts/" in verify_yml or \
+                "cp -r guard-base/tools/. tools/" in verify_yml:
+            problems.append(
+                "verify.yml: penimpaan guard berbentuk overlay cp -r (issue #1793)"
+            )
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"verify.yml tak terbaca: {exc}")
     if problems:
         return Result("admin konsisten", False, 0.0, "; ".join(problems))
     return Result("admin konsisten", True, 0.0, "stale/CODEOWNERS/labeler/toolchain sinkron.")
