@@ -1055,6 +1055,11 @@ const pad = galTopPad() - h;
 galleryGrid.style.paddingTop = (pad > 0 ? pad : 0) + 'px';
 }
 }
+function galSentinelNear() {
+if (!gallerySentinel || gallerySentinel.offsetParent === null) return false;
+const r = gallerySentinel.getBoundingClientRect();
+return r.top < window.innerHeight + 300;
+}
 function loadMoreGallery() {
 if (galleryLoaded < galleryItems.length) {
 const next = galleryItems.slice(galleryLoaded, galleryLoaded + GALLERY_CHUNK);
@@ -1077,7 +1082,13 @@ return;
 }
 if (galleryLoaded < galleryItems.length || galleryHasMore) {
 ensureGallerySentinel();
-if (galleryLoaded >= galleryItems.length) loadGallery(false);
+if (galleryLoaded >= galleryItems.length) {
+loadGallery(false);
+} else if (typeof requestAnimationFrame !== 'undefined') {
+requestAnimationFrame(function () {
+if (galSentinelNear()) loadMoreGallery();
+});
+}
 } else if (gallerySentinel) {
 gallerySentinel.remove();
 gallerySentinel = null;
@@ -1276,10 +1287,7 @@ restoreGalleryTop();
 return;
 }
 }
-if (gallerySentinel && gallerySentinel.offsetParent !== null) {
-const r = gallerySentinel.getBoundingClientRect();
-if (r.top < window.innerHeight + 300) loadMoreGallery();
-}
+if (galSentinelNear()) loadMoreGallery();
 }
 if (typeof requestAnimationFrame !== 'undefined') requestAnimationFrame(run);
 else run();

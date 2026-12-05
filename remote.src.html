@@ -3542,6 +3542,14 @@ function restoreGalleryTop() {
     galleryGrid.style.paddingTop = (pad > 0 ? pad : 0) + 'px';
   }
 }
+// Penilaian sentinel bersama (issue #1756): satu-satunya rumus
+// "sentinel cukup dekat untuk memuat lanjutan" — dipakai handler
+// scroll dan penilaian sekali sesudah render chunk.
+function galSentinelNear() {
+  if (!gallerySentinel || gallerySentinel.offsetParent === null) return false;
+  const r = gallerySentinel.getBoundingClientRect();
+  return r.top < window.innerHeight + 300;
+}
 function loadMoreGallery() {
   if (galleryLoaded < galleryItems.length) {
     // Windowing ringan: render per chunk dan serahkan ke frame berikutnya bila
@@ -3568,7 +3576,20 @@ function loadMoreGallery() {
   }
   if (galleryLoaded < galleryItems.length || galleryHasMore) {
     ensureGallerySentinel();
-    if (galleryLoaded >= galleryItems.length) loadGallery(false);
+    if (galleryLoaded >= galleryItems.length) {
+      loadGallery(false);
+    } else if (typeof requestAnimationFrame !== 'undefined') {
+      // Nilai sentinel sekali sesudah chunk ini (issue #1756):
+      // rantai rAF otomatis hanya berjalan untuk daftar > 120,
+      // jadi pada daftar 25-120 yang 24 sel pertamanya tak memenuhi
+      // layar, dokumen tak bisa digulir dan tak ada event scroll —
+      // sisa item tak pernah termuat. Penilaian ini berhenti
+      // sendiri: tiap panggilan mengonsumsi satu chunk, dan
+      // berhenti saat sentinel keluar viewport / item habis.
+      requestAnimationFrame(function () {
+        if (galSentinelNear()) loadMoreGallery();
+      });
+    }
   } else if (gallerySentinel) {
     gallerySentinel.remove();
     gallerySentinel = null;
@@ -3813,10 +3834,7 @@ window.addEventListener('scroll', function () {
         return;
       }
     }
-    if (gallerySentinel && gallerySentinel.offsetParent !== null) {
-      const r = gallerySentinel.getBoundingClientRect();
-      if (r.top < window.innerHeight + 300) loadMoreGallery();
-    }
+    if (galSentinelNear()) loadMoreGallery();
   }
   if (typeof requestAnimationFrame !== 'undefined') requestAnimationFrame(run);
   else run();
