@@ -9,8 +9,15 @@ Mode:
                                                  dan smoke test alur upload
                                                  (scripts/upload_smoke_test.js).
                                                  (exit 1 bila ada masalah)
+
+Saklar DM_SKIP_UPLOAD_SMOKE=1 melewatkan smoke test pada --check
+(issue #1809): smoke MENGEKSEKUSI skrip halaman remote.src.html di
+node, jadi ia tak boleh berjalan atas kode PR yang belum tepercaya
+(job verify pull_request_target menyetel saklar ini). Smoke tetap
+wajib hijau pada kode tepercaya: lokal dan build CI.
 """
 import html
+import os
 import re
 import subprocess
 import sys
@@ -826,9 +833,22 @@ def main() -> int:
         problems.extend(check_upload_call(src_text))
         problems.extend(check_minify_assumptions(src_text))
 
-        smoke_error = run_upload_smoke()
-        if smoke_error:
-            problems.append("smoke test upload gagal: " + smoke_error)
+        if os.environ.get("DM_SKIP_UPLOAD_SMOKE") == "1":
+            # Saklar resmi (issue #1809): smoke test menjalankan skrip
+            # halaman remote.src.html di node (vm.runInNewContext di
+            # upload_smoke_test.js) — di job verify atas PR, skrip itu
+            # milik PR yang dinilai dan tak boleh dieksekusi. Dilewati
+            # HANYA lewat saklar ini dan selalu berlog keras, agar
+            # kelalaian menyetel/melepasnya terlihat di log job.
+            print(
+                "PERINGATAN: smoke test upload DILEWATI "
+                "(DM_SKIP_UPLOAD_SMOKE=1) — khusus job verify PR; "
+                "smoke tetap wajib hijau lokal + build CI."
+            )
+        else:
+            smoke_error = run_upload_smoke()
+            if smoke_error:
+                problems.append("smoke test upload gagal: " + smoke_error)
 
         if problems:
             print("CHECK GAGAL:")

@@ -7,8 +7,16 @@ name: Verify
 # protection. Workflow ini memakai pull_request_target untuk PR:
 # definisinya SELALU dari base branch, tak bisa diubah PR yang dinilai.
 # Yang berjalan tetap guard versi base atas kode PR (pola #1732):
-# checkout PR hanya DIBACA guard base — tak ada skrip dari checkout PR
-# yang dieksekusi; scripts/ + tools/ ditimpa dari base lebih dulu.
+# scripts/ + tools/ ditimpa dari base lebih dulu, dan guard menilai
+# kode PR secara tekstual. SATU pengecualian ditemukan audit (issue
+# #1809): smoke test upload di prepare_remote --check MENGEKSEKUSI
+# skrip halaman remote.src.html milik checkout PR di node
+# (vm.runInNewContext di upload_smoke_test.js) — klaim lama "tak ada
+# skrip PR yang dieksekusi" gugur di titik itu. Langkah check_repo di
+# bawah kini menyetel DM_SKIP_UPLOAD_SMOKE=1 khusus untuk event
+# pull_request_target agar smoke dilewati di job ini; smoke tetap
+# berjalan lokal + di build CI atas kode tepercaya (push/dispatch di
+# workflow ini pun tak menyetel saklarnya).
 # Nama job/check TIDAK berubah ("Verifikasi cepat (tanpa SDK)") agar
 # branch protection dan gerbang lain yang merujuk nama itu tetap sah.
 on:
@@ -130,6 +138,11 @@ jobs:
         # dari push/PR multi-commit, issue #156). Ujung rentang untuk
         # pull_request_target adalah kepala PR (github.sha di event
         # ini adalah sha base, BUKAN kepala PR).
+        env:
+          # Smoke test upload mengeksekusi skrip halaman PR (issue
+          # #1809): lewati HANYA untuk pull_request_target; push dan
+          # dispatch (kode tepercaya) membiarkannya berjalan.
+          DM_SKIP_UPLOAD_SMOKE: ${{ github.event_name == 'pull_request_target' && '1' || '' }}
         run: |
           BASE="${{ github.event.pull_request.base.sha }}"
           if [ -z "$BASE" ]; then BASE="${{ github.event.before }}"; fi
