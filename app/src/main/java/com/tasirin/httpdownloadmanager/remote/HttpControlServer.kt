@@ -3375,8 +3375,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         val doomed = zipCache.entries.filter { (key, _) ->
             // Potong segmen cap sumber #961 di ekor kunci sebelum
-            // sisa kunci ditafsirkan sebagai path.
-            val raw = key.removePrefix("fs:").substringBefore("|s:")
+            // sisa kunci ditafsirkan sebagai path. Wajib kemunculan
+            // TERAKHIR (issue #1745): nama folder sendiri bisa memuat
+            // rangkaian "|s:", dan substringBefore biasa memotong di
+            // tengah path sehingga folder itu tak pernah cocok dan
+            // ZIP-nya lolos terbuang. Cap selalu numerik/hash (tak
+            // pernah memuat "|s:"), jadi pemisah sejati adalah
+            // kemunculan terakhir.
+            val raw = key.removePrefix("fs:").substringBeforeLast("|s:")
             if (!raw.startsWith(FS_PREFIX)) return@filter false
             val folder = raw.removePrefix(FS_PREFIX).trimEnd('/')
             // folder == publishedFilePath menangkap ZIP SATU-BERKAS: kunci
