@@ -7866,6 +7866,11 @@ async function shareItem(id) {
 }
 function closeShare() {
   shareViewSeq++;
+  // Refresh daftar yang sedang terbang ikut dibatalkan (issue #1773):
+  // tanpa ini, respons yang mendarat sesudah modal ditutup menulis
+  // ulang daftar di modal tertutup dan memasang interval label baru
+  // sesudah timer lama dibersihkan di sini.
+  shareListSeq++;
   if (shareLabelTimer) { clearInterval(shareLabelTimer); shareLabelTimer = null; }
   const wasHidden = shareModal.classList.contains('hidden');
   shareModal.classList.add('hidden');
@@ -8029,7 +8034,12 @@ async function refreshShareList() {
     row.appendChild(btn);
     box.appendChild(row);
   });
-  shareLabelTimer = setInterval(tickShareLabels, 30000);
+  // Interval label hanya dipasang bila modal MASIH terbuka (issue
+  // #1773): refresh yang selesai sesudah closeShare tak boleh
+  // meninggalkan interval yatim yang terus membangunkan halaman.
+  if (!shareModal.classList.contains('hidden')) {
+    shareLabelTimer = setInterval(tickShareLabels, 30000);
+  }
 }
 async function revokeShareSid(sid) {
   if (shareListRevoking.has(sid)) return;
