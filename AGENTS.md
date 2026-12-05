@@ -101,7 +101,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── app/src/test/                     # Unit test JVM (junit4): download queue/resume/speed,
 │                                     # item codec, formats/names/mime/hex/pin,
 │                                     # checksums, streams, scan cache, server log/security/stream
-├── gradle/verification-metadata.xml  # Checksum sha256 + tanda tangan PGP semua dependensi (verify-signatures AKTIF sejak #1767; keyring: gradle/verification-keyring.keys; verifikasi strict di CI)
+├── gradle/verification-metadata.xml  # Checksum sha256 semua dependensi + tanda tangan PGP hanya artefak yang penerbitnya menyediakan (saat ini 5 berkas POM/module dari 1.442 artefak, nol biner jar/aar; verify-signatures AKTIF sejak #1767; keyring: gradle/verification-keyring.keys; verifikasi strict di CI)
 └── gradle wrapper                    # build via ./gradlew (CI saja untuk rilis)
 ```
 

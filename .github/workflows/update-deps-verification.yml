@@ -30,7 +30,7 @@ jobs:
         # dari nol pada setiap jalan, dan wrapper tidak terverifikasi.
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
 
-      - name: Generate metadata (pgp + sha256 semua dependency)
+      - name: Generate metadata (sha256 semua dependency + pgp bila penerbit menyediakan)
         # Task build (bukan help) supaya semua artifact yang dipakai CI tercatat:
         # aapt2 binary, lint, unit test, debug+release, dll. Metadata yang
         # dihasilkan ini di-commit ke repo untuk verifikasi dependensi.
@@ -42,6 +42,12 @@ jobs:
         # dipakai (<pgp> per artefak + blok trusted-keys), dan mengekspor
         # keyring-nya — jadi regenerasi berikutnya atas artefak yang
         # ditandatangani kunci TAK dikenal akan GAGAL, bukan merekamnya.
+        # Cakupan PGP itu SEBAGIAN (issue #1822): sha256 tercatat untuk
+        # SEMUA dependensi, tetapi <pgp> hanya ada bila penerbit artefak
+        # menyediakan tanda tangan — saat ini 5 dari 1.442 artefak
+        # (kelimanya berkas POM/module, nol biner jar/aar). Jangan
+        # membaca mode pgp ini sebagai "semua dependensi bertanda
+        # tangan PGP".
         # Catatan: bootstrap ini optimistis (docs Gradle) — kunci yang
         # dihasilkan HARUS diperiksa manusianya (bandingkan fingerprint
         # dengan halaman KEYS resmi tiap penerbit) sebelum di-commit.
