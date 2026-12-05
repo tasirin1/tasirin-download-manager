@@ -4050,7 +4050,12 @@ class DownloadEngine(appContext: Context) {
                 if (effectiveTotal > 0) raf.setLength(effectiveTotal)
                 result = segments.map { seg ->
                     val part = saver.partialFile(fileName, seg.index)
-                    if (!part.isFile) return@map seg
+                    // Part hilang (dihapus di luar aplikasi): byte segmen
+                    // ini TIDAK pernah disalin ke berkas tunggal, jadi
+                    // catatan downloaded-nya tak bisa dipercaya — nol-kan
+                    // agar segmen diunduh ulang, jangan diterbitkan sebagai
+                    // lubang nol berstatus COMPLETED (issue #1759).
+                    if (!part.isFile) return@map seg.copy(downloaded = 0L)
                     val keep = segmentResumeBytes(
                         seg.downloaded, part.length(), segmentLength(seg.start, seg.end)
                     )
