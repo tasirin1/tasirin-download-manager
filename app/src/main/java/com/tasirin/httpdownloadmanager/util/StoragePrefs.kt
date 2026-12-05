@@ -699,7 +699,20 @@ object StoragePrefs {
             var kept = externalStagingClaimEntries(context)
                 .filterNot { it.substringBeforeLast('|') == key }
             if (kept.size >= MAX_EXTERNAL_STAGING_CLAIMS) {
-                kept = kept.takeLast(MAX_EXTERNAL_STAGING_CLAIMS - 1)
+                // Pangkas HANYA entri basi (issue #1778): takeLast lama
+                // membuang klaim SEGAR diam-diam saat daftar penuh —
+                // staging yang masih hidup lalu hilang perlindungannya
+                // dan bisa disapu sebagai yatim. Ambang sama dengan
+                // sapuan FileSaver (EXTERNAL_STAGING_MIN_AGE_MS, 2 jam):
+                // entri yang lebih tua dari itu memang sudah tak
+                // melindungi apa pun. Bila semua entri masih segar,
+                // daftar DIBIARKAN melewati cap — klaim segar tak boleh
+                // dikorbankan demi batas administratif.
+                val now = System.currentTimeMillis()
+                kept = kept.filter { entry ->
+                    val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
+                    now - notedAt < EXTERNAL_STAGING_MIN_AGE_MS
+                }
             }
             val entry = key + "|" + System.currentTimeMillis()
             prefs(context).edit {
