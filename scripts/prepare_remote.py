@@ -472,6 +472,12 @@ def scan_xml() -> list:
         text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
         for m in re.finditer(r"<string[^>]*>(.*?)</string>|<item[^>]*>(.*?)</item>", text, re.S):
             value = (m.group(1) or m.group(2) or "")
+            # Kupas tag inline dulu (issue #1785): kata terlarang yang
+            # terpecah tag pemformatan (mis. "ha<b>pus</b>") terbaca
+            # sebagai dua fragmen tak berbahaya oleh banned_hits —
+            # kupas tag agar kata terbaca menyatu sebelum dipindai.
+            # Placeholder %s/%d tak memuat <>, jadi tak terpengaruh.
+            value = re.sub(r"<[^>]+>", "", value)
             for word, _ in banned_hits(value):
                 hits.append(f"{xml_path.name}:{word}")
     return hits
