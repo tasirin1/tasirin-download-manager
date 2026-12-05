@@ -2479,6 +2479,14 @@ class DownloadEngine(appContext: Context) {
             // efek invalidateChangedResume.
             fileSaver.partialFiles(item).forEach { runCatching { it.delete() } }
             clearSegProgress(id)
+            // Simpan hitungan attempt ke peta persisten SEBELUM pindah
+            // (issue #1760): cabang ini sebelumnya hanya menulis tampilan
+            // retryCount ke item, sehingga attempt berikutnya membaca
+            // nilai basi dari retryAttempts dan tiap switch mirror
+            // terhitung attempt 1 lagi — total attempt bisa 7 untuk
+            // maxRetries=3 + 3 mirror, melanggar anggaran bersama #1612.
+            // Sejajar penulisan di cabang retry di bawah.
+            retryAttempts[id] = attempts
             updateItem(id) {
                 it.copy(
                     url = next,
