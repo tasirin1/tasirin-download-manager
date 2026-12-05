@@ -14,6 +14,13 @@
         <item name="alertDialogTheme">@style/Theme.HttpDownloadManager.AlertDialog</item>
         <item name="android:windowBackground">@color/window_bg</item>
         <item name="android:colorBackground">@color/window_bg</item>
+        <!-- Latar permukaan melayang (panel AlertDialog, menu popup):
+             induk Theme.AppCompat adalah tema GELAP yang memberinya
+             abu gelap, sedangkan teks dialog dikunci gelap untuk tema
+             terang aplikasi — panel dialog tampil abu gelap dengan
+             teks gelap nyaris tak terbaca (keluhan owner 2026-12-05,
+             dialog Clear Completed). Samakan dengan latar kartu terang. -->
+        <item name="colorBackgroundFloating">@color/card_bg</item>
         <item name="colorControlActivated">@color/primary</item>
         <item name="colorControlNormal">@color/text_secondary</item>
         <item name="android:textColorPrimary">@color/text_primary</item>
@@ -46,6 +53,11 @@
          tetap berlaku penuh untuk fokus D-pad dan widget layar. -->
     <style name="Theme.HttpDownloadManager.AlertDialog" parent="ThemeOverlay.AppCompat.Dialog.Alert">
         <item name="colorAccent">@color/primary</item>
+        <!-- Panel dialog terang: overlay ini juga dipakai lewat
+             ContextThemeWrapper (dialog Add Download), jadi kunci
+             colorBackgroundFloating di sini juga — jangan hanya
+             mengandalkan tema induk activity. -->
+        <item name="colorBackgroundFloating">@color/card_bg</item>
         <!-- Sorotan fokus/tekan tombol dialog: tema induk memasang
              colorControlHighlight ke @color/accent SOLID khusus fokus
              D-pad, sehingga tombol dialog yang terfokus tampil sebagai
