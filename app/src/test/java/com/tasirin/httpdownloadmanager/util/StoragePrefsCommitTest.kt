@@ -13,6 +13,9 @@ import org.junit.Test
  * asinkron: ganti PIN lalu force-stop cepat bisa meninggalkan PIN lama
  * tetap berlaku / sesi lama tetap valid. Produksi kini memakai SATU
  * `commit()` sinkron (PIN + rotasi secret dalam satu transaksi).
+ * `setServerPin` memakai editor eksplisit sejak issue #1762 (cache
+ * hanya diperbarui bila `commit()` berhasil), sedangkan rotasi dan
+ * secret parsial tetap pola `edit(commit = true)`.
  * `StoragePrefs` butuh Context sehingga jalur ini tak bisa diuji unit
  * tanpa Robolectric (yang tidak dipakai repo ini) — yang dijaga di sini,
  * mengikuti preseden `GatePlacementTest`, adalah POSISI dan BENTUK
@@ -143,18 +146,49 @@ class StoragePrefsCommitTest {
     @Test
     fun `setServerPin - PIN dan rotasi secret satu commit sinkron`() {
         val src = stripNonCode(prefsSource())
-        assertSingleCommitNoApply(src, "fun setServerPin(")
         val body = bodyOf(src, "fun setServerPin(")
+        // Editor eksplisit (issue #1762): tepat satu editor dan tepat
+        // satu commit() sinkron, tanpa apply() dalam bentuk apa pun.
+        assertEquals(
+            "setServerPin harus membuat tepat satu editor (.edit())",
+            1, countOccurrences(body, ".edit()")
+        )
+        assertEquals(
+            "setServerPin harus punya tepat satu .commit()",
+            1, countOccurrences(body, ".commit()")
+        )
+        assertEquals(
+            "setServerPin tak boleh memakai apply() (.edit {)",
+            0, countOccurrences(body, ".edit {")
+        )
         // Kedua tulis berada di DALAM transaksi commit yang sama: PIN
         // baru dan secret baru mendarat bersama atau tak satu pun.
-        val commitAt = body.indexOf("edit(commit = true)")
+        val commitAt = body.indexOf(".commit()")
         val pinAt = body.indexOf("putString(KEY_SERVER_PIN")
         val secretAt = body.indexOf("putString(KEY_SERVER_SESSION_SECRET")
-        assertTrue("putString PIN harus sesudah commit edit", pinAt > commitAt)
-        assertTrue("putString secret harus sesudah commit edit", secretAt > commitAt)
+        assertTrue("putString PIN harus sebelum commit", pinAt in 0 until commitAt)
+        assertTrue("putString secret harus sebelum commit", secretAt in 0 until commitAt)
         assertTrue(
             "rotasi secret harus dibangkitkan di fungsi ini (satu transaksi)",
             body.contains("newServerSessionSecret()")
+        )
+        // Cache sesi hanya diperbarui bila commit() berhasil (issue
+        // #1762): penugasan cache wajib berada di dalam if (commit()).
+        assertTrue(
+            "commit harus digerbangi if agar kegagalan tulis tak menyentuh cache",
+            body.contains("if (editor.commit())")
+        )
+        assertTrue(
+            "penugasan sessionSecretCache harus sesudah commit",
+            body.indexOf("sessionSecretCache = newSecret") > commitAt
+        )
+        // Kunci yang sama dengan rotasi (issue #1762): setServerPin
+        // wajib @Synchronized agar tak balapan dengan
+        // rotateServerSessionSecret.
+        val declAt = src.indexOf("fun setServerPin(")
+        assertTrue(
+            "setServerPin harus @Synchronized (monitor sama dengan rotasi)",
+            src.substring(maxOf(0, declAt - 40), declAt).contains("@Synchronized")
         )
     }
 

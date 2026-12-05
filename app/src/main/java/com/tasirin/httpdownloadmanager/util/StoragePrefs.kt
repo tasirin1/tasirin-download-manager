@@ -268,6 +268,7 @@ object StoragePrefs {
             .safeString(KEY_SERVER_PIN, null)?.takeIf { it.isNotBlank() }
 
     /** Simpan PIN sebagai PBKDF2-HMAC-SHA1 (lihat PinHash); nilai kosong menghapus PIN. */
+    @Synchronized
     fun setServerPin(context: Context, pin: String?) {
         val clean = pin?.trim()?.takeIf { it.isNotEmpty() }
         val old = getServerPin(context)
@@ -284,14 +285,23 @@ object StoragePrefs {
         // yang mati di antara keduanya meninggalkan pasangan
         // setengah-jadi: PIN baru tersimpan tapi sesi lama tetap valid,
         // atau sebaliknya. Satu transaksi commit menjamin keduanya
-        // mendarat bersama atau tak satu pun; cache ikut diperbarui
-        // sesudah tulis berhasil.
+        // mendarat bersama atau tak satu pun.
+        // Editor eksplisit + @Synchronized (issue #1762): fungsi ini
+        // kini memegang monitor yang sama dengan
+        // rotateServerSessionSecret agar balapan ganti-PIN vs
+        // logout/rotasi tak bisa membuat cache beda dari disk, dan
+        // cache sesi hanya diperbarui bila commit() benar-benar
+        // berhasil — pola edit(commit = true) membuang hasil commit,
+        // sehingga kegagalan tulis (mis. disk penuh) sebelumnya
+        // meninggalkan cache berisi secret baru padahal disk masih
+        // secret lama, divergen tanpa jejak.
         val newSecret = newServerSessionSecret()
-        prefs(context).edit(commit = true) {
-            putString(KEY_SERVER_PIN, hash)
-            putString(KEY_SERVER_SESSION_SECRET, newSecret)
+        val editor = prefs(context).edit()
+        editor.putString(KEY_SERVER_PIN, hash)
+        editor.putString(KEY_SERVER_SESSION_SECRET, newSecret)
+        if (editor.commit()) {
+            sessionSecretCache = newSecret
         }
-        sessionSecretCache = newSecret
     }
 
     /** Verifikasi MURNI PIN terhadap nilai tersimpan (tanpa migrasi,
