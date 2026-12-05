@@ -194,7 +194,10 @@ RULES = [
         # checkClientTrusted berbadan kosong — override kosong TAK PERNAH
         # sah (wajib melempar CertificateException bila tak percaya);
         # badan berisi komentar saja ikut tertangkap lintasan multi-baris
-        # (komentar diblanko jadi spasi). (2) HostnameVerifier yang
+        # (komentar diblanko jadi spasi). Klausul `throws ...` di antara
+        # `)` dan `{` diizinkan pola (issue #1764): bentuk Java idiomatis
+        # `checkServerTrusted(...) throws CertificateException {}` dulu
+        # lolos total karena pola menuntut `{` tepat sesudah `)`. (2) HostnameVerifier yang
         # mengembalikan true tanpa syarat (`return true` / `-> true`).
         # Yang diakui tak terdeteksi: checkServerTrusted yang return
         # diam-diam tanpa throw, dan getAcceptedIssuers kosong saja —
@@ -204,7 +207,7 @@ RULES = [
         # (`-` bukan karakter kata, jadi tak ada word boundary sebelum
         # `->` yang didahului spasi; pola lama dengan `\b` di depan grup
         # membuat HostnameVerifier lambda lolos total).
-        r"\bcheck(?:Server|Client)Trusted\s*\([^)]*\)\s*\{\s*\}|\bHostnameVerifier\s*(?:\(\))?\s*\{[^}]{0,500}?(?:\breturn\s+true|->\s*true)\b",
+        r"\bcheck(?:Server|Client)Trusted\s*\([^)]*\)\s*(?:throws[^{]*)?\{\s*\}|\bHostnameVerifier\s*(?:\(\))?\s*\{[^}]{0,500}?(?:\breturn\s+true|->\s*true)\b",
         frozenset({"kotlin", "java"}),
         multiline=True,
     ),
@@ -1404,6 +1407,12 @@ def run_self_test() -> int:
                 "val v = HostnameVerifier { _, _ -> true }",
                 "val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())",
             ],
+            "extra_trust.java": [
+                # Bentuk Java idiomatis (issue #1764): klausul throws di
+                # antara ) dan { tak boleh membuat pola buta — override
+                # berbadan kosong ini WAJIB menembak.
+                "public void checkServerTrusted(X509Certificate[] c, String a) throws CertificateException {}",
+            ],
             "extra_router.kt": [
                 # Router NanoHTTPD (issue #1726): import + pemakaian
                 # RouterNanoHTTPD/GeneralHandler wajib menembak; kelas
@@ -1568,6 +1577,11 @@ def run_self_test() -> int:
         and item["line"] == 7
         for item in findings
     )
+    # Bentuk Java + throws (issue #1764) wajib menembak.
+    trust_java_hit = any(
+        item["rule_id"] == "trust_all_certs" and item["path"] == "extra_trust.java"
+        for item in findings
+    )
     # Router NanoHTTPD (issue #1726): import + 3 pemakaian wajib
     # menembak (baris 1-4); kelas dasar NanoHTTPD + serve() sendiri
     # (baris 5-6) wajib bersih.
@@ -1672,9 +1686,9 @@ def run_self_test() -> int:
         and item["path"] == "sample_strparen.kt"
         for item in findings
     )
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not xss_server_hit or not xss_server2_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not trust_all_hit or not trust_safe_clean or not router_hit or not router_safe_clean:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not xss_server_hit or not xss_server2_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not trust_all_hit or not trust_java_hit or not trust_safe_clean or not router_hit or not router_safe_clean:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, trust_all_hit={trust_all_hit}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
