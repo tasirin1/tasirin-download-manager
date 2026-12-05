@@ -350,11 +350,25 @@ jobs:
           # job diganti namanya, perbarui di sini juga.
           BATAS=$(( $(date +%s) + 50 * 60 )) # 50 mnt, di bawah timeout job 60
           while :; do
-            if ! HASIL=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
-              --jq '[.check_runs[] | select(.name == "Analyze (java-kotlin)" or .name == "Analyze (javascript)" or .name == "Scan secret" or .name == "Verifikasi cepat (tanpa SDK)")] | map({name, status, conclusion})'); then
-              echo "::error::Gagal membaca hasil check CodeQL/gitleaks/verify - rilis dibatalkan."
-              exit 1
-            fi
+            # Ambil SEMUA halaman check-runs (issue #1801): satu
+            # panggilan per_page=100 bisa melewatkan check yang dicari
+            # bila SHA ini punya >100 check-run, dan saringan nama
+            # saja bisa dipenuhi check senama terbitan aplikasi lain —
+            # saring juga .app.slug == "github-actions", satu-satunya
+            # penerbit keempat check gerbang ini.
+            HASIL="[]"
+            HAL=1
+            while :; do
+              if ! MENTAH=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100&page=$HAL"); then
+                echo "::error::Gagal membaca hasil check CodeQL/gitleaks/verify - rilis dibatalkan."
+                exit 1
+              fi
+              BANYAK=$(echo "$MENTAH" | jq '.check_runs | length')
+              PILIH=$(echo "$MENTAH" | jq -c '[.check_runs[] | select(.app.slug == "github-actions") | select(.name == "Analyze (java-kotlin)" or .name == "Analyze (javascript)" or .name == "Scan secret" or .name == "Verifikasi cepat (tanpa SDK)")] | map({name, status, conclusion})')
+              HASIL=$(jq -c --argjson baru "$PILIH" '. + $baru' <<<"$HASIL")
+              [ "$BANYAK" -lt 100 ] && break
+              HAL=$((HAL + 1))
+            done
             ADA_ANALYZE=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (java-kotlin)")] | length')
             ADA_JS=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (javascript)")] | length')
             ADA_SCAN=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Scan secret")] | length')
