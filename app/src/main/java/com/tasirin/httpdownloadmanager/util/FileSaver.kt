@@ -959,16 +959,29 @@ class FileSaver(context: Context) {
         freeBytesMemo[key]?.let { (value, at) ->
             if (freeBytesMemoFresh(nowMs - at)) return value
         }
-        val value = runCatching { StatFs(key).availableBytes }.getOrNull() ?: return null
+        val value = statFsAvailableBytes(dir) ?: return null
         freeBytesMemo[key] = value to nowMs
         return value
+    }
+
+    /** StatFs [dir] dengan naik ke induk terdekat yang ada (satu
+     *  filesystem yang sama, pola statFsDirForFolderPath): folder
+     *  tujuan partial bisa belum dibuat saat penjaga ruang menilai —
+     *  partialDir baru membuatnya saat berkas pertama ditulis, dan
+     *  publish memang membuatkan folder tujuan yang belum ada.
+     *  Menilai path yang belum ada sebagai tak terbaca/0 akan memicu
+     *  vonis "penyimpanan hampir penuh" palsu untuk unduhan sah. */
+    private fun statFsAvailableBytes(dir: File): Long? {
+        var cur: File? = dir
+        while (cur != null && !cur.exists()) cur = cur.parentFile
+        val base = cur ?: return null
+        return runCatching { StatFs(base.absolutePath).availableBytes }.getOrNull()
     }
 
     /** Ruang bebas volume partial [item], gagal-tertutup (0) — untuk
      *  gerbang awal attempt (pola freeBytes pra-terbang). */
     fun partialFreeBytes(item: DownloadItem): Long =
-        runCatching { StatFs(partialDirReadOnly(item).absolutePath).availableBytes }
-            .getOrDefault(0L)
+        statFsAvailableBytes(partialDirReadOnly(item)) ?: 0L
 
     /** Ruang bebas volume partial [item], null bila tak terbaca, memo
      *  ±1 detik — untuk penjaga ruang berjalan (pola #781/#810/#1458):
