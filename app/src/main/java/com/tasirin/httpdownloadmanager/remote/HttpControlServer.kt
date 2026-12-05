@@ -3180,8 +3180,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             raw.startsWith("u:") -> {
                 val uri = raw.substring(2).toUri()
                 if (!isMediaUriAllowed(uri)) return notFound()
-                val descriptor = context.contentResolver.openAssetFileDescriptor(uri, "r")
-                    ?: return notFound()
+                // AFD melempar untuk URI basi (berkas dihapus di luar
+                // app), bukan mengembalikan null (issue #1744): bungkus
+                // seperti openContentUriStream agar jadi 404, bukan 500.
+                val descriptor = runCatching {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r")
+                }.getOrNull() ?: return notFound()
                 total = descriptor.length
                 val range = parseRange(rangeHeader, total)
                 // Konstruktor bisa melempar sebelum stream terpegang (fd tak
