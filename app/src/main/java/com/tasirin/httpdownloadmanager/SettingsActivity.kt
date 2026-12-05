@@ -20,6 +20,7 @@ import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -1596,27 +1597,52 @@ class SettingsActivity : AppCompatActivity() {
         )
         refreshSpinnerSelection(
             binding.spinnerSegments, intArrayOf(1, 2, 4, 6, 8), StoragePrefs.segmentCount(this)
-        )
+        ) { getString(R.string.settings_custom_plain, it) }
         refreshSpinnerSelection(
             binding.spinnerConnectTimeout, intArrayOf(5, 10, 15, 30, 60),
             StoragePrefs.getConnectTimeoutSec(this)
-        )
+        ) { getString(R.string.settings_custom_seconds, it) }
         refreshSpinnerSelection(
             binding.spinnerReadTimeout, intArrayOf(10, 15, 30, 60, 120),
             StoragePrefs.getReadTimeoutSec(this)
-        )
+        ) { getString(R.string.settings_custom_seconds, it) }
     }
 
     /** Pilih posisi nilai pada spinner berdaftar nilai + opsi Custom
      *  ekor (pola #904): nilai terdaftar -> indeksnya; tak terdaftar ->
-     *  opsi Custom bila adapter memang memuatnya; selain itu lewati
-     *  (jangan runtuhkan ke indeks 0 dan menimpa nilai asli). */
-    private fun refreshSpinnerSelection(spinner: Spinner, values: IntArray, current: Int) {
+     *  opsi Custom ekor. Opsi Custom hanya ditambahkan wiring bila
+     *  nilai SAAT ITU di luar daftar, jadi nilai kustom BARU dari
+     *  remote (issue #1748) bisa tiba saat adapter belum punya opsi
+     *  Custom — tambahkan saat itu juga dengan label yang sama seperti
+     *  wiring, dan segarkan label ekor yang basi bila nilai kustomnya
+     *  sudah berganti lagi. Tanpa ini penyegaran melewatkan spinner
+     *  ini diam-diam dan layar menampilkan nilai lama. Seleksi yang
+     *  dipicu di sini berhenti di penjaga nilai-sama listener (#1100)
+     *  karena nilainya memang sama dengan pref. */
+    private fun refreshSpinnerSelection(
+        spinner: Spinner,
+        values: IntArray,
+        current: Int,
+        customLabel: (Int) -> String
+    ) {
         val idx = values.indexOf(current)
         if (idx >= 0) {
             spinner.setSelection(idx)
-        } else if (spinner.adapter != null && spinner.adapter.count > values.size) {
-            spinner.setSelection(spinner.adapter.count - 1)
+            return
+        }
+        @Suppress("UNCHECKED_CAST")
+        val adapter = spinner.adapter as? ArrayAdapter<String> ?: return
+        val label = customLabel(current)
+        if (adapter.count > values.size) {
+            val last = adapter.count - 1
+            if (adapter.getItem(last) != label) {
+                adapter.remove(adapter.getItem(last))
+                adapter.insert(label, last)
+            }
+            spinner.setSelection(last)
+        } else {
+            adapter.add(label)
+            spinner.setSelection(adapter.count - 1)
         }
     }
 

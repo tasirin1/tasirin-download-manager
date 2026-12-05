@@ -186,7 +186,12 @@ object DownloadItemCodec {
                 // membuat item tampil berumur sejak epoch di UI/sortir.
                 addedAt = o.optLong("addedAt", 0).takeIf { it > 0 }
                     ?: System.currentTimeMillis(),
-                finishedAt = o.optLong("finishedAt", 0),
+                // Tiga field hitungan/waktu dijepit minimal 0 (issue
+                // #1752): blob korup/hand-edit bisa memuat negatif —
+                // finishedAt negatif tampil sebagai selesai-sejak-epoch,
+                // speedLimitKbps negatif dan retryCount negatif tak
+                // bermakna; sejajar penjaga field byte #1095.
+                finishedAt = o.optLong("finishedAt", 0).coerceAtLeast(0),
                 nameIsCustom = o.optBoolean("nameIsCustom", false),
                 autoResume = o.optBoolean("autoResume", false),
                 username = o.optString("username"),
@@ -194,7 +199,7 @@ object DownloadItemCodec {
                 headers = o.optString("headers"),
                 destination = o.optString("destination"),
                 folderPath = o.optString("folderPath"),
-                speedLimitKbps = o.optInt("speedLimitKbps", 0),
+                speedLimitKbps = o.optInt("speedLimitKbps", 0).coerceAtLeast(0),
                 priority = o.optInt("priority", 0),
                 checksum = o.optString("checksum"),
                 checksumVerified = o.optBoolean("checksumVerified", false),
@@ -208,7 +213,7 @@ object DownloadItemCodec {
                 preferredHeight = o.optInt("preferredHeight", 0),
                 preferredAudioLang = o.optString("preferredAudioLang"),
                 progressPercentOverride = o.optInt("progressPercentOverride", -1),
-                retryCount = o.optInt("retryCount", 0),
+                retryCount = o.optInt("retryCount", 0).coerceAtLeast(0),
                 networkPauseCycles = o.optInt("networkPauseCycles", 0),
                 networkPauseBytes = o.optLong("networkPauseBytes", 0),
                 totalBytesEstimated = o.optBoolean("totalBytesEstimated", false),

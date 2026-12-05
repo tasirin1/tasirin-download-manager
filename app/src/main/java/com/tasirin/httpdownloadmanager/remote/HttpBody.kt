@@ -49,6 +49,24 @@ internal fun isChunkedBody(headers: Map<String, String>): Boolean {
     return encoding.contains("chunked", ignoreCase = true)
 }
 
+/** Himpunan kunci parameter dari query string MENTAH (issue #1743):
+ *  tiap potongan `kunci[=nilai]` yang dipisah '&', kunci di-decode
+ *  URL (kegagalan decode -> kunci mentah apa adanya). Dipakai login
+ *  untuk menolak kredensial yang datang dari URL, karena readForm
+ *  menggabungkan parameter query ke peta form. Murni agar bisa
+ *  di-unit-test; nilai harapan dibuktikan port Python 1:1
+ *  (audit-dm-20261205/port-1743.py). */
+internal fun queryStringKeys(query: String?): Set<String> {
+    if (query.isNullOrEmpty()) return emptySet()
+    val out = mutableSetOf<String>()
+    for (pair in query.split('&')) {
+        if (pair.isEmpty()) continue
+        val rawKey = pair.substringBefore('=')
+        out.add(runCatching { URLDecoder.decode(rawKey, "UTF-8") }.getOrDefault(rawKey))
+    }
+    return out
+}
+
 /** Baca form POST (x-www-form-urlencoded) dari body sesi NanoHTTPD,
  *  gabung dengan parameter query. Dibatasi 4 MB. */
 internal fun readForm(session: NanoHTTPD.IHTTPSession): Map<String, String> {

@@ -2640,6 +2640,15 @@ document.addEventListener('keydown', function (e) {
     const el = document.getElementById(ids[i]);
     if (el && !el.classList.contains('hidden')) { box = el; break; }
   }
+  // Modal media layar-penuh ikut menahan Tab bila sedang terbuka
+  // (issue #1755): ia tak memakai kelas hidden melainkan open, dan
+  // z-index-nya (60) duduk di bawah dialog generik (90)/sheet (85)
+  // yang bisa membuka di atasnya — jadi ia hanya menjadi kotak
+  // penahan bila tak ada permukaan ids di atasnya yang tampil.
+  if (!box) {
+    const mm = document.getElementById('mediaModal');
+    if (mm && mm.classList.contains('open')) box = mm;
+  }
   if (!box) return;
   const nodes = box.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
   const items = [];
@@ -3533,6 +3542,14 @@ function restoreGalleryTop() {
     galleryGrid.style.paddingTop = (pad > 0 ? pad : 0) + 'px';
   }
 }
+// Penilaian sentinel bersama (issue #1756): satu-satunya rumus
+// "sentinel cukup dekat untuk memuat lanjutan" — dipakai handler
+// scroll dan penilaian sekali sesudah render chunk.
+function galSentinelNear() {
+  if (!gallerySentinel || gallerySentinel.offsetParent === null) return false;
+  const r = gallerySentinel.getBoundingClientRect();
+  return r.top < window.innerHeight + 300;
+}
 function loadMoreGallery() {
   if (galleryLoaded < galleryItems.length) {
     // Windowing ringan: render per chunk dan serahkan ke frame berikutnya bila
@@ -3559,7 +3576,20 @@ function loadMoreGallery() {
   }
   if (galleryLoaded < galleryItems.length || galleryHasMore) {
     ensureGallerySentinel();
-    if (galleryLoaded >= galleryItems.length) loadGallery(false);
+    if (galleryLoaded >= galleryItems.length) {
+      loadGallery(false);
+    } else if (typeof requestAnimationFrame !== 'undefined') {
+      // Nilai sentinel sekali sesudah chunk ini (issue #1756):
+      // rantai rAF otomatis hanya berjalan untuk daftar > 120,
+      // jadi pada daftar 25-120 yang 24 sel pertamanya tak memenuhi
+      // layar, dokumen tak bisa digulir dan tak ada event scroll —
+      // sisa item tak pernah termuat. Penilaian ini berhenti
+      // sendiri: tiap panggilan mengonsumsi satu chunk, dan
+      // berhenti saat sentinel keluar viewport / item habis.
+      requestAnimationFrame(function () {
+        if (galSentinelNear()) loadMoreGallery();
+      });
+    }
   } else if (gallerySentinel) {
     gallerySentinel.remove();
     gallerySentinel = null;
@@ -3804,10 +3834,7 @@ window.addEventListener('scroll', function () {
         return;
       }
     }
-    if (gallerySentinel && gallerySentinel.offsetParent !== null) {
-      const r = gallerySentinel.getBoundingClientRect();
-      if (r.top < window.innerHeight + 300) loadMoreGallery();
-    }
+    if (galSentinelNear()) loadMoreGallery();
   }
   if (typeof requestAnimationFrame !== 'undefined') requestAnimationFrame(run);
   else run();
@@ -3872,7 +3899,12 @@ const FS_ICON_ARC = ['zip','rar','7z','tar','gz','bz2','xz'];
 const FS_ICON_DOC = ['txt','md','log','csv','json','xml','html','css','js','kt','java','py','sh','sql'];
 const FS_ICON_OFF = ['doc','docx','xls','xlsx','ppt','pptx','odt','rtf'];
 let fsLpTimer = null;
-let fsLpFired = false;
+// Penanda long-press FS (issue #1757): diikat ke ITEM yang ditekan
+// + cap waktu, bukan bendera global telanjang — bendera lama bisa
+// tertinggal selamanya bila klik susulan tak datang (atau datang
+// di baris lain), lalu menelan klik sah pertama berikutnya.
+let fsLpItem = null;
+let fsLpAt = 0;
 
 fsBtn.addEventListener('click', function () {
   location.hash = '#/files';
@@ -4367,7 +4399,11 @@ function fsAppendRow(box, it) {
       (meta ? '<div class="fs-meta">' + meta + '</div>' : '') + '</div>' +
       (!fsSelectMode && ext && FS_MEDIA_EXTS.indexOf(ext) >= 0 ? '<button class="fs-stream-btn" type="button" title="Stream">' + UI_ICONS.play + '</button>' : '') + (!fsSelectMode ? '<button class="fs-more-btn" type="button" title="Actions">' + UI_ICONS.menu + '</button>' : '');
     row.addEventListener('click', function () {
-      if (fsLpFired) { fsLpFired = false; return; }
+      // Telan HANYA klik susulan long-press pada item yang sama
+      // dalam jendela singkat sesudah ia menyala (issue #1757):
+      // klik di baris lain atau klik lama sesudahnya adalah klik
+      // sah dan harus berjalan normal.
+      if (fsLpItem === it && Date.now() - fsLpAt <= 500) { fsLpItem = null; return; }
       if (fsSelectMode) {
         toggleFsSelect(it, row);
       } else if (it.kind === 'dir') {
@@ -4621,10 +4657,12 @@ function fsUpdateLoadMore() {
 function attachFsLongPress(row, it) {
   const start = function (ev) {
     if (fsSelectMode || ev.target.closest('button,a')) return;
-    fsLpFired = false;
+    fsLpItem = null;
+    fsLpAt = 0;
     clearTimeout(fsLpTimer);
     fsLpTimer = setTimeout(function () {
-      fsLpFired = true;
+      fsLpItem = it;
+      fsLpAt = Date.now();
       enterFsSelect();
       fsSelected.clear();
       fsSelected.add(it);
@@ -6321,6 +6359,13 @@ function openMedia(it, src, playlist) {
 }
 
 function renderRelated(current) {
+  // Lepas thumbnail terkait lama dari antrean/observer (pola #608,
+  // issue #1754) sebelum dibuang: img yang tercabut di tengah muat
+  // bisa membocorkan slot muat selamanya bila tak dilepas eksplisit.
+  const oldImgs = mmRelated.querySelectorAll('img');
+  for (let i = 0; i < oldImgs.length; i++) {
+    if (window._thumbRelease) window._thumbRelease(oldImgs[i]);
+  }
   mmRelated.innerHTML = '';
   const idx = mmTokenIdx(mmVideoList, current.token);
   let others = [];
@@ -6346,7 +6391,7 @@ function renderRelated(current) {
     const media = API + '/api/media?token=' + encodeURIComponent(v.token);
     row.innerHTML =
       '<span class="mm-rel-thumb">' +
-        '<img loading="lazy" src="' + thumb + '" alt="' + escapeHtml(v.name) + '" onerror="this.classList.add(\'thumb-broken\');this.removeAttribute(\'src\');">' +
+        '<img loading="lazy" decoding="async" data-thumb="' + thumb + '" alt="' + escapeHtml(v.name) + '" onerror="this.classList.add(\'thumb-broken\');this.removeAttribute(\'src\');">' +
         '<span class="mm-rel-play">&#9654;</span>' +
       '</span>' +
       '<span class="mm-rel-info">' +
@@ -6357,6 +6402,16 @@ function renderRelated(current) {
       openMedia(v, media, mmVideoList);
     });
     mmRelated.appendChild(row);
+    // Thumbnail terkait wajib lewat antrean pembatas yang sama
+    // seperti sel galeri (issue #1754): src langsung di innerHTML
+    // menembakkan sampai 8 request thumb serentak tiap modal dibuka,
+    // padahal komentar pembatas menyebut server kewalahan di 10.
+    const rimg = row.querySelector('img');
+    if (rimg) {
+      if (window._thumbObserve) _thumbObserve(rimg);
+      else if (window._thumbQueue) _thumbQueue(rimg, rimg.dataset.thumb);
+      else rimg.src = rimg.dataset.thumb;
+    }
   }
 }
 
@@ -6632,6 +6687,15 @@ mmVideo.addEventListener('play', function () {
 });
 mmVideo.addEventListener('volumechange', mmSyncVol);
 mmVideo.addEventListener('error', function () {
+  // Abaikan galat dari pengosongan elemen sendiri (issue #1758):
+  // closeMedia melepas src + load() (pola #1470) dan openMedia
+  // mengosongkan src saat berganti video — keduanya bisa
+  // menembakkan event error untuk elemen yang memang sedang tak
+  // memutar apa pun, dan mmShowToast meneruskannya ke toast
+  // global bila modal sudah tertutup ("Failed to load video"
+  // muncul padahal pengguna hanya menutup pemutar).
+  if (!mediaModal.classList.contains('open')) return;
+  if (!mmVideo.getAttribute('src') && !mmVideo.currentSrc) return;
   mmSpinner.classList.add('hidden');
   mmShowToast('Failed to load video \u2014 format may not be supported on this device', 2600);
   mmShowCtrl();

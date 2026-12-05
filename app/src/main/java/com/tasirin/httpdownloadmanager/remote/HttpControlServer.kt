@@ -847,6 +847,20 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             ).closeConnection()
         }
         val params = readForm(session)
+        // Kredensial tak boleh datang dari query string (issue #1743):
+        // readForm menggabungkan parameter query ke peta form
+        // (terdokumentasi untuk endpoint lain), jadi sebelum ini
+        // POST /api/login?pin=...&nonce=... tanpa body adalah login
+        // sah — PIN/nonce bisa bocor lewat URL (riwayat browser, log
+        // proksi). Form resmi mengirim keduanya lewat body POST, jadi
+        // kemunculan kunci itu di query ditolak seperti nonce tak sah
+        // (tidak dihitung sebagai kegagalan PIN). Body sudah dikonsumsi
+        // readForm di atas, jadi penolakan ini tak men-desync koneksi.
+        val queryKeys = queryStringKeys(session.queryParameterString)
+        if ("pin" in queryKeys || "nonce" in queryKeys) {
+            appendLog("LOGIN REJECTED: credentials in query string (from $ip)")
+            return loginPage("Session expired, try again.", loginNonceFor(ip))
+        }
         // Nonce CSRF (issue #1219): tanpa nonce sah request ditolak
         // SEBELUM verifikasi PIN, jadi auto-submit lintas-origin dari
         // halaman jahat tak bisa menggerus throttle dan mengunci IP
@@ -919,6 +933,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (!readOnly) {
             StoragePrefs.rotateServerSessionSecret(context)
             synchronized(sessionSecretLock) { cachedSessionSecret = null }
+        } else {
+            // Stream SSE yang sudah terbuka ikut dicabut (issue #1742):
+            // tanpa rotasi secret, pump pencabutan #731 tak punya
+            // pembeda untuk menutupnya, jadi tab yang ditinggalkan akan
+            // terus menerima snapshot unduhan sesudah logout walau
+            // cookie-nya sudah dihapus. Semua stream memakai secret
+            // bersama yang sama di mode ini, jadi tutup semuanya —
+            // pola yang sama seperti jalur stopServer.
+            val open = sseClients.toList()
+            if (open.isNotEmpty()) {
+                open.forEach { it.closeStream() }
+                sseClients.removeAll(open)
+            }
         }
         val r = newFixedLengthResponse(
             Response.Status.REDIRECT,
@@ -1921,6 +1948,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     ).closeConnection()
                 }
                 else -> {
+                    // Chunk 0 wajib ber-offset 0 (issue #1741): validasi
+                    // SEBELUM tmp disentuh — urutan lama memotong tmp via
+                    // setLength(0) lebih dulu, sehingga chunk 0 ber-offset
+                    // bukan 0 yang akhirnya DITOLAK tetap menghancurkan
+                    // progres sesi upload yang sedang berjalan, sementara
+                    // tracker tak ikut ter-reset dan sesi mati senyap.
+                    if (chunkIdx == 0 && offset != 0L) {
+                        drainBody(session)
+                        appendLog("UPLOAD #$id chunk ${chunkIdx + 1}/$chunks REJECTED: chunk 0 with non-zero offset")
+                        return jsonResponse(
+                            JSONObject().put("ok", false).put("error", "invalid offset")
+                        ).closeConnection()
+                    }
                     // Tulis di offset persis: retry potongan sama tidak menggandakan data.
                     // Tolak offset melampaui EOF: seek melewati ujung membuat lubang
                     // sparse berisi nol (file korup) saat ukuran chunk tak seragam.
@@ -3140,8 +3180,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             raw.startsWith("u:") -> {
                 val uri = raw.substring(2).toUri()
                 if (!isMediaUriAllowed(uri)) return notFound()
-                val descriptor = context.contentResolver.openAssetFileDescriptor(uri, "r")
-                    ?: return notFound()
+                // AFD melempar untuk URI basi (berkas dihapus di luar
+                // app), bukan mengembalikan null (issue #1744): bungkus
+                // seperti openContentUriStream agar jadi 404, bukan 500.
+                val descriptor = runCatching {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r")
+                }.getOrNull() ?: return notFound()
                 total = descriptor.length
                 val range = parseRange(rangeHeader, total)
                 // Konstruktor bisa melempar sebelum stream terpegang (fd tak
@@ -3331,8 +3375,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         val doomed = zipCache.entries.filter { (key, _) ->
             // Potong segmen cap sumber #961 di ekor kunci sebelum
-            // sisa kunci ditafsirkan sebagai path.
-            val raw = key.removePrefix("fs:").substringBefore("|s:")
+            // sisa kunci ditafsirkan sebagai path. Wajib kemunculan
+            // TERAKHIR (issue #1745): nama folder sendiri bisa memuat
+            // rangkaian "|s:", dan substringBefore biasa memotong di
+            // tengah path sehingga folder itu tak pernah cocok dan
+            // ZIP-nya lolos terbuang. Cap selalu numerik/hash (tak
+            // pernah memuat "|s:"), jadi pemisah sejati adalah
+            // kemunculan terakhir.
+            val raw = key.removePrefix("fs:").substringBeforeLast("|s:")
             if (!raw.startsWith(FS_PREFIX)) return@filter false
             val folder = raw.removePrefix(FS_PREFIX).trimEnd('/')
             // folder == publishedFilePath menangkap ZIP SATU-BERKAS: kunci

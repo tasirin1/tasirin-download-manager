@@ -238,14 +238,31 @@ def check_unreleased_bullets(lines) -> str | None:
     adalah bullet dengan LEBIH DARI 3 rujukan issue BERBEDA —
     tanda entri menyatu yang tumbuh satu rujukan per commit. Hanya
     seksi [Unreleased] yang dinilai; riwayat rilis lama di luar
-    cakupan."""
+    cakupan. Rujukan penutup dihitung dari KEDUA gaya tulis berkas
+    ini (issue #1747): "(issue #N)" di mana pun, dan "#N" telanjang
+    di dalam kelompok kurung yang isinya MURNI daftar rujukan
+    (hanya angka, #, koma, garis miring, dan kata "issue") — bentuk
+    tempat bullet menyatu menumpuk rujukannya, baik "(#101, #102)"
+    maupun "(#101) (#102)". Kelompok kurung berprosa adalah narasi
+    (mis. "(perbaikan #853/#856 hanya menular ke About; #524/#300
+    hanya ke Settings)" pada entri #1476) dan rujukan naratif di
+    luar kurung (entri #1483 menyebut #812/#1042/#1459 di tengah
+    kalimat) BUKAN rujukan penutup: menghitungnya menggagalkan
+    entri sah yang sudah ada. Lookahead (?![0-9A-Fa-f]) menjaga
+    hex warna (#55F57C00 dsb., lazim di bullet UI) tak ikut
+    terhitung: deret angka yang disambung huruf hex adalah token
+    warna, bukan rujukan."""
     in_unreleased = False
     for lineno, line in enumerate(lines, 1):
         if line.startswith("## "):
             in_unreleased = line.strip() == "## [Unreleased]"
             continue
         if in_unreleased and line.startswith("- "):
-            refs = set(re.findall(r"issue #(\d+)", line))
+            refs = set(re.findall(r"issue\s+#(\d+)(?![0-9A-Fa-f])", line))
+            for group in re.findall(r"\(([^()]*)\)", line):
+                sisa = group.strip().lower().replace("issue", "")
+                if sisa and all(c in "0123456789#,;/+ \t" for c in sisa):
+                    refs.update(re.findall(r"#(\d+)(?![0-9A-Fa-f])", group))
             if len(refs) > 3:
                 return ("bullet [Unreleased] baris " + str(lineno) +
                         " memuat " + str(len(refs)) + " rujukan issue "
