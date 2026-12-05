@@ -2933,11 +2933,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (!ServerSecurity.isPartialTokenValid(token, id, now, secret)) return notFound()
         val item = App.engine.items.value.find { it.id == id } ?: return notFound()
         if (item.state == DownloadState.COMPLETED) return notFound()
+        // Lokasi .part dari resolver yang sama dengan engine (fitur
+        // .part folder tujuan): partial tak lagi selalu di internal.
+        val saver = FileSaver(context)
         // Stream file parsial (.part) yang masih berjalan; dukung Range biar
         // player eksternal bisa memutar progresif dan seek dalam batas terunduh.
         val mime = MimeTypes.forFile(item.fileName)
         if (item.segments.isNotEmpty()) {
-            val cleanName = FileNames.safe(item.fileName)
             // Sejak issue #1427 unduhan segmen menulis SATU berkas .part
             // terpadu pra-alokasi, jadi perakitan berkas per-segmen di
             // bawah tak pernah menemukan apa pun dan endpoint ini selalu
@@ -2946,7 +2948,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // terunduh yang kontinu menurut catatan segmen: byte
             // sesudah awalan itu adalah nol pra-alokasi / segmen yang
             // melompat — menyajikannya berarti korupsi senyap ke player.
-            val unified = File(File(context.filesDir, "downloads"), "$cleanName.part")
+            val unified = saver.partialFile(item)
             if (unified.isFile) {
                 // Total dari FD yang dibuka (pola #792 cabang non-segmen:
                 // snapshot satu inode), lalu dijepit ke awalan terunduh.
@@ -2979,7 +2981,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // dari total yang salah dan player menerima byte korup.
             val parts = mutableListOf<File>()
             for (seg in item.segments.sortedBy { it.index }) {
-                val part = File(File(context.filesDir, "downloads"), "$cleanName.part.${seg.index}")
+                val part = saver.partialFile(item, seg.index)
                 if (!part.isFile) break
                 parts.add(part)
             }
@@ -2998,8 +3000,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 download = false
             )
         }
-        val cleanName = FileNames.safe(item.fileName)
-        val partial = File(File(context.filesDir, "downloads"), "$cleanName.part")
+        val partial = saver.partialFile(item)
         if (!partial.exists() || !partial.isFile) return notFound()
         // Total dibaca dari FD yang dibuka, bukan path hidup (issue #792,
         // pola snapshot #232 di cabang segmen): reset unduhan (ETag

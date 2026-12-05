@@ -1575,7 +1575,7 @@ class DownloadEngine(appContext: Context) {
      *  kedua selalu KEEP). Dipanggil SEBELUM membuka koneksi agar header
      *  Range bisa di-preset (lihat presetRange). */
     private fun prepareResumeOffset(item: DownloadItem, saver: FileSaver): Long {
-        val partialFile = saver.partialFile(item.fileName)
+        val partialFile = saver.partialFile(item)
         return alignPartialToRecord(partialFile, item.bytesDownloaded)
     }
 
@@ -2845,7 +2845,9 @@ class DownloadEngine(appContext: Context) {
             )
         }
         val saver = fileSaver
-        val freeNow = saver.freeBytes()
+        // Volume partial item ini (fitur .part folder tujuan): byte
+        // mendarat di folder tujuan, bukan selalu volume internal.
+        val freeNow = saver.partialFreeBytes(item)
         if (freeNow < MIN_FREE_BYTES) {
             throw IOException(
                 "Storage almost full (free ${Formats.bytes(freeNow)})"
@@ -3050,7 +3052,7 @@ class DownloadEngine(appContext: Context) {
                     "(${Formats.bytes(resumeFrom)}) - finalizing without connection"
             )
             finishSingle(
-                item, saver, saver.partialFile(item.fileName), item.fileName,
+                item, saver, saver.partialFile(item), item.fileName,
                 resumeFrom, item.totalBytes, ""
             )
             return
@@ -3824,7 +3826,7 @@ class DownloadEngine(appContext: Context) {
         throttle: SpeedThrottle
     ) {
         var fileName = item.fileName
-        var partialFile = saver.partialFile(fileName)
+        var partialFile = saver.partialFile(item, fileName)
         val health = DownloadHealthWatchdog {
             // Limit dinilai TERKINI tiap check (issue #1509): limit
             // per-item segar dari state engine menang, else global.
@@ -3860,7 +3862,7 @@ class DownloadEngine(appContext: Context) {
             _items.value.any { it.id != item.id && it.fileName == n }
         }
         if (resolvedName != fileName) {
-            val newPartial = saver.partialFile(resolvedName)
+            val newPartial = saver.partialFile(item, resolvedName)
             val keepOld = downloaded > 0 && partialFile.exists()
             // Rename gagal sementara byte lama ada: pertahankan nama lama agar
             // byte tetap nyambung ke file yang benar (tanpa ini: file lama
@@ -4000,7 +4002,9 @@ class DownloadEngine(appContext: Context) {
                     // sungguhan tetap muncul dari jalur tulisnya sendiri.
                     // Varian memo ±1 detik (issue #1458): vonis ruang
                     // dalam jendela singkat dipakai bersama antar item.
-                    val freeNow = saver.freeBytesOrNullMemoized()
+                    // Volume partial item ini (fitur .part folder
+                    // tujuan), bukan selalu volume internal.
+                    val freeNow = saver.partialFreeBytesOrNullMemoized(item)
                     if (freeNow != null && freeNow < MIN_FREE_BYTES) {
                         throw IOException("Storage almost full (free ${Formats.bytes(freeNow)})")
                     }
@@ -4100,17 +4104,25 @@ class DownloadEngine(appContext: Context) {
         total: Long,
         saver: FileSaver
     ): List<DownloadSegment> {
-        val unified = saver.partialFile(fileName)
+        // Lokasi .part sadar-item (fitur .part folder tujuan): item
+        // dicari dari id karena fungsi ini hanya menerima id + nama;
+        // tak ditemukan (tak seharusnya terjadi) jatuh ke partial
+        // internal bernama polos.
+        val owner = _items.value.find { it.id == id }
+        fun partFile(segment: Int? = null): File =
+            if (owner != null) saver.partialFile(owner, fileName, segment)
+            else saver.partialFile(fileName, segment)
+        val unified = partFile()
         val segTotal = segments.maxOfOrNull { it.end }?.let { end ->
             if (end == Long.MAX_VALUE) total else end + 1
         } ?: total
         val effectiveTotal = maxOf(total, segTotal)
-        if (segments.any { saver.partialFile(fileName, it.index).isFile }) {
+        if (segments.any { partFile(it.index).isFile }) {
             var result = segments
             RandomAccessFile(unified, "rw").use { raf ->
                 if (effectiveTotal > 0) raf.setLength(effectiveTotal)
                 result = segments.map { seg ->
-                    val part = saver.partialFile(fileName, seg.index)
+                    val part = partFile(seg.index)
                     // Part hilang (dihapus di luar aplikasi): byte segmen
                     // ini TIDAK pernah disalin ke berkas tunggal, jadi
                     // catatan downloaded-nya tak bisa dipercaya — nol-kan
@@ -4369,7 +4381,7 @@ class DownloadEngine(appContext: Context) {
         // segmen pada offset absolutnya SUDAH merupakan berkas utuh —
         // terbitkan langsung. Objek File ini persis yang dulu dihasilkan
         // tahap penggabungan, jadi jalur publish/MediaStore/SAF tak berubah.
-        val merged = saver.partialFile(fileName)
+        val merged = saver.partialFile(item, fileName)
         ensureItemKept(item.id, merged)
         val (published, finalName) = publishCommitOrganize(item, saver, merged, fileName)
         completePublished(item, afterPersist = {
@@ -4465,7 +4477,7 @@ class DownloadEngine(appContext: Context) {
         capturedAttemptUrl: String?
     ) {
         val item = _items.value.find { it.id == id } ?: return
-        val partial = saver.partialFile(fileName)
+        val partial = saver.partialFile(item, fileName)
         val health = DownloadHealthWatchdog {
             // Limit dinilai TERKINI tiap check (issue #1509): limit
             // per-item segar dari state engine menang, else global.
@@ -4636,7 +4648,9 @@ class DownloadEngine(appContext: Context) {
                         // (freeBytesOrNull null) = lewati cek tick ini.
                         // Varian memo ±1 detik (issue #1458): hingga 8
                         // segmen item yang sama berbagi satu StatFs.
-                        val freeNow = saver.freeBytesOrNullMemoized()
+                        // Volume partial item ini (fitur .part folder
+                        // tujuan), bukan selalu volume internal.
+                        val freeNow = saver.partialFreeBytesOrNullMemoized(item)
                         if (freeNow != null && freeNow < MIN_FREE_BYTES) {
                             throw IOException(
                                 "Storage almost full (free ${Formats.bytes(freeNow)})"
