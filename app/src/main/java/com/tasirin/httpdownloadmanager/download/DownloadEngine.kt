@@ -1290,6 +1290,12 @@ class DownloadEngine(appContext: Context) {
                 if (stillTarget) item.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0) else item
             }
         }
+        // Persist segera (issue #1810, pola doPauseAll #1739/#1558):
+        // transisi massal ini hanya mengandalkan debounce scheduleSave
+        // — proses yang mati dalam jendela 400 ms itu kehilangan
+        // transisinya permanen (item tersimpan tetap PAUSED dengan
+        // autoResume=false, tak swasembuh saat start berikutnya).
+        flushSave()
         startQueued()
     }
 
@@ -1394,6 +1400,11 @@ class DownloadEngine(appContext: Context) {
                 }
             }
         }
+        // Persist segera (issue #1810, pola doPauseAll #1739/#1558):
+        // sama seperti doResumeAll — transisi FAILED/CANCELLED ->
+        // PENDING tak boleh bergantung pada debounce scheduleSave
+        // saja; proses mati dalam jendelanya menghilangkan transisi.
+        flushSave()
         startQueued()
     }
 
