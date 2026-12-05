@@ -137,8 +137,16 @@ RULES = [
         # Bentuk Java + properti Kotlin (issue #1707): cara idiomatis
         # Kotlin `settings.javaScriptEnabled = true` (WebExtractActivity)
         # dulu lolos karena pola hanya kenal pemanggilan setter Java.
-        r"(?:\bsetJavaScriptEnabled\s*\(\s*true\s*\)|\bjavaScriptEnabled\s*=\s*true\b)",
+        # Bentuk terbungkus baris (issue #1779): nilai `true` yang
+        # dibungkus formatter ke baris berikut lolos dari lintasan per
+        # baris — celah `= ... true` pada alternatif penugasan dibungkus
+        # grup inline (?s:...) dan aturan ini ikut lintasan multi-baris
+        # agar celah itu bisa menyeberangi newline. Bentuk lewat
+        # variabel (`= flag`) memang tak bisa ditangkap regex — diakui
+        # di issue, tak dipaksakan.
+        r"(?:\bsetJavaScriptEnabled\s*\(\s*true\s*\)|\bjavaScriptEnabled(?s:\s*=\s*)true\b)",
         frozenset({"kotlin", "java"}),
+        multiline=True,
     ),
     Rule(
         "world_readable_file",
@@ -1377,6 +1385,15 @@ def run_self_test() -> int:
                 "val a = conn.inputStream.readBytes()",
                 "val b = file.readText(Charsets.UTF_8)",
             ],
+            "extra_wrapped.kt": [
+                # Bentuk terbungkus baris (issue #1779): nilai dibungkus
+                # formatter ke baris berikut — wajib menembak lewat
+                # lintasan multi-baris, di baris awal penugasan (1 dan 3).
+                "settings.javaScriptEnabled =",
+                "    true",
+                "settings.setJavaScriptEnabled(",
+                "    true)",
+            ],
             "extra.xml": [
                 '<application android:allowBackup="true">',
                 '<base-config cleartextTrafficPermitted="true"/>',
@@ -1625,6 +1642,15 @@ def run_self_test() -> int:
         and item["line"] == 3
         for item in findings
     )
+    # Bentuk terbungkus baris (issue #1779): penugasan DAN setter yang
+    # nilainya dibungkus ke baris berikut di extra_wrapped.kt wajib
+    # menembak di baris awalnya (1 dan 3) lewat lintasan multi-baris.
+    wrapped_js = {
+        item["line"]
+        for item in findings
+        if item["rule_id"] == "webview_javascript_enabled"
+        and item["path"] == "extra_wrapped.kt"
+    } == {1, 3}
     # Cakupan ekstensi (#847): sampel di .env dan tanpa ekstensi menembak.
     env_hit = any(
         item["rule_id"] == "secret_github_token" and item["path"] == "extra.env"
@@ -1686,9 +1712,9 @@ def run_self_test() -> int:
         and item["path"] == "sample_strparen.kt"
         for item in findings
     )
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not xss_server_hit or not xss_server2_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not trust_all_hit or not trust_java_hit or not trust_safe_clean or not router_hit or not router_safe_clean:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not trust_all_hit or not trust_java_hit or not trust_safe_clean or not router_hit or not router_safe_clean:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
