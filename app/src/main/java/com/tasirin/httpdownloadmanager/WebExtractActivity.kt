@@ -148,12 +148,9 @@ class WebExtractActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             // true = host sama atau subdomain host awal (challenge Cloudflare
             // sering pindah subdomain; iklan/host asing tetap diblokir).
-            fun isAllowedTarget(url: String): Boolean {
-                val host = runCatching { url.toUri() }.getOrNull()?.host.orEmpty()
-                if (host.isEmpty() || allowedHost.isEmpty()) return false
-                if (host.equals(allowedHost, ignoreCase = true)) return true
-                return host.lowercase(Locale.ROOT).endsWith("." + allowedHostLower)
-            }
+            // Definisi tunggalnya isAllowedHostUrl di activity (issue
+            // #1839) agar jalur timer/penerimaan hasil menilai persis sama.
+            fun isAllowedTarget(url: String): Boolean = isAllowedHostUrl(url)
 
             // Signature lama hanya terpanggil di API 23 (minSdk 23); versi request melayani 24+.
             // Blokir navigasi keluar host (iklan/redirect): ekstraksi cukup
@@ -260,11 +257,35 @@ class WebExtractActivity : AppCompatActivity() {
         return js
     }
 
+    /** Gerbang host bersama (issue #1569 + #1839): host sama atau
+     *  subdomain host awal (challenge Cloudflare sering pindah
+     *  subdomain; iklan/host asing tetap diblokir); non-http selalu
+     *  ditolak. Satu-satunya definisi — dipakai WebViewClient,
+     *  startGrabLoop, dan penerimaan hasil grab. */
+    private fun isAllowedHostUrl(url: String): Boolean {
+        if (!url.startsWith("http", ignoreCase = true)) return false
+        val host = runCatching { url.toUri() }.getOrNull()?.host.orEmpty()
+        if (host.isEmpty() || allowedHost.isEmpty()) return false
+        if (host.equals(allowedHost, ignoreCase = true)) return true
+        return host.lowercase(Locale.ROOT).endsWith("." + allowedHostLower)
+    }
+
     /** Satu rantai polling saja (onPageFinished + timer pengaman bisa berlomba). */
     private fun startGrabLoop() {
         // grabSuspended menahan callback WebView yang tiba saat latar
         // (issue #1397): polling hanya boleh hidup saat terlihat.
         if (finished || loopStarted || grabSuspended) return
+        // Gerbang host jalur timer (issue #1839): timer pengaman dan
+        // jalur lanjut onStart memanggil fungsi ini TANPA melewati
+        // onPageFinished, jadi tanpa cek ini loop bisa mulai di
+        // halaman yang mendarat di host asing lewat redirect yang
+        // tak terkejar gerbang navigasi. URL halaman saat ini wajib
+        // lolos gerbang yang sama; halaman berat di host yang benar
+        // tak terpengaruh karena WebView.url sudah berisi URL tujuan
+        // sejak loadUrl dimulai, dan onPageFinished tetap memulai
+        // loop lewat jalur biasa bila URL belum terisi.
+        if (!::webView.isInitialized) return
+        if (!isAllowedHostUrl(webView.url.orEmpty())) return
         loopStarted = true
         handler.post(grabLoop)
     }
@@ -331,6 +352,12 @@ class WebExtractActivity : AppCompatActivity() {
         val js = grabScript() ?: run { manualGrab = false; return }
         webView.evaluateJavascript(js) { raw ->
             if (finished) return@evaluateJavascript
+            // Gerbang host penerimaan hasil (issue #1839): halaman
+            // bisa berpindah host sesudah loop mulai (redirect klien
+            // yang lolos gerbang navigasi); hasil grab dari host
+            // asing dibuang di sini, bukan diterima sebagai
+            // ekstraksi halaman yang diminta.
+            if (!isAllowedHostUrl(webView.url.orEmpty())) return@evaluateJavascript
             // raw adalah string JSON (evaluateJavascript meng-encode
             // hasil skrip sebagai literal string JSON): urai sebagai
             // JSON sungguhan, bukan bedah string manual (issue #802) —
