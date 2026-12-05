@@ -364,11 +364,19 @@ jobs:
                 exit 1
               fi
               BANYAK=$(echo "$MENTAH" | jq '.check_runs | length')
-              PILIH=$(echo "$MENTAH" | jq -c '[.check_runs[] | select(.app.slug == "github-actions") | select(.name == "Analyze (java-kotlin)" or .name == "Analyze (javascript)" or .name == "Scan secret" or .name == "Verifikasi cepat (tanpa SDK)")] | map({name, status, conclusion})')
+              PILIH=$(echo "$MENTAH" | jq -c '[.check_runs[] | select(.app.slug == "github-actions") | select(.name == "Analyze (java-kotlin)" or .name == "Analyze (javascript)" or .name == "Scan secret" or .name == "Verifikasi cepat (tanpa SDK)")] | map({id, name, status, conclusion})')
               HASIL=$(jq -c --argjson baru "$PILIH" '. + $baru' <<<"$HASIL")
               [ "$BANYAK" -lt 100 ] && break
               HAL=$((HAL + 1))
             done
+            # Dedupe per nama (issue #1827): jalan-ulang workflow pada
+            # SHA yang sama melahirkan check-run BARU ber-id lebih
+            # besar dengan nama yang sama. Tanpa dedupe, SEMUA duplikat
+            # ikut dinilai di bawah — run basi ber-kesimpulan cancelled
+            # membatalkan rilis yang run terbarunya hijau, dan run basi
+            # yang masih tercatat berjalan menahan gerbang tanpa guna.
+            # Yang dinilai hanya run TERBARU (id terbesar) per nama.
+            HASIL=$(echo "$HASIL" | jq -c '(sort_by(.name) | group_by(.name) | map(max_by(.id)))')
             ADA_ANALYZE=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (java-kotlin)")] | length')
             ADA_JS=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (javascript)")] | length')
             ADA_SCAN=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Scan secret")] | length')
