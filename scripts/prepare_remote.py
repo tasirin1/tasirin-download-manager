@@ -303,13 +303,65 @@ _BANNED_PATTERNS = [
 ]
 
 
-def _chr_aman(m) -> str:
-    # chr() untuk escape \u{...}: nilai hex 6 digit bisa melewati
-    # U+10FFFF — biarkan teks aslinya daripada membuat guard crash.
-    try:
-        return chr(int(m.group(1), 16))
-    except ValueError:
-        return m.group(0)
+def _dekode_escape_satu_lintasan(text: str) -> str:
+    # Pemindai escape SATU lintasan (issue #1835): teks dipindai
+    # sekali dari kiri; tiap backslash ditafsirkan sebagai TEPAT
+    # SATU bentuk escape dan karakter hasilnya ditulis ke keluaran
+    # TANPA pernah dipindai ulang. Decode dua tahap yang lama
+    # (\\uXXXX lebih dulu, oktal kemudian) mengartikan
+    # "hap\\u005c165s" sebagai "hapus": \\u005c ter-decode menjadi
+    # backslash, lalu "\\165" hasil rekayasa itu ter-decode lagi
+    # sebagai oktal — padahal perender JS membaca \\u005c sebagai
+    # satu escape dan "165" sesudahnya adalah digit harfiah, jadi
+    # teks tampilnya "hap\\165s", BUKAN "hapus" (positif palsu).
+    # Backslash ganda "\\\\" adalah backslash harfiah: ditulis
+    # sebagai penanda \\x00 (dikembalikan pemanggil di akhir),
+    # persis semantik penyamaran lama.
+    out = []
+    i, n = 0, len(text)
+    hexdigit = "0123456789abcdefABCDEF"
+    while i < n:
+        char = text[i]
+        if char != "\\" or i + 1 >= n:
+            out.append(char)
+            i += 1
+            continue
+        nxt = text[i + 1]
+        if nxt == "\\":
+            out.append("\x00")
+            i += 2
+        elif nxt == "u" and i + 2 < n and text[i + 2] == "{":
+            j = text.find("}", i + 3)
+            hexs = text[i + 3:j] if j > 0 else ""
+            if (j > 0 and 1 <= len(hexs) <= 6
+                    and all(c in hexdigit for c in hexs)):
+                try:
+                    out.append(chr(int(hexs, 16)))
+                except ValueError:
+                    # Di luar jangkauan chr(): biarkan teks aslinya.
+                    out.append(text[i:j + 1])
+                i = j + 1
+            else:
+                out.append(char)
+                i += 1
+        elif (nxt == "u" and len(text[i + 2:i + 6]) == 4
+              and all(c in hexdigit for c in text[i + 2:i + 6])):
+            out.append(chr(int(text[i + 2:i + 6], 16)))
+            i += 6
+        elif (nxt == "x" and len(text[i + 2:i + 4]) == 2
+              and all(c in hexdigit for c in text[i + 2:i + 4])):
+            out.append(chr(int(text[i + 2:i + 4], 16)))
+            i += 4
+        elif nxt in "01234567":
+            j = i + 1
+            while j < n and j < i + 4 and text[j] in "01234567":
+                j += 1
+            out.append(chr(int(text[i + 1:j], 8)))
+            i = j
+        else:
+            out.append(char)
+            i += 1
+    return "".join(out)
 
 
 def _normalisasi_guard(text: str) -> str:
@@ -317,32 +369,21 @@ def _normalisasi_guard(text: str) -> str:
     # disamarkan lewat escape unicode/hex JS-Kotlin ("hap\\u0075s"),
     # entitas HTML ("hap&#117;s"), atau pemecahan string ("hap"+"us")
     # tampil UTUH di layar tetapi lolos pencocokan teks mentah.
-    # Backslash ganda disamarkan lebih dulu: "\\u0075" harfiah
-    # (backslash + u0075) BUKAN escape dan tidak boleh ter-decode.
-    text = text.replace("\\\\", "\x00")
+    # Backslash ganda "\\\\u0075" harfiah (backslash + u0075) BUKAN
+    # escape dan tidak boleh ter-decode — ditangani pemindai sebagai
+    # penanda yang dikembalikan di akhir.
     text = html.unescape(text)
-    text = re.sub(r"\\u([0-9a-fA-F]{4})",
-                  lambda m: chr(int(m.group(1), 16)), text)
-    text = re.sub(r"\\x([0-9a-fA-F]{2})",
-                  lambda m: chr(int(m.group(1), 16)), text)
-    # Bentuk escape lain (issue #1819): kurung ES6 \u{...} dan oktal
-    # \NNN (1-3 digit) adalah samaran yang sama — "hap\u{75}s" dan
-    # "hap\165s" tampil sebagai "hapus" di layar. Oktal dijalankan
-    # sesudah \u/\x agar digitnya tak tertukar dengan kedua bentuk
-    # itu (keduanya diawali huruf, bukan digit). Nilai \u{...} di
-    # luar jangkauan chr() dibiarkan apa adanya.
-    text = re.sub(r"\\u\{([0-9a-fA-F]{1,6})\}",
-                  lambda m: _chr_aman(m), text)
-    text = re.sub(r"\\([0-7]{1,3})",
-                  lambda m: chr(int(m.group(1), 8)), text)
+    # Semua bentuk escape (\\uXXXX, \\xXX, kurung ES6 \\u{...} dari
+    # issue #1819, dan oktal \\NNN) didecode SATU lintasan oleh
+    # _dekode_escape_satu_lintasan (issue #1835).
+    text = _dekode_escape_satu_lintasan(text)
     # Karakter zero-width (U+200B/200C/200D/FEFF) disisipkan di
     # tengah kata untuk memecah pencocokan ("hap<ZW>us"): dibuang
     # sesudah semua decode, karena escape yang ter-decode pun bisa
-    # menghasilkan karakter ini (\u200b dsb.).
-    text = re.sub("[\u200b\u200c\u200d\ufeff]", "", text)
+    # menghasilkan karakter ini (\\u200b dsb.).
+    text = re.sub("[\\u200b\\u200c\\u200d\\ufeff]", "", text)
     text = re.sub(r"""["']\s*\+\s*["']""", "", text)
     return text.replace("\x00", "\\\\")
-
 
 def banned_hits(text: str) -> list:
     text = _normalisasi_guard(text)
