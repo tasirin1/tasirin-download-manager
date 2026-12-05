@@ -1405,7 +1405,18 @@ def cek_locale_baru(gagal, diff):
 def cek_import_mati(gagal):
     for path in jalan_repo("app", ext=(".kt",)):
         bersih = kupas_komentar(baca(path))
-        tanpa = re.sub(r"^\s*import\s+.*$", "", bersih, flags=re.M)
+        # Pencarian pemakaian memakai teks yang isi string literalnya
+        # sudah dikupas (issue #1789): nama yang hanya disebut di
+        # dalam string bukan pemakaian — import-nya mati tetapi
+        # terbaca hidup oleh pencarian atas teks utuh. Pengupas sadar
+        # string yang sudah ada di berkas ini mengosongkan isi
+        # string/raw-string menjadi spasi; ekspresi template ${...}
+        # tetap kode karena panggilan di sana pemakaian nyata.
+        tanpa = re.sub(
+            r"^\s*import\s+.*$", "",
+            kupas_kode_jaga_baris(bersih, kosongkan_string=True),
+            flags=re.M,
+        )
         # Akhir baris longgar (issue #1719): pola lama menuntut akhir
         # baris (`\s*$`) sesudah path/alias — import yang lolos dari
         # kupasan komentar (atau ber-`;`, satu-satunya token akhir
