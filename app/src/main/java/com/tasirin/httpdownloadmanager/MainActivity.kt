@@ -1869,6 +1869,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         val sig = ((active * 31 + paused) * 31 + done) * 31 + failed
         if (sig == lastToolbarSig) return
         lastToolbarSig = sig
+        // Visibilitas item menu dihitung onPrepareOptionsMenu dari
+        // hitungan yang sama (issue #1826): tanpa invalidasi ini menu
+        // menampilkan aksi massal menurut hitungan lama sampai menu
+        // kebetulan disiapkan ulang oleh sistem.
+        invalidateOptionsMenu()
         updateSummaryStats(active, paused, done, failed)
     }
 
