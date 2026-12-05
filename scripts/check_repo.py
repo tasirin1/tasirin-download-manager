@@ -180,6 +180,54 @@ def agents_md_completeness() -> Result:
     return Result("AGENTS.md completeness", True, 0.0, "OK")
 
 
+def hook_pin_check() -> Result:
+    """Pin SHA-256 hook di tools/pasang-hook.sh wajib sama dengan isi
+    .githooks/ saat ini (issue #1791): pin adalah jangkar kepercayaan
+    pemasang hook (#1713) — hook yang berubah tanpa pin diperbarui
+    tak terdeteksi gerbang mana pun, sehingga pemasangan berikutnya
+    memasang hook yang tak lagi terverifikasi pinnya. Beda = gagal,
+    fail-closed termasuk pin/hook yang hilang."""
+    import hashlib
+    import re as _re
+
+    problems: list[str] = []
+    try:
+        pasang = (ROOT / "tools/pasang-hook.sh").read_text(encoding="utf-8")
+    except OSError:
+        pasang = ""
+    pins = dict(
+        _re.findall(
+            r'^(PIN_PRE_COMMIT|PIN_PRE_PUSH)="([0-9a-f]{64})"',
+            pasang,
+            flags=_re.M,
+        )
+    )
+    for pin_name, hook_rel in (
+        ("PIN_PRE_COMMIT", ".githooks/pre-commit"),
+        ("PIN_PRE_PUSH", ".githooks/pre-push"),
+    ):
+        pin = pins.get(pin_name)
+        if not pin:
+            problems.append(f"tools/pasang-hook.sh: {pin_name} hilang")
+            continue
+        try:
+            actual = hashlib.sha256((ROOT / hook_rel).read_bytes()).hexdigest()
+        except OSError:
+            problems.append(f"{hook_rel} tak terbaca")
+            continue
+        if actual != pin:
+            problems.append(
+                f"{hook_rel} sha256 {actual} != {pin_name} {pin} "
+                "(hook berubah: perbarui pin di tools/pasang-hook.sh)"
+            )
+    return Result(
+        "pin hook",
+        not problems,
+        0.0,
+        "; ".join(problems) if problems else "Pin hook cocok.",
+    )
+
+
 
 def admin_consistency() -> Result:
     """Penjaga relevansi administrasi: pesan stale, pengecualian stale
@@ -457,6 +505,7 @@ def fast_checks() -> list[Result]:
     results += list(static_checks())
     results.append(agents_md_completeness())
     results.append(admin_consistency())
+    results.append(hook_pin_check())
     # Rentang diff verifikasi-path dari lingkungan (issue #1085):
     # workflow CI meneruskan rentang eventnya lewat variabel ini agar
     # verifikasi-path berjalan SEKALI per job dengan kekuatan rentang,
