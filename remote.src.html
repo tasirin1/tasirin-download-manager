@@ -6687,6 +6687,15 @@ mmVideo.addEventListener('play', function () {
 });
 mmVideo.addEventListener('volumechange', mmSyncVol);
 mmVideo.addEventListener('error', function () {
+  // Abaikan galat dari pengosongan elemen sendiri (issue #1758):
+  // closeMedia melepas src + load() (pola #1470) dan openMedia
+  // mengosongkan src saat berganti video — keduanya bisa
+  // menembakkan event error untuk elemen yang memang sedang tak
+  // memutar apa pun, dan mmShowToast meneruskannya ke toast
+  // global bila modal sudah tertutup ("Failed to load video"
+  // muncul padahal pengguna hanya menutup pemutar).
+  if (!mediaModal.classList.contains('open')) return;
+  if (!mmVideo.getAttribute('src') && !mmVideo.currentSrc) return;
   mmSpinner.classList.add('hidden');
   mmShowToast('Failed to load video \u2014 format may not be supported on this device', 2600);
   mmShowCtrl();

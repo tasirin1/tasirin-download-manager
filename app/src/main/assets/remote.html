@@ -3708,6 +3708,8 @@ mmShowCtrl();
 });
 mmVideo.addEventListener('volumechange', mmSyncVol);
 mmVideo.addEventListener('error', function () {
+if (!mediaModal.classList.contains('open')) return;
+if (!mmVideo.getAttribute('src') && !mmVideo.currentSrc) return;
 mmSpinner.classList.add('hidden');
 mmShowToast('Failed to load video \u2014 format may not be supported on this device', 2600);
 mmShowCtrl();
