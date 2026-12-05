@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.download
 
+import com.tasirin.httpdownloadmanager.data.DownloadSegment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
