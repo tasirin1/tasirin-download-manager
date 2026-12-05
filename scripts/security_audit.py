@@ -366,9 +366,16 @@ RULES = [
         # readText(charset) dan readBytes() (issue #1717): pola lama
         # hanya kenal `.readText()` tanpa argumen — charset tak membatasi
         # byte, jadi kedua bentuk ini sama tak terbatasnya.
-        r"[.](?:readText|readBytes)\s*\([^)]*\)",
+        # readLines + argumen terbungkus (issue #1782): readLines()
+        # memuat SELURUH berkas sebagai daftar baris (sama tak
+        # terbatasnya), dan argumen yang dibungkus formatter ke baris
+        # berikut lolos dari [^)]* per baris — rentang argumen kini
+        # dibungkus (?s:...) terbatas 200 karakter dan aturan ini ikut
+        # lintasan multi-baris.
+        r"[.](?:readText|readBytes|readLines)\s*\((?s:[^)]{0,200})\)",
         frozenset({"kotlin", "java"}),
         excluded_paths=frozenset({"app/src/test/"}),
+        multiline=True,
     ),
     Rule(
         "header_equals_case_sensitive",
@@ -1397,6 +1404,12 @@ def run_self_test() -> int:
                 # dan readBytes() dulu lolos — charset tak membatasi byte.
                 "val a = conn.inputStream.readBytes()",
                 "val b = file.readText(Charsets.UTF_8)",
+                # readLines + argumen terbungkus (issue #1782):
+                # baris 11 dan 12 (awal panggilan terbungkus) wajib
+                # ikut menembak aturan yang sama.
+                "val c = file.readLines()",
+                "val d = conn.inputStream.readText(",
+                "    Charsets.UTF_8)",
             ],
             "extra_wrapped.kt": [
                 # Bentuk terbungkus baris (issue #1779): nilai dibungkus
@@ -1589,7 +1602,7 @@ def run_self_test() -> int:
         int(item["line"])
         for item in findings
         if item["rule_id"] == "unbounded_read_text" and item["path"] == "extra.kt"
-    } == {9, 10}
+    } == {9, 10, 11, 12}
     blank_long_hit = any(
         item["rule_id"] == "unsafe_blank_window" and item["path"] == "sample_blank_long.js"
         and item["line"] == 1
