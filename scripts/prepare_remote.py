@@ -242,6 +242,17 @@ def minify_html(html: str) -> str:
     # hilang utuh bersama komentarnya — teks itu bukan script nyata,
     # dan placeholder perisainya ikut terbuang bersama komentar.)
     html = re.sub(r"<script[^>]*>.*?</script>", shield_script, html, flags=re.S)
+    # Blok <pre>/<textarea> ikut diperisai (issue #1784): isi keduanya
+    # whitespace-signifikan (teks pra-format / nilai awal textarea),
+    # jadi pemadatan `>\s+<` dan strip di bawah tak boleh menyentuhnya
+    # — ekstrak utuh sebelum pemadatan, pulihkan sesudah, persis
+    # perlakuan script. Dipasang sebelum pembuangan komentar agar
+    # teks <!-- di dalam pre (konten literal, bukan komentar) utuh.
+    def shield_verbatim(match):
+        scripts.append(match.group(0))
+        return "\x01%d\x01" % (len(scripts) - 1)
+
+    html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1>", shield_verbatim, html, flags=re.S)
     # Komentar HTML dibuang (sumber readable tetap di remote.src.html).
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
 
