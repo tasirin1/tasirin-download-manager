@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Item spinner tertutup milik aplikasi: salinan pola framework
+     simple_spinner_item, tetapi warna teks dikunci ke text_primary.
+     Layout framework mewarisi warna dari style perangkat; di sebagian
+     perangkat (STB Android 6) teks item dropdown spinner tampil putih
+     di atas latar terang sehingga tidak terbaca. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/text1"
+    style="?android:attr/spinnerItemStyle"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:singleLine="true"
+    android:ellipsize="marquee"
+    android:textColor="@color/text_primary" />

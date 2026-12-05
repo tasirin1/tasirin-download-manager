@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Item dropdown spinner milik aplikasi: salinan pola framework
+     simple_spinner_dropdown_item, tetapi warna teks dikunci ke
+     text_primary (lihat spinner_item.xml — teks putih bawaan sebagian
+     perangkat membuat daftar pilihan tidak terbaca). -->
+<CheckedTextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/text1"
+    style="?android:attr/spinnerDropDownItemStyle"
+    android:layout_width="match_parent"
+    android:layout_height="?android:attr/listPreferredItemHeightSmall"
+    android:singleLine="true"
+    android:ellipsize="marquee"
+    android:textColor="@color/text_primary" />
