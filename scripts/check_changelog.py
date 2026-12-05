@@ -291,7 +291,15 @@ def check_unreleased_bullets(lines) -> str | None:
     #1476/#1483 dan sejenisnya berada di seksi versi). Lookahead
     (?![0-9A-Fa-f]) tetap menjaga hex warna (#55F57C00 dsb.,
     lazim di bullet UI) tak ikut terhitung: deret angka yang
-    disambung huruf hex adalah token warna, bukan rujukan."""
+    disambung huruf hex adalah token warna, bukan rujukan.
+    Warna hex numerik murni (issue #1833): lookahead di atas buta
+    pada warna yang seluruh digitnya angka (#111111, #212121 —
+    abu-abu material yang nyata dipakai bullet UI repo ini),
+    karena tak ada huruf hex yang menyambung deretnya. Token
+    berdigit 6 atau 8 kini disaring keluar: itu panjang RRGGBB /
+    AARRGGBB, sedangkan nomor issue repo ini jauh di bawah enam
+    digit — token sepanjang itu di prosa bullet adalah warna,
+    bukan rujukan."""
     in_unreleased = False
     for lineno, line in enumerate(lines, 1):
         if line.startswith("## "):
@@ -300,7 +308,12 @@ def check_unreleased_bullets(lines) -> str | None:
         if in_unreleased and line.startswith("- "):
             # Semua rujukan berbeda di seluruh bullet (issue #1815);
             # tak ada lagi pembuangan grup kurung atau syarat posisi.
-            refs = set(re.findall(r"#(\d+)(?![0-9A-Fa-f])", line))
+            # Token 6/8 digit disaring: warna hex numerik murni
+            # (#111111/#212121), bukan rujukan issue (issue #1833).
+            refs = {
+                r for r in re.findall(r"#(\d+)(?![0-9A-Fa-f])", line)
+                if len(r) not in (6, 8)
+            }
             if len(refs) > 3:
                 return ("bullet [Unreleased] baris " + str(lineno) +
                         " memuat " + str(len(refs)) + " rujukan issue "
