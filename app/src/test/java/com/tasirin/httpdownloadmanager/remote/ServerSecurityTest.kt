@@ -727,6 +727,13 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isLoopbackAddress(""))
         assertFalse(ServerSecurity.isLoopbackAddress("unknown"))
         assertFalse(ServerSecurity.isLoopbackAddress("1270.0.0.1"))
+        // Bentuk mapped IPv4 (issue #1797): dinilai sebagai IPv4-nya —
+        // loopback mapped diterima, LAN mapped tetap ditolak.
+        assertTrue(ServerSecurity.isLoopbackAddress("::ffff:127.0.0.1"))
+        assertTrue(ServerSecurity.isLoopbackAddress("::ffff:127.0.0.2"))
+        assertTrue(ServerSecurity.isLoopbackAddress("0:0:0:0:0:ffff:127.0.0.1"))
+        assertFalse(ServerSecurity.isLoopbackAddress("::ffff:192.168.1.5"))
+        assertFalse(ServerSecurity.isLoopbackAddress("0:0:0:0:0:ffff:10.0.0.2"))
     }
 
     @Test

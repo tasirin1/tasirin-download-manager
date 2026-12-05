@@ -514,10 +514,21 @@ object ServerSecurity {
      *  ini (GalleryActivity memakai URL 127.0.0.1), jadi request dari
      *  LAN bukan konsumen sah — tolak sebelum cek token supaya token
      *  bocor tak bisa dipakai dari perangkat lain. Terima seluruh
-     *  127/8 + ::1 (dua ejaan host address Java). Murni. */
+     *  127/8 + ::1 (dua ejaan host address Java). Bentuk mapped IPv4
+     *  (issue #1797) dinilai sebagai IPv4-nya: tumpukan dual-stack
+     *  bisa melaporkan peer yang sama sebagai ::ffff:127.0.0.1 atau
+     *  ejaan penuh 0:0:0:0:0:ffff:127.x — tanpa normalisasi ini
+     *  loopback sah tertolak hanya karena ejaannya. Murni. */
     fun isLoopbackAddress(ip: String): Boolean {
         val clean = ip.substringBefore('%').trim()
-        return clean.startsWith("127.") || clean == "::1" ||
+        val v4 = when {
+            clean.startsWith("::ffff:", ignoreCase = true) ->
+                clean.substring("::ffff:".length)
+            clean.startsWith("0:0:0:0:0:ffff:", ignoreCase = true) ->
+                clean.substring("0:0:0:0:0:ffff:".length)
+            else -> clean
+        }
+        return v4.startsWith("127.") || clean == "::1" ||
             clean == "0:0:0:0:0:0:0:1"
     }
 
