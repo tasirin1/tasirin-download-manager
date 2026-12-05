@@ -162,7 +162,7 @@ jobs:
         # sebagai artifact PR harus tidak debuggable (lihat debug
         # buildType di app/build.gradle.kts).
         if: github.event_name == 'pull_request'
-        run: ./gradlew assembleDebug -PverCode="$VER_CODE" -PverName="$VER_NAME" -PciNonDebuggable
+        run: ./gradlew assembleDebug -PverCode="$VER_CODE" -PverName="$VER_NAME" -PciNonDebuggable=true
 
       - name: Lint
         # lintDebug lambat (1-3 mnt), tetapi WAJIB jalan juga pada push
