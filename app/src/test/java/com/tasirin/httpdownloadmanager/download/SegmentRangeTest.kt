@@ -93,6 +93,44 @@ class SegmentRangeTest {
     }
 
     @Test
+    fun `rencana segmen warisan ber-end melewati total dijepit ke total`() {
+        // Nilai harapan dibuktikan port Python 1:1 (audit-dm-20261205/port-1740.py).
+        fun seg(index: Int, start: Long, end: Long, downloaded: Long) =
+            DownloadSegment(index, start, end, downloaded)
+        // Segmen terakhir terbuka MAX: end -> total-1, progres dipertahankan.
+        assertEquals(
+            listOf(seg(0, 0, 499, 500), seg(1, 500, 999, 300)),
+            clampSegmentEndsToTotal(
+                listOf(seg(0, 0, 499, 500), seg(1, 500, Long.MAX_VALUE, 300)), 1000
+            )
+        )
+        // Rencana normal persis total -> tak berubah.
+        val normal = listOf(seg(0, 0, 499, 500), seg(1, 500, 999, 500))
+        assertEquals(normal, clampSegmentEndsToTotal(normal, 1000))
+        // Total tak diketahui -> tak berubah.
+        val open = listOf(seg(0, 0, Long.MAX_VALUE, 10))
+        assertEquals(open, clampSegmentEndsToTotal(open, 0))
+        assertEquals(open, clampSegmentEndsToTotal(open, -5))
+        // End melewati total (bukan MAX) + downloaded dijepit ke panjang baru.
+        assertEquals(
+            listOf(seg(0, 0, 499, 0), seg(1, 500, 999, 500)),
+            clampSegmentEndsToTotal(
+                listOf(seg(0, 0, 499, 0), seg(1, 500, 1500, 700)), 1000
+            )
+        )
+        // Satu segmen terbuka: downloaded 5000 dijepit ke panjang baru 1000.
+        assertEquals(
+            listOf(seg(0, 0, 999, 1000)),
+            clampSegmentEndsToTotal(listOf(seg(0, 0, Long.MAX_VALUE, 5000)), 1000)
+        )
+        // Start segmen ber-end terbesar sudah di luar total -> dibiarkan.
+        val beyond = listOf(seg(0, 0, 99, 100), seg(1, 500, Long.MAX_VALUE, 0))
+        assertEquals(beyond, clampSegmentEndsToTotal(beyond, 100))
+        // Daftar kosong -> kosong.
+        assertEquals(emptyList<DownloadSegment>(), clampSegmentEndsToTotal(emptyList(), 1000))
+    }
+
+    @Test
     fun `budget resume single-stream hanya dari total Content-Range respons 206`() {
         // Nilai harapan dibuktikan port Python 1:1 (maraton 12, port-1369).
         assertEquals(600L, singleStreamRangeBudget(206, 1000, 400))
