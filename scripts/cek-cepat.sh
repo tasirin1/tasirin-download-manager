@@ -86,8 +86,18 @@ fi
 # Bentuk yang dihitung (issue #1710): `var` dan penugasan telanjang
 # (`fmtDate = ms => ...`) dulu tak dikenal — dua definisi lolos
 # sebagai "tepat 1". `[^=]` sesudah `=` mengecualikan `==`/`===`.
+# Hitungan kini lewat python3 (issue #1787): escape unicode pada
+# identifier (`fmtDat\u0065`) dinormalkan dulu — di JavaScript itu
+# identifier fmtDate yang sama, tetapi grep atas teks mentah
+# menghitungnya 0 sehingga definisi ganda lolos terhitung 1.
+# Normalisasi yang sama seperti tools/verifikasi-path.py.
 if [ -f remote.src.html ]; then
-  n=$(grep -o -E 'function[[:space:]]+fmtDate\b|fmtDate[[:space:]]*=[[:space:]]*function|(const|let|var)[[:space:]]+fmtDate[[:space:]]*=|fmtDate[[:space:]]*=[^=]' remote.src.html | wc -l || true)
+  n=$(python3 -c '
+import re
+src = open("remote.src.html", encoding="utf-8").read()
+src = re.sub(r"\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), src)
+print(len(re.findall(r"function\s+fmtDate\b|fmtDate\s*=\s*function|(?:const|let|var)\s+fmtDate\s*=|fmtDate\s*=[^=]", src)))
+' || true)
   if [ "${n:-0}" -ne 1 ]; then echo "GAGAL: fmtDate terdefinisi $n kali di remote.src.html (wajib tepat 1)"; gagal=1; fi
 fi
 exit $gagal
