@@ -744,15 +744,23 @@ class DownloadEngine(appContext: Context) {
         clearSegProgress(id)
         jobs.remove(id)?.cancel()
         disconnectActive(id)
-        // Keputusan parkiran + penghapusan berkas diserialkan terhadap
-        // commitReplacement lewat monitor yang sama (issue #1377):
-        // commit menahan monitor dari pengambilan parkiran sampai
-        // pendahulu terhapus dari daftar, jadi di dalam blok ini vonis
-        // "parkiran tak ada" hanya punya dua arti yang bisa dibedakan —
-        // memang tak pernah ada parkiran (item masih di daftar), atau
-        // commit sudah selesai lebih dulu (item sudah dibuang commit
-        // dari daftar dan berkas di path bersama kini milik penerus
-        // terverifikasi). Keduanya menuntut perlakuan berbeda.
+        // Keputusan parkiran diserialkan terhadap commitReplacement
+        // lewat monitor yang sama (issue #1377): commit menahan monitor
+        // dari pengambilan parkiran sampai pendahulu terhapus dari
+        // daftar, jadi di dalam blok ini vonis "parkiran tak ada" hanya
+        // punya dua arti yang bisa dibedakan — memang tak pernah ada
+        // parkiran (item masih di daftar), atau commit sudah selesai
+        // lebih dulu (item sudah dibuang commit dari daftar dan berkas
+        // di path bersama kini milik penerus terverifikasi). Keduanya
+        // menuntut perlakuan berbeda.
+        // EKSEKUSI penghapusan berkasnya berjalan SESUDAH item keluar
+        // dari daftar (issue #1824, meniru cancel): selama item masih
+        // terdaftar, pembaca lain (sapuan yatim, resume, finalisasi)
+        // bisa bertindak atas item yang berkasnya sedang dihapus di
+        // bawahnya. Yang di dalam monitor hanya vonis + varian
+        // penghapusan yang dipilih; tindakannya ditangkap sebagai
+        // lambda dan dijalankan sesudah updateTransformed di bawah.
+        var deleteAction: () -> Unit = {}
         synchronized(pendingReplacements) {
             // Penghapusan pendahulu yang penggantiannya sedang terparkir
             // (issue #1287): berkas di path pendahulu saat ini milik PENERUS
@@ -770,19 +778,24 @@ class DownloadEngine(appContext: Context) {
             val parked = parkedKey?.let { pendingReplacements.remove(it) }
             when {
                 parked != null -> {
-                    runCatching { parked.backup.delete() }
-                    parked.stale?.let { st -> runCatching { st.delete() } }
-                    fileSaver.deleteFiles(item.copy(filePath = null))
+                    deleteAction = {
+                        runCatching { parked.backup.delete() }
+                        parked.stale?.let { st -> runCatching { st.delete() } }
+                        fileSaver.deleteFiles(item.copy(filePath = null))
+                    }
                 }
                 _items.value.none { it.id == id } -> {
                     // Commit selesai lebih dulu (kasus kedua di atas):
                     // bersihkan seperti jalur parkiran, tanpa filePath.
-                    fileSaver.deleteFiles(item.copy(filePath = null))
+                    deleteAction = { fileSaver.deleteFiles(item.copy(filePath = null)) }
                 }
-                else -> fileSaver.deleteFiles(item)
+                else -> {
+                    deleteAction = { fileSaver.deleteFiles(item) }
+                }
             }
         }
         updateTransformed { daftar -> daftar.filterNot { it.id == id } }
+        deleteAction()
         if (activeConns[id] == null) cancelledConns.remove(id)
         // Persist segera (issue #1558); clearAll di bawah tetap kata
         // terakhir bila daftar menjadi kosong.
