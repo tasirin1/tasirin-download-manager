@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Verifikasi tanda tangan (issue #1724, diaktifkan issue #1767):
      metadata ini hasil regenerasi workflow update-deps-verification
-     (run 47465841343 di main, pgp,sha256 --export-keys) dan
-     verify-signatures kini TRUE: <trusted-keys> + keyring di
+     (run 47465841343 di main, mode pgp + sha256 dengan export keys) dan
+     verify-signatures kini TRUE: trusted-keys + keyring di
      gradle/verification-keyring.keys menjadi jangkar kepercayaan,
      bukan lagi hash TOFU. Regenerasi berikutnya atas artefak yang
      ditandatangani kunci TAK dikenal akan GAGAL. Kunci baru hasil

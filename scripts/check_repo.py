@@ -372,6 +372,17 @@ def admin_consistency() -> Result:
         wrapper = (ROOT / "gradle/wrapper/gradle-wrapper.properties").read_text(encoding="utf-8")
         catalog = (ROOT / "gradle/libs.versions.toml").read_text(encoding="utf-8")
         app_build = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
+        # Metadata verifikasi dependensi wajib XML sah (Refs #1767):
+        # komentar kepala berkas ini disunting tangan saat aktivasi PGP
+        # dan sempat memuat "--" di dalam komentar XML — XML menolaknya
+        # dan Gradle gagal membaca metadata sama sekali (CI Build APK
+        # run 47470286710 merah di langkah Lint). Parse ketat di sini
+        # menangkap kelas itu lokal sebelum push.
+        try:
+            import xml.etree.ElementTree as _et
+            _et.parse(ROOT / "gradle/verification-metadata.xml")
+        except Exception as exc:
+            problems.append(f"gradle/verification-metadata.xml tak ter-parse: {exc}")
         gradle_ver = _re.search(r"gradle-(\d+\.\d+\.\d+)-bin\.zip", wrapper)
         agp_ver = _re.search(r'^agp\s*=\s*"([^"]+)"', catalog, _re.M)
         # Fail-closed (issue #561): pola yang tak cocok sama sekali
