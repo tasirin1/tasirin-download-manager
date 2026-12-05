@@ -2182,7 +2182,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         private fun extractUrls(text: String): List<String> =
             URL_PATTERN.findAll(text)
                 .map { match ->
-                    val trimmed = match.value.trimEnd(',', ';', ':', ')', ']', '}', '"', '\'', '>', '.', '\u2019', '\u201d', '\u2026')
+                    val trimmed = trimUrlCandidate(match.value)
                     // Skema dinormalisasi huruf kecil; host/jalur utuh.
                     val sep = trimmed.indexOf("://")
                     if (sep > 0) trimmed.substring(0, sep).lowercase() + trimmed.substring(sep) else trimmed
@@ -2206,3 +2206,40 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
  *  (audit-dm-r17/port_1485.py). */
 internal fun spinnerRestoreIndex(savedPosition: Int?, itemCount: Int): Int =
     if (savedPosition != null && savedPosition in 1 until itemCount) savedPosition else -1
+
+/** Karakter ujung kandidat URL yang selalu dipangkas (tanda baca
+ *  tempelan teks di sekeliling URL). */
+private val URL_TRIM_PLAIN = setOf(
+    ',', ';', ':', '"', '\'', '>', '.', '\u2019', '\u201d', '\u2026'
+)
+
+/** Pangkas ujung kandidat URL hasil regex dari teks tempelan (issue
+ *  #1750): tanda baca polos selalu dibuang, tetapi kurung/bracket
+ *  tutup hanya dibuang sebanyak yang TIDAK berpasangan di dalam
+ *  kandidat — trimEnd polos sebelumnya membuang juga kurung milik
+ *  URL sah (mis. Wikipedia ".../Berkas_(2024)") sehingga alamatnya
+ *  rusak. Murni agar bisa di-unit-test; nilai harapan dibuktikan
+ *  port Python 1:1 (audit-dm-20261205/port-1750.py). */
+internal fun trimUrlCandidate(raw: String): String {
+    var s = raw
+    while (s.isNotEmpty()) {
+        val last = s.last()
+        when {
+            last in URL_TRIM_PLAIN -> s = s.dropLast(1)
+            last == ')' || last == ']' || last == '}' -> {
+                val open = when (last) {
+                    ')' -> '('
+                    ']' -> '['
+                    else -> '{'
+                }
+                if (s.count { it == last } > s.count { it == open }) {
+                    s = s.dropLast(1)
+                } else {
+                    return s
+                }
+            }
+            else -> return s
+        }
+    }
+    return s
+}
