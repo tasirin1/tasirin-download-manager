@@ -16,6 +16,9 @@ security:
       - app/src/main/java/com/tasirin/httpdownloadmanager/remote/HttpBody.kt
       - app/src/main/java/com/tasirin/httpdownloadmanager/util/TlsCompat.kt
       - app/src/main/java/com/tasirin/httpdownloadmanager/util/StoragePrefs.kt
+      - app/src/main/java/com/tasirin/httpdownloadmanager/util/PinHash.kt
+      - app/src/main/java/com/tasirin/httpdownloadmanager/util/Crypto.kt
+      - app/src/main/java/com/tasirin/httpdownloadmanager/remote/ShareToken.kt
       - scripts/security_audit.py
 
 remote-web:
