@@ -28,12 +28,12 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── .github/workflows/build.yml       # CI: bump versi (name+code) → build APK → release (job verify pindah ke verify.yml, issue #1768)
 ├── .github/workflows/verify.yml      # CI: job verify (guard CHANGELOG + check_repo) — pull_request_target agar definisinya dari base, tak bisa dilemahkan PR (issue #1768)
 ├── .github/workflows/update-deps-verification.yml  # (manual) generate gradle/verification-metadata.xml
-├── .github/workflows/auto-merge.yml  # Auto-merge PR Dependabot yang aman (non-Gradle)
+├── .github/workflows/auto-merge.yml  # Komentar panduan PR Dependabot; langkah merge praktis tak terjangkau sejak #1772 (lihat kepala berkas)
 ├── .github/workflows/codeql.yml       # CodeQL: analisis keamanan statis Java/Kotlin + JavaScript (push, PR, mingguan)
 ├── .github/workflows/gitleaks.yml     # Deteksi secret ter-commit (push & PR)
 ├── .github/workflows/stale.yml       # Tutup PR/issue tidak aktif (mingguan)
 ├── .github/workflows/labeler.yml     # Label otomatis per path (config: .github/labeler.yml)
-├── .github/dependabot.yml            # Update dependensi terjadwal (grouped, auto-merge aman)
+├── .github/dependabot.yml            # Update dependensi terjadwal (grouped; merge manual via panduan auto-merge.yml)
 ├── .github/labeler.yml               # Mapping path → label untuk labeler.yml
 ├── .github/CODEOWNERS               # Pemilik review default repository
 ├── .github/PULL_REQUEST_TEMPLATE.md  # Template PR (wajib ringkasan + verifikasi)
@@ -380,10 +380,15 @@ kuat dan tanpa diskusi:
   `tasirin-download-manager-v<versi>.apk` (`versi = 1.<run/1000>.<run%1000>`,
   `code = 100000 + run_number`; rilis lama dipertahankan sebagai riwayat).
 - **Dependabot** → update dikelompokkan (`androidx`, `kotlinx`,
-  `jvm-libs`, `gradle-tools`, `actions`). PR yang TIDAK menyentuh dependensi Gradle
-  (mis. update GitHub Actions) di-**auto-merge** setelah CI hijau (workflow
-  `auto-merge.yml`). PR dependensi Gradle tetap manual karena wajib
-  regenerasi metadata verifikasi. Yang di-ignore (perlu upgrade toolchain
+  `jvm-libs`, `gradle-tools`, `actions`). Sejak issue #1772 langkah
+  merge di `auto-merge.yml` PRAKTIS TAK TERJANGKAU: dependabot.yml
+  hanya mengenal ekosistem gradle (PR-nya selalu kena flag
+  GRADLE_DEPS) dan github-actions (PR-nya selalu menyentuh
+  `.github/`, kena flag GITHUB_PATHS #1772) — kedua jenis PR hanya
+  menerima komentar panduan dari workflow itu lalu di-merge MANUAL
+  oleh owner. PR dependensi Gradle tetap manual karena wajib
+  regenerasi metadata verifikasi; PR GitHub Actions manual karena
+  mengubah pipa yang menilai PR itu sendiri. Yang di-ignore (perlu upgrade toolchain
   manual): hanya major AGP (Kotlin dibundel AGP 9 — ignore
   `org.jetbrains.kotlin.android` dicabut 2026-11-01, issue #1089, karena
   plugin itu tak dideklarasikan di mana pun). Ignore lama untuk `activity`,

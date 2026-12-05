@@ -2,9 +2,20 @@ name: Auto-merge dependabot
 
 # Hanya untuk PR Dependabot. PR yang mengubah dependensi Gradle runtime tetap
 # manual (wajib regenerasi verification-metadata dulu — lihat AGENTS.md);
-# yang aman (mis. update GitHub Actions) digabung sesudah workflow ini
-# MEMERIKSA SENDIRI bahwa CI hijau lalu merge langsung (issue #1721) —
-# bukan `--auto` yang bergantung pada branch protection.
+# yang aman digabung sesudah workflow ini MEMERIKSA SENDIRI bahwa CI
+# hijau lalu merge langsung (issue #1721) — bukan `--auto` yang
+# bergantung pada branch protection.
+#
+# KEADAAN SEJAK issue #1772 (diselaraskan issue #1821): langkah merge
+# itu kini PRAKTIS TAK TERJANGKAU. dependabot.yml hanya mengenal dua
+# ekosistem — gradle dan github-actions. PR gradle selalu menyentuh
+# berkas Gradle (flag GRADLE_DEPS), dan PR github-actions selalu
+# menyentuh .github/ (flag GITHUB_PATHS, pengecualian #1772) — kedua
+# flag mematikan langkah merge dan menggantinya komentar panduan +
+# merge manual oleh owner. Jadi peran workflow ini sekarang adalah
+# komentar panduan itu; langkah merge dipertahankan sebagai penjaga
+# bila suatu hari ada ekosistem Dependabot yang PR-nya tak menyentuh
+# keduanya, TANPA mengubah perilaku flag/merge yang berjalan.
 on:
   pull_request_target:
     types: [opened, synchronize, labeled, ready_for_review]
@@ -97,6 +108,7 @@ jobs:
           # selama langkah ini menunggu — tanpa pengecualian ia menunggu
           # dirinya sendiri selamanya.
           WAJIB="Build APK
+          Verifikasi cepat (tanpa SDK)
           Analyze (java-kotlin)
           Analyze (javascript)
           Scan secret"
