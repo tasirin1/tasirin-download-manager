@@ -45,10 +45,14 @@ fi
 # Pengecualian SATU-SATUNYA: `.pem` di `app/src/main/res/raw/` adalah
 # trust anchor publik (root CA DigiCert/ISRG) yang memang terlacak;
 # kunci privat berkedok `.pem` di sana tetap tertangkap backstop isi.
+# Sufiks cadangan (issue #1792): stem sensitif diikuti .bak/.old/.tmp
+# dsb. tetap berkas yang sama isinya — pola dulu menuntut ekstensi
+# persis di akhir nama sehingga `id_rsa.old` / `rilis.jks.bak` lolos.
+# kunci privat berkedok `.pem` di sana tetap tertangkap backstop isi.
 tmp_terlacak=$(mktemp) || { echo "GAGAL: mktemp gagal membuat berkas temp (periksa TMPDIR) — pindai berkas terlarang tak bisa menilai (fail-closed)"; exit 1; }
 if ! git ls-files -z > "$tmp_terlacak" 2>/dev/null; then
   echo "GAGAL: git ls-files gagal — pindai berkas terlarang tak bisa menilai (fail-closed)"; gagal=1;
-elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|p12|pfx|pem|key|kdbx)$|(^|/)keystore$|(^|/)[^/]*keystore[^/]*\.b64$|\.env($|\.)|(^|/)\.envrc$|(^|/)id_(rsa|dsa|ecdsa|ed25519)$' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$' | grep -q .; then
+elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|p12|pfx|pem|key|kdbx)($|\.(bak|old|tmp|backup|orig|save|swp|~)$)|(^|/)keystore($|\.(bak|old|tmp|backup|orig|save|swp|~)$)|(^|/)[^/]*keystore[^/]*\.b64$|\.env($|\.)|(^|/)\.envrc$|(^|/)id_(rsa|dsa|ecdsa|ed25519)($|\.(bak|old|tmp|backup|orig|save|swp|~)$)' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$' | grep -q .; then
   echo "GAGAL: binary/APK/zip/secret terlacak di repo (jks|keystore|p12|pfx|pem|key|kdbx|id_rsa|.env|.envrc dilarang)"; gagal=1;
 fi
 rm -f "$tmp_terlacak"
