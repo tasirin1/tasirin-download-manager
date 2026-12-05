@@ -1921,6 +1921,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     ).closeConnection()
                 }
                 else -> {
+                    // Chunk 0 wajib ber-offset 0 (issue #1741): validasi
+                    // SEBELUM tmp disentuh — urutan lama memotong tmp via
+                    // setLength(0) lebih dulu, sehingga chunk 0 ber-offset
+                    // bukan 0 yang akhirnya DITOLAK tetap menghancurkan
+                    // progres sesi upload yang sedang berjalan, sementara
+                    // tracker tak ikut ter-reset dan sesi mati senyap.
+                    if (chunkIdx == 0 && offset != 0L) {
+                        drainBody(session)
+                        appendLog("UPLOAD #$id chunk ${chunkIdx + 1}/$chunks REJECTED: chunk 0 with non-zero offset")
+                        return jsonResponse(
+                            JSONObject().put("ok", false).put("error", "invalid offset")
+                        ).closeConnection()
+                    }
                     // Tulis di offset persis: retry potongan sama tidak menggandakan data.
                     // Tolak offset melampaui EOF: seek melewati ujung membuat lubang
                     // sparse berisi nol (file korup) saat ukuran chunk tak seragam.
