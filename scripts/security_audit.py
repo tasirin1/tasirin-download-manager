@@ -688,6 +688,8 @@ def blank_literals(text: str) -> str:
     Kotlin `${...}` dan `$nama` di dalam string adalah KODE — disalin apa
     adanya (literal bersarang di dalamnya ikut diblanko rekursif); string
     mentah triple-quote tidak punya escape tetapi templatenya tetap aktif.
+    Template literal JS backtick diperlakukan sama (issue #1828): isi
+    diblanko, interpolasi `${...}` tetap kode.
     Literal char hanya diakui bila bentuknya sah (maks 8 char: '\\uXXXX');
     apostrof liar di luar literal dibiarkan sebagai char biasa.
     Komentar baris dan blok (blok Kotlin bisa bersarang) ikut diblanko
@@ -725,6 +727,30 @@ def blank_literals(text: str) -> str:
             return j + 2
         return None
 
+    def scan_template_literal(i: int) -> int:
+        # i di '`' pembuka template literal JS: isi diblanko seperti
+        # string biasa, tetapi interpolasi ${...} adalah KODE dan tetap
+        # disalin lewat scan_template (issue #1828). Tanpa ini ';' atau
+        # '(' di dalam template (mis. `<b>;</b>`) tetap terlihat oleh
+        # pemindai rentang dan memutus pernyataan innerHTML, sehingga
+        # sumber XSS sesudah template lolos. Escape \x diblanko
+        # berpasangan agar \` tidak dianggap penutup.
+        i += 1
+        while i < n:
+            char = text[i]
+            if char == "`":
+                return i + 1
+            if char == "\\":
+                blank(i, min(i + 2, n))
+                i += 2
+                continue
+            if char == "$" and i + 1 < n and text[i + 1] == "{":
+                i = scan_template(i + 2)
+                continue
+            blank(i, i + 1)
+            i += 1
+        return i
+
     def scan_template(i: int) -> int:
         # i tepat sesudah '${': ekspresi kode disalin apa adanya sampai '}'
         # penyeimbang; literal di dalamnya diblanko lewat scan_literal.
@@ -747,7 +773,7 @@ def blank_literals(text: str) -> str:
             elif char == "}":
                 depth -= 1
                 i += 1
-            elif char in "\"'":
+            elif char in "\"'`":
                 i = scan_literal(i)
             else:
                 i += 1
@@ -783,6 +809,8 @@ def blank_literals(text: str) -> str:
         return i
 
     def scan_literal(i: int) -> int:
+        if text[i] == "`":
+            return scan_template_literal(i)
         if text[i] == "'":
             end = char_literal_end(i)
             if end is None:
@@ -818,7 +846,7 @@ def blank_literals(text: str) -> str:
 
     i = 0
     while i < n:
-        if text[i] in "\"'":
+        if text[i] in "\"'`":
             i = scan_literal(i)
         elif text.startswith("//", i):
             i = scan_line_comment(i)
@@ -857,8 +885,12 @@ def _pola_rentang_bersarang(kedalaman: int, batas: int = 300) -> str:
     '&nbsp;') tidak memutus rentang — blank_literals tidak membblanko
     string kutip-tunggal JS (di Kotlin/Java bentuk itu literal char),
     jadi tanpa atom ini rantai `innerHTML = '<b>&nbsp;</b>' + it.name`
-    tak pernah dinilai utuh. Alternatif tetap terpisah tegas menurut
-    karakter pertama (kurung buka / kutip / lainnya).
+    tak pernah dinilai utuh. Atom template literal backtick (issue
+    #1828) menutup kelas yang sama untuk JS modern: `...` utuh
+    (termasuk interpolasi ${...} di dalamnya) adalah satu atom,
+    sehingga ';' di dalam template tak memutus rentang pada teks yang
+    belum diblanko. Alternatif tetap terpisah tegas menurut
+    karakter pertama (kurung buka / kutip / backtick / lainnya).
     [batas] = panjang rentang maksimum; 300 bawaan, aturan dengan
     pernyataan panjang (dom_xss_source, #1708) menaikkannya sendiri.
     """
@@ -871,6 +903,7 @@ def _pola_rentang_bersarang(kedalaman: int, batas: int = 300) -> str:
         r"(?:" + pasangan
         + r"|'(?:[^'\\]|\\.)*'"
         + r'|"(?:[^"\\]|\\.)*"'
+        + r"|`(?:[^`\\]|\\.)*`"
         + r"|[^();'\"]){0," + str(batas) + r"}"
     )
 
@@ -1378,6 +1411,17 @@ def run_self_test() -> int:
             "el.innerHTML = '<b>&nbsp;</b>' + it.name;",
             'el.innerHTML = "<b>&amp;</b>" + item.name;',
         ],
+        Path("sample_xss_template.js"): [
+            # Template literal backtick (issue #1828): ';' di dalam
+            # template dulu tak diblanko dan tak dikenal atom rentang,
+            # sehingga rantai sesudahnya lolos. Baris 1-3 WAJIB
+            # menembak (gabung, +=, interpolasi ${}); baris 4
+            # (template statis tanpa sumber) wajib bersih.
+            "el.innerHTML = `<b>;</b>` + it.name;",
+            "el.innerHTML += `<b>;</b>` + it.name;",
+            "el.innerHTML = `<b>${it.name}</b>`;",
+            "el.innerHTML = `<b>;</b>statis`;",
+        ],
         Path("sample_blank_long.js"): [
             # window.open URL panjang (issue #1717): batas 200 dulu
             # membuat URL >200 karakter tanpa noopener lolos total.
@@ -1669,6 +1713,14 @@ def run_self_test() -> int:
         if item["rule_id"] == "dom_xss_source"
         and item["path"] == "sample_xss_entity.js"
     } == {1, 2}
+    # Template literal backtick (issue #1828): baris 1-3
+    # sample_xss_template.js wajib menembak; baris 4 (statis) bersih.
+    xss_template_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "dom_xss_source"
+        and item["path"] == "sample_xss_template.js"
+    } == {1, 2, 3}
     # Lubang laten (issue #1717): os.system/os.popen wajib menembak
     # shell_true; readText(charset)/readBytes wajib menembak
     # unbounded_read_text; window.open URL 500 karakter tanpa noopener
@@ -1852,9 +1904,9 @@ def run_self_test() -> int:
         and item["path"] == "sample_strparen.kt"
         for item in findings
     )
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not trust_all_hit or not trust_java_hit or not trust_safe_clean or not router_hit or not router_safe_clean:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not trust_all_hit or not trust_java_hit or not trust_safe_clean or not router_hit or not router_safe_clean:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
