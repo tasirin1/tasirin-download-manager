@@ -246,46 +246,29 @@ def check_unreleased_bullets(lines) -> str | None:
     adalah bullet dengan LEBIH DARI 3 rujukan issue BERBEDA —
     tanda entri menyatu yang tumbuh satu rujukan per commit. Hanya
     seksi [Unreleased] yang dinilai; riwayat rilis lama di luar
-    cakupan. Rujukan penutup dihitung dari KEDUA gaya tulis berkas
-    ini (issue #1747): "(issue #N)" di mana pun, dan "#N" telanjang
-    di dalam kelompok kurung yang isinya MURNI daftar rujukan
-    (hanya angka, #, koma, garis miring, dan kata "issue") — bentuk
-    tempat bullet menyatu menumpuk rujukannya, baik "(#101, #102)"
-    maupun "(#101) (#102)". Kelompok kurung berprosa adalah narasi
-    (mis. "(perbaikan #853/#856 hanya menular ke About; #524/#300
-    hanya ke Settings)" pada entri #1476) dan rujukan naratif di
-    luar kurung (entri #1483 menyebut #812/#1042/#1459 di tengah
-    kalimat) BUKAN rujukan penutup: menghitungnya menggagalkan
-    entri sah yang sudah ada. Lookahead (?![0-9A-Fa-f]) menjaga
-    hex warna (#55F57C00 dsb., lazim di bullet UI) tak ikut
-    terhitung: deret angka yang disambung huruf hex adalah token
-    warna, bukan rujukan. Dua gaya lolos lain ditutup issue #1775:
-    kata "issue" kini tak peka huruf dan spasi sesudahnya opsional
-    ("Issue #N", "issue#N"), dan daftar rujukan TELANJANG di EKOR
-    bullet (deret #N berpemisah koma/titik-koma/spasi, >= 2, tepat
-    di akhir baris) ikut dihitung — bullet menyatu bisa menumpuk
-    rujukannya di sana tanpa kurung sama sekali. Ekor dibatasi
-    ketat (harus menempel di akhir baris) agar rujukan naratif di
-    tengah kalimat tetap tak terhitung."""
+    cakupan. SEMUA rujukan #N BERBEDA di seluruh teks bullet
+    dihitung (issue #1815), konektor dan posisi apa pun — gaya
+    hitung lama (#1747/#1775: hanya "(issue #N)", daftar murni di
+    dalam kurung, dan deret telanjang di ekor) menyisakan celah
+    yang terbukti: penumpuk cukup menyambung rujukannya dengan
+    kata "dan" — di dalam kurung maupun di ekor — agar tak satu
+    pun gaya lama cocok dan bullet menyatu lolos. Konsekuensi
+    yang diterima sadar: rujukan naratif di bullet BARU kini ikut
+    mengonsumsi ambang 3, jadi bullet baru wajib hemat menyebut
+    nomor issue (riwayat rilis lama tak dinilai ulang — entri
+    #1476/#1483 dan sejenisnya berada di seksi versi). Lookahead
+    (?![0-9A-Fa-f]) tetap menjaga hex warna (#55F57C00 dsb.,
+    lazim di bullet UI) tak ikut terhitung: deret angka yang
+    disambung huruf hex adalah token warna, bukan rujukan."""
     in_unreleased = False
     for lineno, line in enumerate(lines, 1):
         if line.startswith("## "):
             in_unreleased = line.strip() == "## [Unreleased]"
             continue
         if in_unreleased and line.startswith("- "):
-            refs = set(re.findall(r"(?i)issue\s*#(\d+)(?![0-9A-Fa-f])", line))
-            for group in re.findall(r"\(([^()]*)\)", line):
-                sisa = group.strip().lower().replace("issue", "")
-                if sisa and all(c in "0123456789#,;/+ \t" for c in sisa):
-                    refs.update(re.findall(r"#(\d+)(?![0-9A-Fa-f])", group))
-            tail = re.search(
-                r"((?:#\d+(?![0-9A-Fa-f])[\s,;]+)*#\d+(?![0-9A-Fa-f]))"
-                r"\s*\.?\s*$", line)
-            if tail:
-                tail_refs = re.findall(r"#(\d+)(?![0-9A-Fa-f])",
-                                       tail.group(1))
-                if len(tail_refs) >= 2:
-                    refs.update(tail_refs)
+            # Semua rujukan berbeda di seluruh bullet (issue #1815);
+            # tak ada lagi pembuangan grup kurung atau syarat posisi.
+            refs = set(re.findall(r"#(\d+)(?![0-9A-Fa-f])", line))
             if len(refs) > 3:
                 return ("bullet [Unreleased] baris " + str(lineno) +
                         " memuat " + str(len(refs)) + " rujukan issue "
