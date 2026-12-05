@@ -1151,8 +1151,21 @@ def cek_aturan_repo(gagal, berubah):
     for path in berubah:
         rendah = path.lower()
         nama = rendah.rsplit("/", 1)[-1]
-        if rendah.endswith((".apk", ".aab", ".dex", ".jks", ".keystore",
-                            ".p12", ".pfx", ".zip")) or nama == "keystore":
+        # Sufiks cadangan bernomor/bertanggal (issue #1832, selaras
+        # rantai sufiks cek-cepat): kupas segmen cadangan dari ujung
+        # nama sebelum menilai ekstensi/stem — `rilis.jks.bak2` dan
+        # `keystore.2024` sama terlarangnya dengan bentuk polosnya.
+        inti = nama
+        while True:
+            m = re.search(
+                r"\.(?:bak|old|tmp|backup|orig|save|swp|~)[0-9]*$|\.[0-9]+$",
+                inti,
+            )
+            if not m:
+                break
+            inti = inti[: m.start()]
+        if inti.endswith((".apk", ".aab", ".dex", ".jks", ".keystore",
+                          ".p12", ".pfx", ".zip")) or inti == "keystore":
             # Daftar diselaraskan dengan cek-cepat (#332): versi lama
             # tak mengenal .p12/.pfx/.zip dan basename keystore polos.
             gagal.append("Berkas terlarang masuk repo: " + path)
