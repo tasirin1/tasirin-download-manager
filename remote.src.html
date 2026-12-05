@@ -6705,9 +6705,21 @@ mmVideo.addEventListener('error', function () {
   // muncul padahal pengguna hanya menutup pemutar).
   if (!mediaModal.classList.contains('open')) return;
   if (!mmVideo.getAttribute('src') && !mmVideo.currentSrc) return;
-  mmSpinner.classList.add('hidden');
-  mmShowToast('Failed to load video \u2014 format may not be supported on this device', 2600);
-  mmShowCtrl();
+  // Validasi tunda (issue #1798): error juga bisa tiba TERLAMBAT
+  // dari sumber LAMA sesudah openMedia mengganti src ke video
+  // berikutnya — toast seketika menuduh video baru yang sebenarnya
+  // memuat dengan baik. Catat sumber saat error, tunggu 300 ms,
+  // lalu toast hanya bila sumber tak berubah, modal masih terbuka,
+  // dan elemen masih dalam keadaan error.
+  const srcSaatError = mmVideo.currentSrc;
+  setTimeout(function () {
+    if (!mediaModal.classList.contains('open')) return;
+    if (mmVideo.currentSrc !== srcSaatError) return;
+    if (!mmVideo.error) return;
+    mmSpinner.classList.add('hidden');
+    mmShowToast('Failed to load video \u2014 format may not be supported on this device', 2600);
+    mmShowCtrl();
+  }, 300);
 });
 mmVideo.addEventListener('pause', function () {
   mmPlayBtn.innerHTML = ICONS.play;

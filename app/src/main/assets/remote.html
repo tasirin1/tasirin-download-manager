@@ -3719,9 +3719,15 @@ mmVideo.addEventListener('volumechange', mmSyncVol);
 mmVideo.addEventListener('error', function () {
 if (!mediaModal.classList.contains('open')) return;
 if (!mmVideo.getAttribute('src') && !mmVideo.currentSrc) return;
+const srcSaatError = mmVideo.currentSrc;
+setTimeout(function () {
+if (!mediaModal.classList.contains('open')) return;
+if (mmVideo.currentSrc !== srcSaatError) return;
+if (!mmVideo.error) return;
 mmSpinner.classList.add('hidden');
 mmShowToast('Failed to load video \u2014 format may not be supported on this device', 2600);
 mmShowCtrl();
+}, 300);
 });
 mmVideo.addEventListener('pause', function () {
 mmPlayBtn.innerHTML = ICONS.play;
