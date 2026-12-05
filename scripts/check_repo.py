@@ -514,6 +514,24 @@ def tool_syntax() -> Result:
                 "tools/pasang-hook.sh: " +
                 (proc.stderr or proc.stdout).strip()
             )
+        # Semua berkas .githooks/* ikut diperiksa (issue #1820): hook
+        # itulah yang benar-benar berjalan di mesin pengembang, tetapi
+        # dulu hanya pemasangnya yang di-bash -n — hook rusak lolos
+        # "SEMUA SEHAT" dan baru ketahuan saat git menolaknya jalan.
+        hooks_dir = ROOT / ".githooks"
+        if hooks_dir.is_dir():
+            for hook in sorted(hooks_dir.iterdir()):
+                if not hook.is_file():
+                    continue
+                proc = subprocess.run(
+                    ["bash", "-n", str(hook)],
+                    capture_output=True, text=True,
+                )
+                if proc.returncode != 0:
+                    problems.append(
+                        f".githooks/{hook.name}: " +
+                        (proc.stderr or proc.stdout).strip()
+                    )
     else:
         problems.append("bash tak tersedia untuk memeriksa tools/pasang-hook.sh")
     # Parse YAML seluruh .github (issue #1083): workflow + dependabot
@@ -536,7 +554,7 @@ def tool_syntax() -> Result:
                 problems.append(f"{rel}: YAML tak ter-parse: {exc}")
     except ImportError:
         problems.append("modul yaml tak tersedia untuk validasi YAML .github")
-    detail = ("jacoco_summary.py + check_changelog.py + pasang-hook.sh + YAML .github valid."
+    detail = ("jacoco_summary.py + check_changelog.py + pasang-hook.sh + hook .githooks + YAML .github valid."
               if not problems else "; ".join(problems))
     return Result("sintaks perkakas", not problems,
                   time.monotonic() - started, detail)
