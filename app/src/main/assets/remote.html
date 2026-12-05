@@ -3385,6 +3385,10 @@ document.activeElement.blur();
 document.body.style.overflow = 'hidden';
 }
 function renderRelated(current) {
+const oldImgs = mmRelated.querySelectorAll('img');
+for (let i = 0; i < oldImgs.length; i++) {
+if (window._thumbRelease) window._thumbRelease(oldImgs[i]);
+}
 mmRelated.innerHTML = '';
 const idx = mmTokenIdx(mmVideoList, current.token);
 let others = [];
@@ -3410,7 +3414,7 @@ const thumb = API + '/api/thumb?token=' + encodeURIComponent(v.token);
 const media = API + '/api/media?token=' + encodeURIComponent(v.token);
 row.innerHTML =
 '<span class="mm-rel-thumb">' +
-'<img loading="lazy" src="' + thumb + '" alt="' + escapeHtml(v.name) + '" onerror="this.classList.add(\'thumb-broken\');this.removeAttribute(\'src\');">' +
+'<img loading="lazy" decoding="async" data-thumb="' + thumb + '" alt="' + escapeHtml(v.name) + '" onerror="this.classList.add(\'thumb-broken\');this.removeAttribute(\'src\');">' +
 '<span class="mm-rel-play">&#9654;</span>' +
 '</span>' +
 '<span class="mm-rel-info">' +
@@ -3421,6 +3425,12 @@ row.addEventListener('click', function () {
 openMedia(v, media, mmVideoList);
 });
 mmRelated.appendChild(row);
+const rimg = row.querySelector('img');
+if (rimg) {
+if (window._thumbObserve) _thumbObserve(rimg);
+else if (window._thumbQueue) _thumbQueue(rimg, rimg.dataset.thumb);
+else rimg.src = rimg.dataset.thumb;
+}
 }
 }
 mmPlayBtn.innerHTML = ICONS.play;

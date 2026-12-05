@@ -6321,6 +6321,13 @@ function openMedia(it, src, playlist) {
 }
 
 function renderRelated(current) {
+  // Lepas thumbnail terkait lama dari antrean/observer (pola #608,
+  // issue #1754) sebelum dibuang: img yang tercabut di tengah muat
+  // bisa membocorkan slot muat selamanya bila tak dilepas eksplisit.
+  const oldImgs = mmRelated.querySelectorAll('img');
+  for (let i = 0; i < oldImgs.length; i++) {
+    if (window._thumbRelease) window._thumbRelease(oldImgs[i]);
+  }
   mmRelated.innerHTML = '';
   const idx = mmTokenIdx(mmVideoList, current.token);
   let others = [];
@@ -6346,7 +6353,7 @@ function renderRelated(current) {
     const media = API + '/api/media?token=' + encodeURIComponent(v.token);
     row.innerHTML =
       '<span class="mm-rel-thumb">' +
-        '<img loading="lazy" src="' + thumb + '" alt="' + escapeHtml(v.name) + '" onerror="this.classList.add(\'thumb-broken\');this.removeAttribute(\'src\');">' +
+        '<img loading="lazy" decoding="async" data-thumb="' + thumb + '" alt="' + escapeHtml(v.name) + '" onerror="this.classList.add(\'thumb-broken\');this.removeAttribute(\'src\');">' +
         '<span class="mm-rel-play">&#9654;</span>' +
       '</span>' +
       '<span class="mm-rel-info">' +
@@ -6357,6 +6364,16 @@ function renderRelated(current) {
       openMedia(v, media, mmVideoList);
     });
     mmRelated.appendChild(row);
+    // Thumbnail terkait wajib lewat antrean pembatas yang sama
+    // seperti sel galeri (issue #1754): src langsung di innerHTML
+    // menembakkan sampai 8 request thumb serentak tiap modal dibuka,
+    // padahal komentar pembatas menyebut server kewalahan di 10.
+    const rimg = row.querySelector('img');
+    if (rimg) {
+      if (window._thumbObserve) _thumbObserve(rimg);
+      else if (window._thumbQueue) _thumbQueue(rimg, rimg.dataset.thumb);
+      else rimg.src = rimg.dataset.thumb;
+    }
   }
 }
 
