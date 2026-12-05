@@ -2498,8 +2498,17 @@ class DownloadEngine(appContext: Context) {
             // mengirim ETag — byte lama lalu terpakai buta terhadap
             // resource mirror. Buang state parsial di tempat, persis
             // efek invalidateChangedResume.
-            fileSaver.partialFiles(item).forEach { runCatching { it.delete() } }
-            clearSegProgress(id)
+            // Penjaga status segar (issue #1823, pola #1769): penghapusan
+            // ini destruktif dan tak bisa dibatalkan, jadi hanya berjalan
+            // bila status SEGAR item masih bisa ditimpa kegagalan. Bila
+            // pause/cancel sudah menang balapan, transform pindah-mirror
+            // di bawah pun batal — menghapus part di sini akan membuang
+            // byte unduhan yang itemnya ternyata bertahan terjedakan.
+            val freshForMirror = _items.value.find { it.id == id }
+            if (freshForMirror != null && isFailureOverwritableState(freshForMirror.state)) {
+                fileSaver.partialFiles(item).forEach { runCatching { it.delete() } }
+                clearSegProgress(id)
+            }
             // Simpan hitungan attempt ke peta persisten SEBELUM pindah
             // (issue #1760): cabang ini sebelumnya hanya menulis tampilan
             // retryCount ke item, sehingga attempt berikutnya membaca
