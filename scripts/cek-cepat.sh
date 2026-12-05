@@ -49,11 +49,17 @@ fi
 # dsb. tetap berkas yang sama isinya — pola dulu menuntut ekstensi
 # persis di akhir nama sehingga `id_rsa.old` / `rilis.jks.bak` lolos.
 # kunci privat berkedok `.pem` di sana tetap tertangkap backstop isi.
+# Perluasan (issue #1808): ekstensi `.der` (kunci/sertifikat DER —
+# biner tanpa header, backstop isi buta padanya) ikut dilarang,
+# sufiks cadangan boleh BERULANG (`id_rsa.bak.old` lolos dari pola
+# satu-sufiks #1792), dan `keystore.properties` (stem keystore +
+# .properties, format lazim password signing plaintext) tertangkap
+# lewat cabang keystore.
 tmp_terlacak=$(mktemp) || { echo "GAGAL: mktemp gagal membuat berkas temp (periksa TMPDIR) — pindai berkas terlarang tak bisa menilai (fail-closed)"; exit 1; }
 if ! git ls-files -z > "$tmp_terlacak" 2>/dev/null; then
   echo "GAGAL: git ls-files gagal — pindai berkas terlarang tak bisa menilai (fail-closed)"; gagal=1;
-elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|p12|pfx|pem|key|kdbx)($|\.(bak|old|tmp|backup|orig|save|swp|~)$)|(^|/)keystore($|\.(bak|old|tmp|backup|orig|save|swp|~)$)|(^|/)[^/]*keystore[^/]*\.b64$|\.env($|\.)|(^|/)\.envrc$|(^|/)id_(rsa|dsa|ecdsa|ed25519)($|\.(bak|old|tmp|backup|orig|save|swp|~)$)' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$' | grep -q .; then
-  echo "GAGAL: binary/APK/zip/secret terlacak di repo (jks|keystore|p12|pfx|pem|key|kdbx|id_rsa|.env|.envrc dilarang)"; gagal=1;
+elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|p12|pfx|pem|key|kdbx|der)($|(\.(bak|old|tmp|backup|orig|save|swp|~))+$)|(^|/)keystore($|(\.(bak|old|tmp|backup|orig|save|swp|~))+$|\.properties$)|(^|/)[^/]*keystore[^/]*\.b64$|\.env($|\.)|(^|/)\.envrc$|(^|/)id_(rsa|dsa|ecdsa|ed25519)($|(\.(bak|old|tmp|backup|orig|save|swp|~))+$)' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$' | grep -q .; then
+  echo "GAGAL: binary/APK/zip/secret terlacak di repo (jks|keystore|p12|pfx|pem|key|kdbx|der|id_rsa|.env|.envrc dilarang)"; gagal=1;
 fi
 rm -f "$tmp_terlacak"
 # 3. Struktur heading README Indonesia vs Inggris wajib sinkron.
