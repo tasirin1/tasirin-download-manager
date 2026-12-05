@@ -256,6 +256,26 @@ class DownloadItemCodecTest {
         assertEquals(12345L, kept.addedAt)
     }
 
+    @Test
+    fun `decode - finishedAt speedLimitKbps retryCount negatif dijepit ke nol`() {
+        // Issue #1752: blob korup/hand-edit bisa memuat negatif pada
+        // tiga field ini; nilai sah (termasuk 0) dipertahankan.
+        val neg = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED",""" +
+                """"finishedAt":-99,"speedLimitKbps":-5,"retryCount":-2}]"""
+        )[0]
+        assertEquals(0L, neg.finishedAt)
+        assertEquals(0, neg.speedLimitKbps)
+        assertEquals(0, neg.retryCount)
+        val kept = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED",""" +
+                """"finishedAt":777,"speedLimitKbps":250,"retryCount":3}]"""
+        )[0]
+        assertEquals(777L, kept.finishedAt)
+        assertEquals(250, kept.speedLimitKbps)
+        assertEquals(3, kept.retryCount)
+    }
+
     private fun decodeSegments(segmentsJson: String): List<DownloadSegment> {
         val raw = """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED",""" +
             """"bytesDownloaded":0,"totalBytes":200,"segments":$segmentsJson}]"""
