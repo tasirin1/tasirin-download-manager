@@ -47,18 +47,107 @@ class FileSaver(context: Context) {
         val fellBack: Boolean = false
     )
 
-    fun partialFile(fileName: String, segment: Int? = null): File {
+    /** Nama berkas partial untuk [fileName] (+ segmen): sumber tunggal
+     *  bentuk nama "<nama>.part" / "<nama>.part.<idx>". */
+    private fun partialName(fileName: String, segment: Int? = null): String {
         val cleanName = FileNames.safe(fileName)
         val suffix = if (segment != null) ".part.$segment" else ".part"
-        return File(downloadDir, "$cleanName$suffix")
+        return "$cleanName$suffix"
+    }
+
+    /** Partial INTERNAL untuk berkas bernama [fileName]: dipakai temp
+     *  scratch jalur adaptif (video/audio/muxed) yang memang selalu
+     *  internal — BUKAN partial unduhan item. Partial unduhan memakai
+     *  [partialFile] sadar-item di bawah. */
+    fun partialFile(fileName: String, segment: Int? = null): File =
+        File(downloadDir, partialName(fileName, segment))
+
+    /** Folder partial unduhan [item] (perintah owner 2026-12-05):
+     *  folder tujuan item bila tujuannya berakhir sebagai berkas polos
+     *  di folder ber-path asli (lihat partialFolderFor); internal untuk
+     *  tujuan SAF/MediaStore/internal. Lengket per item: .part internal
+     *  yang sudah ada tetap dipakai sampai item selesai/dihapus bila
+     *  .part di folder tujuan belum ada — resume unduhan warisan tak
+     *  putus dan byte lama tak dipindah/digandakan. Folder tujuan yang
+     *  tak bisa dipakai tulis jatuh ke internal agar unduhan tetap
+     *  jalan; publish di garis finis tetap penentu tujuan akhir dan
+     *  menangani partial lintas direktori. */
+    fun partialDir(item: DownloadItem): File = resolvePartialDir(item, create = true)
+
+    /** Varian baca-saja [partialDir]: tanpa membuat folder dan tanpa
+     *  menilai bisa-tulis — untuk sapuan yatim dan statistik ruang,
+     *  yang tak boleh menimbulkan efek samping di folder pengguna. */
+    private fun partialDirReadOnly(item: DownloadItem): File =
+        resolvePartialDir(item, create = false)
+
+    private fun resolvePartialDir(item: DownloadItem, create: Boolean): File {
+        val destPath = partialFolderFor(
+            folderPath = item.folderPath,
+            destination = item.destination,
+            customFolderConfigured = customFolderUri() != null,
+            textFolder = StoragePrefs.getTextFolder(appContext),
+            sdkInt = Build.VERSION.SDK_INT,
+            publicDownloadDir = publicDownloadDirPath()
+        ) ?: return downloadDir
+        val destDir = File(destPath)
+        if (create) {
+            if (!destDir.isDirectory) runCatching { destDir.mkdirs() }
+            if (!destDir.isDirectory || !destDir.canWrite()) return downloadDir
+        }
+        val name = FileNames.safe(item.fileName)
+        val resolved = resolvePartialFolder(
+            destFolder = destDir.absolutePath,
+            destUnifiedExists = File(destDir, "$name.part").exists(),
+            internalUnifiedExists = File(downloadDir, "$name.part").exists()
+        )
+        return resolved?.let { File(it) } ?: downloadDir
+    }
+
+    @Suppress("DEPRECATION")
+    private fun publicDownloadDirPath(): String =
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+
+    /** Partial unduhan milik [item] di folder hasil [partialDir]. Bila
+     *  foldernya di luar internal, kepemilikan berkas dicatat sebagai
+     *  klaim staging eksternal (pola #1682) agar sapuan folder luar dan
+     *  penghapusan item hanya menyentuh .part milik aplikasi ini —
+     *  berkas .part asing senama di folder pengguna tak pernah tercatat. */
+    fun partialFile(item: DownloadItem, segment: Int? = null): File =
+        partialFile(item, item.fileName, segment)
+
+    fun partialFile(item: DownloadItem, fileName: String, segment: Int? = null): File {
+        val dir = partialDir(item)
+        val file = File(dir, partialName(fileName, segment))
+        if (dir != downloadDir) {
+            StoragePrefs.noteExternalStagingClaim(appContext, file.absolutePath)
+        }
+        return file
     }
 
     fun partialFiles(item: DownloadItem): List<File> {
         // Basis .part selalu ikut: item segmen yang jatuh ke single-stream
         // (fallback saat Range ditolak) menulis ke .part tanpa sufiks — tanpa
         // ini deleteFiles menyisakan yatim sampai sapuan orphan 2 jam.
-        val files = mutableListOf(partialFile(item.fileName))
-        item.segments.forEach { files.add(partialFile(item.fileName, it.index)) }
+        val names = buildList {
+            add(partialName(item.fileName))
+            item.segments.forEach { add(partialName(item.fileName, it.index)) }
+        }
+        // Salinan internal selalu ikut: downloadDir privat aplikasi, jadi
+        // berkas senama di sana pasti milik aplikasi (termasuk .part
+        // lengket warisan pra-fitur folder tujuan).
+        val files = names.mapTo(mutableListOf()) { File(downloadDir, it) }
+        val dir = partialDirReadOnly(item)
+        if (dir != downloadDir) {
+            // Folder luar milik pengguna: hanya .part yang klaimnya
+            // tercatat sebagai milik aplikasi yang boleh dihapus
+            // (pola #1682) — .part asing senama tak pernah tercatat.
+            val claims = StoragePrefs.externalStagingClaimEntries(appContext)
+                .map(::stagingClaimKey).toSet()
+            names.forEach { name ->
+                val f = File(dir, name)
+                if (f.absolutePath in claims) files.add(f)
+            }
+        }
         return files
     }
 
@@ -847,7 +936,7 @@ class FileSaver(context: Context) {
         StatFs(downloadDir.absolutePath).availableBytes
     }.getOrNull()
 
-    /** Memo ruang bebas downloadDir untuk PENJAGA RUANG BERJALAN saja
+    /** Memo ruang bebas untuk PENJAGA RUANG BERJALAN saja
      *  (issue #1458): penjaga di loop segmen + single-stream menilai
      *  ruang 1x/detik PER SEGMEN (hingga 8x/detik per item) atas path
      *  yang sama, jadi vonis dalam jendela ±1 detik boleh dipakai
@@ -856,19 +945,37 @@ class FileSaver(context: Context) {
      *  attempt, freeSpaceBytesFor upload, StorageCleanup) wajib tetap
      *  segar. Kegagalan StatFs (null) TIDAK di-memo — tick berikutnya
      *  mencoba lagi, persis perilaku lama. Jam monoton (nanoTime) agar
-     *  perubahan jam dinding tak memperpanjang umur memo. */
-    @Volatile
-    private var freeBytesMemo: Pair<Long, Long>? = null
+     *  perubahan jam dinding tak memperpanjang umur memo. Memo kini
+     *  per-direktori (fitur .part folder tujuan): item yang partial-nya
+     *  di volume lain tak boleh berbagi vonis dengan volume internal. */
+    private val freeBytesMemo =
+        java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
 
-    fun freeBytesOrNullMemoized(): Long? {
+    fun freeBytesOrNullMemoized(): Long? = freeBytesOrNullMemoized(downloadDir)
+
+    fun freeBytesOrNullMemoized(dir: File): Long? {
+        val key = dir.absolutePath
         val nowMs = System.nanoTime() / 1_000_000
-        freeBytesMemo?.let { (value, at) ->
+        freeBytesMemo[key]?.let { (value, at) ->
             if (freeBytesMemoFresh(nowMs - at)) return value
         }
-        val value = freeBytesOrNull() ?: return null
-        freeBytesMemo = value to nowMs
+        val value = runCatching { StatFs(key).availableBytes }.getOrNull() ?: return null
+        freeBytesMemo[key] = value to nowMs
         return value
     }
+
+    /** Ruang bebas volume partial [item], gagal-tertutup (0) — untuk
+     *  gerbang awal attempt (pola freeBytes pra-terbang). */
+    fun partialFreeBytes(item: DownloadItem): Long =
+        runCatching { StatFs(partialDirReadOnly(item).absolutePath).availableBytes }
+            .getOrDefault(0L)
+
+    /** Ruang bebas volume partial [item], null bila tak terbaca, memo
+     *  ±1 detik — untuk penjaga ruang berjalan (pola #781/#810/#1458):
+     *  sejak .part bisa hidup di folder tujuan, volume yang dinilai
+     *  adalah volume folder partial item itu, bukan selalu internal. */
+    fun partialFreeBytesOrNullMemoized(item: DownloadItem): Long? =
+        freeBytesOrNullMemoized(partialDirReadOnly(item))
 
     /** Ruang bebas minimum di semua volume tujuan, atau null bila
      *  SEMUA volume gagal dibaca (issue #1683). Null ini penting:
@@ -885,6 +992,15 @@ class FileSaver(context: Context) {
         // (semua download ditolak palsu): abaikan volume yang gagal dibaca.
         runCatching { StatFs(appContext.cacheDir.absolutePath).availableBytes }
             .getOrNull()?.let { free = minFreeBytes(free, it) }
+        // Di API <29 folder Download publik adalah folder partial +
+        // terbit untuk tujuan "download"/kaskade (di API 29+ keduanya
+        // MediaStore/internal): volumenya wajib ikut dinilai, kalau
+        // tidak penjaga ruang menilai volume internal untuk byte yang
+        // mendarat di penyimpanan bersama (fitur .part folder tujuan).
+        if (Build.VERSION.SDK_INT < 29) {
+            runCatching { StatFs(publicDownloadDirPath()).availableBytes }
+                .getOrNull()?.let { free = minFreeBytes(free, it) }
+        }
         val textFolder = StoragePrefs.getTextFolder(appContext)
         if (textFolder != null) {
             val dir = File(textFolder)
@@ -1009,6 +1125,21 @@ class FileSaver(context: Context) {
             // tercatat. Batas yang disadari: folder tujuan yang tak
             // lagi dirujuk item mana pun dan bukan salah satu dari dua
             // tujuan bawaan tetap tak terjangkau.
+            // Path partial item TERDAFTAR di folder tujuannya (fitur
+            // .part folder tujuan): partial milik item yang masih ada
+            // di daftar bukan yatim walau klaimnya sudah tua — cermin
+            // perlindungan nama pada sapuan internal di atas, tetapi
+            // berbentuk path karena sapuan folder luar menilai berkas
+            // di direktorinya masing-masing.
+            val protectedPaths = buildSet {
+                items.forEach { item ->
+                    val dir = partialDirReadOnly(item)
+                    add(File(dir, partialName(item.fileName)).absolutePath)
+                    item.segments.forEach { seg ->
+                        add(File(dir, partialName(item.fileName, seg.index)).absolutePath)
+                    }
+                }
+            }
             val recordedStaging = StoragePrefs.externalStagingClaimEntries(appContext)
                 .map(::stagingClaimKey).toSet()
             val sweepDirs = mutableSetOf<File>()
@@ -1120,6 +1251,10 @@ class FileSaver(context: Context) {
                 ) return@forEach
                 runCatching { dir.listFiles() }.getOrNull()?.forEach { f ->
                     if (!f.isFile) return@forEach
+                    // Partial item terdaftar di folder tujuannya bukan
+                    // yatim (fitur .part folder tujuan) — lihat
+                    // protectedPaths di atas.
+                    if (f.absolutePath in protectedPaths) return@forEach
                     val age = System.currentTimeMillis() - f.lastModified()
                     if (!shouldSweepExternalStaging(f.absolutePath, recordedStaging, age)) return@forEach
                     runCatching {
@@ -2046,6 +2181,58 @@ internal fun openNoFollowOutput(target: File): OutputStream {
         )
     }
     return FileOutputStream(fd)
+}
+
+/** Folder yang menampung .part unduhan menurut representasi tujuannya
+ *  (murni): mengembalikan path absolut folder tujuan, atau null bila
+ *  .part tetap di folder internal aplikasi. Mencerminkan cabang
+ *  publish()/publishToPath() yang berakhir sebagai berkas polos:
+ *  - [folderPath] terisi: bentuk `f:`/polos absolut -> foldernya;
+ *    `m:` (MediaStore), path relatif, dan `content://` -> null.
+ *  - destination "internal" -> null; "download" -> folder Download
+ *    publik di API <29, MediaStore (null) di API 29+.
+ *  - selain itu kaskade publish(): folder kustom SAF terkonfigurasi
+ *    -> null (SAF tak ber-path asli); folder teks terisi -> foldernya;
+ *    sisanya seperti "download".
+ *  Nilai harapan dibuktikan port Python 1:1
+ *  (fitur-part-folder-tujuan-20261205/port-resolver.py). */
+internal fun partialFolderFor(
+    folderPath: String,
+    destination: String,
+    customFolderConfigured: Boolean,
+    textFolder: String?,
+    sdkInt: Int,
+    publicDownloadDir: String
+): String? {
+    if (folderPath.isNotBlank()) {
+        val dir = dirForFolderPath(folderPath) ?: return null
+        return if (dir.isAbsolute) dir.path else null
+    }
+    if (destination == "internal") return null
+    if (destination == "download") {
+        return if (sdkInt >= 29) null else publicDownloadDir
+    }
+    if (customFolderConfigured) return null
+    val text = textFolder?.trim().orEmpty()
+    if (text.isNotEmpty()) {
+        val dir = File(text)
+        return if (dir.isAbsolute) dir.path else null
+    }
+    return if (sdkInt >= 29) null else publicDownloadDir
+}
+
+/** Vonis lengket warisan untuk lokasi .part (murni): folder tujuan
+ *  dipakai, KECUALI .part di sana belum ada sementara .part internal
+ *  ada — item warisan tetap di internal sampai selesai/dihapus agar
+ *  resume tak putus dan byte lama tak disalin/digandakan. Nilai
+ *  harapan dibuktikan port Python yang sama dengan partialFolderFor. */
+internal fun resolvePartialFolder(
+    destFolder: String?,
+    destUnifiedExists: Boolean,
+    internalUnifiedExists: Boolean
+): String? {
+    if (destFolder == null) return null
+    return if (!destUnifiedExists && internalUnifiedExists) null else destFolder
 }
 
 /** folderPath item -> direktori File persisnya: prefiks `f:` dibuang,
