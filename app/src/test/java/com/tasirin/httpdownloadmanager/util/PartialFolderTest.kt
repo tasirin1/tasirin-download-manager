@@ -8,7 +8,7 @@ import org.junit.Test
  *  folder mana yang menampung partial unduhan menurut representasi
  *  tujuannya, dan vonis lengket warisan internal. Nilai harapan
  *  dibuktikan port Python 1:1
- *  (fitur-part-folder-tujuan-20261205/port-resolver.py, 29 kasus). */
+ *  (fitur-part-folder-tujuan-20261205/port-resolver.py, 45 kasus). */
 class PartialFolderTest {
 
     private val pub = "/storage/emulated/0/Download"
@@ -18,8 +18,9 @@ class PartialFolderTest {
         destination: String = "",
         custom: Boolean = false,
         text: String? = null,
-        sdk: Int = 35
-    ): String? = partialFolderFor(folderPath, destination, custom, text, sdk, pub)
+        sdk: Int = 35,
+        access: Boolean = false
+    ): String? = partialFolderFor(folderPath, destination, custom, text, sdk, access, pub)
 
     @Test
     fun `folderPath polos absolut selalu foldernya sendiri`() {
@@ -61,6 +62,20 @@ class PartialFolderTest {
     }
 
     @Test
+    fun `destination download ikut folder publik bila akses semua file aktif`() {
+        // Rumus murni: akses aktif -> folder publik di semua API.
+        // (Situs panggil tak pernah mengisi access=true di API 29:
+        // isExternalStorageManager baru ada di API 30 dan publish di
+        // API 29 tak punya jalur path-polos.)
+        assertEquals(pub, folder(destination = "download", sdk = 29, access = true))
+        assertEquals(pub, folder(destination = "download", sdk = 30, access = true))
+        assertNull(folder(destination = "download", sdk = 30))
+        assertEquals(pub, folder(destination = "download", sdk = 35, access = true))
+        assertEquals(pub, folder(destination = "download", sdk = 36, access = true))
+        assertNull(folder(destination = "download", sdk = 36))
+    }
+
+    @Test
     fun `kaskade mengikuti urutan publish`() {
         // Tanpa folder terkonfigurasi: seperti "download".
         assertEquals(pub, folder(sdk = 23))
@@ -78,6 +93,27 @@ class PartialFolderTest {
         assertEquals(pub, folder(text = "  ", sdk = 23))
         // Nilai destination tak dikenal diperlakukan kaskade, seperti publish().
         assertEquals(pub, folder(destination = "aneh", sdk = 23))
+    }
+
+    @Test
+    fun `kaskade jatuh-bawah ikut folder publik bila akses semua file aktif`() {
+        // Jatuh-bawah kaskade (tanpa SAF, tanpa folder teks) memakai
+        // rumus yang sama dengan destination "download".
+        assertEquals(pub, folder(sdk = 29, access = true))
+        assertEquals(pub, folder(sdk = 30, access = true))
+        assertNull(folder(sdk = 30))
+        assertEquals(pub, folder(sdk = 36, access = true))
+        assertNull(folder(sdk = 36))
+        assertEquals(pub, folder(destination = "aneh", sdk = 30, access = true))
+        // Akses tak mengubah cabang lain: MediaStore, internal, SAF
+        // terkonfigurasi, dan folder teks tetap seperti sebelumnya.
+        assertNull(folder(folderPath = "m:Download", sdk = 30, access = true))
+        assertNull(folder(destination = "internal", sdk = 36, access = true))
+        assertNull(folder(custom = true, sdk = 30, access = true))
+        assertEquals(
+            "/storage/emulated/0/Teks",
+            folder(text = "/storage/emulated/0/Teks", sdk = 35, access = true)
+        )
     }
 
     @Test

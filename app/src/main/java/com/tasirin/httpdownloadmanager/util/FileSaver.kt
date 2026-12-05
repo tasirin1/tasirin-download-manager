@@ -87,6 +87,7 @@ class FileSaver(context: Context) {
             customFolderConfigured = customFolderUri() != null,
             textFolder = StoragePrefs.getTextFolder(appContext),
             sdkInt = Build.VERSION.SDK_INT,
+            allFilesAccess = allFilesAccessGranted(),
             publicDownloadDir = publicDownloadDirPath()
         ) ?: return downloadDir
         val destDir = File(destPath)
@@ -106,6 +107,17 @@ class FileSaver(context: Context) {
     @Suppress("DEPRECATION")
     private fun publicDownloadDirPath(): String =
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+
+    /** "Akses semua file" (MANAGE_EXTERNAL_STORAGE) sudah diberikan
+     *  pengguna: hanya ada di API 30+, dinilai lewat
+     *  [Permissions.needsAllFilesAccess] agar jalur cek izinnya tunggal
+     *  — jangan menduplikasi cek isExternalStorageManager di sini.
+     *  API 29 selalu false: di sana publish Download publik selalu
+     *  lewat MediaStore dan manifest tak meminta
+     *  requestLegacyExternalStorage, jadi tak ada jalur path-polos
+     *  yang bisa dicerminkan resolver. */
+    private fun allFilesAccessGranted(): Boolean =
+        Build.VERSION.SDK_INT >= 30 && !Permissions.needsAllFilesAccess(appContext)
 
     /** Partial unduhan milik [item] di folder hasil [partialDir]. Bila
      *  foldernya di luar internal, kepemilikan berkas dicatat sebagai
@@ -2203,7 +2215,12 @@ internal fun openNoFollowOutput(target: File): OutputStream {
  *  - [folderPath] terisi: bentuk `f:`/polos absolut -> foldernya;
  *    `m:` (MediaStore), path relatif, dan `content://` -> null.
  *  - destination "internal" -> null; "download" -> folder Download
- *    publik di API <29, MediaStore (null) di API 29+.
+ *    publik bila API <29 ATAU [allFilesAccess] aktif (perintah owner
+ *    2026-12-05: di Android 10+ folder itu path asli sesudah pengguna
+ *    memberi "Akses semua file"), selain itu MediaStore (null).
+ *    Situs panggil hanya mengisi [allFilesAccess] di API 30+ —
+ *    isExternalStorageManager tak ada di API 29 dan publish di sana
+ *    tak punya jalur path-polos.
  *  - selain itu kaskade publish(): folder kustom SAF terkonfigurasi
  *    -> null (SAF tak ber-path asli); folder teks terisi -> foldernya;
  *    sisanya seperti "download".
@@ -2215,6 +2232,7 @@ internal fun partialFolderFor(
     customFolderConfigured: Boolean,
     textFolder: String?,
     sdkInt: Int,
+    allFilesAccess: Boolean,
     publicDownloadDir: String
 ): String? {
     if (folderPath.isNotBlank()) {
@@ -2223,7 +2241,7 @@ internal fun partialFolderFor(
     }
     if (destination == "internal") return null
     if (destination == "download") {
-        return if (sdkInt >= 29) null else publicDownloadDir
+        return if (sdkInt >= 29 && !allFilesAccess) null else publicDownloadDir
     }
     if (customFolderConfigured) return null
     val text = textFolder?.trim().orEmpty()
@@ -2231,7 +2249,7 @@ internal fun partialFolderFor(
         val dir = File(text)
         return if (dir.isAbsolute) dir.path else null
     }
-    return if (sdkInt >= 29) null else publicDownloadDir
+    return if (sdkInt >= 29 && !allFilesAccess) null else publicDownloadDir
 }
 
 /** Vonis lengket warisan untuk lokasi .part (murni): folder tujuan
