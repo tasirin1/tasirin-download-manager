@@ -90,6 +90,15 @@ class SettingsActivity : AppCompatActivity() {
     private var storagePathEdited = false
     private var updatingStorageInput = false
 
+    // Referensi spinner + kolom User-Agent untuk penyegaran
+    // onResume (issue #1840): diisi wireDownloadSettings, dan
+    // uaPresetValues menyalin nilai preset dari daftar lokal di
+    // sana agar pemetaan pref -> indeks spinner menilai dari
+    // sumber yang sama di wiring awal dan di penyegaran.
+    private var spinnerUserAgent: Spinner? = null
+    private var customUaInput: EditText? = null
+    private var uaPresetValues: List<String> = emptyList()
+
     // Bendera kotor kolom port (issue #1552, dipersempit #1654):
     // menyala HANYA sesudah pengguna mengetik di kolom port.
     // Spinner TIDAK menyalakannya — nilainya langsung tersimpan
@@ -1177,6 +1186,11 @@ class SettingsActivity : AppCompatActivity() {
         )
         val spinnerUA = findViewById<Spinner>(R.id.spinner_user_agent)
         val customUAInput = findViewById<EditText>(R.id.edit_user_agent)
+        // Simpan referensi + nilai preset untuk penyegaran onResume
+        // (issue #1840) — lihat refreshUserAgentFromPrefs.
+        spinnerUserAgent = spinnerUA
+        customUaInput = customUAInput
+        uaPresetValues = uaPresets.map { it.second }
         val uaLabels = uaPresets.map { it.first }
         setupSpinner(this, spinnerUA, uaLabels)
         val savedUA = StoragePrefs.getUserAgent(this)
@@ -1572,13 +1586,15 @@ class SettingsActivity : AppCompatActivity() {
      *  saveSettings membaca port dari kolom, jadi port basi akan
      *  ditulis balik + server di-restart. Hanya berjalan saat
      *  kolom port bersih: ketikan pengguna tak pernah ditimpa.
-     *  Spinner kecepatan dan User-Agent dikecualikan dari penyegaran
-     *  seleksi (daftar opsinya dibangun dinamis dari nilai saat
-     *  wiring dan UA punya kolom kustom pendamping), tetapi keduanya
-     *  menyimpan seketika berdasar pref segar sehingga tak bisa
-     *  menulis balik nilai basi — dan sejak #1654 keduanya (seperti
-     *  semua spinner) tak lagi menandai formEdited, supaya perubahan
-     *  spinner tak memblokir penyegaran kolom port. */
+     *  Spinner kecepatan dan User-Agent ikut disegarkan sejak
+     *  issue #1840: pengecualian lama berdalih keduanya menyimpan
+     *  seketika berdasar pref segar, tetapi TAMPILANnya tetap basi
+     *  sesudah perubahan dari remote — dan kolom UA kustom yang
+     *  basi bisa ditulis balik oleh watcher debounce begitu
+     *  pengguna mengetik, menimpa perubahan remote. Kecepatan
+     *  disegarkan lewat refreshSpinnerSelection (pola #1748, opsi
+     *  Custom dinamis tertangani); UA lewat refreshUserAgentFromPrefs
+     *  dengan penjaga fokus agar ketikan tak ditimpa. */
     private fun refreshFormFromPrefs() {
         if (formEdited) return
         refreshPortInput()
@@ -1606,6 +1622,35 @@ class SettingsActivity : AppCompatActivity() {
             binding.spinnerReadTimeout, intArrayOf(10, 15, 30, 60, 120),
             StoragePrefs.getReadTimeoutSec(this)
         ) { getString(R.string.settings_custom_seconds, it) }
+        refreshSpinnerSelection(
+            binding.spinnerSpeed, SpeedOptions.SPEED_KBPS, StoragePrefs.speedLimitKbps(this)
+        ) { getString(R.string.settings_speed_custom, it) }
+        refreshUserAgentFromPrefs()
+    }
+
+    /** Segarkan spinner + kolom User-Agent dari prefs (issue
+     *  #1840): pemetaan sama seperti wiring awal — UA tersimpan
+     *  yang tak cocok preset mana pun berarti Custom (pola #506).
+     *  Seleksi yang dipicu di sini berhenti di penjaga nilai-sama
+     *  listener untuk preset. Seluruh blok dilewati bila kolom
+     *  kustom sedang difokuskan: fokus berarti pengguna sedang
+     *  mengetik, dan menimpa teks/spinner di tengah ketikan akan
+     *  membuang ketikannya. Kolom hanya ditulis bila isinya memang
+     *  berbeda dari pref; setText yang lolos pun aman dari
+     *  tulis-balik basi karena watcher debounce berhenti di
+     *  penjaga nilai-sama #1117 (teks baru == pref). */
+    private fun refreshUserAgentFromPrefs() {
+        val spinner = spinnerUserAgent ?: return
+        val input = customUaInput ?: return
+        if (uaPresetValues.isEmpty() || input.hasFocus()) return
+        val savedUA = StoragePrefs.getUserAgent(this)
+        val idx = uaPresetValues.indexOf(savedUA)
+            .let { if (it >= 0) it else uaPresetValues.size - 1 }
+        spinner.setSelection(idx)
+        input.visibility = if (idx == uaPresetValues.size - 1) View.VISIBLE else View.GONE
+        if (input.text?.toString().orEmpty() != savedUA) {
+            input.setText(savedUA)
+        }
     }
 
     /** Pilih posisi nilai pada spinner berdaftar nilai + opsi Custom
