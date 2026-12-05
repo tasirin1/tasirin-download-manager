@@ -259,18 +259,33 @@ def check_unreleased_bullets(lines) -> str | None:
     entri sah yang sudah ada. Lookahead (?![0-9A-Fa-f]) menjaga
     hex warna (#55F57C00 dsb., lazim di bullet UI) tak ikut
     terhitung: deret angka yang disambung huruf hex adalah token
-    warna, bukan rujukan."""
+    warna, bukan rujukan. Dua gaya lolos lain ditutup issue #1775:
+    kata "issue" kini tak peka huruf dan spasi sesudahnya opsional
+    ("Issue #N", "issue#N"), dan daftar rujukan TELANJANG di EKOR
+    bullet (deret #N berpemisah koma/titik-koma/spasi, >= 2, tepat
+    di akhir baris) ikut dihitung — bullet menyatu bisa menumpuk
+    rujukannya di sana tanpa kurung sama sekali. Ekor dibatasi
+    ketat (harus menempel di akhir baris) agar rujukan naratif di
+    tengah kalimat tetap tak terhitung."""
     in_unreleased = False
     for lineno, line in enumerate(lines, 1):
         if line.startswith("## "):
             in_unreleased = line.strip() == "## [Unreleased]"
             continue
         if in_unreleased and line.startswith("- "):
-            refs = set(re.findall(r"issue\s+#(\d+)(?![0-9A-Fa-f])", line))
+            refs = set(re.findall(r"(?i)issue\s*#(\d+)(?![0-9A-Fa-f])", line))
             for group in re.findall(r"\(([^()]*)\)", line):
                 sisa = group.strip().lower().replace("issue", "")
                 if sisa and all(c in "0123456789#,;/+ \t" for c in sisa):
                     refs.update(re.findall(r"#(\d+)(?![0-9A-Fa-f])", group))
+            tail = re.search(
+                r"((?:#\d+(?![0-9A-Fa-f])[\s,;]+)*#\d+(?![0-9A-Fa-f]))"
+                r"\s*\.?\s*$", line)
+            if tail:
+                tail_refs = re.findall(r"#(\d+)(?![0-9A-Fa-f])",
+                                       tail.group(1))
+                if len(tail_refs) >= 2:
+                    refs.update(tail_refs)
             if len(refs) > 3:
                 return ("bullet [Unreleased] baris " + str(lineno) +
                         " memuat " + str(len(refs)) + " rujukan issue "
