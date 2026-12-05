@@ -449,7 +449,7 @@ warning < 180 hari; decode sekali ke `/tmp/keystore.jks` dipakai ulang saat
 signing) → Gradle (cache + verifikasi wrapper + **verifikasi dependensi
 strict** lewat `gradle/verification-metadata.xml`) →
 `assembleDebug -PverName/-PverCode` (artifact `app-debug`) **hanya di PR** →
-**lint (hanya PR)** `lintDebug` (laporan di-upload sebagai artifact bila
+**lint (selalu, semua event sejak issue #1056)** `lintDebug` (laporan di-upload sebagai artifact bila
 gagal) + **unit test (selalu)** `testDebugUnitTest` (+ JaCoCo via
 `scripts/jacoco_summary.py`) → `assembleRelease` **bila `KEYSTORE_BASE64`
 terisi dan bukan PR** (versi dari `-P`, tanpa `sed`) → **verifikasi tanda
