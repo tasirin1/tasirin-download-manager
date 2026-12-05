@@ -3177,6 +3177,15 @@ function closeMedia() {
   mmEnded = false;
   mmDesc.classList.add('hidden');
   mmRelated.classList.add('hidden');
+  // Lepas thumbnail "Up next" dari antrean/observer sebelum dibuang
+  // (pola renderRelated #1754, issue #1761): jalur pembuangan kedua ini
+  // sebelumnya langsung mengosongkan innerHTML, sehingga img yang
+  // sedang inflight tercabut tanpa load/error dan slot antrean
+  // thumbnail (MAX_CONCURRENT=3) bocor permanen sampai reset galeri.
+  var relImgs = mmRelated.querySelectorAll('img');
+  for (var ri = 0; ri < relImgs.length; ri++) {
+    if (window._thumbRelease) window._thumbRelease(relImgs[ri]);
+  }
   mmRelated.innerHTML = '';
   clearTimeout(mmTimer);
   if (document.fullscreenElement || document.webkitFullscreenElement) {

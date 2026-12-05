@@ -759,6 +759,10 @@ mmPlayer.classList.remove('mm-hide-cursor');
 mmEnded = false;
 mmDesc.classList.add('hidden');
 mmRelated.classList.add('hidden');
+var relImgs = mmRelated.querySelectorAll('img');
+for (var ri = 0; ri < relImgs.length; ri++) {
+if (window._thumbRelease) window._thumbRelease(relImgs[ri]);
+}
 mmRelated.innerHTML = '';
 clearTimeout(mmTimer);
 if (document.fullscreenElement || document.webkitFullscreenElement) {
