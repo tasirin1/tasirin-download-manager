@@ -270,6 +270,15 @@ RULES = [
         # karakter sebelum `it.name` pertama). Sisa yang diakui buta:
         # variabel perantara (`html` dirakit di tempat lain) dan
         # pernyataan >1200 karakter — backstop-nya CodeQL.
+        # Penugasan akumulasi `+=` (issue #1812): pola lama hanya
+        # mengenal `=` polos, jadi `el.innerHTML += it.name` — idiom
+        # lazim menambah markup — lolos total. Kepala pola kini
+        # `\+?=` (bentuk `+= '<b>' + it.name` tertangkap alternatif
+        # sumber biasa), DITAMBAH cabang khusus yang menambatkan
+        # field PERSIS sesudah operator `+=` — di sana field memang
+        # menempel tanpa `+`/`${` di depannya. Bentuk aman
+        # `+= escapeHtml(it.name)` tetap bersih: field-nya didahului
+        # `(`, bukan operator.
         # Perluasan issue #1763: penerima tak lagi hanya `it` — kode
         # remote nyata juga memakai `item`/`part`/`r` (mis. part.label
         # di breadcrumb, r.name/r.path di daftar root) plus `entry`/
@@ -279,7 +288,7 @@ RULES = [
         # penerima menjaga nama seperti `other`/`metadata` tak ikut
         # tertangkap lewat ekor katanya. Alias variabel
         # (`const n = it.name; ... + n`) tetap buta — backstop CodeQL.
-        r"\binnerHTML\s*=[^;\n]*(location\.|location\[|window\.location|document\.URL|decodeURI|JSON\.parse|parms\[|request\.query|(?:\+\s*|\$\{\s*)\b(?:it|item|part|r|entry|row|node|data|f)\.(?:name|fileName|url|path|title|label|error|message)\b|(?:\+\s*|\$\{\s*)\b(?:it|item|part|r|entry|row|node|data|f)\[\s*['\"](?:name|fileName|url|path|title|label|error|message)['\"]\s*\]|(?:\[|,)\s*\b(?:it|item|part|r|entry|row|node|data|f)\.(?:name|fileName|url|path|title|label|error|message)\b[^;\n]*?\]\s*\.\s*join\s*\()",
+        r"\binnerHTML\s*\+?=[^;\n]*(location\.|location\[|window\.location|document\.URL|decodeURI|JSON\.parse|parms\[|request\.query|(?:\+\s*|\$\{\s*)\b(?:it|item|part|r|entry|row|node|data|f)\.(?:name|fileName|url|path|title|label|error|message)\b|(?:\+\s*|\$\{\s*)\b(?:it|item|part|r|entry|row|node|data|f)\[\s*['\"](?:name|fileName|url|path|title|label|error|message)['\"]\s*\]|(?:\[|,)\s*\b(?:it|item|part|r|entry|row|node|data|f)\.(?:name|fileName|url|path|title|label|error|message)\b[^;\n]*?\]\s*\.\s*join\s*\()|\binnerHTML\s*\+=\s*\b(?:it|item|part|r|entry|row|node|data|f)\.(?:name|fileName|url|path|title|label|error|message)\b|\binnerHTML\s*\+=\s*\b(?:it|item|part|r|entry|row|node|data|f)\[\s*['\"](?:name|fileName|url|path|title|label|error|message)['\"]\s*\]",
         frozenset({"javascript", "html"}),
         multiline=True,
         range_chars=1200,
@@ -1341,6 +1350,8 @@ def run_self_test() -> int:
             "el.innerHTML = '<b>' + it['name'] + '</b>';",
             "el.innerHTML = ['<b>', item.name].join('');",
             "el.innerHTML = '<b>' + it.error + '</b>';",
+            # Penugasan akumulasi (issue #1812): `+=` wajib menembak.
+            "el.innerHTML += it.name;",
         ],
         Path("sample_xss_entity.js"): [
             # Entitas HTML di dalam string kutip-tunggal (issue
@@ -1609,13 +1620,13 @@ def run_self_test() -> int:
     )
     # Perluasan #1763: keenam bentuk baru di sample_xss_server2.js
     # (penerima item/part/r, kurung it['name'], join array, field
-    # error) wajib menembak semua.
+    # error) wajib menembak semua; baris 7 = `+=` (issue #1812).
     xss_server2_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "dom_xss_source"
         and item["path"] == "sample_xss_server2.js"
-    } == {1, 2, 3, 4, 5, 6}
+    } == {1, 2, 3, 4, 5, 6, 7}
     # Rentang sadar kutip (issue #1806): entitas HTML ber-';' di
     # dalam string kutip-tunggal/kutip-ganda tak lagi memutus
     # rentang — kedua baris sample_xss_entity.js wajib menembak.
