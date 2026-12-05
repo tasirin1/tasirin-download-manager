@@ -445,6 +445,18 @@ jobs:
           # baris), bukan seluruh seksi [Unreleased] yang menumpuk. Push tanpa
           # entri baru (mis. chore metadata) memakai teks generik.
           BASE="${{ github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            # workflow_dispatch tak punya event.before (issue #1843):
+            # basis cadangan = tag rilis terakhir yang terjangkau dari
+            # HEAD, agar catatan rilis dispatch tetap berasal dari
+            # entri CHANGELOG sesudah rilis sebelumnya, bukan teks
+            # generik. Checkout fetch-depth 0 sudah menarik semua tag;
+            # fetch ulang di sini hanya pengaman dan kegagalannya tak
+            # membunuh langkah (|| true, pola #786) — tag tak ketemu
+            # berarti BASE kosong dan teks generik dipakai seperti dulu.
+            git fetch --tags --quiet 2>/dev/null || true
+            BASE=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          fi
           if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
             # || true WAJIB (issue #786): run: memakai bash -eo pipefail —
             # grep yang tak menemukan bullet (push sah tanpa entri baru)
