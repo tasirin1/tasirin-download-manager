@@ -460,26 +460,131 @@ def scan_xml() -> list:
     return hits
 
 
+def kotlin_literals(src: str) -> list:
+    """Ekstrak isi literal string Kotlin (raw + biasa) untuk guard
+    bahasa, termasuk string yang bersarang di dalam ekspresi template
+    `${ ... }`. Komentar dan char literal dilewati.
+
+    Menggantikan tokenizer regex satu-pass lama yang buta template
+    bersarang (issue #1766): pola string biasa berhenti di kutip
+    pertama, sehingga `"${"hapus"}"` terurai sebagai string `"${"` +
+    kode `hapus` + string `"}"` dan kata di string dalam tak pernah
+    sampai ke banned_hits. Pemindai ini melacak kedalaman kurung di
+    dalam `${ ... }`; kutip di sana membuka string bersarang yang
+    isinya ikut diperiksa (rekursif — string bersarang boleh memuat
+    template lagi)."""
+    lits = []
+    n = len(src)
+
+    def skip_char(i):
+        i += 1
+        while i < n:
+            if src[i] == "\\":
+                i += 2
+            elif src[i] == "'":
+                return i + 1
+            else:
+                i += 1
+        return i
+
+    def skip_block_comment(i):
+        end = src.find("*/", i + 2)
+        return n if end < 0 else end + 2
+
+    def scan_raw(i):
+        # src[i:i+3] == '"""'; isi raw string dipindai sebagai satu
+        # blob seperti tokenizer lama (teks template di dalamnya ikut
+        # terbaca banned_hits sebagai bagian blob).
+        end = src.find('"""', i + 3)
+        if end < 0:
+            lits.append(src[i + 3:])
+            return n
+        lits.append(src[i + 3:end])
+        return end + 3
+
+    def scan_string(i):
+        # src[i] == '"': string biasa. Kembalikan indeks sesudah kutip
+        # penutup; fragmen teks literal ditambahkan ke lits, begitu
+        # pula isi string bersarang di ekspresi template.
+        buf = []
+        i += 1
+        while i < n:
+            c = src[i]
+            if c == "\\":
+                buf.append(src[i:i + 2])
+                i += 2
+            elif c == '"':
+                lits.append("".join(buf))
+                return i + 1
+            elif c == "$" and i + 1 < n and src[i + 1] == "{":
+                lits.append("".join(buf))
+                buf = []
+                i = scan_template(i + 2)
+            else:
+                buf.append(c)
+                i += 1
+        lits.append("".join(buf))
+        return i
+
+    def scan_template(i):
+        # Di dalam ${ ... }: lacak kedalaman kurung; string/char/
+        # komentar di dalamnya diperlakukan seperti kode biasa.
+        depth = 1
+        while i < n and depth > 0:
+            c = src[i]
+            if c == "{":
+                depth += 1
+                i += 1
+            elif c == "}":
+                depth -= 1
+                i += 1
+            elif c == "/" and src[i + 1:i + 2] == "/":
+                while i < n and src[i] != "\n":
+                    i += 1
+            elif c == "/" and src[i + 1:i + 2] == "*":
+                i = skip_block_comment(i)
+            elif c == "'":
+                i = skip_char(i)
+            elif c == '"' and src[i:i + 3] == '"""':
+                i = scan_raw(i)
+            elif c == '"':
+                i = scan_string(i)
+            else:
+                i += 1
+        return i
+
+    i = 0
+    while i < n:
+        c = src[i]
+        if c == "/" and src[i + 1:i + 2] == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+        elif c == "/" and src[i + 1:i + 2] == "*":
+            i = skip_block_comment(i)
+        elif c == "'":
+            i = skip_char(i)
+        elif c == '"' and src[i:i + 3] == '"""':
+            i = scan_raw(i)
+        elif c == '"':
+            i = scan_string(i)
+        else:
+            i += 1
+    return lits
+
+
 def scan_kotlin() -> list:
     hits = []
-    # Tokenizer satu-pass: raw string, komentar blok, komentar baris, char
-    # literal ('"'), atau string biasa — isi raw string DAN string biasa
-    # dipindai. Raw string dulu ditelan sebagai token tak-berisi (issue
-    # #1052): teks UI Indonesia di dalamnya lolos guard bahasa, padahal
-    # raw string sungguh dipakai kode produksi (template HTML server,
-    # regex, pesan). Komentar tetap dibuang dari pemindaian.
+    # Isi raw string DAN string biasa dipindai (issue #1052): teks UI
+    # Indonesia di raw string lolos guard bahasa bila raw string ditelan
+    # sebagai token tak-berisi, padahal raw string sungguh dipakai kode
+    # produksi (template HTML server, regex, pesan). Komentar dibuang.
     # `//` di dalam string (mis. "https://") ikut termakan token string
-    # sehingga tidak dianggap komentar dan tidak merusak pairing (false +/-).
-    token_re = re.compile(
-        r'"""([\s\S]*?)"""|/\*.*?\*/|//[^\n]*|\'(?:[^\'\\\n]|\\.)*\''
-        r'|"((?:[^"\\]|\\.)*)"', re.S
-    )
+    # sehingga tidak dianggap komentar dan tidak merusak pairing.
+    # Ekstraksi memakai kotlin_literals (pemindai sadar template,
+    # issue #1766) — bukan regex lagi.
     for path in sorted(JAVA_DIR.rglob("*.kt")):
         src = read_utf8(path)
-        for m in token_re.finditer(src):
-            lit = m.group(1) if m.group(1) is not None else m.group(2)
-            if lit is None:
-                continue
+        for lit in kotlin_literals(src):
             for word, _ in banned_hits(lit):
                 hits.append(f"{path.name}:{word}")
     return hits
