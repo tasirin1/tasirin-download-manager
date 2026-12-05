@@ -332,7 +332,21 @@ object StoragePrefs {
     fun pinMatches(context: Context, pin: String): Boolean {
         val stored = getServerPin(context) ?: return false
         if (!PinHash.isModern(stored)) return false
-        return PinHash.verify(pin, stored)
+        if (!PinHash.verify(pin, stored)) return false
+        // Rehash naik-kelas (issue #1799): hash sah ber-iterasi di
+        // bawah standar kini ditulis ulang pada standar kini selagi
+        // PIN plaintext-nya sedang terverifikasi di tangan — tanpa
+        // ini, kenaikan ITERATIONS hanya berlaku bagi PIN yang
+        // diganti manual. Tulis LANGSUNG ke kunci PIN, BUKAN lewat
+        // setServerPin: jalur itu merotasi secret sesi (menendang
+        // semua sesi remote) yang tak boleh terjadi hanya karena
+        // login berhasil. Gagal tulis tak menggagalkan login sah.
+        if (PinHash.iterationsOf(stored) in 1 until PinHash.ITERATIONS) {
+            runCatching {
+                prefs(context).edit { putString(KEY_SERVER_PIN, PinHash.hash(pin)) }
+            }
+        }
+        return true
     }
 
     /** Cache in-memory secret stream parsial (issue #1456), pola yang

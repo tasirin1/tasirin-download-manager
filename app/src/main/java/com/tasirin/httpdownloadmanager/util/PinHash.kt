@@ -40,6 +40,10 @@ object PinHash {
 
     fun isModern(stored: String): Boolean = parse(stored) != null
 
+    /** Iterasi hash tersimpan (0 bila format tak dikenal): dipakai
+     *  rehash naik-kelas pinMatches (issue #1799). */
+    fun iterationsOf(stored: String): Int = parse(stored)?.first ?: 0
+
     private fun parse(stored: String): Triple<Int, ByteArray, String>? {
         if (!stored.startsWith(PREFIX)) return null
         val fields = stored.removePrefix(PREFIX).split('$')
@@ -47,6 +51,12 @@ object PinHash {
         val iterations = fields[0].toIntOrNull()?.takeIf { it in 10_000..MAX_PARSED_ITERATIONS }
             ?: return null
         val salt = fields[1].hexToBytesOrNull() ?: return null
+        // Panjang salt wajib persis SALT_BYTES (issue #1799): hash()
+        // selalu menulis 16 byte, jadi salt lain berarti nilai itu
+        // bukan terbitan aplikasi (ubahan tangan/korup) — dulu parse
+        // menerimanya dan verify menghitung PBKDF2 di atas salt
+        // lemah/asing itu.
+        if (salt.size != SALT_BYTES) return null
         val digest = fields[2]
         if (digest.length != KEY_LENGTH_BITS / 4 || !HEX_RE.matches(digest)) return null
         return Triple(iterations, salt, digest)
