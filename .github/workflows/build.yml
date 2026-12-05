@@ -305,7 +305,7 @@ jobs:
     # job build berhasil, dan APK release transit lewat artifact
     # `app-release` (retention 1 hari).
     needs: build
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
     runs-on: ubuntu-24.04
