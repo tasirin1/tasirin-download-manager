@@ -793,16 +793,44 @@ class DownloadEngine(appContext: Context) {
                     deleteAction = {
                         runCatching { parked.backup.delete() }
                         parked.stale?.let { st -> runCatching { st.delete() } }
-                        fileSaver.deleteFiles(item.copy(filePath = null))
+                        // Penjaga nama sama (issue #1837, pola #1825):
+                        // penghapusan berbasis nama dinilai ulang di
+                        // daftar SEGAR saat lambda berjalan (item sudah
+                        // keluar) — nama yang kini dipakai item lain
+                        // berbagi path partial yang sama, jadi lewati;
+                        // cadangan/stale terikat parkiran ini tetap
+                        // dibuang di atas.
+                        if (_items.value.none {
+                                it.id != id && it.fileName == item.fileName
+                            }) {
+                            fileSaver.deleteFiles(item.copy(filePath = null))
+                        }
                     }
                 }
                 _items.value.none { it.id == id } -> {
                     // Commit selesai lebih dulu (kasus kedua di atas):
                     // bersihkan seperti jalur parkiran, tanpa filePath.
-                    deleteAction = { fileSaver.deleteFiles(item.copy(filePath = null)) }
+                    // Penjaga nama sama #1837 berlaku sama di sini.
+                    deleteAction = {
+                        if (_items.value.none {
+                                it.id != id && it.fileName == item.fileName
+                            }) {
+                            fileSaver.deleteFiles(item.copy(filePath = null))
+                        }
+                    }
                 }
                 else -> {
-                    deleteAction = { fileSaver.deleteFiles(item) }
+                    // Penjaga nama sama (issue #1837, pola #1825):
+                    // deleteFiles di sini juga menghapus berkas terbit
+                    // lewat filePath — nama/path yang sama bisa kini
+                    // milik item lain yang masih terdaftar.
+                    deleteAction = {
+                        if (_items.value.none {
+                                it.id != id && it.fileName == item.fileName
+                            }) {
+                            fileSaver.deleteFiles(item)
+                        }
+                    }
                 }
             }
         }
@@ -887,9 +915,16 @@ class DownloadEngine(appContext: Context) {
             if (activeConns[item.id] == null) cancelledConns.remove(item.id)
             App.logEvent("DOWNLOAD DELETED: ${item.fileName}")
         }
+        // Penjaga nama sama (issue #1837, pola #1825 versi batch):
+        // item gagal yang fileName-nya masih dipakai item yang
+        // TERSISA di daftar segar berbagi path partial yang sama —
+        // keluarkan dari penghapusan berbasis nama (itemnya tetap
+        // keluar dari daftar; berkasnya dinilai ulang sapuan yatim).
+        val namaTerpakaiItemTersisa = _items.value.map { it.fileName }.toSet()
+        val amanDihapus = removed.filter { it.fileName !in namaTerpakaiItemTersisa }
         // Batch delete: varian massal FileSaver — satu listing folder
         // bersama untuk semua item (issue #1452), bukan satu per item.
-        fileSaver.deleteFiles(removed)
+        fileSaver.deleteFiles(amanDihapus)
         // Penerus monitor yang ikut terhapus massal (issue #530):
         // hidupkan lagi pemantauan pendahulunya, sama seperti
         // cancel/remove per item (#520) — membersihkan daftar gagal
