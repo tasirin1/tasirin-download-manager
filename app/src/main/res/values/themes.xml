@@ -46,6 +46,17 @@
          tetap berlaku penuh untuk fokus D-pad dan widget layar. -->
     <style name="Theme.HttpDownloadManager.AlertDialog" parent="ThemeOverlay.AppCompat.Dialog.Alert">
         <item name="colorAccent">@color/primary</item>
+        <!-- Sorotan fokus/tekan tombol dialog: tema induk memasang
+             colorControlHighlight ke @color/accent SOLID khusus fokus
+             D-pad, sehingga tombol dialog yang terfokus tampil sebagai
+             blok oranye penuh di belakang teks biru (keluhan owner
+             2026-12-05 pada dialog Clear Completed: CANCEL jadi blok
+             oranye, nabrak tema biru dialog). Di dalam dialog sorotan
+             diganti tint biru primer transparan — fokus tetap kelihatan,
+             warna tetap keluarga biru. Di luar dialog sorotan oranye
+             induk tidak berubah. -->
+        <item name="android:colorControlHighlight">@color/primary_alpha_15</item>
+        <item name="colorControlHighlight">@color/primary_alpha_15</item>
     </style>
 
     <!-- Toolbar biru Vaultwarden dengan teks putih. -->
