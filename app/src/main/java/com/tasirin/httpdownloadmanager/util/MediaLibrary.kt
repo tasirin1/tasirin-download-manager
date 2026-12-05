@@ -729,9 +729,12 @@ object MediaLibrary {
     private fun ensureObserver(context: Context) {
         synchronized(this) {
             if (!observerRegistered) {
-                // Flag HANYA setelah sukses: gagal di tengah (mis. registrasi
-                // kedua melempar) lalu retry membuat observer ganda yang
-                // menumpuk selamanya (invalidate duplikat tiap perubahan media).
+                // Flag HANYA setelah sukses + pembersihan parsial
+                // (#1777): gagal di tengah (mis. registrasi kedua
+                // melempar) membatalkan registrasi pertama lebih dulu,
+                // baru retry boleh mendaftar bersih — tanpa keduanya
+                // observer ganda menumpuk selamanya (invalidate
+                // duplikat tiap perubahan media).
                 var ok = false
                 runCatching {
                     val appContext = context.applicationContext
@@ -746,13 +749,29 @@ object MediaLibrary {
                         }
                     }
                     val resolver = appContext.contentResolver
-                    resolver.registerContentObserver(
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer
-                    )
-                    if (Build.VERSION.SDK_INT >= 29) {
+                    // Registrasi parsial wajib dibersihkan (issue #1777):
+                    // registrasi pertama berhasil lalu kedua melempar
+                    // meninggalkan observer terdaftar yang tak terjangkau
+                    // mediaObserver — retry berikutnya mendaftar observer
+                    // BARU sementara yang lama menumpuk selamanya.
+                    // unregister melepas observer dari semua URI, jadi
+                    // satu panggilan membersihkan keduanya.
+                    var registeredAny = false
+                    try {
                         resolver.registerContentObserver(
-                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, true, observer
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer
                         )
+                        registeredAny = true
+                        if (Build.VERSION.SDK_INT >= 29) {
+                            resolver.registerContentObserver(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI, true, observer
+                            )
+                        }
+                    } catch (e: Exception) {
+                        if (registeredAny) {
+                            runCatching { resolver.unregisterContentObserver(observer) }
+                        }
+                        throw e
                     }
                     mediaObserver = observer
                 }.onSuccess {
