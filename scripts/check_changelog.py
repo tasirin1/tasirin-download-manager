@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 
-CODE_PREFIXES = ("app/src/main/", "app/src/test/", "scripts/", "tools/", "gradle/", ".github/", ".githooks/")
+CODE_PREFIXES = ("app/src/main/", "app/src/test/", "app/src/androidTest/", "scripts/", "tools/", "gradle/", ".github/", ".githooks/")
 # .githooks/ ikut tercakup (issue #699): isinya skrip gerbang yang
 # dieksekusi pada tiap commit/push lokal — perubahan di sana kelas
 # yang sama dengan scripts/ dan tools/, jadi wajib entri CHANGELOG.
@@ -391,6 +391,7 @@ def main():
                   "termasuk yang di-merge manual).")
             return 0
         print("::error::Perubahan kode (app/src/main/, app/src/test/, "
+              "app/src/androidTest/, "
               "remote.src.html, berkas Gradle, gradle.properties, "
               "proguard-rules.pro, scripts/, tools/, gradle/, .github/, "
               ".githooks/) wajib menyertakan update CHANGELOG.md")
