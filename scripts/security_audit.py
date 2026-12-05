@@ -192,7 +192,14 @@ RULES = [
         # boleh tertangkap — alternatif disusun agar ketiganya gagal
         # cocok: bilangan menuntut digit pertama 1-9, string menuntut
         # minimal satu karakter isi.
-        r"\bsubprocess\.\w+\s*\([^;\n]*shell\s*=\s*(?:True\b|-?[1-9]\d*\b|\"(?:[^\"\\]|\\.)+\"|'(?:[^'\\]|\\.)+')|\bRuntime\.getRuntime\(\)\.exec\s*\(|\bos\.system\s*\(|\bos\.popen\s*\(",
+        # Literal berprefiks (issue #1831): ejaan `+1`, `0x1`, `1_0`
+        # dulu lolos karena alternatif desimal hanya menerima tanda
+        # `-` dan digit polos. Alternatif numerik kini menerima tanda
+        # +/- opsional, prefiks 0x/0o/0b (masing-masing menuntut
+        # minimal satu digit bukan-nol pada basisnya), dan garis
+        # bawah antar digit — `0`/`0x0`/`0o0`/`0b0` tetap falsy dan
+        # tetap gagal cocok.
+        r"\bsubprocess\.\w+\s*\([^;\n]*shell\s*=\s*(?:True\b|[+-]?(?:0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|[1-9][\d_]*)\b|\"(?:[^\"\\]|\\.)+\"|'(?:[^'\\]|\\.)+')|\bRuntime\.getRuntime\(\)\.exec\s*\(|\bos\.system\s*\(|\bos\.popen\s*\(",
         frozenset({"python", "kotlin", "java"}),
         # Lintasan multi-baris yang sama seperti aturan sink lain
         # (issue #689): shell=True hasil bungkus formatter luput dari
@@ -1575,6 +1582,13 @@ def run_self_test() -> int:
                 "subprocess.run(cmd, shell=0)",
                 "subprocess.run(cmd, shell=False)",
                 "subprocess.run(cmd, shell='')",
+                # Literal berprefiks/berpemisah (issue #1831): +1,
+                # 0x1, dan 1_0 sama truthy-nya — WAJIB menembak;
+                # 0x0 tetap falsy dan wajib bersih (baris terakhir).
+                "subprocess.run(cmd, shell=+1)",  # audit-ignore: shell_true
+                "subprocess.run(cmd, shell=0x1)",  # audit-ignore: shell_true
+                "subprocess.run(cmd, shell=1_0)",  # audit-ignore: shell_true
+                "subprocess.run(cmd, shell=0x0)",
             ],
             "extra.js": ["window.open(url)"],
             "extra_trust.kt": [
@@ -1761,12 +1775,13 @@ def run_self_test() -> int:
         int(item["line"])
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra.py"
-    } == {1, 2, 3, 4, 5, 6, 7}
+    } == {1, 2, 3, 4, 5, 6, 7, 11, 12, 13}
     # Nilai falsy (issue #1814): baris 8-10 extra.py (nol, False,
-    # string kosong) TIDAK boleh menembak shell_true.
+    # string kosong) TIDAK boleh menembak shell_true; baris 14
+    # (0x0, issue #1831) juga falsy dan ikut bersih.
     shell_falsy_clean = not any(
         item["rule_id"] == "shell_true" and item["path"] == "extra.py"
-        and int(item["line"]) in (8, 9, 10)
+        and int(item["line"]) in (8, 9, 10, 14)
         for item in findings
     )
     unbounded_new_hit = {
