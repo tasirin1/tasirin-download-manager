@@ -214,8 +214,8 @@ object DownloadItemCodec {
                 preferredAudioLang = o.optString("preferredAudioLang"),
                 progressPercentOverride = o.optInt("progressPercentOverride", -1),
                 retryCount = o.optInt("retryCount", 0).coerceAtLeast(0),
-                networkPauseCycles = o.optInt("networkPauseCycles", 0),
-                networkPauseBytes = o.optLong("networkPauseBytes", 0),
+                networkPauseCycles = o.optInt("networkPauseCycles", 0).coerceAtLeast(0),
+                networkPauseBytes = o.optLong("networkPauseBytes", 0).coerceAtLeast(0),
                 totalBytesEstimated = o.optBoolean("totalBytesEstimated", false),
                 publishedToFallback = o.optBoolean("publishedToFallback", false),
                 addedViaRemote = o.optBoolean("addedViaRemote", false)

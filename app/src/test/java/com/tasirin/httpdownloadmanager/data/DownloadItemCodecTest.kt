@@ -276,6 +276,26 @@ class DownloadItemCodecTest {
         assertEquals(3, kept.retryCount)
     }
 
+    @Test
+    fun `decode - networkPauseCycles dan networkPauseBytes negatif dijepit ke nol`() {
+        // Issue #1774: dua field siklus jeda-jaringan luput dari
+        // penjepitan #1752 — cycles negatif membuat ambang FAILED
+        // terminal #1613 tak pernah tercapai (zombie), bytes negatif
+        // merusak perbandingan progres siklus berikutnya.
+        val neg = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED",""" +
+                """"networkPauseCycles":-3,"networkPauseBytes":-12345}]"""
+        )[0]
+        assertEquals(0, neg.networkPauseCycles)
+        assertEquals(0L, neg.networkPauseBytes)
+        val kept = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED",""" +
+                """"networkPauseCycles":4,"networkPauseBytes":987654}]"""
+        )[0]
+        assertEquals(4, kept.networkPauseCycles)
+        assertEquals(987654L, kept.networkPauseBytes)
+    }
+
     private fun decodeSegments(segmentsJson: String): List<DownloadSegment> {
         val raw = """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED",""" +
             """"bytesDownloaded":0,"totalBytes":200,"segments":$segmentsJson}]"""
