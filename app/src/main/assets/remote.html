@@ -322,6 +322,10 @@ for (let i = 0; i < ids.length; i++) {
 const el = document.getElementById(ids[i]);
 if (el && !el.classList.contains('hidden')) { box = el; break; }
 }
+if (!box) {
+const mm = document.getElementById('mediaModal');
+if (mm && mm.classList.contains('open')) box = mm;
+}
 if (!box) return;
 const nodes = box.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
 const items = [];
@@ -1051,6 +1055,11 @@ const pad = galTopPad() - h;
 galleryGrid.style.paddingTop = (pad > 0 ? pad : 0) + 'px';
 }
 }
+function galSentinelNear() {
+if (!gallerySentinel || gallerySentinel.offsetParent === null) return false;
+const r = gallerySentinel.getBoundingClientRect();
+return r.top < window.innerHeight + 300;
+}
 function loadMoreGallery() {
 if (galleryLoaded < galleryItems.length) {
 const next = galleryItems.slice(galleryLoaded, galleryLoaded + GALLERY_CHUNK);
@@ -1073,7 +1082,13 @@ return;
 }
 if (galleryLoaded < galleryItems.length || galleryHasMore) {
 ensureGallerySentinel();
-if (galleryLoaded >= galleryItems.length) loadGallery(false);
+if (galleryLoaded >= galleryItems.length) {
+loadGallery(false);
+} else if (typeof requestAnimationFrame !== 'undefined') {
+requestAnimationFrame(function () {
+if (galSentinelNear()) loadMoreGallery();
+});
+}
 } else if (gallerySentinel) {
 gallerySentinel.remove();
 gallerySentinel = null;
@@ -1272,10 +1287,7 @@ restoreGalleryTop();
 return;
 }
 }
-if (gallerySentinel && gallerySentinel.offsetParent !== null) {
-const r = gallerySentinel.getBoundingClientRect();
-if (r.top < window.innerHeight + 300) loadMoreGallery();
-}
+if (galSentinelNear()) loadMoreGallery();
 }
 if (typeof requestAnimationFrame !== 'undefined') requestAnimationFrame(run);
 else run();
@@ -1327,7 +1339,8 @@ const FS_ICON_ARC = ['zip','rar','7z','tar','gz','bz2','xz'];
 const FS_ICON_DOC = ['txt','md','log','csv','json','xml','html','css','js','kt','java','py','sh','sql'];
 const FS_ICON_OFF = ['doc','docx','xls','xlsx','ppt','pptx','odt','rtf'];
 let fsLpTimer = null;
-let fsLpFired = false;
+let fsLpItem = null;
+let fsLpAt = 0;
 fsBtn.addEventListener('click', function () {
 location.hash = '#/files';
 });
@@ -1752,7 +1765,7 @@ fsIconFor(it) +
 (meta ? '<div class="fs-meta">' + meta + '</div>' : '') + '</div>' +
 (!fsSelectMode && ext && FS_MEDIA_EXTS.indexOf(ext) >= 0 ? '<button class="fs-stream-btn" type="button" title="Stream">' + UI_ICONS.play + '</button>' : '') + (!fsSelectMode ? '<button class="fs-more-btn" type="button" title="Actions">' + UI_ICONS.menu + '</button>' : '');
 row.addEventListener('click', function () {
-if (fsLpFired) { fsLpFired = false; return; }
+if (fsLpItem === it && Date.now() - fsLpAt <= 500) { fsLpItem = null; return; }
 if (fsSelectMode) {
 toggleFsSelect(it, row);
 } else if (it.kind === 'dir') {
@@ -1965,10 +1978,12 @@ fsList.appendChild(b);
 function attachFsLongPress(row, it) {
 const start = function (ev) {
 if (fsSelectMode || ev.target.closest('button,a')) return;
-fsLpFired = false;
+fsLpItem = null;
+fsLpAt = 0;
 clearTimeout(fsLpTimer);
 fsLpTimer = setTimeout(function () {
-fsLpFired = true;
+fsLpItem = it;
+fsLpAt = Date.now();
 enterFsSelect();
 fsSelected.clear();
 fsSelected.add(it);
@@ -3385,6 +3400,10 @@ document.activeElement.blur();
 document.body.style.overflow = 'hidden';
 }
 function renderRelated(current) {
+const oldImgs = mmRelated.querySelectorAll('img');
+for (let i = 0; i < oldImgs.length; i++) {
+if (window._thumbRelease) window._thumbRelease(oldImgs[i]);
+}
 mmRelated.innerHTML = '';
 const idx = mmTokenIdx(mmVideoList, current.token);
 let others = [];
@@ -3410,7 +3429,7 @@ const thumb = API + '/api/thumb?token=' + encodeURIComponent(v.token);
 const media = API + '/api/media?token=' + encodeURIComponent(v.token);
 row.innerHTML =
 '<span class="mm-rel-thumb">' +
-'<img loading="lazy" src="' + thumb + '" alt="' + escapeHtml(v.name) + '" onerror="this.classList.add(\'thumb-broken\');this.removeAttribute(\'src\');">' +
+'<img loading="lazy" decoding="async" data-thumb="' + thumb + '" alt="' + escapeHtml(v.name) + '" onerror="this.classList.add(\'thumb-broken\');this.removeAttribute(\'src\');">' +
 '<span class="mm-rel-play">&#9654;</span>' +
 '</span>' +
 '<span class="mm-rel-info">' +
@@ -3421,6 +3440,12 @@ row.addEventListener('click', function () {
 openMedia(v, media, mmVideoList);
 });
 mmRelated.appendChild(row);
+const rimg = row.querySelector('img');
+if (rimg) {
+if (window._thumbObserve) _thumbObserve(rimg);
+else if (window._thumbQueue) _thumbQueue(rimg, rimg.dataset.thumb);
+else rimg.src = rimg.dataset.thumb;
+}
 }
 }
 mmPlayBtn.innerHTML = ICONS.play;
@@ -3683,6 +3708,8 @@ mmShowCtrl();
 });
 mmVideo.addEventListener('volumechange', mmSyncVol);
 mmVideo.addEventListener('error', function () {
+if (!mediaModal.classList.contains('open')) return;
+if (!mmVideo.getAttribute('src') && !mmVideo.currentSrc) return;
 mmSpinner.classList.add('hidden');
 mmShowToast('Failed to load video \u2014 format may not be supported on this device', 2600);
 mmShowCtrl();

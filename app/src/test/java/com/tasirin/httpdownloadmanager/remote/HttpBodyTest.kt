@@ -112,4 +112,20 @@ class HttpBodyTest {
         assertFalse(isUnsafeMultipartLength(0, mapOf("content-length" to "0")))
         assertFalse(isUnsafeMultipartLength(100, emptyMap()))
     }
+
+    @Test
+    fun `kunci query string diekstrak dan di-decode`() {
+        // Nilai harapan dibuktikan port Python 1:1 (audit-dm-20261205/port-1743.py).
+        assertEquals(emptySet<String>(), queryStringKeys(null))
+        assertEquals(emptySet<String>(), queryStringKeys(""))
+        assertEquals(setOf("pin", "nonce"), queryStringKeys("pin=1234&nonce=abc"))
+        assertEquals(setOf("pin"), queryStringKeys("pin"))
+        assertEquals(setOf("a", "b"), queryStringKeys("a=1&b=2&a=3"))
+        // Kunci ter-encode tetap dikenali sebagai kunci aslinya.
+        assertEquals(setOf("pin"), queryStringKeys("p%69n=x"))
+        assertEquals(setOf("a b"), queryStringKeys("a+b=1"))
+        assertEquals(setOf("x"), queryStringKeys("x=%zz"))
+        assertEquals(setOf("next", "pin"), queryStringKeys("next=/files&pin="))
+        assertEquals(emptySet<String>(), queryStringKeys("&&&"))
+    }
 }

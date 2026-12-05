@@ -12,14 +12,16 @@ const vm = require('vm');
 
 const SRC = path.resolve(__dirname, '..', 'remote.src.html');
 const html = fs.readFileSync(SRC, 'utf8');
-// Supresi beralasan (issue #1738): regex ini BUKAN sanitasi HTML —
-// masukannya berkas lokal repo sendiri (remote.src.html), bukan input
-// penyerang, dan skrip ini hanya tes Node di CI. Blok utama dipilih
-// dari isinya (def startFsUpload), bukan dari regex saja, jadi varian
-// penutup script yang tak dikenali regex hanya membuat tes gagal
-// dengan pesan yang jelas, bukan celah. Perilaku regex TIDAK diubah.
-// codeql[js/bad-tag-filter]
-const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)];
+// Perbaikan regex (issue #1738): tag penutup kini boleh membawa atribut/
+// spasi (`<\/script[^>]*>`) dan pencocokan case-insensitive (`i`), jadi
+// varian `</script foo="bar">`, `</script >`, `</SCRIPT>` ikut dikenali —
+// persis bypass yang dikeluhkan CodeQL "Bad HTML filtering regexp".
+// Supresi `// codeql[js/bad-tag-filter]` sudah dicoba di b189e6f1 dan TIDAK
+// menutup alert sesudah 2 analisis CodeQL penuh di main — jangan tambah
+// supresi lagi, perbaiki regex-nya langsung. Regex ini BUKAN sanitasi
+// HTML: masukannya berkas lokal repo sendiri (remote.src.html), bukan
+// input penyerang, dan skrip ini hanya tes Node di CI.
+const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script[^>]*>/gi)];
 // Blok utama dipilih dari ISINYA, bukan indeksnya (issue #612): pola
 // di atas menangkap semua tag script termasuk yang beratribut dan
 // eksternal, jadi satu <script src=...> sebelum blok utama akan

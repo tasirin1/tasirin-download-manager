@@ -323,21 +323,32 @@ class DownloadEngine(appContext: Context) {
                 // (@Synchronized), supaya penambahan dari UI/remote yang
                 // masuk di antara keduanya tidak tertimpa salinan gabungan
                 // lalu hilang dari daftar dan penyimpanan sekaligus.
-                val extras = synchronized(this) {
-                    val ex = _items.value.filter { cur ->
-                        loaded.none { it.id == cur.id }
+                // Bungkus seperti tetangga init lain (issue #1753,
+                // pola #349/#368): blok gabungan ini satu-satunya
+                // langkah init yang belum terbungkus — eksepsinya
+                // keluar dari launch (finally hanya membuka loadGate)
+                // dan startBackgroundLoops() sesudah blok try tak
+                // pernah tercapai, mematikan monitorLoop untuk
+                // seluruh sesi proses.
+                val extras = runCatching {
+                    synchronized(this) {
+                        val ex = _items.value.filter { cur ->
+                            loaded.none { it.id == cur.id }
+                        }
+                        // Urutan blob ADALAH urutan pengguna (issue #1060):
+                        // encode menulis urutan daftar apa adanya dan
+                        // moveUp/moveDown mempersist tukarannya lewat
+                        // scheduleSave — mengurutkan ulang menurut addedAt
+                        // di sini membuang susunan manual itu tiap restart
+                        // proses. Extras (ditambahkan selama jendela muat)
+                        // adalah yang terbaru dan sudah berurutan tampil
+                        // di _items, jadi mereka tetap di depan tanpa sortir.
+                        _items.value = ex + loaded
+                        ex
                     }
-                    // Urutan blob ADALAH urutan pengguna (issue #1060):
-                    // encode menulis urutan daftar apa adanya dan
-                    // moveUp/moveDown mempersist tukarannya lewat
-                    // scheduleSave — mengurutkan ulang menurut addedAt
-                    // di sini membuang susunan manual itu tiap restart
-                    // proses. Extras (ditambahkan selama jendela muat)
-                    // adalah yang terbaru dan sudah berurutan tampil
-                    // di _items, jadi mereka tetap di depan tanpa sortir.
-                    _items.value = ex + loaded
-                    ex
-                }
+                }.onFailure {
+                    App.logEvent("LOAD MERGE: failed at startup: ${it.message}")
+                }.getOrDefault(emptyList())
                 // Rekonsiliasi cadangan .replaced yatim (issue #237):
                 // proses yang mati di jendela verifikasi checksum
                 // meninggalkan penggantian terparkir (pendingReplacements
@@ -1231,6 +1242,11 @@ class DownloadEngine(appContext: Context) {
                 }
             }
         }
+        // Persist segera (issue #1739, pola #1558): transisi massal yang
+        // dipacu pengguna (termasuk jalur timeout keepAutoResume=true,
+        // yang memang harus menyimpan keadaan ter-pause) tak boleh hilang
+        // bila proses mati sebelum debounce scheduleSave jalan.
+        flushSave()
     }
 
     fun resumeAll() {
@@ -4139,6 +4155,23 @@ class DownloadEngine(appContext: Context) {
             }
         }
 
+        // Normalisasi rencana warisan (issue #1740): segmen terakhir
+        // ber-end Long.MAX_VALUE / melewati total dijepit ke total - 1
+        // sebelum dipakai mengunduh, dan koreksinya dipersist agar
+        // resume berikutnya memakai rencana yang sudah waras. Rencana
+        // segar dari createSegments memang sudah persis total sehingga
+        // langkah ini no-op untuknya.
+        val clamped = clampSegmentEndsToTotal(segments, total)
+        if (clamped != segments) {
+            segments = clamped
+            updateItem(item.id) {
+                it.copy(
+                    segments = clamped,
+                    bytesDownloaded = clamped.sumOf { s -> s.downloaded }
+                )
+            }
+        }
+
         // Berkas tunggal pra-alokasi (issue #1427): semua segmen menulis
         // pada offset absolutnya di SATU berkas .part — tak ada lagi
         // berkas per-segmen + merge salinan-penuh di garis finis.
@@ -5357,6 +5390,32 @@ internal fun isSegmentPartitionValid(segments: List<DownloadSegment>, total: Lon
         }
     }
     return true
+}
+
+/** Normalisasi rencana segmen warisan terhadap total yang diketahui
+ *  (issue #1740): segmen ber-end terbesar yang melewati total — bentuk
+ *  ekstremnya segmen terakhir ber-end Long.MAX_VALUE yang diterima
+ *  parseSegments — tak pernah bisa divonis tuntas oleh downloadSegment
+ *  (panjangnya jenuh di Long.MAX_VALUE), jadi unduhannya gagal permanen
+ *  walau byte-nya utuh. Bila total diketahui, end segmen itu dijepit ke
+ *  total - 1; progres byte-nya dipertahankan (hanya dijepit ke panjang
+ *  barunya). Total tak diketahui / rencana sudah pas / start segmen
+ *  sudah di luar total -> daftar dikembalikan apa adanya. Murni agar
+ *  bisa di-unit-test; nilai harapan dibuktikan port Python 1:1
+ *  (audit-dm-20261205/port-1740.py). */
+internal fun clampSegmentEndsToTotal(
+    segments: List<DownloadSegment>,
+    total: Long
+): List<DownloadSegment> {
+    if (total <= 0 || segments.isEmpty()) return segments
+    val lastEnd = total - 1
+    val idx = segments.indices.maxByOrNull { segments[it].end } ?: return segments
+    val seg = segments[idx]
+    if (seg.end <= lastEnd) return segments
+    val newLen = segmentLength(seg.start, lastEnd)
+    if (newLen <= 0) return segments
+    val fixed = seg.copy(end = lastEnd, downloaded = minOf(seg.downloaded, newLen))
+    return segments.mapIndexed { i, s -> if (i == idx) fixed else s }
 }
 
 /** Byte resume segmen yang boleh dipercaya (issue #1427): catatan tak
