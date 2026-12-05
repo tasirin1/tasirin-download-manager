@@ -847,6 +847,20 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             ).closeConnection()
         }
         val params = readForm(session)
+        // Kredensial tak boleh datang dari query string (issue #1743):
+        // readForm menggabungkan parameter query ke peta form
+        // (terdokumentasi untuk endpoint lain), jadi sebelum ini
+        // POST /api/login?pin=...&nonce=... tanpa body adalah login
+        // sah — PIN/nonce bisa bocor lewat URL (riwayat browser, log
+        // proksi). Form resmi mengirim keduanya lewat body POST, jadi
+        // kemunculan kunci itu di query ditolak seperti nonce tak sah
+        // (tidak dihitung sebagai kegagalan PIN). Body sudah dikonsumsi
+        // readForm di atas, jadi penolakan ini tak men-desync koneksi.
+        val queryKeys = queryStringKeys(session.queryParameterString)
+        if ("pin" in queryKeys || "nonce" in queryKeys) {
+            appendLog("LOGIN REJECTED: credentials in query string (from $ip)")
+            return loginPage("Session expired, try again.", loginNonceFor(ip))
+        }
         // Nonce CSRF (issue #1219): tanpa nonce sah request ditolak
         // SEBELUM verifikasi PIN, jadi auto-submit lintas-origin dari
         // halaman jahat tak bisa menggerus throttle dan mengunci IP
