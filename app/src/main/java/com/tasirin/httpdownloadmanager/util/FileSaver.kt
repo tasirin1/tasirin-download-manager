@@ -1156,12 +1156,29 @@ class FileSaver(context: Context) {
             // perlindungan nama pada sapuan internal di atas, tetapi
             // berbentuk path karena sapuan folder luar menilai berkas
             // di direktorinya masing-masing.
+            // SEMUA direktori kandidat resolver ikut dilindungi (issue
+            // #1805): resolusi .part dinilai dari settings GLOBAL SAAT
+            // INI (izin Akses Semua File, folder teks, folder tujuan),
+            // jadi .part yang dibuat saat keadaan berbeda bisa berada
+            // di direktori selain resolusi terkini — melindungi hanya
+            // resolusi terkini membuat .part itu dinilai yatim dan
+            // tersapu walau itemnya masih terdaftar, tepat saat izin
+            // dicabut atau folder diganti sesudah .part dibuat.
             val protectedPaths = buildSet {
                 items.forEach { item ->
-                    val dir = partialDirReadOnly(item)
-                    add(File(dir, partialName(item.fileName)).absolutePath)
-                    item.segments.forEach { seg ->
-                        add(File(dir, partialName(item.fileName, seg.index)).absolutePath)
+                    val dirs = buildSet {
+                        add(downloadDir)
+                        add(partialDirReadOnly(item))
+                        item.folderPath?.takeIf { it.isNotBlank() }
+                            ?.let { dirForFolderPath(it) }?.let { add(it) }
+                        StoragePrefs.getTextFolder(appContext)?.let { add(File(it)) }
+                        add(File(publicDownloadDirPath()))
+                    }
+                    dirs.forEach { dir ->
+                        add(File(dir, partialName(item.fileName)).absolutePath)
+                        item.segments.forEach { seg ->
+                            add(File(dir, partialName(item.fileName, seg.index)).absolutePath)
+                        }
                     }
                 }
             }
