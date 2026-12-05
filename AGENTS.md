@@ -25,7 +25,8 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 
 ```
 .
-├── .github/workflows/build.yml       # CI: guard CHANGELOG → cek remote web → bump versi (name+code) → build APK → release
+├── .github/workflows/build.yml       # CI: bump versi (name+code) → build APK → release (job verify pindah ke verify.yml, issue #1768)
+├── .github/workflows/verify.yml      # CI: job verify (guard CHANGELOG + check_repo) — pull_request_target agar definisinya dari base, tak bisa dilemahkan PR (issue #1768)
 ├── .github/workflows/update-deps-verification.yml  # (manual) generate gradle/verification-metadata.xml
 ├── .github/workflows/auto-merge.yml  # Auto-merge PR Dependabot yang aman (non-Gradle)
 ├── .github/workflows/codeql.yml       # CodeQL: analisis keamanan statis Java/Kotlin + JavaScript (push, PR, mingguan)
@@ -374,8 +375,8 @@ kuat dan tanpa diskusi:
 - **Normal flow**: PR → build verifikasi tanpa publish → merge ke `main`.
 - **Hotfix owner**: push langsung ke `main` diperbolehkan bila memang disengaja,
   tanpa perlu memantau workflow (ikut aturan 19); push docs-only tidak memicu build.
-- **Push sukses ke `main`** → workflow `build.yml` menjalankan guard, test,
-  build/release, lalu membuat release baru `v<versi>` dengan APK
+- **Push sukses ke `main`** → workflow `verify.yml` menjalankan guard dan
+  `build.yml` menjalankan test, build/release, lalu membuat release baru `v<versi>` dengan APK
   `tasirin-download-manager-v<versi>.apk` (`versi = 1.<run/1000>.<run%1000>`,
   `code = 100000 + run_number`; rilis lama dipertahankan sebagai riwayat).
 - **Dependabot** → update dikelompokkan (`androidx`, `kotlinx`,
@@ -403,10 +404,20 @@ kuat dan tanpa diskusi:
   (atau `gh workflow run build.yml -R tasirin1/tasirin-download-manager`).
 - **Jangan edit release manual** — selalu lewat workflow.
 
-Dua job: **`verify`** (cepat, tanpa SDK — gagal-cepat sebelum Gradle) lalu
-**`build`** (`needs: verify`).
+Workflow `verify.yml` menjalankan job **`verify`** (cepat, tanpa SDK)
+lebih dulu secara logis, lalu `build.yml` menjalankan **`build`** →
+**`publish`**. Job verify tak lagi satu workflow dengan build (issue
+#1768): `needs:` antar-workflow tak ada, jadi gerbang verify untuk
+rilis ditegakkan job `publish` yang memeriksa check-run verify untuk
+SHA yang sama (pola gerbang #1722), dan untuk PR oleh check verify itu
+sendiri.
 
-**Job `verify`**: checkout → **guard CHANGELOG** (`scripts/check_changelog.py`;
+**Workflow `verify` (`verify.yml`, job `verify`)**: berjalan dengan
+`pull_request_target` untuk PR — definisi workflow-nya SELALU dari base
+branch sehingga PR tak bisa melemahkan langkah guard yang menilainya
+(residu #1732); checkout kepala PR hanya dibaca, dan scripts/+tools/
+ditumpuk dari base sebelum guard jalan. Langkahnya: checkout → **guard
+CHANGELOG** (`scripts/check_changelog.py`;
 dikecualikan untuk PR Dependabot) → **`scripts/prepare_remote.py --check`**
 (sinkron remote.html, node --check, guard i18n) + **cek sinkron
 README/README.en** → **audit statis bug/error/keamanan

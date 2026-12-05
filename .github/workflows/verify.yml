@@ -1,0 +1,139 @@
+name: Verify
+
+# Job verify DIPINDAH dari build.yml (issue #1768, residu #1732):
+# untuk event pull_request, GitHub menjalankan workflow dari HEAD PR,
+# jadi PR yang mengedit build.yml bisa menghapus/melemahkan langkah
+# guard itu sendiri — yang menahan hanya review CODEOWNERS + branch
+# protection. Workflow ini memakai pull_request_target untuk PR:
+# definisinya SELALU dari base branch, tak bisa diubah PR yang dinilai.
+# Yang berjalan tetap guard versi base atas kode PR (pola #1732):
+# checkout PR hanya DIBACA guard base — tak ada skrip dari checkout PR
+# yang dieksekusi; scripts/ + tools/ ditimpa dari base lebih dulu.
+# Nama job/check TIDAK berubah ("Verifikasi cepat (tanpa SDK)") agar
+# branch protection dan gerbang lain yang merujuk nama itu tetap sah.
+on:
+  pull_request_target:
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "docs/**"
+      - ".gitignore"
+  push:
+    branches: ["main"]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "docs/**"
+      - ".gitignore"
+  workflow_dispatch:
+
+# Untuk pull_request_target, github.ref adalah branch base (main) —
+# grup wajib membedakan per PR agar run satu PR tak membatalkan PR lain.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verifikasi cepat (tanpa SDK)
+    # Batas keras (issue #334): tanpa ini proses yang menggantung
+    # (mis. gh api) menahan job sampai batas default GitHub 360 menit.
+    # Job ini normalnya < 5 menit.
+    timeout-minutes: 15
+    # Job ini baca saja (issue #185) — dan untuk PR, skrip guard-nya
+    # disalin dari base commit (issue #1732), bukan dari checkout PR.
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout kode yang dinilai
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Untuk pull_request_target: kepala PR. Untuk push/dispatch:
+          # github.sha ref yang dipilih. Guard CHANGELOG butuh history
+          # penuh supaya git diff tidak gagal.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Checkout guard dari base (issue #1732)
+        # Skrip guard JANGAN dieksekusi dari checkout PR: PR yang
+        # mengubah scripts/check_repo.py atau scripts/security_audit.py
+        # bisa membuat guard lolos trivial (mis. check_repo.py diubah
+        # jadi selalu exit 0) — gerbang yang harus menggagalkan PR
+        # jahat justru dikendalikan PR itu. Checkout base commit ke
+        # guard-base lalu langkah berikut menimpa scripts/ + tools/
+        # checkout PR dengan versi base: yang JALAN adalah guard versi
+        # base, yang DINILAI adalah kode PR. Perubahan guard sendiri
+        # baru berlaku untuk PR berikutnya (semantik standar). Untuk
+        # push/dispatch langkah ini dilewati — guard di sana memang
+        # versi yang sedang di-push/dipilih owner.
+        if: github.event_name == 'pull_request_target'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: guard-base
+          fetch-depth: 1
+
+      - name: Timpa skrip guard PR dengan versi base (issue #1732)
+        # Menimpa SELURUH scripts/ + tools/ (bukan hanya dua skrip yang
+        # disebut issue): check_repo.py mengeksekusi sub-guard dari
+        # kedua direktori itu (prepare_remote, verifikasi-path,
+        # cek-cepat, security_audit, check_readme_sync, jacoco_summary,
+        # upload_smoke_test, pasang-hook) — satu saja yang lolos dari
+        # penimpaan tetap bisa dineuter PR. Penimpaan memakai rm + cp
+        # (bukan cp -r di atasnya) agar berkas BARU dari PR di kedua
+        # direktori itu tak ikut hidup di job ini (issue #1793).
+        # guard-base dihapus sesudah disalin supaya pemindaian guard
+        # tak ikut memindai salinannya.
+        if: github.event_name == 'pull_request_target'
+        run: |
+          rm -rf scripts tools
+          cp -r guard-base/scripts scripts
+          cp -r guard-base/tools tools
+          rm -rf guard-base
+
+      - name: Pastikan CHANGELOG diperbarui untuk perubahan kode
+        # PR Dependabot (bump dependensi) dikecualikan — changelog dirangkum di
+        # rilis maintenance; perubahan dependensi wajib regenerasi
+        # verification-metadata (lihat AGENTS.md).
+        if: github.actor != 'dependabot[bot]'
+        env:
+          # Verifikasi API untuk pengecualian bot (#290) butuh token.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            # Dispatch manual tak punya base by-design: mode darurat
+            # eksplisit --tanpa-base-ok (issue #1765), bukan fallback
+            # diam-diam — tanpa flag, guard kini gagal-tertutup.
+            python3 scripts/check_changelog.py --tanpa-base-ok "" ""
+          else
+            python3 scripts/check_changelog.py "${{ github.event.pull_request.base.sha }}" "${{ github.event.before }}"
+          fi
+
+      - name: Guard konsistensi repo (check_repo.py)
+        # Dulu hanya jalan lewat hook pre-commit lokal yang opt-in —
+        # drift AGENTS.md vs wrapper lolos saat merge PR #135 (issue #184).
+        # Langkah ini SUMBER TUNGGAL suite gerbang cepat (issue #379):
+        # fast_checks di check_repo.py sudah menjalankan prepare_remote
+        # --check, check_readme_sync, security_audit --self-test + audit
+        # penuh, verifikasi-path (ber-rentang event lewat lingkungan,
+        # issue #1085), dan cek-cepat
+        # — langkah per-alat terpisah untuk itu semua dihapus agar suite
+        # tidak berjalan dua kali per push/PR.
+        # Rentang event diteruskan ke suite lewat lingkungan (issue
+        # #1085): verifikasi-path berjalan SEKALI di dalam check_repo
+        # dengan --rentang itu (tanpa rentang ia jatuh ke diff HEAD~1
+        # sehingga cek berbasis diff hanya menilai commit terakhir
+        # dari push/PR multi-commit, issue #156). Ujung rentang untuk
+        # pull_request_target adalah kepala PR (github.sha di event
+        # ini adalah sha base, BUKAN kepala PR).
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$BASE" ]; then BASE="${{ github.event.before }}"; fi
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
+            export VERIFIKASI_PATH_RENTANG="$BASE...${{ github.event.pull_request.head.sha || github.sha }}"
+          fi
+          python3 scripts/check_repo.py

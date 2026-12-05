@@ -36,101 +36,14 @@ env:
   MAX_APK_BYTES: "3670016"
 
 jobs:
-  verify:
-    name: Verifikasi cepat (tanpa SDK)
-    # Batas keras (issue #334): tanpa ini proses yang menggantung
-    # (mis. gh api) menahan job — dan seluruh antrean build — sampai
-    # batas default GitHub 360 menit. Job ini normalnya < 5 menit.
-    timeout-minutes: 15
-    # Job ini baca saja (issue #185) — dan untuk PR, skrip guard-nya
-    # disalin dari base commit (issue #1732), bukan dari checkout PR.
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          # Guard CHANGELOG butuh history penuh supaya git diff tidak gagal.
-          fetch-depth: 0
-
-      - name: Checkout guard dari base (issue #1732)
-        # (issue #1732) Skrip guard JANGAN dieksekusi dari checkout PR:
-        # PR yang mengubah scripts/check_repo.py atau
-        # scripts/security_audit.py bisa membuat guard lolos trivial
-        # (mis. check_repo.py diubah jadi selalu exit 0) — gerbang yang
-        # harus menggagalkan PR jahat justru dikendalikan PR itu.
-        # Untuk pull_request, checkout base commit ke guard-base lalu
-        # langkah berikut menimpa scripts/ + tools/ checkout PR dengan
-        # versi base: yang JALAN adalah guard versi base, yang DINILAI
-        # adalah kode PR. Perubahan guard sendiri baru berlaku untuk PR
-        # berikutnya (semantik standar). Untuk push langsung ke main
-        # langkah ini dilewati — hanya owner yang bisa push ke main,
-        # dan guard di sana memang versi yang sedang di-push.
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: guard-base
-          fetch-depth: 1
-
-      - name: Timpa skrip guard PR dengan versi base (issue #1732)
-        # Menimpa SELURUH scripts/ + tools/ (bukan hanya dua skrip yang
-        # disebut issue): check_repo.py mengeksekusi sub-guard dari
-        # kedua direktori itu (prepare_remote, verifikasi-path,
-        # cek-cepat, security_audit, check_readme_sync, jacoco_summary,
-        # upload_smoke_test, pasang-hook) — satu saja yang lolos dari
-        # penimpaan tetap bisa dineuter PR. guard-base dihapus sesudah
-        # disalin supaya pemindaian guard tak ikut memindai salinannya.
-        if: github.event_name == 'pull_request'
-        run: |
-          cp -r guard-base/scripts/. scripts/
-          cp -r guard-base/tools/. tools/
-          rm -rf guard-base
-
-      - name: Pastikan CHANGELOG diperbarui untuk perubahan kode
-        # PR Dependabot (bump dependensi) dikecualikan — changelog dirangkum di
-        # rilis maintenance; perubahan dependensi wajib regenerasi
-        # verification-metadata (lihat AGENTS.md).
-        if: github.actor != 'dependabot[bot]'
-        env:
-          # Verifikasi API untuk pengecualian bot (#290) butuh token.
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            # Dispatch manual tak punya base by-design: mode darurat
-            # eksplisit --tanpa-base-ok (issue #1765), bukan fallback
-            # diam-diam — tanpa flag, guard kini gagal-tertutup.
-            python3 scripts/check_changelog.py --tanpa-base-ok "" ""
-          else
-            python3 scripts/check_changelog.py "${{ github.event.pull_request.base.sha }}" "${{ github.event.before }}"
-          fi
-
-      - name: Guard konsistensi repo (check_repo.py)
-        # Dulu hanya jalan lewat hook pre-commit lokal yang opt-in —
-        # drift AGENTS.md vs wrapper lolos saat merge PR #135 (issue #184).
-        # Langkah ini SUMBER TUNGGAL suite gerbang cepat (issue #379):
-        # fast_checks di check_repo.py sudah menjalankan prepare_remote
-        # --check, check_readme_sync, security_audit --self-test + audit
-        # penuh, verifikasi-path (ber-rentang event lewat lingkungan,
-        # issue #1085), dan cek-cepat
-        # — langkah per-alat terpisah untuk itu semua dihapus agar suite
-        # tidak berjalan dua kali per push/PR.
-        # Rentang event diteruskan ke suite lewat lingkungan (issue
-        # #1085): verifikasi-path berjalan SEKALI di dalam check_repo
-        # dengan --rentang itu (tanpa rentang ia jatuh ke diff HEAD~1
-        # sehingga cek berbasis diff hanya menilai commit terakhir
-        # dari push/PR multi-commit, issue #156). Langkah workflow
-        # verifikasi-path terpisah dihapus agar tak berjalan dua kali.
-        run: |
-          BASE="${{ github.event.pull_request.base.sha }}"
-          if [ -z "$BASE" ]; then BASE="${{ github.event.before }}"; fi
-          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
-            export VERIFIKASI_PATH_RENTANG="$BASE...${{ github.sha }}"
-          fi
-          python3 scripts/check_repo.py
-
   build:
+    # Job verify TIDAK lagi di sini (issue #1768): ia pindah ke
+    # workflow verify.yml (pull_request_target — definisinya dari
+    # base, tak bisa dilemahkan PR yang dinilai). Karena needs: antar
+    # workflow tak ada, gerbang verify untuk rilis ditegakkan job
+    # publish yang memeriksa check-run "Verifikasi cepat (tanpa SDK)"
+    # untuk SHA ini (pola gerbang #1722), dan untuk PR oleh check itu
+    # sendiri (auto-merge #1721 menolak check merah apa pun).
     # Nama job ini dipakai auto-merge.yml sebagai check wajib (issue #1721)
     # — bila diganti, perbarui daftar WAJIB di sana.
     name: Build APK
@@ -147,7 +60,6 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    needs: verify
     outputs:
       # 'true' bila APK release berhasil dibangun — job publish memakai
       # ini sebagai gerbang (sekaligus penanda secret signing tersedia).
@@ -412,7 +324,7 @@ jobs:
           echo "::error::Secret signing tidak tersedia — tak ada APK release untuk dipublish (debug hanya dibangun di PR)."
           exit 1
 
-      - name: Tunggu hasil CodeQL + gitleaks (gerbang rilis)
+      - name: Tunggu hasil CodeQL + gitleaks + verify (gerbang rilis)
         # (issue #1722) CodeQL dan gitleaks berjalan di workflow terpisah
         # yang tak bisa di-`needs:` dari sini — jadi job publish MEMERIKSA
         # SENDIRI hasil keduanya untuk SHA ini sebelum menerbitkan apa
@@ -422,6 +334,10 @@ jobs:
         # sisi merge manual dijaga di sini — merge manual atas PR merah
         # tetap takkan menerbitkan rilis. Branch protection tetap lapisan
         # tambahan yang hanya pemilik bisa pastikan di Settings.
+        # Check verify ikut diperiksa sejak issue #1768: job verify
+        # pindah ke workflow verify.yml sehingga tak bisa di-needs:
+        # lagi dari job build — pola gerbang yang sama menegakkannya
+        # di sini agar verify merah tetap membatalkan rilis.
         if: needs.build.outputs.apk_built == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -430,35 +346,37 @@ jobs:
           REPO="${{ github.repository }}"
           # Nama check persis seperti di workflow masing-masing (sama
           # dengan daftar WAJIB auto-merge #1721, ditambah leg javascript
-          # #1723) — bila sebuah job diganti namanya, perbarui di sini juga.
+          # #1723 dan check verify dari verify.yml #1768) — bila sebuah
+          # job diganti namanya, perbarui di sini juga.
           BATAS=$(( $(date +%s) + 50 * 60 )) # 50 mnt, di bawah timeout job 60
           while :; do
             if ! HASIL=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
-              --jq '[.check_runs[] | select(.name == "Analyze (java-kotlin)" or .name == "Analyze (javascript)" or .name == "Scan secret")] | map({name, status, conclusion})'); then
-              echo "::error::Gagal membaca hasil check CodeQL/gitleaks - rilis dibatalkan."
+              --jq '[.check_runs[] | select(.name == "Analyze (java-kotlin)" or .name == "Analyze (javascript)" or .name == "Scan secret" or .name == "Verifikasi cepat (tanpa SDK)")] | map({name, status, conclusion})'); then
+              echo "::error::Gagal membaca hasil check CodeQL/gitleaks/verify - rilis dibatalkan."
               exit 1
             fi
             ADA_ANALYZE=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (java-kotlin)")] | length')
             ADA_JS=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (javascript)")] | length')
             ADA_SCAN=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Scan secret")] | length')
+            ADA_VERIFY=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Verifikasi cepat (tanpa SDK)")] | length')
             BELUM=$(echo "$HASIL" | jq -r '[.[] | select(.status != "completed")] | length')
-            if [ "$ADA_ANALYZE" = "0" ] || [ "$ADA_JS" = "0" ] || [ "$ADA_SCAN" = "0" ] || [ "$BELUM" != "0" ]; then
+            if [ "$ADA_ANALYZE" = "0" ] || [ "$ADA_JS" = "0" ] || [ "$ADA_SCAN" = "0" ] || [ "$ADA_VERIFY" = "0" ] || [ "$BELUM" != "0" ]; then
               if [ "$(date +%s)" -ge "$BATAS" ]; then
-                echo "::error::CodeQL/gitleaks belum selesai sesudah 50 menit - rilis dibatalkan (tanpa publish)."
+                echo "::error::CodeQL/gitleaks/verify belum selesai sesudah 50 menit - rilis dibatalkan (tanpa publish)."
                 exit 1
               fi
-              echo "Menunggu CodeQL + gitleaks selesai (analyze: $ADA_ANALYZE, js: $ADA_JS, scan: $ADA_SCAN, belum: $BELUM) - cek lagi 60 dtk..."
+              echo "Menunggu CodeQL + gitleaks + verify selesai (analyze: $ADA_ANALYZE, js: $ADA_JS, scan: $ADA_SCAN, verify: $ADA_VERIFY, belum: $BELUM) - cek lagi 60 dtk..."
               sleep 60
               continue
             fi
             MERAH=$(echo "$HASIL" | jq -r '[.[] | select(.conclusion != "success")] | map(.name + " (" + (.conclusion // "-") + ")") | join(", ")')
             if [ -n "$MERAH" ]; then
-              echo "::error::CodeQL/gitleaks tidak hijau: $MERAH - rilis dibatalkan."
+              echo "::error::CodeQL/gitleaks/verify tidak hijau: $MERAH - rilis dibatalkan."
               exit 1
             fi
             break
           done
-          echo "CodeQL + gitleaks hijau untuk $SHA - lanjut publish."
+          echo "CodeQL + gitleaks + verify hijau untuk $SHA - lanjut publish."
 
       - name: Checkout
         if: needs.build.outputs.apk_built == 'true'
