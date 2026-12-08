@@ -301,7 +301,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 Response.Status.SERVICE_UNAVAILABLE,
                 "text/plain; charset=utf-8", "Server restarting"
             )
-            secureHeaders(session.uri, restarting)
+            secureHeaders(restarting)
             return restarting
         }
         val startedAt = System.currentTimeMillis()
@@ -314,7 +314,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 "text/plain; charset=utf-8",
                 "Forbidden"
             )
-            secureHeaders(session.uri, denied)
+            secureHeaders(denied)
             appendRequestLog(session, denied, System.currentTimeMillis() - startedAt)
             // Body POST tak dibaca di jalur tolak ini: tutup koneksi agar sisa
             // body tak terbaca sebagai request berikutnya (desync keep-alive).
@@ -332,7 +332,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             snapshotPinOk = pinOk(session)
             if (!snapshotPinOk) {
                 val un = unauthorized()
-                secureHeaders(session.uri, un)
+                secureHeaders(un)
                 appendRequestLog(session, un, System.currentTimeMillis() - startedAt)
                 return un
             }
@@ -360,7 +360,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     "application/json; charset=utf-8",
                     throttledPayload
                 )
-                secureHeaders(session.uri, throttled)
+                secureHeaders(throttled)
                 appendRequestLog(session, throttled, System.currentTimeMillis() - startedAt)
                 return throttled
             }
@@ -439,7 +439,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 "Internal server error"
             ).closeConnection()
         }
-        secureHeaders(session.uri, response)
+        secureHeaders(response)
         appendRequestLog(session, response, System.currentTimeMillis() - startedAt)
         return response
     }
@@ -5497,11 +5497,21 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         )
     }
 
-    private fun secureHeaders(uri: String, response: Response) {
+    private fun secureHeaders(response: Response) {
         response.addHeader("X-Content-Type-Options", "nosniff")
         response.addHeader("Referrer-Policy", "no-referrer")
         response.addHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        if (uri == "/") {
+        // CSP untuk SEMUA respons HTML (issue #1864): dulu hanya "/",
+        // sehingga halaman login (POST /api/login yang gagal
+        // mengembalikan loginPage) dan redirect login/logout ber-body
+        // HTML tak mendapatkannya. Halaman login hanya memakai <style>
+        // inline (diizinkan 'unsafe-inline') + form POST ke /api/login
+        // (form-action 'self'), tanpa skrip inline maupun resource
+        // luar — jadi CSP yang sama aman di sana. 'unsafe-inline'
+        // tetap dipertahankan: remote web satu file dengan skrip
+        // inline, menghapusnya merusak aplikasi. object-src 'none'
+        // dan base-uri 'none' sudah ada sejak lama.
+        if (cspAppliesTo(response.mimeType)) {
             response.addHeader(
                 "Content-Security-Policy",
                 "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; " +
@@ -5703,6 +5713,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }.getOrDefault(emptyList())
     }
 }
+
+/** True bila respons ber-MIME ini mendapat header CSP (issue #1864):
+ *  semua respons HTML — halaman remote ("/"), halaman login, dan
+ *  redirect login/logout ber-body HTML — bukan hanya "/". JSON, teks
+ *  polos, SSE, dan media tak memakai CSP. Murni agar bisa di-unit-test. */
+internal fun cspAppliesTo(mimeType: String): Boolean =
+    mimeType.startsWith("text/html")
 
 /** Authority yang vonis izin URI-nya boleh di-cache TTL (issue #1455):
  *  MediaStore + dua authority dokumen SAF — ketiganya membayar query /
