@@ -43,6 +43,18 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `extractYouTubeId - ID 12 karakter ditolak, bukan terpotong 11 (issue 1876)`() {
+        // Tanpa lookahead, 11 karakter pertama ID 12 karakter diekstrak
+        // sebagai video lain. ID 11 karakter sah yang diikuti pemisah
+        // (`?`, `&`, `/`, akhir string) tetap dikenali.
+        assertNull(SocialMediaExtractor.extractYouTubeId("https://www.youtube.com/watch?v=ABCDEFGHIJKL"))
+        assertNull(SocialMediaExtractor.extractYouTubeId("https://www.youtube.com/shorts/ABCDEFGHIJKL"))
+        assertNull(SocialMediaExtractor.extractYouTubeId("https://youtu.be/ABCDEFGHIJKL"))
+        assertNull(SocialMediaExtractor.extractYouTubeId("https://www.youtube.com/live/ABCDEFGHIJKL?si=abc"))
+        assertEquals("ABCDEFGHIJK", SocialMediaExtractor.extractYouTubeId("https://www.youtube.com/watch?v=ABCDEFGHIJK&t=1"))
+    }
+
+    @Test
     fun `isSocialMediaUrl - deteksi URL beranda sosial`() {
         assertTrue(SocialMediaExtractor.isSocialMediaUrl("https://www.youtube.com/watch?v=abc"))
         assertTrue(SocialMediaExtractor.isSocialMediaUrl("https://youtu.be/abc"))

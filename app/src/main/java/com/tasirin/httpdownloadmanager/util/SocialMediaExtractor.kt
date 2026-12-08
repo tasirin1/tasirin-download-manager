@@ -198,14 +198,19 @@ object SocialMediaExtractor {
         return null
     }
 
-    private val YT_ID_SHORTS_RE = Regex("/shorts/([A-Za-z0-9_-]{11})")
+    // Pembatas sesudah 11 karakter (issue #1876): tanpa `(?![A-Za-z0-9_-])`,
+    // nilai `v=` / segmen path yang lebih dari 11 karakter cocok pada 11
+    // karakter pertamanya dan diekstrak sebagai video lain (bila prefix itu
+    // kebetulan ID sah) atau gagal tanpa penjelasan. ID sah diikuti `?`,
+    // `&`, `/`, atau akhir string — semuanya bukan karakter ID, jadi aman.
+    private val YT_ID_SHORTS_RE = Regex("/shorts/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
     // Bentuk path lain yang membawa ID langsung (issue #1291): tautan
     // Share siaran langsung/premiere (/live/), sematan (/embed/), dan
     // bentuk lama (/v/) — tanpa ini host lolos deteksi tetapi ekstraksi
     // langsung kosong dan unduhan gagal total tanpa penjelasan.
-    private val YT_ID_PATH_RE = Regex("/(?:live|embed|v)/([A-Za-z0-9_-]{11})")
-    private val YT_ID_V_RE = Regex("[?&]v=([A-Za-z0-9_-]{11})")
-    private val YT_ID_YOUTU_RE = Regex("youtu\\.be/([A-Za-z0-9_-]{11})")
+    private val YT_ID_PATH_RE = Regex("/(?:live|embed|v)/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
+    private val YT_ID_V_RE = Regex("[?&]v=([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
+    private val YT_ID_YOUTU_RE = Regex("youtu\\.be/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
     private val HP_URL_HIGH_RE = Regex("""setVideoUrlHigh\s*\(\s*['"](https?://[^'"]+)['"]""")
     private val HP_URL_LOW_RE = Regex("""setVideoUrlLow\s*\(\s*['"](https?://[^'"]+)['"]""")
     private val HP_TITLE_RE = Regex("""setVideoTitle\s*\(\s*['"](.+?)['"]\s*\)""")
