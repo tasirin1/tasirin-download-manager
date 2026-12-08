@@ -576,7 +576,15 @@ class SettingsActivity : AppCompatActivity() {
                 // Satu find() saja: replace + containsMatchIn memindai nama 2x.
                 val m = PART_PATTERN.find(f.name) ?: return@forEach
                 if (f.name.substring(0, m.range.first) !in itemNames) {
-                    deleteIf(f)
+                    // (issue #1869): hanya .part yang sudah tua (> 2 jam,
+                    // ambang yang sama dengan cleanupOrphanPartials di
+                    // FileSaver) — tanpa cek umur, unduhan yang dibuat di
+                    // antara snapshot itemNames dan pemindaian ini bisa
+                    // kehilangan .part segarnya di tengah jalan.
+                    val age = System.currentTimeMillis() - f.lastModified()
+                    if (age > 2L * 60 * 60 * 1000) {
+                        deleteIf(f)
+                    }
                 }
             }
         }
