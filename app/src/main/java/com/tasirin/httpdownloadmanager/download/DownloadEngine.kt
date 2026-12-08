@@ -5369,7 +5369,15 @@ class DownloadEngine(appContext: Context) {
             val now = System.currentTimeMillis()
             cookieManager.cookieStore.cookies.forEach { c ->
                 if (c.hasExpired()) return@forEach
-                val ttlSec = if (c.maxAge > 0) c.maxAge else COOKIE_LEGACY_MAX_AGE_SEC
+                // Cookie sesi tak dipersist (issue #1855): cookie tanpa
+                // maxAge (<= 0) semestinya mati bersama proses — memberi
+                // TTL fallback 7 hari justru menghidupkannya sampai
+                // seminggu dan mengirimnya lagi di unduhan berikutnya.
+                // Hanya cookie dengan maxAge > 0 yang disimpan, memakai
+                // TTL-nya sendiri. Cookie sesi tetap hidup di memori
+                // (CookieStore) selama proses berjalan.
+                if (!shouldPersistCookie(c.maxAge)) return@forEach
+                val ttlSec = c.maxAge
                 arr.put(JSONObject().apply {
                     put("name", c.name)
                     put("value", c.value)
@@ -5403,6 +5411,12 @@ class DownloadEngine(appContext: Context) {
             for (i in 0 until arr.length()) {
                 runCatching {
                     val obj = arr.getJSONObject(i)
+                    // Sisa blob lama (issue #1855): cookie sesi yang
+                    // sempat tersimpan sebelum perbaikan membawa maxAge
+                    // <= 0 — buang saat muat, jangan dihidupkan lagi
+                    // dengan TTL legacy 7 hari. Entri format lama TANPA
+                    // kunci maxAge tetap memakai fallback legacy di bawah.
+                    if (isStoredSessionCookie(obj.has("maxAge"), obj.optLong("maxAge", -1))) return@runCatching
                     val expAt = obj.optLong("expAt", 0L)
                     if (expAt > 0 && expAt <= now) return@runCatching
                     val cookie = HttpCookie(obj.getString("name"), obj.getString("value"))
@@ -5904,6 +5918,21 @@ internal const val SIZE_OVERRUN_WARNING_PREFIX = "Warning: received "
  *  Murni agar bisa di-unit-test. */
 internal fun isFileShortOfTotal(actualLength: Long, total: Long): Boolean =
     total > 0 && actualLength < total
+
+/** Cookie ini boleh dipersist (issue #1855): hanya cookie dengan maxAge
+ *  > 0 (punya TTL eksplisit). Cookie sesi (maxAge <= 0, tanpa
+ *  Expires/Max-Age) semestinya mati bersama proses — mempersistnya
+ *  dengan TTL fallback 7 hari memperpanjang umur sesi yang direbut
+ *  sampai seminggu. Murni agar bisa di-unit-test. */
+internal fun shouldPersistCookie(maxAge: Long): Boolean = maxAge > 0
+
+/** Entri cookie tersimpan dari blob lama adalah cookie sesi (issue
+ *  #1855): kunci maxAge ADA dan nilainya <= 0 — buang saat muat,
+ *  jangan dihidupkan lagi dengan TTL legacy 7 hari. Entri format lama
+ *  TANPA kunci maxAge bukan cookie sesi (fallback legacy tetap berlaku).
+ *  Murni agar bisa di-unit-test. */
+internal fun isStoredSessionCookie(hasMaxAge: Boolean, storedMaxAge: Long): Boolean =
+    hasMaxAge && storedMaxAge <= 0
 
 /** Peringatan overrun ukuran untuk pengguna (issue #1629): bila byte yang
  *  diterima melebihi klaim Content-Length, kembalikan kalimat peringatan;
