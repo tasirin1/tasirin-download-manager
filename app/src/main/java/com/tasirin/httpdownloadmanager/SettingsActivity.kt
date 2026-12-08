@@ -1381,6 +1381,11 @@ class SettingsActivity : AppCompatActivity() {
     private fun showVolumeChooser() {
         lifecycleScope.launch {
             val volumes = withContext(Dispatchers.IO) { listMountedVolumes() }
+            // Penjaga seumur activity (pola #300, issue #1868): daftar
+            // volume dimuat di IO — pengguna bisa menekan Back di tengah
+            // jalan, dan show() pada activity yang sedang finishing
+            // melempar BadTokenException.
+            if (isFinishing || isDestroyed) return@launch
             if (volumes.isEmpty()) {
                 Toast.makeText(
                     this@SettingsActivity,
@@ -1489,6 +1494,11 @@ class SettingsActivity : AppCompatActivity() {
             val isDir = withContext(Dispatchers.IO) {
                 runCatching { File(path).isDirectory }.getOrDefault(false)
             }
+            // Penjaga seumur activity (pola #300, issue #1868): cek
+            // isDirectory jalan di IO — pengguna bisa menekan Back di
+            // tengah jalan, dan dialog/setText pada activity yang sedang
+            // finishing melempar BadTokenException.
+            if (isFinishing || isDestroyed) return@launch
             if (!isDir) {
                 // #1849: pemilih sistem membuktikan foldernya ada (dan
                 // admission lolos), jadi isDirectory yang gagal di

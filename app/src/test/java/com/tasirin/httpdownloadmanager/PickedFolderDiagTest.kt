@@ -85,4 +85,21 @@ class PickedFolderDiagTest {
         assertTrue(xml.contains("Tree ID: %1\$s"))
         assertTrue(xml.contains("Path: %2\$s"))
     }
+
+    @Test
+    fun `penjaga activity hancur sesudah hop IO di kedua pemilih folder`() {
+        // Issue #1868: pola #300 — dialog/setText sesudah withContext IO
+        // wajib didahului penjaga isFinishing/isDestroyed, sebelum
+        // show() pertama di jalurnya.
+        val src = settingsSource()
+        val chooser = functionBody(src, "private fun showVolumeChooser")
+        val picked = functionBody(src, "private fun onExtraFolderPicked")
+        for (body in listOf(chooser, picked)) {
+            val hop = body.indexOf("withContext(Dispatchers.IO)")
+            val guard = body.indexOf("if (isFinishing || isDestroyed) return@launch")
+            assertTrue(hop >= 0 && guard > hop)
+        }
+        val guardChooser = chooser.indexOf("if (isFinishing || isDestroyed) return@launch")
+        assertTrue(guardChooser < chooser.indexOf(".show()"))
+    }
 }
