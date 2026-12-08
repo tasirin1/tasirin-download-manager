@@ -1718,6 +1718,14 @@ class DownloadEngine(appContext: Context) {
             )
         }
         clearSegProgress(item.id)
+        // Batalkan progres basi (issue #1857): penghapusan progres di
+        // writePrepared hanya melihat versi saat encode snapshot — job
+        // progres terakhir attempt lama yang mendarat di antara encode
+        // dan commit membuat penghapusan dilewati, lalu blob basi itu
+        // membangkitkan lagi total/byte lama lewat overlayProgress
+        // saat load. Epoch yang naik di sini membuat tulis basi itu
+        // ditolak, dan blob yang tersimpan dihapus sekarang juga.
+        repository.invalidateProgress()
     }
 
     private suspend fun monitorLoop() {
@@ -5288,8 +5296,14 @@ class DownloadEngine(appContext: Context) {
         if (now - lastProgressSaveAt < PROGRESS_SAVE_INTERVAL_MS) return
         lastProgressSaveAt = now
         progressSaveJob?.cancel()
+        // Epoch ditangkap DI SINI (issue #1857), di dalam monitor yang
+        // sama dengan updateItem/clearResumeState — bukan di dalam
+        // coroutine: job yang dijadwalkan sebelum clearResumeState
+        // membawa epoch lama dan tulisnya ditolak saveProgress, job
+        // sesudah pembatalan membawa epoch baru dengan daftar segar.
+        val epoch = repository.currentProgressEpoch()
         progressSaveJob = scope.launch {
-            repository.saveProgress(_items.value)
+            repository.saveProgress(_items.value, epoch)
         }
     }
 

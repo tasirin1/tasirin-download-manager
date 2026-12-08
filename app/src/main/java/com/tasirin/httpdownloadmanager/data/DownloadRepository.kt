@@ -34,6 +34,10 @@ class DownloadRepository(context: Context) {
     private var persistSeq = 0L
     private var writtenPersistSeq = 0L
     private var progressVersion = 0L
+    // Epoch progres (issue #1857): naik tiap clearResumeState membatalkan
+    // resume — tulis progres yang dijadwalkan SEBELUM pembatalan membawa
+    // epoch lama dan ditolak saveProgress. Hanya disentuh di dalam
+    // monitor kelas ini, seperti progressVersion.
 
     // True bila load terakhir menemukan kredensial tersimpan lemah
     // (plaintext eksplisit/legacy) — engine menindaklanjutinya dengan
@@ -153,11 +157,41 @@ class DownloadRepository(context: Context) {
     // commit sesuai urutan encode — kini lintas dua berkas prefs, dengan
     // progressVersion sebagai penengahnya (lihat writePrepared).
     @Synchronized
-    fun saveProgress(items: List<DownloadItem>) {
+    fun saveProgress(items: List<DownloadItem>, epoch: Long) {
+        // Tulis basi (issue #1857): job progres yang dijadwalkan sebelum
+        // clearResumeState sudah membaca daftar item lama (byte/total
+        // lama) — walau coroutine-nya baru jalan sesudah pembatalan,
+        // epoch-nya kedaluwarsa dan tulisnya dibuang, bukan menimpa
+        // blob dengan progres basi yang overlayProgress akan
+        // membangkitkan lagi saat load.
+        if (!isProgressWriteFresh(epoch, progressEpoch)) return
         progressVersion++
         progressPrefs.edit(commit = true) {
             putString(KEY_PROGRESS, DownloadItemCodec.encodeProgress(items))
         }
+    }
+
+    /** Epoch progres saat ini (issue #1857): ditangkap engine di
+     *  scheduleProgressSave, di dalam monitor yang sama dengan
+     *  updateItem/clearResumeState, supaya epoch dan daftar yang
+     *  dibaca coroutine-nya berasal dari sisi yang sama dari
+     *  pembatalan resume. */
+    @Synchronized
+    fun currentProgressEpoch(): Long = progressEpoch
+
+    /** Batalkan progres basi (issue #1857): dipanggil clearResumeState
+     *  sesudah partial + rencana segmen dibuang. Menaikkan epoch
+     *  sehingga tulis progres pra-pembatalan ditolak, dan menghapus
+     *  blob progres yang tersimpan supaya load berikutnya tidak
+     *  menerapkan max() dari blob basi ke snapshot yang sudah nol.
+     *  progressVersion ikut naik supaya snapshot yang di-encode
+     *  sebelum pembatalan tidak menghapus blob progres segar
+     *  sesudahnya saat commit (lihat writePrepared). */
+    @Synchronized
+    fun invalidateProgress() {
+        progressEpoch++
+        progressVersion++
+        progressPrefs.edit(commit = true) { remove(KEY_PROGRESS) }
     }
 
     fun save(items: List<DownloadItem>) {
@@ -366,3 +400,12 @@ internal fun progressSource(newHas: Boolean, legacyHas: Boolean): ProgressSource
     legacyHas -> ProgressSource.LEGACY_MIGRATE
     else -> ProgressSource.NONE
 }
+
+/** Tulis progres masih segar (issue #1857): epoch yang dibawa job
+ *  progres harus sama dengan epoch repository saat ini. Job yang
+ *  dijadwalkan sebelum clearResumeState membawa epoch lama — daftar
+ *  item yang dibacanya (byte/total lama) sudah tidak berlaku, jadi
+ *  tulisnya dibuang walau coroutine-nya baru jalan sesudah pembatalan.
+ *  Murni agar bisa diuji. */
+internal fun isProgressWriteFresh(writeEpoch: Long, currentEpoch: Long): Boolean =
+    writeEpoch == currentEpoch

@@ -2454,6 +2454,8 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 
 - **fix(engine): header kustom pengguna kini divalidasi CRLF sebelum setRequestProperty (issue #1856)** -- Header tempelan pengguna hanya dipecah pada '\n' lalu nilainya diteruskan apa adanya, sehingga nilai berisi CR/LF bisa menyuntikkan header tambahan bila platform tidak menolaknya. Kini nama/nilai yang memuat CR atau LF dibuang sebelum setRequestProperty (dicatat di log) — aman apa pun perilaku platform: bila platform menolak, kita gagal lebih awal dengan jelas; bila tidak menolak, injeksi tertutup. Dikunci CustomHeaderCrlfTest.
 
+- **fix(engine): clearResumeState kini membatalkan progres basi lewat epoch, jadi blob progres lama tak bisa membangkitkan lagi total/byte lama (issue #1857)** -- Race terbukti dari kode: job progres terakhir attempt lama bisa membaca daftar item lama lalu mendarat di antara encode snapshot (nol sesudah clearResumeState) dan commit-nya, sehingga penghapusan progres di writePrepared dilewati (progressVersion sudah naik) dan blob basi itu membangkitkan lagi total/byte lama lewat overlayProgress max() saat load. Kini repository punya progressEpoch: clearResumeState memanggil invalidateProgress() (epoch naik + blob dihapus), scheduleProgressSave menangkap epoch di dalam monitor yang sama dengan updateItem/clearResumeState, dan saveProgress menolak tulis ber-epoch lama. Dikunci RepositoryProgressEpochTest.
+
 ## [v1.0 — 2026-08-24] — Audit keep-alive body
 ### Fixed
 - **Seek zen mode** — Sembunyikan tombol modal dan daftar video berikutnya selama dua-tap lompatan durasi.
