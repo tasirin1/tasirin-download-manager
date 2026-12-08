@@ -922,30 +922,30 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     }
 
     private fun logout(): Response {
-        // Mode read-only (issue #706): secret bersama TIDAK dirotasi
-        // (itu mutasi global yang ditahan #694), tetapi sesi pemanggil
-        // ini tetap diakhiri lewat penghapusan cookie di bawah — kunci
-        // idle otomatis klien bergantung padanya; tanpa ini, arahan ke
-        // / sesudah "logout" yang ditolak langsung menyajikan halaman
-        // penuh lagi dan kunci idle menjadi no-op.
+        // Rotasi secret bersama di SEMUA mode, termasuk read-only
+        // (keputusan pemilik issue #1860): logout yang tidak mencabut
+        // sesi bukan logout — cookie lama yang sempat disalin tetap
+        // berlaku untuk baca bila secret tidak dirotasi. Pengecualian
+        // eksplisit atas penahanan mutasi global #694: rotasi saat
+        // logout diizinkan pemilik, dan logout sendiri sudah lolos
+        // penegakan read-only #694. Sesi pemanggil ini tetap diakhiri
+        // lewat penghapusan cookie di bawah — kunci idle otomatis
+        // klien bergantung padanya; tanpa ini, arahan ke / sesudah
+        // "logout" yang ditolak langsung menyajikan halaman penuh
+        // lagi dan kunci idle menjadi no-op.
         val readOnly = StoragePrefs.isServerReadOnly(context)
-        appendLog(if (readOnly) "LOGOUT (read-only: local session only)" else "LOGOUT")
-        if (!readOnly) {
-            StoragePrefs.rotateServerSessionSecret(context)
-            synchronized(sessionSecretLock) { cachedSessionSecret = null }
-        } else {
-            // Stream SSE yang sudah terbuka ikut dicabut (issue #1742):
-            // tanpa rotasi secret, pump pencabutan #731 tak punya
-            // pembeda untuk menutupnya, jadi tab yang ditinggalkan akan
-            // terus menerima snapshot unduhan sesudah logout walau
-            // cookie-nya sudah dihapus. Semua stream memakai secret
-            // bersama yang sama di mode ini, jadi tutup semuanya —
-            // pola yang sama seperti jalur stopServer.
-            val open = sseClients.toList()
-            if (open.isNotEmpty()) {
-                open.forEach { it.closeStream() }
-                sseClients.removeAll(open)
-            }
+        appendLog(if (readOnly) "LOGOUT (read-only)" else "LOGOUT")
+        StoragePrefs.rotateServerSessionSecret(context)
+        synchronized(sessionSecretLock) { cachedSessionSecret = null }
+        // Stream SSE yang sudah terbuka ikut ditutup segera (dulu hanya
+        // jalur read-only, issue #1742): rotasi di atas juga mencabutnya
+        // lewat pump #731 dalam satu tick, tetapi penutupan langsung
+        // menutup jendela satu tick itu — tab yang ditinggalkan tak
+        // sempat menerima snapshot lagi sesudah logout.
+        val open = sseClients.toList()
+        if (open.isNotEmpty()) {
+            open.forEach { it.closeStream() }
+            sseClients.removeAll(open)
         }
         val r = newFixedLengthResponse(
             Response.Status.REDIRECT,
