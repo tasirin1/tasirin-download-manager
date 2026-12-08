@@ -13,6 +13,23 @@
         cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
+            <!-- Dua anchor kustom di bawah ini SENGAJA dipertahankan
+                 (keputusan pemilik issue #1882): kompatibilitas
+                 Android 6 (minSdk 23) — system store API 23 belum
+                 membawa ISRG Root X1, jadi tanpa anchor ini TLS ke
+                 server modern (mis. rantai Let's Encrypt) gagal di
+                 perangkat API 23, termasuk STB Android 6 pemilik.
+                 DigiCert Global Root G2 ikut di-bundle karena rantai
+                 yang sama dipakai layanan yang dihubungi aplikasi.
+                 Risiko diterima sadar: kedua root publik ini sehat
+                 (ISRG X1 s.d. 4 Jun 2035, DigiCert G2 s.d. 15 Jan
+                 2038). Ya, ini berarti root yang dimatikan pengguna
+                 di Trusted credentials sistem tetap dipercaya lewat
+                 anchor kustom — pengecualian yang sama yang DITOLAK
+                 untuk Sectigo R46 di bawah justru karena alasan itu;
+                 di sini kompatibilitas Android 6 dinilai lebih berat
+                 daripada penghormatan penonaktifan pengguna, dan
+                 keputusan ini dicatat agar tak dibalik diam-diam. -->
             <certificates src="@raw/digicert_global_root_g2" />
             <certificates src="@raw/isrg_root_x1" />
             <!-- Sectigo R46 sengaja TIDAK di-bundle (issue #1686):
