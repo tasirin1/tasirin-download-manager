@@ -349,12 +349,39 @@ object SocialMediaExtractor {
         "s3.amazonaws.com"
     )
 
+    /** Akhiran publik EMPAT lapis yang multi-penyewa (#1872):
+     *  `blob.core.windows.net` — akun storage adalah subdomain
+     *  langsung (`akun.blob.core.windows.net`), jadi domain
+     *  teregistrasi adalah LIMA label. */
+    private val FOUR_LEVEL_PUBLIC_SUFFIXES = setOf(
+        "blob.core.windows.net"
+    )
+
     /** Domain teregistrasi [host]: dua label terakhir, atau tiga bila
      *  dua label terakhirnya akhiran publik dua lapis (#285), atau
      *  empat bila tiga label terakhirnya akhiran publik tiga lapis
-     *  (#1637). */
+     *  (#1637), atau lima bila empat label terakhirnya akhiran publik
+     *  empat lapis (#1872) atau akhiran regional AWS
+     *  (`s3.<region>.amazonaws.com`,
+     *  `<api-id>.execute-api.<region>.amazonaws.com` — region
+     *  bervariasi sehingga tak dientri satu-per-satu; pola labelnya
+     *  yang dicek). */
     private fun registrableDomainOf(host: String): String {
         val labels = host.split('.')
+        val last4 = labels.takeLast(4).joinToString(".")
+        if (last4 in FOUR_LEVEL_PUBLIC_SUFFIXES) {
+            return labels.takeLast(5).joinToString(".")
+        }
+        // Akhiran regional AWS (#1872): layanan adalah label keempat
+        // dari belakang (`s3` / `execute-api`), region label ketiga.
+        // Host akhiran telanjang (4 label) memetakan ke dirinya sendiri,
+        // sejajar perlakuan `s3.amazonaws.com` di daftar tiga lapis.
+        if (labels.size >= 4 && labels[labels.size - 2] == "amazonaws" && labels.last() == "com") {
+            val service = labels[labels.size - 4]
+            if (service == "s3" || service == "execute-api") {
+                return labels.takeLast(5).joinToString(".")
+            }
+        }
         val last3 = labels.takeLast(3).joinToString(".")
         if (last3 in THREE_LEVEL_PUBLIC_SUFFIXES) {
             return labels.takeLast(4).joinToString(".")

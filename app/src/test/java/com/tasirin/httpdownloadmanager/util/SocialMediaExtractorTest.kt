@@ -1434,6 +1434,22 @@ class SocialMediaExtractorTest {
             "mybucket.s3.amazonaws.com", "cdn.mybucket.s3.amazonaws.com"))
         assertFalse(SocialMediaExtractor.cookieJarVisible(
             "s3.amazonaws.com", "mybucket.s3.amazonaws.com"))
+        // S3 regional + API Gateway regional (#1872): region bervariasi,
+        // tenant berbeda di bawah akhiran yang sama adalah pemilik berbeda.
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "bucket-a.s3.us-east-1.amazonaws.com", "bucket-b.s3.us-east-1.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "bucket.s3.us-east-1.amazonaws.com", "cdn.bucket.s3.us-east-1.amazonaws.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "abc123.execute-api.us-east-1.amazonaws.com", "xyz789.execute-api.us-east-1.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "abc123.execute-api.eu-west-1.amazonaws.com", "www.abc123.execute-api.eu-west-1.amazonaws.com"))
+        // Azure Blob (#1872): suffix empat lapis — domain teregistrasi
+        // lima label, akun berbeda adalah pemilik berbeda.
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "akun-a.blob.core.windows.net", "akun-b.blob.core.windows.net"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "akun.blob.core.windows.net", "www.akun.blob.core.windows.net"))
         // Alamat IP hanya terlihat oleh dirinya sendiri (#285).
         assertFalse(SocialMediaExtractor.cookieJarVisible("10.0.0.7", "192.168.0.7"))
         assertTrue(SocialMediaExtractor.cookieJarVisible("10.0.0.7", "10.0.0.7"))
