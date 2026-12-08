@@ -4986,7 +4986,17 @@ class DownloadEngine(appContext: Context) {
                     // #1604): jangan kirim lewat plaintext walau
                     // username kosong. Header kustom lain tak berubah.
                     if (key.isNotEmpty() && (allowBasicAuth || !key.equals("Authorization", ignoreCase = true))) {
-                        conn.setRequestProperty(key, value)
+                        // Validasi CRLF defensif (issue #1856): nama/nilai
+                        // header yang memuat CR/LF dibuang sebelum
+                        // setRequestProperty — jangan mengandalkan
+                        // platform untuk menolaknya. Bila platform
+                        // menolak, kita gagal lebih awal dengan jelas;
+                        // bila tidak menolak, injeksi header tertutup.
+                        if (isSafeCustomHeader(key, value)) {
+                            conn.setRequestProperty(key, value)
+                        } else {
+                            App.logEvent("HEADER: custom header dropped, CR/LF in name/value")
+                        }
                     }
                 }
             }
@@ -5933,6 +5943,13 @@ internal fun shouldPersistCookie(maxAge: Long): Boolean = maxAge > 0
  *  Murni agar bisa di-unit-test. */
 internal fun isStoredSessionCookie(hasMaxAge: Boolean, storedMaxAge: Long): Boolean =
     hasMaxAge && storedMaxAge <= 0
+
+/** Header kustom aman dipasang (issue #1856): nama dan nilai tidak
+ *  boleh memuat CR atau LF — karakter itu bisa menyuntikkan header
+ *  tambahan bila platform tidak menolaknya di setRequestProperty.
+ *  Murni agar bisa di-unit-test. */
+internal fun isSafeCustomHeader(key: String, value: String): Boolean =
+    key.none { it == '\r' || it == '\n' } && value.none { it == '\r' || it == '\n' }
 
 /** Peringatan overrun ukuran untuk pengguna (issue #1629): bila byte yang
  *  diterima melebihi klaim Content-Length, kembalikan kalimat peringatan;

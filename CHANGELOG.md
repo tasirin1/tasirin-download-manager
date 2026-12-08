@@ -2452,6 +2452,8 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 
 - **fix(engine): cookie sesi tanpa maxAge tidak lagi dipersist sampai 7 hari (issue #1855)** -- persistCookiesImmediate memberi TTL fallback COOKIE_LEGACY_MAX_AGE_SEC (7 hari) ke cookie sesi, sehingga cookie yang semestinya mati bersama proses justru hidup seminggu dan terkirim lagi di unduhan berikutnya. Kini hanya cookie dengan maxAge > 0 yang disimpan (memakai TTL-nya); cookie sesi tetap hidup di memori selama proses berjalan, dan sisa blob lama bermaxAge <= 0 dibuang saat muat (entri format lama tanpa kunci maxAge tetap memakai fallback legacy). Dikunci CookieSessionTest.
 
+- **fix(engine): header kustom pengguna kini divalidasi CRLF sebelum setRequestProperty (issue #1856)** -- Header tempelan pengguna hanya dipecah pada '\n' lalu nilainya diteruskan apa adanya, sehingga nilai berisi CR/LF bisa menyuntikkan header tambahan bila platform tidak menolaknya. Kini nama/nilai yang memuat CR atau LF dibuang sebelum setRequestProperty (dicatat di log) — aman apa pun perilaku platform: bila platform menolak, kita gagal lebih awal dengan jelas; bila tidak menolak, injeksi tertutup. Dikunci CustomHeaderCrlfTest.
+
 ## [v1.0 — 2026-08-24] — Audit keep-alive body
 ### Fixed
 - **Seek zen mode** — Sembunyikan tombol modal dan daftar video berikutnya selama dua-tap lompatan durasi.
