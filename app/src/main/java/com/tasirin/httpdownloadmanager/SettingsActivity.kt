@@ -237,11 +237,16 @@ class SettingsActivity : AppCompatActivity() {
 
     /** Dialog penjelasan sebelum membuka halaman izin "All files access" sistem:
      *  justifikasi harus kontekstual (saat pengguna meminta fitur file manager),
-     *  bukan prompt otomatis saat aplikasi dibuka (pola yang dicurigai Play Protect). */
-    private fun offerSystemAllFilesAccess() {
+     *  bukan prompt otomatis saat aplikasi dibuka (pola yang dicurigai Play Protect).
+     *  Pesan bisa diganti lewat [messageRes]: pemilih folder / Simpan yang gagal
+     *  karena folder tak terlihat memakai pesan sebabnya (issue #1849), bukan
+     *  pesan umum file manager. */
+    private fun offerSystemAllFilesAccess(
+        messageRes: Int = R.string.storage_hint_all_files
+    ) {
         AlertDialog.Builder(this)
             .setTitle(R.string.settings_fs_full_access)
-            .setMessage(R.string.storage_hint_all_files)
+            .setMessage(messageRes)
             .setPositiveButton(R.string.ok) { _, _ ->
                 if (!Permissions.requestAllFilesAccess(this)) {
                     Toast.makeText(this, R.string.settings_open_system_failed, Toast.LENGTH_LONG).show()
@@ -492,6 +497,15 @@ class SettingsActivity : AppCompatActivity() {
             if (path.isNotEmpty()) raws.add(path)
         }
         return raws
+    }
+
+    /** Apakah path mentah menunjuk volume sekunder (/storage/<uuid>/...):
+     *  volume inilah yang tak terlihat java.io.File tanpa "All files
+     *  access" di Android 11+ (issue #1849). Primer (/storage/emulated/...)
+     *  tidak masuk — ia tetap terlihat tanpa izin itu. */
+    private fun isSecondaryVolumePath(raw: String): Boolean {
+        val p = raw.trim()
+        return p.startsWith("/storage/") && !p.startsWith("/storage/emulated/")
     }
 
     /** Normalisasi daftar path folder: canonicalPath + cek direktori
@@ -1436,9 +1450,11 @@ class SettingsActivity : AppCompatActivity() {
      * ini. Akar volume atau folder di luar batas admission ditolak
      * dengan pesan yang menyebut sebabnya — bukan toast invalid generik.
      * Folder harus sudah ada DAN terlihat aplikasi (cek isDirectory di
-     * latar); bila tak terlihat — mis. kartu SD di Android 11+ tanpa
-     * "All files access" — baris dibiarkan kosong dan toast invalid
-     * tampil seperti saat Simpan (validasi akhir tetap di sana).
+     * latar); bila tak terlihat padahal izin "All files access" belum
+     * diberikan (mis. kartu SD/USB di Android 11+), pengguna ditawari
+     * halaman izin sistem (issue #1849), bukan toast invalid generik —
+     * toast itu hanya bila izin sudah ada (folder sungguh tak valid
+     * atau volume lepas). Validasi akhir tetap di Simpan.
      */
     private fun onExtraFolderPicked(uri: Uri?) {
         val input = pendingExtraFolderInput
@@ -1455,11 +1471,21 @@ class SettingsActivity : AppCompatActivity() {
                 runCatching { File(path).isDirectory }.getOrDefault(false)
             }
             if (!isDir) {
-                Toast.makeText(
-                    this@SettingsActivity,
-                    R.string.storage_text_folder_invalid,
-                    Toast.LENGTH_LONG
-                ).show()
+                // #1849: pemilih sistem membuktikan foldernya ada (dan
+                // admission lolos), jadi isDirectory yang gagal di
+                // Android 11+ hampir pasti soal visibilitas: path volume
+                // sekunder tak terlihat java.io.File tanpa "All files
+                // access" (izin URI SAF tidak memberi akses File).
+                // Jangan tuduh path tak valid — tawarkan izinnya.
+                if (Permissions.needsAllFilesAccess(this@SettingsActivity)) {
+                    offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
+                } else {
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        R.string.storage_text_folder_invalid,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
                 return@launch
             }
             input.setText(path)
@@ -1554,7 +1580,18 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
             if (extraInvalid || galleryInvalid) {
-                Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
+                // #1849: kegagalan normalisasi pada volume sekunder tanpa
+                // "All files access" bukan path tak valid — tawarkan halaman
+                // izin sistem seperti di pemilih folder; toast generik hanya
+                // untuk sebab lain (salah ketik, folder Android, dan sejenisnya).
+                val secondaryFailed =
+                    (extraInvalid && extraRaws.any { isSecondaryVolumePath(it) }) ||
+                        (galleryInvalid && galleryRaws.any { isSecondaryVolumePath(it) })
+                if (secondaryFailed && Permissions.needsAllFilesAccess(this)) {
+                    offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
+                } else {
+                    Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
+                }
             }
             App.httpServer.invalidateFsRootsCache()
             App.httpServer.invalidateStatusCache()
@@ -1884,7 +1921,13 @@ class SettingsActivity : AppCompatActivity() {
             normalizeFolderPaths(listOf(raw), createMissing = true)?.firstOrNull()
         }
         if (normalized == null) {
-            Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
+            // #1849: sama seperti Simpan — path utama di volume sekunder
+            // yang gagal tanpa "All files access" ditawari izinnya dulu.
+            if (isSecondaryVolumePath(raw) && Permissions.needsAllFilesAccess(this)) {
+                offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
+            } else {
+                Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
+            }
             return
         }
         // Satu transaksi atomik (issue #905): jangan menulis path
