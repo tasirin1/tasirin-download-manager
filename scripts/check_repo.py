@@ -272,11 +272,15 @@ def admin_consistency() -> Result:
         # tanpa cek ini, penghapusan diam-diam dari daftar membuat issue
         # audit tertutup otomatis sesudah 59 hari tanpa aktivitas, tanpa
         # ada yang sadar sampai terlambat. Fail-closed seperti cek hari
-        # di atas: baris yang hilang adalah masalah.
+        # di atas: baris yang hilang adalah masalah. Sejak issue #1883
+        # label `audit` adalah perlindungan kedua (tracking audit wajib
+        # berlabel security + audit) dan ikut dikunci di sini.
         if not exempt_labels:
             problems.append("stale.yml: baris exempt-issue-labels hilang")
         elif "security" not in [x.strip() for x in exempt_labels.split(",")]:
             problems.append("stale.yml: exempt-issue-labels tak memuat 'security' — issue audit tak terlindung dari penutupan otomatis")
+        elif "audit" not in [x.strip() for x in exempt_labels.split(",")]:
+            problems.append("stale.yml: exempt-issue-labels tak memuat 'audit' — tracking audit kehilangan perlindungan stale keduanya (issue #1883)")
         # Sisi PR ikut dikunci (issue #1795): PR perbaikan keamanan
         # berlabel `security` (labeler memetakan berkas sensitif ke
         # label itu) sama rentannya — tanpa pengecualian ia tertutup

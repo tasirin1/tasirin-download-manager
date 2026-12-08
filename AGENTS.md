@@ -659,6 +659,12 @@ jangan digabung dengan PR fitur lain.
     issue ditutup setelah perbaikan di-push (temuan yang digugurkan ditutup
     dengan alasan). Bila Issues dimatikan/`gh` tak ada, catat daftar bernomor
     di file memori repo. Versi kanonik: `SOUL.md` memori agen.
+    **Tracking issue audit wajib berlabel `security` + `audit`** (issue
+    #1883): `security` saja sudah melindunginya dari stale, `audit` memberi
+    perlindungan kedua yang tak bergantung pada label keamanan — dan label
+    `audit` tercantum di `exempt-issue-labels` stale.yml (dijaga
+    `check_repo.py`), jadi tracking audit selamat dari penutupan otomatis
+    meski satu labelnya terlepas.
 
 ### Common mistakes yang harus dihindari
 

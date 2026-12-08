@@ -70,8 +70,9 @@ unit test bila Java/Gradle tersedia.
   dikelola manual/otomatis dan bukan dari labeler path.
 - Workflow `Stale` menandai issue/PR tidak aktif (issue 45 hari, PR 21 hari)
   dan menutupnya bila 14 hari tidak ada respons. Label `dependencies`,
-  `security`, `help wanted`, `good first issue`, dan `enhancement` (issue)
+  `security`, `audit`, `help wanted`, `good first issue`, dan `enhancement` (issue)
   dikecualikan dari penutupan otomatis — lihat `.github/workflows/stale.yml`.
+  Tracking issue audit wajib berlabel `security` + `audit` (lihat AGENTS.md §22).
 
 ## Menjalankan guard lokal
 
