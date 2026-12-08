@@ -4137,7 +4137,7 @@ class DownloadEngine(appContext: Context) {
         serverEtag: String
     ) {
         ensureItemPresent(item.id, partialFile)
-        verifySize(item.id, downloaded, total, fileName)
+        verifySize(item.id, downloaded, total, fileName, partialFile.length())
 
         val (published, finalName) = publishCommitOrganize(item, saver, partialFile, fileName)
         completePublished(item, afterPersist = {
@@ -4455,13 +4455,17 @@ class DownloadEngine(appContext: Context) {
 
         ensureItemPresent(item.id)
         val current = _items.value.find { it.id == item.id } ?: return
-        verifySize(current.id, current.bytesDownloaded, current.totalBytes, current.fileName)
+        // Berkas .part tunggal diambil dulu agar verifySize bisa menilai
+        // panjang riil di disk (issue #1851), bukan hanya penghitung byte
+        // segmen — berkas yang dipotong pihak luar sesudah
+        // prepareSegmentedFile memvalidasinya tetap terdeteksi di sini.
+        val merged = saver.partialFile(item, fileName)
+        verifySize(current.id, current.bytesDownloaded, current.totalBytes, current.fileName, merged.length())
 
         // Tak ada merge (issue #1427): berkas .part tunggal yang ditulis
         // segmen pada offset absolutnya SUDAH merupakan berkas utuh —
         // terbitkan langsung. Objek File ini persis yang dulu dihasilkan
         // tahap penggabungan, jadi jalur publish/MediaStore/SAF tak berubah.
-        val merged = saver.partialFile(item, fileName)
         ensureItemKept(item.id, merged)
         val (published, finalName) = publishCommitOrganize(item, saver, merged, fileName)
         completePublished(item, afterPersist = {
@@ -4911,7 +4915,7 @@ class DownloadEngine(appContext: Context) {
         segFlushJobs.remove(id)?.cancel()
     }
 
-    private fun verifySize(itemId: String, downloaded: Long, total: Long, label: String) {
+    private fun verifySize(itemId: String, downloaded: Long, total: Long, label: String, actualLength: Long? = null) {
         // total = klaim Content-Length. Underrun sekecil apa pun berarti file
         // terpotong dan tidak boleh dilaporkan COMPLETED (toleransi lama
         // menutupi video korup). Overrun tetap diterima (klaim bisa basi,
@@ -4920,6 +4924,15 @@ class DownloadEngine(appContext: Context) {
         // terdeteksi sehingga layak terlihat di luar log.
         if (total > 0 && downloaded < total) {
             throw IOException("Size mismatch: expected $total (Content-Length), received $downloaded")
+        }
+        // Cek panjang di disk (issue #1851): penghitung byte di atas
+        // hanya mencatat apa yang (katanya) ditulis — berkas .part yang
+        // dipotong pihak luar sesudah penghitung dicatat tetap lolos
+        // bila hanya penghitung yang dinilai. Panjang riil yang lebih
+        // pendek dari total menggagalkan finalisasi sama seperti underrun
+        // penghitung. Tanpa actualLength (pemanggil lama) cek ini dilewati.
+        if (actualLength != null && isFileShortOfTotal(actualLength, total)) {
+            throw IOException("Size mismatch: file on disk is $actualLength bytes, expected $total (Content-Length)")
         }
         recordSizeOverrun(itemId, downloaded, total, label)
     }
@@ -5848,6 +5861,14 @@ internal fun isStorageAlmostFull(freeBytes: Long?, minFreeBytes: Long): Boolean 
  *  verifyChecksum untuk mencabut peringatan hanya bila error saat ini
  *  memang peringatan itu. */
 internal const val SIZE_OVERRUN_WARNING_PREFIX = "Warning: received "
+
+/** Berkas di disk lebih pendek dari klaim Content-Length (issue #1851):
+ *  penghitung byte segmen/single-stream saja tidak cukup — berkas bisa
+ *  dipotong pihak luar sesudah penghitung dicatat (atau wilayah segmen
+ *  ternyata nol pra-alokasi). Total tak dikenal (<= 0) tidak dinilai.
+ *  Murni agar bisa di-unit-test. */
+internal fun isFileShortOfTotal(actualLength: Long, total: Long): Boolean =
+    total > 0 && actualLength < total
 
 /** Peringatan overrun ukuran untuk pengguna (issue #1629): bila byte yang
  *  diterima melebihi klaim Content-Length, kembalikan kalimat peringatan;
