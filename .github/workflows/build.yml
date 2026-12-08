@@ -3,6 +3,10 @@ name: Build APK
 # Pemicu ulang 4 Des 2026: run sebelumnya (head b189e6f1) gagal 429 Maven Central
 # di konfigurasi Gradle — infra, bukan kode (tanpa perubahan perilaku).
 
+# Pemicu ulang 8 Des 2026: run sebelumnya (head 36409a73) gagal gerbang
+# CHANGELOG (commit susulan uji tanpa entri CHANGELOG) sehingga rilis
+# v1.2.375 tak terbit — gerbang, bukan kode (tanpa perubahan perilaku).
+
 on:
   push:
     branches: ["main"]
