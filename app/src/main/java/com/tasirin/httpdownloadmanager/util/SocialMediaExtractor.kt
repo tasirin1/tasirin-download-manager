@@ -36,8 +36,22 @@ object SocialMediaExtractor {
 
     /** Buka koneksi HTTP; untuk HTTPS terapkan trust anchor bundle bila ada
      *  context (tanpa ini halaman watch + API di perangkat lama gagal
-     *  dengan Trust anchor not found). */
+     *  dengan Trust anchor not found). Cek SSRF saat konek (issue #1870):
+     *  gerbang admission (isExtractRedirectAllowed) fail-open saat DNS
+     *  gagal/rebinding, dan penegakan titik-konek hostResolvesToLoopbackNow
+     *  selama ini hanya ada di jalur unduh engine — ekstraktor GET tanpa
+     *  cek ini. Satu titik cekik di sini menutup kelima pemanggil helper
+     *  HTTP (httpGetWithCookies, httpPostJson, fetchDrive, isUrlForbidden,
+     *  resolveInvidiousLatest); semuanya membungkus pemanggilan dalam
+     *  try/catch yang mengembalikan null/false, jadi lemparan ini hanya
+     *  menggugurkan hop itu. DNS gagal = tolak (fail-closed): konek pun
+     *  akan gagal sendiri dengan UnknownHost. Literal IP dilewati fungsi
+     *  itu sendiri (urusannya admission, bukan koneksi). */
     private fun openTlsConn(urlStr: String): HttpURLConnection {
+        val host = runCatching { URL(urlStr).host }.getOrNull().orEmpty()
+        if (com.tasirin.httpdownloadmanager.download.hostResolvesToLoopbackNow(host)) {
+            throw java.io.IOException("Host resolves to loopback or DNS failed — refusing to connect")
+        }
         val conn = URL(urlStr).openConnection() as HttpURLConnection
         val ctx = appContext
         if (ctx != null && conn is HttpsURLConnection) {

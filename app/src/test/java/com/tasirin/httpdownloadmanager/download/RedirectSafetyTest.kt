@@ -303,4 +303,15 @@ class RedirectSafetyTest {
         assertFalse(isSameOrigin("https://example.com/a", "http://example.com/a"))
         assertFalse(isSameOrigin("https://example.com/a", "https://cdn.example.com/a"))
     }
+
+    @Test
+    fun `hostResolvesToLoopbackNow - localhost diblokir, literal dan kosong dilewati`() {
+        // Issue #1870: gerbang titik-konek yang kini dipakai openTlsConn
+        // ekstraktor. localhost me-resolve ke loopback lewat /etc/hosts
+        // (tanpa jaringan); literal IP dilewati fungsi itu sendiri
+        // (urusannya admission) dan host kosong tidak diblokir.
+        assertTrue(hostResolvesToLoopbackNow("localhost"))
+        assertFalse(hostResolvesToLoopbackNow("127.0.0.1"))
+        assertFalse(hostResolvesToLoopbackNow(""))
+    }
 }
