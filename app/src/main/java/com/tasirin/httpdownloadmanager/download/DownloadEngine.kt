@@ -1093,16 +1093,18 @@ class DownloadEngine(appContext: Context) {
             // atas URL utuh — terutama 'scontent' tanpa konteks host —
             // mengirim Referer platform ke host asing yang path/query-nya
             // kebetulan memuat string itu. Host scontent Instagram selalu
-            // berawalan 'scontent' (scontent.fxxx.fna.fbcdn.net dst).
+            // berlabel pertama 'scontent' di fbcdn.net
+            // (scontent.fxxx.fna.fbcdn.net dst) atau di cdninstagram.com —
+            // awalan longgar 'scontent' juga meloloskan scontent.evil.com
+            // (issue #1854), jadi klasifikasi diketatkan di
+            // isInstagramCdnHost.
             val reqHost = urlHostOf(current)
             if (reqHost == "googlevideo.com" || reqHost.endsWith(".googlevideo.com") ||
                 reqHost == "youtube.com" || reqHost.endsWith(".youtube.com")
             ) {
                 conn.setRequestProperty("Referer", "https://www.youtube.com/")
                 conn.setRequestProperty("Origin", "https://www.youtube.com")
-            } else if (reqHost == "cdninstagram.com" || reqHost.endsWith(".cdninstagram.com") ||
-                reqHost.startsWith("scontent")
-            ) {
+            } else if (isInstagramCdnHost(reqHost)) {
                 conn.setRequestProperty("Referer", "https://www.instagram.com/")
                 conn.setRequestProperty("Origin", "https://www.instagram.com")
             } else if (reqHost == "phncdn.com" || reqHost.endsWith(".phncdn.com") ||
@@ -6218,6 +6220,16 @@ internal fun urlHostOf(url: String): String =
     runCatching {
         java.net.URL(url).host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT) ?: ""
     }.getOrDefault("")
+
+/** Host CDN Instagram sungguhan (issue #1854): `cdninstagram.com` dan
+ *  subdomainnya, atau host `scontent.<...>.fbcdn.net` (label pertama
+ *  persis `scontent`, mis. scontent.fxxx.fna.fbcdn.net). Awalan longgar
+ *  `startsWith("scontent")` sebelumnya juga meloloskan host asing
+ *  seperti `scontent.evil.com` atau `scontentx.attacker.test` sehingga
+ *  mereka menerima Referer/Origin Instagram. Murni agar bisa di-unit-test. */
+internal fun isInstagramCdnHost(host: String): Boolean =
+    host == "cdninstagram.com" || host.endsWith(".cdninstagram.com") ||
+        (host.startsWith("scontent.") && host.endsWith(".fbcdn.net"))
 
 /** True bila kredensial Basic Auth boleh dikirim ke URL ini (issue #1604):
  *  hanya lewat HTTPS, atau ke loopback (localhost/127.x/[::1] — trafik tak

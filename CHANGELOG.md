@@ -2448,6 +2448,8 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 
 - **fix(engine): migrasi part warisan yang terputus dini kini mencatat hanya byte yang benar-benar tersalin (issue #1853)** -- Loop salin di prepareSegmentedFile memakai break saat baca gagal tanpa mengoreksi keep, lalu baris sesudahnya tetap memakai seg.copy(downloaded = keep) sehingga catatan segmen mengklaim byte yang sebenarnya masih nol pra-alokasi. Loop kini diekstrak ke helper copyLegacyPartBytes yang mengembalikan jumlah byte tersalin, dan catatan memakai angka itu. Dikunci LegacyPartCopyTest (utuh / terputus dini / kosong / keep nol).
 
+- **fix(engine): Referer/Origin Instagram kini hanya dikirim ke host CDN scontent sungguhan (issue #1854)** -- Cabang Instagram memakai reqHost.startsWith("scontent") yang longgar, sehingga host asing seperti scontent.evil.com atau scontentx.attacker.test menerima Referer https://www.instagram.com/ + Origin Instagram. Klasifikasi kini lewat helper isInstagramCdnHost: cdninstagram.com dan subdomainnya, atau host berlabel pertama persis scontent di .fbcdn.net (scontent.fxxx.fna.fbcdn.net). Dikunci InstagramCdnHostTest.
+
 ## [v1.0 — 2026-08-24] — Audit keep-alive body
 ### Fixed
 - **Seek zen mode** — Sembunyikan tombol modal dan daftar video berikutnya selama dua-tap lompatan durasi.
