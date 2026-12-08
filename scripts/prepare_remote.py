@@ -28,6 +28,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "remote.src.html"
 OUT = ROOT / "app" / "src" / "main" / "assets" / "remote.html"
 VALUES_DIR = ROOT / "app" / "src" / "main" / "res" / "values"
+RES_DIR = ROOT / "app" / "src" / "main" / "res"
+LAYOUT_DIR = RES_DIR / "layout"
+MENU_DIR = RES_DIR / "menu"
 JAVA_DIR = ROOT / "app" / "src" / "main" / "java"
 
 
@@ -71,6 +74,7 @@ BANNED_ID = [
     "layar", "warna", "gelap", "terang", "kamera", "mendukung",
     "menolak", "melanjutkan", "dilanjutkan", "dibatalkan", "dipause", "menyimpan",
     "bersihkan", "dibersihkan", "memperbarui", "sisa",
+    "bagikan", "berbagi", "tautan", "cek",
 ]
 
 
@@ -566,6 +570,23 @@ def scan_xml() -> list:
             value = re.sub(r"<[^>]+>", "", value)
             for word, _ in banned_hits(value):
                 hits.append(f"{xml_path.name}:{word}")
+    # Layout/menu (issue #1881): teks UI yang di-hardcode di
+    # android:text/android:hint/android:title/android:contentDescription
+    # lolos karena pindaian di atas hanya membaca values/*.xml. Nilai
+    # "@string/..." dan "?attr/..." dilewati — itu referensi, bukan teks
+    # literal. Direktori res/xml lain (network_security_config,
+    # file_paths, shortcuts, data_extraction_rules) tak memuat teks UI:
+    # label shortcuts memakai @string, sisanya konfigurasi — tidak
+    # dipindai.
+    for xml_path in sorted(LAYOUT_DIR.glob("*.xml")) + sorted(MENU_DIR.glob("*.xml")):
+        text = read_utf8(xml_path)
+        text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+        for m in re.finditer(r'android:(?:text|hint|title|contentDescription)="([^"]*)"', text):
+            value = m.group(1)
+            if value.startswith(("@", "?")):
+                continue
+            for word, _ in banned_hits(value):
+                hits.append(f"{xml_path.parent.name}/{xml_path.name}:{word}")
     return hits
 
 
@@ -877,7 +898,7 @@ def main() -> int:
         # #687): glob atas direktori yang tak ada menghasilkan daftar
         # kosong yang terbaca "0 kata terlarang" sehingga gerbang lolos
         # hampa — kelas yang sama dengan OUT hilang (#626), sisi sumber.
-        for scan_dir in (VALUES_DIR, JAVA_DIR):
+        for scan_dir in (VALUES_DIR, LAYOUT_DIR, MENU_DIR, JAVA_DIR):
             if not scan_dir.is_dir():
                 problems.append(
                     "direktori sumber pindaian hilang: "
@@ -892,7 +913,7 @@ def main() -> int:
             problems.append(str(exc))
             xml_hits = []
         if xml_hits:
-            problems.append("values/*.xml memuat kata Indonesia: " + ", ".join(xml_hits))
+            problems.append("res XML memuat kata Indonesia: " + ", ".join(xml_hits))
         try:
             kt_hits = scan_kotlin()
         except BerkasTakTerbaca as exc:
