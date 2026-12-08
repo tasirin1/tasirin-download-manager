@@ -2004,7 +2004,12 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 val intent = Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                runCatching { startActivity(intent) }
+                // Kegagalan buka wajib berumpan balik (issue #1865):
+                // dulu runCatching menelan startActivity yang gagal
+                // tanpa toast, seperti openDownload di bawah.
+                runCatching { startActivity(intent) }.onFailure {
+                    Toast.makeText(this, R.string.no_app_to_open, Toast.LENGTH_SHORT).show()
+                }
             }
             // Video → pemutar video
             mime.startsWith("video/") || ext in AUTO_OPEN_VIDEO_EXTS -> {
@@ -2017,7 +2022,9 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 val intent = Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, mime)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                runCatching { startActivity(intent) }
+                runCatching { startActivity(intent) }.onFailure {
+                    Toast.makeText(this, R.string.no_app_to_open, Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
