@@ -60,8 +60,8 @@ Peta cepat untuk pengelolaan dan debugging:
 
 ```
 docs/index.html               Website GitHub Pages (satu file)
-remote.src.html               Sumber readable remote web (jangan edit assets/remote.html)
-assets/remote.html            Remote web minified (digenapi oleh scripts/prepare_remote.py)
+remote.src.html               Sumber readable remote web (jangan edit app/src/main/assets/remote.html)
+app/src/main/assets/remote.html            Remote web minified (digenapi oleh scripts/prepare_remote.py)
 app/src/main/java/...         Kode aplikasi Android (Kotlin)
 scripts/                      Guard & utilitas: check_repo.py, prepare_remote.py, security_audit.py
 CHANGELOG.md                  Riwayat perubahan per rilis (wajib update)

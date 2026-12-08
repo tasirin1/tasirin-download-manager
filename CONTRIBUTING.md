@@ -31,7 +31,7 @@ rapi, APK kecil, dan rilis selalu hijau. **Untuk AI yang mengelola repo: baca
 ## Remote web (penting)
 
 - Sumber halaman remote adalah **`remote.src.html`** (di root repo).
-  `assets/remote.html` adalah hasil minify — **jangan edit langsung**.
+  `app/src/main/assets/remote.html` adalah hasil minify — **jangan edit langsung**.
 - Setelah mengubah `remote.src.html`, jalankan:
   `python3 scripts/prepare_remote.py`
   lalu commit **kedua** file. CI memverifikasi sinkron lewat `--check`.

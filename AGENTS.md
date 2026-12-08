@@ -275,11 +275,11 @@ kuat dan tanpa diskusi:
 7. **Remote web = UI utama**: setiap perubahan halaman remote (dan endpoint API)
    harus tetap mobile-first dan ramah D-pad TV; jangan menambah dependensi berat
    (APK tetap kecil); hindari *switch* di remote — pakai tombol biasa.
-   `assets/remote.html` sengaja di-minify (hemat ukuran; gzip transfer sudah
+   `app/src/main/assets/remote.html` sengaja di-minify (hemat ukuran; gzip transfer sudah
    otomatis di nanohttpd). **Sumber readable = `remote.src.html` di root repo**:
    ubah di sana, lalu jalankan `python3 scripts/prepare_remote.py` dan commit
    KEDUA file (CI memverifikasi sinkron lewat `--check`; jangan edit
-   `assets/remote.html` manual).
+   `app/src/main/assets/remote.html` manual).
 8. **Guard terpusat**: jalankan `python3 scripts/check_repo.py` sebagai satu
    pintu pemeriksaan struktur repo, verifikasi path, cek cepat, remote web,
    smoke upload, README, audit keamanan, sintaks perkakas, dan whitespace. Jalankan juga
@@ -605,7 +605,7 @@ jangan digabung dengan PR fitur lain.
 
 ### Saat mengubah remote web
 
-8. **Edit SELALU di `remote.src.html`** — jangan edit `assets/remote.html`
+8. **Edit SELALU di `remote.src.html`** — jangan edit `app/src/main/assets/remote.html`
    langsung. Jalankan `python3 scripts/prepare_remote.py` setelah edit.
 9. **`innerHTML` wajib pakai `escapeHtml()`** — kecuali untuk string hardcoded
    (ikon SVG, class CSS). Audit statis menangkap ini.
@@ -664,7 +664,7 @@ jangan digabung dengan PR fitur lain.
 
 | Kesalahan | Mengapa | Yang benar |
 |---|---|---|
-| Edit `assets/remote.html` langsung | CI memverifikasi sinkron | Edit `remote.src.html` lalu `prepare_remote.py` |
+| Edit `app/src/main/assets/remote.html` langsung | CI memverifikasi sinkron | Edit `remote.src.html` lalu `prepare_remote.py` |
 | `var` di `DownloadItem` | StateFlow tidak emit perubahan in-place | `val` + `copy()` via `updateItem()` |
 | `innerHTML` tanpa `escapeHtml()` | XSS di remote web | selalu `escapeHtml(userContent)` |
 | Tambah dependensi baru | APK membesar, CI gagal | cari solusi tanpa dependensi |
