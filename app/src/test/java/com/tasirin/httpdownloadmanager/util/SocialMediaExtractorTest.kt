@@ -801,6 +801,16 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `extractAllDisplayUrlsFromPage - URL dengan query panjang tetap terekstrak (issue 1874)`() {
+        // Batas segmen 2000 jauh di atas query URL gambar nyata: URL
+        // dengan query ~1500 karakter tetap cocok penuh (bukan terpotong
+        // di tengah query sehingga gagal validasi/403).
+        val url = "https://scontent.cdninstagram.com/v/t51.82787-15/111_222_333_n.jpg?stp=dst-jpg&" + "a".repeat(1500)
+        val html = "x \"$url\" y"
+        assertEquals(listOf(url), SocialMediaExtractor.extractAllDisplayUrlsFromPage(html))
+    }
+
+    @Test
     fun `scanEscapedJsString - berhenti di kutip tak ter-escape`() {
         // Bentuk format 2: contextJSON = "{...JSON ter-escape...}".
         // Ekspektasi dibuktikan port 1:1 sebelum uji ditulis.

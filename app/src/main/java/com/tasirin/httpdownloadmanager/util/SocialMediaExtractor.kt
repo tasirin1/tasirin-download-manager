@@ -135,10 +135,18 @@ object SocialMediaExtractor {
      * (Instagram & YouTube) yang dipanggil berulang saat unduh. */
     private val IG_SHORTCODE_RE = Regex("/(?:p|reel|tv)/([A-Za-z0-9_-]+)")
     private val IG_IMG_INDEX_RE = Regex("[?&]img_index=(\\d+)")
+    // Semua segmen dibatasi (issue #1874, pola #350): `[^"]*` tak terbatas
+    // bersifat kuadratik pada HTML berisi bentangan panjang tanpa kutip +
+    // banyak kemunculan `http` (tiap posisi awal findAll memindai ulang
+    // jauh ke depan, dan withTimeoutOrNull tak bisa menginterupsi loop
+    // regex). Batas 2000 per segmen jauh di atas URL gambar Instagram
+    // nyata (host + path + query umumnya < 1000 karakter; penanda media
+    // lain di repo memakai plafon URL 2000) dan hasil pindai terbukti
+    // setara untuk halaman realistis.
     private val IG_IMG_URL_RE =
-        Regex("https?://[^\"]*scontent[^\"]*cdninstagram\\.com[^\"]*\\.(?:jpg|jpeg|png|webp)[^\"]*")
+        Regex("https?://[^\"]{0,2000}scontent[^\"]{0,2000}cdninstagram\\.com[^\"]{0,2000}\\.(?:jpg|jpeg|png|webp)[^\"]{0,2000}")
     private val IG_IMG_URL_FALLBACK_RE =
-        Regex("https?://[^\"]*scontent[^\"]*\\.(?:jpg|jpeg|png|webp)[^\"]*")
+        Regex("https?://[^\"]{0,2000}scontent[^\"]{0,2000}\\.(?:jpg|jpeg|png|webp)[^\"]{0,2000}")
     private val IG_FILE_ID_RE = Regex("/(\\d+_\\d+_\\d+)_[a-z0-9]+\\.(?:jpg|jpeg|png|webp)")
     private val IG_SIZE_MARKER_RE = Regex("""s(\d+)x(\d+)""")
     private val IG_VIDEO_URL_RE = Regex("\"url\"\\s*:\\s*\"(https?://[^\"]+\\.mp4[^\"]*)\"")
