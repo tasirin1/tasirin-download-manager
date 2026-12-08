@@ -397,6 +397,17 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             }
         }
 
+        // Peringatan penyimpanan lemah (issue #1873): banner menetap
+        // selama ada kredensial tersimpan plaintext — bukan toast sekali.
+        // StateFlow hanya meng-emit saat nilainya berubah, jadi set
+        // visibilitas di sini murah.
+        lifecycleScope.launch {
+            App.engine.weakCredentialStorage.collect { weak ->
+                binding.textWeakStorageWarning.visibility =
+                    if (weak) View.VISIBLE else View.GONE
+            }
+        }
+
         requestPermissionsIfNeeded()
         runCatching {
             if (StoragePrefs.isBackgroundEnabled(this)) {

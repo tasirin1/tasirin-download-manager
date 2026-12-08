@@ -33,6 +33,7 @@
     <string name="update_later">Later</string>
     <string name="update_browser_note">This app never downloads APK files itself. Get the new version in your browser and install it manually.</string>
     <string name="server_network_warning">Warning: the remote server exposes your files to the local network. Keep PIN required on shared or untrusted Wi-Fi.</string>
+    <string name="weak_storage_warning">Warning: some saved credentials are stored unencrypted. They will be re-encrypted automatically when possible.</string>
     <string name="update_title">Update available</string>
     <string name="invalid_url">URL must not be empty</string>
 

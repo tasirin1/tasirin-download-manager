@@ -21,6 +21,24 @@
         app:titleTextAppearance="@style/HomeToolbarTitle"
         app:titleTextColor="@color/white" />
 
+    <!-- Peringatan penyimpanan lemah (issue #1873): tampil menetap
+         selama ada kredensial tersimpan plaintext — bukan toast sekali
+         yang hilang. Visibilitas dikendalikan MainActivity dari
+         engine.weakCredentialStorage. -->
+    <TextView
+        android:id="@+id/text_weak_storage_warning"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="12dp"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_home_glass_strip"
+        android:padding="10dp"
+        android:text="@string/weak_storage_warning"
+        android:textColor="@color/home_error"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <!-- Strip statistik ramping: 3 segmen sebaris (Active / Done / Attention). -->
     <LinearLayout
         android:id="@+id/summary_card"

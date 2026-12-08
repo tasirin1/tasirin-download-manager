@@ -167,6 +167,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     @Volatile private var cachedItems: Pair<Long, JSONArray>? = null
     // Cache statusObject: jarang berubah (port, readOnly, versi).
     @Volatile private var cachedStatusJson: JSONObject? = null
+    // Nilai weakCredentials yang dipakai membangun cache di atas
+    // (issue #1873): keadaan penyimpanan lemah berubah saat
+    // re-enkripsi start/simpan berhasil — tanpa pembanding ini cache
+    // menyajikan chip peringatan basi sampai read-only berubah.
+    @Volatile private var cachedStatusWeak: Boolean? = null
     // Statistik folder dihitung paralel: listing folder dengan banyak subfolder
     // tidak lagi menunggu N listFiles() berurutan (lambat di storage TV box).
     // Pool bisa mati saat stopServer() lalu startServer() pada instance yang
@@ -4938,13 +4943,20 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     }.getOrNull()
 
     private fun statusObject(): JSONObject {
-        cachedStatusJson?.let { return it }
+        // weakCredentials TIDAK ikut cache beku (issue #1873): keadaan
+        // penyimpanan lemah berubah saat re-enkripsi start/simpan
+        // berhasil — cache yang dibangun sebelum itu akan menyajikan
+        // chip peringatan basi sampai read-only berubah.
+        val weak = App.engine.hasWeakCredentialStorage()
+        cachedStatusJson?.let { if (cachedStatusWeak == weak) return it }
         val obj = JSONObject()
         obj.put("port", listeningPort)
         obj.put("readOnly", StoragePrefs.isServerReadOnly(context))
+        obj.put("weakCredentials", weak)
         obj.put("appVersion", appVersion)
         obj.put("appBuild", appBuild)
         cachedStatusJson = obj
+        cachedStatusWeak = weak
         return obj
     }
 

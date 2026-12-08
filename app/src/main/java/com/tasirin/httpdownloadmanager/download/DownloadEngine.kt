@@ -289,6 +289,27 @@ class DownloadEngine(appContext: Context) {
     private val _items = MutableStateFlow<List<DownloadItem>>(emptyList())
     val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
 
+    // True selama ada kredensial tersimpan lemah (plaintext eksplisit
+    // `plain:` atau legacy tanpa prefix) — kredensial item DAN blob
+    // cookie (issue #1873). UI (native + remote) menampilkannya sebagai
+    // peringatan menetap sampai re-enkripsi berhasil; StateFlow hanya
+    // meng-emit saat nilainya berubah.
+    private val _weakCredentialStorage = MutableStateFlow(false)
+    val weakCredentialStorage: StateFlow<Boolean> = _weakCredentialStorage.asStateFlow()
+
+    /** Keadaan peringatan saat ini (dipakai status remote). */
+    fun hasWeakCredentialStorage(): Boolean = _weakCredentialStorage.value
+
+    /** True bila blob cookie tersimpan lemah (diisi saat muat). */
+    @Volatile private var weakCookieStorage = false
+    fun hasWeakStoredCookies(): Boolean = weakCookieStorage
+
+    /** Samakan StateFlow peringatan dengan keadaan simpanan saat ini. */
+    private fun refreshWeakCredentialStorage() {
+        _weakCredentialStorage.value =
+            repository.hasWeakStoredCredentials() || weakCookieStorage
+    }
+
     // Progres segmen per item (indeks segmen -> byte): segmen menulis di sini
     // tiap detik TANPA emisi StateFlow; flush berkala menggabungkannya menjadi
     // SATU updateItem per item (sebelumnya 1 salinan daftar + 1 emisi per
@@ -365,22 +386,32 @@ class DownloadEngine(appContext: Context) {
                     }
                     .getOrDefault(false)
                 loadGate.complete(Unit)
-                // Migrasi penyimpanan lemah (issue #209): kredensial
+                // Migrasi penyimpanan lemah (issue #209 + #1873): kredensial
                 // plaintext warisan/fallback ditulis ulang terenkripsi
                 // SEKARANG saat start, bukan menunggu persist penuh
-                // berikutnya yang entah kapan.
+                // berikutnya yang entah kapan. Cookie ikut: blob cookie
+                // `plain:`/legacy sebelumnya hanya dibaca apa adanya dan
+                // bertahan plaintext sampai cookie berubah — kini ditulis
+                // ulang dari cookie store yang baru dimuat.
                 // Kedua flush penutup init dibungkus runCatching
                 // (issue #349): eksepsi persist di sini tidak boleh
                 // keluar dari launch init, karena startBackgroundLoops()
                 // sesudah blok ini adalah satu-satunya penjalan
                 // monitorLoop -- kegagalan simpan sesaat tidak boleh
                 // mematikan monitor untuk seluruh sesi proses.
-                if (repository.hasWeakStoredCredentials()) {
+                if (repository.hasWeakStoredCredentials() || hasWeakStoredCookies()) {
                     App.logEvent(
                         "STORAGE: weak credential storage found, re-encrypting"
                     )
-                    runCatching { flushSave() }
-                        .onFailure { App.logEvent("STORAGE: re-encrypt flush failed: ${it.message}") }
+                    if (repository.hasWeakStoredCredentials()) {
+                        runCatching { flushSave() }
+                            .onFailure { App.logEvent("STORAGE: re-encrypt flush failed: ${it.message}") }
+                    }
+                    if (hasWeakStoredCookies()) {
+                        runCatching { persistCookiesImmediate() }
+                            .onFailure { App.logEvent("STORAGE: re-encrypt cookies failed: ${it.message}") }
+                    }
+                    refreshWeakCredentialStorage()
                 } else if (extras.isNotEmpty() || reconciled || saveDeferredPreGate) {
                     // Simpan yang teredam gerbang selama jendela muat
                     // (termasuk hasil rekonsiliasi: flushSave internalnya
@@ -5370,6 +5401,11 @@ class DownloadEngine(appContext: Context) {
         if (Crypto.consumeEncryptFallbackUsed()) {
             App.logEvent("STORAGE: encryption fallback used during save (keystore issue?)")
         }
+        // Keadaan peringatan ikut diperbarui tiap save (issue #1873):
+        // save yang jatuh ke fallback menyalakannya, save yang berhasil
+        // mengenkripsi ulang memadamkannya (flag repository dihitung
+        // ulang di preparePersist).
+        refreshWeakCredentialStorage()
     }
 
     private fun guessFileName(url: String): String {
@@ -5430,7 +5466,14 @@ class DownloadEngine(appContext: Context) {
             }
             // Cookie (termasuk cookie sesi) dienkripsi seperti kredensial
             // item — bukan plaintext di SharedPreferences (issue #204).
-            cookiePrefs.edit { putString("cookies", Crypto.encrypt(arr.toString())) }
+            // Blob yang ditulis dicatat kelemahannya (issue #1873):
+            // bila Keystore masih rusak, encrypt jatuh ke `plain:` dan
+            // peringatan pengguna harus tetap menyala; bila pulih, blob
+            // kini `v1:` dan peringatan padam.
+            val blob = Crypto.encrypt(arr.toString())
+            cookiePrefs.edit { putString("cookies", blob) }
+            weakCookieStorage = Crypto.isWeakStorage(blob)
+            refreshWeakCredentialStorage()
         } catch (_: Exception) { /* cookie persist is best-effort */ } // audit-ignore: file_scoped_catch_all, kotlin_empty_catch (persist cookie best-effort: gagal tulis tak boleh menggagalkan unduhan)
     }
 
@@ -5440,6 +5483,10 @@ class DownloadEngine(appContext: Context) {
             // Decrypt menoleransi data lama: payload plaintext pra-#204
             // (JSON tanpa prefix Crypto) dikembalikan apa adanya.
             val raw = cookiePrefs.getString("cookies", null) ?: return
+            // Kelemahan blob dicatat (issue #1873): init menindaklanjuti
+            // dengan tulis ulang terenkripsi, dan peringatan pengguna
+            // menyala sampai tulis ulang itu berhasil.
+            weakCookieStorage = Crypto.isWeakStorage(raw)
             val plain = Crypto.decrypt(raw)
             if (plain.isEmpty() && Crypto.isEncrypted(raw)) {
                 // Blob v1: tak terdekripsi (kunci Keystore ter-invalidasi

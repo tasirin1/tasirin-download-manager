@@ -47,6 +47,13 @@ class DownloadRepository(context: Context) {
 
     fun hasWeakStoredCredentials(): Boolean = weakStorageFound
 
+    /** Hitung ulang flag penyimpanan lemah dari [storedCreds] saat ini
+     *  (issue #1873): dipakai load() dan tiap preparePersist, supaya
+     *  flag mengikuti nilai tersimpan terbaru, bukan hanya hasil load. */
+    private fun recomputeWeakStorage() {
+        weakStorageFound = storedCreds.values.any { isWeakCredentialQuad(it) }
+    }
+
     /** Apakah prefs menyimpan blob antrean (bedakan fresh install vs corrupt). */
     fun hadStoredItems(): Boolean = prefs.contains(KEY_ITEMS)
 
@@ -89,10 +96,7 @@ class DownloadRepository(context: Context) {
         degradedLoad = isDegradedLoad(dropped, items.size, arr?.length())
         storedCreds.clear()
         if (arr != null) storedCreds.putAll(readStoredCreds(arr))
-        weakStorageFound = storedCreds.values.any { q ->
-            Crypto.isWeakStorage(q.first) || Crypto.isWeakStorage(q.second) ||
-                Crypto.isWeakStorage(q.third) || Crypto.isWeakStorage(q.fourth)
-        }
+        recomputeWeakStorage()
         return DownloadItemCodec.overlayProgress(items, readProgressRaw())
     }
 
@@ -271,6 +275,13 @@ class DownloadRepository(context: Context) {
         }
         storedCreds.clear()
         encItems.forEach { storedCreds[it.id] = Quad(it.username, it.password, it.headers, it.postBody) }
+        // Keadaan penyimpanan lemah dihitung ulang dari nilai yang BARU
+        // disimpan (issue #1873): tanpa ini, flag dari load tetap true
+        // selamanya walau flush re-enkripsi saat start sudah berhasil
+        // (peringatan pengguna tak pernah padam), dan sebaliknya save
+        // yang jatuh ke fallback plaintext di tengah sesi tak pernah
+        // menyalakan peringatan.
+        recomputeWeakStorage()
         if (items.isNotEmpty() || userCleared) degradedLoad = false
         return PreparedSave(++persistSeq, DownloadItemCodec.encode(encItems), progressVersion)
     }
@@ -342,7 +353,7 @@ class DownloadRepository(context: Context) {
     }
 
     // Nilai terenkripsi empat field sensitif; dipakai sebagai value cache.
-    private data class Quad(val first: String, val second: String, val third: String, val fourth: String)
+    internal data class Quad(val first: String, val second: String, val third: String, val fourth: String)
 
 
     companion object {
@@ -373,6 +384,13 @@ class DownloadRepository(context: Context) {
  *  untuk pengosongan, bukan sekadar mengosongkan field in-memory. */
 internal fun shouldRestoreStored(currentPlain: String, storedEnc: String?): Boolean =
     currentPlain.isEmpty() && Crypto.isEncrypted(storedEnc)
+
+/** True bila salah satu dari empat field kredensial tersimpan lemah
+ *  (plaintext eksplisit `plain:` atau legacy tanpa prefix). Murni agar
+ *  bisa diuji (issue #1873). */
+internal fun isWeakCredentialQuad(quad: DownloadRepository.Quad): Boolean =
+    Crypto.isWeakStorage(quad.first) || Crypto.isWeakStorage(quad.second) ||
+        Crypto.isWeakStorage(quad.third) || Crypto.isWeakStorage(quad.fourth)
 
 /** Tulis apa pun diblokir bila load terakhir terdegradasi (blob korup),
  *  kecuali penghapusan eksplisit pengguna (issue #1610). Murni agar bisa

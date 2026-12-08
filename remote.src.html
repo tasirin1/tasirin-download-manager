@@ -192,6 +192,19 @@
   .ro-chip i.ro-dot {
  width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 3px var(--red-bg); flex: 0 0 auto; }
 
+  /* Chip peringatan penyimpanan lemah (issue #1873): merah yang sama
+     dengan ro-chip, tetapi SENGAJA tidak ikut chip-min — peringatan
+     harus tetap terbaca utuh selama kondisinya ada, bukan menyusut
+     jadi titik sesudah 6 detik. */
+  .warn-chip {
+ display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--red-line); background: var(--red-bg); color: var(--red); font-size: 12px; font-weight: 700; white-space: nowrap; }
+
+  .warn-chip.hidden {
+ display: none; }
+
+  .warn-chip i.warn-dot {
+ width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 3px var(--red-bg); flex: 0 0 auto; }
+
   .srv-chip.chip-min, .ro-chip.chip-min {
  padding: 5px 8px; }
 
@@ -1923,6 +1936,7 @@
     <a class="brand" href="#/" aria-label="Home"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v9.2"/><path d="M7.5 9.8 12 14.3l4.5-4.5"/><path d="M5 19h14"/></svg></span><span class="brand-word"><span id="brandName">Tasirin Download Manager</span><small>Remote Control</small></span></a>
     <span id="serverChip" class="srv-chip hidden"><i></i><span id="serverChipText">Server</span></span>
     <span id="roChip" class="ro-chip hidden"><i class="ro-dot"></i><span class="ro-txt">Read-only</span></span>
+    <span id="weakCredChip" class="warn-chip hidden"><i class="warn-dot"></i><span class="warn-txt">Credentials unencrypted</span></span>
   </div>
 </div>
 
@@ -2766,6 +2780,10 @@ function applyServerStatus(st) {
   if (chip) chip.classList.remove('hidden');
   const roChip = document.getElementById('roChip');
   if (roChip) roChip.classList.toggle('hidden', !serverReadOnly);
+  // Peringatan penyimpanan lemah (issue #1873): chip menetap selama
+  // ada kredensial tersimpan plaintext — bukan toast sekali.
+  const wChip = document.getElementById('weakCredChip');
+  if (wChip) wChip.classList.toggle('hidden', !st.weakCredentials);
   armChipMin();
 }
 

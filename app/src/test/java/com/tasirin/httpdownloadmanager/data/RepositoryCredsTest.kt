@@ -49,4 +49,13 @@ class RepositoryCredsTest {
         assertFalse(shouldRestoreStored("", null))
         assertFalse(shouldRestoreStored("user", ""))
     }
+
+    @Test
+    fun `isWeakCredentialQuad menandai plaintext dan legacy di field mana pun`() {
+        // Issue #1873: predikat penghitung-ulang flag penyimpanan lemah.
+        assertTrue(isWeakCredentialQuad(DownloadRepository.Quad("plain:u", "v1:p:q", "", "")))
+        assertTrue(isWeakCredentialQuad(DownloadRepository.Quad("", "", "", "legacy-token")))
+        assertFalse(isWeakCredentialQuad(DownloadRepository.Quad("v1:u:1", "v1:p:2", "v1:h:3", "v1:b:4")))
+        assertFalse(isWeakCredentialQuad(DownloadRepository.Quad("", "", "", "")))
+    }
 }
