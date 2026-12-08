@@ -191,4 +191,17 @@ class GalleryFolderFilterTest {
         )
         assertArrayEquals(arrayOf("100\\%/%", "100%/"), built!!.second)
     }
+
+    @Test
+    fun `isInsideRoot - kanonikal di dalam root dan subfolder lolos, luar dan awalan mirip ditolak`() {
+        // Issue #1866: walk galeri menolak symlink yang keluar dari root.
+        val selected = "$root/Download"
+        assertTrue(MediaLibrary.isInsideRoot(selected, selected))
+        assertTrue(MediaLibrary.isInsideRoot("$selected/sub/v.mp4", selected))
+        assertFalse(MediaLibrary.isInsideRoot("$root/DCIM/v.mp4", selected))
+        assertFalse(MediaLibrary.isInsideRoot("/data/data/x/v.mp4", selected))
+        // Batas segmen: awalan string yang sama bukan di dalam root.
+        assertFalse(MediaLibrary.isInsideRoot("$selected-evil/v.mp4", selected))
+        assertTrue(MediaLibrary.isInsideRoot("/storage/emulated/0/Download/v.mp4", "/"))
+    }
 }

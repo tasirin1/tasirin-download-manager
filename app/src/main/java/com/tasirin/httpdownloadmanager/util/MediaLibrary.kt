@@ -565,6 +565,15 @@ object MediaLibrary {
         val isWholeRoot: Boolean = raw == cleanRoot || relLc?.isEmpty() == true
     }
 
+    // Penjaga batas walk (issue #1866): symlink di dalam root bisa
+    // menunjuk ke luar root — kanonikal yang keluar dari root
+    // ditolak, baik direktori (onEnter) maupun berkas (filter).
+    // Batas segmen wajib: "/storage/emulated/0-evil" bukan di dalam
+    // "/storage/emulated/0". Murni, bisa diuji.
+    internal fun isInsideRoot(canonical: String, rootCanon: String): Boolean =
+        rootCanon == "/" || canonical == rootCanon ||
+            canonical.startsWith("$rootCanon/")
+
     // internal (bukan private) agar uji galeri menyusun jalur produksi
     // yang sama persis, bukan wrapper khusus uji (issue #684).
     internal fun allowedFoldersFor(selectedFolders: List<String>, externalRoot: String): List<AllowedFolder> =
@@ -1052,9 +1061,14 @@ object MediaLibrary {
             runCatching {
                 val root = File(galleryRoot)
                 if (root.isDirectory) {
+                    val rootCanon = runCatching { root.canonicalPath }.getOrNull()
+                        ?: root.absolutePath
                     val seenDirs = mutableSetOf<String>()
                     root.walkTopDown().maxDepth(24).onEnter { dir ->
                         val canonical = runCatching { dir.canonicalPath }.getOrNull() ?: return@onEnter false
+                        // (issue #1866): direktori kanonis di luar root =
+                        // symlink yang keluar — jangan ikuti subtree-nya.
+                        if (!isInsideRoot(canonical, rootCanon)) return@onEnter false
                         // Direktori kanonis yang sudah dikunjungi = siklus
                         // symlink: pangkas subtree agar tidak fan-out eksponensial.
                         if (!seenDirs.add(canonical)) return@onEnter false
@@ -1065,7 +1079,14 @@ object MediaLibrary {
                         // dimaterialkan dulu baru take() memotong, jadi
                         // anggaran #413 tak memangkas biaya traversal.
                         .asSequence()
-                        .filter { it.isFile && isGalleryVideo(it.name) }
+                        .filter {
+                            it.isFile && isGalleryVideo(it.name) &&
+                                // (issue #1866): symlink BERKAS langsung
+                                // ke luar root ikut ditolak — onEnter
+                                // hanya menjaga direktori.
+                                runCatching { it.canonicalPath }.getOrNull()
+                                    ?.let { canon -> isInsideRoot(canon, rootCanon) } == true
+                        }
                         // Anggaran sisa global, bukan 3000 penuh per
                         // sumber (issue #413): gabungan walk bisa
                         // mematerialkan 3000 x jumlah folder sebelum
@@ -1108,14 +1129,25 @@ object MediaLibrary {
                 val dir = File(folder.raw)
                 if (!dir.isDirectory) continue
                 runCatching {
+                    val rootCanon = runCatching { dir.canonicalPath }.getOrNull()
+                        ?: dir.absolutePath
                     val seenDirs = mutableSetOf<String>()
                     dir.walkTopDown().maxDepth(24).onEnter { d ->
                         val canonical = runCatching { d.canonicalPath }.getOrNull() ?: return@onEnter false
+                        // (issue #1866): direktori kanonis di luar folder
+                        // terpilih = symlink yang keluar — jangan ikuti.
+                        if (!isInsideRoot(canonical, rootCanon)) return@onEnter false
                         if (!seenDirs.add(canonical)) return@onEnter false
                         true
                     }
                         .asSequence()
-                        .filter { it.isFile && isGalleryVideo(it.name) }
+                        .filter {
+                            it.isFile && isGalleryVideo(it.name) &&
+                                // (issue #1866): symlink BERKAS langsung
+                                // ke luar folder terpilih ikut ditolak.
+                                runCatching { it.canonicalPath }.getOrNull()
+                                    ?.let { canon -> isInsideRoot(canon, rootCanon) } == true
+                        }
                         .take((GALLERY_MAX_ENTRIES - addedByScan).coerceAtLeast(0))
                         .forEach { addFile(it); addedByScan++ }
                 }
