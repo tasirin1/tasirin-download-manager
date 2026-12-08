@@ -256,6 +256,23 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
+    /**
+     * Dialog diagnostik (issue #1850): bila folder yang dipilih lewat
+     * pemilih SAF tak terlihat java.io.File padahal izin sudah ada,
+     * tampilkan tree ID + path hasil konversi supaya pemilik bisa
+     * melaporkannya (difoto / dibacakan). Tanpa kedua nilai itu akar
+     * masalahnya hanya tebakan: segmen volume tree ID bisa berbeda
+     * dari nama mount, atau mount-nya yang tak ada. Bukan toast:
+     * nilainya panjang dan harus bisa dibaca tenang.
+     */
+    private fun showPickedFolderDiag(treeId: String, path: String) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.storage_pick_diag_title)
+            .setMessage(getString(R.string.storage_pick_diag_unseen, treeId, path))
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
     /** Dialog penjelasan sebelum membuka halaman izin "Install unknown
      *  apps" sistem: kontekstual dari Pengaturan (tombolnya hanya tampil
      *  bila izin belum diberikan), bukan prompt otomatis — pola yang sama
@@ -1452,9 +1469,11 @@ class SettingsActivity : AppCompatActivity() {
      * Folder harus sudah ada DAN terlihat aplikasi (cek isDirectory di
      * latar); bila tak terlihat padahal izin "All files access" belum
      * diberikan (mis. kartu SD/USB di Android 11+), pengguna ditawari
-     * halaman izin sistem (issue #1849), bukan toast invalid generik —
-     * toast itu hanya bila izin sudah ada (folder sungguh tak valid
-     * atau volume lepas). Validasi akhir tetap di Simpan.
+     * halaman izin sistem (issue #1849). Bila izin sudah ada tetapi
+     * folder tetap tak terlihat (dugaan izin gugur, issue #1850),
+     * tampil dialog diagnostik berisi tree ID + path hasil konversi
+     * supaya pemilik bisa melaporkannya — tanpa kedua nilai itu akar
+     * masalahnya hanya tebakan. Validasi akhir tetap di Simpan.
      */
     private fun onExtraFolderPicked(uri: Uri?) {
         val input = pendingExtraFolderInput
@@ -1480,11 +1499,13 @@ class SettingsActivity : AppCompatActivity() {
                 if (Permissions.needsAllFilesAccess(this@SettingsActivity)) {
                     offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
                 } else {
-                    Toast.makeText(
-                        this@SettingsActivity,
-                        R.string.storage_text_folder_invalid,
-                        Toast.LENGTH_LONG
-                    ).show()
+                    // #1850: izin sudah ada (dugaan izin gugur — uji
+                    // ulang pemilik di v1.2.379 tetap gagal), jadi
+                    // jangan tuduh path tak valid: tampilkan tree ID
+                    // + path hasil konversi supaya pemilik bisa
+                    // melaporkannya. treeId tak mungkin null di sini
+                    // (path non-null hanya bila treeId non-null).
+                    showPickedFolderDiag(treeId ?: "unknown", path)
                 }
                 return@launch
             }

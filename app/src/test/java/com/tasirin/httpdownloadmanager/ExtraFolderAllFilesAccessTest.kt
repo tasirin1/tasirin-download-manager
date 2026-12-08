@@ -19,8 +19,10 @@ import org.junit.Test
  * tidak memberi akses File). Perbaikan: di titik gagal itu — dan di
  * Simpan untuk path volume sekunder yang gagal — tawarkan halaman izin
  * sistem lewat offerSystemAllFilesAccess, bukan toast generik. Toast
- * generik hanya untuk path yang memang tak valid (izin sudah ada / API
- * < 30). Yang dijaga di sini: konversi tree ID USB terbukti benar
+ * generik hanya untuk path yang memang tak valid di Simpan/path utama;
+ * di pemilih, cabang izin-sudah-ada kini menampilkan dialog diagnostik
+ * berisi tree ID + path (issue #1850), karena dugaan izin gugur di
+ * v1.2.379. Yang dijaga di sini: konversi tree ID USB terbukti benar
  * (hipotesis kedua gugur), admission lolos, dan ketiga titik gagal
  * memanggil penawaran izin dengan pesan sebabnya.
  */
@@ -81,7 +83,9 @@ class ExtraFolderAllFilesAccessTest {
         val body = functionBody(settingsSource(), "private fun onExtraFolderPicked")
         assertTrue(body.contains("Permissions.needsAllFilesAccess(this@SettingsActivity)"))
         assertTrue(body.contains("offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)"))
-        assertTrue(body.contains("R.string.storage_text_folder_invalid"))
+        // #1850: toast generik di cabang izin-sudah-ada diganti dialog
+        // diagnostik (tree ID + path) — dugaan izin gugur di v1.2.379.
+        assertTrue(body.contains("showPickedFolderDiag("))
     }
 
     @Test
