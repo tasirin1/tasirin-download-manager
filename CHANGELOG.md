@@ -2446,6 +2446,8 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 
 - **fix(engine): item COMPLETED sesudah fallback Range ke single-stream kini membuang rencana segmen basi (issue #1852)** -- copy() di finishSingle tidak memuat segments = emptyList() (padahal ekor runSegmented yang sukses membersihkannya), sehingga blob antrean menyimpan item COMPLETED dengan segmen lama yang jumlah downloaded-nya tidak sama dengan byte/total final single-stream. Kini finishSingle mengosongkan segments seperti ekor runSegmented.
 
+- **fix(engine): migrasi part warisan yang terputus dini kini mencatat hanya byte yang benar-benar tersalin (issue #1853)** -- Loop salin di prepareSegmentedFile memakai break saat baca gagal tanpa mengoreksi keep, lalu baris sesudahnya tetap memakai seg.copy(downloaded = keep) sehingga catatan segmen mengklaim byte yang sebenarnya masih nol pra-alokasi. Loop kini diekstrak ke helper copyLegacyPartBytes yang mengembalikan jumlah byte tersalin, dan catatan memakai angka itu. Dikunci LegacyPartCopyTest (utuh / terputus dini / kosong / keep nol).
+
 ## [v1.0 — 2026-08-24] — Audit keep-alive body
 ### Fixed
 - **Seek zen mode** — Sembunyikan tombol modal dan daftar video berikutnya selama dua-tap lompatan durasi.

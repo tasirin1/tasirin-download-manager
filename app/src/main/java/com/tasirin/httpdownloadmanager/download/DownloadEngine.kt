@@ -48,6 +48,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
@@ -4219,21 +4220,20 @@ class DownloadEngine(appContext: Context) {
                     val keep = segmentResumeBytes(
                         seg.downloaded, part.length(), segmentLength(seg.start, seg.end)
                     )
+                    // Salinan terputus dini (issue #1853): bila stream
+                    // part putus sebelum keep tercapai, hanya byte yang
+                    // benar-benar tersalin yang dicatat — bukan keep
+                    // penuh — supaya catatan segmen tak mengklaim byte
+                    // yang sebenarnya masih nol pra-alokasi.
+                    var copied = 0L
                     if (keep > 0) {
                         raf.seek(seg.start)
                         part.inputStream().use { input ->
-                            val buf = ByteArray(BUFFER_SIZE)
-                            var left = keep
-                            while (left > 0) {
-                                val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                                if (n <= 0) break
-                                raf.write(buf, 0, n)
-                                left -= n
-                            }
+                            copied = copyLegacyPartBytes(input, raf, keep, ByteArray(BUFFER_SIZE))
                         }
                     }
                     runCatching { part.delete() }
-                    if (keep != seg.downloaded) seg.copy(downloaded = keep) else seg
+                    if (copied != seg.downloaded) seg.copy(downloaded = copied) else seg
                 }
             }
             if (result != segments) {
@@ -5545,6 +5545,32 @@ internal fun segmentLength(start: Long, end: Long): Long {
 
 internal fun isSegmentComplete(start: Long, end: Long, downloaded: Long): Boolean =
     downloaded >= segmentLength(start, end)
+
+/** Salin byte part warisan (`.part.<idx>`) ke berkas tunggal segmen
+ *  (issue #1853): kembalikan jumlah byte yang BENAR-BENAR tersalin.
+ *  Bila stream putus dini (read <= 0 sebelum keep tercapai — part
+ *  terpangkas/dirusak bersamaan saat migrasi), sisanya TIDAK dihitung:
+ *  pemanggil mencatat hasil ini, bukan keep penuh, supaya catatan segmen
+ *  tak mengklaim byte yang sebenarnya masih nol pra-alokasi. Buffer
+ *  diserahkan pemanggil agar ukuran buffer mengikuti BUFFER_SIZE engine.
+ *  Murni agar bisa di-unit-test. */
+internal fun copyLegacyPartBytes(
+    input: InputStream,
+    out: RandomAccessFile,
+    keep: Long,
+    buf: ByteArray
+): Long {
+    var left = keep
+    var copied = 0L
+    while (left > 0) {
+        val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+        if (n <= 0) break
+        out.write(buf, 0, n)
+        left -= n
+        copied += n
+    }
+    return copied
+}
 
 /** Partisi segmen menutupi [0, total) utuh tanpa gap/tumpang-tindih (issue
  *  #1608): rencana segmen tersimpan (blob korup/migrasi) yang berlubang
