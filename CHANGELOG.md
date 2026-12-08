@@ -2458,6 +2458,8 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 
 - **fix(remote): SVG/XHTML lewat /api/media jalur u: kini dipaksa attachment, bukan inline (issue #1858)** -- streamMedia hanya memaksa attachment untuk text/html, application/xml, dan text/xml, sementara jalur u: memakai MIME dari ContentResolver.getType — provider bisa melaporkan image/svg+xml untuk .svg dan application/xhtml+xml untuk .xhtml, sehingga skrip di dalam berkas berjalan di origin server remote (stored XSS kelas #1684/#1736). Kedua MIME itu kini ikut SELALU attachment di streamMedia, menutup semua jalur pemanggil sekaligus; jalur f: tetap aman karena MimeTypes.forFile tak memetakan .svg/.xhtml. Dikunci MediaStreamTest.
 
+- **fix(remote): upload single-shot kini ikut reservasi buffer global seperti upload chunk (issue #1859)** -- Jalur chunk menolak bila tmp chunk + reservasi berjalan + length melewati plafon 2 GB, tetapi jalur single-shot hanya mengecek ruang bebas di awal + tiap 1 MB saat menulis — banyak single-shot paralel bisa mengisi disk sampai <1 MB. Kini klaim/pelepas reservasi dipusatkan di helper tryReserveUploadBuffer/releaseUploadBuffer yang dipakai kedua jalur; single-shot mencadangkan length-nya (atau cap penuh 2 GB bila body chunked tanpa Content-Length, karena ukuran riil tak diketahui di awal) dan melepasnya di finally sesudah tulis selesai/gagal. Perilaku jalur chunk tidak berubah (log + pesan tolak yang sama). Tanpa uji unit JVM: HttpControlServer butuh Context Android.
+
 ## [v1.0 — 2026-08-24] — Audit keep-alive body
 ### Fixed
 - **Seek zen mode** — Sembunyikan tombol modal dan daftar video berikutnya selama dua-tap lompatan durasi.

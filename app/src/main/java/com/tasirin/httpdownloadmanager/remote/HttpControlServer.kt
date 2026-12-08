@@ -1523,7 +1523,24 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             ).closeConnection()
         }
         val finalName = uploadUniqueName(name, folderPath)
-        return runCatching {
+        // Issue #1859: jalur single-shot dulu tanpa reservasi buffer
+        // global — klien terautentikasi bisa mengirim banyak single-shot
+        // paralel sampai disk penuh, padahal jalur chunk ditutup plafon
+        // yang sama. Cadangkan dulu lewat gerbang yang sama dengan chunk.
+        // length 0 = body chunked tanpa Content-Length, dibaca sampai EOF
+        // dengan cap MAX_UPLOAD_BYTES (2 GB) per upload — cadangkan cap
+        // penuhnya karena ukuran riil tak diketahui di awal; selama satu
+        // upload chunked berjalan, upload lain ditolak plafon (aman, dan
+        // sama seperti satu upload chunk 2 GB penuh).
+        val reserveLength = if (length > 0) length else MAX_UPLOAD_BYTES
+        if (!tryReserveUploadBuffer(reserveLength, folderPath)) {
+            appendLog("UPLOAD single-shot REJECTED: upload buffer/storage limit ($finalName)")
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "Upload buffer or storage limit reached")
+            ).closeConnection()
+        }
+        return try {
             val published = App.engine.importStream(finalName, storage, folderPath, length) { out ->
                 copyUploadBodyChecked(session, length, out, folderPath)
             }
@@ -1531,16 +1548,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // ZIP/listing folder bisa basi sampai TTL tanpa berkas baru.
             invalidateAfterPublish(published.filePath)
             jsonResponse(JSONObject().put("ok", true).put("name", published.fileName ?: finalName)).closeConnection()
-        }.getOrElse {
+        } catch (e: Exception) {
             // Pesan exception bisa memuat path absolut internal: catat penuh di
             // log server, klien hanya dapat pesan generik.
-            appendLog("UPLOAD single-shot FAILED: ${it.javaClass.simpleName}: ${it.message}")
-            if (it is IOException && it.message?.contains("Not enough storage") == true) {
-                return jsonResponse(
+            appendLog("UPLOAD single-shot FAILED: ${e.javaClass.simpleName}: ${e.message}")
+            if (e is IOException && e.message?.contains("Not enough storage") == true) {
+                jsonResponse(
                     JSONObject().put("ok", false).put("error", "Not enough storage for upload")
                 ).closeConnection()
+            } else {
+                jsonResponse(JSONObject().put("ok", false).put("error", "upload failed")).closeConnection()
             }
-            jsonResponse(JSONObject().put("ok", false).put("error", "upload failed")).closeConnection()
+        } finally {
+            releaseUploadBuffer(reserveLength)
         }
     }
 
@@ -1657,6 +1677,50 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         checked.flush()
     }
 
+    /** Reservasi buffer upload global (issue #1859): satu-satunya gerbang
+     *  klaim byte upload terhadap plafon MAX_UPLOAD_BUFFER_BYTES (2 GB).
+     *  Mengembalikan true bila `length` berhasil dicadangkan (di bawah
+     *  uploadBufferReservation), false bila total buffer (tmp chunk di
+     *  cache + reservasi berjalan + length) melewati plafon atau ruang
+     *  bebas volume tujuan kurang dari total itu. Pemanggil WAJIB
+     *  melepas lewat releaseUploadBuffer(length) sesudah tulis selesai
+     *  atau gagal — reservasi hanya klaim sementara, bukan byte di disk.
+     *  Dipakai jalur chunk dan jalur single-shot agar keduanya tunduk
+     *  pada plafon yang sama. */
+    private fun tryReserveUploadBuffer(length: Long, folderPath: String): Boolean {
+        synchronized(uploadBufferReservation) {
+            val now = System.currentTimeMillis()
+            // Murni berbasis waktu: buffer yang memang nol wajib di-cache 10 detik
+            // juga (sebelumnya `<= 0` memindai ulang disk tiap chunk). Invalidasi
+            // tetap jalan via releaseUploadBuffer yang menulis 0L ke penanda waktu.
+            if (cachedUploadBufferAt == 0L || now - cachedUploadBufferAt > 10_000) {
+                cachedUploadBufferBytes = context.cacheDir.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith("up_") }
+                    ?.sumOf { it.length() } ?: 0L
+                cachedUploadBufferAt = now
+            }
+            val totalUploadBytes = cachedUploadBufferBytes + reservedUploadBytes.get() + length
+            if (totalUploadBytes > MAX_UPLOAD_BUFFER_BYTES ||
+                App.engine.freeSpaceBytesFor(folderPath) < totalUploadBytes
+            ) return false
+            reservedUploadBytes.addAndGet(length)
+            return true
+        }
+    }
+
+    /** Lepas reservasi dari tryReserveUploadBuffer dan tandai cache basi
+     *  agar hitungan berikutnya dipindai ulang dari disk. Jangan tambah
+     *  length ke cache secara buta: chunk gagal atau retry yang menimpa
+     *  offset sama tidak menambah ukuran file di disk sehingga penambahan
+     *  buta membuat overcount (upload berikutnya ditolak palsu sampai
+     *  cache refresh). */
+    private fun releaseUploadBuffer(length: Long) {
+        synchronized(uploadBufferReservation) {
+            reservedUploadBytes.addAndGet(-length)
+            cachedUploadBufferAt = 0L
+        }
+    }
+
     private fun handleUploadChunk(
         session: IHTTPSession,
         name: String,
@@ -1734,28 +1798,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     .put("error", "Invalid chunk length (max ${MAX_UPLOAD_MB} MB)")
             ).closeConnection()
         }
-        synchronized(uploadBufferReservation) {
-            val now = System.currentTimeMillis()
-            // Murni berbasis waktu: buffer yang memang nol wajib di-cache 10 detik
-            // juga (sebelumnya `<= 0` memindai ulang disk tiap chunk). Invalidasi
-            // tetap jalan via finally yang menulis 0L ke penanda waktu.
-            if (cachedUploadBufferAt == 0L || now - cachedUploadBufferAt > 10_000) {
-                cachedUploadBufferBytes = context.cacheDir.listFiles()
-                    ?.filter { it.isFile && it.name.startsWith("up_") }
-                    ?.sumOf { it.length() } ?: 0L
-                cachedUploadBufferAt = now
-            }
-            val totalUploadBytes = cachedUploadBufferBytes + reservedUploadBytes.get() + length
-            if (totalUploadBytes > MAX_UPLOAD_BUFFER_BYTES ||
-                App.engine.freeSpaceBytesFor(folderPath) < totalUploadBytes
-            ) {
-                appendLog("UPLOAD #$id chunk ${chunkIdx + 1}/$chunks REJECTED: upload buffer/storage limit")
-                return jsonResponse(
-                    JSONObject().put("ok", false)
-                        .put("error", "Upload buffer or storage limit reached")
-                ).closeConnection()
-            }
-            reservedUploadBytes.addAndGet(length)
+        if (!tryReserveUploadBuffer(length, folderPath)) {
+            appendLog("UPLOAD #$id chunk ${chunkIdx + 1}/$chunks REJECTED: upload buffer/storage limit")
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "Upload buffer or storage limit reached")
+            ).closeConnection()
         }
         try {
             return writeReservedUploadChunk(
@@ -1763,15 +1811,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 chunkIdx, chunks, length
             )
         } finally {
-            // Lepas reservasi dan tandai cache basi agar hitungan berikutnya
-            // dipindai ulang dari disk. Jangan tambah length secara buta:
-            // chunk gagal atau retry yang menimpa offset sama tidak menambah
-            // ukuran file di disk sehingga penambahan buta membuat overcount
-            // (upload berikutnya ditolak palsu sampai cache refresh).
-            synchronized(uploadBufferReservation) {
-                reservedUploadBytes.addAndGet(-length)
-                cachedUploadBufferAt = 0L
-            }
+            releaseUploadBuffer(length)
         }
     }
 
