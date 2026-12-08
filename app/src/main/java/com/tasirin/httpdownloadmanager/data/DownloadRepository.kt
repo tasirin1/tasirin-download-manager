@@ -38,6 +38,7 @@ class DownloadRepository(context: Context) {
     // resume — tulis progres yang dijadwalkan SEBELUM pembatalan membawa
     // epoch lama dan ditolak saveProgress. Hanya disentuh di dalam
     // monitor kelas ini, seperti progressVersion.
+    private var progressEpoch = 0L
 
     // True bila load terakhir menemukan kredensial tersimpan lemah
     // (plaintext eksplisit/legacy) — engine menindaklanjutinya dengan
