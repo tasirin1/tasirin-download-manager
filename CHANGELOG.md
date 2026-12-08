@@ -2456,6 +2456,8 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 
 - **fix(engine): clearResumeState kini membatalkan progres basi lewat epoch, jadi blob progres lama tak bisa membangkitkan lagi total/byte lama (issue #1857)** -- Race terbukti dari kode: job progres terakhir attempt lama bisa membaca daftar item lama lalu mendarat di antara encode snapshot (nol sesudah clearResumeState) dan commit-nya, sehingga penghapusan progres di writePrepared dilewati (progressVersion sudah naik) dan blob basi itu membangkitkan lagi total/byte lama lewat overlayProgress max() saat load. Kini repository punya progressEpoch: clearResumeState memanggil invalidateProgress() (epoch naik + blob dihapus), scheduleProgressSave menangkap epoch di dalam monitor yang sama dengan updateItem/clearResumeState, dan saveProgress menolak tulis ber-epoch lama. Dikunci RepositoryProgressEpochTest.
 
+- **fix(remote): SVG/XHTML lewat /api/media jalur u: kini dipaksa attachment, bukan inline (issue #1858)** -- streamMedia hanya memaksa attachment untuk text/html, application/xml, dan text/xml, sementara jalur u: memakai MIME dari ContentResolver.getType — provider bisa melaporkan image/svg+xml untuk .svg dan application/xhtml+xml untuk .xhtml, sehingga skrip di dalam berkas berjalan di origin server remote (stored XSS kelas #1684/#1736). Kedua MIME itu kini ikut SELALU attachment di streamMedia, menutup semua jalur pemanggil sekaligus; jalur f: tetap aman karena MimeTypes.forFile tak memetakan .svg/.xhtml. Dikunci MediaStreamTest.
+
 ## [v1.0 — 2026-08-24] — Audit keep-alive body
 ### Fixed
 - **Seek zen mode** — Sembunyikan tombol modal dan daftar video berikutnya selama dua-tap lompatan durasi.

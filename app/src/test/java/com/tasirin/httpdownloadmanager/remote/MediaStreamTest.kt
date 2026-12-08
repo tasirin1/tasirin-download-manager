@@ -130,6 +130,61 @@ class MediaStreamTest {
     }
 
     @Test
+    fun streamMedia_svgXhtmlSelaluAttachmentWalauDownloadFalse() {
+        // Issue #1858 (susulan #1684/#1736, kelas stored XSS yang sama):
+        // jalur u: mengoper meta.mime dari ContentResolver.getType, yang
+        // bisa melaporkan image/svg+xml untuk .svg dan
+        // application/xhtml+xml untuk .xhtml — keduanya inline
+        // mengeksekusi skrip di origin remote seperti .html/.xml.
+        ByteArrayInputStream(ByteArray(25)).use { input ->
+            val response = streamMedia(
+                name = "x.svg",
+                mime = "image/svg+xml",
+                input = input,
+                total = 25L,
+                rangeHeader = null,
+                download = false
+            )
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("attachment;"))
+        }
+        // Varian huruf besar MIME ikut dipaksa.
+        ByteArrayInputStream(ByteArray(25)).use { input ->
+            val response = streamMedia(
+                name = "x.svg",
+                mime = "Image/SVG+XML",
+                input = input,
+                total = 25L,
+                rangeHeader = null,
+                download = false
+            )
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("attachment;"))
+        }
+        ByteArrayInputStream(ByteArray(25)).use { input ->
+            val response = streamMedia(
+                name = "x.xhtml",
+                mime = "application/xhtml+xml",
+                input = input,
+                total = 25L,
+                rangeHeader = null,
+                download = false
+            )
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("attachment;"))
+        }
+        // Bukan over-broad: gambar biasa tanpa download tetap inline.
+        ByteArrayInputStream(ByteArray(4)).use { input ->
+            val response = streamMedia(
+                name = "foto.png",
+                mime = "image/png",
+                input = input,
+                total = 4L,
+                rangeHeader = null,
+                download = false
+            )
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("inline;"))
+        }
+    }
+
+    @Test
     fun zipRangeStartOf_unitTidakPekaHuruf() {
         // Issue #1417: ekspektasi dibuktikan port-1417.py (port 1:1).
         assertEquals(-1L, zipRangeStartOf(null))

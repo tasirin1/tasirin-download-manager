@@ -52,9 +52,18 @@ internal fun streamMedia(
     // MIME itu lolos dari paksa di atas. text/xml ikut SELALU
     // attachment; streamMedia satu-satunya penerbit inline, jadi paksa
     // di sini menutup semua jalur pemanggil.
+    // Issue #1858 (susulan #1684/#1736, kelas stored XSS yang sama):
+    // provider yang sama bisa melaporkan image/svg+xml untuk .svg dan
+    // application/xhtml+xml untuk .xhtml — keduanya inline mengeksekusi
+    // skrip di origin remote seperti .html/.xml. Kedua MIME itu ikut
+    // SELALU attachment. Jalur f: aman karena MimeTypes.forFile tak
+    // memetakan .svg/.xhtml (jatuh ke application/octet-stream), tapi
+    // paksa di sini menutup semua jalur pemanggil sekaligus.
     val forceAttachment = mime.equals("text/html", ignoreCase = true) ||
         mime.equals("application/xml", ignoreCase = true) ||
-        mime.equals("text/xml", ignoreCase = true)
+        mime.equals("text/xml", ignoreCase = true) ||
+        mime.equals("image/svg+xml", ignoreCase = true) ||
+        mime.equals("application/xhtml+xml", ignoreCase = true)
     val disposition = if (download || forceAttachment) {
         "attachment; filename=\"$fallbackName\"; filename*=UTF-8''$encodedName"
     } else {
