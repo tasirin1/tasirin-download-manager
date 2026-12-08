@@ -23,6 +23,7 @@ import java.util.Locale
 import android.view.View
 import androidx.core.view.isVisible
 import com.tasirin.httpdownloadmanager.download.DownloadService
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
@@ -1636,9 +1637,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             })
         }
         val labels = options.map { it.first }.toTypedArray()
+        // Butir daftar dikunci ke text_primary lewat layout eksplisit
+        // (issue #1848) — pola yang sama seperti dialog pilih volume
+        // di SettingsActivity.
+        val adapter = ArrayAdapter(this, R.layout.item_dialog_list, labels)
         AlertDialog.Builder(this)
             .setTitle(item.fileName)
-            .setItems(labels) { _, which -> options[which].second.invoke() }
+            .setAdapter(adapter) { _, which -> options[which].second.invoke() }
             .show()
     }
 

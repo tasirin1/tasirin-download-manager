@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Butir daftar dialog milik aplikasi (issue #1848): salinan
+     select_dialog_item AppCompat, tetapi warna teks dikunci ke
+     text_primary. Layout bawaan membaca ?attr/textColorAlertDialogListItem,
+     atribut yang tidak pernah di-set tema aplikasi — ia ter-resolve dari
+     induk gelap Theme.AppCompat menjadi putih, sehingga butir daftar
+     tak terbaca di atas panel dialog yang terang (lihat spinner_item.xml
+     — kelas bug yang sama pada dropdown spinner). Ukuran, tinggi baris,
+     dan padding mengikuti layout bawaan. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/text1"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:minHeight="?attr/listPreferredItemHeightSmall"
+    android:textAppearance="?attr/textAppearanceListItemSmall"
+    android:textColor="@color/text_primary"
+    android:gravity="center_vertical"
+    android:paddingStart="?attr/dialogPreferredPadding"
+    android:paddingEnd="?attr/dialogPreferredPadding"
+    android:ellipsize="marquee" />

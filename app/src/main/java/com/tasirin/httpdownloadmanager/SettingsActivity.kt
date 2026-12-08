@@ -1371,9 +1371,18 @@ class SettingsActivity : AppCompatActivity() {
                     name
                 }
             }.toTypedArray()
+            // Butir daftar dikunci ke text_primary lewat layout eksplisit
+            // (issue #1848): setItems bawaan memakai warna
+            // textColorAlertDialogListItem dari induk tema gelap (putih)
+            // yang tak terbaca di atas panel dialog terang.
+            val adapter = ArrayAdapter(
+                this@SettingsActivity,
+                R.layout.item_dialog_list,
+                labels
+            )
             AlertDialog.Builder(this@SettingsActivity)
                 .setTitle(R.string.storage_choose_volume)
-                .setItems(labels) { _, which ->
+                .setAdapter(adapter) { _, which ->
                     launchExtraFolderPicker(volumes[which].first)
                 }
                 .setOnCancelListener { pendingExtraFolderInput = null }
