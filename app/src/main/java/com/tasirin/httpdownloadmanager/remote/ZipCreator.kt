@@ -628,9 +628,50 @@ object ZipCreator {
                         // ini (iterasi yang sama seperti seleksi heap)
                         // dan menutup celah itu; isi cucu di kedalaman
                         // >=2 tetap di luar jangkauan cap dangkal.
+                        // Agregat dibatasi (issue #1861): loop ini dulu
+                        // mengiterasi SELURUH isi direktori tanpa batas,
+                        // padahal jalan kaki utama dibatasi
+                        // ZIP_STAMP_MAX_ENTRIES — satu request atas folder
+                        // raksasa memblokir worker hanya untuk menghitung
+                        // cap. Agregat kini dihitung atas paling banyak
+                        // ZIP_STAMP_MAX_ENTRIES anak, dipilih yang
+                        // namanya TERBESAR (heap terbatas, pola yang sama
+                        // dengan seleksi di bawah): anak terkecil sudah
+                        // dilipat individual, jadi agregat harus menutup
+                        // ekor urutan nama — di sanalah perubahan
+                        // ukuran/mtime yang hanya tercakup agregat
+                        // (#1223) tinggal. Cap mentah dalam urutan
+                        // listFiles() TIDAK dipakai: urutan itu acak per
+                        // filesystem, sehingga anak ekor bisa lolos dari
+                        // agregat dan tes #1223 jadi gagal bergantung
+                        // filesystem. Jumlah anak penuh tetap dilipat
+                        // lewat kidArr.size (murah, tanpa iterasi), jadi
+                        // tambah/hapus berkas di luar batas tetap
+                        // menggerakkan cap; yang tak lagi tertangkap
+                        // hanya perubahan ukuran/mtime anak di tengah
+                        // urutan nama — tradeoff yang sama dengan jalan
+                        // kaki utama.
+                        val aggKids: List<File> = if (kidArr.size <= ZIP_STAMP_MAX_ENTRIES) {
+                            kidArr.asList()
+                        } else {
+                            val order = stampNameOrder
+                            val heap = java.util.PriorityQueue<File>(
+                                ZIP_STAMP_MAX_ENTRIES, order
+                            )
+                            for (kid in kidArr) {
+                                val top = heap.peek()
+                                if (heap.size < ZIP_STAMP_MAX_ENTRIES) {
+                                    heap.add(kid)
+                                } else if (top != null && order.compare(kid, top) > 0) {
+                                    heap.poll()
+                                    heap.add(kid)
+                                }
+                            }
+                            heap.sortedWith(order)
+                        }
                         var sizeSum = 0L
                         var maxMtime = 0L
-                        for (kid in kidArr) {
+                        for (kid in aggKids) {
                             sizeSum += kid.length()
                             val mt = kid.lastModified()
                             if (mt > maxMtime) maxMtime = mt
