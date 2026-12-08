@@ -65,4 +65,58 @@ object VolumePaths {
         if (volume.isEmpty() || volume == "emulated") return null
         return "/storage/$volume/$relative"
     }
+
+    /**
+     * Segmen volume ("primary" / "<uuid>") dari path berkas hasil konversi,
+     * mis. "/storage/6EC3-C749/Download" -> "6EC3-C749" dan
+     * "/storage/emulated/0/Download" -> "primary". null bila bukan path
+     * /storage yang dikenal. Dipakai tahap 2 issue #1850: segmen ini
+     * dicocokkan ke StorageVolume (UUID sistem) supaya akar volume tidak
+     * ditebak dari string tree ID saja.
+     */
+    fun volumeSegmentOfPath(path: String): String? {
+        if (path == "/storage/emulated/0" || path.startsWith("/storage/emulated/0/")) return "primary"
+        val rest = path.removePrefix("/storage/")
+        if (rest == path) return null
+        val seg = rest.substringBefore('/')
+        if (seg.isEmpty() || seg == "emulated") return null
+        return seg
+    }
+
+    /**
+     * Akar volume dari path berkas hasil konversi, mis.
+     * "/storage/6EC3-C749/Movies/Action" -> File("/storage/6EC3-C749").
+     * null bila bukan path /storage yang dikenal.
+     */
+    fun volumeRootOfPath(path: String): File? {
+        val seg = volumeSegmentOfPath(path) ?: return null
+        return if (seg == "primary") File("/storage/emulated/0") else File("/storage/$seg")
+    }
+
+    /**
+     * Bagian relatif di bawah akar volume, mis.
+     * "/storage/6EC3-C749/Movies/Action" -> "Movies/Action". null bila
+     * menunjuk akar volume (tanpa subfolder).
+     */
+    fun relativeOfPath(path: String): String? {
+        val root = volumeRootOfPath(path) ?: return null
+        val rel = path.removePrefix(root.absolutePath).trimStart('/')
+        return rel.ifEmpty { null }
+    }
+
+    /** Sebab folder tak terlihat java.io.File padahal pemilih SAF membuktikan foldernya ada (issue #1850, tahap 2). */
+    enum class UnseenFolderCause { NOT_MOUNTED, MOUNT_NOT_VISIBLE, FOLDER_NOT_VISIBLE }
+
+    /**
+     * Klasifikasi murni sebab folder tak terlihat (issue #1850, tahap 2).
+     * volumeMounted: true = StorageManager menyatakan volume ter-mount;
+     * false = volume tak ada / tak ter-mount. null (API < 24 atau query
+     * gagal) TIDAK dinilai di sini — pemanggil memakai dialog diagnostik
+     * lama bila keadaan sistem tak diketahui.
+     */
+    fun classifyUnseenFolder(mountVisible: Boolean, volumeMounted: Boolean): UnseenFolderCause {
+        if (!volumeMounted) return UnseenFolderCause.NOT_MOUNTED
+        if (!mountVisible) return UnseenFolderCause.MOUNT_NOT_VISIBLE
+        return UnseenFolderCause.FOLDER_NOT_VISIBLE
+    }
 }

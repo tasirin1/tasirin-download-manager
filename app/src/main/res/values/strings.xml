@@ -127,6 +127,10 @@
     <string name="storage_pick_needs_all_files">The app can\'t see this folder yet. Grant &quot;All files access&quot; in system settings, then try again.</string>
     <string name="storage_pick_diag_title">Folder picked but not visible</string>
     <string name="storage_pick_diag_unseen">The folder exists in the system picker, but the app can\'t see it as a file path.\n\nTree ID: %1$s\nPath: %2$s\n\nPlease tell the developer these two lines.</string>
+    <string name="storage_pick_vol_not_mounted_title">Drive not mounted</string>
+    <string name="storage_pick_vol_not_mounted">The drive (%1$s) is not mounted on the system. Unplug the USB drive and plug it back in, then make sure the \"USB storage added\" notification appears before picking the folder again.</string>
+    <string name="storage_pick_vol_restart_title">Drive mounted but not visible yet</string>
+    <string name="storage_pick_vol_restart">The drive is mounted on the system, but this app cannot see it yet — it was probably started before the drive was plugged in. Fully close the app and open it again, then pick the folder again.\n\nIf it still fails after a restart, please tell the developer these two lines.\n\nTree ID: %1$s\nPath: %2$s</string>
     <string name="settings_open_system_failed">Failed to open system settings</string>
     <string name="storage_text_folder_invalid">Path is not valid or not a folder</string>
     <string name="storage_text_folder_saved">Folder saved: %1$s</string>

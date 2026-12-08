@@ -73,4 +73,63 @@ class VolumePathsTest {
         assertNull(VolumePaths.volumeIdOf(File("/data")))
         assertNull(VolumePaths.volumeIdOf(File("/storage/emulated/0/Download")))
     }
+
+    @Test
+    fun `volumeSegmentOfPath - segmen volume dari path hasil konversi (issue #1850 tahap 2)`() {
+        assertEquals("6EC3-C749", VolumePaths.volumeSegmentOfPath("/storage/6EC3-C749/Download"))
+        assertEquals("6EC3-C749", VolumePaths.volumeSegmentOfPath("/storage/6EC3-C749/Movies/Action"))
+        assertEquals("primary", VolumePaths.volumeSegmentOfPath("/storage/emulated/0/Download"))
+        assertEquals("primary", VolumePaths.volumeSegmentOfPath("/storage/emulated/0"))
+        assertNull(VolumePaths.volumeSegmentOfPath("/storage/emulated"))
+        assertNull(VolumePaths.volumeSegmentOfPath("/storage"))
+        assertNull(VolumePaths.volumeSegmentOfPath("/data/data/com.example/files"))
+        assertNull(VolumePaths.volumeSegmentOfPath(""))
+    }
+
+    @Test
+    fun `volumeRootOfPath - akar volume dari path hasil konversi (issue #1850 tahap 2)`() {
+        assertEquals(
+            File("/storage/6EC3-C749"),
+            VolumePaths.volumeRootOfPath("/storage/6EC3-C749/Movies/Action")
+        )
+        assertEquals(
+            File("/storage/emulated/0"),
+            VolumePaths.volumeRootOfPath("/storage/emulated/0/Download")
+        )
+        assertNull(VolumePaths.volumeRootOfPath("/storage/emulated"))
+        assertNull(VolumePaths.volumeRootOfPath("/data"))
+    }
+
+    @Test
+    fun `relativeOfPath - relatif di bawah akar volume (issue #1850 tahap 2)`() {
+        assertEquals("Download", VolumePaths.relativeOfPath("/storage/6EC3-C749/Download"))
+        assertEquals("Movies/Action", VolumePaths.relativeOfPath("/storage/6EC3-C749/Movies/Action"))
+        assertEquals("Download", VolumePaths.relativeOfPath("/storage/emulated/0/Download"))
+        assertNull(VolumePaths.relativeOfPath("/storage/6EC3-C749"))
+        assertNull(VolumePaths.relativeOfPath("/storage/emulated/0"))
+        assertNull(VolumePaths.relativeOfPath("/data"))
+    }
+
+    @Test
+    fun `classifyUnseenFolder - tiga sebab dibedakan (issue #1850 tahap 2)`() {
+        // Volume tak ter-mount -> cabut-pasang, apa pun visibilitas mount.
+        assertEquals(
+            VolumePaths.UnseenFolderCause.NOT_MOUNTED,
+            VolumePaths.classifyUnseenFolder(mountVisible = false, volumeMounted = false)
+        )
+        assertEquals(
+            VolumePaths.UnseenFolderCause.NOT_MOUNTED,
+            VolumePaths.classifyUnseenFolder(mountVisible = true, volumeMounted = false)
+        )
+        // Volume ter-mount tapi mount tak terlihat aplikasi -> restart.
+        assertEquals(
+            VolumePaths.UnseenFolderCause.MOUNT_NOT_VISIBLE,
+            VolumePaths.classifyUnseenFolder(mountVisible = false, volumeMounted = true)
+        )
+        // Mount terlihat tapi folder tak terlihat -> diagnostik lama.
+        assertEquals(
+            VolumePaths.UnseenFolderCause.FOLDER_NOT_VISIBLE,
+            VolumePaths.classifyUnseenFolder(mountVisible = true, volumeMounted = true)
+        )
+    }
 }

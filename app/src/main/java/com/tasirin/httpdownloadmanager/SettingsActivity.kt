@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.Editable
@@ -269,6 +270,79 @@ class SettingsActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle(R.string.storage_pick_diag_title)
             .setMessage(getString(R.string.storage_pick_diag_unseen, treeId, path))
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
+    /** Hasil pemetaan volume lewat StorageManager (issue #1850, tahap 2). */
+    private data class VolumeLookup(val directory: File?, val mounted: Boolean?)
+
+    /** Hasil klasifikasi satu folder hasil pemilih (issue #1850, tahap 2). */
+    private data class PickedResolution(
+        val path: String,
+        val admitted: Boolean,
+        val isDir: Boolean,
+        val volumeMounted: Boolean?,
+        val mountVisible: Boolean,
+    )
+
+    /**
+     * Pemetaan volume lewat API sistem (issue #1850, tahap 2): cari
+     * StorageVolume yang UUID-nya cocok dengan segmen volume dari tree ID
+     * SAF (atau volume primer bila segmen "primary"), lalu ambil direktori
+     * mount sebenarnya lewat StorageVolume.directory — bukan ditebak dari
+     * string "/storage/<uuid>". Alasannya: getExternalFilesDirs (satu-satunya
+     * enumerasi volume lama) menurut dokumen Android TIDAK memuat perangkat
+     * transient seperti USB flash drive, dan nama mount tak dijamin sama
+     * dengan UUID — jadi string-building buta bisa menunjuk jalur yang
+     * salah. API 24+ saja (getStorageVolumes baru ada di API 24); di bawah
+     * itu kembalikan tak-diketahui dan pemanggil memakai perilaku lama
+     * (dialog diagnostik).
+     *
+     * directory null bila volume tak ter-mount / tak ditemukan / API tak
+     * tersedia; mounted null hanya bila keadaan sistem tak bisa dibaca
+     * (API < 24 atau query gagal) — bedakan dari mounted=false (volume
+     * dikenal tapi tak ter-mount).
+     */
+    private fun resolvePickedVolume(segment: String): VolumeLookup {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return VolumeLookup(null, null)
+        return runCatching {
+            val sm = getSystemService(StorageManager::class.java) ?: return VolumeLookup(null, null)
+            val vol = sm.storageVolumes.firstOrNull { v ->
+                if (segment == "primary") v.isPrimary
+                else v.uuid?.equals(segment, ignoreCase = true) == true
+            } ?: return VolumeLookup(null, false)
+            val mounted = vol.state == Environment.MEDIA_MOUNTED
+            VolumeLookup(if (mounted) vol.directory else null, mounted)
+        }.getOrDefault(VolumeLookup(null, null))
+    }
+
+    /**
+     * Dialog bila volume pemilih ternyata tak ter-mount di sistem (issue
+     * #1850, tahap 2): jangan tuduh path tak valid — arahkan cabut-pasang
+     * USB dan periksa notifikasi "Penyimpanan USB ditambahkan".
+     */
+    private fun showVolumeNotMountedDialog(segment: String) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.storage_pick_vol_not_mounted_title)
+            .setMessage(getString(R.string.storage_pick_vol_not_mounted, segment))
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
+    /**
+     * Dialog bila volume ter-mount di sistem tetapi belum terlihat aplikasi
+     * (issue #1850, tahap 2): proses aplikasi kemungkinan sudah jalan
+     * sebelum drive dipasang, sehingga mount baru tak masuk namespace mount
+     * proses ini (tiap proses Android punya namespace mount sendiri) —
+     * tutup penuh aplikasi lalu buka lagi. Tree ID + path tetap ditampilkan
+     * supaya kegagalan sesudah restart tetap bisa dilaporkan (bila tetap
+     * gagal, akses File ke drive ini kemungkinan diblokir di perangkat ini).
+     */
+    private fun showVolumeRestartDialog(treeId: String, path: String) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.storage_pick_vol_restart_title)
+            .setMessage(getString(R.string.storage_pick_vol_restart, treeId, path))
             .setPositiveButton(R.string.ok, null)
             .show()
     }
@@ -1482,11 +1556,18 @@ class SettingsActivity : AppCompatActivity() {
      * Folder harus sudah ada DAN terlihat aplikasi (cek isDirectory di
      * latar); bila tak terlihat padahal izin "All files access" belum
      * diberikan (mis. kartu SD/USB di Android 11+), pengguna ditawari
-     * halaman izin sistem (issue #1849). Bila izin sudah ada tetapi
-     * folder tetap tak terlihat (dugaan izin gugur, issue #1850),
-     * tampil dialog diagnostik berisi tree ID + path hasil konversi
-     * supaya pemilik bisa melaporkannya — tanpa kedua nilai itu akar
-     * masalahnya hanya tebakan. Validasi akhir tetap di Simpan.
+     * halaman izin sistem (issue #1849).
+     *
+     * Tahap 2 issue #1850: bila izin sudah ada tetapi folder tetap tak
+     * terlihat, jangan lagi menebak — petakan volume lewat StorageManager
+     * (direktori mount sebenarnya + keadaan ter-mount sistem) dan
+     * klasifikasikan: volume tak ter-mount -> dialog cabut-pasang USB;
+     * volume ter-mount tapi tak terlihat aplikasi -> dialog restart
+     * aplikasi (proses kemungkinan sudah jalan sebelum drive dipasang);
+     * mount terlihat tapi folder tak terlihat -> dialog diagnostik lama
+     * (tree ID + path). Bila keadaan sistem tak bisa dibaca (API < 24
+     * atau query gagal), pakai dialog diagnostik lama. Validasi akhir
+     * tetap di Simpan.
      */
     private fun onExtraFolderPicked(uri: Uri?) {
         val input = pendingExtraFolderInput
@@ -1499,15 +1580,45 @@ class SettingsActivity : AppCompatActivity() {
             return
         }
         lifecycleScope.launch {
-            val isDir = withContext(Dispatchers.IO) {
-                runCatching { File(path).isDirectory }.getOrDefault(false)
+            // Tahap 2 issue #1850: petakan dulu volume lewat API sistem
+            // (StorageManager) — direktori mount sebenarnya bisa berbeda
+            // dari tebakan string "/storage/<uuid>", dan keadaan mount
+            // sistem menentukan pesan yang benar. Semua I/O + binder di
+            // latar; dialog/setText tetap di main.
+            val resolved = withContext(Dispatchers.IO) {
+                val segment = VolumePaths.volumeSegmentOfPath(path)
+                val lookup = segment?.let { resolvePickedVolume(it) }
+                val apiPath = if (lookup?.directory != null && segment != null) {
+                    VolumePaths.relativeOfPath(path)?.let { rel ->
+                        File(lookup.directory, rel).absolutePath
+                    }
+                } else {
+                    null
+                }
+                // Jalur final: direktori API bila ada, bila tidak jalur
+                // hasil konversi string (perilaku lama). Admission dinilai
+                // ulang pada jalur final — satu sumber kebenaran.
+                val finalPath = apiPath ?: path
+                val admitted = ServerSecurity.isUserFolderPathAllowed(finalPath)
+                val isDir = admitted &&
+                    runCatching { File(finalPath).isDirectory }.getOrDefault(false)
+                val mountVisible = lookup?.directory?.let { dir ->
+                    runCatching { dir.isDirectory }.getOrDefault(false)
+                } ?: VolumePaths.volumeRootOfPath(finalPath)?.let { root ->
+                    runCatching { root.isDirectory }.getOrDefault(false)
+                } ?: false
+                PickedResolution(finalPath, admitted, isDir, lookup?.mounted, mountVisible)
             }
             // Penjaga seumur activity (pola #300, issue #1868): cek
             // isDirectory jalan di IO — pengguna bisa menekan Back di
             // tengah jalan, dan dialog/setText pada activity yang sedang
             // finishing melempar BadTokenException.
             if (isFinishing || isDestroyed) return@launch
-            if (!isDir) {
+            if (!resolved.admitted) {
+                Toast.makeText(this, R.string.storage_pick_subfolder, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            if (!resolved.isDir) {
                 // #1849: pemilih sistem membuktikan foldernya ada (dan
                 // admission lolos), jadi isDirectory yang gagal di
                 // Android 11+ hampir pasti soal visibilitas: path volume
@@ -1517,18 +1628,31 @@ class SettingsActivity : AppCompatActivity() {
                 if (Permissions.needsAllFilesAccess(this@SettingsActivity)) {
                     offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
                 } else {
-                    // #1850: izin sudah ada (dugaan izin gugur — uji
-                    // ulang pemilik di v1.2.379 tetap gagal), jadi
-                    // jangan tuduh path tak valid: tampilkan tree ID
-                    // + path hasil konversi supaya pemilik bisa
-                    // melaporkannya. treeId tak mungkin null di sini
-                    // (path non-null hanya bila treeId non-null).
-                    showPickedFolderDiag(treeId ?: "unknown", path)
+                    val mounted = resolved.volumeMounted
+                    if (mounted == null) {
+                        // #1850 tahap 1: keadaan sistem tak diketahui
+                        // (API < 24 atau query gagal) — tampilkan tree ID
+                        // + path hasil konversi supaya pemilik bisa
+                        // melaporkannya. treeId tak mungkin null di sini
+                        // (path non-null hanya bila treeId non-null).
+                        showPickedFolderDiag(treeId ?: "unknown", resolved.path)
+                    } else {
+                        when (VolumePaths.classifyUnseenFolder(resolved.mountVisible, mounted)) {
+                            VolumePaths.UnseenFolderCause.NOT_MOUNTED -> {
+                                val seg = VolumePaths.volumeSegmentOfPath(resolved.path) ?: "unknown"
+                                showVolumeNotMountedDialog(seg)
+                            }
+                            VolumePaths.UnseenFolderCause.MOUNT_NOT_VISIBLE ->
+                                showVolumeRestartDialog(treeId ?: "unknown", resolved.path)
+                            VolumePaths.UnseenFolderCause.FOLDER_NOT_VISIBLE ->
+                                showPickedFolderDiag(treeId ?: "unknown", resolved.path)
+                        }
+                    }
                 }
                 return@launch
             }
-            input.setText(path)
-            input.setSelection(path.length)
+            input.setText(resolved.path)
+            input.setSelection(resolved.path.length)
         }
     }
 

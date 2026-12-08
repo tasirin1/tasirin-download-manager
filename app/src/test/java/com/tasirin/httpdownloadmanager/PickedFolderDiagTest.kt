@@ -102,4 +102,57 @@ class PickedFolderDiagTest {
         val guardChooser = chooser.indexOf("if (isFinishing || isDestroyed) return@launch")
         assertTrue(guardChooser < chooser.indexOf(".show()"))
     }
+
+    @Test
+    fun `pemilih memakai pemetaan volume API sebelum menilai folder (issue #1850 tahap 2)`() {
+        val body = functionBody(settingsSource(), "private fun onExtraFolderPicked")
+        assertTrue(body.contains("resolvePickedVolume("))
+        assertTrue(body.contains("VolumePaths.volumeSegmentOfPath("))
+        assertTrue(body.contains("VolumePaths.relativeOfPath("))
+        assertTrue(body.contains("VolumePaths.classifyUnseenFolder("))
+    }
+
+    @Test
+    fun `volume tak ter-mount menampilkan dialog cabut-pasang (issue #1850 tahap 2)`() {
+        val body = functionBody(settingsSource(), "private fun onExtraFolderPicked")
+        assertTrue(body.contains("UnseenFolderCause.NOT_MOUNTED"))
+        assertTrue(body.contains("showVolumeNotMountedDialog("))
+        val dialog = functionBody(settingsSource(), "private fun showVolumeNotMountedDialog")
+        assertTrue(dialog.contains("R.string.storage_pick_vol_not_mounted_title"))
+        assertTrue(dialog.contains("R.string.storage_pick_vol_not_mounted"))
+    }
+
+    @Test
+    fun `volume ter-mount tapi tak terlihat menampilkan dialog restart (issue #1850 tahap 2)`() {
+        val body = functionBody(settingsSource(), "private fun onExtraFolderPicked")
+        assertTrue(body.contains("UnseenFolderCause.MOUNT_NOT_VISIBLE"))
+        assertTrue(body.contains("showVolumeRestartDialog("))
+        assertTrue(body.contains("UnseenFolderCause.FOLDER_NOT_VISIBLE"))
+        val dialog = functionBody(settingsSource(), "private fun showVolumeRestartDialog")
+        assertTrue(dialog.contains("R.string.storage_pick_vol_restart_title"))
+        assertTrue(dialog.contains("R.string.storage_pick_vol_restart"))
+    }
+
+    @Test
+    fun `resolvePickedVolume memakai StorageManager dengan guard API 24 (issue #1850 tahap 2)`() {
+        val body = functionBody(settingsSource(), "private fun resolvePickedVolume")
+        assertTrue(body.contains("Build.VERSION_CODES.N"))
+        assertTrue(body.contains("StorageManager::class.java"))
+        assertTrue(body.contains("storageVolumes"))
+        assertTrue(body.contains("MEDIA_MOUNTED"))
+        assertTrue(body.contains(".directory"))
+    }
+
+    @Test
+    fun `string dialog volume berbahasa Inggris (issue #1850 tahap 2)`() {
+        val xml = source("src/main/res/values/strings.xml")
+        assertTrue(xml.contains("name=\"storage_pick_vol_not_mounted_title\""))
+        assertTrue(xml.contains("name=\"storage_pick_vol_not_mounted\""))
+        assertTrue(xml.contains("name=\"storage_pick_vol_restart_title\""))
+        assertTrue(xml.contains("name=\"storage_pick_vol_restart\""))
+        assertTrue(xml.contains("Drive not mounted"))
+        assertTrue(xml.contains("Drive mounted but not visible yet"))
+        assertTrue(xml.contains("Tree ID: %1\\$s"))
+        assertTrue(xml.contains("Path: %2\\$s"))
+    }
 }
