@@ -10,10 +10,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
+import android.os.StatFs
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -44,6 +47,7 @@ import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.Updater
+import com.tasirin.httpdownloadmanager.util.VolumePaths
 import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.setupSpinner
 import java.io.File
@@ -132,6 +136,15 @@ class SettingsActivity : AppCompatActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* hasil izin tidak wajib untuk fungsi inti */ }
+
+    // Baris Extra folder yang sedang menunggu hasil pemilih folder SAF
+    // (issue #1846): satu slot karena pemilih hanya dibuka satu kali
+    // jalan; dikosongkan di semua jalan keluar callback.
+    private var pendingExtraFolderInput: EditText? = null
+
+    private val extraFolderPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> onExtraFolderPicked(uri) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -457,6 +470,9 @@ class SettingsActivity : AppCompatActivity() {
         input.hint = getString(R.string.gallery_folder_hint)
         input.setText(path)
         input.setSelection(input.text.length)
+        // Pemilih folder hanya untuk Extra folders (issue #1846):
+        // baris galeri memakai layout yang sama, tombolnya disembunyikan.
+        row.findViewById<Button>(R.id.btn_pick_folder).visibility = View.GONE
         row.findViewById<Button>(R.id.btn_remove_folder).setOnClickListener {
             box.removeView(row)
         }
@@ -1292,10 +1308,154 @@ class SettingsActivity : AppCompatActivity() {
         val input = row.findViewById<EditText>(R.id.extra_folder_path)
         input.setText(path)
         input.setSelection(input.text.length)
+        // Jalur utama isi baris (issue #1846): pilih volume + folder
+        // lewat pemilih sistem, bukan ketik manual. Kolom tetap bisa
+        // diketik (opsi lanjutan) dan tetap divalidasi saat Simpan.
+        row.findViewById<Button>(R.id.btn_pick_folder).setOnClickListener {
+            pendingExtraFolderInput = input
+            showVolumeChooser()
+        }
         row.findViewById<Button>(R.id.btn_remove_folder).setOnClickListener {
             box.removeView(row)
         }
         box.addView(row)
+    }
+
+    /**
+     * Daftar volume yang benar-benar terpasang (issue #1846): tiap entri
+     * getExternalFilesDirs adalah direktori aplikasi di satu volume, dan
+     * akarnya diturunkan lewat VolumePaths. Ruang bebas dibaca lewat
+     * StatFs; null bila tak terbaca (volume tetap tampil tanpa angka).
+     * Murni I/O berkas — dipanggil dari Dispatchers.IO.
+     */
+    private fun listMountedVolumes(): List<Pair<File, Long?>> {
+        val dirs = runCatching { getExternalFilesDirs(null) }.getOrNull()
+            ?: return emptyList()
+        return dirs.filterNotNull()
+            .mapNotNull { VolumePaths.volumeRootOf(it) }
+            .distinctBy { it.absolutePath }
+            .map { root ->
+                val free = runCatching {
+                    StatFs(root.absolutePath).availableBytes
+                }.getOrNull()
+                root to free
+            }
+    }
+
+    /**
+     * Dropdown volume (issue #1846): pengguna memilih volume yang
+     * terpasang, lalu pemilih folder sistem dibuka dengan posisi awal
+     * di akar volume itu. Tanpa volume terpasang, picker tak dibuka.
+     */
+    private fun showVolumeChooser() {
+        lifecycleScope.launch {
+            val volumes = withContext(Dispatchers.IO) { listMountedVolumes() }
+            if (volumes.isEmpty()) {
+                Toast.makeText(
+                    this@SettingsActivity,
+                    R.string.storage_picker_unavailable,
+                    Toast.LENGTH_LONG
+                ).show()
+                pendingExtraFolderInput = null
+                return@launch
+            }
+            val labels = volumes.map { (root, free) ->
+                val name = if (root.absolutePath == "/storage/emulated/0") {
+                    getString(R.string.storage_volume_internal)
+                } else {
+                    getString(R.string.storage_volume_external, root.name)
+                }
+                if (free != null) {
+                    "$name - " + getString(R.string.storage_volume_free, Formats.bytes(free))
+                } else {
+                    name
+                }
+            }.toTypedArray()
+            AlertDialog.Builder(this@SettingsActivity)
+                .setTitle(R.string.storage_choose_volume)
+                .setItems(labels) { _, which ->
+                    launchExtraFolderPicker(volumes[which].first)
+                }
+                .setOnCancelListener { pendingExtraFolderInput = null }
+                .show()
+        }
+    }
+
+    /**
+     * Buka pemilih folder sistem (SAF) dengan posisi awal di akar volume
+     * yang dipilih (issue #1846). Kembaran launchDocumentTree di
+     * MainActivity (untuk pindah item) — bedanya posisi awal mengikuti
+     * volume, bukan folder Download.
+     */
+    private fun launchExtraFolderPicker(volumeRoot: File) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            )
+        }
+        if (intent.resolveActivity(packageManager) == null) {
+            Toast.makeText(this, R.string.storage_picker_unavailable, Toast.LENGTH_LONG).show()
+            pendingExtraFolderInput = null
+            return
+        }
+        extraFolderPicker.launch(volumeInitialUri(volumeRoot))
+    }
+
+    /**
+     * URI awal pemilih untuk akar volume (issue #1846): ID dokumen akar
+     * volume ("primary:" / "6EC3-C749:"). EXTRA_INITIAL_URI baru ada di
+     * API 26 — di bawah itu pemilih dibuka tanpa posisi awal (pola yang
+     * sama dengan downloadsInitialUri di MainActivity).
+     */
+    private fun volumeInitialUri(volumeRoot: File): Uri? {
+        if (Build.VERSION.SDK_INT < 26) return null
+        val volumeId = VolumePaths.volumeIdOf(volumeRoot) ?: return null
+        return runCatching {
+            DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", "$volumeId:"
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Hasil pemilih folder untuk satu baris Extra folder (issue #1846):
+     * tree URI diubah ke path berkas lewat VolumePaths supaya tetap
+     * tersimpan sebagai path (bukan URI) seperti Extra folders selama
+     * ini. Akar volume atau folder di luar batas admission ditolak
+     * dengan pesan yang menyebut sebabnya — bukan toast invalid generik.
+     * Folder harus sudah ada DAN terlihat aplikasi (cek isDirectory di
+     * latar); bila tak terlihat — mis. kartu SD di Android 11+ tanpa
+     * "All files access" — baris dibiarkan kosong dan toast invalid
+     * tampil seperti saat Simpan (validasi akhir tetap di sana).
+     */
+    private fun onExtraFolderPicked(uri: Uri?) {
+        val input = pendingExtraFolderInput
+        pendingExtraFolderInput = null
+        if (uri == null || input == null) return
+        val treeId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+        val path = treeId?.let { VolumePaths.treeDocumentIdToPath(it) }
+        if (path == null || !ServerSecurity.isUserFolderPathAllowed(path)) {
+            Toast.makeText(this, R.string.storage_pick_subfolder, Toast.LENGTH_LONG).show()
+            return
+        }
+        lifecycleScope.launch {
+            val isDir = withContext(Dispatchers.IO) {
+                runCatching { File(path).isDirectory }.getOrDefault(false)
+            }
+            if (!isDir) {
+                Toast.makeText(
+                    this@SettingsActivity,
+                    R.string.storage_text_folder_invalid,
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+            input.setText(path)
+            input.setSelection(path.length)
+        }
     }
 
     // applyExtraFolders/applyGalleryFolders/applyStoragePath yang lama
