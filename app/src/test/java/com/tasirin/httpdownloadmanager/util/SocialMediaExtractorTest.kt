@@ -1440,6 +1440,25 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `scopedResultCookies - cookie halaman hanya ikut ke satu domain teregistrasi`() {
+        // Issue #1871: cookie sesi YouTube tak boleh ikut ke googlevideo,
+        // cookie Instagram tak boleh ikut ke cdninstagram; sesama domain
+        // teregistrasi (Drive -> usercontent) tetap ikut.
+        assertEquals("", SocialMediaExtractor.scopedResultCookies(
+            "www.youtube.com", "https://rr1---sn-abc.googlevideo.com/videoplayback?x=1", "SID=abc"))
+        assertEquals("", SocialMediaExtractor.scopedResultCookies(
+            "www.instagram.com", "https://scontent.cdninstagram.com/v/t51/1_2_3_n.jpg", "sessionid=abc"))
+        assertEquals("SID=abc", SocialMediaExtractor.scopedResultCookies(
+            "www.youtube.com", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "SID=abc"))
+        assertEquals("a=1", SocialMediaExtractor.scopedResultCookies(
+            "drive.google.com", "https://drive.usercontent.google.com/download?id=1", "a=1"))
+        assertEquals("", SocialMediaExtractor.scopedResultCookies(
+            "www.youtube.com", "bukan-url", "SID=abc"))
+        assertEquals("", SocialMediaExtractor.scopedResultCookies(
+            "www.youtube.com", "https://rr1---sn-abc.googlevideo.com/videoplayback", ""))
+    }
+
+    @Test
     fun `watchCredentialsAllowed - hanya host video sama persis dengan host tontonan`() {
         // Host sama persis: Cookie + Referer boleh dikirim.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(

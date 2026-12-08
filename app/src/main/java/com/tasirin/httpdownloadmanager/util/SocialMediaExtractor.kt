@@ -302,6 +302,20 @@ object SocialMediaExtractor {
         return sd == td && sd.contains('.')
     }
 
+    /** Cookie halaman hanya boleh ditempel ke Result yang host-nya satu
+     *  domain teregistrasi dengan halaman (issue #1871): cookie sesi
+     *  YouTube sebelumnya ikut ke Result ber-URL googlevideo.com dan
+     *  cookie Instagram ke scontent…cdninstagram.com. URL hasil dari
+     *  platform itu bertanda tangan dan bisa diunduh tanpa cookie sesi;
+     *  yang butuh cookie hanyalah halaman/API platform itu sendiri
+     *  (jalur fetch tetap memakai jar ter-scope). Cookie kosong atau
+     *  URL hasil tak ter-parse menghasilkan "" (aman). Murni. */
+    internal fun scopedResultCookies(pageHost: String, resultUrl: String, cookies: String): String {
+        if (cookies.isEmpty()) return ""
+        val resultHost = runCatching { URL(resultUrl).host }.getOrNull().orEmpty()
+        return if (cookieJarVisible(pageHost, resultHost)) cookies else ""
+    }
+
     /** Akhiran publik dua lapis yang umum: di bawah akhiran ini domain
      *  teregistrasi adalah TIGA label (a.co.uk dan b.co.uk adalah dua
      *  pemilik berbeda; example.co.uk satu pemilik). Daftar kurasi
@@ -675,12 +689,12 @@ object SocialMediaExtractor {
                 val displayUrls = extractAllDisplayUrlsFromPage(pageHtml, contextIds)
                 displayUrls.forEachIndexed { idx, imgUrl ->
                     options.add(Result(imgUrl, "Instagram_${shortcode}_${idx+1}.jpg",
-                        "Instagram $shortcode", "Photo ${idx+1}", "image/jpeg", cookies = pageCookies))
+                        "Instagram $shortcode", "Photo ${idx+1}", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", imgUrl, pageCookies)))
                 }
                 val videoUrl = extractVideoFromPage(pageHtml)
                 if (videoUrl != null && isExtractRedirectAllowed(videoUrl)) {
                     val videoResult = Result(videoUrl, "Instagram_${shortcode}.mp4",
-                        "Instagram $shortcode", "Video", MIME_MP4, cookies = pageCookies)
+                        "Instagram $shortcode", "Video", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", videoUrl, pageCookies))
                     // Video disisipkan di depan HANYA bila tak ada
                     // img_index (issue #1180): img_index menomori item
                     // carousel, dan sisipan di indeks 0 menggeser nomor
@@ -926,12 +940,12 @@ object SocialMediaExtractor {
                         // Berindeks seperti node foto di loop yang sama:
                         // carousel berisi >=2 video sebelumnya menghasilkan
                         // nama + label yang persis sama (issue #432).
-                        results.add(Result(cv, "Instagram_${shortcode}_${i+1}.mp4", "Instagram $shortcode", "Video ${i+1}", MIME_MP4, cookies = cookies))
+                        results.add(Result(cv, "Instagram_${shortcode}_${i+1}.mp4", "Instagram $shortcode", "Video ${i+1}", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", cv, cookies)))
                     }
                 } else {
                     val img = node.optString("display_url", "")
                     if (isExtractRedirectAllowed(img)) {
-                        results.add(Result(img, "Instagram_${shortcode}_${i+1}.jpg", "Instagram $shortcode", "Photo ${i+1}", "image/jpeg", cookies = cookies))
+                        results.add(Result(img, "Instagram_${shortcode}_${i+1}.jpg", "Instagram $shortcode", "Photo ${i+1}", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", img, cookies)))
                     }
                 }
             }
@@ -940,11 +954,11 @@ object SocialMediaExtractor {
             // Single video atau foto
             val videoUrl = media.optString("video_url", "")
             if (isExtractRedirectAllowed(videoUrl)) {
-                results.add(Result(videoUrl, "Instagram_${shortcode}.mp4", "Instagram $shortcode", "Video", MIME_MP4, cookies = cookies))
+                results.add(Result(videoUrl, "Instagram_${shortcode}.mp4", "Instagram $shortcode", "Video", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", videoUrl, cookies)))
             }
             val displayUrl = media.optString("display_url", "")
             if (isExtractRedirectAllowed(displayUrl) && results.isEmpty()) {
-                results.add(Result(displayUrl, "Instagram_${shortcode}.jpg", "Instagram $shortcode", "Photo", "image/jpeg", cookies = cookies))
+                results.add(Result(displayUrl, "Instagram_${shortcode}.jpg", "Instagram $shortcode", "Photo", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", displayUrl, cookies)))
             }
         }
         return results
@@ -1078,7 +1092,7 @@ object SocialMediaExtractor {
                     val quality = fmt.optString("qualityLabel", "Unknown")
                     val mimeType = fmt.optString("mimeType", MIME_MP4)
                     val ext = if (mimeType.contains("webm")) "webm" else "mp4"
-                    options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = ytCookies))
+                    options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies)))
                 }
             }
             // Entri adaptiveFormats dinilai terpisah (issue #537):
@@ -1105,11 +1119,11 @@ object SocialMediaExtractor {
                         options.add(
                             Result(
                                 videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType,
-                                cookies = ytCookies, videoUrl = videoUrl, audioUrl = audioAd
+                                cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies), videoUrl = videoUrl, audioUrl = audioAd
                             )
                         )
                     } else if (!isAudioOnlyMime(mimeType)) {
-                        options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = ytCookies))
+                        options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies)))
                     }
                 }
             }
@@ -1335,7 +1349,7 @@ object SocialMediaExtractor {
                     val ext = if (mime.contains("webm")) "webm" else "mp4"
                     return@runCatching Result(
                         url, "YouTube_${youtubeFileName(safeName, quality, ext)}", title, quality, mime,
-                        cookies = player.cookies, videoUrl = url, audioUrl = audioAd
+                        cookies = scopedResultCookies("www.youtube.com", url, player.cookies), videoUrl = url, audioUrl = audioAd
                     )
                 }
             }
