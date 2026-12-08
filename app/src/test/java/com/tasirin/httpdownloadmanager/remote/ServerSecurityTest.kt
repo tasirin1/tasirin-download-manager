@@ -561,6 +561,18 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun docId_hanyaDiDalamTreeBerizin() {
+        // Issue #1867: hapus dokumen SAF hanya bila ID dokumen berada
+        // di bawah pohon yang dihibahkan (hibah tulis persisten).
+        val tree = "primary:Download"
+        assertTrue(ServerSecurity.isDocumentIdUnderTree(tree, tree))
+        assertTrue(ServerSecurity.isDocumentIdUnderTree("$tree/sub/video.mp4", tree))
+        assertFalse(ServerSecurity.isDocumentIdUnderTree("primary:DCIM/video.mp4", tree))
+        assertFalse(ServerSecurity.isDocumentIdUnderTree("primary:Download2/video.mp4", tree))
+        assertFalse(ServerSecurity.isDocumentIdUnderTree("primary:Download", "primary:DCIM"))
+    }
+
+    @Test
     fun safUri_menolakSegmenDotDotDalamBentukApaPun() {
         // Issue #1595: cek prefix saja tak melihat ".." — tolak di
         // validator (fail-closed; perilaku DocumentsProvider atas ".."

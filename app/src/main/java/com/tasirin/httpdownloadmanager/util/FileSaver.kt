@@ -1514,6 +1514,73 @@ class FileSaver(context: Context) {
     fun hasAdaptiveTemps(item: DownloadItem): Boolean =
         adaptiveTempNames(item).any { name -> File(downloadDir, name).exists() }
 
+    /** Penjaga root jalur filePath (issue #1867): SATU penjaga yang
+     *  sama dengan validasi hapus #1770/#1811/#1838 di bawah — path
+     *  KANONIKAL di bawah root tulis saat ini, atau induk kanonik di
+     *  penyimpanan eksternal bersama DAN direktori terbit yang dikenal
+     *  aplikasi. Dipakai rename/move/hapus supaya locator dari item
+     *  (daftar impor/rusak bisa menanam path arbitrer) tak bisa
+     *  menyentuh berkas asing. Fail-closed: kanonikal gagal dibaca =
+     *  tidak diizinkan. */
+    private fun isPublishedFileAllowed(file: File, knownDirs: Set<String>): Boolean {
+        val canonPath = runCatching { file.canonicalFile.absolutePath }.getOrNull() ?: return false
+        val parentCanon = runCatching { file.parentFile?.canonicalFile?.absolutePath }.getOrNull()
+        return ServerSecurity.isCanonicalAllowed(canonPath, canonicalWriteRoots()) ||
+            (parentCanon != null && ServerSecurity.isOnExternalStorage(parentCanon) &&
+                ServerSecurity.isKnownPublishDir(parentCanon, knownDirs))
+    }
+
+    /** Validasi otoritas/kepemilikan contentUri sebelum hapus (issue
+     *  #1867): URI dari item hanya boleh menghapus baris/dokumen MILIK
+     *  aplikasi sendiri — MediaStore dibuktikan kolom pemilik
+     *  (API 29+) atau jalur DATA-nya lolos penjaga filePath, dokumen
+     *  SAF dibuktikan hibah tulis persisten atas pohon yang
+     *  menaunginya. Otoritas lain ditolak. Fail-closed. */
+    private fun isOwnedContentUri(uri: Uri, knownDirs: Set<String>): Boolean {
+        return when (uri.authority) {
+            MediaStore.AUTHORITY -> isOwnedMediaStoreUri(uri, knownDirs)
+            "com.android.externalstorage.documents",
+            "com.android.providers.downloads.documents" -> isUnderPersistedTree(uri)
+            else -> false
+        }
+    }
+
+    private fun isOwnedMediaStoreUri(uri: Uri, knownDirs: Set<String>): Boolean {
+        // API 29+: kolom OWNER_PACKAGE_NAME membuktikan baris milik
+        // aplikasi — baris aplikasi lain (atau tanpa pemilik yang
+        // terbaca) jatuh ke penjaga jalur DATA di bawah.
+        if (Build.VERSION.SDK_INT >= 29) {
+            val owner = runCatching {
+                appContext.contentResolver.query(
+                    uri, arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME),
+                    null, null, null
+                )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull()
+            if (owner != null) return owner == appContext.packageName
+        }
+        // API < 29 tak punya kolom pemilik: bukti kepemilikan adalah
+        // jalur DATA yang lolos penjaga filePath yang sama (baris
+        // terbitan sendiri tinggal di direktori terbit yang dikenal).
+        val dataPath = runCatching {
+            appContext.contentResolver.query(
+                uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null
+            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+        return isPublishedFileAllowed(File(dataPath), knownDirs)
+    }
+
+    private fun isUnderPersistedTree(uri: Uri): Boolean {
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return false
+        return appContext.contentResolver.persistedUriPermissions.any { perm ->
+            if (!perm.isWritePermission) return@any false
+            // Hibah dokumen tunggal: URI persis yang dihibahkan.
+            if (perm.uri == uri) return@any true
+            val treeId = runCatching { DocumentsContract.getTreeDocumentId(perm.uri) }.getOrNull()
+                ?: return@any false
+            ServerSecurity.isDocumentIdUnderTree(docId, treeId)
+        }
+    }
+
     fun deleteFiles(item: DownloadItem) {
         val knownDirs = knownPublishDirs(listOf(item))
         deleteFilesInternal(item, knownDirs) { downloadDir.listFiles() }
@@ -1618,7 +1685,16 @@ class FileSaver(context: Context) {
             }
         }
         if (!item.contentUri.isNullOrEmpty()) {
-            runCatching { appContext.contentResolver.delete(item.contentUri.toUri(), null, null) }
+            // (issue #1867): contentUri dari item tanpa validasi bisa
+            // menghapus baris MediaStore/dokumen SAF milik aplikasi lain
+            // (API 23-28 tanpa consent; API 29+ tertahan provider, tapi
+            // jangan mengandalkan itu). Hapus hanya bila URI terbukti
+            // milik aplikasi sendiri; sisanya DELETE SKIPPED.
+            if (isOwnedContentUri(item.contentUri.toUri(), knownDirs)) {
+                runCatching { appContext.contentResolver.delete(item.contentUri.toUri(), null, null) }
+            } else {
+                App.logEvent("DELETE SKIPPED: contentUri not owned by app: ${item.contentUri}")
+            }
         }
         if (!item.filePath.isNullOrEmpty()) {
             // Validasi root jalur hapus (issue #1770): cerminkan
@@ -1654,15 +1730,9 @@ class FileSaver(context: Context) {
             // terhapus karena Download publik/folder warisan adalah
             // kandidat, berkas asing tertolak.
             val published = File(item.filePath)
-            val canonPath = runCatching { published.canonicalFile.absolutePath }.getOrNull()
-            val parentCanon = runCatching {
-                published.parentFile?.canonicalFile?.absolutePath
-            }.getOrNull()
-            if (canonPath != null &&
-                (ServerSecurity.isCanonicalAllowed(canonPath, canonicalWriteRoots()) ||
-                    (parentCanon != null && ServerSecurity.isOnExternalStorage(parentCanon) &&
-                        ServerSecurity.isKnownPublishDir(parentCanon, knownDirs)))
-            ) {
+            // (issue #1867): penjaga yang sama kini dipakai rename/move
+            // (isPublishedFileAllowed) — kondisi di sini tak diubah.
+            if (isPublishedFileAllowed(published, knownDirs)) {
                 runCatching { published.delete() }
                 // Sidecar checksum ikut dihapus (issue #1221): tanpa ini
                 // sidecar basi tertinggal di sebelah nama yang sama dan
@@ -1765,6 +1835,17 @@ class FileSaver(context: Context) {
                 }
                 !item.filePath.isNullOrEmpty() -> {
                     val file = File(item.filePath)
+                    // (issue #1867): filePath dari item tanpa validasi
+                    // root bisa mengganti nama berkas asing se-direktori
+                    // — dan uniqueTargetFile memanggil mkdirs() +
+                    // createNewFile() di induk arbitrer itu. Tolak bila
+                    // bukan berkas terbitan sendiri (penjaga yang sama
+                    // dengan hapus); direktori juga ditolak — item
+                    // unduhan selalu berkas.
+                    if (!file.isFile || !isPublishedFileAllowed(file, knownPublishDirs(listOf(item)))) {
+                        App.logEvent("RENAME SKIPPED: filePath outside allowed roots: ${item.filePath}")
+                        return null
+                    }
                     // uniqueTargetFile: renameTo menimpa target yang ada tanpa
                     // peringatan — file item lain bisa hilang diam-diam.
                     val target = uniqueTargetFile(File(file.parentFile, clean))
@@ -1787,6 +1868,15 @@ class FileSaver(context: Context) {
     fun move(item: DownloadItem, destTreeUri: Uri): PublishResult? {
         return runCatching {
             val tree = DocumentFile.fromTreeUri(appContext, destTreeUri) ?: return null
+            // (issue #1867): sumber filePath hanya dibaca bila lolos
+            // penjaga yang sama dengan hapus — filePath dari item yang
+            // ditanam bisa menyalin berkas arbitrer yang bisa dibaca
+            // aplikasi ke folder SAF pilihan pengguna. filePath yang
+            // ditolak menjadi null di sini, jadi kedua cabang baca di
+            // bawah dan salinan sidecar tak pernah menyentuhnya.
+            val srcFilePath = item.filePath?.takeIf {
+                it.isNotEmpty() && isPublishedFileAllowed(File(it), knownPublishDirs(listOf(item)))
+            }
             // Staging SAF (issue #746): salin ke `<nama>.part` lalu
             // rename, pola writeCustomFolder (#734) — proses mati di
             // tengah salin tak lagi meninggalkan dokumen terpotong
@@ -1797,8 +1887,8 @@ class FileSaver(context: Context) {
                 val input = when {
                     !item.contentUri.isNullOrEmpty() ->
                         appContext.contentResolver.openInputStream(item.contentUri.toUri())
-                    !item.filePath.isNullOrEmpty() ->
-                        runCatching { File(item.filePath).inputStream() }.getOrNull()
+                    !srcFilePath.isNullOrEmpty() ->
+                        runCatching { File(srcFilePath).inputStream() }.getOrNull()
                     else -> null
                 } ?: throw java.io.IOException("Failed to open move source")
                 input.use { src -> src.copyTo(out, IO_BUF) }
@@ -1817,8 +1907,8 @@ class FileSaver(context: Context) {
                     val input = when {
                         !item.contentUri.isNullOrEmpty() ->
                             appContext.contentResolver.openInputStream(item.contentUri.toUri())
-                        !item.filePath.isNullOrEmpty() ->
-                            runCatching { File(item.filePath).inputStream() }.getOrNull()
+                        !srcFilePath.isNullOrEmpty() ->
+                            runCatching { File(srcFilePath).inputStream() }.getOrNull()
                         else -> null
                     } ?: throw java.io.IOException("Failed to open move source")
                     input.use { src ->
@@ -1851,7 +1941,9 @@ class FileSaver(context: Context) {
             // jaminan #1248 gugur tanpa jejak di provider aneh.
             val failedSidecars = mutableListOf<String>()
             val skippedSidecars = mutableListOf<String>()
-            val srcPath = item.filePath
+            // (issue #1867): sidecar hanya disalin bila sumber filePath
+            // lolos penjaga — srcFilePath sudah null bila ditolak.
+            val srcPath = srcFilePath
             if (!srcPath.isNullOrEmpty()) {
                 val srcFile = File(srcPath)
                 val srcParent = srcFile.parentFile

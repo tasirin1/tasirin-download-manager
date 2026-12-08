@@ -789,6 +789,13 @@ object ServerSecurity {
         }
     }
 
+    /** True bila ID dokumen SAF berada di bawah pohon yang dihibahkan
+     *  (issue #1867): dokumen itu sendiri atau anaknya (batas segmen
+     *  wajib — "primary:Download2" bukan anak "primary:Download").
+     *  Murni, bisa diuji. */
+    fun isDocumentIdUnderTree(documentId: String, treeDocumentId: String): Boolean =
+        documentId == treeDocumentId || documentId.startsWith("$treeDocumentId/")
+
     /** true bila path (terenkode) memuat segmen ".." sesudah %XX
      *  di-decode — termasuk ".." mentah, "%2E%2E" (huruf besar/kecil),
      *  dan "%2F" yang menyelundupkan pemisah. Hanya untuk uji ini;
