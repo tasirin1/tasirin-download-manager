@@ -2444,6 +2444,8 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 
 - **fix(engine): finalisasi unduhan kini memeriksa panjang berkas di disk, bukan hanya penghitung byte (issue #1851)** -- verifySize sebelumnya hanya membandingkan penghitung byte segmen/single-stream dengan total klaim Content-Length, sehingga berkas .part yang dipotong pihak luar sesudah penghitung dicatat tetap terbit COMPLETED. Kini finishSingle dan ekor runSegmented menyerahkan File.length() ke verifySize dan panjang di disk yang lebih pendek dari total menggagalkan finalisasi (pola yang sama dengan jalur adaptif); overrun tetap ditoleransi seperti sebelumnya. Dikunci DiskLengthTest (predikat isFileShortOfTotal).
 
+- **fix(engine): item COMPLETED sesudah fallback Range ke single-stream kini membuang rencana segmen basi (issue #1852)** -- copy() di finishSingle tidak memuat segments = emptyList() (padahal ekor runSegmented yang sukses membersihkannya), sehingga blob antrean menyimpan item COMPLETED dengan segmen lama yang jumlah downloaded-nya tidak sama dengan byte/total final single-stream. Kini finishSingle mengosongkan segments seperti ekor runSegmented.
+
 ## [v1.0 — 2026-08-24] — Audit keep-alive body
 ### Fixed
 - **Seek zen mode** — Sembunyikan tombol modal dan daftar video berikutnya selama dua-tap lompatan durasi.

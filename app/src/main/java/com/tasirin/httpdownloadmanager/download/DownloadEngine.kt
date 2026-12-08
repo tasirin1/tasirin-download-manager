@@ -4150,6 +4150,13 @@ class DownloadEngine(appContext: Context) {
                 totalBytes = if (total > 0) total else downloaded,
                 contentUri = published.contentUri,
                 filePath = published.filePath,
+                // Rencana segmen basi dibuang (issue #1852): fallback
+                // Range -> single-stream menyelesaikan unduhan tanpa
+                // segmen, jadi item COMPLETED tidak boleh menyimpan
+                // rencana segmen lama yang jumlah downloaded-nya tak
+                // sama dengan byte/total final single-stream (ekor
+                // runSegmented yang sukses sudah membersihkannya).
+                segments = emptyList(),
                 autoResume = false,
                 speedBps = 0,
                 etaSeconds = 0,
