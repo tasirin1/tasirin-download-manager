@@ -50,8 +50,10 @@ unit test bila Java/Gradle tersedia.
 
 ## PR Dependabot
 
-- Update GitHub Actions (tidak menyentuh dependensi Gradle) di-auto-merge
-  setelah CI hijau — tidak perlu ditindaklanjuti.
+- Update GitHub Actions (tidak menyentuh dependensi Gradle) **tidak**
+  di-auto-merge: PR yang menyentuh `.github/` wajib di-merge MANUAL oleh
+  owner (issue #1772) — workflow auto-merge hanya memberi komentar panduan,
+  karena PR itu mengubah pipa CI yang menilai PR itu sendiri.
 - Update dependensi Gradle **tidak** di-auto-merge: verifikasi dependensi
   strict aktif, jadi wajib regenerasi `gradle/verification-metadata.xml`
   (workflow *Update dependency verification metadata* dengan `--ref` branch
