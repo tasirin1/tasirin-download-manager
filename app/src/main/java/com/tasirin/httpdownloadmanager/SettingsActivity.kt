@@ -1615,7 +1615,7 @@ class SettingsActivity : AppCompatActivity() {
             // finishing melempar BadTokenException.
             if (isFinishing || isDestroyed) return@launch
             if (!resolved.admitted) {
-                Toast.makeText(this, R.string.storage_pick_subfolder, Toast.LENGTH_LONG).show()
+                Toast.makeText(this@SettingsActivity, R.string.storage_pick_subfolder, Toast.LENGTH_LONG).show()
                 return@launch
             }
             if (!resolved.isDir) {
