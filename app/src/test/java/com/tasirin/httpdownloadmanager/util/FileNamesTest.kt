@@ -91,6 +91,17 @@ class FileNamesTest {
     }
 
     @Test
+    fun `safe - potongan 200 char tak berakhir spasi atau titik (issue 1875)`() {
+        // Spasi/titik di batas potong: potongan lama berakhir spasi/titik,
+        // Windows memangkas ekor itu saat disalin sehingga nama berubah.
+        assertEquals("a".repeat(195), FileNames.safe("a".repeat(195) + " ".repeat(10) + "b".repeat(50)))
+        assertEquals("a".repeat(195) + ".mp4",
+            FileNames.safe("a".repeat(195) + " ".repeat(10) + "b".repeat(50) + ".mp4"))
+        assertEquals("a".repeat(195) + ".mp4",
+            FileNames.safe("a".repeat(195) + ".".repeat(5) + "b".repeat(10) + ".mp4"))
+    }
+
+    @Test
     fun `safe - potongan tidak membelah pasangan surrogate`() {
         // Issue #941: emoji mengangkangi titik potong basis (potong
         // di 196 = tengah pasangan) -> potong mundur satu satuan,

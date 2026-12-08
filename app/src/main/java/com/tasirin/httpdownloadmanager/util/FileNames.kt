@@ -88,10 +88,15 @@ object FileNames {
             val dot = clean.lastIndexOf('.')
             val ext = if (dot > 0) clean.substring(dot) else ""
             clean = if (ext.isNotEmpty() && ext.length < 200) {
-                clean.substring(0, safeCut(clean, 200 - ext.length)) + ext
+                // Pangkas ekor '.'/' ' seperti cabang batas byte di bawah
+                // (issue #1875): potongan bisa berakhir spasi/titik bila
+                // karakter di batas potong adalah spasi/titik — Windows
+                // memangkas ekor itu saat disalin sehingga nama berubah.
+                clean.substring(0, safeCut(clean, 200 - ext.length)).trimEnd('.', ' ') + ext
             } else {
-                clean.substring(0, safeCut(clean, 200))
+                clean.substring(0, safeCut(clean, 200)).trimEnd('.', ' ')
             }
+            if (clean.isEmpty()) clean = "download"
         }
         // Batas filesystem dalam byte (255): 200 char CJK = 600 byte sehingga
         // gagal ENAMETOOLONG. Pangkas per karakter (tak belah UTF-8) sambil
