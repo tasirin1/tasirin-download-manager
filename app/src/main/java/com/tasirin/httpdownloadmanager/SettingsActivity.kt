@@ -297,7 +297,11 @@ class SettingsActivity : AppCompatActivity() {
      * dengan UUID — jadi string-building buta bisa menunjuk jalur yang
      * salah. API 24+ saja (getStorageVolumes baru ada di API 24); di bawah
      * itu kembalikan tak-diketahui dan pemanggil memakai perilaku lama
-     * (dialog diagnostik).
+     * (dialog diagnostik). Direktori mount (StorageVolume.directory) baru
+     * ada di API 30 — di bawah itu directory null dan pemanggil memakai
+     * jalur string + klasifikasi dari akar volume string; mounted tetap
+     * dibaca dari state (API 24) sehingga dialog "tak ter-mount" tetap
+     * benar di API 24-29.
      *
      * directory null bila volume tak ter-mount / tak ditemukan / API tak
      * tersedia; mounted null hanya bila keadaan sistem tak bisa dibaca
@@ -313,7 +317,11 @@ class SettingsActivity : AppCompatActivity() {
                 else v.uuid?.equals(segment, ignoreCase = true) == true
             } ?: return VolumeLookup(null, false)
             val mounted = vol.state == Environment.MEDIA_MOUNTED
-            VolumeLookup(if (mounted) vol.directory else null, mounted)
+            // StorageVolume.directory (getDirectory) baru API 30 (R);
+            // memanggilnya di bawah itu gagal lint NewApi meski guard N
+            // sudah ada — direktori API hanya dibaca bila SDK >= R.
+            val dir = if (mounted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) vol.directory else null
+            VolumeLookup(dir, mounted)
         }.getOrDefault(VolumeLookup(null, null))
     }
 

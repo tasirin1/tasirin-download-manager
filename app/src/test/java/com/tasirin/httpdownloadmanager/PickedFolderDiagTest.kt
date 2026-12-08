@@ -141,6 +141,9 @@ class PickedFolderDiagTest {
         assertTrue(body.contains("storageVolumes"))
         assertTrue(body.contains("MEDIA_MOUNTED"))
         assertTrue(body.contains(".directory"))
+        // StorageVolume.directory (getDirectory) baru API 30 — tanpa
+        // guard R, lint NewApi gagal (CI 5f33f662): guard N saja tak cukup.
+        assertTrue(body.contains("Build.VERSION_CODES.R"))
     }
 
     @Test
