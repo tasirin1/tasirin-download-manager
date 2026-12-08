@@ -82,7 +82,7 @@ class PickedFolderDiagTest {
         val xml = source("src/main/res/values/strings.xml")
         assertTrue(xml.contains("name=\"storage_pick_diag_title\""))
         assertTrue(xml.contains("name=\"storage_pick_diag_unseen\""))
-        assertTrue(xml.contains("Tree ID: %1$s"))
-        assertTrue(xml.contains("Path: %2$s"))
+        assertTrue(xml.contains("Tree ID: %1\$s"))
+        assertTrue(xml.contains("Path: %2\$s"))
     }
 }
