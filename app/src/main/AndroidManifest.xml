@@ -28,8 +28,13 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
 
-    <!-- Package visibility untuk targetSdk 30+ (buka file / share / pick);
-         diabaikan oleh Android 6–10 (minSdk 23). -->
+    <!-- Package visibility untuk targetSdk 30+ (buka file / share / pick /
+         pemilih folder); diabaikan oleh Android 6–10 (minSdk 23).
+         OPEN_DOCUMENT_TREE wajib di sini (issue #1847): tanpa deklarasi,
+         resolveActivity() mengembalikan null di Android 11+ walau
+         pemilih folder sistem terpasang, sehingga launchDocumentTree
+         (MainActivity) dan launchExtraFolderPicker (SettingsActivity)
+         jatuh ke toast storage_picker_unavailable. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -39,6 +44,9 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.PICK" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
         </intent>
     </queries>
 
