@@ -242,6 +242,61 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `blocked literal host - gerbang admission addDownload tanpa DNS`() {
+        // Issue #1862: addDownload kini memakai isBlockedLiteralHost —
+        // separuh literal isBlockedRedirectHost, tanpa resolve DNS
+        // (aman dari thread UI). Semua skenario issue harus tertolak:
+        // loopback, metadata, bentuk numerik, [::1].
+        for (blocked in listOf(
+            "127.0.0.1",
+            "127.1",
+            "127.0.1",
+            "0x7f.1",
+            "2130706433",
+            "0",
+            "0.0.0.0",
+            "0x0.0.0.0",
+            "169.254.169.254",
+            "localhost",
+            "[::1]",
+            "::1",
+            "0:0:0:0:0:0:0:1",
+            "::ffff:127.0.0.1",
+            "metadata.google.internal",
+            ""
+        )) {
+            assertTrue(blocked, isBlockedLiteralHost(blocked))
+        }
+        // LAN privat + internet tetap lolos (unduhan NAS sah).
+        for (allowed in listOf(
+            "192.168.1.10",
+            "10.0.0.5",
+            "8.8.8.8",
+            "example.com",
+            "[fe80::1]"
+        )) {
+            assertFalse(allowed, isBlockedLiteralHost(allowed))
+        }
+        // Separuh literal ini sama persis dengan vonis
+        // isBlockedRedirectHost atas literal yang sama (refactor
+        // pemisahan tak boleh mengubah satu pun vonis literal).
+        for (host in listOf(
+            "127.0.0.1",
+            "127.1",
+            "2130706433",
+            "0",
+            "169.254.169.254",
+            "[::1]",
+            "::ffff:7f00:1",
+            "192.168.1.10",
+            "10.0.0.1",
+            "0.0.0.1"
+        )) {
+            assertEquals(host, isBlockedRedirectHost(host), isBlockedLiteralHost(host))
+        }
+    }
+
+    @Test
     fun `same origin ignores default ports but rejects cross origin`() {
         assertTrue(isSameOrigin("https://example.com/a", "https://EXAMPLE.com/b"))
         assertTrue(isSameOrigin("http://example.com/a", "http://example.com:80/b"))

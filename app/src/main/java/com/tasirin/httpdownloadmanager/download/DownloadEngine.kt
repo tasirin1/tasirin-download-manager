@@ -508,6 +508,23 @@ class DownloadEngine(appContext: Context) {
         ) {
             return ""
         }
+        // SSRF loopback/metadata (issue #1862): URL awal literal-IP
+        // (127.x, 0.0.0.0, 169.254.169.254, bentuk numerik, [::1])
+        // selama ini lolos admission — redirectTarget hanya menjaga
+        // hop redirect, dan hostResolvesToLoopbackNow di titik konek
+        // melewatkan literal. Gerbang literal murni (tanpa DNS) di
+        // sini: addDownload dipanggil dari thread UI (dialog, share
+        // intent, hasil WebExtract), dan resolve DNS di thread UI
+        // berisiko jank/ANR; hostname yang me-resolve ke loopback
+        // tetap diblokir fail-closed di titik konek. LAN privat (NAS)
+        // tetap lolos seperti redirect. Mirror manual yang
+        // literal-berbahaya ikut dibuang: failover-nya memakai
+        // koneksi yang sama, jadi lubangnya sama.
+        if (isBlockedLiteralHost(urlHostOf(cleanUrl))) {
+            App.logEvent("DOWNLOAD REJECTED: loopback or metadata host (${urlHostOf(cleanUrl)})")
+            return ""
+        }
+        val safeMirrors = mirrors.filterNot { isBlockedLiteralHost(urlHostOf(it)) }
         val customName = fileName?.trim().orEmpty()
         // Nama + item dibuat dan disisipkan di DALAM monitor
         // (updateTransformed): membaca _items.value di luar kunci lalu
@@ -545,7 +562,7 @@ class DownloadEngine(appContext: Context) {
                 speedLimitKbps = speedLimitKbps,
                 priority = priority,
                 checksum = checksum,
-                mirrors = mirrors,
+                mirrors = safeMirrors,
                 monitor = monitor,
                 replacesItemId = replacesItemId,
                 preferredHeight = preferredHeight,
@@ -6310,10 +6327,14 @@ internal fun isBasicAuthAllowed(url: String): Boolean {
     return false
 }
 
-/** Host literal yang tidak boleh dituju redirect: loopback, unspecified,
- *  dan metadata cloud. Bukan blokir DNS umum agar unduhan LAN (NAS
- *  192.168.x/10.x) tetap jalan; hanya literal berbahaya yang ditolak. */
-internal fun isBlockedRedirectHost(host: String): Boolean {
+/** Host literal yang tidak boleh dituju: loopback, unspecified, dan
+ *  metadata cloud — termasuk bentuk numerik IPv4 (desimal penuh/okt/heks)
+ *  dan IPv6 bentuk penuh/mapped. Murni, tanpa resolve DNS (getByName
+ *  pada literal hanya parse lokal, tak memicu lookup): aman dipanggil
+ *  dari thread UI, mis. gerbang admission addDownload (issue #1862).
+ *  Bukan blokir DNS umum agar unduhan LAN (NAS 192.168.x/10.x) tetap
+ *  jalan; hanya literal berbahaya yang ditolak. */
+internal fun isBlockedLiteralHost(host: String): Boolean {
     val h = host.trim().trimEnd('.').lowercase(Locale.ROOT)
     if (h.isEmpty()) return true
     if (h == "localhost" || h.endsWith(".localhost")) return true
@@ -6390,6 +6411,16 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
             if ((long ushr 16) == ((169 shl 8) or 254)) return true
         }
     }
+    return false
+}
+
+/** Host yang tidak boleh dituju redirect/admission: gerbang literal
+ *  (isBlockedLiteralHost) ditambah resolve DNS untuk hostname. */
+internal fun isBlockedRedirectHost(host: String): Boolean {
+    if (isBlockedLiteralHost(host)) return true
+    val h = host.trim().trimEnd('.').lowercase(Locale.ROOT)
+    if (h.isEmpty()) return true
+    val numeric = h.removePrefix("[").removeSuffix("]")
     // Hostname yang lolos semua cek literal: resolve DNS dan tolak bila
     // menunjuk loopback/unspecified (DNS-rebinding: evil.com -> 127.0.0.1).
     // LAN privat (192.168.x/10.x) SENGAJA lolos agar unduhan NAS tetap jalan.
