@@ -10,17 +10,16 @@ name: Build APK
 on:
   push:
     branches: ["main"]
-    # Push docs-only tak menyentuh APK: hemat satu build + satu nomor rilis.
+    # Push docs-only kini tetap memicu build (issue #1878): paths-ignore
+    # lama ("**.md", "docs/**") membuat PR docs-only lolos tanpa guard
+    # verify maupun build — guard sinkron README dan audit keamanan
+    # justru dilewati tepat oleh perubahan yang dilanggarnya.
     paths-ignore:
-      - "**.md"
       - "LICENSE"
-      - "docs/**"
       - ".gitignore"
   pull_request:
     paths-ignore:
-      - "**.md"
       - "LICENSE"
-      - "docs/**"
       - ".gitignore"
   workflow_dispatch:
 

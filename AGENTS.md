@@ -328,8 +328,10 @@ kuat dan tanpa diskusi:
     memicu workflow Build APK + release; hasil ditentukan CI dan DILARANG
     memantau workflow sampai selesai (model aturan 19). Normal flow adalah PR;
     owner boleh push hotfix langsung bila memang disengaja. Push docs-only
-    (`.md`, `docs/`, `LICENSE`, `.gitignore`) tidak memicu build sama sekali
-    (lihat `paths-ignore` di `build.yml`).
+    (`.md`, `docs/`) kini TETAP memicu verify + build (issue #1878) —
+    `paths-ignore` lama di `build.yml`/`verify.yml` membuat perubahan
+    docs-only lolos tanpa guard; yang masih diabaikan hanya `LICENSE`
+    dan `.gitignore`.
 17. **Hook lokal opsional (satu paket)** — pasang sekali per clone dengan
     `sh tools/pasang-hook.sh` (mengatur `core.hooksPath .githooks`):
     pre-commit memanggil `scripts/check_repo.py --pre-commit` (unit test
@@ -374,7 +376,7 @@ kuat dan tanpa diskusi:
 
 - **Normal flow**: PR → build verifikasi tanpa publish → merge ke `main`.
 - **Hotfix owner**: push langsung ke `main` diperbolehkan bila memang disengaja,
-  tanpa perlu memantau workflow (ikut aturan 19); push docs-only tidak memicu build.
+  tanpa perlu memantau workflow (ikut aturan 19).
 - **Push sukses ke `main`** → workflow `verify.yml` menjalankan guard dan
   `build.yml` menjalankan test, build/release, lalu membuat release baru `v<versi>` dengan APK
   `tasirin-download-manager-v<versi>.apk` (`versi = 1.<run/1000>.<run%1000>`,

@@ -22,16 +22,12 @@ name: Verify
 on:
   pull_request_target:
     paths-ignore:
-      - "**.md"
       - "LICENSE"
-      - "docs/**"
       - ".gitignore"
   push:
     branches: ["main"]
     paths-ignore:
-      - "**.md"
       - "LICENSE"
-      - "docs/**"
       - ".gitignore"
   workflow_dispatch:
 
