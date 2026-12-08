@@ -155,7 +155,7 @@ class PickedFolderDiagTest {
         assertTrue(xml.contains("name=\"storage_pick_vol_restart\""))
         assertTrue(xml.contains("Drive not mounted"))
         assertTrue(xml.contains("Drive mounted but not visible yet"))
-        assertTrue(xml.contains("Tree ID: %1\\$s"))
-        assertTrue(xml.contains("Path: %2\\$s"))
+        assertTrue(xml.contains("Tree ID: %1\$s"))
+        assertTrue(xml.contains("Path: %2\$s"))
     }
 }
