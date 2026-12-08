@@ -34,9 +34,20 @@ class DialogListItemTest {
     private fun dialogItemLayout(): String =
         source("src/main/res/layout/item_dialog_list.xml")
 
+    // Buang komentar XML (<!-- ... -->) dari isi layout: komentar
+    // dokumentasi menyebut nama atribut textColorAlertDialogListItem —
+    // itu bukan pemakaian atribut. Tanpa ini, assertFalse di bawah
+    // gagal pada komentar sendiri (CI 32615da2: 1 gagal dari 689).
+    // (Jangan pindahkan pengupasan ke dalam dialogItemLayout:
+    // gerbang verifikasi-path hanya melacak definisi fungsi di
+    // app/src/main — mengubah baris definisi di berkas tes ini
+    // dibaca sebagai "fungsi dihapus tapi masih dipanggil".)
+    private fun stripXmlComments(xml: String): String =
+        xml.replace(Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL), "")
+
     @Test
     fun `layout butir dialog mengunci warna teks ke text_primary`() {
-        val xml = dialogItemLayout()
+        val xml = stripXmlComments(dialogItemLayout())
         assertTrue(xml.contains("android:id=\"@android:id/text1\""))
         assertTrue(xml.contains("android:textColor=\"@color/text_primary\""))
         assertFalse(xml.contains("textColorAlertDialogListItem"))
