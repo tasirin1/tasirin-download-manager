@@ -144,7 +144,7 @@ class ServePartialNoFollowTest {
     }
 
     @Test
-    fun `servePartial tidak lagi membuka .part dengan FileInputStream polos`() {
+    fun `servePartial tidak lagi membuka part dengan FileInputStream polos`() {
         val body = bodyOf(serverStripped(), "fun servePartial(")
         assertEquals(
             "servePartial tak boleh membuka .part dengan FileInputStream polos",
@@ -157,7 +157,7 @@ class ServePartialNoFollowTest {
     }
 
     @Test
-    fun `servePartial membuka ketiga situs .part lewat openAllowedPartial`() {
+    fun `servePartial membuka ketiga situs part lewat openAllowedPartial`() {
         val body = bodyOf(serverStripped(), "fun servePartial(")
         assertEquals(
             "servePartial harus membuka .part terpadu, tiap potongan segmen, dan .part non-segmen lewat openAllowedPartial",
