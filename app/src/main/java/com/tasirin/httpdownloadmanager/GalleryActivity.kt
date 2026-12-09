@@ -26,6 +26,7 @@ import com.tasirin.httpdownloadmanager.data.DownloadItem
 import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.databinding.ActivityGalleryBinding
 import com.tasirin.httpdownloadmanager.databinding.ItemGalleryBinding
+import com.tasirin.httpdownloadmanager.remote.isThumbPlaceholderFile
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
 import com.tasirin.httpdownloadmanager.util.Formats
 import com.tasirin.httpdownloadmanager.util.scaleDown
@@ -436,6 +437,13 @@ class GalleryActivity : AppCompatActivity() {
                     App.httpServer.galleryThumbFile(raw)
                 }.getOrNull() ?: return@withContext null
 
+                // Placeholder generik (issue #2069) JANGAN masuk cache
+                // memori: ia bukan thumbnail video ini — menyimpannya di
+                // bawah kunci video akan menampilkan ikon generik itu
+                // terus sampai eviksi/restart, padahal decode asli harus
+                // dicoba lagi begitu pool pulih.
+                val isPlaceholder = isThumbPlaceholderFile(thumb)
+
                 // Thumbnail kecil: decode langsung tanpa pass bounds ganda (hemat 1x I/O).
                 if (thumb.length() <= 128 * 1024) {
                     val direct = BitmapFactory.decodeFile(thumb.absolutePath)
@@ -445,7 +453,7 @@ class GalleryActivity : AppCompatActivity() {
                     // membuat salinan (issue #591): recycle pemanggil
                     // di sini adalah recycle kedua atas bitmap yang sama.
                     val tiny = scaleDown(direct, req)
-                    synchronized(cacheLock) { cache.put(cacheKey, tiny) }
+                    if (!isPlaceholder) synchronized(cacheLock) { cache.put(cacheKey, tiny) }
                     return@withContext tiny
                 }
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -464,7 +472,7 @@ class GalleryActivity : AppCompatActivity() {
                 ensureActive()
                 // Sama seperti di atas (issue #591).
                 val bitmap = scaleDown(decoded, req)
-                synchronized(cacheLock) { cache.put(cacheKey, bitmap) }
+                if (!isPlaceholder) synchronized(cacheLock) { cache.put(cacheKey, bitmap) }
                 bitmap
             }
     }

@@ -386,6 +386,66 @@ class ServerThumbnailTest {
     }
 
     @Test
+    fun `placeholder thumbnail dikenali dari namanya saja`() {
+        // Issue #2069: penanda placeholder murni — berkasnya satu untuk
+        // semua video, jadi nama adalah identitasnya; kunci cache video
+        // (`<sha>.jpg`) tak pernah cocok.
+        assertTrue(isThumbPlaceholderFile(java.io.File("placeholder.jpg")))
+        assertTrue(isThumbPlaceholderFile(java.io.File("thumbs/placeholder.jpg")))
+        assertFalse(isThumbPlaceholderFile(java.io.File("abc123.jpg")))
+        assertFalse(isThumbPlaceholderFile(java.io.File("placeholder.jpg.tmp")))
+        assertFalse(isThumbPlaceholderFile(java.io.File("placeholder.png")))
+        assertEquals("placeholder.jpg", THUMB_PLACEHOLDER_NAME)
+        assertEquals(480, THUMB_PLACEHOLDER_WIDTH)
+        assertEquals(270, THUMB_PLACEHOLDER_HEIGHT)
+    }
+
+    @Test
+    fun `decode yang tak bisa disimpulkan menyajikan placeholder bukan null diam-diam`() {
+        // Issue #2069: inti perbaikan — bila pool decode jenuh karena
+        // batas generasi pensiun #1952 (atau antrean penuh/deadline
+        // habis), withThumbFile tak lagi mengembalikan null (404
+        // diam-diam) melainkan menjalankan block atas placeholder
+        // generik; video sehat tetap terlihat di galeri sampai pool
+        // pulih. Placeholder juga tak boleh dicatat sebagai kegagalan:
+        // thumbPlaceholderFile tak menyentuh thumbFailures, jadi
+        // request berikut mengulang decode aslinya (retry).
+        val found = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/remote/ServerThumbnail.kt")
+        assertTrue("ServerThumbnail.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val start = src.indexOf("internal fun <T> withThumbFile(")
+        assertTrue("withThumbFile tidak ditemukan", start >= 0)
+        val end = src.indexOf("\ninternal fun ", start + 1)
+        val body = if (end >= 0) src.substring(start, end) else src.substring(start)
+        assertTrue(
+            "decode null harus jatuh ke placeholder, bukan return null",
+            body.contains("} ?: return@withThumbLock thumbPlaceholderFile(ctx)?.let(block)")
+        )
+        val phStart = src.indexOf("internal fun thumbPlaceholderFile(")
+        assertTrue("thumbPlaceholderFile tidak ditemukan", phStart >= 0)
+        val phEnd = src.indexOf("\ninternal fun ", phStart + 1)
+        val phBody = if (phEnd >= 0) src.substring(phStart, phEnd) else src.substring(phStart)
+        assertFalse("placeholder tak boleh dicatat di cache kegagalan", phBody.contains("thumbFailures"))
+        assertFalse("placeholder tak boleh ditulis di bawah kunci video", phBody.contains("\$key.jpg"))
+    }
+
+    @Test
+    fun `galeri native tidak mengunci placeholder di cache memori`() {
+        // Issue #2069: placeholder yang masuk thumbCache galeri native
+        // di bawah kunci video akan tampil terus sampai eviksi/restart,
+        // padahal decode asli harus dicoba lagi begitu pool pulih —
+        // kedua titik cache.put di loadThumb wajib dijaga isPlaceholder.
+        val found = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/GalleryActivity.kt")
+        assertTrue("GalleryActivity.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        assertTrue("loadThumb harus mendeteksi placeholder", src.contains("isThumbPlaceholderFile(thumb)"))
+        val guarded = src.split("if (!isPlaceholder) synchronized(cacheLock) { cache.put(").size - 1
+        assertEquals("kedua cache.put wajib dijaga isPlaceholder", 2, guarded)
+        val puts = src.split("cache.put(cacheKey,").size - 1
+        assertEquals("tak boleh ada cache.put di luar penjaga", 2, puts)
+    }
+
+    @Test
     fun `hapus thumbnail tua di bawah kunci, yang segar dipertahankan`() {
         // Issue #1649: cek umur + hapus harus atomik di dalam kunci
         // per-thumbnail (bukan cek di luar lalu hapus polos) — di sini

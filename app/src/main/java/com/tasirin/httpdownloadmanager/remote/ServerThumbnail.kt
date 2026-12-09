@@ -2,6 +2,9 @@ package com.tasirin.httpdownloadmanager.remote
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -220,6 +223,92 @@ internal fun isThumbStampGrowing(stamp: String, nowMs: Long): Boolean {
     return age < THUMB_GROWING_WINDOW_MS && age > -THUMB_FUTURE_SKEW_MS
 }
 
+/** Nama berkas placeholder thumbnail (issue #2069): satu berkas bersama
+ *  di folder thumbs untuk SEMUA video yang decode-nya tak bisa
+ *  disimpulkan — bukan per kunci video, supaya tak pernah dikira cache
+ *  thumbnail asli dan tak menghalangi percobaan ulang. Pembersih folder
+ *  thumbs boleh menghapusnya bila sudah tua (regenerasi otomatis saat
+ *  dibutuhkan lagi). Ukuran 480x270 menyamai rasio 16:9 thumbnail
+ *  galeri. */
+internal const val THUMB_PLACEHOLDER_NAME = "placeholder.jpg"
+internal const val THUMB_PLACEHOLDER_WIDTH = 480
+internal const val THUMB_PLACEHOLDER_HEIGHT = 270
+
+/** true bila [file] adalah placeholder thumbnail generik (issue
+ *  #2069): dikenali dari namanya saja — berkasnya satu untuk semua
+ *  video, jadi namanya tak pernah dipakai kunci cache video mana pun.
+ *  Murni agar bisa di-unit-test. */
+internal fun isThumbPlaceholderFile(file: File): Boolean =
+    file.name == THUMB_PLACEHOLDER_NAME
+
+/** Kunci pembuatan placeholder (issue #2069): berkasnya dipakai bersama
+ *  semua video, jadi dua thread tak boleh menggambarnya bersamaan.
+ *  Tak pernah dipegang bersama kunci per-thumbnail — pemanggilnya
+ *  (withThumbFile) hanya memegang kunci per-thumbnail saat memanggil
+ *  fungsi ini, jadi urutan kunci tak pernah terbalik. */
+private val thumbPlaceholderLock = Any()
+
+/** Berkas placeholder thumbnail (issue #2069): gambar generik (latar
+ *  gelap + ikon putar, tanpa teks) yang disajikan saat decode MMR tak
+ *  bisa disimpulkan — pool decode jenuh karena batas generasi pensiun
+ *  #1952 menolak penggantian, antrean penuh, atau deadline 3 detik
+ *  habis — supaya video sehat yang thumbnailnya belum ter-cache tidak
+ *  tampil bolong (404 diam-diam) sampai satu generasi pool pulih.
+ *  BUKAN cache thumbnail asli: tak ditulis di bawah kunci video, tak
+ *  dicatat di cache kegagalan, dan galeri native tak menyimpannya di
+ *  cache memori — request berikut mengulang decode aslinya (retry),
+ *  dan thumbnail asli tersaji begitu pool pulih. Tanpa thread baru:
+ *  batas thread #1952 utuh. null bila folder cache/gambar tak bisa
+ *  dibuat — pemanggil jatuh ke 404 seperti dulu. */
+internal fun thumbPlaceholderFile(ctx: Context): File? {
+    val dir = File(ctx.cacheDir, "thumbs").apply { runCatching { mkdirs() } }
+    if (!dir.isDirectory) return null
+    val file = File(dir, THUMB_PLACEHOLDER_NAME)
+    if (file.isFile && file.length() > 0) return file
+    synchronized(thumbPlaceholderLock) {
+        if (file.isFile && file.length() > 0) return file
+        val drawn = runCatching {
+            val bmp = Bitmap.createBitmap(
+                THUMB_PLACEHOLDER_WIDTH, THUMB_PLACEHOLDER_HEIGHT, Bitmap.Config.ARGB_8888
+            )
+            try {
+                val canvas = Canvas(bmp)
+                canvas.drawColor(0xFF37474F.toInt())
+                val cx = THUMB_PLACEHOLDER_WIDTH / 2f
+                val cy = THUMB_PLACEHOLDER_HEIGHT / 2f
+                val r = minOf(THUMB_PLACEHOLDER_WIDTH, THUMB_PLACEHOLDER_HEIGHT) * 0.30f
+                val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xFFFFFFFF.toInt()
+                    alpha = 48
+                    style = Paint.Style.STROKE
+                    strokeWidth = r * 0.08f
+                }
+                canvas.drawCircle(cx, cy, r, ring)
+                val play = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xFFFFFFFF.toInt()
+                    style = Paint.Style.FILL
+                }
+                val triangle = Path().apply {
+                    moveTo(cx - r * 0.30f, cy - r * 0.55f)
+                    lineTo(cx - r * 0.30f, cy + r * 0.55f)
+                    lineTo(cx + r * 0.60f, cy)
+                    close()
+                }
+                canvas.drawPath(triangle, play)
+                FileOutputStream(file).use { out ->
+                    if (!bmp.compress(Bitmap.CompressFormat.JPEG, 72, out)) {
+                        throw IOException("Thumbnail placeholder compress failed")
+                    }
+                }
+            } finally {
+                runCatching { bmp.recycle() }
+            }
+        }
+        if (drawn.isFailure) runCatching { file.delete() }
+        return if (file.isFile && file.length() > 0) file else null
+    }
+}
+
 /** Jalur lama: kembalikan File thumbnail (dipakai galeri native).
  *  Pemanggil yang membuka stream dari File ini tetap menanggung
  *  jendela kecil antara kembali dan buka — untuk serve HTTP pakai
@@ -237,7 +326,10 @@ internal fun getOrCreateThumb(
  *  bila dibuka sesudah fungsi ini kembali, kunci sudah lepas dan
  *  pembersih thumbnail bisa menghapus berkas tepat sebelum dibuka
  *  (404 sesaat). Blok yang hanya butuh path (galeri native, lewat
- *  [getOrCreateThumb]) tak berubah perilakunya. */
+ *  [getOrCreateThumb]) tak berubah perilakunya. Bila decode tak bisa
+ *  disimpulkan (pool jenuh/deadline habis), [block] dijalankan atas
+ *  placeholder generik (issue #2069), bukan null — video sehat tak
+ *  tampil bolong, dan thumbnail asli dicoba lagi di request berikut. */
 internal fun <T> withThumbFile(
     ctx: Context,
     raw: String,
@@ -325,13 +417,21 @@ internal fun <T> withThumbFile(
             // selamanya, dan kunci thumbnail itu ikut terkunci selamanya
             // bagi request lain. Kini decode berjalan di pool khusus dan
             // pemanggil hanya menunggu sampai deadline; habis deadline
-            // kunci dilepas (return null -> 404) dan decode yatim itu
-            // tidak dicatat sebagai kegagalan (lihat
-            // runThumbDecodeWithDeadline) — request berikutnya boleh
-            // mencoba lagi, dan pool yang jenuh gagal cepat.
+            // kunci dilepas dan decode yatim itu tidak dicatat sebagai
+            // kegagalan (lihat runThumbDecodeWithDeadline) — request
+            // berikutnya boleh mencoba lagi, dan pool yang jenuh gagal
+            // cepat. Sejak #2069 "gagal cepat" itu bukan lagi null (404
+            // diam-diam): decode yang tak bisa disimpulkan — pool jenuh
+            // karena batas generasi pensiun #1952, antrean penuh, atau
+            // deadline habis — menyajikan placeholder generik lewat
+            // thumbPlaceholderFile, supaya video sehat tak tampil bolong
+            // sampai satu generasi pool pulih. Placeholder bukan cache
+            // asli dan tak dicatat sebagai kegagalan, jadi request
+            // berikut mengulang decode dan thumbnail asli tersaji begitu
+            // pool pulih; tanpa thread baru, batas thread #1952 utuh.
             val decode = runThumbDecodeWithDeadline {
                 generateThumb(ctx, raw, isFsPathAllowed, isMediaUriAllowed, mediaName)
-            } ?: return@withThumbLock null
+            } ?: return@withThumbLock thumbPlaceholderFile(ctx)?.let(block)
             val bmp = when (decode) {
                 is ThumbDecode.Ok -> decode.bitmap
                 else -> {
