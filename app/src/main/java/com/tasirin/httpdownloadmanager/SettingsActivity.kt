@@ -754,8 +754,12 @@ class SettingsActivity : AppCompatActivity() {
      *  mengembalikannya, supaya baris tak tertinggal beku bila Simpan
      *  melempar. setText programatik dari pemilih folder tetap jalan
      *  pada kolom yang dinonaktifkan, jadi hasil pilih yang kembali
-     *  di tengah Simpan tak hilang. */
+     *  di tengah Simpan tak hilang. Kolom path utama ikut dibekukan
+     *  (issue #2015): sebelumnya kolom itu tetap bisa diketik selama
+     *  Simpan, lalu refreshActiveStorageUi di jalur sukses menimpa
+     *  ketikan dengan nilai lama yang baru tersimpan. */
     private fun setFolderRowsEnabled(enabled: Boolean) {
+        activeStorageInput?.isEnabled = enabled
         for (containerId in listOf(R.id.extra_folders_container, R.id.gallery_folders_container)) {
             val box = findViewById<LinearLayout>(containerId)
             for (i in 0 until box.childCount) {
@@ -1988,8 +1992,9 @@ class SettingsActivity : AppCompatActivity() {
             if (savingSettings) return@setOnClickListener
             savingSettings = true
             binding.btnSave.isEnabled = false
-            // Baris folder dibekukan selama Simpan (issue #1972,
-            // pola yang sama dengan port/PIN #1663): dibekukan di
+            // Baris folder + kolom path utama dibekukan selama Simpan
+            // (issue #1972, pola yang sama dengan port/PIN #1663;
+            // kolom utama ikut beku sejak issue #2015): dibekukan di
             // sini, sebelum snapshot folder dibaca di saveSettings,
             // supaya tak ada editan di jendela hop IO yang membuat
             // markInvalidFolderRow gagal cocok.
