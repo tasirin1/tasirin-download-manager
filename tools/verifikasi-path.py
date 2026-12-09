@@ -873,6 +873,19 @@ def _cakupan_changelog():
     return mod.CODE_PREFIXES, mod.CODE_EXACT
 
 
+def _modul_kupas_js_html():
+    """Muat tools/kupas_js_html.py (satu sumber hitung fmtDate, issue
+    #1994) — pola yang sama dengan _cakupan_changelog: impor by-path,
+    gagal impor melempar dan pemanggil menjadikannya GAGAL
+    (fail-closed), bukan diam-diam menghitung dari teks mentah."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "kupas_js_html", os.path.join(AKAR, "tools", "kupas_js_html.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def cek_pengingat_changelog(gagal, peringatan, berubah):
     if not berubah or "CHANGELOG.md" in berubah:
         return
@@ -1503,31 +1516,27 @@ def cek_remote_dm(gagal):
         # `fmtDate = ...` telanjang memakai `[^=]` sesudah `=` supaya
         # perbandingan `==`/`===` tak terhitung; `var` dan penugasan
         # telanjang dulu lolos sebagai "tepat 1".
-        # Escape unicode identifier dinormalkan dulu (issue #1787):
-        # `fmtDat\u0065 = ...` adalah identifier fmtDate yang sama di
-        # JavaScript, tetapi teks mentahnya tak cocok pola mana pun —
-        # definisi kedua lolos terhitung 1. Salinan khusus hitungan ini
-        # di-decode escape-nya; sisa cek memakai src asli.
-        # Bentuk kurung ES6 `\u{...}` ikut dinormalkan (issue #1817):
-        # `fmtDat\u{65}` adalah escape yang sama dengan \u0065, dulu
-        # lolos dari kedua gerbang karena pola #1787 hanya mengenal
-        # tepat empat digit hex tanpa kurung. Nilai di luar jangkauan
-        # chr() dibiarkan apa adanya (teks tak valid tetap tak cocok
-        # pola definisi, dan gerbang tak boleh crash karenanya).
-        def _u_kurung(m):
-            try:
-                return chr(int(m.group(1), 16))
-            except ValueError:
-                return m.group(0)
-        src_ids = re.sub(r"\\u\{([0-9A-Fa-f]{1,6})\}", _u_kurung, src)
-        src_ids = re.sub(r"\\u([0-9A-Fa-f]{4})",
-                         lambda m: chr(int(m.group(1), 16)), src_ids)
-        defs = re.findall(r"function\s+fmtDate\b|fmtDate\s*=\s*function|(?:const|let|var)\s+fmtDate\s*=|fmtDate\s*=[^=]", src_ids)
-        if len(defs) != 1:
-            # Tepat satu (issue #725): nol definisi dulu lolos karena
-            # hanya >1 yang digagalkan — padahal fmtDate hilang memecah
-            # seluruh format tanggal remote saat runtime.
-            gagal.append("remote.src.html: fmtDate terdefinisi %d× (wajib tepat SATU — hoisting menimpa; nol berarti hilang)" % len(defs))
+        # Sebutan di string/komentar (issue #1994): hitungan memakai
+        # tools/kupas_js_html.py — string/komentar dikupas dulu (sadar
+        # <script>, template ${} tetap kode), baru escape unicode
+        # identifier dinormalkan (#1787: `fmtDat\u0065`; #1817: bentuk
+        # kurung ES6 `fmtDat\u{65}`), lalu pola definisi dihitung.
+        # Tanpa kupas, komentar contoh `// fmtDate = ms => ...` atau
+        # string `"fmtDate = 5"` ikut terhitung dan gerbang gagal
+        # dengan "terdefinisi 2x" walau definisi aslinya tetap satu.
+        try:
+            mod_kupas = _modul_kupas_js_html()
+        except Exception as exc:  # fail-closed: hitungan tak bisa dipercaya
+            gagal.append("pengupas JS/HTML tools/kupas_js_html.py tak bisa "
+                         "dimuat — hitungan fmtDate tak bisa dipercaya: %s" % exc)
+            mod_kupas = None
+        if mod_kupas is not None:
+            n_defs = mod_kupas.hitung_definisi_fmt_date(src)
+            if n_defs != 1:
+                # Tepat satu (issue #725): nol definisi dulu lolos karena
+                # hanya >1 yang digagalkan — padahal fmtDate hilang memecah
+                # seluruh format tanggal remote saat runtime.
+                gagal.append("remote.src.html: fmtDate terdefinisi %d× (wajib tepat SATU — hoisting menimpa; nol berarti hilang)" % n_defs)
         if "tabDownloads" in src and not re.search(r"tabDownloads.{0,400}?(addEventListener|onclick|\.click)", src, re.S):
             gagal.append("remote.src.html: tabDownloads tanpa handler klik (pola tabGallery/tabFiles)")
     ex = os.path.join(AKAR, "app", "src", "main", "assets", "extract.js")

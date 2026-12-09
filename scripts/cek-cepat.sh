@@ -101,26 +101,17 @@ fi
 # Bentuk yang dihitung (issue #1710): `var` dan penugasan telanjang
 # (`fmtDate = ms => ...`) dulu tak dikenal — dua definisi lolos
 # sebagai "tepat 1". `[^=]` sesudah `=` mengecualikan `==`/`===`.
-# Hitungan kini lewat python3 (issue #1787): escape unicode pada
-# identifier (`fmtDat\u0065`) dinormalkan dulu — di JavaScript itu
-# identifier fmtDate yang sama, tetapi grep atas teks mentah
-# menghitungnya 0 sehingga definisi ganda lolos terhitung 1.
-# Normalisasi yang sama seperti tools/verifikasi-path.py.
-# Bentuk kurung ES6 `\u{...}` ikut dinormalkan (issue #1817):
-# escape yang sama dengan \uXXXX, dulu lolos dari kedua gerbang.
+# Hitungan kini lewat tools/kupas_js_html.py (issue #1994): pengupas
+# yang sama dengan tools/verifikasi-path.py — string/komentar dikupas
+# dulu (sadar <script>, template ${} tetap kode), baru escape unicode
+# pada identifier dinormalkan (issue #1787: `fmtDat\u0065`; bentuk
+# kurung ES6 `\u{...}` ikut dinormalkan, issue #1817), lalu pola
+# definisi dihitung. Tanpa kupas, sebutan di string/komentar
+# (`// fmtDate = ms => ...`, `"fmtDate = 5"`) ikut terhitung dan
+# gerbang gagal palsu "terdefinisi 2x". Satu sumber hitung, bukan dua
+# salinan: salinan kedua bisa selip lagi pada suntingan berikutnya.
 if [ -f remote.src.html ]; then
-  n=$(python3 -c '
-import re
-src = open("remote.src.html", encoding="utf-8").read()
-def _u(m):
-    try:
-        return chr(int(m.group(1), 16))
-    except ValueError:
-        return m.group(0)
-src = re.sub(r"\\u\{([0-9A-Fa-f]{1,6})\}", _u, src)
-src = re.sub(r"\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), src)
-print(len(re.findall(r"function\s+fmtDate\b|fmtDate\s*=\s*function|(?:const|let|var)\s+fmtDate\s*=|fmtDate\s*=[^=]", src)))
-' || true)
+  n=$(python3 tools/kupas_js_html.py remote.src.html || true)
   if [ "${n:-0}" -ne 1 ]; then echo "GAGAL: fmtDate terdefinisi $n kali di remote.src.html (wajib tepat 1)"; gagal=1; fi
 fi
 exit $gagal
