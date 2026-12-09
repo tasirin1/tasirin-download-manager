@@ -159,6 +159,17 @@ def jalan_repo(rel, ext=(".kt",)):
 
 _himpun_cache = None
 
+# Fragmen pola definisi resource — SATU sumber untuk keempat pola di bawah
+# (himpun_definisi, cek_duplikat_definisi, cek_definisi_baru; issue #1993,
+# #2052). Atribut boleh mendahului name=; nilai atribut boleh berkutip-ganda
+# maupun berkutip-tunggal; spasi di sekitar `=` diizinkan — ketiganya sah
+# dalam XML. Nama ditangkap lewat dua alternatif berkutip (ganda/tunggal),
+# masing-masing mengizinkan kutip lawannya di dalam nilai — seperti pola
+# lama `"([^"]+)"` yang membolehkan `'` di dalam nilai kutip-ganda
+# (`name="it's"`); satu grup + backreference akan melarang itu.
+POLA_ATRIBUT_PENDAHULU = r'''(?:[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*')\s+)*'''
+POLA_NAMA_RESOURCE = r'''name\s*=\s*(?:"(?P<nama_ganda>[^"]+)"|'(?P<nama_tunggal>[^']+)')'''
+
 
 def himpun_definisi():
     # Dihitung SEKALI per proses (issue #808): dulu fungsi ini dipanggil
@@ -181,13 +192,15 @@ def _himpun_definisi_mentah():
     # Atribut boleh mendahului name= (issue #1993): `<string
     # translatable="false" name="x">` adalah definisi yang sah — pola
     # lama menuntut name= tepat sesudah nama tag sehingga definisi
-    # seperti itu tak terkumpul dan acuannya divonis yatim. Atribut
-    # dikenali bentuk `nama="nilai"` (nilai boleh memuat `>`) supaya
-    # pemindai tak berhenti di dalam nilai atribut; `string` tetap
-    # tak cocok dengan `string-array` karena spasi wajib sesudah
-    # nama tag.
-    pola_def = re.compile(r'<(style|string|color|dimen|plurals)\s+(?:[\w:.-]+\s*=\s*"[^"]*"\s+)*name="([^"]+)"')
-    pola_array = re.compile(r'<(string-array|integer-array|array)\s+(?:[\w:.-]+\s*=\s*"[^"]*"\s+)*name="([^"]+)"')
+    # seperti itu tak terkumpul dan acuannya divonis yatim. Nilai
+    # atribut boleh memuat `>` supaya pemindai tak berhenti di dalam
+    # nilai atribut; `string` tetap tak cocok dengan `string-array`
+    # karena spasi wajib sesudah nama tag. Bentuk kutip/spasi lihat
+    # POLA_ATRIBUT_PENDAHULU / POLA_NAMA_RESOURCE di atas.
+    pola_def = re.compile(r'<(style|string|color|dimen|plurals)\s+'
+                          + POLA_ATRIBUT_PENDAHULU + POLA_NAMA_RESOURCE)
+    pola_array = re.compile(r'<(string-array|integer-array|array)\s+'
+                            + POLA_ATRIBUT_PENDAHULU + POLA_NAMA_RESOURCE)
 
     def tambah(kunci, nama):
         definisi.setdefault(kunci, set()).add(rapikan(kunci, nama))
@@ -195,10 +208,10 @@ def _himpun_definisi_mentah():
     akar_res = os.path.join(MAIN, "res")
     for path in jalan_repo(os.path.join("app", "src", "main", "res"), ext=(".xml",)):
         isi = baca(path)
-        for jenis, nama in pola_def.findall(isi):
-            tambah(jenis, nama)
-        for jenis, nama in pola_array.findall(isi):
-            tambah("array", nama)
+        for jenis, nama_ganda, nama_tunggal in pola_def.findall(isi):
+            tambah(jenis, nama_ganda or nama_tunggal)
+        for jenis, nama_ganda, nama_tunggal in pola_array.findall(isi):
+            tambah("array", nama_ganda or nama_tunggal)
         for nama in re.findall(r'@\+id/([A-Za-z0-9_]+)', isi):
             tambah("id", nama)
     if os.path.isdir(akar_res):
@@ -327,15 +340,16 @@ def cek_manifest(gagal):
 
 def cek_duplikat_definisi(gagal):
     # Atribut boleh mendahului name= (issue #1993) — pola yang sama
-    # dengan pola_def di himpun_definisi, supaya definisi ber-atribut
-    # ikut terhitung ganda di sini.
-    pola = re.compile(r'<(style|string|color|dimen|plurals|string-array|integer-array|array)\s+(?:[\w:.-]+\s*=\s*"[^"]*"\s+)*name="([^"]+)"')
+    # dengan pola_def di himpun_definisi (fragmen bersama di atas),
+    # supaya definisi ber-atribut ikut terhitung ganda di sini.
+    pola = re.compile(r'<(style|string|color|dimen|plurals|string-array|integer-array|array)\s+'
+                      + POLA_ATRIBUT_PENDAHULU + POLA_NAMA_RESOURCE)
     for path in jalan_repo(os.path.join("app", "src", "main", "res"), ext=(".xml",)):
         if "/values" not in path.replace(os.sep, "/"):
             continue
         hitung = {}
-        for jenis, nama in pola.findall(baca(path)):
-            kunci = jenis + "/" + nama
+        for jenis, nama_ganda, nama_tunggal in pola.findall(baca(path)):
+            kunci = jenis + "/" + (nama_ganda or nama_tunggal)
             hitung[kunci] = hitung.get(kunci, 0) + 1
         ganda = sorted(k for k, n in hitung.items() if n > 1)
         if ganda:
@@ -843,15 +857,19 @@ def cek_izin_baru(peringatan, diff):
 
 def cek_definisi_baru(peringatan, diff):
     # Atribut boleh mendahului name= (issue #1993) — pola yang sama
-    # dengan pola_def di himpun_definisi.
-    pola = re.compile(r'\+\s*<(style|string|color|dimen|plurals|string-array|integer-array|array)\s+(?:[\w:.-]+\s*=\s*"[^"]*"\s+)*name="([^"]+)"')
+    # dengan pola_def di himpun_definisi (fragmen bersama di atas).
+    pola = re.compile(r'\+\s*<(style|string|color|dimen|plurals|string-array|integer-array|array)\s+'
+                      + POLA_ATRIBUT_PENDAHULU + POLA_NAMA_RESOURCE)
     _, acuan = himpun_definisi()
     sudah = set()
     for baris in diff.splitlines():
         cocok = pola.match(baris)
-        if cocok and (cocok.group(1), cocok.group(2)) not in sudah:
-            sudah.add((cocok.group(1), cocok.group(2)))
-            jenis, nama = cocok.group(1), cocok.group(2)
+        nama = None
+        if cocok:
+            nama = cocok.group("nama_ganda") or cocok.group("nama_tunggal")
+        if cocok and (cocok.group(1), nama) not in sudah:
+            sudah.add((cocok.group(1), nama))
+            jenis = cocok.group(1)
             kunci = "array" if "array" in jenis else jenis
             if nama not in acuan.get(kunci, set()):
                 peringatan.append("Definisi baru %s/%s tanpa acuan — hapus bila tak jadi dipakai"
