@@ -1866,6 +1866,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
             return jsonResponse(JSONObject().put("ok", false).put("error", "invalid upload range"))
         }
+        // Chunk 0 wajib ber-offset 0 (issue #1888): penjaga #1741 hanya
+        // hidup di cabang tmp sudah ada di writeUploadChunk, sehingga
+        // chunk 0 ber-offset bukan 0 lolos bila tmp belum ada dan
+        // mendarat di byte 0 — berkas terbit korup tanpa error. Tolak
+        // di sini (satu-satunya pintu masuk, sebelum lock/tmp disentuh).
+        if (!ServerSecurity.isFirstChunkOffsetValid(chunkIdx, offset)) {
+            appendLog("UPLOAD #$id chunk ${chunkIdx + 1}/$chunks REJECTED: chunk 0 with non-zero offset")
+            if (!drainBody(session)) {
+                return jsonResponse(JSONObject().put("ok", false).put("error", "invalid offset"))
+                    .closeConnection()
+            }
+            return jsonResponse(JSONObject().put("ok", false).put("error", "invalid offset"))
+        }
         // Log tonggak saja (issue #1454): dulu baris ini tertulis untuk
         // SETIAP chunk (per 2 MB) dan membanjiri ring buffer 300 baris —
         // kini hanya chunk pertama sebagai tanda mulai; selesai dicatat

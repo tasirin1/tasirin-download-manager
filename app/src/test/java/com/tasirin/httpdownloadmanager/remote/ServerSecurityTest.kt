@@ -622,6 +622,15 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isFirstChunkOffsetValid_chunk0HarusOffsetNol() {
+        assertTrue(ServerSecurity.isFirstChunkOffsetValid(0, 0))
+        assertFalse(ServerSecurity.isFirstChunkOffsetValid(0, 1))
+        assertFalse(ServerSecurity.isFirstChunkOffsetValid(0, 1048576))
+        assertTrue(ServerSecurity.isFirstChunkOffsetValid(1, 0))
+        assertTrue(ServerSecurity.isFirstChunkOffsetValid(1, 1048576))
+    }
+
+    @Test
     fun safUri_hanyaDiDalamTreeBerizin() {
         val roots = listOf(
             "com.android.externalstorage.documents" to "/tree/primary%3ADownload"

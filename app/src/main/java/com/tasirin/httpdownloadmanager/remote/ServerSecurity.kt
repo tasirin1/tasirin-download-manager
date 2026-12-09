@@ -801,6 +801,11 @@ object ServerSecurity {
     /** Offset chunk upload valid: non-negatif dan tidak melebihi batas file. */
     fun isChunkOffsetAllowed(offset: Long, maxFileBytes: Long): Boolean = offset in 0..maxFileBytes
 
+    /** Chunk pertama wajib ber-offset 0 (issue #1741, diperluas #1888):
+     *  penjaga #1741 hanya hidup di cabang tmp sudah ada, sehingga chunk 0
+     *  ber-offset bukan 0 lolos bila tmp belum ada dan mendarat di byte 0. */
+    fun isFirstChunkOffsetValid(chunkIdx: Int, offset: Long): Boolean = chunkIdx != 0 || offset == 0L
+
     /** URI dokumen hanya sah bila masih berada di tree berizin yang dipersistenkan.
      *  Tanpa ini, authority SAF tidak boleh dipakai sebagai izin otomatis. */
     fun isSafUriAllowed(
