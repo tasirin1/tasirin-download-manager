@@ -169,6 +169,18 @@ class SettingsActivity : AppCompatActivity() {
     // jalan; dikosongkan di semua jalan keluar callback.
     private var pendingExtraFolderInput: EditText? = null
 
+    // Pemilih volume sekali jalan (issue #2088): ketuk Pilih kedua
+    // selama pemuatan volume di IO / dialog volume / pemilih SAF masih
+    // berjalan diabaikan — slot penunggu hanya satu, jadi ketuk kedua
+    // tanpa gerbang menimpa baris tujuan dan hasil pilih mendarat di
+    // baris yang salah, sementara dialog pertama tertinggal menumpuk.
+    // Flag ini sengaja TIDAK disimpan di onSaveInstanceState: bila
+    // proses mati saat pemilih terbuka, pemilihnya sudah tak ada dan
+    // ketuk baru harus bisa jalan lagi (slot basi yang dipulihkan
+    // #1932 tertimpa seperti sebelumnya). Dikosongkan di semua jalan
+    // keluar yang mengosongkan slot di atas.
+    private var volumeChooserInFlight = false
+
     // Job resolusi hasil pemilih folder Extra yang masih berjalan
     // (issue #2056, residu #2041): satu job per hasil pilih yang
     // kembali — tombol Pilih baris LAIN tetap aktif selama hop IO
@@ -1726,6 +1738,15 @@ class SettingsActivity : AppCompatActivity() {
         // lewat pemilih sistem, bukan ketik manual. Kolom tetap bisa
         // diketik (opsi lanjutan) dan tetap divalidasi saat Simpan.
         row.findViewById<Button>(R.id.btn_pick_folder).setOnClickListener {
+            // Issue #2088: abaikan ketuk kedua selama satu pemilih
+            // volume masih berjalan. Cek sinkron di main thread ini
+            // menutup jendela penuh: tak ada suspensi antara cek dan
+            // pengisian slot, jadi ketuk kedua tak bisa menyela.
+            // (Cek di dalam coroutine showVolumeChooser sudah terlambat
+            // — coroutine kedua telanjur diluncurkan dan dialog
+            // keduanya menumpuk di atas dialog pertama.)
+            if (volumeChooserInFlight) return@setOnClickListener
+            volumeChooserInFlight = true
             pendingExtraFolderInput = input
             showVolumeChooser()
         }
@@ -1841,6 +1862,7 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.LENGTH_LONG
                 ).show()
                 pendingExtraFolderInput = null
+                volumeChooserInFlight = false
                 return@launch
             }
             if (volumes.isEmpty()) {
@@ -1850,6 +1872,7 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.LENGTH_LONG
                 ).show()
                 pendingExtraFolderInput = null
+                volumeChooserInFlight = false
                 return@launch
             }
             val labels = volumes.map { (root, free) ->
@@ -1878,7 +1901,10 @@ class SettingsActivity : AppCompatActivity() {
                 .setAdapter(adapter) { _, which ->
                     launchExtraFolderPicker(volumes[which].first)
                 }
-                .setOnCancelListener { pendingExtraFolderInput = null }
+                .setOnCancelListener {
+                    volumeChooserInFlight = false
+                    pendingExtraFolderInput = null
+                }
                 .show()
         }
     }
@@ -1901,6 +1927,7 @@ class SettingsActivity : AppCompatActivity() {
         if (intent.resolveActivity(packageManager) == null) {
             Toast.makeText(this, R.string.storage_picker_unavailable, Toast.LENGTH_LONG).show()
             pendingExtraFolderInput = null
+            volumeChooserInFlight = false
             return
         }
         extraFolderPicker.launch(volumeInitialUri(volumeRoot))
@@ -1971,6 +1998,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun onExtraFolderPicked(uri: Uri?) {
         val input = pendingExtraFolderInput
         pendingExtraFolderInput = null
+        volumeChooserInFlight = false
         if (uri == null || input == null) return
         val treeId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
         val path = treeId?.let { VolumePaths.treeDocumentIdToPath(it) }
