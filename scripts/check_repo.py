@@ -231,8 +231,8 @@ def hook_pin_check() -> Result:
 
 def admin_consistency() -> Result:
     """Penjaga relevansi administrasi: pesan stale, pengecualian stale
-    issue audit, path CODEOWNERS/labeler, dan angka toolchain di AGENTS.md
-    harus sinkron dengan sumber aslinya."""
+    issue audit, path CODEOWNERS/labeler, angka toolchain, dan klaim
+    paths-ignore CodeQL di AGENTS.md harus sinkron dengan sumber aslinya."""
     problems: list[str] = []
     try:
         stale = (ROOT / ".github/workflows/stale.yml").read_text(encoding="utf-8")
@@ -464,6 +464,54 @@ def admin_consistency() -> Result:
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"cek toolchain tak terbaca: {exc}")
     try:
+        # Klaim paths-ignore CodeQL di AGENTS.md terkunci (issue #1987):
+        # AGENTS.md lama mengklaim "**.md" diabaikan CodeQL padahal
+        # codeql.yml sejak #1909 hanya mengabaikan LICENSE/.gitignore —
+        # editor yang menyelaraskan codeql.yml dengan klaim basi itu
+        # membuka lagi macet gerbang rilis 50 menit (run #2391).
+        # Fail-closed seperti cek toolchain: klaim atau daftar yang
+        # hilang adalah masalah, dan kedua arah dibandingkan supaya
+        # dokumen dan workflow tak bisa menyimpang diam-diam.
+        import re as _re
+
+        codeql = (ROOT / ".github/workflows/codeql.yml").read_text(encoding="utf-8")
+        abaikan: set[str] = set()
+        di_abaikan = False
+        for baris in codeql.splitlines():
+            s = baris.strip()
+            if s.startswith("paths-ignore:"):
+                di_abaikan = True
+                continue
+            if di_abaikan:
+                cocok = _re.match(r'-\s*"([^"]+)"', s)
+                if cocok:
+                    abaikan.add(cocok.group(1))
+                    continue
+                if s and not s.startswith("-"):
+                    di_abaikan = False
+        agents_codeql = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        klaim = _re.search(
+            r"\(([^)]*?)—\s*paths-ignore di codeql\.yml", agents_codeql
+        )
+        if not abaikan:
+            problems.append("codeql.yml: tak ada entri paths-ignore yang terbaca")
+        if klaim is None:
+            problems.append("AGENTS.md: klaim paths-ignore CodeQL tak ditemukan")
+        else:
+            diklaim = set(_re.findall(r"`([^`]+)`", klaim.group(1)))
+            for item in sorted(diklaim - abaikan):
+                problems.append(
+                    f"AGENTS.md mengklaim CodeQL mengabaikan {item} "
+                    "padahal codeql.yml tidak (issue #1987)"
+                )
+            for item in sorted(abaikan - diklaim):
+                problems.append(
+                    f"codeql.yml mengabaikan {item} tetapi AGENTS.md "
+                    "tak menyebutnya di klaim paths-ignore CodeQL"
+                )
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"cek klaim CodeQL tak terbaca: {exc}")
+    try:
         # Pola penimpaan guard di verify.yml terkunci (issue #1793):
         # langkah penimpaan scripts/+tools/ dari base WAJIB berbentuk
         # rm + cp (direktori tujuan dihapus dulu) — bentuk cp -r di
@@ -484,7 +532,7 @@ def admin_consistency() -> Result:
         problems.append(f"verify.yml tak terbaca: {exc}")
     if problems:
         return Result("admin konsisten", False, 0.0, "; ".join(problems))
-    return Result("admin konsisten", True, 0.0, "stale/CODEOWNERS/labeler/toolchain sinkron.")
+    return Result("admin konsisten", True, 0.0, "stale/CODEOWNERS/labeler/toolchain/CodeQL sinkron.")
 
 
 def _hook_shell(hook: Path) -> bool:

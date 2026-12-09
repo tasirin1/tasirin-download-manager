@@ -468,7 +468,7 @@ Catatan: workflow memakai `concurrency` (run lama di ref sama dibatalkan).
 Build hanya berjalan saat ada perubahan (push/PR) atau dipicu manual —
 tidak ada build terjadwal. **CodeQL** (Java/Kotlin + JavaScript) berjalan di
 push/PR kecuali perubahan yang hanya menyentuh berkas terabaikan
-(`**.md`, `LICENSE`, `.gitignore` — paths-ignore di codeql.yml), plus jadwal
+(hanya `LICENSE` dan `.gitignore` — paths-ignore di codeql.yml; `**.md` sengaja TIDAK diabaikan sejak issue #1909: gerbang rilis menuntut check "Analyze" ada, dan push docs-only yang melewatkan CodeQL membuat gerbang menunggu 50 menit lalu gagal — run #2391), plus jadwal
 mingguan dan dispatch manual; **gitleaks** (deteksi secret) berjalan di tiap
 push/PR (docs-only tetap terpindai); temuan CodeQL muncul di tab
 Security & alerts repositori.
