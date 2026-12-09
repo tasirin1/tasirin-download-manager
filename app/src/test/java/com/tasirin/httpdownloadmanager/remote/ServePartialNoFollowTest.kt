@@ -170,6 +170,32 @@ class ServePartialNoFollowTest {
     }
 
     @Test
+    fun `serveFile tidak lagi membuka berkas selesai dengan FileInputStream polos`() {
+        val body = bodyOf(serverStripped(), "fun serveFile(")
+        assertEquals(
+            "serveFile tak boleh membuka berkas selesai dengan FileInputStream polos (issue #2003)",
+            0, countOccurrences(body, "FileInputStream(")
+        )
+        assertEquals(
+            "serveFile harus membuka berkas selesai lewat openNoFollowInput (issue #2003)",
+            1, countOccurrences(body, "openNoFollowInput(file)")
+        )
+    }
+
+    @Test
+    fun `serveShare tidak lagi membuka berkas selesai dengan FileInputStream polos`() {
+        val body = bodyOf(serverStripped(), "fun serveShare(")
+        assertEquals(
+            "serveShare tak boleh membuka berkas selesai dengan FileInputStream polos (issue #2003)",
+            0, countOccurrences(body, "FileInputStream(")
+        )
+        assertEquals(
+            "serveShare harus membuka berkas selesai lewat openNoFollowInput (issue #2003)",
+            1, countOccurrences(body, "openNoFollowInput(file)")
+        )
+    }
+
+    @Test
     fun `openAllowedPartial memeriksa kanonik dan root lalu membuka NO_FOLLOW`() {
         val body = bodyOf(serverStripped(), "fun openAllowedPartial(")
         assertTrue(

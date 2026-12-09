@@ -3105,7 +3105,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
             // Open terbungkus (issue #827): berkas terhapus di antara
             // cek dan open dulu lolos sebagai 500 + CrashLog, bukan 404.
-            stream = try { FileInputStream(file) } catch (_: Exception) { return notFound() }
+            // Bukaan atomik tanpa-follow (issue #2003, pola #1945):
+            // symlink yang ditanam pada komponen akhir di antara vonis
+            // kanonik dan open membuat open gagal (ELOOP), bukan
+            // menyajikan isi target ke remote seperti FileInputStream
+            // polos — menutup jendela cek-lalu-buka di serveFile.
+            stream = try { openNoFollowInput(file) } catch (_: Exception) { return notFound() }
             // Total dari FD yang dibuka (issue #1044, pola #792/#815):
             // stat path bisa memberi total versi baru untuk byte versi
             // lama bila berkas ditimpa di antara open dan length().
@@ -3174,8 +3179,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  bukaan atomik [openNoFollowInput] (`O_RDONLY|O_NOFOLLOW`) — symlink
      *  komponen akhir ke target mana pun (termasuk di dalam root) membuat
      *  open gagal (`ELOOP`), menutup jendela cek-lalu-buka antara vonis
-     *  kanonik dan `FileInputStream` polos (jendela yang sama masih ada
-     *  di `serveFile`/`serveShare`, pola #1892/#1942). Null = tak ada /
+     *  kanonik dan `FileInputStream` polos. Pola yang sama kini dipakai
+     *  juga di `serveFile`/`serveShare` (issue #2003) — dulu jendela itu
+     *  masih ada di sana (pola #1892/#1942). Null = tak ada /
      *  bukan berkas / di luar root / symlink — pemanggil menjawab 404.
      *  Lokasi .part yang sah selalu di dalam root saat ini: folder
      *  unduhan internal atau folder tujuan yang lolos
@@ -5770,7 +5776,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
             // Open terbungkus (issue #827): berkas terhapus di antara
             // cek dan open dulu lolos sebagai 500 + CrashLog, bukan 404.
-            input = try { FileInputStream(file) } catch (_: Exception) { return notFound() }
+            // Bukaan atomik tanpa-follow (issue #2003, pola #1945):
+            // symlink yang ditanam pada komponen akhir di antara cap
+            // isi dan open membuat open gagal (ELOOP), bukan menyajikan
+            // isi target lewat tautan share 24 jam tanpa PIN.
+            input = try { openNoFollowInput(file) } catch (_: Exception) { return notFound() }
             // Total dari FD yang dibuka (issue #1044, pola #792/#815):
             // tautan share hidup 24 jam tanpa PIN — jendela timpaannya
             // paling lebar di antara semua jalur serve.
