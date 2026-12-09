@@ -780,7 +780,10 @@ class DownloadEngine(appContext: Context) {
                 AddRejection.QUEUE_FULL -> "queue full (max $MAX_ACTIVE_QUEUE_ITEMS active downloads)"
                 else -> "rejected"
             }
-            App.logEvent("DOWNLOAD REJECTED: $why ($cleanUrl)")
+            // URL penolakan dicatat teredaksi (issue #2039): URL mentah
+            // bisa membawa token bertanda tangan / userinfo, dan baris
+            // log ini masuk buffer yang bisa diekspor pengguna.
+            App.logEvent("DOWNLOAD REJECTED: $why (${ServerSecurity.redactUrlForLog(cleanUrl)})")
             return AddDownloadResult.Rejected(reason)
         }
         // Tanpa penolakan, transform di atas selalu menambah item; bila
