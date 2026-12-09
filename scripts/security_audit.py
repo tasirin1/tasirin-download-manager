@@ -368,6 +368,27 @@ RULES = [
         # Yang jelas False dan tetap bersih: literal `False`/`None`
         # (dijaga negative lookahead — nama seperti `Falsex` tetap
         # variabel dan tetap ditandai) serta `0` dan kawanannya.
+        # Dict-unpacking (issue #1996): `subprocess.run(cmd, **opts)`  # audit-ignore: shell_true
+        # dan `subprocess.run(cmd, **{'shell': True})` dulu lolos  # audit-ignore: shell_true
+        # total karena pola menuntut literal `shell=` di dalam
+        # kurung — padahal dict yang di-unpack bisa memuat
+        # `shell: True` (skenario persis issue ini). Isi dict tak
+        # bisa dipastikan regex, jadi aturan fail-closed seperti
+        # #1938: SEMUA `**` di panggilan subprocess ditandai.
+        # Trade-off yang diterima sadar: `**` yang isinya terbukti
+        # aman (mis. `**{"capture_output": True}`) ikut tertuduh
+        # dan harus ditekan eksplisit via audit-ignore — sama
+        # seperti `shell=flag`. Alternatif yang ditolak: hanya
+        # menuduh bila nama/dict menyebut "shell" — itu meloloskan
+        # persis skenario issue (`**opts`).
+        # Yang tetap bersih: panggilan subprocess tanpa `**` (mis.
+        # `run(cmd)` polos) dan gabung dict di luar panggilan
+        # subprocess (mis. `{**os.environ}` di check_repo.py:95) —
+        # cabang ini menuntut awalan `subprocess.` + nama fungsi +
+        # kurung buka, jadi keduanya tak kena. Residu: `**` di dalam
+        # literal string argumen (mis. `run(["echo", "**"])`)
+        # ikut tertuduh di lintasan per baris — batas yang sama
+        # dengan cabang `shell=`.
         # Peluncur shell eksplisit + eksekusi dinamis (issue #1980,
         # residu #1938): konstruktor ProcessBuilder yang argumen
         # pertamanya "sh" atau "bash" — langsung maupun dibungkus
@@ -381,7 +402,7 @@ RULES = [
         # lewat lookbehind negatif — `override fun exec` milik
         # NanoHTTPD di HttpControlServer.kt:273 adalah deklarasi,
         # bukan eksekusi shell, dan sempat tertuduh probe pertama.
-        r"\bsubprocess\.\w+\s*\([^;\n]*shell\s*=\s*(?:True\b|[+-]?(?:0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|[1-9][\d_]*)\b|\"(?:[^\"\\]|\\.)+\"|'(?:[^'\\]|\\.)+'|(?!(?:False|None)\b)[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\b)|\bRuntime\.getRuntime\(\)\.exec\s*\(|\bos\.system\s*\(|\bos\.popen\s*\(|\bProcessBuilder\s*\(\s*(?:(?:listOf|arrayOf|mutableListOf)\s*\(\s*)?\"(?:sh|bash)\"|(?<![.\w])(?<!fun )(?<!void )\beval\s*\(|(?<![.\w])(?<!fun )(?<!void )\bexec\s*\(|\bos\.spawn\w*\s*\(",
+        r"\bsubprocess\.\w+\s*\([^;\n]*shell\s*=\s*(?:True\b|[+-]?(?:0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|[1-9][\d_]*)\b|\"(?:[^\"\\]|\\.)+\"|'(?:[^'\\]|\\.)+'|(?!(?:False|None)\b)[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\b)|\bsubprocess\.\w+\s*\([^;\n]*\*\*|\bRuntime\.getRuntime\(\)\.exec\s*\(|\bos\.system\s*\(|\bos\.popen\s*\(|\bProcessBuilder\s*\(\s*(?:(?:listOf|arrayOf|mutableListOf)\s*\(\s*)?\"(?:sh|bash)\"|(?<![.\w])(?<!fun )(?<!void )\beval\s*\(|(?<![.\w])(?<!fun )(?<!void )\bexec\s*\(|\bos\.spawn\w*\s*\(",
         frozenset({"python", "kotlin", "java"}),
         # Lintasan multi-baris yang sama seperti aturan sink lain
         # (issue #689): shell=True hasil bungkus formatter luput dari
@@ -2125,6 +2146,17 @@ def run_self_test() -> int:
                 "result = evaluate(user_code)",
                 "x = retrieve(data)",
                 "handler.exec(cmd)",
+                # Dict-unpacking (issue #1996): `**opts` maupun dict
+                # literal `**{'shell': True}` maupun `**kwargs` di
+                # Popen dulu lolos total — kini WAJIB menembak; dua
+                # baris terakhir wajib bersih: panggilan polos tanpa
+                # `**` dan gabung dict `{**os.environ}` di luar
+                # panggilan subprocess bukan pemakaian shell.
+                "subprocess.run(cmd, **opts)",  # audit-ignore: shell_true
+                "subprocess.run(cmd, **{'shell': True})",  # audit-ignore: shell_true
+                "subprocess.Popen(cmd, **kwargs)",  # audit-ignore: shell_true
+                "subprocess.run(cmd)",
+                "env = {**os.environ, 'A': '1'}",
             ],
             "extra.js": ["window.open(url)"],
             "extra_trust.kt": [
@@ -2334,11 +2366,13 @@ def run_self_test() -> int:
     # wajib menembak (dengan noopener bersih); trust-all wajib menembak
     # (check kosong baris 2-3, verifier true baris 6) sementara
     # TrustManagerFactory sistem (baris 7) bersih.
+    # Dict-unpacking (issue #1996): baris 26-28 extra.py (`**opts`,
+    # dict literal, `**kwargs` di Popen) wajib ikut menembak.
     shell_os_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra.py"
-    } == {1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 15, 16, 17, 19, 20, 21, 22}
+    } == {1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 15, 16, 17, 19, 20, 21, 22, 26, 27, 28}
     # Nilai falsy (issue #1814): baris 8-10 extra.py (nol, False,
     # string kosong) TIDAK boleh menembak shell_true; baris 14
     # (0x0, issue #1831) juga falsy dan ikut bersih; baris 18
@@ -2359,10 +2393,13 @@ def run_self_test() -> int:
     # Positif palsu eksekusi dinamis (issue #1980): baris 23-25
     # extra.py (substring eval, pemanggilan metode .exec) dan baris
     # 17 extra.kt (biner non-shell) TIDAK boleh menembak shell_true.
+    # Dict-unpacking (issue #1996): baris 29-30 extra.py (panggilan
+    # polos tanpa `**`, gabung dict di luar panggilan subprocess)
+    # juga TIDAK boleh menembak shell_true.
     shell_fp_clean = not any(
         item["rule_id"] == "shell_true"
         and (
-            (item["path"] == "extra.py" and int(item["line"]) in (23, 24, 25))
+            (item["path"] == "extra.py" and int(item["line"]) in (23, 24, 25, 29, 30))
             or (item["path"] == "extra.kt" and int(item["line"]) == 17)
         )
         for item in findings
