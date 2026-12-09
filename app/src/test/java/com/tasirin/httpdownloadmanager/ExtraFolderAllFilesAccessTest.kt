@@ -92,10 +92,18 @@ class ExtraFolderAllFilesAccessTest {
     @Test
     fun `Simpan menawarkan All files access untuk volume sekunder yang gagal`() {
         val body = functionBody(settingsSource(), "private suspend fun saveSettings")
-        assertTrue(body.contains("isSecondaryVolumePath("))
+        // #1931: penilaian volume sekunder pindah ke
+        // VolumePaths.planFolderSaveFeedback — Simpan hanya memakai
+        // keputusannya (feedback.offerPermission) dan menahan tawaran
+        // bila path utama sudah menawar (mainOffered).
+        assertTrue(body.contains("planFolderSaveFeedback("))
         assertTrue(body.contains("Permissions.needsAllFilesAccess(this)"))
+        assertTrue(body.contains("feedback.offerPermission && !mainOffered"))
         assertTrue(body.contains("offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)"))
         assertTrue(body.contains("R.string.storage_text_folder_invalid"))
+        val planner = functionBody(source("src/main/java/com/tasirin/httpdownloadmanager/util/VolumePaths.kt"), "fun planFolderSaveFeedback(")
+        assertTrue(planner.contains("isSecondaryVolumePath(extraFailedRaw)"))
+        assertTrue(planner.contains("isSecondaryVolumePath(galleryFailedRaw)"))
     }
 
     @Test
@@ -107,8 +115,15 @@ class ExtraFolderAllFilesAccessTest {
         // mentah — baris yang benar-benar salah tak pernah ditunjuk.
         // Kini penilai memakai baris pertama yang gagal
         // (extraFailedRaw/galleryFailedRaw dari normalizeFolderPaths #1885).
-        assertTrue(body.contains("isSecondaryVolumePath(extraFailedRaw)"))
-        assertTrue(body.contains("isSecondaryVolumePath(galleryFailedRaw)"))
+        // #1931: penilai per baris gagal itu kini hidup di
+        // planFolderSaveFeedback — Simpan meneruskan baris pertama yang
+        // gagal per kategori ke sana, bukan menilai sendiri.
+        assertTrue(body.contains("planFolderSaveFeedback("))
+        assertTrue(body.contains("extraFailedRaw"))
+        assertTrue(body.contains("galleryFailedRaw"))
+        val planner = functionBody(source("src/main/java/com/tasirin/httpdownloadmanager/util/VolumePaths.kt"), "fun planFolderSaveFeedback(")
+        assertTrue(planner.contains("isSecondaryVolumePath(extraFailedRaw)"))
+        assertTrue(planner.contains("isSecondaryVolumePath(galleryFailedRaw)"))
         assertFalse(body.contains("extraRaws.any { isSecondaryVolumePath(it) }"))
         assertFalse(body.contains("galleryRaws.any { isSecondaryVolumePath(it) }"))
     }

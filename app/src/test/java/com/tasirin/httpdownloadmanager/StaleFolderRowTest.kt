@@ -75,8 +75,12 @@ class StaleFolderRowTest {
     @Test
     fun `Simpan menandai baris yang gagal di kedua daftar folder`() {
         val body = functionBody(settingsSource(), "private suspend fun saveSettings")
-        assertTrue(body.contains("markInvalidFolderRow(R.id.extra_folders_container, failedRaw)"))
-        assertTrue(body.contains("markInvalidFolderRow(R.id.gallery_folders_container, failedRaw)"))
+        // #1931: baris yang ditandai kini datang dari rencana per
+        // kategori (feedback.extraRowToMark/galleryRowToMark).
+        assertTrue(body.contains("feedback.extraRowToMark"))
+        assertTrue(body.contains("feedback.galleryRowToMark"))
+        assertTrue(body.contains("markInvalidFolderRow(R.id.extra_folders_container, it)"))
+        assertTrue(body.contains("markInvalidFolderRow(R.id.gallery_folders_container, it)"))
         val marker = functionBody(settingsSource(), "private fun markInvalidFolderRow")
         assertTrue(marker.contains("R.id.extra_folder_path"))
         assertTrue(marker.contains("input.error"))

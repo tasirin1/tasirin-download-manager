@@ -73,7 +73,9 @@ class InvalidFolderRowErrorClearedTest {
     fun `Simpan gagal membersihkan penanda basi sebelum menandai baris yang gagal`() {
         val body = functionBody(settingsSource(), "private suspend fun saveSettings")
         val clearIdx = body.indexOf("clearInvalidFolderRowErrors(R.id.extra_folders_container)")
-        val markIdx = body.indexOf("markInvalidFolderRow(R.id.extra_folders_container, failedRaw)")
+        // #1931: penanda kini memakai baris dari rencana per kategori
+        // (it = feedback.extraRowToMark), bukan langsung failedRaw.
+        val markIdx = body.indexOf("markInvalidFolderRow(R.id.extra_folders_container, it)")
         assertTrue(clearIdx >= 0)
         assertTrue(markIdx >= 0)
         assertTrue(clearIdx < markIdx)
@@ -91,7 +93,10 @@ class InvalidFolderRowErrorClearedTest {
     @Test
     fun `penanda baris gagal #1885 dan cabang penawaran izin #1849 tetap utuh`() {
         val body = functionBody(settingsSource(), "private suspend fun saveSettings")
-        assertTrue(body.contains("markInvalidFolderRow(R.id.extra_folders_container, failedRaw)"))
+        // #1931: baris yang ditandai kini datang dari rencana per
+        // kategori (feedback.extraRowToMark), bukan langsung failedRaw.
+        assertTrue(body.contains("feedback.extraRowToMark"))
+        assertTrue(body.contains("markInvalidFolderRow(R.id.extra_folders_container, it)"))
         assertTrue(body.contains("offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)"))
         val marker = functionBody(settingsSource(), "private fun markInvalidFolderRow")
         assertTrue(marker.contains("input.error = getString(R.string.storage_text_folder_invalid_row, failedRaw)"))

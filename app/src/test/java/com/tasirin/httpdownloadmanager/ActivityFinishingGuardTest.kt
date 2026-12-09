@@ -129,7 +129,12 @@ class ActivityFinishingGuardTest {
         assertTrue("hop IO tidak ditemukan", hop >= 0)
         val segment = body.substring(hop, body.indexOf("invalidateFsRootsCache()"))
         assertSaveUiGuarded(segment, "offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)")
-        assertTrue("toast folder tak valid butuh penjaga sendiri, bukan hanya penjaga dialog", countOccurrences(segment, "!isFinishing && !isDestroyed") >= 2)
+        // #1931: kedua penjaga #1930 (dialog + toast) kini satu penjaga
+        // bersama yang menaungi tawaran, penanda, dan toast — toast tetap
+        // terjaga, hanya tak lagi punya `if` sendiri. Yang dikunci di
+        // sini: penjaga itu mendahului toast baris tak valid, bukan
+        // jumlah kemunculannya.
+        assertSaveUiGuarded(segment, "R.string.storage_text_folder_invalid_row")
     }
 
     @Test
