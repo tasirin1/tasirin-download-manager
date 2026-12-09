@@ -288,6 +288,21 @@ jobs:
           else
             echo "::warning::mapping.txt tidak dihasilkan build ini — audit rilis di job publish akan menolak."
           fi
+          # (issue #1911) Manifest integritas untuk job publish: hash
+          # SHA-256 + fingerprint sertifikat APK yang baru diverifikasi
+          # di atas — job publish membandingkannya ulang dengan APK
+          # yang diunduhnya sebelum upload, agar artefak yang berubah
+          # di transit antar-job digagalkan, bukan diterbitkan.
+          APK_PKG="publish-pkg/app-release.apk"
+          PKG_SHA=$(sha256sum "$APK_PKG" | awk '{print $1}')
+          PKG_FP=$(keytool -printcert -jarfile "$APK_PKG" 2>/dev/null | awk '/^[[:space:]]*SHA256:/ {gsub(":", "", $2); print tolower($2)}' | head -1)
+          EXPECT="c2785a618082683755eeae867e0a2e01f450b1fd448859d1ec21cf854c5713d1"
+          if [ -z "$PKG_SHA" ] || [ -z "$PKG_FP" ] || [ "$PKG_FP" != "$EXPECT" ]; then
+            echo "::error::Manifest integritas gagal dibuat (sha: ${PKG_SHA:-<kosong>}, fingerprint: ${PKG_FP:-<tidak terbaca>}) - build dibatalkan."
+            exit 1
+          fi
+          printf 'sha256 %s\nfingerprint %s\n' "$PKG_SHA" "$PKG_FP" > publish-pkg/integrity.txt
+          echo "Manifest integritas ditulis: sha256=$PKG_SHA fingerprint=$PKG_FP"
 
       - name: Upload paket publish (untuk job publish)
         if: env.HAS_KEYSTORE == 'true' && github.event_name != 'pull_request'
@@ -436,6 +451,16 @@ jobs:
           name: app-release
           path: publish-pkg
 
+      - name: Set up JDK 17
+        # (issue #1911) keytool dibutuhkan langkah "Publish & audit rilis"
+        # untuk verifikasi ulang fingerprint APK sesudah transit antar-job;
+        # runner publish tidak memasang JDK sendiri.
+        if: needs.build.outputs.apk_built == 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
       - name: Siapkan nomor versi (env VER_CODE/VER_NAME)
         if: needs.build.outputs.apk_built == 'true'
         # Ekspresi GitHub tak mendukung aritmetika `+` di sini (run gagal
@@ -461,6 +486,25 @@ jobs:
           # (issue #1720) Cek secret signing TIDAK lagi di sini: gerbang
           # ketiadaan APK ada di langkah "Pastikan APK release tersedia"
           # di atas (gagal dengan pesan yang sama seperti dulu).
+          # (issue #1911) Verifikasi ulang integritas artefak sesudah
+          # transit antar-job, SEBELUM upload: SHA-256 APK yang diunduh
+          # harus sama dengan yang dicatat job build di integrity.txt,
+          # dan fingerprint sertifikatnya harus sama dengan kunci resmi
+          # yang di-hardcode di sini — manifest ikut transit bersama
+          # artefak sehingga ia hanya jangkar isi, bukan jangkar
+          # penanda tangan; jangkar penanda tangan adalah konstanta ini.
+          # Artefak yang berubah di transit digagalkan (::error:: +
+          # exit 1), bukan diterbitkan.
+          MANIFEST="publish-pkg/integrity.txt"
+          EXPECT="c2785a618082683755eeae867e0a2e01f450b1fd448859d1ec21cf854c5713d1"
+          [ -f "$MANIFEST" ] || { echo "::error::Manifest integritas publish-pkg/integrity.txt tidak ada - rilis dibatalkan."; exit 1; }
+          EXPECT_SHA=$(awk '$1 == "sha256" {print $2}' "$MANIFEST")
+          [ -n "$EXPECT_SHA" ] || { echo "::error::Manifest integritas tanpa entri sha256 - rilis dibatalkan."; exit 1; }
+          ACTUAL_SHA=$(sha256sum publish-pkg/app-release.apk | awk '{print $1}')
+          [ "$ACTUAL_SHA" = "$EXPECT_SHA" ] || { echo "::error::SHA-256 APK transit tidak cocok dengan manifest build (expected $EXPECT_SHA, got ${ACTUAL_SHA:-<tidak terbaca>}) - rilis dibatalkan."; exit 1; }
+          ACTUAL_FP=$(keytool -printcert -jarfile publish-pkg/app-release.apk 2>/dev/null | awk '/^[[:space:]]*SHA256:/ {gsub(":", "", $2); print tolower($2)}' | head -1)
+          [ -n "$ACTUAL_FP" ] && [ "$ACTUAL_FP" = "$EXPECT" ] || { echo "::error::Fingerprint sertifikat APK transit bukan kunci resmi (expected $EXPECT, got ${ACTUAL_FP:-<tidak terbaca>}) - rilis dibatalkan."; exit 1; }
+          echo "Integritas artefak transit terverifikasi: sha256=$ACTUAL_SHA fingerprint=$ACTUAL_FP"
           cp publish-pkg/app-release.apk "$OUT"
           NOTES=""
           # Catatan rilis = entri CHANGELOG yang ditambah push ini saja (maks 15
