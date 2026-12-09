@@ -350,7 +350,24 @@ object SocialMediaExtractor {
         "fly.dev", "pythonanywhere.com",
         // Akhiran multi-penyewa yang sama (#1637): tenant App Engine,
         // distribusi CloudFront, dan bucket S3 adalah pemilik berbeda.
-        "appspot.com", "cloudfront.net"
+        "appspot.com", "cloudfront.net",
+        // Akhiran dua lapis di bawah gTLD yang multi-penyewa (#1926,
+        // residu #1900): keluarga CentralNic — nama independen
+        // didaftarkan di bawah suffix ini — + eu.org (penyedia
+        // subdomain gratis) + co.com/us.org. Diambil dari Mozilla
+        // Public Suffix List (blok CentralNic dan entri sekitarnya +
+        // EU.org). Entri di bawah ccTLD (com.de, com.se, za.bz)
+        // sengaja tak dientri — sudah tertutup cabang fail-closed
+        // #1900. Tanpa ini a.uk.com dan b.uk.com sama-sama dipetakan
+        // ke uk.com dan cookie tenant A terkirim ke tenant B.
+        // Daftar kurasi sebagian: suffix baru yang belum dikenal tetap
+        // lolos (batasan yang sama seperti #1637/#1872).
+        "ae.org", "africa.com", "ar.com", "br.com", "cn.com",
+        "co.com", "de.com", "eu.com", "eu.org", "gb.com", "gb.net",
+        "gr.com", "hu.com", "hu.net", "in.net", "jp.net", "jpn.com",
+        "kr.com", "mex.com", "no.com", "qc.com", "ru.com", "sa.com",
+        "se.net", "uk.com", "uk.net", "us.com", "us.org", "uy.com",
+        "za.com"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
@@ -386,7 +403,13 @@ object SocialMediaExtractor {
      *  subdomain (`a.co.th` vs `b.co.th` adalah dua pemilik berbeda).
      *  Biaya yang disengaja: cookie host telanjang di bawah ccTLD yang
      *  akhirannya tak dikenal (mis. `example.th`) tidak lagi mengalir
-     *  ke subdomainnya. */
+     *  ke subdomainnya. Perluasan kurasi (#1926): suffix dua lapis
+     *  multi-penyewa di bawah gTLD (keluarga CentralNic, eu.org,
+     *  co.com) dientri di `TWO_LEVEL_PUBLIC_SUFFIXES` agar domain
+     *  teregistrasinya tiga label — tanpa itu a.uk.com vs b.uk.com
+     *  dipetakan ke uk.com yang sama. Sharing sah tak kena: google.com
+     *  bukan suffix publik, jadi drive.google.com ->
+     *  drive.usercontent.google.com tetap satu domain teregistrasi. */
     private fun registrableDomainOf(host: String): String {
         val labels = host.split('.')
         val last4 = labels.takeLast(4).joinToString(".")

@@ -1552,6 +1552,23 @@ class SocialMediaExtractorTest {
         assertFalse(SocialMediaExtractor.cookieJarVisible("a.co.il", "b.co.il"))
         assertFalse(SocialMediaExtractor.cookieJarVisible("a.com.vn", "b.com.vn"))
         assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.co.th", "a.co.th"))
+        // Suffix dua lapis multi-penyewa di bawah gTLD (#1926,
+        // residu #1900): keluarga CentralNic + eu.org + co.com —
+        // tenant berbeda di bawah suffix yang sama adalah pemilik
+        // berbeda; subdomain satu pemilik tetap berbagi cookie.
+        // Sharing sah (drive.google.com -> drive.usercontent.google.com)
+        // tetap jalan — sudah dikunci asersi pertama tes ini, karena
+        // google.com bukan suffix publik.
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.uk.com", "b.uk.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.co.com", "b.co.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.eu.org", "b.eu.org"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.us.org", "b.us.org"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.eu.com", "b.eu.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.gb.net", "b.gb.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.ru.com", "b.ru.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.africa.com", "b.africa.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.uk.com", "a.uk.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.eu.org", "a.eu.org"))
         // Biaya fail-closed yang disengaja: cookie host telanjang di
         // bawah ccTLD yang akhirannya tak dikenal tidak mengalir ke
         // subdomainnya (akhiran itu bisa saja akhiran publik).
