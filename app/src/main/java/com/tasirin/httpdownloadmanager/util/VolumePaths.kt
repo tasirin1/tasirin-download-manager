@@ -189,4 +189,55 @@ object VolumePaths {
         if (!mountVisible) return UnseenFolderCause.MOUNT_NOT_VISIBLE
         return UnseenFolderCause.FOLDER_NOT_VISIBLE
     }
+
+    /**
+     * Apakah path mentah menunjuk volume sekunder (/storage/<uuid>/...):
+     * volume inilah yang tak terlihat java.io.File tanpa "All files
+     * access" di Android 11+ (issue #1849). Primer (/storage/emulated/...)
+     * tidak masuk — ia tetap terlihat tanpa izin itu. Dipindah ke sini
+     * dari SettingsActivity (issue #1931) supaya keputusan Simpan per
+     * kategori bisa diuji JVM lewat planFolderSaveFeedback.
+     */
+    fun isSecondaryVolumePath(raw: String): Boolean {
+        val p = raw.trim()
+        return p.startsWith("/storage/") && !p.startsWith("/storage/emulated/")
+    }
+
+    /** Keputusan umpan balik Simpan untuk dua kategori folder (issue #1931):
+     *  [offerPermission] = tawarkan halaman izin sistem (satu kali per
+     *  Simpan); [extraRowToMark]/[galleryRowToMark] = baris gagal yang
+     *  harus ditandai di kategorinya (null = tak ada yang ditandai —
+     *  kategori itu sah, atau gagalnya memang soal izin dan ditangani
+     *  tawaran izin). */
+    data class FolderSaveFeedback(
+        val offerPermission: Boolean,
+        val extraRowToMark: String?,
+        val galleryRowToMark: String?
+    )
+
+    /**
+     * Rencana umpan balik Simpan per kategori folder (issue #1931, residu
+     * #1902 lintas kategori). `failedRaw` null = kategori itu sah
+     * (normalizeFolderPaths mengisi baris pertama yang gagal bila tak
+     * sah). Sebab gagal dinilai PER kategori: baris gagal yang menunjuk
+     * volume sekunder TANPA izin yang dibutuhkan adalah soal izin —
+     * ditangani tawaran izin, bukan ditandai; baris gagal lainnya
+     * (termasuk sekunder yang gagal padahal izin SUDAH ada — berarti
+     * memang tak valid) selalu ditandai di kategorinya sendiri. OR
+     * lintas kategori dulu membuat satu kegagalan sekunder menutupi
+     * baris tak-sah di kategori lain: Simpan jatuh ke dialog izin dan
+     * baris yang salah tak ditandai sama sekali.
+     */
+    fun planFolderSaveFeedback(
+        extraFailedRaw: String?,
+        galleryFailedRaw: String?,
+        needsPermission: Boolean
+    ): FolderSaveFeedback {
+        val extraSecondary = extraFailedRaw != null && isSecondaryVolumePath(extraFailedRaw)
+        val gallerySecondary = galleryFailedRaw != null && isSecondaryVolumePath(galleryFailedRaw)
+        val offerPermission = needsPermission && (extraSecondary || gallerySecondary)
+        val extraRowToMark = extraFailedRaw?.takeUnless { extraSecondary && needsPermission }
+        val galleryRowToMark = galleryFailedRaw?.takeUnless { gallerySecondary && needsPermission }
+        return FolderSaveFeedback(offerPermission, extraRowToMark, galleryRowToMark)
+    }
 }

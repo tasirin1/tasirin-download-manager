@@ -627,11 +627,10 @@ class SettingsActivity : AppCompatActivity() {
     /** Apakah path mentah menunjuk volume sekunder (/storage/<uuid>/...):
      *  volume inilah yang tak terlihat java.io.File tanpa "All files
      *  access" di Android 11+ (issue #1849). Primer (/storage/emulated/...)
-     *  tidak masuk — ia tetap terlihat tanpa izin itu. */
-    private fun isSecondaryVolumePath(raw: String): Boolean {
-        val p = raw.trim()
-        return p.startsWith("/storage/") && !p.startsWith("/storage/emulated/")
-    }
+     *  tidak masuk — ia tetap terlihat tanpa izin itu. Delegasi ke
+     *  VolumePaths (issue #1931) supaya keputusan Simpan per kategori
+     *  bisa diuji JVM. */
+    private fun isSecondaryVolumePath(raw: String): Boolean = VolumePaths.isSecondaryVolumePath(raw)
 
     /** Hasil normalisasi daftar path folder (issue #1885): `paths` null
      *  bila ADA satu baris tak sah, dan `failedRaw` berisi nilai mentah
@@ -1844,7 +1843,10 @@ class SettingsActivity : AppCompatActivity() {
             // di main sehingga Simpan bisa jank pada storage lambat
             // dengan banyak baris folder. Toast ketidak-sahan per
             // kategori tampil kembali di main, meniru toast lama.
-            applyStoragePathRaw(
+            // #1931: path utama bisa sudah menawar izin di bawah —
+            // kembalikan penandanya supaya cabang folder tak menawar
+            // kedua kalinya dalam satu Simpan (dua dialog identik).
+            val mainOffered = applyStoragePathRaw(
                 findViewById<EditText>(R.id.input_storage_path).text?.toString()?.trim().orEmpty()
             )
             val extraRaws = folderInputValues(R.id.extra_folders_container)
@@ -1891,9 +1893,23 @@ class SettingsActivity : AppCompatActivity() {
                 // baris di daftar — campuran path sekunder sah + path tak
                 // sah lain dulu selalu jatuh ke penawaran izin, sehingga
                 // baris yang benar-benar salah tak pernah ditunjuk.
-                val secondaryFailed =
-                    (extraInvalid && extraFailedRaw != null && isSecondaryVolumePath(extraFailedRaw)) ||
-                        (galleryInvalid && galleryFailedRaw != null && isSecondaryVolumePath(galleryFailedRaw))
+                // #1931 (residu #1902 lintas kategori): sebab gagal kini
+                // dinilai PER kategori lewat planFolderSaveFeedback —
+                // OR lintas kategori dulu membuat satu kegagalan sekunder
+                // (mis. Galeri di volume sekunder tanpa izin) menutupi
+                // baris tak-sah di kategori lain (mis. Extra di
+                // /storage/emulated/0/Android/data/...): Simpan jatuh
+                // ke dialog izin dan baris yang salah tak ditandai sama
+                // sekali; bila dialog dibatalkan, layar tak menunjukkan
+                // baris mana pun yang gagal. Kini baris tak-sah yang
+                // bukan soal izin selalu ditandai di kategorinya sendiri
+                // walau kategori lain menawar izin, dan tawaran izin
+                // hanya sekali per Simpan (path utama sudah menawar di
+                // applyStoragePathRaw → cabang ini diam, supaya dua
+                // dialog identik tak bertumpuk).
+                val feedback = VolumePaths.planFolderSaveFeedback(
+                    extraFailedRaw, galleryFailedRaw, Permissions.needsAllFilesAccess(this)
+                )
                 // #1930 (residu #1907): dialog/Toast memakai token
                 // window activity — Simpan berjalan NonCancellable
                 // (#902), jadi Back di tengah hop IO tak membatalkannya
@@ -1901,24 +1917,32 @@ class SettingsActivity : AppCompatActivity() {
                 // finishing. Yang dilewati hanya umpan balik UI-nya,
                 // bukan Simpannya: pref/port/PIN di bawah tetap jalan.
                 // `return` di sini dilarang: ia menggugurkan sisa Simpan.
-                if (secondaryFailed && !isFinishing && !isDestroyed && Permissions.needsAllFilesAccess(this)) {
-                    offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
-                } else if (!isFinishing && !isDestroyed) {
+                if (!isFinishing && !isDestroyed) {
+                    if (feedback.offerPermission && !mainOffered) {
+                        offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
+                    }
                     // #1885: sebutkan baris yang gagal + tandai barisnya —
                     // satu baris basi (mis. akar volume pra-#1655) dulu
                     // menggagalkan seluruh Simpan dengan toast generik
                     // tanpa penunjuk, sehingga pengguna tak tahu baris
-                    // mana yang harus dihapus.
-                    val failedRaw = extraFailedRaw ?: galleryFailedRaw
-                    if (failedRaw != null) {
-                        markInvalidFolderRow(R.id.extra_folders_container, failedRaw)
-                        markInvalidFolderRow(R.id.gallery_folders_container, failedRaw)
+                    // mana yang harus dihapus. Per kategori (#1931):
+                    // tiap kategori menandai baris gagalnya sendiri,
+                    // jadi dua kategori yang sama-sama gagal kini
+                    // sama-sama ditunjuk, bukan hanya yang pertama.
+                    feedback.extraRowToMark?.let {
+                        markInvalidFolderRow(R.id.extra_folders_container, it)
+                    }
+                    feedback.galleryRowToMark?.let {
+                        markInvalidFolderRow(R.id.gallery_folders_container, it)
+                    }
+                    val firstMarked = feedback.extraRowToMark ?: feedback.galleryRowToMark
+                    if (firstMarked != null) {
                         Toast.makeText(
                             this,
-                            getString(R.string.storage_text_folder_invalid_row, failedRaw),
+                            getString(R.string.storage_text_folder_invalid_row, firstMarked),
                             Toast.LENGTH_LONG
                         ).show()
-                    } else {
+                    } else if (!feedback.offerPermission && !mainOffered) {
                         Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
                     }
                 }
@@ -2254,10 +2278,13 @@ class SettingsActivity : AppCompatActivity() {
      *  Dispatchers.IO (issue #400); Toast dan refresh UI kembali di
      *  main. Semantik sama seperti applyStoragePath lama: hanya bila
      *  pengguna mengedit dan path tak kosong; path kanonikal yang
-     *  disimpan agar `..`/trailing slash tak lolos mentah. */
-    private suspend fun applyStoragePathRaw(raw: String) {
-        if (!storagePathEdited) return
-        if (raw.isEmpty()) return
+     *  disimpan agar `..`/trailing slash tak lolos mentah.
+     *  Mengembalikan true bila dialog tawaran izin sistem ditampilkan
+     *  (issue #1931) — pemanggil (Simpan) memakai penanda ini supaya
+     *  cabang folder tak menawar kedua kalinya dalam satu Simpan. */
+    private suspend fun applyStoragePathRaw(raw: String): Boolean {
+        if (!storagePathEdited) return false
+        if (raw.isEmpty()) return false
         val fullAccess = hasFullStorageAccess()
         val normalized = withContext(Dispatchers.IO) {
             normalizeFolderPaths(listOf(raw), createMissing = true, fullAccess = fullAccess).paths?.firstOrNull()
@@ -2270,10 +2297,11 @@ class SettingsActivity : AppCompatActivity() {
             // ini tak ada yang perlu disimpan.
             if (isSecondaryVolumePath(raw) && !isFinishing && !isDestroyed && Permissions.needsAllFilesAccess(this)) {
                 offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
+                return true
             } else if (!isFinishing && !isDestroyed) {
                 Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
             }
-            return
+            return false
         }
         // Satu transaksi atomik (issue #905): jangan menulis path
         // teks dan pembersihan folder_uri dalam dua edit terpisah.
@@ -2289,6 +2317,7 @@ class SettingsActivity : AppCompatActivity() {
                 Toast.LENGTH_SHORT
             ).show()
         }
+        return false
     }
 
     private fun requestPermissionsIfNeeded() {
