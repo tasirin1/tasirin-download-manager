@@ -517,10 +517,67 @@ class ServerSecurityTest {
         assertEquals("?otpCounts=3", ServerSecurity.redactQueryForLog("?otpCounts=3"))
         assertEquals("?passSize=3", ServerSecurity.redactQueryForLog("?passSize=3"))
         assertEquals("?otpLength=6", ServerSecurity.redactQueryForLog("?otpLength=6"))
-        // Kata hitung LAMA tetap tersensor seperti sebelum perbaikan —
-        // itu antrean #2044, sengaja tak diubah di sini.
-        assertEquals("?sessionCount=<redacted>", ServerSecurity.redactQueryForLog("?sessionCount=5"))
-        assertEquals("?pinCount=<redacted>", ServerSecurity.redactQueryForLog("?pinCount=1"))
+        // Kata hitung LAMA kini tampil juga (issue #2044, residu
+        // #1997): penjaga hitung yang sama kini menutup kata kunci
+        // lama di kedua pola — dulu kedua baris ini tersensor.
+        assertEquals("?sessionCount=5", ServerSecurity.redactQueryForLog("?sessionCount=5"))
+        assertEquals("?pinCount=1", ServerSecurity.redactQueryForLog("?pinCount=1"))
+    }
+
+    @Test
+    fun redactQuery_kataHitungLamaTampil_rahasiaTetapDisamarkan() {
+        // Issue #2044 (residu #1997 di lapisan runtime): ketujuh
+        // bentuk bukti issue kini tampil, bukan tersamar.
+        assertEquals("?sessionCount=5", ServerSecurity.redactQueryForLog("?sessionCount=5"))
+        assertEquals("?authCount=3", ServerSecurity.redactQueryForLog("?authCount=3"))
+        assertEquals("?sessionSize=10", ServerSecurity.redactQueryForLog("?sessionSize=10"))
+        assertEquals("?authLength=8", ServerSecurity.redactQueryForLog("?authLength=8"))
+        assertEquals("?session_count=5", ServerSecurity.redactQueryForLog("?session_count=5"))
+        assertEquals("?tokenCount=2", ServerSecurity.redactQueryForLog("?tokenCount=2"))
+        assertEquals("?pinCount=1", ServerSecurity.redactQueryForLog("?pinCount=1"))
+        // Saudara bentuk: kapital, konstanta, jamak, pemisah lain,
+        // pemisah terenkode, awalan segmen, dan kata kunci lain.
+        assertEquals("?secretCount=4", ServerSecurity.redactQueryForLog("?secretCount=4"))
+        assertEquals("?SessionCount=5", ServerSecurity.redactQueryForLog("?SessionCount=5"))
+        assertEquals("?TokenCount=2", ServerSecurity.redactQueryForLog("?TokenCount=2"))
+        assertEquals("?SESSION_COUNT=5", ServerSecurity.redactQueryForLog("?SESSION_COUNT=5"))
+        assertEquals("?sessionCounts=5", ServerSecurity.redactQueryForLog("?sessionCounts=5"))
+        assertEquals("?pinSize=3", ServerSecurity.redactQueryForLog("?pinSize=3"))
+        assertEquals("?secretLength=9", ServerSecurity.redactQueryForLog("?secretLength=9"))
+        assertEquals("?session-count=5", ServerSecurity.redactQueryForLog("?session-count=5"))
+        assertEquals("?session.count=5", ServerSecurity.redactQueryForLog("?session.count=5"))
+        assertEquals("?session%5Fcount=5", ServerSecurity.redactQueryForLog("?session%5Fcount=5"))
+        assertEquals("?user_session_count=5", ServerSecurity.redactQueryForLog("?user_session_count=5"))
+        assertEquals("?pass_count=3", ServerSecurity.redactQueryForLog("?pass_count=3"))
+        assertEquals("?otp_count=3", ServerSecurity.redactQueryForLog("?otp_count=3"))
+        assertEquals("?mySessionCount=5", ServerSecurity.redactQueryForLog("?mySessionCount=5"))
+        assertEquals(
+            "?a=1&sessionCount=5&b=2",
+            ServerSecurity.redactQueryForLog("?a=1&sessionCount=5&b=2")
+        )
+        // Penjaga regresi: rahasia sah tetap tersamar — kata kunci
+        // polos, bentuk camelCase rahasia, dan nama yang hanya
+        // MENGANDUNG sufiks hitung tanpa menjadi sufiks eksak.
+        assertEquals("?session=<redacted>", ServerSecurity.redactQueryForLog("?session=zzz999"))
+        assertEquals("?token=<redacted>", ServerSecurity.redactQueryForLog("?token=abc"))
+        assertEquals("?sessionSecret=<redacted>", ServerSecurity.redactQueryForLog("?sessionSecret=xyz"))
+        assertEquals("?sessionId=<redacted>", ServerSecurity.redactQueryForLog("?sessionId=abc"))
+        assertEquals("?tokenValue=<redacted>", ServerSecurity.redactQueryForLog("?tokenValue=abc"))
+        assertEquals("?authHeader=<redacted>", ServerSecurity.redactQueryForLog("?authHeader=xyz"))
+        assertEquals("?sessionCounter=<redacted>", ServerSecurity.redactQueryForLog("?sessionCounter=5"))
+        assertEquals("?sessionCountdown=<redacted>", ServerSecurity.redactQueryForLog("?sessionCountdown=5"))
+        // Batas penjaga: sufiks hitung hanya dibebaskan sebagai
+        // segmen TERAKHIR — segmen sesudah hitung bisa membawa
+        // rahasia, jadi keduanya tetap tersamar (sejalan dengan
+        // penjaga camelCase #2032 yang juga mensyaratkan `=`).
+        assertEquals(
+            "?session_count_total=<redacted>",
+            ServerSecurity.redactQueryForLog("?session_count_total=5")
+        )
+        assertEquals(
+            "?sessionCountTotal=<redacted>",
+            ServerSecurity.redactQueryForLog("?sessionCountTotal=5")
+        )
     }
 
     @Test
