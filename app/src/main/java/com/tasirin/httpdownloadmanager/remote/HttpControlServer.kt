@@ -3844,8 +3844,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // folder tujuan (Folder teks) + folder tambahan. Folder aplikasi dan
         // folder standar device tidak lagi ditampilkan biar bersih.
         var any = false
-        StoragePrefs.getTextFolder(context)?.let { tf ->
-            val f = File(tf)
+        // Validasi ulang saat dipakai (issue #1995, sama seperti #1918
+        // untuk Extra folder): folder teks dinilai ulang lewat
+        // serveTextFolder terhadap akses penuh yang berlaku — akar
+        // volume yang tersimpan saat akses penuh aktif hilang dari
+        // kartu root begitu akses itu mati, tanpa menghapus nilai
+        // tersimpan. Sebelumnya folder teks ditelan mentah (hanya
+        // isDirectory), jadi kartu root-nya tetap tampil.
+        ServerSecurity.serveTextFolder(
+            StoragePrefs.getTextFolder(context),
+            Permissions.hasFullAccess(context)
+        )?.let { f ->
             if (f.isDirectory) {
                 add(f.name, FS_PREFIX + f.absolutePath)
                 any = true

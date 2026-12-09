@@ -325,6 +325,23 @@ object ServerSecurity {
             if (isUserFolderPathAllowed(canonical, fullAccess)) File(canonical) else null
         }
 
+    /** Folder teks yang masih boleh jadi root serve SAAT INI (issue
+     *  #1995): pola yang sama dengan [serveExtraFolders] — nilai
+     *  tersimpan dikanonikkan lalu dinilai ulang terhadap
+     *  [isUserFolderPathAllowed] dengan akses penuh yang berlaku, jadi
+     *  akar volume yang disimpan saat akses penuh aktif hilang dari
+     *  daftar serve begitu akses itu mati, tanpa menghapus nilai
+     *  tersimpan. Sebelumnya folder teks ditelan mentah di
+     *  [allowedFsRoots] dan di kartu root File Manager, sehingga
+     *  celah yang ditutup #1887/#1918 untuk Extra folder tetap
+     *  terbuka untuk folder teks. Murni agar bisa di-unit-test. */
+    fun serveTextFolder(textFolder: String?, fullAccess: Boolean): File? {
+        if (textFolder.isNullOrBlank()) return null
+        val canonical = runCatching { File(textFolder).canonicalFile.absolutePath }.getOrNull()
+            ?: return null
+        return if (isUserFolderPathAllowed(canonical, fullAccess)) File(canonical) else null
+    }
+
     /** Root filesystem yang diizinkan untuk tulis (#1639): SATU sumber
      *  untuk admission (HttpControlServer) dan validasi-ulang saat tulis
      *  (FileSaver) — keputusan keamanan ini tak boleh didupkan di dua
@@ -337,12 +354,14 @@ object ServerSecurity {
      *  [serveExtraFolders] terhadap akses penuh yang BERLAKU saat ini
      *  ([Permissions.hasFullAccess], bukan pref mentah), jadi akar
      *  volume yang tersimpan saat akses penuh aktif hilang dari daftar
-     *  serve begitu akses itu mati, tanpa menghapus baris tersimpan. */
+     *  serve begitu akses itu mati, tanpa menghapus baris tersimpan.
+     *  Folder teks dinilai ulang dengan cara yang sama (issue #1995)
+     *  lewat [serveTextFolder] — sebelumnya ia ditelan mentah. */
     fun allowedFsRoots(context: Context): List<File> {
         val roots = mutableListOf<File>()
         roots.add(File(context.filesDir, "downloads"))
-        StoragePrefs.getTextFolder(context)?.let { roots.add(File(it)) }
         val fullAccess = Permissions.hasFullAccess(context)
+        serveTextFolder(StoragePrefs.getTextFolder(context), fullAccess)?.let { roots.add(it) }
         roots.addAll(serveExtraFolders(StoragePrefs.getExtraFolders(context), fullAccess))
         if (fullAccess) {
             roots.add(File("/storage/emulated/0"))

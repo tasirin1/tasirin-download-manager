@@ -62,6 +62,36 @@ class FullAccessServeRevalidationTest {
     }
 
     @Test
+    fun `allowedFsRoots menilai ulang folder teks lewat serveTextFolder`() {
+        // Pengunci issue #1995: allowedFsRoots() menelan folder teks
+        // mentah (File(it) langsung), sehingga akar volume yang
+        // tersimpan saat akses penuh aktif tetap jadi root serve
+        // sesudah akses penuh mati — celah yang sama yang ditutup
+        // #1887 untuk Extra folder. Kini folder teks lewat
+        // serveTextFolder terhadap akses penuh yang berlaku.
+        val body = functionBody(serverSecuritySource(), "fun allowedFsRoots(context: Context): List<File>")
+        assertTrue(body.contains("serveTextFolder("))
+        assertTrue(body.contains("Permissions.hasFullAccess(context)"))
+        assertFalse(body.contains("roots.add(File(it))"))
+    }
+
+    @Test
+    fun `fsRoots menampilkan folder teks hanya yang lolos validasi ulang`() {
+        // Pengunci issue #1995: fsRoots() menelan folder teks mentah
+        // (hanya isDirectory), sehingga kartu root akar volume tetap
+        // tampil beserta total/free bytes sesudah akses penuh mati —
+        // padahal allowedFsRoots() sudah menilainya ulang sejak
+        // perbaikan yang sama. Kini fsRoots() memakai sumber
+        // kebenaran yang sama, serveTextFolder terhadap akses penuh
+        // yang berlaku.
+        val server = httpServerSource()
+        val body = functionBody(server, "private fun fsRoots(): Response")
+        assertTrue(body.contains("serveTextFolder("))
+        assertTrue(body.contains("Permissions.hasFullAccess(context)"))
+        assertFalse(body.contains("File(tf)"))
+    }
+
+    @Test
     fun `fsRoots menampilkan Extra folder hanya yang lolos validasi ulang`() {
         // Pengunci issue #1918: fsRoots() menelan Extra folder mentah
         // (hanya isDirectory), sehingga akar volume tersimpan saat

@@ -686,6 +686,67 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun serveTextFolder_tanpaAksesPenuh_akarVolumeGugur_subfolderTetap() {
+        // Issue #1995: folder teks yang tersimpan sebagai akar volume
+        // saat akses penuh aktif hilang dari daftar serve begitu akses
+        // penuh mati — tanpa menghapus nilai tersimpan (fungsi ini
+        // hanya menyaring, seperti serveExtraFolders).
+        assertNull(ServerSecurity.serveTextFolder("/storage/6EC3-C749", fullAccess = false))
+        assertNull(ServerSecurity.serveTextFolder("/storage/emulated/0", fullAccess = false))
+        assertEquals(
+            File("/storage/emulated/0/Download"),
+            ServerSecurity.serveTextFolder("/storage/emulated/0/Download", fullAccess = false)
+        )
+        assertEquals(
+            File("/storage/6EC3-C749/Movies"),
+            ServerSecurity.serveTextFolder("/storage/6EC3-C749/Movies", fullAccess = false)
+        )
+        // Nilai kosong/blank dan subtree Android tetap gugur.
+        assertNull(ServerSecurity.serveTextFolder(null, fullAccess = false))
+        assertNull(ServerSecurity.serveTextFolder("   ", fullAccess = false))
+        assertNull(
+            ServerSecurity.serveTextFolder("/storage/emulated/0/Android/data", fullAccess = false)
+        )
+    }
+
+    @Test
+    fun serveTextFolder_denganAksesPenuh_akarVolumeTetap_androidTetapDitolak() {
+        assertEquals(
+            File("/storage/6EC3-C749"),
+            ServerSecurity.serveTextFolder("/storage/6EC3-C749", fullAccess = true)
+        )
+        assertEquals(
+            File("/storage/emulated/0"),
+            ServerSecurity.serveTextFolder("/storage/emulated/0", fullAccess = true)
+        )
+        assertNull(
+            ServerSecurity.serveTextFolder("/storage/emulated/0/Android/data", fullAccess = true)
+        )
+    }
+
+    @Test
+    fun serveTextFolder_kanonikDulu_baruDinilai() {
+        // Slash ganda / trailing slash dinormalkan; segmen ".." yang
+        // lolos dari cek tekstual diselesaikan dulu — Download/.. lalu
+        // Android adalah Android/.
+        assertEquals(
+            File("/storage/emulated/0/Download"),
+            ServerSecurity.serveTextFolder("/storage/emulated/0//Download/", fullAccess = false)
+        )
+        assertEquals(
+            File("/storage/emulated/0/Movies"),
+            ServerSecurity.serveTextFolder(
+                "/storage/emulated/0/Download/../Movies", fullAccess = false
+            )
+        )
+        assertNull(
+            ServerSecurity.serveTextFolder(
+                "/storage/emulated/0/Download/../Android", fullAccess = false
+            )
+        )
+    }
+
+    @Test
     fun isFsRootsCacheFresh_dalamTtlSegar_tepatTtlBasi() {
         // Pengunci issue #1917: cache root FS hanya segar di dalam TTL
         // 5 detik — sesudah itu root dibangun ulang terhadap izin live,
