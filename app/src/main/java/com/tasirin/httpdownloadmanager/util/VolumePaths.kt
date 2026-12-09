@@ -5,9 +5,11 @@ import java.io.File
 /**
  * Turunan path volume + konversi tree URI SAF ke path berkas (issue #1846).
  *
- * Dipakai pemilih folder Extra folders di Settings: daftar volume diturunkan
- * dari direktori aplikasi tiap volume (getExternalFilesDirs), lalu folder
- * yang dipilih lewat pemilih sistem (ACTION_OPEN_DOCUMENT_TREE) diubah
+ * Dipakai pemilih folder Extra folders di Settings: daftar volume
+ * diturunkan dari tiga sumber — direktori aplikasi tiap volume
+ * (getExternalFilesDirs), volume ter-mount StorageManager (API 24+),
+ * dan anak direktori /storage (satu-satunya di API 23; issue #1968)
+ * — lalu folder yang dipilih lewat pemilih sistem (ACTION_OPEN_DOCUMENT_TREE) diubah
  * kembali ke path berkas supaya tetap tersimpan sebagai path seperti Extra
  * folders selama ini (StoragePrefs extra_folders) — bukan URI. Semua fungsi
  * di sini murni (tanpa Context) supaya bisa di-unit-test JVM.
@@ -28,6 +30,60 @@ object VolumePaths {
         val idx = path.indexOf(APP_DATA_MARKER)
         if (idx <= 0) return null
         return File(path.substring(0, idx))
+    }
+
+    /**
+     * Akar volume dari identitas StorageVolume (issue #1968): primer ->
+     * /storage/emulated/0, sekunder -> /storage/<uuid>. null bila UUID
+     * kosong, "emulated", atau memuat '/' (bukan satu segmen volume).
+     * Dipakai pemilih volume sebagai turunan cadangan bila
+     * StorageVolume.directory tak tersedia (API 24-29) — pemanggil
+     * hanya menerima hasilnya bila direktori itu benar-benar ada,
+     * supaya nama mount yang tak sama dengan UUID (#1850) tidak
+     * ditebak menjadi volume hantu.
+     */
+    fun volumeRootFromUuid(uuid: String?, isPrimary: Boolean): File? {
+        if (isPrimary) return File("/storage/emulated/0")
+        val id = uuid?.trim().orEmpty()
+        if (id.isEmpty() || id == "emulated" || id.contains('/')) return null
+        return File("/storage/$id")
+    }
+
+    /**
+     * Akar volume dari anak direktori /storage (issue #1968): tiap
+     * subdirektori di bawah /storage adalah satu volume yang terpasang
+     * — termasuk USB flash drive yang menurut dokumen Android TIDAK
+     * dimuat getExternalFilesDirs (perangkat transient). Ini
+     * satu-satunya sumber enumerasi di API 23 (STB pemilik, Android 6),
+     * tempat StorageManager.getStorageVolumes belum ada; di API 24+
+     * ia melengkapi StorageManager. "emulated" (primer) dan "self"
+     * (tautan ke primer) dibuang, begitu pula alias yang kanoniknya
+     * sama dengan /storage/emulated/0 (mis. "sdcard0") supaya primer
+     * tak tampil dua kali dengan label berbeda. Berkas biasa dibuang
+     * (hanya direktori yang dihitung), dan anak yang gagal
+     * dikanonikkan dibuang fail-closed. Murni (tanpa Context) supaya
+     * bisa di-unit-test JVM dengan direktori sementara.
+     */
+    fun storageChildRoots(storageDir: File): List<File> {
+        val children = runCatching { storageDir.listFiles() }.getOrNull()
+            ?: return emptyList()
+        // Kanonik primer: /storage/emulated/0 (bukan "emulated" —
+        // itu induknya, bukan akar primernya).
+        val primaryCanonical = runCatching {
+            val primary = File(storageDir, "emulated/0")
+            if (primary.isDirectory) primary.canonicalPath else null
+        }.getOrNull()
+        return children.filter { child ->
+            val name = child.name
+            if (name == "emulated" || name == "self") return@filter false
+            if (!child.isDirectory) return@filter false
+            if (primaryCanonical != null) {
+                val canonical = runCatching { child.canonicalPath }.getOrNull()
+                    ?: return@filter false
+                if (canonical == primaryCanonical) return@filter false
+            }
+            true
+        }
     }
 
     /**

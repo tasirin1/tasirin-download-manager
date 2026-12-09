@@ -1,11 +1,17 @@
 package com.tasirin.httpdownloadmanager.util
 
 import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class VolumePathsTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
 
     @Test
     fun `treeDocumentIdToPath - volume primer dan sekunder`() {
@@ -212,6 +218,62 @@ class VolumePathsTest {
             "/storage/emulated/0/Download",
             VolumePaths.treeDocumentIdToPath(VolumePaths.documentIdOfMediaVolume("external_primary", "Download"))
         )
+    }
+
+    @Test
+    fun `volumeRootFromUuid - primer, sekunder, dan uuid rusak (issue #1968)`() {
+        assertEquals(
+            File("/storage/emulated/0"),
+            VolumePaths.volumeRootFromUuid("ignored-uuid", true)
+        )
+        assertEquals(
+            File("/storage/6EC3-C749"),
+            VolumePaths.volumeRootFromUuid("6EC3-C749", false)
+        )
+        assertEquals(
+            File("/storage/6EC3-C749"),
+            VolumePaths.volumeRootFromUuid("  6EC3-C749  ", false)
+        )
+        assertNull(VolumePaths.volumeRootFromUuid(null, false))
+        assertNull(VolumePaths.volumeRootFromUuid("", false))
+        assertNull(VolumePaths.volumeRootFromUuid("   ", false))
+        assertNull(VolumePaths.volumeRootFromUuid("emulated", false))
+        assertNull(VolumePaths.volumeRootFromUuid("6EC3-C749/Movies", false))
+    }
+
+    @Test
+    fun `storageChildRoots - hanya direktori volume, alias primer dibuang (issue #1968)`() {
+        // Tata letak /storage tiruan: primer (emulated/0), satu USB,
+        // satu berkas biasa, dan dua alias primer ("self" + "sdcard0").
+        val storage = temp.newFolder("storage")
+        val emulated0 = File(storage, "emulated/0").apply { mkdirs() }
+        val usb = File(storage, "6EC3-C749").apply { mkdir() }
+        File(storage, "notes.txt").createNewFile()
+        Files.createSymbolicLink(
+            File(storage, "self").toPath(), File(storage, "emulated").toPath()
+        )
+        Files.createSymbolicLink(
+            File(storage, "sdcard0").toPath(), emulated0.toPath()
+        )
+        val roots = VolumePaths.storageChildRoots(storage)
+        // Hanya USB yang lolos: primer dibuang lewat nama "emulated",
+        // "self" lewat nama, "sdcard0" lewat kanonik yang sama dengan
+        // emulated/0, berkas biasa karena bukan direktori.
+        assertEquals(listOf(usb), roots)
+    }
+
+    @Test
+    fun `storageChildRoots - direktori tak ada dan tanpa primer tetap aman (issue #1968)`() {
+        assertEquals(
+            emptyList<File>(),
+            VolumePaths.storageChildRoots(File(temp.root, "tak-ada"))
+        )
+        // Tanpa emulated/0, tak ada kanonik primer untuk dibandingkan —
+        // direktori volume tetap lolos, alias ke direktori lain ikut
+        // lolos (bukan alias primer, jadi tak ada yang perlu dibuang).
+        val storage = temp.newFolder("storage-tanpa-primer")
+        val usb = File(storage, "6EC3-C749").apply { mkdir() }
+        assertEquals(listOf(usb), VolumePaths.storageChildRoots(storage))
     }
 
     @Test

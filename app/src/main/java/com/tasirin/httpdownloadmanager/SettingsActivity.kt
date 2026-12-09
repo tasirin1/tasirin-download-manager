@@ -1607,24 +1607,67 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
-     * Daftar volume yang benar-benar terpasang (issue #1846): tiap entri
-     * getExternalFilesDirs adalah direktori aplikasi di satu volume, dan
-     * akarnya diturunkan lewat VolumePaths. Ruang bebas dibaca lewat
-     * StatFs; null bila tak terbaca (volume tetap tampil tanpa angka).
-     * Murni I/O berkas — dipanggil dari Dispatchers.IO.
+     * Daftar volume yang benar-benar terpasang (issue #1846, #1968):
+     * tiga sumber digabung lalu didedup — getExternalFilesDirs saja
+     * TIDAK cukup: menurut dokumen Android ia tak memuat perangkat
+     * transient seperti USB flash drive, jadi chooser bisa hanya
+     * menampilkan Internal padahal USB terpasang. Sumber 2
+     * (StorageManager, API 24+) memakai enumerasi volume sistem yang
+     * sama dengan resolvePickedVolume (#1850); sumber 3 (anak /storage)
+     * satu-satunya yang tersedia di API 23 (STB pemilik, Android 6).
+     * Kandidat dari sumber 2/3 hanya diterima bila benar-benar ada
+     * sebagai direktori, supaya tak ada volume hantu. Ruang bebas
+     * dibaca lewat StatFs; null bila tak terbaca (volume tetap tampil
+     * tanpa angka). Murni I/O berkas — dipanggil dari Dispatchers.IO.
      */
     private fun listMountedVolumes(): List<Pair<File, Long?>> {
-        val dirs = runCatching { getExternalFilesDirs(null) }.getOrNull()
-            ?: return emptyList()
-        return dirs.filterNotNull()
-            .mapNotNull { VolumePaths.volumeRootOf(it) }
-            .distinctBy { it.absolutePath }
+        val roots = mutableListOf<File>()
+        runCatching { getExternalFilesDirs(null) }.getOrNull()
+            ?.filterNotNull()
+            ?.mapNotNull { VolumePaths.volumeRootOf(it) }
+            ?.let { roots += it }
+        roots += storageManagerRoots()
+        roots += VolumePaths.storageChildRoots(File("/storage"))
+        return roots.distinctBy { it.absolutePath }
             .map { root ->
                 val free = runCatching {
                     StatFs(root.absolutePath).availableBytes
                 }.getOrNull()
                 root to free
             }
+    }
+
+    /**
+     * Akar volume ter-mount lewat StorageManager (issue #1968, API 24+):
+     * getStorageVolumes memuat semua volume sistem termasuk USB, yang
+     * tak dijamin ada di getExternalFilesDirs. Hanya volume
+     * MEDIA_MOUNTED; direktori diambil dari StorageVolume.directory
+     * (API 30+) dan jatuh ke turunan /storage/<uuid> di API 24-29 —
+     * turunan string itu hanya diterima bila direktorinya benar-benar
+     * ada (takeIf isDirectory), karena nama mount tak dijamin sama
+     * dengan UUID (#1850). Gagal apa pun -> daftar kosong, pemanggil
+     * tetap punya dua sumber lain.
+     */
+    private fun storageManagerRoots(): List<File> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return emptyList()
+        return runCatching {
+            val sm = getSystemService(StorageManager::class.java)
+                ?: return emptyList()
+            sm.storageVolumes.mapNotNull { vol ->
+                if (vol.state != Environment.MEDIA_MOUNTED) return@mapNotNull null
+                // StorageVolume.directory (getDirectory) baru API 30 (R);
+                // memanggilnya di bawah itu gagal lint NewApi meski guard N
+                // sudah ada — direktori API hanya dibaca bila SDK >= R.
+                val dir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching { vol.directory }.getOrNull()
+                } else {
+                    null
+                }
+                val root = dir
+                    ?: VolumePaths.volumeRootFromUuid(vol.uuid, vol.isPrimary)
+                root?.takeIf { it.isDirectory }
+            }
+        }.getOrDefault(emptyList())
     }
 
     /**
