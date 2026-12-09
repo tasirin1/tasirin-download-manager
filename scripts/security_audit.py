@@ -223,7 +223,18 @@ RULES = [
         # minimal satu digit bukan-nol pada basisnya), dan garis
         # bawah antar digit — `0`/`0x0`/`0o0`/`0b0` tetap falsy dan
         # tetap gagal cocok.
-        r"\bsubprocess\.\w+\s*\([^;\n]*shell\s*=\s*(?:True\b|[+-]?(?:0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|[1-9][\d_]*)\b|\"(?:[^\"\\]|\\.)+\"|'(?:[^'\\]|\\.)+')|\bRuntime\.getRuntime\(\)\.exec\s*\(|\bos\.system\s*\(|\bos\.popen\s*\(",
+        # Nilai dari variabel (issue #1938): `shell=flag` dulu lolos
+        # total karena pola hanya kenal literal — padahal variabel
+        # truthy di runtime (mis. dari argumen/ENV) mengaktifkan
+        # shell yang sama. Cabang pengenal menangkap nama variabel
+        # telanjang maupun rantai atribut (`self.use_shell`,
+        # `config.shell`); nilainya tak bisa dipastikan falsy secara
+        # statis, jadi aturan fail-closed: ditandai, dan pemakaian
+        # yang memang aman ditekan eksplisit via audit-ignore.
+        # Yang jelas False dan tetap bersih: literal `False`/`None`
+        # (dijaga negative lookahead — nama seperti `Falsex` tetap
+        # variabel dan tetap ditandai) serta `0` dan kawanannya.
+        r"\bsubprocess\.\w+\s*\([^;\n]*shell\s*=\s*(?:True\b|[+-]?(?:0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|[1-9][\d_]*)\b|\"(?:[^\"\\]|\\.)+\"|'(?:[^'\\]|\\.)+'|(?!(?:False|None)\b)[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\b)|\bRuntime\.getRuntime\(\)\.exec\s*\(|\bos\.system\s*\(|\bos\.popen\s*\(",
         frozenset({"python", "kotlin", "java"}),
         # Lintasan multi-baris yang sama seperti aturan sink lain
         # (issue #689): shell=True hasil bungkus formatter luput dari
@@ -1660,6 +1671,14 @@ def run_self_test() -> int:
                 "subprocess.run(cmd, shell=0x1)",  # audit-ignore: shell_true
                 "subprocess.run(cmd, shell=1_0)",  # audit-ignore: shell_true
                 "subprocess.run(cmd, shell=0x0)",
+                # Nilai dari variabel (issue #1938): `shell=flag`
+                # maupun rantai atribut `self.use_shell` dulu lolos
+                # total — kini WAJIB menembak; `None` tetap falsy
+                # dan wajib bersih (baris terakhir).
+                "subprocess.run(cmd, shell=flag)",  # audit-ignore: shell_true
+                "subprocess.run(cmd, shell=izinkan_shell)",  # audit-ignore: shell_true
+                "subprocess.run(cmd, shell=self.use_shell)",  # audit-ignore: shell_true
+                "subprocess.run(cmd, shell=None)",
             ],
             "extra.js": ["window.open(url)"],
             "extra_trust.kt": [
@@ -1855,13 +1874,14 @@ def run_self_test() -> int:
         int(item["line"])
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra.py"
-    } == {1, 2, 3, 4, 5, 6, 7, 11, 12, 13}
+    } == {1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 15, 16, 17}
     # Nilai falsy (issue #1814): baris 8-10 extra.py (nol, False,
     # string kosong) TIDAK boleh menembak shell_true; baris 14
-    # (0x0, issue #1831) juga falsy dan ikut bersih.
+    # (0x0, issue #1831) juga falsy dan ikut bersih; baris 18
+    # (None, issue #1938) juga falsy dan ikut bersih.
     shell_falsy_clean = not any(
         item["rule_id"] == "shell_true" and item["path"] == "extra.py"
-        and int(item["line"]) in (8, 9, 10, 14)
+        and int(item["line"]) in (8, 9, 10, 14, 18)
         for item in findings
     )
     unbounded_new_hit = {
