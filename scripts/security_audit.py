@@ -426,10 +426,22 @@ RULES = [
         # `run(cmd)` polos) dan gabung dict di luar panggilan
         # subprocess (mis. `{**os.environ}` di check_repo.py:95) —
         # cabang ini menuntut awalan `subprocess.` + nama fungsi +
-        # kurung buka, jadi keduanya tak kena. Residu: `**` di dalam
-        # literal string argumen (mis. `run(["echo", "**"])`)
-        # ikut tertuduh di lintasan per baris — batas yang sama
-        # dengan cabang `shell=`.
+        # kurung buka, jadi keduanya tak kena.
+        # Residu #1996 ditutup (issue #2025): `**` di dalam literal
+        # string argumen (mis. `run(["echo", "**"])` atau glob
+        # `run(["rg", "--glob", "**/*.kt"])`) dan di komentar `#`
+        # dulu ikut tertuduh di lintasan per baris — lintasan
+        # multi-baris tak kena karena memakai blank_literals.
+        # Kini lintasan per baris melepas temuan yang HANYA ditopang
+        # `**`/`shell=` di dalam string/komentar
+        # (_cocok_shell_true_semu), dan lintasan sadar-impor memakai
+        # penilai yang sama atas argumennya. `shell=` bernilai truthy
+        # di luar string tetap menembak, begitu pula unpack `**`
+        # yang asli — termasuk bila string glob mendahuluinya di
+        # baris yang sama. Sisa batas yang diakui: baris yang
+        # seluruhnya literal string (mis. contoh kode di dalam
+        # string) masih bisa tertuduh — span cocoknya berawal di
+        # dalam string sehingga penilai tak melihat pembukanya.
         # Gaya impor buta (issue #2019): `from subprocess import
         # run` + `run(cmd, shell=True)` dan `import subprocess as
         # sp` + `sp.run(cmd, shell=True)` dulu lolos total karena
@@ -1324,6 +1336,88 @@ _SHELL_ARG_RE = re.compile(r"\bshell\s*=\s*" + _SHELL_TRUTHY)
 _SHELL_UNPACK_RE = re.compile(r"\*\*\s*(?:[A-Za-z_]|{)")
 
 
+def _blanko_literal_python(teks: str) -> str:
+    """Salinan [teks] dengan isi literal string Python dan komentar `#`
+    diblanko jadi spasi (issue #2025, residu #1996).
+
+    Dipakai menilai temuan shell_true: cabang `**` polanya menuduh
+    `**` di dalam argumen string (mis. glob `"**/*.kt"`) karena
+    lintasan per baris memindai baris mentah, sementara lintasan
+    multi-baris memakai blank_literals. blank_literals sendiri tak
+    cukup di sini: ia tak membblanko string kutip-tunggal Python
+    (`'**'`) dan komentar `#`, jadi penilai ini memindai sendiri.
+    String rangkap-tiga, escape `\\`, dan komentar `#` (sampai akhir
+    baris saja, agar argumen panggilan terbungkus multi-baris tetap
+    dinilai per baris) dikenali; apostrof tanpa penutup di baris yang
+    sama (mis. `don't` di komentar) dibiarkan sebagai kode. Tanda
+    kutip pembuka/penutup dipertahankan agar offset tetap 1:1.
+    """
+    keluar = list(teks)
+    n = len(teks)
+    i = 0
+    while i < n:
+        char = teks[i]
+        if char == "#":
+            akhir = teks.find("\n", i)
+            akhir = n if akhir < 0 else akhir
+            for k in range(i, akhir):
+                keluar[k] = " "
+            i = akhir
+            continue
+        if char in "\"'":
+            kutip = char
+            rangkap = teks.startswith(kutip * 3, i)
+            lebar_buka = 3 if rangkap else 1
+            isi_awal = i + lebar_buka
+            j = isi_awal
+            tutup = None
+            while j < n:
+                if teks[j] == "\\":
+                    j += 2
+                    continue
+                if rangkap:
+                    if teks.startswith(kutip * 3, j):
+                        tutup = j
+                        break
+                    j += 1
+                    continue
+                if teks[j] == kutip:
+                    tutup = j
+                    break
+                if teks[j] == "\n":
+                    break
+                j += 1
+            isi_akhir = tutup if tutup is not None else n
+            for k in range(isi_awal, isi_akhir):
+                keluar[k] = " "
+            i = (tutup + lebar_buka) if tutup is not None else n
+            continue
+        i += 1
+    return "".join(keluar)
+
+
+def _cocok_shell_true_semu(teks_cocok: str) -> bool:
+    """True bila temuan shell_true atas [teks_cocok] (span cocok pola
+    per baris) hanya ditopang isi literal string/komentar (issue
+    #2025, residu #1996): glob `"**/*.kt"` atau `"**"` sebagai
+    argumen, `shell=` di dalam string, atau `**` di komentar `#` —
+    bukan dict-unpacking dan bukan `shell=` yang asli.
+
+    Hanya cabang subprocess (`shell=`/`**`) yang dinilai: span-nya
+    diawali `subprocess.` — cabang lain (os.system, eval,
+    ProcessBuilder, ...) pemicunya konstruksi kode dan tak disentuh.
+    `shell=` bernilai truthy DI LUAR string tetap membenarkan temuan
+    (mis. `run(["**"], shell=True)`), begitu pula unpack `**` yang
+    asli — termasuk bila string glob mendahuluinya di baris yang sama.
+    """
+    if not teks_cocok.startswith("subprocess."):
+        return False
+    kosong = _blanko_literal_python(teks_cocok)
+    if _SHELL_ARG_RE.search(kosong):
+        return False
+    return "**" not in kosong
+
+
 def _callee_subprocess_terikat(teks_terblanko: str) -> list[str]:
     """Nama callee subprocess yang terikat lewat impor di berkas ini.
 
@@ -1416,6 +1510,14 @@ def _temuan_shell_alias(
             if tutup is None:
                 continue
             argumen = teks_terblanko[buka + 1 : tutup]
+            # Residu #1996 (issue #2025): blank_literals tak membblanko
+            # string kutip-tunggal Python (`'**x'`) dan komentar `#`,
+            # jadi `**` di dalam keduanya ikut tertuduh di sini —
+            # mis. `run(['**x'])` dan `run(cmd,  # **opts` yang
+            # terbungkus ke baris berikut. Blanko dulu dengan penilai
+            # yang sama seperti lintasan per baris; `shell=` truthy
+            # dan unpack `**` yang asli tetap terlihat sesudahnya.
+            argumen = _blanko_literal_python(argumen)
             if not _SHELL_UNPACK_RE.search(argumen) and not _SHELL_ARG_RE.search(argumen):
                 continue
             baris_ke = teks_terblanko.count("\n", 0, cocok.start()) + 1
@@ -1492,6 +1594,16 @@ def scan_text(
             if not match:
                 continue
             if rule.skip_in_strings and _in_string(line, match.start()):
+                continue
+            # Residu #1996 (issue #2025): cabang `**` aturan shell_true
+            # menuduh `**` di dalam literal string/komentar pada
+            # lintasan per baris — lintasan multi-baris tak kena karena
+            # memakai blank_literals. Temuan yang hanya ditopang isi
+            # string/komentar dilepas di sini; lintasan multi-baris
+            # dan sadar-impor tak perlu penjaga ini (mereka memakai
+            # teks terblanko — sadar-impor membblanko argumennya
+            # dengan penilai yang sama di _temuan_shell_alias).
+            if rule.rule_id == "shell_true" and _cocok_shell_true_semu(match.group(0)):
                 continue
             key = (relative_path, index + 1, rule.rule_id)
             if key in seen:
@@ -2457,6 +2569,21 @@ def run_self_test() -> int:
                 "subprocess.Popen(cmd, **kwargs)",  # audit-ignore: shell_true
                 "subprocess.run(cmd)",
                 "env = {**os.environ, 'A': '1'}",
+                # `**` di literal string/komentar (issue #2025,
+                # residu #1996): glob `"**/*.kt"`, `"**"` (kutip
+                # ganda maupun tunggal), dan `**` di komentar `#`
+                # dulu ikut tertuduh — kini wajib bersih semua.
+                # Dua baris terakhir wajib tetap menembak: shell=True
+                # yang asli (walau string glob mendahului) dan
+                # unpack `**opts` yang asli (walau string `"**"`
+                # mendahului di baris yang sama).
+                'subprocess.run(["rg", "--glob", "**/*.kt"])',
+                'subprocess.run(["echo", "**"])',
+                "subprocess.run(['echo', '**'])",
+                'subprocess.run(["echo", "**"], shell=False)',
+                "subprocess.run(cmd)  # komentar **opts",
+                'subprocess.run(["echo", "**"], shell=True)',  # audit-ignore: shell_true
+                'subprocess.run(["**"], **opts)',  # audit-ignore: shell_true
             ],
             "extra_shell_alias.py": [
                 # Gaya impor buta (issue #2019): `from subprocess
@@ -2485,6 +2612,16 @@ def run_self_test() -> int:
                 "sp.run(cmd)",
                 "jalankan(cmd)",
                 "check_output(cmd, shell=None)",
+                # `**` di literal string/komentar (issue #2025,
+                # residu #1996): string kutip-tunggal `'**x'` dan
+                # `**` di komentar `#` di dalam panggilan
+                # terbungkus dulu ikut tertuduh lintasan
+                # sadar-impor — kini wajib bersih semua (temuan
+                # panggilan terbungkus dipetakan ke baris awalnya,
+                # 19, bukan ke baris lanjutannya, 20).
+                "run(['**x'])",
+                "run(cmd,  # **opts",
+                "    shell=False)",
             ],
             "extra_shell_fp.py": [
                 # Penjaga positif palsu (issue #2019): TANPA impor
@@ -2709,11 +2846,14 @@ def run_self_test() -> int:
     # TrustManagerFactory sistem (baris 7) bersih.
     # Dict-unpacking (issue #1996): baris 26-28 extra.py (`**opts`,
     # dict literal, `**kwargs` di Popen) wajib ikut menembak.
+    # Glob/string `**` (issue #2025): baris 36-37 extra.py
+    # (shell=True asli dan unpack `**opts` asli yang didahului
+    # string glob) wajib ikut menembak.
     shell_os_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra.py"
-    } == {1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 15, 16, 17, 19, 20, 21, 22, 26, 27, 28}
+    } == {1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 15, 16, 17, 19, 20, 21, 22, 26, 27, 28, 36, 37}
     # Nilai falsy (issue #1814): baris 8-10 extra.py (nol, False,
     # string kosong) TIDAK boleh menembak shell_true; baris 14
     # (0x0, issue #1831) juga falsy dan ikut bersih; baris 18
@@ -2737,10 +2877,14 @@ def run_self_test() -> int:
     # Dict-unpacking (issue #1996): baris 29-30 extra.py (panggilan
     # polos tanpa `**`, gabung dict di luar panggilan subprocess)
     # juga TIDAK boleh menembak shell_true.
+    # `**` di literal string/komentar (issue #2025, residu #1996):
+    # baris 31-35 extra.py (glob `"**/*.kt"`, `"**"` kutip ganda
+    # maupun tunggal, `shell=False` + `"**"`, `**` di komentar `#`)
+    # juga TIDAK boleh menembak shell_true.
     shell_fp_clean = not any(
         item["rule_id"] == "shell_true"
         and (
-            (item["path"] == "extra.py" and int(item["line"]) in (23, 24, 25, 29, 30))
+            (item["path"] == "extra.py" and int(item["line"]) in (23, 24, 25, 29, 30, 31, 32, 33, 34, 35))
             or (item["path"] == "extra.kt" and int(item["line"]) == 17)
         )
         for item in findings
@@ -2758,8 +2902,16 @@ def run_self_test() -> int:
     # Penjaga positif palsu (issue #2019): TAK SATU PUN baris
     # extra_shell_fp.py boleh menembak — tanpa impor subprocess,
     # `run(`/`sp.run(`/`Popen(` adalah fungsi lain.
+    # `**` di literal string/komentar (issue #2025, residu #1996):
+    # baris 18-20 extra_shell_alias.py (string kutip-tunggal
+    # `'**x'`, `**` di komentar `#` dalam panggilan terbungkus)
+    # juga TIDAK boleh menembak shell_true.
     shell_alias_fp_clean = not any(
-        item["rule_id"] == "shell_true" and item["path"] == "extra_shell_fp.py"
+        item["rule_id"] == "shell_true"
+        and (
+            item["path"] == "extra_shell_fp.py"
+            or (item["path"] == "extra_shell_alias.py" and int(item["line"]) in (18, 19, 20))
+        )
         for item in findings
     )
     # Baca tak terbatas (issue #1717/#1782/#1984): baris 9-12 bentuk
