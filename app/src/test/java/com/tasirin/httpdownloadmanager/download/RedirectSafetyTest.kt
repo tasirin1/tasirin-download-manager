@@ -330,8 +330,11 @@ class RedirectSafetyTest {
             ),
             0
         )
+        // Bentuk penuh: Inet6Address.getHostAddress() di JDK
+        // mengembalikan 2001:db8:0:0:0:0:0:1 tanpa kompresi —
+        // URL bentuk penuh sah dan setara dengan 2001:db8::1.
         assertEquals(
-            "http://[2001:db8::1]/x",
+            "http://[2001:db8:0:0:0:0:0:1]/x",
             rewriteUrlHost(URL("http://example.com/x"), ipv6)
         )
     }
