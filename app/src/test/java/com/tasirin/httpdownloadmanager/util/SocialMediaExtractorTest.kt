@@ -1785,6 +1785,103 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `suffix PSL multi-penyewa baru - tenant berbeda tak saling melihat cookie (issue 2002)`() {
+        // Issue #2002: 23 entri PSL (Mozilla Public Suffix List versi
+        // 2026-12-08) hilang dari daftar kurasi — tenant penyerang di
+        // suffix yang sama bisa menanam Domain=.<suffix> lalu cookie
+        // itu terkirim ke tenant korban. Semua entri diverifikasi
+        // terhadap daftar resmi sebelum diperbaiki; `webflow.io`,
+        // `pantheonsite.io`, `bubbleapps.io`, dan `supabase.co`
+        // sebelumnya sudah tertutup cabang fail-closed ccTLD (#1900).
+        // Akhiran dua lapis: tenant berbeda = pemilik berbeda;
+        // subdomain satu tenant tetap berbagi cookie.
+        for (suffix in listOf(
+            "trycloudflare.com", "myshopify.com", "wixsite.com",
+            "webflow.io", "notion.site", "supabase.co", "hf.space",
+            "streamlit.app", "ngrok-free.app", "ngrok-free.dev",
+            "deno.dev", "azurestaticapps.net", "pantheonsite.io",
+            "bubbleapps.io", "square.site", "replit.app",
+            "cloudfunctions.net"
+        )) {
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+        }
+        // Skenario issue: penyerang di evil.trycloudflare.com menanam
+        // Domain=.trycloudflare.com — jar engine kini menolaknya di
+        // pintu masuk, dan cookie itu tak terlihat tenant korban.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.trycloudflare.com", ".trycloudflare.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.trycloudflare.com", "app.trycloudflare.com"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.trycloudflare.com", ".a.trycloudflare.com"))
+        // Wildcard tiga lapis (`*.run.app`, `*.replit.dev`,
+        // `*.azurecontainer.io`): lapis ketiga mana pun adalah akhiran;
+        // bentuk regional 4-label `<svc>.<region>.run.app` adalah
+        // domain teregistrasi sendiri, bukan dua label.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.run.app"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.replit.dev"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.azurecontainer.io"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("run.app"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("replit.dev"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.x.run.app", "b.x.run.app"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.x.run.app", "a.x.run.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "svc.region.run.app", "other.region.run.app"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.svc.region.run.app", "svc.region.run.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.replit.dev", "b.replit.dev"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.x.replit.dev", "a.x.replit.dev"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.x.azurecontainer.io", "b.x.azurecontainer.io"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.x.azurecontainer.io", "a.x.azurecontainer.io"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.x.run.app", ".x.run.app"))
+        // `a.replit.dev` sendiri adalah akhiran, jadi
+        // `www.a.replit.dev` adalah domain teregistrasi lain — bukan
+        // subdomain satu pemilik (analog s3.amazonaws.com vs bucket).
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "www.a.replit.dev", "a.replit.dev"))
+        // Wildcard empat lapis (`*.r.appspot.com`,
+        // `*.compute.herokuapp.com`): kode sebelumnya hanya punya
+        // `appspot.com` / `herokuapp.com`, sehingga `x.r.appspot.com`
+        // terpotong jadi `r.appspot.com` dan semua tenant versi
+        // regional berbagi satu domain teregistrasi.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.r.appspot.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.compute.herokuapp.com"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("r.appspot.com"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("compute.herokuapp.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.x.r.appspot.com", "b.x.r.appspot.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.x.r.appspot.com", "a.x.r.appspot.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.x.compute.herokuapp.com", "b.x.compute.herokuapp.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.x.compute.herokuapp.com", "a.x.compute.herokuapp.com"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.x.r.appspot.com", ".x.r.appspot.com"))
+        // Tiga lapis persis (`up.railway.app`): deployment berbeda di
+        // bawahnya adalah pemilik berbeda.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("up.railway.app"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.up.railway.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.up.railway.app", "b.up.railway.app"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.up.railway.app", "a.up.railway.app"))
+    }
+
+    @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
         // suffix host peminta — termasuk multi-level gaya RFC 6265.

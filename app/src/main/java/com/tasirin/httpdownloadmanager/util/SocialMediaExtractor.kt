@@ -446,6 +446,23 @@ object SocialMediaExtractor {
         if (labels.size == 3 && labels[1] == "ngrok" && labels[2] == "io" &&
             labels[0] in NGROK_REGIONS
         ) return true
+        // Akhiran tiga lapis wildcard (#2002): `<x>.run.app`,
+        // `<x>.replit.dev`, `<x>.azurecontainer.io` adalah akhiran
+        // publik (PSL `*.run.app`, `*.replit.dev`,
+        // `*.azurecontainer.io`); berbeda dengan ngrok.io, di sini
+        // SEMUA lapis ketiga adalah akhiran, bukan hanya region —
+        // jadi tidak dicek ke daftar region. Dasarnya sendiri
+        // (dua label) bukan akhiran.
+        if (labels.size == 3 &&
+            labels.takeLast(2).joinToString(".") in WILDCARD_THREE_LEVEL_BASES
+        ) return true
+        // Akhiran empat lapis wildcard (#2002): `<x>.r.appspot.com`
+        // dan `<x>.compute.herokuapp.com` adalah akhiran publik (PSL
+        // `*.r.appspot.com`, `*.compute.herokuapp.com`); dasar tiga
+        // lapisnya sendiri bukan akhiran.
+        if (labels.size == 4 &&
+            labels.takeLast(3).joinToString(".") in FOUR_LEVEL_SUFFIX_BASES
+        ) return true
         // Fail-closed (#1900): dua label di bawah ccTLD yang tak dikenal
         // (co.th, com.sg, ...) diperlakukan sebagai akhiran publik.
         if (labels.size == 2 && labels.last().length == 2 &&
@@ -561,7 +578,21 @@ object SocialMediaExtractor {
         // teregistrasi yang sama. Tunnel ngrok regional
         // (`<id>.<region>.ngrok.io`) juga tiga lapis dan ditangani
         // pola yang sama (`THREE_LEVEL_SUFFIX_BASES`).
-        "workers.dev", "duckdns.org", "ngrok.io", "repl.co"
+        "workers.dev", "duckdns.org", "ngrok.io", "repl.co",
+        // Akhiran multi-penyewa dari Mozilla Public Suffix List
+        // (#2002, diverifikasi terhadap daftar resmi versi
+        // 2026-12-08): tunnel/SaaS/PaaS — tiap subdomain langsung
+        // adalah tenant berbeda, jadi domain teregistrasinya tiga
+        // label. `webflow.io`, `pantheonsite.io`, `bubbleapps.io`,
+        // dan `supabase.co` sebelumnya sudah tertutup cabang
+        // fail-closed ccTLD (#1900), tetapi dientri eksplisit di sini
+        // supaya ketergantungan pada PSL-nya terlihat.
+        "trycloudflare.com", "myshopify.com", "wixsite.com",
+        "webflow.io", "notion.site", "supabase.co", "hf.space",
+        "streamlit.app", "ngrok-free.app", "ngrok-free.dev",
+        "deno.dev", "azurestaticapps.net", "pantheonsite.io",
+        "bubbleapps.io", "square.site", "replit.app",
+        "cloudfunctions.net"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
@@ -570,7 +601,12 @@ object SocialMediaExtractor {
      *  adalah EMPAT label. Dipisah dari daftar dua lapis karena
      *  `registrableDomainOf` menghitung dari dua label terakhir. */
     private val THREE_LEVEL_PUBLIC_SUFFIXES = setOf(
-        "s3.amazonaws.com"
+        "s3.amazonaws.com",
+        // Akhiran tiga lapis multi-penyewa (#2002): `up.railway.app`
+        // adalah entri persis PSL (bukan wildcard) — tiap deployment
+        // di bawahnya tenant berbeda, jadi domain teregistrasinya
+        // empat label.
+        "up.railway.app"
     )
 
     /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):
@@ -583,6 +619,26 @@ object SocialMediaExtractor {
      *  label (lihat `registrableDomainOf`). */
     private val THREE_LEVEL_SUFFIX_BASES = setOf(
         "elasticbeanstalk.com", "ngrok.io"
+    )
+
+    /** Dasar dua lapis yang akhiran publiknya tiga lapis lewat wildcard
+     *  PSL (#2002): `*.run.app`, `*.replit.dev`, `*.azurecontainer.io`
+     *  — SEMUA lapis ketiga di bawah dasar ini adalah akhiran publik,
+     *  bukan hanya region seperti ngrok.io/elasticbeanstalk.com;
+     *  domain teregistrasi di bawahnya empat label. Dasarnya sendiri
+     *  (`run.app`, `replit.dev`, `azurecontainer.io`) BUKAN akhiran. */
+    private val WILDCARD_THREE_LEVEL_BASES = setOf(
+        "run.app", "replit.dev", "azurecontainer.io"
+    )
+
+    /** Dasar tiga lapis yang akhiran publiknya empat lapis lewat
+     *  wildcard PSL (#2002): `*.r.appspot.com`,
+     *  `*.compute.herokuapp.com` — domain teregistrasi di bawahnya
+     *  lima label. Dasarnya sendiri (`r.appspot.com`,
+     *  `compute.herokuapp.com`) BUKAN akhiran: domain teregistrasi
+     *  di bawah appspot.com / herokuapp.com. */
+    private val FOUR_LEVEL_SUFFIX_BASES = setOf(
+        "r.appspot.com", "compute.herokuapp.com"
     )
 
     /** Akhiran publik EMPAT lapis yang multi-penyewa (#1872):
@@ -606,7 +662,11 @@ object SocialMediaExtractor {
      *  keempat — dan RDS enam label), atau empat bila dua label
      *  terakhirnya dasar akhiran tiga lapis berpola
      *  (`<region>.elasticbeanstalk.com`, `<region>.ngrok.io` — #1961;
-     *  tunnel ngrok global tiga label, lihat badan fungsi).
+     *  tunnel ngrok global tiga label, lihat badan fungsi) atau dasar
+     *  wildcard (`run.app`, `replit.dev`, `azurecontainer.io` —
+     *  #2002), atau lima bila tiga label terakhirnya dasar akhiran
+     *  empat lapis wildcard (`r.appspot.com`,
+     *  `compute.herokuapp.com` — #2002).
      *  Fail-closed (#1900): di bawah ccTLD (label terakhir
      *  dua huruf), dua label terakhir yang TAK dikenal diperlakukan
      *  sebagai akhiran publik sehingga domain teregistrasinya tiga
@@ -668,15 +728,28 @@ object SocialMediaExtractor {
                 return labels.takeLast(5).joinToString(".")
             }
         }
+        // Akhiran empat lapis wildcard (#2002): di bawah dasar tiga
+        // lapis (`r.appspot.com` / `compute.herokuapp.com`) tiap lapis
+        // keempat adalah akhiran publik, jadi domain teregistrasinya
+        // lima label. Dicek SEBELUM cabang dasar tiga lapis / dua
+        // lapis: `appspot.com` dan `herokuapp.com` sendiri ada di
+        // daftar dua lapis, dan tanpa urutan ini `a.x.r.appspot.com`
+        // terpotong jadi `r.appspot.com`.
+        if (last3 in FOUR_LEVEL_SUFFIX_BASES) {
+            return labels.takeLast(5).joinToString(".")
+        }
         // Akhiran tiga lapis berpola (#1961): di bawah dasar ini
         // (`<region>.` elasticbeanstalk.com / ngrok.io) tiap region
         // adalah akhiran publik, jadi domain teregistrasinya empat
         // label — bukan tiga seperti entri dua lapis biasa. Aturan ini
         // benar untuk kedua bentuk ngrok.io regional; tunnel global
         // ditangani pengecualian di dalam (lapis ketiganya nama tunnel,
-        // bukan region).
+        // bukan region). Pola yang sama berlaku untuk dasar wildcard
+        // #2002 (`run.app` / `replit.dev` / `azurecontainer.io`):
+        // tiap lapis ketiga adalah akhiran, jadi domain
+        // teregistrasinya juga empat label.
         val last2 = labels.takeLast(2).joinToString(".")
-        if (last2 in THREE_LEVEL_SUFFIX_BASES) {
+        if (last2 in THREE_LEVEL_SUFFIX_BASES || last2 in WILDCARD_THREE_LEVEL_BASES) {
             // ngrok.io: hanya tunnel regional yang empat label —
             // label ketiganya harus region ngrok; tunnel global
             // (`www.a.ngrok.io`) lapis ketiganya nama tunnel sehingga
