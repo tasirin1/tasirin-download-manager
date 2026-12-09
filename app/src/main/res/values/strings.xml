@@ -200,6 +200,7 @@
     <string name="settings_pin_hint">PIN — leave empty to keep current; a new PIN needs at least 6 characters</string>
     <string name="settings_pin_too_short">PIN too short — use at least 6 characters; other settings were saved</string>
     <string name="settings_pin_save_failed">Failed to save PIN — storage may be full. PIN unchanged; other settings were saved</string>
+    <string name="settings_folders_not_saved">Some folders were not saved — fix them and save again; other settings were saved</string>
     <string name="settings_pin_remove_failed">Failed to remove PIN — storage may be full. PIN unchanged.</string>
     <string name="settings_pin_remove">Remove PIN</string>
     <string name="pause_all">Pause all</string>

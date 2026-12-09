@@ -102,6 +102,13 @@ class SettingsActivity : AppCompatActivity() {
     // (batal datang lebih dulu dari hop IO).
     private var mainOfferFeedback: VolumePaths.FolderSaveFeedback? = null
     private var mainOfferCancelled = false
+    // #2031: penanda path utama gagal tersimpan — applyStoragePathRaw
+    // menaikkannya bila normalisasi path utama gagal (tak sah, atau
+    // ditawari izin karena volume sekunder tanpa "All files access"),
+    // supaya toast akhir saveSettings tak menutupinya dengan
+    // "Settings saved". Direset tiap Simpan seperti dua penanda di
+    // atas; hanya applyStoragePathRaw yang menaikkannya.
+    private var mainPathSaveFailed = false
     private var updatingStorageInput = false
 
     // Referensi spinner + kolom User-Agent untuk penyegaran
@@ -2061,6 +2068,7 @@ class SettingsActivity : AppCompatActivity() {
             // baris Simpan baru yang tak terkait.
             mainOfferFeedback = null
             mainOfferCancelled = false
+            mainPathSaveFailed = false
             val mainOffered = applyStoragePathRaw(
                 findViewById<EditText>(R.id.input_storage_path).text?.toString()?.trim().orEmpty()
             )
@@ -2352,6 +2360,17 @@ class SettingsActivity : AppCompatActivity() {
             // #1930 (residu #1907): toast akhir sesudah hop IO (hash
             // PIN, stop/restart server) — lewati bila activity sudah
             // finishing; pref/port/PIN sudah tersimpan di atas.
+            // #2031: folder yang gagal tersimpan (Extra/Galeri/path
+            // utama) dulu tetap ditutup toast "Settings saved" —
+            // pengguna mengira semua tersimpan, padahal foldernya
+            // tidak tersimpan sama sekali. Kini kegagalan folder
+            // menggantikan toast sukses di rantai akhir, seperti
+            // port (#547) dan PIN (#2017): baris tak-sah sudah
+            // ditandai + disebut toast-nya sendiri di blok folder,
+            // dan tawaran izin sudah tampil lewat dialog — toast
+            // akhir tinggal menegaskan foldernya belum tersimpan,
+            // tanpa menutupi kegagalan itu.
+            val foldersNotSaved = extraInvalid || galleryInvalid || mainPathSaveFailed
             if (!isFinishing && !isDestroyed) {
                 if (portInvalid) {
                     Toast.makeText(this, R.string.settings_port_invalid, Toast.LENGTH_LONG).show()
@@ -2359,6 +2378,8 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.makeText(this, R.string.settings_pin_too_short, Toast.LENGTH_LONG).show()
                 } else if (pinSaveFailed) {
                     Toast.makeText(this, R.string.settings_pin_save_failed, Toast.LENGTH_LONG).show()
+                } else if (foldersNotSaved) {
+                    Toast.makeText(this, R.string.settings_folders_not_saved, Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show()
                 }
@@ -2578,6 +2599,11 @@ class SettingsActivity : AppCompatActivity() {
             normalizeFolderPaths(listOf(raw), createMissing = true, fullAccess = fullAccess).paths?.firstOrNull()
         }
         if (normalized == null) {
+            // #2031: path utama gagal tersimpan — naikkan penanda
+            // supaya toast akhir tak mengklaim "Settings saved"
+            // (berlaku untuk kedua cabang di bawah: ditawari izin
+            // maupun toast tak-sah generik).
+            mainPathSaveFailed = true
             // #1849: sama seperti Simpan — path utama di volume sekunder
             // yang gagal tanpa "All files access" ditawari izinnya dulu.
             // #1930 (residu #1907): dialog/Toast sesudah hop IO —

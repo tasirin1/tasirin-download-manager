@@ -56,6 +56,14 @@ import org.junit.Test
  * tetap ditawarkan untuk folder yang memang ada tapi tak terlihat);
  * Extra tak berubah karena mkdirs sesudah izin memang memperbaiki
  * folder Extra yang hilang.
+ *
+ * Issue #2031: baris/path yang gagal tersimpan dulu tetap ditutup
+ * toast akhir "Settings saved" — rantai toast akhir hanya mengenal
+ * portInvalid/pinTooShort/pinSaveFailed, padahal toast invalid dan
+ * dialog izin folder sudah tampil lebih dulu. Kini kegagalan folder
+ * mana pun (Extra/Galeri/path utama, termasuk yang hanya ditawari
+ * izin) menggantikan toast sukses dengan pesan gagalnya sendiri,
+ * seperti port (#547) dan PIN (#2017).
  */
 class FolderSaveFeedbackTest {
 
@@ -313,5 +321,36 @@ class FolderSaveFeedbackTest {
         assertTrue(body.contains("mainOfferFeedback = feedback"))
         assertTrue(body.contains("mainOffered && mainOfferCancelled"))
         assertTrue(body.contains("markCancelledPermissionRows(feedback)"))
+    }
+
+    @Test
+    fun `toast akhir menyebut folder gagal bukan Settings saved`() {
+        // Issue #2031: rantai toast akhir dulu hanya mengenal
+        // portInvalid/pinTooShort/pinSaveFailed — folder Extra/
+        // Galeri yang gagal (termasuk yang hanya ditawari izin)
+        // tetap ditutup "Settings saved". Kini ada cabang folder
+        // sebelum toast sukses, dan cabang itu mendahului
+        // settings_saved di badan saveSettings.
+        val body = functionBody(settingsSource(), "private suspend fun saveSettings")
+        assertTrue(body.contains("val foldersNotSaved = extraInvalid || galleryInvalid || mainPathSaveFailed"))
+        assertTrue(body.contains("settings_folders_not_saved"))
+        assertTrue(body.contains("else if (foldersNotSaved)"))
+        val foldersBranch = body.indexOf("settings_folders_not_saved")
+        val savedBranch = body.indexOf("R.string.settings_saved")
+        assertTrue(foldersBranch >= 0 && savedBranch >= 0 && foldersBranch < savedBranch)
+    }
+
+    @Test
+    fun `path utama yang gagal menaikkan penanda gagal simpan folder`() {
+        // Issue #2031: applyStoragePathRaw mengembalikan false untuk
+        // path tak-sah non-izin maupun yang tersimpan — tanpa penanda,
+        // saveSettings tak bisa membedakan "path utama gagal" dari
+        // "tak diedit". Kini cabang gagalnya menaikkan
+        // mainPathSaveFailed, dan saveSettings meresetnya tiap Simpan.
+        val mainBody = functionBody(settingsSource(), "private suspend fun applyStoragePathRaw")
+        assertTrue(mainBody.contains("mainPathSaveFailed = true"))
+        val saveBody = functionBody(settingsSource(), "private suspend fun saveSettings")
+        assertTrue(saveBody.contains("mainPathSaveFailed = false"))
+        assertTrue(saveBody.contains("mainPathSaveFailed"))
     }
 }
