@@ -32,7 +32,9 @@ class LoadedQueueSanitizeTest {
             item("ok3", "https://example.com/b.zip", state = DownloadState.COMPLETED, mirrors = emptyList())
         )
         val result = sanitizeLoadedQueue(loaded)
-        assertEquals(5, result.dropped)
+        // 6 dibuang: loop1 (127.0.0.1), meta (169.254.169.254), num (2130706433
+        // = 127.0.0.1), v6 ([::1]), local (localhost), zero (http://0/ = 0.0.0.0).
+        assertEquals(6, result.dropped)
         assertEquals(listOf("ok1", "ok2", "ok3"), result.items.map { it.id })
     }
 
