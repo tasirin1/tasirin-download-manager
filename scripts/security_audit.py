@@ -152,7 +152,18 @@ RULES = [
         # lewat flags bawaan Rule). Konstanta huruf besar pun sudah
         # tertangkap pola lama bila mengandung alternasi lama
         # (`serverSessionSecret` sudah menembak lewat `Secret`).
-        r"\bLog\.[vdiew]\s*\([^;\n]*(?:token|pin|password|secret|credential|session|auth|api[-_]?key)",
+        # Batas kata (issue #1977): alternasi tanpa batas menuduh
+        # substring — `author`/`authority` (auth+o), `mapping`/
+        # `shipping` (pin+g), `secretary`, `tokenize`. Kini diikuti
+        # lookahead batas kata: huruf besar/digit/`_`/`=` (batas
+        # camelCase, snake_case, dan `auth=`), jamak-`s` yang tak
+        # diikuti huruf (`credentials`/`tokens` tetap menembak),
+        # atau karakter bukan kata. Lookahead ditulis case-sensitive
+        # `(?-i:...)` karena Rule dikompilasi IGNORECASE — tanpa itu
+        # `[A-Z]` ikut cocok huruf kecil dan penyempitan jadi no-op
+        # (dibuktikan probe: saran mentah issue tetap menembak
+        # semua substring palsu di bawah IGNORECASE).
+        r"\bLog\.[vdiew]\s*\([^;\n]*(?:token|pin|password|secret|credential|session|auth|api[-_]?key)(?=(?-i:[A-Z0-9_=])|(?-i:s(?![A-Za-z]))|[^A-Za-z0-9_])",
         frozenset({"kotlin", "java"}),
         multiline=True,
     ),
@@ -1411,6 +1422,12 @@ def run_self_test() -> int:
             # (`serverSessionSecret`) sudah tertangkap pola lama lewat
             # `Secret` (case-insensitive) dan wajib tetap menembak;
             # Log polos tanpa pengenal sensitif (baris 7) wajib bersih.
+            # Substring palsu (issue #1977): `author`/`authority`
+            # (baris 8-9), `mapping`/`shipping` (10-11), `secretary`
+            # (12), `tokenize` (13) dan `"author=" + authorName`
+            # (14) dulu ikut tertuduh — kini WAJIB bersih. Batas kata
+            # yang dijaga: `pinCode` camelCase (15), `credentials`
+            # jamak (16) dan `pin_code` snake_case (17) WAJIB menembak.
             "class SensLog {",
             "    fun a(session: String) = Log.d(\"x\", session)",
             "    fun b(authHeader: String) = Log.d(\"x\", \"auth=\" + authHeader)",
@@ -1418,6 +1435,16 @@ def run_self_test() -> int:
             "    fun d(api_key: String) = Log.d(\"x\", api_key)",
             "    fun e() = Log.d(\"x\", StoragePrefs.serverSessionSecret(ctx))",
             "    fun f() = Log.d(\"x\", \"mulai unduhan baru\")",
+            "    fun g(author: String) = Log.d(\"x\", author)",
+            "    fun h(authority: String) = Log.d(\"x\", authority)",
+            "    fun i(mapping: String) = Log.d(\"x\", mapping)",
+            "    fun j(shipping: String) = Log.d(\"x\", shipping)",
+            "    fun k(secretary: String) = Log.d(\"x\", secretary)",
+            "    fun l(tokenize: String) = Log.d(\"x\", tokenize)",
+            "    fun m(authorName: String) = Log.d(\"x\", \"author=\" + authorName)",
+            "    fun n(pinCode: String) = Log.d(\"x\", pinCode)",
+            "    fun o(credentials: String) = Log.d(\"x\", credentials)",
+            "    fun p(pin_code: String) = Log.d(\"x\", pin_code)",
             "}",
         ],
         Path("sample_webview_file.kt"): [
@@ -2201,12 +2228,17 @@ def run_self_test() -> int:
         for item in findings
     )
     # Pengenal session/auth (issue #1939): baris 2-6 sampel wajib
-    # menembak, baris 7 (Log polos) wajib bersih.
+    # menembak, baris 7 (Log polos) wajib bersih. Substring palsu
+    # (issue #1977): baris 8-14 wajib bersih, sedangkan batas kata
+    # yang dijaga di baris 15-17 wajib menembak — asersi himpunan
+    # eksak ini mengunci keduanya sekaligus (baris bersih mana pun
+    # yang menembak, atau baris jaga mana pun yang lolos,
+    # menggagalkan self-test).
     senslog_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "sensitive_log" and item["path"] == "sample_senslog.kt"
-    } == {2, 3, 4, 5, 6}
+    } == {2, 3, 4, 5, 6, 15, 16, 17}
     # Setelan file-access WebView (issue #1940): baris 2-6 sampel
     # wajib menembak (tiga properti + dua setter Java); baris 7-8
     # (= false eksplisit) wajib bersih; baris 9 (nilai terbungkus)
