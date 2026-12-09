@@ -27,6 +27,49 @@ class AddAdmissionTest {
     }
 
     @Test
+    fun `varian url ekuivalen ditolak duplikat`() {
+        val items = listOf(item("a", url, DownloadState.PENDING))
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "HTTPS://EXAMPLE.COM/file.mp4"))
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com/file.mp4/"))
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com:443/file.mp4"))
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com/file.mp4#bab"))
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com:443/file.mp4/#bab"))
+    }
+
+    @Test
+    fun `varian url yang benar-benar beda resource tidak ditolak`() {
+        val items = listOf(item("a", url, DownloadState.PENDING))
+        // Query berbeda (mis. token tanda tangan lain) dan path beda
+        // huruf-besar adalah resource berbeda — jangan digabung.
+        assertNull(checkAddAdmission(items, "https://example.com/file.mp4?token=zzz"))
+        assertNull(checkAddAdmission(items, "https://example.com/File.mp4"))
+        assertNull(checkAddAdmission(items, "https://example.com:8443/file.mp4"))
+    }
+
+    @Test
+    fun `url sosial asal item yang sudah terekstraksi ditolak duplikat`() {
+        val cdn = "https://rr1.googlevideo.com/videoplayback?expire=123"
+        val sosial = "https://www.youtube.com/watch?v=abc123"
+        val items = listOf(item("a", cdn, DownloadState.DOWNLOADING))
+        val asal = mapOf("a" to sosial)
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, sosial, originalUrls = asal))
+        // URL CDN-nya sendiri tetap tertangkap lewat perbandingan biasa.
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, cdn, originalUrls = asal))
+        // Item yang sudah selesai boleh ditambah lagi walau URL asalnya tercatat.
+        val selesai = listOf(item("a", cdn, DownloadState.COMPLETED))
+        assertNull(checkAddAdmission(selesai, sosial, originalUrls = asal))
+    }
+
+    @Test
+    fun `penerus monitor dikecualikan dari dedup lewat url asal juga`() {
+        val sosial = "https://www.youtube.com/watch?v=abc123"
+        val items = listOf(item("lama", "https://rr1.googlevideo.com/x", DownloadState.PENDING))
+        assertNull(
+            checkAddAdmission(items, sosial, replacesItemId = "lama", originalUrls = mapOf("lama" to sosial))
+        )
+    }
+
+    @Test
     fun `url sama yang sedang diunduh atau dijeda ditolak duplikat`() {
         assertEquals(
             AddRejection.DUPLICATE,

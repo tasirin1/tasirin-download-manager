@@ -657,7 +657,7 @@ class DownloadEngine(appContext: Context) {
             // Dedup + cap antrean (issue #1960): dinilai terhadap daftar
             // terkini di dalam kunci agar dua penambahan bersamaan tak
             // lolos berdua (pola #274 yang sama dengan nama unik di bawah).
-            rejection = checkAddAdmission(cur, cleanUrl, replacesItemId)
+            rejection = checkAddAdmission(cur, cleanUrl, replacesItemId, originalUrls = originalSocialUrls)
             if (rejection != null) return@updateTransformed cur
             // Nama dipakai sebagai kunci file partial (.part): dua item bernama
             // sama (mis. fallback timestamp sedetik yang sama) akan menulis file
