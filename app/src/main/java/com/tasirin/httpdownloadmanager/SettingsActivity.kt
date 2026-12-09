@@ -1786,6 +1786,23 @@ class SettingsActivity : AppCompatActivity() {
      * atau query gagal), pakai dialog diagnostik lama. Validasi akhir
      * tetap di Simpan.
      */
+    /** Toast penolakan pemilih folder yang menyebut sebabnya (issue
+     *  #1971): sebab dinilai lewat
+     *  [ServerSecurity.userFolderRejectionReason] atas path yang sama
+     *  dengan cek admission, supaya pesan dan keputusan tak pernah
+     *  berpisah. Akar volume tanpa akses penuh tetap memakai
+     *  `storage_pick_subfolder` — hanya sebab itu yang memang dijawab
+     *  "pilih subfolder". */
+    private fun showPickerRejectionToast(path: String?, fullAccess: Boolean) {
+        val resId = when (ServerSecurity.userFolderRejectionReason(path.orEmpty(), fullAccess)) {
+            ServerSecurity.UserFolderRejection.ANDROID_FOLDER -> R.string.storage_pick_android
+            ServerSecurity.UserFolderRejection.OUTSIDE_STORAGE -> R.string.storage_pick_outside_storage
+            ServerSecurity.UserFolderRejection.UNREADABLE -> R.string.storage_pick_unreadable
+            else -> R.string.storage_pick_subfolder
+        }
+        Toast.makeText(this, resId, Toast.LENGTH_LONG).show()
+    }
+
     private fun onExtraFolderPicked(uri: Uri?) {
         val input = pendingExtraFolderInput
         pendingExtraFolderInput = null
@@ -1801,7 +1818,7 @@ class SettingsActivity : AppCompatActivity() {
         // penilaian kanonik penuh (canonicalPath) ada di blok IO di
         // bawah, sejalan dengan Simpan (normalizeFolderPaths).
         if (path == null || !ServerSecurity.isUserFolderPathAllowed(VolumePaths.normalizeLexically(path), fullAccess)) {
-            Toast.makeText(this, R.string.storage_pick_subfolder, Toast.LENGTH_LONG).show()
+            showPickerRejectionToast(path?.let { VolumePaths.normalizeLexically(it) }, fullAccess)
             return
         }
         lifecycleScope.launch {
@@ -1851,7 +1868,7 @@ class SettingsActivity : AppCompatActivity() {
             // finishing melempar BadTokenException.
             if (isFinishing || isDestroyed) return@launch
             if (!resolved.admitted) {
-                Toast.makeText(this@SettingsActivity, R.string.storage_pick_subfolder, Toast.LENGTH_LONG).show()
+                showPickerRejectionToast(resolved.path, fullAccess)
                 return@launch
             }
             if (!resolved.isDir) {

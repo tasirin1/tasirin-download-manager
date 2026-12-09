@@ -129,6 +129,9 @@
     <string name="storage_volume_external">External storage (%1$s)</string>
     <string name="storage_volume_free">%1$s free</string>
     <string name="storage_pick_subfolder">Choose a subfolder inside the volume, not the volume itself</string>
+    <string name="storage_pick_android">The Android folder and its subfolders can\'t be used. Choose a folder outside Android.</string>
+    <string name="storage_pick_outside_storage">Choose a folder inside shared storage, not outside it.</string>
+    <string name="storage_pick_unreadable">Couldn\'t read the picked folder. Try picking it again.</string>
     <string name="storage_text_folder_hint">Folder path (e.g. /sdcard/Download)</string>
     <string name="storage_hint_all_files">&quot;All files access&quot; is only needed for the remote File Manager. Downloads &amp; gallery work without it.</string>
     <string name="storage_pick_needs_all_files">The app can\'t see this folder yet. Grant &quot;All files access&quot; in system settings, then try again.</string>

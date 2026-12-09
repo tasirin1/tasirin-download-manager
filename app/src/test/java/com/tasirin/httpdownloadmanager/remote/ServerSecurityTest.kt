@@ -395,6 +395,105 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun userFolderRejectionReason_menyebutSebab_issue1971() {
+        // Lolos admission -> tanpa sebab.
+        assertNull(ServerSecurity.userFolderRejectionReason("/storage/emulated/0/Download"))
+        assertNull(ServerSecurity.userFolderRejectionReason("/storage/1234-ABCD/Movies"))
+        assertNull(ServerSecurity.userFolderRejectionReason("/storage/emulated/0", true))
+        assertNull(ServerSecurity.userFolderRejectionReason("/storage/1234-ABCD", true))
+        // Akar volume tanpa akses penuh -> "pilih subfolder" (pesan lama, benar di sini).
+        assertEquals(
+            ServerSecurity.UserFolderRejection.VOLUME_ROOT,
+            ServerSecurity.userFolderRejectionReason("/storage/emulated/0")
+        )
+        assertEquals(
+            ServerSecurity.UserFolderRejection.VOLUME_ROOT,
+            ServerSecurity.userFolderRejectionReason("/storage/1234-ABCD")
+        )
+        assertEquals(
+            ServerSecurity.UserFolderRejection.VOLUME_ROOT,
+            ServerSecurity.userFolderRejectionReason("/storage")
+        )
+        assertEquals(
+            ServerSecurity.UserFolderRejection.VOLUME_ROOT,
+            ServerSecurity.userFolderRejectionReason("/storage/emulated")
+        )
+        // Skenario harfiah issue: primary:Android/data -> Android, bukan "pilih subfolder".
+        assertEquals(
+            ServerSecurity.UserFolderRejection.ANDROID_FOLDER,
+            ServerSecurity.userFolderRejectionReason("/storage/emulated/0/Android/data")
+        )
+        assertEquals(
+            ServerSecurity.UserFolderRejection.ANDROID_FOLDER,
+            ServerSecurity.userFolderRejectionReason("/storage/emulated/0/Android")
+        )
+        assertEquals(
+            ServerSecurity.UserFolderRejection.ANDROID_FOLDER,
+            ServerSecurity.userFolderRejectionReason("/storage/1234-ABCD/Android/obb")
+        )
+        // Android tetap ditolak walau akses penuh ada.
+        assertEquals(
+            ServerSecurity.UserFolderRejection.ANDROID_FOLDER,
+            ServerSecurity.userFolderRejectionReason("/storage/emulated/0/Android/data", true)
+        )
+        // Di luar penyimpanan bersama.
+        assertEquals(
+            ServerSecurity.UserFolderRejection.OUTSIDE_STORAGE,
+            ServerSecurity.userFolderRejectionReason("/")
+        )
+        assertEquals(
+            ServerSecurity.UserFolderRejection.OUTSIDE_STORAGE,
+            ServerSecurity.userFolderRejectionReason("/data/data/com.example")
+        )
+        assertEquals(
+            ServerSecurity.UserFolderRejection.OUTSIDE_STORAGE,
+            ServerSecurity.userFolderRejectionReason("/system")
+        )
+        // Path kosong/tak terbaca.
+        assertEquals(
+            ServerSecurity.UserFolderRejection.UNREADABLE,
+            ServerSecurity.userFolderRejectionReason("")
+        )
+        assertEquals(
+            ServerSecurity.UserFolderRejection.UNREADABLE,
+            ServerSecurity.userFolderRejectionReason("   ")
+        )
+        // Sebab non-null tepat bila admission menolak (satu sumber kebenaran):
+        // pesan dan keputusan tak boleh berpisah di path mana pun.
+        val cases = listOf(
+            "/storage/emulated/0/Download" to false,
+            "/storage/emulated/0/Download/Video" to false,
+            "/storage/emulated/0/DCIM/Camera" to false,
+            "/storage/1234-ABCD/Movies" to false,
+            "/storage/1234-ABCD/Movies/Action" to false,
+            "/" to false,
+            "/data" to false,
+            "/data/data/com.example" to false,
+            "/system" to false,
+            "" to false,
+            "   " to false,
+            "/storage" to false,
+            "/storage/emulated" to false,
+            "/storage/emulated/0" to false,
+            "/storage/emulated/0" to true,
+            "/storage/1234-ABCD" to false,
+            "/storage/1234-ABCD" to true,
+            "/storage/emulated/0/Android" to false,
+            "/storage/emulated/0/Android/data" to false,
+            "/storage/emulated/0/Android/data/com.example" to true,
+            "/storage/1234-ABCD/Android/obb" to false,
+            "/storage/emulated/0/android" to false
+        )
+        for ((path, full) in cases) {
+            assertEquals(
+                "alasan vs admission berpisah untuk '$path' (fullAccess=$full)",
+                ServerSecurity.isUserFolderPathAllowed(path, full),
+                ServerSecurity.userFolderRejectionReason(path, full) == null
+            )
+        }
+    }
+
+    @Test
     fun isUserFolderPathAllowed_segmenDotDotMenipuCekTekstual_issue1905() {
         // Cek ini murni tekstual atas parameter bernama canonicalPath:
         // path mentah ber-".." lolos (segmen pertama Download), padahal

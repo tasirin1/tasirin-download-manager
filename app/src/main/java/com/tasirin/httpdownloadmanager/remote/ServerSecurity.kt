@@ -498,6 +498,53 @@ object ServerSecurity {
         return first.isNotEmpty() && first != "Android"
     }
 
+    /** Alasan penolakan folder pilihan pengguna (issue #1971): satu
+     *  string toast `storage_pick_subfolder` ("pilih subfolder") dipakai
+     *  untuk SEMUA penolakan admission — termasuk subtree `Android/`
+     *  dan path di luar `/storage` — sehingga pengguna menuruti saran
+     *  (pilih subfolder di bawah `Android/`) dan tetap ditolak dengan
+     *  pesan yang sama. Klasifikasi ini meniru cabang
+     *  [isUserFolderPathAllowed] supaya pesan dan keputusan tak pernah
+     *  berpisah: null berarti lolos, non-null berarti ditolak dengan
+     *  sebab itu. Murni agar bisa di-unit-test. */
+    enum class UserFolderRejection {
+        /** Akar volume utuh tanpa akses penuh (`/storage/emulated/0`,
+         *  `/storage/<uuid>`, `/storage`, `/storage/emulated`) —
+         *  satu-satunya sebab yang memang dijawab "pilih subfolder". */
+        VOLUME_ROOT,
+        /** Subtree `Android/` — data privat aplikasi lain, ditolak
+         *  apa pun izinnya. */
+        ANDROID_FOLDER,
+        /** Di luar penyimpanan bersama (`/`, `/data`, `/system`, ...). */
+        OUTSIDE_STORAGE,
+        /** Path kosong/tak terbaca (tree ID tak bisa diubah ke path). */
+        UNREADABLE
+    }
+
+    fun userFolderRejectionReason(canonicalPath: String, fullAccess: Boolean = false): UserFolderRejection? {
+        if (isUserFolderPathAllowed(canonicalPath, fullAccess)) return null
+        val p = canonicalPath.trim()
+        if (p.isEmpty()) return UserFolderRejection.UNREADABLE
+        // Induk penyimpanan bersama — belum masuk volume mana pun.
+        if (p == "/storage" || p == "/storage/emulated") return UserFolderRejection.VOLUME_ROOT
+        // Akar primer: segmen pertama di bawahnya menentukan sebab.
+        val primary = "/storage/emulated/0/"
+        if (p.startsWith(primary)) {
+            val first = p.removePrefix(primary).substringBefore('/')
+            return if (first == "Android") UserFolderRejection.ANDROID_FOLDER
+                else UserFolderRejection.VOLUME_ROOT
+        }
+        if (!p.startsWith("/storage/")) return UserFolderRejection.OUTSIDE_STORAGE
+        val parts = p.removePrefix("/storage/").split('/')
+        // Kurang dari dua segmen: akar volume sekunder utuh.
+        if (parts.size < 2) return UserFolderRejection.VOLUME_ROOT
+        val volume = parts[0]
+        if (volume.isEmpty() || volume == "emulated") return UserFolderRejection.VOLUME_ROOT
+        val first = parts[1]
+        return if (first == "Android") UserFolderRejection.ANDROID_FOLDER
+            else UserFolderRejection.VOLUME_ROOT
+    }
+
     /** Validasi tujuan tulis dari remote: blank memakai default, `m:` hanya
      * relative path MediaStore, sedangkan path file harus di dalam root.
      * Varian List<File> ini MENDELEGASIKAN ke varian Fast (issue #793):
