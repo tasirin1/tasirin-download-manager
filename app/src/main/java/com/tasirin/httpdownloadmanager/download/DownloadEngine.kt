@@ -6650,11 +6650,28 @@ internal fun acceptedResponseCookies(
     return accepted
 }
 
+/** Pencocokan Path cookie ala RFC 6265 §5.1.4 (issue #2084):
+ *  cocok bila request-path sama dengan cookie-path, atau
+ *  cookie-path berujung `/` dan menjadi prefiks request-path,
+ *  atau request-path diawali cookie-path + `/`. Prefiks mentah
+ *  (`startsWith` saja) salah: cookie `Path=/app` ikut terkirim
+ *  ke `/application` dan `/app-evil` di host yang sama. Klausul
+ *  ujung-`/` dipertahankan agar cookie `Path=/app/` tetap
+ *  terkirim ke `/app/x` — aturan singkat "sama atau diawali
+ *  cookie-path + `/`" saja akan mematahkannya. Murni agar bisa
+ *  di-unit-test. */
+internal fun cookiePathMatches(requestPath: String, cookiePath: String): Boolean {
+    if (requestPath == cookiePath) return true
+    if (cookiePath.endsWith("/")) return requestPath.startsWith(cookiePath)
+    return requestPath.startsWith(cookiePath + "/")
+}
+
 /** Nilai header `Cookie` dari store untuk target [targetHost]
  *  (issue #2028): saringan kirim milik sendiri, bukan perilaku
  *  `CookieManager.get` platform atas URI literal — domain dinilai
  *  kebijakan scope #1956 terhadap host ASAL (bukan IP pin), path
- *  harus prefiks path target, kedaluwarsa dibuang, dan cookie yang
+ *  harus cocok batas segmen RFC 6265 atas path target (issue #2084),
+ *  kedaluwarsa dibuang, dan cookie yang
  *  dipasang lewat https tak boleh turun ke http (aturan #1924,
  *  lewat peta [httpsSet] berkunci [cookieOriginKey]). Cookie
  *  ber-domain IP literal hanya cocok dengan target IP yang sama
@@ -6678,7 +6695,7 @@ internal fun jarCookieHeaderFor(
         if (domain.isEmpty()) continue
         if (!SocialMediaExtractor.isDownloadCookieDomainAcceptable(host, domain)) continue
         val cookiePath = cookie.path.orEmpty().ifEmpty { "/" }
-        if (!path.startsWith(cookiePath)) continue
+        if (!cookiePathMatches(path, cookiePath)) continue
         if (downgrade && httpsSet[cookieOriginKey(cookie.name, domain)] == true) continue
         parts += cookie.name + "=" + cookie.value
     }

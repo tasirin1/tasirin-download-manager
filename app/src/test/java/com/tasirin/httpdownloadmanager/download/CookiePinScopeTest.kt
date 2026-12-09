@@ -148,6 +148,42 @@ class CookiePinScopeTest {
     }
 
     @Test
+    fun `kirim - path cookie cocok batas segmen bukan prefiks mentah (issue 2084)`() {
+        // Skenario issue: cookie Path=/app dulu ikut terkirim ke
+        // /application dan /app-evil lewat startsWith mentah.
+        val cookies = listOf(cookie("sess", "abc", "example.com", path = "/app"))
+        assertEquals(
+            "",
+            jarCookieHeaderFor(cookies, "example.com", "https", "/application/x", emptyMap())
+        )
+        assertEquals(
+            "",
+            jarCookieHeaderFor(cookies, "example.com", "https", "/app-evil", emptyMap())
+        )
+        // Kontrol: sama persis dan anak segmen tetap terkirim.
+        assertEquals(
+            "sess=abc",
+            jarCookieHeaderFor(cookies, "example.com", "https", "/app", emptyMap())
+        )
+        assertEquals(
+            "sess=abc",
+            jarCookieHeaderFor(cookies, "example.com", "https", "/app/", emptyMap())
+        )
+        // Klausul RFC 6265 ujung-`/` : cookie Path=/app/ tetap
+        // terkirim ke /app/x (aturan "cookie-path + /" saja akan
+        // menuntut /app// dan mematahkannya).
+        val slashCookies = listOf(cookie("sess", "abc", "example.com", path = "/app/"))
+        assertEquals(
+            "sess=abc",
+            jarCookieHeaderFor(slashCookies, "example.com", "https", "/app/x", emptyMap())
+        )
+        assertEquals(
+            "",
+            jarCookieHeaderFor(slashCookies, "example.com", "https", "/app", emptyMap())
+        )
+    }
+
+    @Test
     fun `kirim - cookie kedaluwarsa dibuang (issue 2028)`() {
         val header = jarCookieHeaderFor(
             listOf(cookie("sess", "abc", "example.com", maxAge = 0)),
