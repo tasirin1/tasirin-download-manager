@@ -24,6 +24,11 @@ import org.junit.Test
  * `StoragePrefsCommitTest`, adalah POSISI dan BENTUK pencabutannya di
  * sumber: bila seseorang menghapus panggilan revoke di salah satu dari
  * ketiga jalur itu, tes ini merah.
+ *
+ * Issue #1999: pencabutan di `App` juga wajib mengosongkan snapshot
+ * lintas stop (`sharesKeptAcrossStop`) — kalau tidak, ganti/hapus PIN
+ * saat server mati hanya mencabut peta live yang sudah kosong, lalu
+ * `startHttpServer` menghidupkan lagi tautan lama dari snapshot.
  */
 class ShareTokenRevokeTest {
 
@@ -220,6 +225,14 @@ class ShareTokenRevokeTest {
         assertTrue(
             "pencabutan harus memanggil helper server",
             body.contains("httpServer.revokeAllShareTokens()")
+        )
+        assertTrue(
+            "pencabutan harus ikut mengosongkan snapshot lintas stop (issue #1999)",
+            body.contains("sharesKeptAcrossStop = emptyMap()")
+        )
+        assertTrue(
+            "snapshot lintas stop harus dibersihkan di bawah kunci yang sama",
+            body.indexOf("sharesKeptAcrossStop = emptyMap()") > body.indexOf("synchronized(restartServerLock)")
         )
     }
 }

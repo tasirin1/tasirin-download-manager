@@ -407,9 +407,19 @@ class App : Application() {
          *  di bawah kunci siklus hidup server yang sama (#260) agar tak
          *  balapan dengan snapshot/restore restartHttpServer — snapshot
          *  yang diambil sebelum pencabutan lalu di-restore sesudahnya
-         *  akan menghidupkan kembali token yang baru dicabut. */
+         *  akan menghidupkan kembali token yang baru dicabut.
+         *  Snapshot lintas stop juga ikut dibersihkan (issue #1999):
+         *  stopHttpServer menyimpan tautan ke `sharesKeptAcrossStop`
+         *  dan startHttpServer mengembalikannya tanpa syarat selain
+         *  kedaluwarsa — tanpa ini, ganti/hapus PIN saat server mati
+         *  hanya mencabut peta live yang sudah kosong, lalu tautan
+         *  lama bangkit lagi begitu server dinyalakan. */
         fun revokeAllShareTokens() {
             synchronized(restartServerLock) {
+                // Snapshot stop-manual ikut dicabut (issue #1999):
+                // tautan yang tersimpan di sini tak lagi ada di peta
+                // live, jadi pencabutan peta saja tak menjangkaunya.
+                sharesKeptAcrossStop = emptyMap()
                 runCatching {
                     if (::httpServer.isInitialized) httpServer.revokeAllShareTokens()
                 }
