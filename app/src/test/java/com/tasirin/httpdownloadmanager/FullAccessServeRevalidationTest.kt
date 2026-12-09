@@ -117,4 +117,44 @@ class FullAccessServeRevalidationTest {
         assertTrue(server.contains("private val fsRootsCacheTtlMs = 5_000L"))
         assertTrue(server.contains("\n        cachedFsRootsBuiltAtMs = 0L"))
     }
+
+    @Test
+    fun `canonicalFsRoots menjalankan penilaian TTL sebelum memakai cache kanonik`() {
+        // Pengunci issue #1944: perbaikan #1917 TIDAK bekerja karena
+        // canonicalFsRoots() mengembalikan cache kanonik apa adanya
+        // tanpa pernah memanggil allowedFsRoots() — satu-satunya
+        // pemanggil allowedFsRoots() adalah fungsi ini, jadi rebuild
+        // TTL di sana tak pernah jalan dan pencabutan izin saat server
+        // background tak pernah menutup akses FS. Kini penilaian TTL
+        // dijalankan dulu di tiap panggilan (murah bila cache segar:
+        // allowedFsRoots() langsung mengembalikan cache tanpa I/O).
+        val server = httpServerSource()
+        val body = functionBody(server, "private fun canonicalFsRoots(): List<String>")
+        val ttlCall = body.indexOf("allowedFsRoots()")
+        val cachedReturn = body.indexOf("cachedFsRootsCanonical?.let")
+        assertTrue(ttlCall >= 0)
+        assertTrue(cachedReturn >= 0)
+        assertTrue(ttlCall < cachedReturn)
+    }
+
+    @Test
+    fun `rebuild TTL membuang cache kanonik dan mempertahankan penanda akses penuh`() {
+        // Pengunci issue #1944, dua racun sekaligus: (1) rebuild TTL di
+        // allowedFsRoots() tak pernah mengosongkan
+        // cachedFsRootsCanonical, jadi daftar kanonik lama (akses penuh
+        // masih aktif) tetap dipakai semua penegakan; (2) rebuild itu
+        // ikut menulis cachedFsRootsFullAccess baru (sudah dicabut),
+        // sehingga onResume membandingkan false==false dan melewatkan
+        // invalidasi penuh — jaring pengaman lumpuh permanen. Kini
+        // rebuild membuang kanonik, dan penanda akses-penuh hanya
+        // dipasang saat cache dibangun dari kosong.
+        val server = httpServerSource()
+        val body = functionBody(server, "private fun allowedFsRoots(): List<File>")
+        assertTrue(body.contains("cachedFsRootsCanonical = null"))
+        val guard = body.indexOf("if (cached == null)")
+        val marker = body.indexOf("cachedFsRootsFullAccess = Permissions.hasFullAccess(context)")
+        assertTrue(guard >= 0)
+        assertTrue(marker >= 0)
+        assertTrue(marker > guard)
+    }
 }

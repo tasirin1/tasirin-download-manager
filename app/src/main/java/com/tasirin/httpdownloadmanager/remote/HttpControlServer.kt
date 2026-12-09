@@ -204,6 +204,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // #1887): pencabutan izin sistem di luar aplikasi tak memicu
     // invalidasi lain, jadi onResume membandingkan nilai ini dengan
     // yang berlaku kini dan baru membuang cache bila berubah.
+    // Rebuild karena TTL habis TIDAK menimpa penanda ini (issue
+    // #1944): penanda dipertahankan supaya onResume tetap bisa
+    // mendeteksi perubahan dan membuang seluruh cache.
     @Volatile private var cachedFsRootsFullAccess: Boolean? = null
     // Jam monotonik (elapsedRealtime) saat cachedFsRoots dibangun
     // (issue #1917): tanpa cap waktu, cache hidup selamanya dan
@@ -4970,14 +4973,39 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         ) return cached
         val roots = ServerSecurity.allowedFsRoots(context)
         cachedFsRoots = roots
-        cachedFsRootsFullAccess = Permissions.hasFullAccess(context)
+        // (issue #1944) Kanonik ikut dibuang saat root dibangun ulang:
+        // tanpa ini canonicalFsRoots() terus menyajikan daftar kanonik
+        // lama (dibangun saat akses penuh masih aktif) walau root File
+        // sudah dibangun ulang tanpa /storage/emulated/0.
+        cachedFsRootsCanonical = null
+        // (issue #1944) Penanda akses-penuh HANYA dipasang saat cache
+        // dibangun dari kosong — JANGAN ditimpa saat rebuild karena TTL
+        // habis. Penanda ini pembanding jaring pengaman onResume
+        // (invalidateFsRootsCacheIfFullAccessChanged): bila ditimpa
+        // nilai baru (sudah dicabut), onResume membandingkan
+        // false==false dan melewatkan invalidasi penuh (termasuk cache
+        // listing/galeri/ZIP), jadi jaring pengaman lumpuh permanen.
+        // Dengan penanda dipertahankan, onResume tetap melihat
+        // true != false dan membuang seluruh cache.
+        if (cached == null) {
+            cachedFsRootsFullAccess = Permissions.hasFullAccess(context)
+        }
         cachedFsRootsBuiltAtMs = now
         return roots
     }
 
     /** Root di-canonical SEKALI per perubahan settings / habis TTL
-     *  (issue #1917), bukan per request. */
+     *  (issue #1917, diperbaiki #1944), bukan per request. */
     private fun canonicalFsRoots(): List<String> {
+        // (issue #1944) Jalankan dulu penilaian TTL lewat
+        // allowedFsRoots(): sebelumnya fungsi ini mengembalikan cache
+        // kanonik apa adanya tanpa pernah memanggil allowedFsRoots(),
+        // jadi rebuild TTL di sana tak pernah jalan (satu-satunya
+        // pemanggil allowedFsRoots() adalah fungsi ini) dan pencabutan
+        // izin saat server background tak pernah menutup akses FS.
+        // Bila cache masih segar, allowedFsRoots() langsung
+        // mengembalikan cache tanpa I/O — panggilan ini murah.
+        allowedFsRoots()
         cachedFsRootsCanonical?.let { return it }
         val canonical = ServerSecurity.canonicalRootPaths(allowedFsRoots())
         cachedFsRootsCanonical = canonical
