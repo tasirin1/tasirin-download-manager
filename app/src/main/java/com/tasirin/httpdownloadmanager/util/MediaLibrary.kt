@@ -574,6 +574,18 @@ object MediaLibrary {
         rootCanon == "/" || canonical == rootCanon ||
             canonical.startsWith("$rootCanon/")
 
+    // Penjaga pindai datar (issue #1950): blok pindai 1 (folder teks)
+    // dan 5 (Download publik) memakai listFiles datar tanpa penjaga
+    // isInsideRoot seperti walk blok 4b/6 — symlink video di dalam
+    // folder pindai yang menunjuk ke luar folder ikut terindeks lalu
+    // tersaji di galeri. Kanonikkan berkas lalu minta kanoniknya tetap
+    // di dalam root kanonikal folder pindai; gagal kanonikkan = tolak
+    // (fail-closed, pola yang sama dengan filter walk #1866). Murni,
+    // bisa diuji.
+    internal fun staysInScanRoot(file: File, rootCanon: String): Boolean =
+        runCatching { file.canonicalPath }.getOrNull()
+            ?.let { isInsideRoot(it, rootCanon) } == true
+
     // internal (bukan private) agar uji galeri menyusun jalur produksi
     // yang sama persis, bukan wrapper khusus uji (issue #684).
     internal fun allowedFoldersFor(selectedFolders: List<String>, externalRoot: String): List<AllowedFolder> =
@@ -823,8 +835,14 @@ object MediaLibrary {
         // sehingga token lama mati (memo ikut dibuang di cachedToken).
         val secret = StoragePrefs.serverSessionSecret(context)
 
-        fun addFile(f: File, isPartial: Boolean = false) {
+        fun addFile(f: File, isPartial: Boolean = false, rootCanon: String? = null) {
             if (!f.isFile) return
+            // (issue #1950): bila root kanonikal folder pindai diberikan
+            // (blok 1 dan 5), tolak berkas yang kanoniknya keluar dari
+            // root — symlink video ke luar folder tak boleh terindeks.
+            // Tanpa root (blok 3 internal, walk 4b/6 yang sudah memfilter
+            // sendiri) perilaku lama dipertahankan.
+            if (rootCanon != null && !staysInScanRoot(f, rootCanon)) return
             val name = if (isPartial) f.name.removeSuffix(".part") else f.name
             if (!isGalleryVideo(name)) return
             list.add(
@@ -870,7 +888,12 @@ object MediaLibrary {
         // 1) Folder teks (Android 6-7 / folder kustom lewat path)
         StoragePrefs.getTextFolder(context)?.let { tf ->
             val videoFilter = java.io.FilenameFilter { _, name -> isGalleryVideo(name) }
-            runCatching { File(tf).listFiles(videoFilter)?.forEach { addFile(it) } }
+            // (issue #1950): listFiles datar wajib memakai penjaga yang
+            // sama dengan walk blok 4b/6 — symlink video di folder ini
+            // yang menunjuk ke luar folder ditolak addFile.
+            val rootCanon = runCatching { File(tf).canonicalPath }.getOrNull()
+                ?: File(tf).absolutePath
+            runCatching { File(tf).listFiles(videoFilter)?.forEach { addFile(it, rootCanon = rootCanon) } }
         }
 
         // 2) Folder kustom (SAF tree)
@@ -1104,7 +1127,14 @@ object MediaLibrary {
                 val dir = Environment.getExternalStoragePublicDirectory(
                     Environment.DIRECTORY_DOWNLOADS
                 )
-                if (dir.isDirectory) dir.listFiles()?.forEach { addFile(it) }
+                // (issue #1950): sama seperti blok 1 — listFiles datar
+                // wajib memakai penjaga isInsideRoot; symlink video yang
+                // menunjuk ke luar Download publik ditolak addFile.
+                if (dir.isDirectory) {
+                    val rootCanon = runCatching { dir.canonicalPath }.getOrNull()
+                        ?: dir.absolutePath
+                    dir.listFiles()?.forEach { addFile(it, rootCanon = rootCanon) }
+                }
             }
         }
 
