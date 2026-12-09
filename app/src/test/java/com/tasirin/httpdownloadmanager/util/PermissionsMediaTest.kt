@@ -74,4 +74,30 @@ class PermissionsMediaTest {
         assertFalse(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = false))
         assertTrue(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = true))
     }
+
+    @Test
+    fun `tampilan saklar mengikuti izin live bukan pref basi dua arah`() {
+        // Issue #1929: pref basi ke dua arah tak boleh mengubah tampilan.
+        // API 30+, izin dicabut di sistem tapi pref masih ON -> tampil OFF.
+        assertFalse(Permissions.hasFullAccessForSdk(30, needsAccess = true, fsFullAccessPref = true))
+        // API 30+, izin masih ada tapi pref OFF -> tampil ON (akses
+        // efektif tetap penuh; saklar OFF tak mencabut izin sistem).
+        assertTrue(Permissions.hasFullAccessForSdk(30, needsAccess = false, fsFullAccessPref = false))
+    }
+
+    @Test
+    fun `mematikan saklar api 30 ke atas butuh halaman izin sistem`() {
+        // Issue #1929: MANAGE_EXTERNAL_STORAGE tak bisa dicabut
+        // programatik — mematikan pref saja bohong.
+        assertFalse(Permissions.fullAccessOffByPrefForSdk(30))
+        assertFalse(Permissions.fullAccessOffByPrefForSdk(33))
+        assertFalse(Permissions.fullAccessOffByPrefForSdk(36))
+    }
+
+    @Test
+    fun `mematikan saklar di bawah 30 cukup tulis pref`() {
+        // Issue #1929: di bawah 30 pref-lah akses yang berlaku.
+        assertTrue(Permissions.fullAccessOffByPrefForSdk(23))
+        assertTrue(Permissions.fullAccessOffByPrefForSdk(29))
+    }
 }

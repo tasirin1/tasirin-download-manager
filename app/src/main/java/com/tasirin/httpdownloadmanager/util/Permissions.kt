@@ -80,13 +80,24 @@ object Permissions {
     ): Boolean =
         if (sdk >= 30) !needsAccess else fsFullAccessPref
 
+    /** Apakah mematikan saklar full-access di [sdk] ini cukup dengan
+     *  menulis pref (issue #1929): hanya API <30, karena di sana pref
+     *  `fs_full_access`-lah akses yang berlaku; API 30+ memakai izin
+     *  sistem MANAGE_EXTERNAL_STORAGE yang tak bisa dicabut secara
+     *  programatik — mematikan pref saja membiarkan server tetap
+     *  menyajikan /storage/emulated/0. Murni agar bisa di-unit-test. */
+    internal fun fullAccessOffByPrefForSdk(sdk: Int): Boolean = sdk < 30
+
     /** Akses penuh yang BERLAKU saat ini (issue #1887): pembungkus
      *  [hasFullAccessForSdk] dengan nilai live dari perangkat — API 30+
      *  = izin sistem MANAGE_EXTERNAL_STORAGE, API <30 = pref
      *  `fs_full_access`. Vonis serve (root FS, jalur media) WAJIB lewat
      *  sini, bukan pref mentah `isFsFullAccessEnabled`: saklar OFF di
      *  API 30+ tidak mencabut izin sistem, dan pencabutan izin sistem
-     *  tidak mematikan pref — pref mentah bisa basi ke dua arah. */
+     *  tidak mematikan pref — pref mentah bisa basi ke dua arah; sejak
+     *  issue #1929 renderChecks menyelaraskan pref + tampilan saklar
+     *  dengan nilai live ini, jadi pref mentah tak lagi dibaca mentah
+     *  untuk tampilan. */
     fun hasFullAccess(context: Context): Boolean =
         hasFullAccessForSdk(
             Build.VERSION.SDK_INT,

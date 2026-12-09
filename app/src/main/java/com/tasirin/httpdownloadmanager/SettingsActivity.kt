@@ -950,9 +950,22 @@ class SettingsActivity : AppCompatActivity() {
             StoragePrefs.isServerReadOnly(this),
             getString(R.string.settings_server_read_only)
         )
+        // Selaraskan saklar full-access dengan izin SISTEM live
+        // (issue #1929; pola yang sama dengan baterai #523 di bawah):
+        // di API 30+ akses yang berlaku adalah MANAGE_EXTERNAL_STORAGE,
+        // bukan pref — pref mentah basi ke dua arah (saklar OFF tak
+        // mencabut izin sistem; pencabutan di Pengaturan sistem tak
+        // mematikan pref), jadi tampilan yang membaca pref mentah
+        // berbohong. Tulis hanya saat nilainya berubah (issue #1075);
+        // renderChecks berjalan dari onResume, jadi status terpulihkan
+        // tiap kali pengguna kembali ke layar ini.
+        val fullAccessNow = hasFullStorageAccess()
+        if (StoragePrefs.isFsFullAccessEnabled(this) != fullAccessNow) {
+            StoragePrefs.setFsFullAccessEnabled(this, fullAccessNow)
+        }
         renderToggle(
             binding.checkFsFullAccess,
-            StoragePrefs.isFsFullAccessEnabled(this),
+            fullAccessNow,
             getString(R.string.settings_fs_full_access)
         )
         renderToggle(
@@ -1057,7 +1070,10 @@ class SettingsActivity : AppCompatActivity() {
             renderChecks()
         }
         binding.checkFsFullAccess.setOnClickListener {
-            if (!StoragePrefs.isFsFullAccessEnabled(this)) {
+            // Cabang dari akses yang BERLAKU (live), bukan pref mentah
+            // (issue #1929): tampilan saklar kini mengikuti izin live,
+            // jadi ketukan harus menanggapi apa yang terlihat.
+            if (!hasFullStorageAccess()) {
                 // Menyalakan butuh izin sistem di Android 11+: jelaskan dulu,
                 // lalu minta izin; pref aktif otomatis saat kembali dari
                 // halaman izin bila pengguna menyetujui (lihat onResume).
@@ -1073,9 +1089,20 @@ class SettingsActivity : AppCompatActivity() {
                         renderChecks()
                     }
                 }
-            } else {
+            } else if (Permissions.fullAccessOffByPrefForSdk(Build.VERSION.SDK_INT)) {
+                // API <30: pref-lah akses yang berlaku, jadi mematikan
+                // saklar benar-benar mempersempit akses.
                 StoragePrefs.setFsFullAccessEnabled(this, false)
                 runCatching { App.httpServer.invalidateFsRootsCache() }
+            } else {
+                // API 30+: saklar TIDAK BISA mencabut
+                // MANAGE_EXTERNAL_STORAGE secara programatik — menulis
+                // pref false saja membiarkan server tetap menyajikan
+                // /storage/emulated/0, jadi jangan pura-pura
+                // mematikannya: tawarkan halaman izin sistem supaya
+                // pemilik benar-benar bisa mencabutnya. Pref + tampilan
+                // ikut izin live saat kembali (rekonsiliasi renderChecks).
+                offerSystemAllFilesAccess(R.string.confirm_fs_full_access_off)
             }
             renderChecks()
         }
