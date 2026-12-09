@@ -8,46 +8,66 @@ import android.content.res.AssetFileDescriptor
 import com.tasirin.httpdownloadmanager.data.DownloadSegment
 import com.tasirin.httpdownloadmanager.download.saturatingAdd
 
+/** Pegangan internal rantai yang sudah dibuka + panjang FD-nya. */
+private class OpenedChain(val streams: List<FileInputStream>, val lengths: List<Long>)
+
 /** Gabungkan beberapa file partial menjadi satu stream (streaming resume
  *  multi-segmen tanpa menyusun file utuh di memori). */
-internal class ChainInputStream(files: List<File>) : InputStream() {
+internal class ChainInputStream private constructor(opened: OpenedChain) : InputStream() {
     // Semua segmen dibuka SEKALIGUS di konstruktor dan panjangnya dibekukan
     // (#232): FD yang terbuka menahan inode versi saat request mulai, jadi
     // unduhan sumber yang di-reset/ditulis ulang/dihapus di tengah stream
     // tidak mencampur byte dua versi ke dalam respons yang totalnya sudah
     // diumumkan; segmen yang menyusut dari snapshot dianggap habis.
-    private val streams: List<FileInputStream>
-    private val lengths: List<Long>
-    val totalLength: Long
+    private val streams: List<FileInputStream> = opened.streams
+    private val lengths: List<Long> = opened.lengths
+    val totalLength: Long = lengths.sum()
     private var idx = 0
-    private var remainingInCurrent = 0L
+    private var remainingInCurrent = lengths.firstOrNull() ?: 0L
     // Buffer skip dipakai ulang: alokasi 64KB per panggilan boros saat seek besar.
     // Aman: stream respons dipakai satu thread oleh NanoHTTPD.
     private val skipBuf = ByteArray(64 * 1024)
 
-    init {
-        val opened = mutableListOf<FileInputStream>()
-        val lens = mutableListOf<Long>()
-        try {
-            for (f in files) {
-                val stream = FileInputStream(f)
-                opened.add(stream)
-                // Panjang dari FD yang baru dibuka (issue #814), bukan
-                // f.length() dari path hidup: klaim #232 di atas (byte
-                // dan total selalu satu versi) hanya benar bila total
-                // dibaca dari inode yang sama dengan yang mengalir —
-                // berkas yang diganti/dipotong di antara open dan stat
-                // path dulu bisa membuat total milik versi lain.
-                lens.add(stream.channel.size())
-            }
-        } catch (e: Exception) {
-            opened.forEach { runCatching { it.close() } }
-            throw e
+    /** Konstruktor berkas (dipakai tes + pemanggil lama): membuka semua
+     *  berkas sekaligus lalu membekukan panjang dari FD (issue #814). */
+    internal constructor(files: List<File>) : this(openChainFiles(files))
+
+    companion object {
+        /** Rangkai dari stream yang SUDAH dibuka pemanggil (issue #1945):
+         *  pemanggil yang membuka dengan `O_NOFOLLOW` (mis. pratinjau
+         *  .part) tak boleh dipaksa lewat konstruktor berkas yang membuka
+         *  sendiri dengan `FileInputStream` polos mengikuti symlink.
+         *  Panjang tetap diukur dari FD yang dibuka, bukan path hidup
+         *  (issue #814). Stream tetap milik pemanggil: gagal ukur tak
+         *  menutup apa pun, pemanggil yang menutup. */
+        internal fun fromOpenedStreams(opened: List<FileInputStream>): ChainInputStream {
+            val lens = opened.map { it.channel.size() }
+            return ChainInputStream(OpenedChain(opened, lens))
         }
-        streams = opened
-        lengths = lens
-        totalLength = lens.sum()
-        remainingInCurrent = lens.firstOrNull() ?: 0L
+
+        /** Buka semua berkas + ukur dari FD (logika init lama): gagal di
+         *  tengah menutup stream yang sudah dibuka lalu melempar. */
+        private fun openChainFiles(files: List<File>): OpenedChain {
+            val opened = mutableListOf<FileInputStream>()
+            val lens = mutableListOf<Long>()
+            try {
+                for (f in files) {
+                    val stream = FileInputStream(f)
+                    opened.add(stream)
+                    // Panjang dari FD yang baru dibuka (issue #814), bukan
+                    // f.length() dari path hidup: klaim #232 di atas (byte
+                    // dan total selalu satu versi) hanya benar bila total
+                    // dibaca dari inode yang sama dengan yang mengalir —
+                    // berkas yang diganti/dipotong di antara open dan stat
+                    // path dulu bisa membuat total milik versi lain.
+                    lens.add(stream.channel.size())
+                }
+            } catch (e: Exception) {
+                opened.forEach { runCatching { it.close() } }
+                throw e
+            }
+            return OpenedChain(opened, lens)
+        }
     }
 
     private fun next(): FileInputStream? {

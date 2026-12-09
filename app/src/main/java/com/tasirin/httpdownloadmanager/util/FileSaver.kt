@@ -16,6 +16,7 @@ import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.download.buangSufiksEkstensi
 import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -2456,6 +2457,32 @@ internal fun openClaimedNoFollowOutput(target: File): OutputStream {
         )
     }
     return FileOutputStream(fd)
+}
+
+/** Buka input stream baca .part TANPA mengikuti symlink (#1945):
+ *  `open(O_RDONLY|O_NOFOLLOW)` atomik — symlink yang ditanam pada
+ *  komponen akhir membuat open GAGAL (`ELOOP`) secara atomik, alih-alih
+ *  menyajikan isi target ke pemutar lokal seperti `FileInputStream`
+ *  polos. Cermin baca dari [openClaimedNoFollowOutput] (#1892/#1942);
+ *  tanpa `O_CREAT` karena berkas harus sudah ada (mode dioper 0).
+ *  `android.system.Os` tersedia sejak API 21 (minSdk 23). Murni JVM
+ *  agar bisa di-unit-test (tanpa Context) — tetapi `Os` adalah stub
+ *  di unit test JVM, jadi pemakaiannya dikunci lewat tes call-site
+ *  (pola #1892). */
+internal fun openNoFollowInput(target: File): FileInputStream {
+    val fd = try {
+        android.system.Os.open(
+            target.absolutePath,
+            android.system.OsConstants.O_RDONLY or
+                android.system.OsConstants.O_NOFOLLOW,
+            0
+        )
+    } catch (e: Exception) {
+        throw IOException(
+            "Refusing to open ${target.absolutePath} (may be a planted symlink)", e
+        )
+    }
+    return FileInputStream(fd)
 }
 
 /** Benarkah [file] itu sendiri symlink (#1921): `lstat` menilai

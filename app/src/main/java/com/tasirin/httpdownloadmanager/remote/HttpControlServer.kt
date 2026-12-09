@@ -22,6 +22,7 @@ import com.tasirin.httpdownloadmanager.download.isBlockedRedirectHost
 import com.tasirin.httpdownloadmanager.download.urlHostOf
 import com.tasirin.httpdownloadmanager.util.FileSaver
 import com.tasirin.httpdownloadmanager.util.openClaimedNoFollowOutput
+import com.tasirin.httpdownloadmanager.util.openNoFollowInput
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
 import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.Formats
@@ -3146,6 +3147,27 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun partialStreamSecret(): String =
         StoragePrefs.partialStreamSecret(context)
 
+    /** Buka .part untuk pratinjau HANYA bila lolos dua lapis (issue #1945):
+     *  (1) kanonik + root FS seperti `serveFile`/`serveShare` — symlink
+     *  di komponen mana pun yang menunjuk ke luar root ditolak; (2)
+     *  bukaan atomik [openNoFollowInput] (`O_RDONLY|O_NOFOLLOW`) — symlink
+     *  komponen akhir ke target mana pun (termasuk di dalam root) membuat
+     *  open gagal (`ELOOP`), menutup jendela cek-lalu-buka antara vonis
+     *  kanonik dan `FileInputStream` polos (jendela yang sama masih ada
+     *  di `serveFile`/`serveShare`, pola #1892/#1942). Null = tak ada /
+     *  bukan berkas / di luar root / symlink — pemanggil menjawab 404.
+     *  Lokasi .part yang sah selalu di dalam root saat ini: folder
+     *  unduhan internal atau folder tujuan yang lolos
+     *  `isRemoteDestinationAllowed` saat item dibuat — jadi penolakan
+     *  di sini fail-closed, bukan regresi pratinjau; folder tujuan
+     *  yang root-nya menyusut (folder teks diganti / akses penuh
+     *  dicabut) ikut tertutup seperti #1944. */
+    private fun openAllowedPartial(file: File): FileInputStream? {
+        val canon = runCatching { file.canonicalPath }.getOrNull()
+        if (!file.isFile || canon == null || !isFsPathAllowed(canon)) return null
+        return runCatching { openNoFollowInput(file) }.getOrNull()
+    }
+
     private fun servePartial(session: IHTTPSession): Response {
         val id = session.uri.removePrefix("/stream_part/")
         // Token hanya pernah diterbitkan untuk pemutar di perangkat ini
@@ -3180,8 +3202,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             if (unified.isFile) {
                 // Total dari FD yang dibuka (pola #792 cabang non-segmen:
                 // snapshot satu inode), lalu dijepit ke awalan terunduh.
-                val raw = runCatching { FileInputStream(unified) }.getOrNull()
-                    ?: return notFound()
+                // (issue #1945) Bukaan lewat openAllowedPartial: symlink
+                // .part ke luar root / ke target mana pun ditolak (404),
+                // bukan disajikan ke pemutar.
+                val raw = openAllowedPartial(unified) ?: return notFound()
                 val fdSize = runCatching { raw.channel.size() }.getOrElse {
                     runCatching { raw.close() }
                     return notFound()
@@ -3214,11 +3238,30 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 parts.add(part)
             }
             if (parts.isEmpty()) return notFound()
+            // (issue #1945) Tiap potongan dibuka dulu lewat
+            // openAllowedPartial (kanonik + root + O_NOFOLLOW atomik),
+            // lalu dirangkai dari stream yang sudah dibuka — konstruktor
+            // ChainInputStream(List<File>) membuka sendiri dengan
+            // FileInputStream polos dan akan mengikuti symlink yang
+            // ditanam di antara cek isFile dan bukaan. Potongan yang
+            // ditolak menutup stream yang sudah dibuka lalu 404.
+            val opened = mutableListOf<FileInputStream>()
+            for (part in parts) {
+                val stream = openAllowedPartial(part)
+                if (stream == null) {
+                    opened.forEach { runCatching { it.close() } }
+                    return notFound()
+                }
+                opened.add(stream)
+            }
             // Total diambil dari snapshot stream yang sama (#232): stream
             // membekukan segmen saat dibuka, jadi total yang diumumkan dan
             // byte yang mengalir selalu dari versi yang sama.
-            val chain = runCatching { ChainInputStream(parts) }.getOrNull()
-                ?: return notFound()
+            val chain = runCatching { ChainInputStream.fromOpenedStreams(opened) }.getOrNull()
+            if (chain == null) {
+                opened.forEach { runCatching { it.close() } }
+                return notFound()
+            }
             return streamMedia(
                 name = item.fileName,
                 mime = mime,
@@ -3229,14 +3272,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             )
         }
         val partial = saver.partialFile(item)
-        if (!partial.exists() || !partial.isFile) return notFound()
+        // (issue #1945) Tanpa cek exists/isFile terpisah: openAllowedPartial
+        // menolak berkas tak ada, symlink .part, dan target di luar root
+        // — FileInputStream(partial) polos sebelumnya menyajikan isi
+        // target symlink ke pemutar lokal.
+        val input = openAllowedPartial(partial) ?: return notFound()
         // Total dibaca dari FD yang dibuka, bukan path hidup (issue #792,
         // pola snapshot #232 di cabang segmen): reset unduhan (ETag
         // berubah) mengganti .part dengan inode baru di tengah request —
         // partial.length() dari path bisa mengumumkan panjang berkas baru
         // sementara FD mengalirkan inode lama, sehingga Content-Length
         // tak terpenuhi dan pemutar klien menggantung sampai timeout.
-        val input = runCatching { FileInputStream(partial) }.getOrNull() ?: return notFound()
         val total = runCatching { input.channel.size() }.getOrElse {
             runCatching { input.close() }
             return notFound()
