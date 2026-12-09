@@ -322,6 +322,36 @@ class PartNoFollowTest {
     }
 
     @Test
+    fun `writePublicDir dan publishToPublicDir kanonikkan Downloads publik terhadap root tulis`() {
+        val writeBody = bodyOf(fileSaverStripped(), "fun writePublicDir(")
+        assertEquals(
+            "writePublicDir harus menyiapkan folder Downloads lewat preparedWriteDir (kanonikkan, buat, validasi ulang)",
+            1, countOccurrences(writeBody, "preparedWriteDir(publicDir)")
+        )
+        assertEquals(
+            "writePublicDir tak boleh lagi mkdirs mentah atas folder publik yang belum divalidasi",
+            0, countOccurrences(writeBody, "publicDir.mkdirs()")
+        )
+        assertEquals(
+            "writePublicDir harus menulis ke direktori kanonikal hasil validasi, bukan publicDir mentah",
+            1, countOccurrences(writeBody, "writePlainFileStaged(dir, fileName, writer)")
+        )
+        val publishBody = bodyOf(fileSaverStripped(), "fun publishToPublicDir(")
+        assertEquals(
+            "publishToPublicDir harus menyiapkan folder Downloads lewat preparedWriteDir (kanonikkan, buat, validasi ulang)",
+            1, countOccurrences(publishBody, "preparedWriteDir(publicDir)")
+        )
+        assertEquals(
+            "publishToPublicDir tak boleh lagi mkdirs mentah atas folder publik yang belum divalidasi",
+            0, countOccurrences(publishBody, "publicDir.mkdirs()")
+        )
+        assertEquals(
+            "publishToPublicDir harus menerbitkan ke direktori kanonikal hasil validasi, bukan publicDir mentah",
+            1, countOccurrences(publishBody, "publishFileIntoDir(partial, dir, fileName)")
+        )
+    }
+
+    @Test
     fun `seluruh DownloadEngine tak lagi membuka berkas tulis dengan konstruktor polos`() {
         val engine = engineStripped()
         assertEquals(

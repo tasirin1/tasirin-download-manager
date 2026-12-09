@@ -567,9 +567,15 @@ class FileSaver(context: Context) {
     private fun writePublicDir(fileName: String, writer: (OutputStream) -> Unit): PublishResult? {
         val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         if (Environment.getExternalStorageState() != Environment.MEDIA_MOUNTED) return null
-        runCatching { publicDir.mkdirs() }
-        if (!publicDir.isDirectory || !publicDir.canWrite()) return null
-        return writePlainFileStaged(publicDir, fileName, writer)
+        // Validasi-ulang saat tulis (#1639, issue #1949): folder
+        // Downloads sistem bisa diganti symlink ke luar root sesudah
+        // admission — kanonikkan segar terhadap canonicalWriteRoots
+        // (di API <29 folder ini sendiri root yang diizinkan) dan
+        // gagal-tertutup bila kanoniknya di luar root; pemanggil
+        // jatuh ke internal seperti bila folder tak bisa dibuat.
+        val dir = preparedWriteDir(publicDir) ?: return null
+        if (!dir.isDirectory || !dir.canWrite()) return null
+        return writePlainFileStaged(dir, fileName, writer)
     }
 
     private fun saveToMediaStore(
@@ -1377,10 +1383,13 @@ class FileSaver(context: Context) {
     private fun publishToPublicDir(partial: File, fileName: String): PublishResult {
         val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         if (Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED) {
-            runCatching { publicDir.mkdirs() }
-            if (publicDir.isDirectory && publicDir.canWrite()) {
+            // Validasi-ulang saat tulis (#1639, issue #1949): sama
+            // seperti writePublicDir — Downloads yang diganti symlink
+            // ke luar root jatuh ke internal, bukan terbit ke korban.
+            val dir = preparedWriteDir(publicDir)
+            if (dir != null && dir.isDirectory && dir.canWrite()) {
                 // Gagal terbit di folder publik -> fallback ke internal.
-                runCatching { publishFileIntoDir(partial, publicDir, fileName) }
+                runCatching { publishFileIntoDir(partial, dir, fileName) }
                     .getOrNull()?.let { return it }
             }
         }
