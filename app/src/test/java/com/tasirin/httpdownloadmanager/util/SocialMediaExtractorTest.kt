@@ -721,7 +721,7 @@ class SocialMediaExtractorTest {
     }
 
     @Test
-    fun `isExtractRedirectAllowed - batas #1899: loopback DOM ditolak, LAN privat tetap lolos`() {
+    fun `isExtractRedirectAllowed - batas #1899 - loopback DOM ditolak, LAN privat tetap lolos`() {
         // Skenario issue: DOM menanam URL video loopback — gerbang
         // ekstraksi menolaknya di sini, bukan hanya engine hilir.
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("http://127.0.0.1:8080/reboot.cgi?x=.mp4"))
