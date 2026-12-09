@@ -112,7 +112,31 @@ RULES = [
         "secret_stripe_key",
         "error",
         "Possible Stripe secret key committed",
-        r"\b(?:sk|rk)_live_[0-9A-Za-z]{16,}",
+        # Kunci test (issue #1937): pola lama hanya kenal
+        # `(sk|rk)_live_` sehingga `sk_test_`/`rk_test_` lolos —
+        # test key tak bisa menagih, tapi tetap kredensial.
+        # Kunci publishable `pk_test_`/`pk_live_` sengaja TAK
+        # ditangkap (publik by design).
+        r"\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}",
+        frozenset({"text"}),
+    ),
+    # Token npm/GitLab (issue #1937): tanpa aturan, keduanya lolos
+    # total — `npm_` bisa menerbitkan paket atas nama pemilik,
+    # `glpat-` bisa membaca repo privat. Awalan khas + panjang
+    # minimum agar prosa biasa tak tertuduh (`npm_install`,
+    # `glpat-abc` pendek tetap bersih).
+    Rule(
+        "secret_npm_token",
+        "error",
+        "Possible npm token committed",
+        r"\bnpm_[0-9A-Za-z]{20,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_gitlab_token",
+        "error",
+        "Possible GitLab personal access token committed",
+        r"\bglpat-[0-9A-Za-z_-]{20,}",
         frozenset({"text"}),
     ),
     Rule(
@@ -1545,6 +1569,11 @@ def run_self_test() -> int:
                 "xoxb-" + "1" * 20,  # audit-ignore: secret_slack_token
                 "AIza" + "C" * 35,  # audit-ignore: secret_google_api_key
                 "sk_live_" + "D" * 24,  # audit-ignore: secret_stripe_key
+                # Token npm/GitLab + kunci Stripe test (issue #1937):
+                # ketiganya dulu lolos total dari aturan secret.
+                "npm_" + "A" * 36,  # audit-ignore: secret_npm_token
+                "glpat-" + "B" * 20,  # audit-ignore: secret_gitlab_token
+                "sk_test_" + "C" * 24,  # audit-ignore: secret_stripe_key
             ],
             # Cakupan ekstensi baru (#847): token di berkas .env dan di
             # berkas tanpa ekstensi wajib tertangkap aturan secret.
@@ -1553,6 +1582,18 @@ def run_self_test() -> int:
             ],
             "extra_hook": [
                 "-----BEGIN EC PRIVATE KEY-----",  # audit-ignore: secret_private_key
+            ],
+            # Positif palsu aturan secret baru (issue #1937): awalan
+            # pendek dan kunci publishable Stripe wajib bersih —
+            # `pk_test_` publik by design, `sk_test_` pendek bukan
+            # token (panjang minimum aturan 16).
+            "extra_secret_fp.txt": [
+                "npm_install",
+                "NPM_TOKEN=npm_abcde",
+                "glpat-abc",
+                "KEY=pk_test_" + "F" * 24,
+                "KEY=sk_test_abc",
+                "TOKEN=npm_" + "G" * 19,
             ],
             "extra.kt": [
                 'webView.addJavascriptInterface(bridge, "x")',
@@ -1916,6 +1957,28 @@ def run_self_test() -> int:
         item["rule_id"] == "js_dynamic_exec" and item["path"] == "big_unscanned.js"
         for item in findings
     )
+    # Aturan secret baru (issue #1937): baris sampel extra.txt
+    # wajib menembak aturan pasangannya masing-masing — npm_ baris
+    # 7, glpat- baris 8, sk_test_ baris 9 (sk_live_ baris 6 tetap
+    # menembak secret_stripe_key yang sama). Tanpa asersi per-baris
+    # ini, kembalinya pola stripe ke live-only tak menggagalkan
+    # self-test (sk_live_ saja sudah memenuhi extra_rules_hit).
+    secret_new_hit = (
+        {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_npm_token" and item["path"] == "extra.txt"} == {7}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_gitlab_token" and item["path"] == "extra.txt"} == {8}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_stripe_key" and item["path"] == "extra.txt"} == {6, 9}
+    )
+    # Positif palsu aturan secret baru (issue #1937): tak satu pun
+    # baris extra_secret_fp.txt boleh menembak aturan npm/GitLab/
+    # Stripe — awalan pendek dan kunci publishable wajib bersih.
+    secret_fp_clean = not any(
+        item["rule_id"] in ("secret_npm_token", "secret_gitlab_token", "secret_stripe_key")
+        and item["path"] == "extra_secret_fp.txt"
+        for item in findings
+    )
     # Ke-13 aturan yang sebelumnya tanpa sampel (#427) wajib menembak,
     # ditambah 3 aturan rahasia baru (#847).
     extra_rules_hit = {
@@ -1925,6 +1988,7 @@ def run_self_test() -> int:
         "global_coroutine_scope", "non_null_assertion",
         "header_comparison_case_sensitive", "file_scoped_catch_all",
         "secret_slack_token", "secret_google_api_key", "secret_stripe_key",
+        "secret_npm_token", "secret_gitlab_token",
     } <= by_rule
     # Bentuk properti Kotlin (issue #1707): `javaScriptEnabled = true`
     # di extra.kt baris 3 wajib menembak aturan yang sama dengan
@@ -2004,9 +2068,9 @@ def run_self_test() -> int:
         and item["path"] == "sample_strparen.kt"
         for item in findings
     )
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
