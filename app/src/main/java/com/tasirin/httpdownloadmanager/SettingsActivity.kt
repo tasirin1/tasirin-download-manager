@@ -512,6 +512,11 @@ class SettingsActivity : AppCompatActivity() {
             val ip = withContext(Dispatchers.IO) {
                 HttpControlServer.ipv4Addresses().firstOrNull()
             }
+            // Penjaga seumur activity (pola #300, issue #1907):
+            // enumerasi IP jalan di IO — pengguna bisa menekan Back
+            // di tengah jalan, dan startActivity/Toast pada activity
+            // yang sedang finishing melempar BadTokenException.
+            if (isFinishing || isDestroyed) return@launch
             if (ip != null) {
                 cachedLanIps = listOf(ip)
                 cachedLanIpsAt = android.os.SystemClock.elapsedRealtime()
@@ -548,6 +553,11 @@ class SettingsActivity : AppCompatActivity() {
             val ip = withContext(Dispatchers.IO) {
                 HttpControlServer.ipv4Addresses().firstOrNull()
             }
+            // Penjaga seumur activity (pola #300, issue #1907):
+            // enumerasi IP jalan di IO — pengguna bisa menekan Back
+            // di tengah jalan, dan Toast pada activity yang sedang
+            // finishing melempar BadTokenException.
+            if (isFinishing || isDestroyed) return@launch
             if (ip != null) {
                 cachedLanIps = listOf(ip)
                 cachedLanIpsAt = android.os.SystemClock.elapsedRealtime()

@@ -1,0 +1,99 @@
+package com.tasirin.httpdownloadmanager
+
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Penjaga struktural Toast/startActivity sesudah hop IO (issue #1907).
+ *
+ * Latar: `openRemoteNow`/`copyRemoteUrl` (Settings), `openRemote`
+ * (Main), dan toast hasil ekspor `exportLogTxt` (Log) memakai
+ * `lifecycleScope.launch { withContext(Dispatchers.IO) { ... } ... }`
+ * tanpa penjaga `isFinishing || isDestroyed` — pengguna yang menekan
+ * Back tepat saat lookup IP/ekspor selesai bisa memicu
+ * `BadTokenException` (Toast memakai token window activity di API
+ * <30). Pola #300 sudah diterapkan untuk dialog di berkas yang sama
+ * (#1868); yang dijaga di sini: keempat situs Toast/startActivity
+ * itu memakai penjaga yang sama, segera sesudah hop IO dan sebelum
+ * sentuhan UI pertama di jalurnya.
+ */
+class ActivityFinishingGuardTest {
+
+    private fun source(rel: String): String {
+        val found = SourceLocator.findSource(rel)
+        assertTrue("$rel tidak ditemukan", found != null)
+        return found!!.readText()
+    }
+
+    // Buang komentar blok (/** ... */) dan baris (// ...): komentar
+    // penjaga di atas fungsi menyebut pola yang sama — itu bukan
+    // pemakaian kode. (Definisi helper satu baris, pola
+    // DialogListItemTest: gerbang verifikasi-path membaca perubahan
+    // baris definisi di berkas tes sebagai "fungsi dihapus tapi
+    // masih dipanggil".)
+    private fun stripComments(src: String): String {
+        val noBlock = src.replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), "")
+        return noBlock.lines().joinToString("\n") { line ->
+            val idx = line.indexOf("//")
+            if (idx >= 0) line.substring(0, idx) else line
+        }
+    }
+
+    // Badan satu fungsi: dari tanda tangannya sampai anggota
+    // berikutnya di indentasi yang sama (private/override/internal/fun).
+    // Berhenti di override juga: openRemote di MainActivity diikuti
+    // onResume, bukan fungsi private.
+    private fun functionBody(src: String, signature: String): String {
+        val start = src.indexOf(signature)
+        assertTrue("fungsi $signature tidak ditemukan", start >= 0)
+        val rest = src.substring(start + signature.length)
+        val ends = listOf("\n    private ", "\n    override ", "\n    internal ", "\n    fun ")
+            .map { rest.indexOf(it) }.filter { it >= 0 }
+        val end = if (ends.isEmpty()) rest.length else ends.min()
+        return rest.substring(0, end)
+    }
+
+    // Penjaga wajib ada sesudah hop IO dan sebelum sentuhan UI
+    // pertama (Toast/startActivity/pemanggilnya) di jalur itu.
+    private fun assertGuardedAfterHop(body: String, firstUiTouch: String) {
+        val hop = body.indexOf("withContext(Dispatchers.IO)")
+        assertTrue("hop IO tidak ditemukan", hop >= 0)
+        val afterHop = body.substring(hop)
+        val guard = afterHop.indexOf("if (isFinishing || isDestroyed) return@launch")
+        assertTrue("penjaga isFinishing/isDestroyed tidak ditemukan sesudah hop IO", guard >= 0)
+        val ui = afterHop.indexOf(firstUiTouch)
+        assertTrue("sentuhan UI $firstUiTouch tidak ditemukan sesudah hop IO", ui >= 0)
+        assertTrue("penjaga harus sebelum sentuhan UI pertama ($firstUiTouch)", guard < ui)
+    }
+
+    @Test
+    fun `openRemoteNow dijaga sesudah hop IO sebelum startActivity dan Toast`() {
+        val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"))
+        val body = functionBody(src, "private fun openRemoteNow()")
+        assertGuardedAfterHop(body, "openRemoteUrl(")
+        assertGuardedAfterHop(body, "Toast.makeText")
+    }
+
+    @Test
+    fun `copyRemoteUrl dijaga sesudah hop IO sebelum salin dan Toast`() {
+        val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"))
+        val body = functionBody(src, "private fun copyRemoteUrl()")
+        assertGuardedAfterHop(body, "copyRemoteText(")
+        assertGuardedAfterHop(body, "Toast.makeText")
+    }
+
+    @Test
+    fun `openRemote Main dijaga sesudah hop IO sebelum Toast dan startActivity`() {
+        val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"))
+        val body = functionBody(src, "private fun openRemote()")
+        assertGuardedAfterHop(body, "Toast.makeText")
+        assertGuardedAfterHop(body, "startActivity(")
+    }
+
+    @Test
+    fun `toast hasil ekspor Log dijaga sesudah hop IO`() {
+        val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/LogActivity.kt"))
+        val body = functionBody(src, "private fun exportLogTxt()")
+        assertGuardedAfterHop(body, "Toast.makeText")
+    }
+}

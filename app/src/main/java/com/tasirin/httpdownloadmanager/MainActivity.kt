@@ -491,6 +491,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             val ip = withContext(Dispatchers.IO) {
                 HttpControlServer.ipv4Addresses().firstOrNull()
             }
+            // Penjaga seumur activity (pola #300, issue #1907):
+            // enumerasi IP jalan di IO — pengguna bisa menekan Back
+            // di tengah jalan, dan startActivity/Toast pada activity
+            // yang sedang finishing melempar BadTokenException.
+            if (isFinishing || isDestroyed) return@launch
             if (ip == null) {
                 Toast.makeText(this@MainActivity, R.string.remote_no_url, Toast.LENGTH_SHORT).show()
                 return@launch

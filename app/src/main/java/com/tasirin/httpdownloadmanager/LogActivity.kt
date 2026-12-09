@@ -281,6 +281,11 @@ class LogActivity : AppCompatActivity() {
                     .onFailure { if (it is CancellationException) throw it }
                     .getOrDefault(false)
             }
+            // Penjaga seumur activity (pola #300, issue #1907): ekspor
+            // jalan di IO — pengguna bisa menekan Back di tengah jalan,
+            // dan Toast pada activity yang sedang finishing melempar
+            // BadTokenException.
+            if (isFinishing || isDestroyed) return@launch
             val messageRes = if (exported) {
                 R.string.log_exported
             } else {
