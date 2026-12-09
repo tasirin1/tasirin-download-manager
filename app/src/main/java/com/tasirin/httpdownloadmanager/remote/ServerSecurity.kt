@@ -211,6 +211,47 @@ object ServerSecurity {
     private val LOG_URL_RUN_RE =
         Regex("((?:%3A%2F%2F)|(?:://))([^&\\s]+)", RegexOption.IGNORE_CASE)
 
+    /** Pola NILAI token modern (issue #2086): redaktor lama hanya
+     *  mengenal NAMA parameter, sehingga token yang menumpang di
+     *  parameter bernama generik (`?q=`, `?id=`, `?v=`) atau di
+     *  segmen path URL (`/files/sk-proj-…/f.mp4`) lolos mentah ke
+     *  log dan ekspor TXT. Pola ini menyamarkan nilai berbentuk
+     *  token walau nama kuncinya tidak sensitif — dipakai di
+     *  [redactQueryForLog] (nilai query), [redactUrlForLog]
+     *  (segmen path), dan [redactLogTextForExport] (token telanjang
+     *  di teks bebas log). Kurasi meniru aturan secret
+     *  `security_audit.py` (awalan khas + panjang minimum) supaya
+     *  prosa/nama berkas biasa tak ikut tersensor: `AIza` + 35
+     *  karakter (kunci API Google), `xox[baprse]-` + 10 karakter
+     *  (token Slack, termasuk `xoxe-`), `(sk|rk)_(live|test)_` +
+     *  16 karakter (Stripe/OpenAI), `sk-proj-` + 20 karakter
+     *  (kunci proyek OpenAI), `npm_` + 20 karakter, `glpat-` +
+     *  20 karakter, `whsec_` + 32 karakter. `AIza` memakai
+     *  `{35,}` terbuka (bukan `{35}` eksak seperti aturan audit):
+     *  di log, fail-closed lebih aman — kunci yang lebih panjang
+     *  dari 39 karakter ikut tersamar penuh, bukan lolos karena
+     *  batas kata akhir gagal. `\b` di depan menjaga awalan yang
+     *  menempel pada kata lain (`myAIza…`, `prefixsk-proj-…`)
+     *  tetap tampil. SENGAJA tanpa nama parameter `sk`: nilai
+     *  berbentuk token sudah tertutup pola ini, sementara `?sk=`
+     *  jinak (mis. kode bahasa) tetap tampil. Residu: nilai
+     *  terenkode-persen (`%41iza…`) dan bentuk token di luar
+     *  daftar issue (token bot Telegram, `ghp_`/`github_pat_`)
+     *  tidak ditutup di sini. Pola ditulis SATU literal (tanpa
+     *  konkatenasi `+` antar-literal) supaya aturan
+     *  `secret_split_literal` di `security_audit.py` tak menuduh
+     *  berkas ini sendiri. */
+    private val LOG_TOKEN_VALUE_RE =
+        Regex("\\b(?:AIza[0-9A-Za-z_-]{35,}|xox[baprse]-[0-9A-Za-z-]{10,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}|sk-proj-[0-9A-Za-z_-]{20,}|npm_[0-9A-Za-z]{20,}|glpat-[0-9A-Za-z_-]{20,}|whsec_[A-Za-z0-9]{32,})")
+
+    /** Samarkan nilai berbentuk token modern di teks apa pun (issue
+     *  #2086): ganti tiap kecocokan [LOG_TOKEN_VALUE_RE] dengan
+     *  `<redacted>`. Pola berbatas (awalan + panjang) sehingga aman
+     *  dipakai pada teks bebas — tidak seperti LOG_SECRET_RE yang
+     *  nilainya berjalan sampai `&` berikut. */
+    private fun redactTokenValues(text: String): String =
+        LOG_TOKEN_VALUE_RE.replace(text, "<redacted>")
+
     fun redactQueryForLog(query: String?): String {
         if (query.isNullOrEmpty()) return ""
         val named = LOG_SECRET_RE.replace(query.trimStart('?')) { m ->
@@ -221,9 +262,15 @@ object ServerSecurity {
         val camelRedacted = LOG_SECRET_CAMEL_RE.replace(named) { m ->
             m.groupValues[1] + m.groupValues[2] + "<redacted>"
         }
-        return "?" + LOG_URL_RUN_RE.replace(camelRedacted) { m ->
-            maskUserinfo(m.groupValues[1], m.groupValues[2], m.value)
-        }
+        // Nilai token modern (issue #2086): samarkan nilai berbentuk
+        // token walau nama parameternya generik (`?q=AIza…`) —
+        // diterapkan sesudah maskUserinfo supaya userinfo yang sudah
+        // tersamar tak diproses ulang.
+        return "?" + redactTokenValues(
+            LOG_URL_RUN_RE.replace(camelRedacted) { m ->
+                maskUserinfo(m.groupValues[1], m.groupValues[2], m.value)
+            }
+        )
     }
 
     /**
@@ -302,7 +349,11 @@ object ServerSecurity {
      *  Diterapkan ke SELURUH teks ekspor: token path server
      *  (`/share/`, `/stream_part/`) dan URL lengkap (query rahasia +
      *  userinfo disamarkan, fragmen dibuang) lewat helper yang sama
-     *  dengan jalur log. Dipakai juga di `appendLog` (issue #1658)
+     *  dengan jalur log. Nilai token modern telanjang (issue #2086:
+     *  `AIza…`, `sk-proj-…`, `npm_…` di pesan error/crash di luar
+     *  URL) ikut disamarkan lewat [redactTokenValues] — pola
+     *  nilainya berbatas sehingga aman di teks bebas, tidak seperti
+     *  LOG_SECRET_RE. Dipakai juga di `appendLog` (issue #1658)
      *  — buffer log adalah sumber ekspor yang sama, jadi redaksi di
      *  corong itu menutup semua jalur log sekaligus. Path absolut dan IP klien SENGAJA dibiarkan
      *  — keduanya dibutuhkan untuk diagnosis dan sudah terlihat di
@@ -319,7 +370,7 @@ object ServerSecurity {
         // (LOG_URL_IN_TEXT_RE berhenti di < >), sehingga query token
         // sesudah token path yang sudah disensor lolos tak tersensor.
         val urlRedacted = LOG_URL_IN_TEXT_RE.replace(text) { m -> redactUrlForLog(m.value) }
-        return redactUriForLog(urlRedacted)
+        return redactTokenValues(redactUriForLog(urlRedacted))
     }
 
     /** URL http(s) di dalam teks bebas: berhenti di whitespace atau
@@ -331,7 +382,9 @@ object ServerSecurity {
      *  seperti redactQueryForLog (token/sig/signature/hmac/X-Amz-Signature
      *  dsb.), userinfo otoritas disamarkan, fragmen dibuang. Path
      *  dibiarkan — segmen path tak bisa dibedakan generik dari nama
-     *  berkas (rute token server sendiri ditangani redactUriForLog).
+     *  berkas (rute token server sendiri ditangani redactUriForLog) —
+     *  KECUALI segmen berbentuk nilai token modern (issue #2086:
+     *  `AIza…`, `sk-proj-…`, `npm_…` dsb. lewat [redactTokenValues]).
      *  URL tanpa query/userinfo dikembalikan utuh. */
     fun redactUrlForLog(url: String): String {
         if (url.isEmpty()) return url
@@ -359,7 +412,7 @@ object ServerSecurity {
         } else {
             beforeQuery
         }
-        return maskedBase + if (query.isEmpty()) "" else redactQueryForLog(query)
+        return redactTokenValues(maskedBase) + if (query.isEmpty()) "" else redactQueryForLog(query)
     }
 
     /** True bila salah satu segmen path adalah ".." (traversal), tanpa menolak

@@ -74,6 +74,96 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_nilaiTokenModernDiQueryDanPathDisamarkan_jinakTampil() {
+        // Issue #2086: nilai berbentuk token modern wajib tersamar
+        // walau nama parameternya generik (?id=, ?q=) atau tokennya
+        // menumpang di segmen path. Token contoh dirakit runtime
+        // (awalan + repeat) supaya sumber tes tak memuat literal
+        // token utuh yang memicu security_audit/gitleaks.
+        val googleKey = "AIza" + "A".repeat(35)
+        val projKey = "sk-proj-" + "B".repeat(48)
+        val npmToken = "npm_" + "C".repeat(36)
+        assertEquals(
+            "https://api.example.com/dl?id=<redacted>",
+            ServerSecurity.redactUrlForLog("https://api.example.com/dl?id=$googleKey")
+        )
+        assertEquals(
+            "https://host/files/<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://host/files/$projKey/f.mp4")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>&hd=1",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$npmToken&hd=1")
+        )
+        // Bentuk pendek / awalan mirip bukan token: tetap tampil.
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=npm_install",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=npm_install")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?id=glpat-abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?id=glpat-abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?v=AIzaSyAB",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?v=AIzaSyAB")
+        )
+        assertEquals(
+            "https://cdn.example.com/sk-live-report.mp4",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/sk-live-report.mp4")
+        )
+    }
+
+    @Test
+    fun redactQuery_nilaiTokenModernDisamarkan_namaSkBukanKataKunci() {
+        // Issue #2086: keluarga token lain di parameter generik,
+        // plus ?sk=sk-proj-… yang lolos dari kedua sisi (nama `sk`
+        // bukan kata kunci, nilai tak dikenal) — kini tertutup lewat
+        // pola nilai, BUKAN lewat nama: ?sk= jinak tetap tampil.
+        val gitlabToken = "glpat-" + "D".repeat(20)
+        val webhookSecret = "whsec_" + "E".repeat(32)
+        val slackToken = "xoxe-" + "F".repeat(12)
+        val stripeLive = "sk_live_" + "H".repeat(24)
+        val stripeTest = "rk_test_" + "H".repeat(20)
+        val projKey = "sk-proj-" + "B".repeat(48)
+        assertEquals("?v=<redacted>", ServerSecurity.redactQueryForLog("?v=$gitlabToken"))
+        assertEquals("?x=<redacted>", ServerSecurity.redactQueryForLog("?x=$webhookSecret"))
+        assertEquals("?x=<redacted>&a=1", ServerSecurity.redactQueryForLog("?x=$slackToken&a=1"))
+        assertEquals("?k=<redacted>", ServerSecurity.redactQueryForLog("?k=$stripeLive"))
+        assertEquals("?k=<redacted>", ServerSecurity.redactQueryForLog("?k=$stripeTest"))
+        assertEquals("?sk=<redacted>", ServerSecurity.redactQueryForLog("?sk=$projKey"))
+        assertEquals("?sk=de", ServerSecurity.redactQueryForLog("?sk=de"))
+        // Awalan menempel pada kata lain bukan token (batas kata).
+        assertEquals("?q=xoxe-abc", ServerSecurity.redactQueryForLog("?q=xoxe-abc"))
+        assertEquals("?q=whsec_abc", ServerSecurity.redactQueryForLog("?q=whsec_abc"))
+    }
+
+    @Test
+    fun redactLogTextForExport_nilaiTokenModernTelanjangDisamarkan() {
+        // Issue #2086: token telanjang di teks bebas log (pesan
+        // error/crash di luar URL) ikut tersamar di corong ekspor;
+        // path absolut + IP klien tetap tampil seperti biasa.
+        val googleKey = "AIza" + "A".repeat(35)
+        val npmToken = "npm_" + "C".repeat(36)
+        assertEquals(
+            "DOWNLOAD FAILED: https://api.example.com/dl?id=<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "DOWNLOAD FAILED: https://api.example.com/dl?id=$googleKey"
+            )
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $npmToken di pesan")
+        )
+        assertEquals(
+            "FS move: /storage/emulated/0/Download/a.mp4",
+            ServerSecurity.redactLogTextForExport(
+                "FS move: /storage/emulated/0/Download/a.mp4"
+            )
+        )
+    }
+
+    @Test
     fun redactLogTextForExport_urlDanTokenPathDisamarkan_jinakTampil() {
         // URL bertanda tangan di dalam baris log: query rahasia
         // disamarkan, host + path + param jinak tetap tampil.
