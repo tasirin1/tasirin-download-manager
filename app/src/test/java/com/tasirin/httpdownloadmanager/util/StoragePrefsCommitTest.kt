@@ -14,8 +14,11 @@ import org.junit.Test
  * tetap berlaku / sesi lama tetap valid. Produksi kini memakai SATU
  * `commit()` sinkron (PIN + rotasi secret dalam satu transaksi).
  * `setServerPin` memakai editor eksplisit sejak issue #1762 (cache
- * hanya diperbarui bila `commit()` berhasil), sedangkan rotasi dan
- * secret parsial tetap pola `edit(commit = true)`.
+ * hanya diperbarui bila `commit()` berhasil); issue #1976 meratakan
+ * pola yang sama ke `rotateServerSessionSecret`,
+ * `rotatePartialStreamSecret`, dan tulis pertama
+ * `partialStreamSecret` — ketiganya dulu pola
+ * `edit(commit = true)` yang membuang hasil commit.
  * `StoragePrefs` butuh Context sehingga jalur ini tak bisa diuji unit
  * tanpa Robolectric (yang tidak dipakai repo ini) — yang dijaga di sini,
  * mengikuti preseden `GatePlacementTest`, adalah POSISI dan BENTUK
@@ -131,21 +134,45 @@ class StoragePrefsCommitTest {
         return count
     }
 
-    /** Satu `commit()` sinkron, tanpa satu pun `apply()` (`.edit {` /
-     *  `.edit()` tanpa commit) di badan fungsi keamanan. */
-    private fun assertSingleCommitNoApply(src: String, funAnchor: String) {
+    /** Editor eksplisit + `if (editor.commit())` (issue #1976, pola
+     *  #1762): tepat satu editor dan tepat satu commit() sinkron,
+     *  tanpa apply() dalam bentuk apa pun, dan penugasan cache
+     *  [cacheAssign] hanya sesudah commit() berhasil. */
+    private fun assertExplicitEditorCommitGated(
+        src: String,
+        funAnchor: String,
+        keyPut: String,
+        cacheAssign: String
+    ) {
         val body = bodyOf(src, funAnchor)
         assertEquals(
-            "$funAnchor harus punya tepat satu edit(commit = true)",
-            1, countOccurrences(body, "edit(commit = true)")
+            "$funAnchor harus membuat tepat satu editor (.edit())",
+            1, countOccurrences(body, ".edit()")
+        )
+        assertEquals(
+            "$funAnchor harus punya tepat satu .commit()",
+            1, countOccurrences(body, ".commit()")
         )
         assertEquals(
             "$funAnchor tak boleh memakai apply() (.edit {)",
             0, countOccurrences(body, ".edit {")
         )
         assertEquals(
-            "$funAnchor tak boleh memakai .edit() tanpa commit",
-            0, countOccurrences(body, ".edit()")
+            "$funAnchor tak boleh memakai edit(commit = true) yang membuang hasil commit",
+            0, countOccurrences(body, "edit(commit = true)")
+        )
+        val commitAt = body.indexOf(".commit()")
+        assertTrue(
+            "$funAnchor harus menulis $keyPut sebelum commit",
+            body.indexOf(keyPut) in 0 until commitAt
+        )
+        assertTrue(
+            "commit harus digerbangi if agar kegagalan tulis tak menyentuh cache",
+            body.contains("if (editor.commit())")
+        )
+        assertTrue(
+            "penugasan $cacheAssign harus sesudah commit",
+            body.indexOf(cacheAssign) > commitAt
         )
     }
 
@@ -201,36 +228,27 @@ class StoragePrefsCommitTest {
     @Test
     fun `rotateServerSessionSecret - rotasi commit sinkron`() {
         val src = stripNonCode(prefsSource())
-        assertSingleCommitNoApply(src, "fun rotateServerSessionSecret(")
-        val body = bodyOf(src, "fun rotateServerSessionSecret(")
-        assertTrue(
-            "secret baru harus ditulis di transaksi commit",
-            body.indexOf("putString(KEY_SERVER_SESSION_SECRET") >
-                body.indexOf("edit(commit = true)")
+        assertExplicitEditorCommitGated(
+            src, "fun rotateServerSessionSecret(",
+            "putString(KEY_SERVER_SESSION_SECRET", "sessionSecretCache = value"
         )
     }
 
     @Test
     fun `partialStreamSecret - penulisan pertama commit sinkron`() {
         val src = stripNonCode(prefsSource())
-        assertSingleCommitNoApply(src, "fun partialStreamSecret(")
-        val body = bodyOf(src, "fun partialStreamSecret(")
-        assertTrue(
-            "secret parsial harus ditulis di transaksi commit",
-            body.indexOf("putString(KEY_PARTIAL_STREAM_SECRET") >
-                body.indexOf("edit(commit = true)")
+        assertExplicitEditorCommitGated(
+            src, "fun partialStreamSecret(",
+            "putString(KEY_PARTIAL_STREAM_SECRET", "partialSecretCache = value"
         )
     }
 
     @Test
     fun `rotatePartialStreamSecret - rotasi commit sinkron`() {
         val src = stripNonCode(prefsSource())
-        assertSingleCommitNoApply(src, "fun rotatePartialStreamSecret(")
-        val body = bodyOf(src, "fun rotatePartialStreamSecret(")
-        assertTrue(
-            "secret parsial baru harus ditulis di transaksi commit",
-            body.indexOf("putString(KEY_PARTIAL_STREAM_SECRET") >
-                body.indexOf("edit(commit = true)")
+        assertExplicitEditorCommitGated(
+            src, "fun rotatePartialStreamSecret(",
+            "putString(KEY_PARTIAL_STREAM_SECRET", "partialSecretCache = value"
         )
     }
 

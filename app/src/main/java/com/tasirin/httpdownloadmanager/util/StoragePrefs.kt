@@ -401,9 +401,17 @@ object StoragePrefs {
         // membuat secret tergenerasi ulang dan semua URL stream parsial
         // bertanda tangan lama mati. Cabang ini hanya berjalan sekali
         // (sesudahnya nilai sudah tersimpan; rotasi lewat
-        // rotatePartialStreamSecret, issue #1889).
-        prefs(context).edit(commit = true) { putString(KEY_PARTIAL_STREAM_SECRET, value) }
-        partialSecretCache = value
+        // rotatePartialStreamSecret, issue #1889). Editor eksplisit +
+        // `if (editor.commit())` (issue #1976, pola #1762): cache
+        // hanya diperbarui bila commit() benar-benar berhasil — pola
+        // edit(commit = true) membuang hasil commit, sehingga
+        // kegagalan tulis (mis. disk penuh) sebelumnya meninggalkan
+        // cache berisi secret baru padahal disk masih kosong/lama.
+        val editor = prefs(context).edit()
+        editor.putString(KEY_PARTIAL_STREAM_SECRET, value)
+        if (editor.commit()) {
+            partialSecretCache = value
+        }
         return value
     }
 
@@ -445,8 +453,16 @@ object StoragePrefs {
         // remote (logout / ganti PIN) — apply() asinkron yang hilang
         // karena proses mati cepat membuat sesi lama tetap valid padahal
         // pengguna sudah logout/ganti PIN. Frekuensi panggilnya rendah.
-        prefs(context).edit(commit = true) { putString(KEY_SERVER_SESSION_SECRET, value) }
-        sessionSecretCache = value
+        // Editor eksplisit + `if (editor.commit())` (issue #1976,
+        // pola #1762): cache hanya diperbarui bila commit() benar-benar
+        // berhasil, supaya cache tak divergen dari disk bila tulis
+        // gagal (mis. disk penuh) — secret lama di disk bisa hidup
+        // lagi sesudah restart bila cache memakai secret baru.
+        val editor = prefs(context).edit()
+        editor.putString(KEY_SERVER_SESSION_SECRET, value)
+        if (editor.commit()) {
+            sessionSecretCache = value
+        }
         return value
     }
 
@@ -460,8 +476,13 @@ object StoragePrefs {
     @Synchronized
     fun rotatePartialStreamSecret(context: Context): String {
         val value = newRandomSecret()
-        prefs(context).edit(commit = true) { putString(KEY_PARTIAL_STREAM_SECRET, value) }
-        partialSecretCache = value
+        // Editor eksplisit + `if (editor.commit())` (issue #1976,
+        // pola #1762): cache hanya diperbarui bila commit() benar-benar berhasil.
+        val editor = prefs(context).edit()
+        editor.putString(KEY_PARTIAL_STREAM_SECRET, value)
+        if (editor.commit()) {
+            partialSecretCache = value
+        }
         return value
     }
 
