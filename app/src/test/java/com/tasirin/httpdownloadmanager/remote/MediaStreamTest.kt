@@ -185,6 +185,68 @@ class MediaStreamTest {
     }
 
     @Test
+    fun streamMedia_mimeBerparameterDanDialekXmlSelaluAttachment() {
+        // Issue #1951 (susulan #1684/#1736/#1858, kelas stored XSS yang
+        // sama): persamaan eksak di MediaStream dulu lolos bila provider
+        // melaporkan MIME berparameter ("text/html; charset=utf-8") atau
+        // dialek XML lain ("application/rss+xml", "application/atom+xml")
+        // — keduanya berpotensi mengeksekusi skrip inline di origin
+        // remote. Kini parameter dikupas dan keluarga "+xml" dipaksa.
+        val paksa = listOf(
+            "text/html; charset=utf-8",
+            "TEXT/HTML; CHARSET=UTF-8",
+            "application/xml; charset=utf-8",
+            "text/xml; charset=utf-8",
+            "image/svg+xml; charset=utf-8",
+            "application/xhtml+xml; charset=utf-8",
+            "application/rss+xml",
+            "application/atom+xml",
+            "application/rss+xml; charset=utf-8"
+        )
+        for (m in paksa) {
+            ByteArrayInputStream(ByteArray(25)).use { input ->
+                val response = streamMedia(
+                    name = "x",
+                    mime = m,
+                    input = input,
+                    total = 25L,
+                    rangeHeader = null,
+                    download = false
+                )
+                assertTrue(
+                    "MIME $m harus attachment",
+                    response.getHeader("Content-Disposition")!!.startsWith("attachment;")
+                )
+            }
+        }
+        // Bukan over-broad: parameter saja tak memaksa — teks polos
+        // berparameter dan video berparameter tetap inline.
+        val tetapInline = listOf(
+            "text/plain; charset=utf-8",
+            "video/mp4; codecs=\"avc1\"",
+            "application/octet-stream",
+            "application/json; charset=utf-8",
+            "image/png"
+        )
+        for (m in tetapInline) {
+            ByteArrayInputStream(ByteArray(4)).use { input ->
+                val response = streamMedia(
+                    name = "x",
+                    mime = m,
+                    input = input,
+                    total = 4L,
+                    rangeHeader = null,
+                    download = false
+                )
+                assertTrue(
+                    "MIME $m harus tetap inline",
+                    response.getHeader("Content-Disposition")!!.startsWith("inline;")
+                )
+            }
+        }
+    }
+
+    @Test
     fun zipRangeStartOf_unitTidakPekaHuruf() {
         // Issue #1417: ekspektasi dibuktikan port-1417.py (port 1:1).
         assertEquals(-1L, zipRangeStartOf(null))

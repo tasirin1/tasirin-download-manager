@@ -59,11 +59,23 @@ internal fun streamMedia(
     // SELALU attachment. Jalur f: aman karena MimeTypes.forFile tak
     // memetakan .svg/.xhtml (jatuh ke application/octet-stream), tapi
     // paksa di sini menutup semua jalur pemanggil sekaligus.
-    val forceAttachment = mime.equals("text/html", ignoreCase = true) ||
-        mime.equals("application/xml", ignoreCase = true) ||
-        mime.equals("text/xml", ignoreCase = true) ||
-        mime.equals("image/svg+xml", ignoreCase = true) ||
-        mime.equals("application/xhtml+xml", ignoreCase = true)
+    // Issue #1951 (susulan #1684/#1736/#1858, kelas stored XSS yang sama):
+    // persamaan eksak di atas rapuh — provider konten bisa melaporkan
+    // MIME berparameter ("text/html; charset=utf-8") dan dialek XML lain
+    // ("application/rss+xml", "application/atom+xml") yang lolos inline
+    // lalu berpotensi mengeksekusi skrip lewat xml-stylesheet/XHTML
+    // tertanam di origin remote. Karena itu parameter (";...") dikupas
+    // dulu (idiom yang sama dengan DownloadEngine.kt:5277), lalu yang
+    // dipaksa bukan daftar string lagi melainkan keluarga: text/html
+    // persis, application/xml / text/xml persis, dan SEMUA tipe yang
+    // berakhiran "+xml" (svg, xhtml, rss, atom, dan dialek XML lain yang
+    // belum dikenal). MIME lain tetap inline seperti sebelumnya; header
+    // Content-Type respons tetap memakai MIME asli apa adanya.
+    val baseMime = mime.substringBefore(';').trim().lowercase()
+    val forceAttachment = baseMime == "text/html" ||
+        baseMime == "application/xml" ||
+        baseMime == "text/xml" ||
+        baseMime.endsWith("+xml")
     val disposition = if (download || forceAttachment) {
         "attachment; filename=\"$fallbackName\"; filename*=UTF-8''$encodedName"
     } else {
