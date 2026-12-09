@@ -229,7 +229,24 @@ RULES = [
         "sql_injection_sink",
         "error",
         "SQL statement appears to be concatenated at runtime",
-        r"\b(?:rawQuery|execSQL)\s*\([^;\n]*(?:\+\s*|\$\{)",
+        # Sink query() buta (issue #1981): pola lama hanya kenal
+        # `rawQuery`/`execSQL` sehingga seleksi gabungan di
+        # `SQLiteDatabase.query()` dan `ContentResolver.query()` lolos
+        # total — padahal argumen ke-3 keduanya (selection) adalah
+        # klausa WHERE mentah yang sama berbahayanya dengan SQL
+        # `rawQuery`. `query` generik sengaja ditangkap: di
+        # Kotlin/Java Android, satu-satunya `query(...)` yang
+        # menerima seleksi SQL adalah kedua API itu (plus
+        # `SQLiteQueryBuilder`/`ContentProviderClient` yang sama
+        # berbahayanya). Deklarasi `fun query(` dikecualikan lewat
+        # lookbehind negatif — itu definisi, bukan panggilan.
+        # Bentuk sah tetap bersih: seleksi berparameter `?`, seleksi
+        # `null`, dan seleksi variabel (mis. `LIKE ?` + `escapeLike`
+        # di HttpControlServer.kt:2553/:2607) — `+` di luar panggilan
+        # tak terlihat pola ini. Residu yang diakui: seleksi yang
+        # dirakit di variabel di luar panggilan tetap tak terlihat
+        # regex, seperti batas yang sama pada aturan sink lain.
+        r"(?:\b(?:rawQuery|execSQL)|(?<!fun )\bquery)\s*\([^;\n]*(?:\+\s*|\$\{)",
         frozenset({"kotlin", "java"}),
         multiline=True,
     ),
@@ -1555,6 +1572,30 @@ def run_self_test() -> int:
             "        parms[\"f\"])",
             "}",
         ],
+        Path("sample_sql_query.kt"): [
+            # Sink query() buta (issue #1981): seleksi gabungan di
+            # `SQLiteDatabase.query` (baris 2, bentuk persis probe
+            # audit p1.kt:13) dan `ContentResolver.query` (baris 3)
+            # plus interpolasi `${}` (baris 4) dulu lolos total — kini
+            # WAJIB menembak; baris 5-6 (panggilan terbungkus
+            # formatter) wajib menembak di baris awalnya lewat
+            # lintasan multi-baris. Baris 7-9 wajib bersih: seleksi
+            # variabel berparameter (7, bentuk hidup
+            # HttpControlServer.kt:2553), seleksi `null` (8), dan
+            # seleksi `?` + args (9). Baris 10 (rawQuery lama) tetap
+            # menembak — penjaga regresi alternasi.
+            "class SqlQuery {",
+            "    fun a(db: SQLiteDatabase, u: String) = db.query(\"t\", null, \"u='\" + u + \"'\", null, null, null, null)",
+            "    fun b(r: ContentResolver, uri: Uri, u: String) = r.query(uri, null, \"u='\" + u + \"'\", null, null)",
+            "    fun c(db: SQLiteDatabase, u: String) = db.query(\"t\", null, \"u='${u}'\", null, null, null, null)",
+            "    fun d(db: SQLiteDatabase, u: String) = db.query(",
+            "        \"t\", null, \"u='\" + u + \"'\", null, null, null, null)",
+            "    fun e(r: ContentResolver, c: Uri, p: Array<String>, s: String, a: Array<String>) = r.query(c, p, s, a, null)",
+            "    fun f(r: ContentResolver, uri: Uri, p: Array<String>) = r.query(uri, p, null, null, null)",
+            "    fun g(db: SQLiteDatabase, u: String) = db.query(\"t\", null, \"u = ?\", arrayOf(u), null, null, null)",
+            "    fun h(db: SQLiteDatabase, u: String) = db.rawQuery(\"SELECT * FROM t WHERE u = '\" + u, null)",
+            "}",
+        ],
         Path("sample_strparen.kt"): [
             # Regresi issue #254: kurung/titik-koma DI DALAM string tidak
             # boleh mengubah rentang multi-baris — "(" di string menelan
@@ -2442,9 +2483,21 @@ def run_self_test() -> int:
         if item["rule_id"] == "maintenance_marker"
         and item["path"] == "sample_maint.txt"
     } == {1, 2, 3, 4, 5}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not webview_file_hit or not extpath_hit or not maint_hit:
+    # Sink query() buta (issue #1981): baris 2-5 sampel wajib
+    # menembak (query gabungan `+`, gabungan `${}`, dan gabungan
+    # terbungkus formatter); baris 7-9 wajib bersih (seleksi
+    # variabel berparameter, seleksi null, seleksi `?`); baris 10
+    # (rawQuery lama) wajib tetap menembak — asersi himpunan eksak
+    # ini mengunci keduanya sekaligus.
+    sql_query_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "sql_injection_sink"
+        and item["path"] == "sample_sql_query.kt"
+    } == {2, 3, 4, 5, 10}
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not unbounded_new_hit or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, unbounded_new_hit={unbounded_new_hit}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
