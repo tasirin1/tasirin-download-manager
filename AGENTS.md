@@ -282,7 +282,7 @@ kuat dan tanpa diskusi:
    `app/src/main/assets/remote.html` manual).
 8. **Guard terpusat**: jalankan `python3 scripts/check_repo.py` sebagai satu
    pintu pemeriksaan struktur repo, verifikasi path, cek cepat, remote web,
-   smoke upload, README, audit keamanan, sintaks perkakas, dan whitespace. Jalankan juga
+   smoke upload, README, audit keamanan, guard CHANGELOG, sintaks perkakas, dan whitespace. Jalankan juga
    `python3 tools/verifikasi-path.py` + `bash scripts/cek-cepat.sh` sebelum
    push (atau pasang sekali per clone: `sh tools/pasang-hook.sh` agar tiap
    push otomatis terverifikasi dan batal bila GAGAL). Job `verify` di CI
@@ -322,7 +322,8 @@ kuat dan tanpa diskusi:
 15. **Changelog wajib per perubahan kode** — commit yang mengubah `app/src/main`,
     `remote.src.html`, `app/build.gradle.kts`, atau `scripts/` wajib menyertakan
     entri `CHANGELOG.md`. Untuk PR, sebut nomor PR di isi entri setelah dibuat.
-    **Dijaga otomatis CI** berdasarkan diff push/PR. Satu commit/PR = satu tujuan;
+    **Dijaga gerbang lokal (`check_repo.py`, mode `--kerja`, issue #1935) dan
+    otomatis CI** berdasarkan diff push/PR. Satu commit/PR = satu tujuan;
     jangan campur fitur + refactor besar + docs.
 16. **Jangan berhenti di tengah alur rilis** — setiap push kode ke `main`
     memicu workflow Build APK + release; hasil ditentukan CI dan DILARANG
@@ -639,11 +640,12 @@ jangan digabung dengan PR fitur lain.
 
 ### Verifikasi perubahan
 
-18. **`python3 scripts/check_repo.py`** — jalankan sebelum commit. Cek 11
+18. **`python3 scripts/check_repo.py`** — jalankan sebelum commit. Cek 13
     guard: SDK lokal, struktur repo, kelengkapan AGENTS.md, admin konsisten
     (stale/CODEOWNERS/labeler/toolchain), remote web (sinkron + upload
     smoke), verifikasi path, cek cepat, README sync, audit self-test,
-    security audit, whitespace.
+    security audit, guard CHANGELOG (mode `--kerja`, issue #1935),
+    sintaks perkakas, whitespace.
 19. **`python3 scripts/prepare_remote.py --check`** — wajib setelah mengubah
     `remote.src.html`. Cek sinkron, node --check, larangan kata Indonesia.
 20. **`python3 scripts/security_audit.py`** — audit statis otomatis di CI.

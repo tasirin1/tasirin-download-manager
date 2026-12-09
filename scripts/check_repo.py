@@ -522,7 +522,10 @@ def tool_syntax() -> Result:
     menggating CI tetapi secara lokal hanya terimpor insidental oleh
     verifikasi-path, dan impor itu terlewati justru pada pola commit
     normal repo ini (kode + bullet CHANGELOG, karena pengingat
-    changelog return dini bila CHANGELOG.md ikut berubah)."""
+    changelog return dini bila CHANGELOG.md ikut berubah). Sejak issue
+    #1935 guard itu JUGA dieksekusi sebagai langkah fast_checks()
+    (mode --kerja, lihat changelog_guard) — kompilasi di sini tetap
+    berguna sebagai penangkap sintaks bila langkah itu dilewati di CI."""
     started = time.monotonic()
     problems: list[str] = []
     for rel_py in ("scripts/jacoco_summary.py", "scripts/check_changelog.py"):
@@ -592,6 +595,29 @@ def tool_syntax() -> Result:
                   time.monotonic() - started, detail)
 
 
+def changelog_guard() -> Result:
+    """Guard CHANGELOG sebagai langkah gerbang lokal (issue #1935):
+    check_changelog.py dulu hanya dikompilasi di tool_syntax() dan
+    baru dinilai CI — commit kode tanpa entri CHANGELOG lolos
+    "SEMUA SEHAT" (bullet #1903, 4 rujukan, di Maraton 3). Mode
+    --kerja menilai working tree terhadap HEAD, jadi perubahan yang
+    belum di-commit pun tertangkap sebelum commit. Di CI langkah ini
+    DILEWATI: verify.yml menimpa scripts/+tools/ dari base (issue
+    #1732) sehingga diff HEAD melihat scripts versi base sebagai
+    perubahan kode sementara CHANGELOG.md tak berubah vs HEAD —
+    positif palsu untuk PR yang sudah benar; guard CHANGELOG CI
+    (base event) tetap yang menilai di sana."""
+    if os.environ.get("CI") in ("true", "1"):
+        return Result(
+            "guard CHANGELOG", True, 0.0,
+            "Dilewati di CI; guard CHANGELOG CI menilai diff event "
+            "dengan base yang benar.",
+        )
+    return python_tool(
+        "guard CHANGELOG", "scripts/check_changelog.py", ["--kerja"]
+    )
+
+
 def fast_checks() -> list[Result]:
     results = [no_local_sdk()]
     results += list(static_checks())
@@ -622,6 +648,7 @@ def fast_checks() -> list[Result]:
             python_tool("security audit", "scripts/security_audit.py"),
         ]
     )
+    results.append(changelog_guard())
     results.append(tool_syntax())
     if shutil.which("git"):
         results.append(whitespace_result())

@@ -5,6 +5,13 @@ Dipakai job `verify` di build.yml (tanpa SDK). Argumen: base-sha PR dan
 event.before push; salah satunya boleh kosong (skrip memilih yang valid).
 Keluar 1 + ::error:: bila kode berubah tanpa CHANGELOG.md.
 
+Mode `--kerja` (issue #1935): menilai working tree terhadap HEAD
+(staged + unstaged + berkas baru tak terlacak) untuk gerbang lokal
+pra-commit — diff berbasis base tak melihat perubahan yang belum
+di-commit, jadi tanpa mode ini gerbang lokal buta terhadap skenario
+issue ini. Tanpa pengecualian dependabot: tak ada rentang commit yang
+bisa disertifikasi, jadi gagal-tertutup.
+
 Tanpa base yang valid guard GAGAL-TERTUTUP (issue #1765): menilai diff
 mustahil, dan fallback lama (cukup [Unreleased] tak kosong) praktis
 selalu lolos karena seksi itu tak pernah dikosongkan di repo ini.
@@ -237,6 +244,19 @@ def changed_files(base):
     return None
 
 
+def untracked_files():
+    # Berkas baru tak terlacak (issue #1935): `git diff HEAD` tak
+    # melihatnya, jadi berkas kode baru tanpa CHANGELOG lolos mode
+    # --kerja. --exclude-standard menyaring yang diabaikan .gitignore.
+    proc = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+        capture_output=True)
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout.decode("utf-8", "surrogateescape")
+    return [name for name in raw.split("\0") if name]
+
+
 def check_structure() -> str | None:
     """Validasi struktur dasar CHANGELOG.md (issue #1087): berkas
     wajib diawali judul H1 dan tak boleh ada bullet sebelum heading
@@ -396,8 +416,49 @@ def main():
         if bullet_error:
             print("::error::" + bullet_error)
             return 1
-    argv = [a for a in sys.argv[1:] if a != "--tanpa-base-ok"]
-    tanpa_base_ok = len(argv) != len(sys.argv[1:])
+    raw_argv = sys.argv[1:]
+    tanpa_base_ok = "--tanpa-base-ok" in raw_argv
+    kerja = "--kerja" in raw_argv
+    argv = [a for a in raw_argv
+            if a not in ("--tanpa-base-ok", "--kerja")]
+    if kerja:
+        # Mode kerja (issue #1935): gerbang lokal berjalan SEBELUM
+        # commit, jadi diff berbasis base (HEAD~1/upstream) tak melihat
+        # perubahan yang belum di-commit — persis skenario issue ini:
+        # ubah satu baris *.kt, jalankan check_repo.py, SEMUA SEHAT.
+        # Mode ini menilai working tree terhadap HEAD (staged +
+        # unstaged) ditambah berkas baru tak terlacak; tanpa
+        # pengecualian dependabot (tak ada rentang commit yang bisa
+        # disertifikasi — gagal-tertutup).
+        if subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"],
+                           capture_output=True).returncode != 0:
+            print("::error::Mode --kerja butuh HEAD (repo tanpa commit) - "
+                  "guard CHANGELOG gagal-tertutup.")
+            return 1
+        changed = git_status_paths("HEAD")
+        if changed is None:
+            print("::error::git diff HEAD gagal - guard CHANGELOG "
+                  "gagal-tertutup.")
+            return 1
+        baru = untracked_files()
+        if baru is None:
+            print("::error::git ls-files gagal - guard CHANGELOG "
+                  "gagal-tertutup.")
+            return 1
+        changed = changed + [f for f in baru if f not in changed]
+        needs = [f for f in changed
+                 if f.startswith(CODE_PREFIXES) or f in CODE_EXACT]
+        if needs and "CHANGELOG.md" not in changed:
+            print("::error::Perubahan kode di working tree (app/src/main/, "
+                  "app/src/test/, app/src/androidTest/, remote.src.html, "
+                  "berkas Gradle, gradle.properties, proguard-rules.pro, "
+                  "scripts/, tools/, gradle/, .github/, .githooks/) wajib "
+                  "menyertakan update CHANGELOG.md (mode --kerja, "
+                  "issue #1935)")
+            print("\n".join(needs))
+            return 1
+        print("Guard CHANGELOG (kerja): OK")
+        return 0
     base = argv[0] if len(argv) > 0 else ""
     before = argv[1] if len(argv) > 1 else ""
     if not base or base == "null":
