@@ -99,6 +99,8 @@ class DownloadEngine(appContext: Context) {
     // dipasang lewat https — dipakai gerbang turun-skema #1924 di
     // sisi kirim (cookie yang dipasang lewat https tak boleh turun ke
     // http polos). Kunci sama dengan cookieOrigins (nama+domain).
+    // Dipersist ke blob bersama cookie dan dipulihkan saat muat
+    // (issue #2082) — tanpanya gerbang ini mati sesudah restart.
     private val cookieSetHttps = ConcurrentHashMap<String, Boolean>()
 
     // Kebijakan ber-scope (issue #1956), BUKAN CookiePolicy.ACCEPT_ALL:
@@ -5965,6 +5967,14 @@ class DownloadEngine(appContext: Context) {
                     put("maxAge", c.maxAge)
                     put("expAt", now + ttlSec * 1000L)
                     if (origin != null) put("origin", origin)
+                    // Flag skema pasang (issue #2082): tanpa ini gerbang
+                    // turun-skema #1924 mati sesudah restart — peta
+                    // cookieSetHttps kosong saat muat dan cookie https
+                    // terkirim plaintext lewat http. Tak dikenal (= tak
+                    // tercatat saat put) ditulis true: gagal-tertutup,
+                    // cookie itu tak turun ke http sampai dipasang ulang
+                    // lewat http secara eksplisit.
+                    put("httpsSet", cookieSetHttps[originKey] ?: true)
                 })
             }
             cookieOrigins.keys.retainAll(liveKeys)
@@ -6043,6 +6053,16 @@ class DownloadEngine(appContext: Context) {
                     // persist berikutnya menulis entri tanpa origin dan
                     // muat berikutnya membuang cookie sah ini.
                     cookieOrigins[cookieOriginKey(cookie.name, domain)] = origin
+                    // Flag skema ikut dipulihkan (issue #2082): tanpa ini
+                    // gerbang turun-skema #1924 mati sesudah restart.
+                    // Blob lama tanpa kunci "httpsSet" dianggap dipasang
+                    // lewat https (gagal-tertutup, lihat
+                    // restoredCookieSetHttps): cookie lama tak terkirim
+                    // lewat http sampai dipasang ulang lewat http secara
+                    // eksplisit — sesi sah yang memang dipasang lewat
+                    // http perlu login ulang sekali.
+                    cookieSetHttps[cookieOriginKey(cookie.name, domain)] =
+                        restoredCookieSetHttps(obj.has("httpsSet"), obj.optBoolean("httpsSet", true))
                 }
             }
         } catch (_: Exception) { /* cookie persist is best-effort */ } // audit-ignore: file_scoped_catch_all, kotlin_empty_catch (persist cookie best-effort: gagal tulis tak boleh menggagalkan unduhan)
@@ -6568,6 +6588,17 @@ internal fun isFileShortOfTotal(actualLength: Long, total: Long): Boolean =
  *  dengan TTL fallback 7 hari memperpanjang umur sesi yang direbut
  *  sampai seminggu. Murni agar bisa di-unit-test. */
 internal fun shouldPersistCookie(maxAge: Long): Boolean = maxAge > 0
+
+/** Flag skema cookie yang dipulihkan dari blob (issue #2082): blob
+ *  baru membawa kunci "httpsSet" — pakai nilainya apa adanya; blob
+ *  lama tanpa kunci itu dianggap dipasang lewat https
+ *  (gagal-tertutup), jadi cookie lama tak terkirim plaintext lewat
+ *  http sesudah restart. Harga yang dibayar: cookie lama yang
+ *  memang dipasang lewat http ikut tertahan dari http sampai
+ *  dipasang ulang lewat http — sesi https (kasus umum) tetap jalan
+ *  normal. Murni agar bisa di-unit-test. */
+internal fun restoredCookieSetHttps(hasFlag: Boolean, storedFlag: Boolean): Boolean =
+    if (hasFlag) storedFlag else true
 
 /** Entri cookie tersimpan dari blob lama adalah cookie sesi (issue
  *  #1855): kunci maxAge ADA dan nilainya <= 0 — buang saat muat,
