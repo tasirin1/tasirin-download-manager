@@ -178,8 +178,16 @@ def _himpun_definisi_mentah():
     def rapikan(jenis, nama):
         return nama.replace(".", "_") if jenis == "style" else nama
 
-    pola_def = re.compile(r'<(style|string|color|dimen|plurals)\s+name="([^"]+)"')
-    pola_array = re.compile(r'<(string-array|integer-array|array)\s+name="([^"]+)"')
+    # Atribut boleh mendahului name= (issue #1993): `<string
+    # translatable="false" name="x">` adalah definisi yang sah — pola
+    # lama menuntut name= tepat sesudah nama tag sehingga definisi
+    # seperti itu tak terkumpul dan acuannya divonis yatim. Atribut
+    # dikenali bentuk `nama="nilai"` (nilai boleh memuat `>`) supaya
+    # pemindai tak berhenti di dalam nilai atribut; `string` tetap
+    # tak cocok dengan `string-array` karena spasi wajib sesudah
+    # nama tag.
+    pola_def = re.compile(r'<(style|string|color|dimen|plurals)\s+(?:[\w:.-]+\s*=\s*"[^"]*"\s+)*name="([^"]+)"')
+    pola_array = re.compile(r'<(string-array|integer-array|array)\s+(?:[\w:.-]+\s*=\s*"[^"]*"\s+)*name="([^"]+)"')
 
     def tambah(kunci, nama):
         definisi.setdefault(kunci, set()).add(rapikan(kunci, nama))
@@ -318,7 +326,10 @@ def cek_manifest(gagal):
 
 
 def cek_duplikat_definisi(gagal):
-    pola = re.compile(r'<(style|string|color|dimen|plurals|string-array|integer-array|array)\s+name="([^"]+)"')
+    # Atribut boleh mendahului name= (issue #1993) — pola yang sama
+    # dengan pola_def di himpun_definisi, supaya definisi ber-atribut
+    # ikut terhitung ganda di sini.
+    pola = re.compile(r'<(style|string|color|dimen|plurals|string-array|integer-array|array)\s+(?:[\w:.-]+\s*=\s*"[^"]*"\s+)*name="([^"]+)"')
     for path in jalan_repo(os.path.join("app", "src", "main", "res"), ext=(".xml",)):
         if "/values" not in path.replace(os.sep, "/"):
             continue
@@ -831,7 +842,9 @@ def cek_izin_baru(peringatan, diff):
 
 
 def cek_definisi_baru(peringatan, diff):
-    pola = re.compile(r'\+\s*<(style|string|color|dimen|plurals|string-array|integer-array|array)\s+name="([^"]+)"')
+    # Atribut boleh mendahului name= (issue #1993) — pola yang sama
+    # dengan pola_def di himpun_definisi.
+    pola = re.compile(r'\+\s*<(style|string|color|dimen|plurals|string-array|integer-array|array)\s+(?:[\w:.-]+\s*=\s*"[^"]*"\s+)*name="([^"]+)"')
     _, acuan = himpun_definisi()
     sudah = set()
     for baris in diff.splitlines():
@@ -1439,11 +1452,14 @@ def cek_import_mati(gagal):
         # komentar ditulis eksplisit di sini supaya cek ini tak berhenti
         # bekerja diam-diam bila kupasan komentar berubah; `;` adalah
         # lubang nyatanya (probe: `import foo.Bar;` tak cocok).
-        for m in re.finditer(r"^\s*import\s+([\w.]+)\s*(?:as\s+\w+)?\s*;?\s*(?://.*)?$", bersih, flags=re.M):
+        for m in re.finditer(r"^\s*import\s+([\w.]+)\s*(?:as\s+(\w+))?\s*;?\s*(?://.*)?$", bersih, flags=re.M):
             jalan_imp = m.group(1)
             if jalan_imp.endswith(".*"):
                 continue
-            nama = jalan_imp.split(".")[-1]
+            # Alias (issue #1993): `import foo.Bar as Baz` dipakai
+            # sebagai `Baz`, bukan `Bar` — nama yang dicari pemakaiannya
+            # adalah aliasnya; tanpa ini import hidup divonis mati.
+            nama = m.group(2) or jalan_imp.split(".")[-1]
             if not re.search(r"\b%s\b" % re.escape(nama), tanpa):
                 # Tanpa break (#295): SEMUA import mati di berkas ini
                 # dilaporkan sekaligus, bukan hanya yang pertama.
