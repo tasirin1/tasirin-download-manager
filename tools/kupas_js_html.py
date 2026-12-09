@@ -25,19 +25,42 @@ Pengupas ini SADAR KONTEKS, bukan regex atas teks mentah:
 - Ekspresi template `${...}` tetap diperlakukan sebagai KODE
   (panggilan/definisi di dalamnya nyata), termasuk string/komentar
   bersarang di dalamnya.
+- Literal regex `/.../` dikupas (issue #2047, residu #1994): `/`
+  tunggal dibedakan dari pembagian lewat token sebelumnya — sesudah
+  operator/kata kunci/pembuka (`=`, `(`, `return`, ...) ia membuka
+  regex, sesudah nilai (nama, angka, string, `)`, `]`) ia pembagian.
+  Isi regex dikupas sampai `/` penutup: `/` di dalam kelas karakter
+  `[...]` (termasuk `]` pertama sebagai anggota) tak menutup, `\\/`
+  lolos, flag (`g`/`i`/...) ikut dikupas, dan regex tak tertutup
+  berhenti di akhir baris.
 - Posisi baris DIPERTAHANKAN: isi yang dikupas diganti spasi dan
   newline tetap disalin, supaya nomor baris hasil kupas sama dengan
   sumbernya.
 
-Yang SENGAJA tidak ditangani (residu): literal regex `/.../` — `//`
-di dalam regex sudah benar karena regex diawali `/` tunggal, tetapi
-isi regex yang menyebut `fmtDate = ...` masih terhitung (membedakan
-regex dari pembagian butuh pelacakan token sebelumnya). Tidak ada
-regex berisi sebutan itu di remote.src.html saat ini.
+Residu heuristik: `}` selalu dibaca sebagai penutup blok — literal
+objek yang langsung diikuti pembagian (`{a: 1} / 2`) akan salah
+dibaca sebagai regex dan menelan sampai `/` berikutnya (membedakan
+keduanya butuh tumpukan konteks `{`, di luar kebutuhan gerbang ini).
+Tidak ada pola semacam itu di remote.src.html saat ini.
 
 Jalankan langsung untuk menghitung: `python3 tools/kupas_js_html.py
 remote.src.html` mencetak jumlah definisi fmtDate (0/1/2...).
+Jalankan self-test: `python3 tools/kupas_js_html.py --self-test`.
 """
+
+import re
+import sys
+
+# Kata kunci yang sesudahnya '/' membuka literal regex (bukan
+# pembagian): kata kunci itu tak bisa mengakhiri sebuah ekspresi,
+# jadi operan — termasuk regex — diharapkan sesudahnya. Nama lain
+# (this/true/false/null/...) adalah nilai, jadi '/' sesudahnya
+# adalah pembagian.
+KATA_KUNCI_AWAL_EKSPRESI = frozenset((
+    "await", "case", "delete", "do", "else", "function", "in",
+    "instanceof", "new", "of", "return", "throw", "typeof", "void",
+    "yield",
+))
 
 import re
 import sys
@@ -54,8 +77,15 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
     tutup None: berhenti (tanpa menelan) di `</script>` atau akhir teks.
     tutup "}": berhenti (tanpa menelan) di `}` yang menutup ekspresi
     template `${...}` saat ini; `{` bersarang dilacak kedalamannya.
-    Mengembalikan indeks berhenti."""
+    Mengembalikan indeks berhenti.
+
+    Pelacakan token sebelumnya (issue #2047): '/' tunggal dibedakan
+    dari pembagian — sesudah operator/kata kunci/pembuka ia membuka
+    literal regex yang isinya dikupas, sesudah nilai ia pembagian
+    yang dibiarkan. `}` dibaca sebagai penutup blok (lihat residu
+    di docstring modul)."""
     dalam = 0  # kedalaman {} di dalam ekspresi template
+    boleh_regex = True  # awal wilayah = awal ekspresi: '/' membuka regex
     while i < n:
         if tutup == "}" and dalam == 0 and teks[i] == "}":
             return i
@@ -106,6 +136,7 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                     break
                 keluar.append(" ")
                 i += 1
+            boleh_regex = False  # string adalah nilai
         elif teks[i] == "`":
             keluar.append(" ")
             i += 1
@@ -130,17 +161,126 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                     continue
                 keluar.append("\n" if c == "\n" else " ")
                 i += 1
-        elif tutup == "}" and teks[i] == "{":
-            dalam += 1
+            boleh_regex = False  # template adalah nilai
+        elif teks[i] == "/":
+            # '/' tunggal (komentar '//'/'/*' sudah ditangani di atas):
+            # regex bila token sebelumnya tak mengakhiri ekspresi,
+            # pembagian bila sebaliknya.
+            if boleh_regex:
+                keluar.append(" ")
+                i += 1
+                dalam_kelas = False  # di dalam [...] '/' tak menutup
+                awal_kelas = False  # ']' pertama di kelas = anggota
+                while i < n:
+                    c = teks[i]
+                    if c == "\n":
+                        # Regex tak tertutup: berhenti di baris ini.
+                        break
+                    if c == "\\":
+                        keluar.append("  ")
+                        i += 2
+                        awal_kelas = False
+                        continue
+                    if c == "[" and not dalam_kelas:
+                        dalam_kelas = True
+                        awal_kelas = True
+                    elif c == "]" and dalam_kelas:
+                        if awal_kelas:
+                            awal_kelas = False
+                        else:
+                            dalam_kelas = False
+                    elif c == "/" and not dalam_kelas:
+                        keluar.append(" ")
+                        i += 1
+                        break
+                    elif dalam_kelas:
+                        awal_kelas = False
+                    keluar.append(" ")
+                    i += 1
+                # Flag sesudah regex (g/i/m/s/u/y) ikut dikupas.
+                while i < n and teks[i].isalpha():
+                    keluar.append(" ")
+                    i += 1
+                boleh_regex = False  # regex adalah nilai
+            else:
+                keluar.append("/")
+                i += 1
+                boleh_regex = True  # pembagian: operan diharapkan
+        elif teks[i].isalpha() or teks[i] in "_$":
+            awal = i
+            i += 1
+            while i < n and (teks[i].isalnum() or teks[i] in "_$"):
+                i += 1
+            kata = teks[awal:i]
+            keluar.append(kata)
+            boleh_regex = kata in KATA_KUNCI_AWAL_EKSPRESI
+        elif teks[i].isdigit() or (teks[i] == "."
+                                   and i + 1 < n
+                                   and teks[i + 1].isdigit()):
+            # Angka (heks/bin/oktal/desimal + eksponen); '.' di sini
+            # hanya angka desimal ('.5'), bukan akses anggota.
+            if teks[i] == "0" and i + 1 < n and teks[i + 1] in "xXbBoO":
+                keluar.append(teks[i])
+                keluar.append(teks[i + 1])
+                i += 2
+                while i < n and (teks[i].isalnum() or teks[i] == "_"):
+                    keluar.append(teks[i])
+                    i += 1
+            else:
+                while i < n and (teks[i].isdigit() or teks[i] == "_"):
+                    keluar.append(teks[i])
+                    i += 1
+                if (i < n and teks[i] == "." and i + 1 < n
+                        and teks[i + 1].isdigit()):
+                    keluar.append(".")
+                    i += 1
+                    while i < n and (teks[i].isdigit() or teks[i] == "_"):
+                        keluar.append(teks[i])
+                        i += 1
+                if i < n and teks[i] in "eE":
+                    j = i + 1
+                    if j < n and teks[j] in "+-":
+                        j += 1
+                    if j < n and teks[j].isdigit():
+                        while i < j:
+                            keluar.append(teks[i])
+                            i += 1
+                        while i < n and (teks[i].isdigit()
+                                         or teks[i] == "_"):
+                            keluar.append(teks[i])
+                            i += 1
+            boleh_regex = False  # angka adalah nilai
+        elif teks[i] == "{":
             keluar.append("{")
             i += 1
-        elif tutup == "}" and teks[i] == "}":
-            dalam -= 1
+            if tutup == "}":
+                dalam += 1
+            boleh_regex = True  # pembuka: operan diharapkan
+        elif teks[i] == "}":
+            # Penutup blok (atau literal objek — heuristik, lihat
+            # residu di docstring modul).
             keluar.append("}")
             i += 1
-        else:
+            if tutup == "}" and dalam > 0:
+                dalam -= 1
+            boleh_regex = True
+        elif teks[i] in "+-" and i + 1 < n and teks[i + 1] == teks[i]:
+            # '++'/'--': pascafik bila sesudah nilai (boleh_regex
+            # tetap False), prefik bila sesudah operator (tetap True).
             keluar.append(teks[i])
+            keluar.append(teks[i + 1])
+            i += 2
+        else:
+            c = teks[i]
+            keluar.append(c)
             i += 1
+            if c in ")]":
+                boleh_regex = False  # penutup: nilai selesai
+            elif c in " \t\r\n":
+                pass  # spasi tak mengubah token sebelumnya
+            else:
+                # Operator/pembuka lain: operan diharapkan sesudahnya.
+                boleh_regex = True
     return i
 
 
@@ -202,9 +342,86 @@ def hitung_definisi_fmt_date(teks):
     return len(re.findall(POLA_DEFINISI_FMTDATE, bersih))
 
 
+# Kasus self-test (issue #2047): (nama, cuplikan, hitungan harap).
+# Pembagian sengaja diletakkan SEBELUM definisi: bila '/' salah
+# dibaca sebagai regex, kupasan menelan definisi dan hitungan jatuh.
+KASUS_SELF_TEST = (
+    ("definisi saja",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("definisi + regex sebutan (issue #2047)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "const re = /fmtDate = 5/;\n</script>\n", 1),
+    ("regex saja tanpa definisi",
+     "<script>\nconst re = /fmtDate = 5/;\n</script>\n", 0),
+    ("string sebutan tetap dikupas",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "const s = 'fmtDate = 5';\n</script>\n", 1),
+    ("pembagian sesudah nama",
+     "<script>\nconst q = a / b;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("pembagian sesudah angka",
+     "<script>\nconst q = total / 1024;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("pembagian sesudah kurung",
+     "<script>\nconst q = (a + b) / c;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("pembagian sesudah ++",
+     "<script>\nconst q = n++ / 2;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("regex sesudah return",
+     "<script>\nfunction f(s) { return /fmtDate = 5/.test(s); }\n"
+     "</script>\n", 0),
+    ("regex sesudah ( di split",
+     "<script>\nconst p = s.split(/fmtDate = 5/);\n</script>\n", 0),
+    ("regex kelas karakter",
+     "<script>\nconst re = /[/]fmtDate = 5/;\n</script>\n", 0),
+    ("regex escape garis miring",
+     "<script>\nconst re = /fmtDate = 5\\/x/;\n</script>\n", 0),
+    ("regex ber-flag",
+     "<script>\nconst re = /fmtDate = 5/gi;\n</script>\n", 0),
+    ("regex di ekspresi template",
+     "<script>\nconst s = `${/fmtDate = 5/.test(x)}`;\n</script>\n", 0),
+    ("regex sesudah blok }",
+     "<script>\nif (x) { y(); } /fmtDate = 5/.test(z);\n</script>\n", 0),
+    ("regex kelas ] pertama anggota, definisi sesudahnya",
+     "<script>\nconst re = /[]/fmtDate = 5/;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("regex tak tertutup tak menelan definisi",
+     "<script>\nconst re = /fmtDate = 5;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("definisi const tetap terhitung",
+     "<script>\nconst fmtDate = ms => ms;\n</script>\n", 1),
+    ("definisi let tetap terhitung",
+     "<script>\nlet fmtDate = function(ms) { return ms; };\n</script>\n", 1),
+    ("definisi telanjang tetap terhitung",
+     "<script>\nfmtDate = ms => ms;\n</script>\n", 1),
+    ("dua definisi sah tetap tertangkap",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "const fmtDate = ms => ms;\n</script>\n", 2),
+)
+
+
+def _self_test():
+    """Jalankan probe hitung fmtDate; keluar 1 bila ada yang meleset."""
+    gagal = 0
+    for nama, teks, harap in KASUS_SELF_TEST:
+        dapat = hitung_definisi_fmt_date(teks)
+        if dapat != harap:
+            print("GAGAL: %s -> %d (harap %d)" % (nama, dapat, harap))
+            gagal += 1
+    if gagal:
+        print("SELF TEST GAGAL: %d dari %d kasus meleset"
+              % (gagal, len(KASUS_SELF_TEST)))
+        return 1
+    print("SELF TEST LOLOS: %d kasus" % len(KASUS_SELF_TEST))
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] == "--self-test":
+        sys.exit(_self_test())
     if len(sys.argv) != 2:
-        print("pakai: python3 tools/kupas_js_html.py <berkas>",
+        print("pakai: python3 tools/kupas_js_html.py <berkas> | --self-test",
               file=sys.stderr)
         sys.exit(2)
     with open(sys.argv[1], encoding="utf-8", errors="replace") as f:

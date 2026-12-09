@@ -102,14 +102,15 @@ fi
 # (`fmtDate = ms => ...`) dulu tak dikenal — dua definisi lolos
 # sebagai "tepat 1". `[^=]` sesudah `=` mengecualikan `==`/`===`.
 # Hitungan kini lewat tools/kupas_js_html.py (issue #1994): pengupas
-# yang sama dengan tools/verifikasi-path.py — string/komentar dikupas
-# dulu (sadar <script>, template ${} tetap kode), baru escape unicode
-# pada identifier dinormalkan (issue #1787: `fmtDat\u0065`; bentuk
+# yang sama dengan tools/verifikasi-path.py — string/komentar/literal
+# regex dikupas dulu (sadar <script>, template ${} tetap kode; regex
+# dibedakan dari pembagian lewat token sebelumnya, issue #2047), baru
+# escape unicode pada identifier dinormalkan (issue #1787: `fmtDat\u0065`; bentuk
 # kurung ES6 `\u{...}` ikut dinormalkan, issue #1817), lalu pola
-# definisi dihitung. Tanpa kupas, sebutan di string/komentar
-# (`// fmtDate = ms => ...`, `"fmtDate = 5"`) ikut terhitung dan
-# gerbang gagal palsu "terdefinisi 2x". Satu sumber hitung, bukan dua
-# salinan: salinan kedua bisa selip lagi pada suntingan berikutnya.
+# definisi dihitung. Tanpa kupas, sebutan di string/komentar/regex
+# (`// fmtDate = ms => ...`, `"fmtDate = 5"`, `/fmtDate = 5/`) ikut
+# terhitung dan gerbang gagal palsu "terdefinisi 2x". Satu sumber hitung,
+# bukan dua salinan: salinan kedua bisa selip lagi pada suntingan berikutnya.
 if [ -f remote.src.html ]; then
   n=$(python3 tools/kupas_js_html.py remote.src.html || true)
   if [ "${n:-0}" -ne 1 ]; then echo "GAGAL: fmtDate terdefinisi $n kali di remote.src.html (wajib tepat 1)"; gagal=1; fi

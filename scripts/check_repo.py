@@ -783,6 +783,7 @@ def fast_checks() -> list[Result]:
             # bernama #613), jadi langkah terpisah hanya membayar
             # pemeriksaan yang sama dua kali per lari.
             python_tool("audit self-test", "scripts/security_audit.py", ["--self-test"]),
+            python_tool("kupas fmtDate self-test", "tools/kupas_js_html.py", ["--self-test"]),
             python_tool("security audit", "scripts/security_audit.py"),
             verification_keys(),
         ]

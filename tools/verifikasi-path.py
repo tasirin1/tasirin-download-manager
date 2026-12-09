@@ -1516,14 +1516,17 @@ def cek_remote_dm(gagal):
         # `fmtDate = ...` telanjang memakai `[^=]` sesudah `=` supaya
         # perbandingan `==`/`===` tak terhitung; `var` dan penugasan
         # telanjang dulu lolos sebagai "tepat 1".
-        # Sebutan di string/komentar (issue #1994): hitungan memakai
-        # tools/kupas_js_html.py — string/komentar dikupas dulu (sadar
-        # <script>, template ${} tetap kode), baru escape unicode
-        # identifier dinormalkan (#1787: `fmtDat\u0065`; #1817: bentuk
-        # kurung ES6 `fmtDat\u{65}`), lalu pola definisi dihitung.
-        # Tanpa kupas, komentar contoh `// fmtDate = ms => ...` atau
-        # string `"fmtDate = 5"` ikut terhitung dan gerbang gagal
-        # dengan "terdefinisi 2x" walau definisi aslinya tetap satu.
+        # Sebutan di string/komentar/regex (issue #1994 + #2047):
+        # hitungan memakai tools/kupas_js_html.py — string/komentar/
+        # literal regex dikupas dulu (sadar <script>, template ${}
+        # tetap kode; regex dibedakan dari pembagian lewat token
+        # sebelumnya), baru escape unicode identifier dinormalkan
+        # (#1787: `fmtDat\u0065`; #1817: bentuk kurung ES6
+        # `fmtDat\u{65}`), lalu pola definisi dihitung.
+        # Tanpa kupas, komentar contoh `// fmtDate = ms => ...`,
+        # string `"fmtDate = 5"`, atau regex `/fmtDate = 5/` ikut
+        # terhitung dan gerbang gagal dengan "terdefinisi 2x" walau
+        # definisi aslinya tetap satu.
         try:
             mod_kupas = _modul_kupas_js_html()
         except Exception as exc:  # fail-closed: hitungan tak bisa dipercaya
