@@ -133,6 +133,7 @@
     <string name="storage_pick_vol_restart">The drive is mounted on the system, but this app cannot see it yet — it was probably started before the drive was plugged in. Fully close the app and open it again, then pick the folder again.\n\nIf it still fails after a restart, please tell the developer these two lines.\n\nTree ID: %1$s\nPath: %2$s</string>
     <string name="settings_open_system_failed">Failed to open system settings</string>
     <string name="storage_text_folder_invalid">Path is not valid or not a folder</string>
+    <string name="storage_text_folder_invalid_row">Invalid folder path: %1$s. Remove this row and try again.</string>
     <string name="storage_text_folder_saved">Folder saved: %1$s</string>
 
     <string name="remote_running">Running</string>

@@ -618,29 +618,57 @@ class SettingsActivity : AppCompatActivity() {
         return p.startsWith("/storage/") && !p.startsWith("/storage/emulated/")
     }
 
+    /** Hasil normalisasi daftar path folder (issue #1885): `paths` null
+     *  bila ADA satu baris tak sah, dan `failedRaw` berisi nilai mentah
+     *  baris pertama yang gagal — supaya Simpan bisa menunjuk barisnya,
+     *  bukan toast generik buta. */
+    private data class FolderPathsResult(
+        val paths: List<String>?,
+        val failedRaw: String?
+    )
+
     /** Normalisasi daftar path folder: canonicalPath + cek direktori
      *  (dibuat bila [createMissing]). Murni I/O berkas — aman dipanggil
-     *  dari Dispatchers.IO (issue #400). null bila ADA satu path tak
-     *  sah, meniru perilaku lama: kategori itu tak disimpan sama sekali.
-     *  canonicalPath bisa melempar IOException untuk path aneh, jadi
-     *  kegagalannya berarti tak sah, bukan crash. Batas admission
+     *  dari Dispatchers.IO (issue #400). `paths` null bila ADA satu path
+     *  tak sah, meniru perilaku lama: kategori itu tak disimpan sama
+     *  sekali; `failedRaw` menunjuk baris pertama yang gagal (issue
+     *  #1885). canonicalPath bisa melempar IOException untuk path aneh,
+     *  jadi kegagalannya berarti tak sah, bukan crash. Batas admission
      *  (issue #1655) dicek SEBELUM mkdirs, supaya salah ketik tak
      *  menciptakan direktori sembarang di disk. */
     private fun normalizeFolderPaths(
         raws: List<String>,
         createMissing: Boolean,
         fullAccess: Boolean = false
-    ): List<String>? {
+    ): FolderPathsResult {
         val paths = mutableListOf<String>()
         for (path in raws) {
             val normalized = runCatching { java.io.File(path).canonicalPath }.getOrNull()
-            if (normalized.isNullOrEmpty()) return null
-            if (!ServerSecurity.isUserFolderPathAllowed(normalized, fullAccess)) return null
+            if (normalized.isNullOrEmpty()) return FolderPathsResult(null, path)
+            if (!ServerSecurity.isUserFolderPathAllowed(normalized, fullAccess)) {
+                return FolderPathsResult(null, path)
+            }
             val dir = java.io.File(normalized)
-            if (!dir.isDirectory && !(createMissing && dir.mkdirs())) return null
+            if (!dir.isDirectory && !(createMissing && dir.mkdirs())) {
+                return FolderPathsResult(null, path)
+            }
             paths.add(normalized)
         }
-        return paths
+        return FolderPathsResult(paths, null)
+    }
+
+    /** Tandai baris folder yang gagal validasi (issue #1885): set error
+     *  pada kolom yang nilainya sama dengan baris gagal, supaya
+     *  penandanya tetap terlihat sesudah toast hilang. */
+    private fun markInvalidFolderRow(containerId: Int, failedRaw: String) {
+        val box = findViewById<LinearLayout>(containerId)
+        for (i in 0 until box.childCount) {
+            val input = box.getChildAt(i).findViewById<EditText>(R.id.extra_folder_path)
+            if (input.text?.toString()?.trim() == failedRaw) {
+                input.error = getString(R.string.storage_text_folder_invalid_row, failedRaw)
+                return
+            }
+        }
     }
 
     /** Hapus file .part menggantung + cache thumbnail. Tidak menyentuh file
@@ -1751,20 +1779,28 @@ class SettingsActivity : AppCompatActivity() {
             val galleryRaws = folderInputValues(R.id.gallery_folders_container)
             var extraInvalid = false
             var galleryInvalid = false
+            var extraFailedRaw: String? = null
+            var galleryFailedRaw: String? = null
             val fullAccess = hasFullStorageAccess()
             withContext(Dispatchers.IO) {
                 val extra = normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess)
-                if (extra == null) extraInvalid = true
+                if (extra.paths == null) {
+                    extraInvalid = true
+                    extraFailedRaw = extra.failedRaw
+                }
                 // Penjaga nilai-sama sekelas #1100 (issue #1118):
                 // apply() menserialisasi seluruh berkas prefs, jadi
                 // daftar yang tak berubah tidak ditulis ulang.
-                else if (extra != StoragePrefs.getExtraFolders(this@SettingsActivity)) {
-                    StoragePrefs.setExtraFolders(this@SettingsActivity, extra)
+                else if (extra.paths != StoragePrefs.getExtraFolders(this@SettingsActivity)) {
+                    StoragePrefs.setExtraFolders(this@SettingsActivity, extra.paths)
                 }
                 val gallery = normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess)
-                if (gallery == null) galleryInvalid = true
-                else if (gallery != StoragePrefs.getGalleryFolders(this@SettingsActivity)) {
-                    StoragePrefs.setGalleryFolders(this@SettingsActivity, gallery)
+                if (gallery.paths == null) {
+                    galleryInvalid = true
+                    galleryFailedRaw = gallery.failedRaw
+                }
+                else if (gallery.paths != StoragePrefs.getGalleryFolders(this@SettingsActivity)) {
+                    StoragePrefs.setGalleryFolders(this@SettingsActivity, gallery.paths)
                 }
             }
             if (extraInvalid || galleryInvalid) {
@@ -1778,7 +1814,23 @@ class SettingsActivity : AppCompatActivity() {
                 if (secondaryFailed && Permissions.needsAllFilesAccess(this)) {
                     offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
                 } else {
-                    Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
+                    // #1885: sebutkan baris yang gagal + tandai barisnya —
+                    // satu baris basi (mis. akar volume pra-#1655) dulu
+                    // menggagalkan seluruh Simpan dengan toast generik
+                    // tanpa penunjuk, sehingga pengguna tak tahu baris
+                    // mana yang harus dihapus.
+                    val failedRaw = extraFailedRaw ?: galleryFailedRaw
+                    if (failedRaw != null) {
+                        markInvalidFolderRow(R.id.extra_folders_container, failedRaw)
+                        markInvalidFolderRow(R.id.gallery_folders_container, failedRaw)
+                        Toast.makeText(
+                            this,
+                            getString(R.string.storage_text_folder_invalid_row, failedRaw),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
+                    }
                 }
             }
             App.httpServer.invalidateFsRootsCache()
@@ -2107,7 +2159,7 @@ class SettingsActivity : AppCompatActivity() {
         if (raw.isEmpty()) return
         val fullAccess = hasFullStorageAccess()
         val normalized = withContext(Dispatchers.IO) {
-            normalizeFolderPaths(listOf(raw), createMissing = true, fullAccess = fullAccess)?.firstOrNull()
+            normalizeFolderPaths(listOf(raw), createMissing = true, fullAccess = fullAccess).paths?.firstOrNull()
         }
         if (normalized == null) {
             // #1849: sama seperti Simpan — path utama di volume sekunder
