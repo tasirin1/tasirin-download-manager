@@ -3845,10 +3845,20 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
         }
         // Fallback kalau belum ada folder diatur: tampilkan folder Download
-        // bawaan supaya file manager tidak kosong.
+        // bawaan hanya bila benar-benar bisa dilayani (issue #1946).
+        // Download publik hanya menjadi root yang diizinkan di API < 29,
+        // atau bila akses penuh aktif (di bawah /storage/emulated/0);
+        // di API 29+ tanpa akses penuh kartu ini dulu tampil lengkap
+        // dengan total/free bytes tetapi fsListFiles mengembalikan daftar
+        // kosong karena path itu bukan root yang diizinkan dan bukan
+        // induk browse-only. Vonisnya memakai sumber kebenaran yang
+        // sama dengan penegakan (isFsPathAllowed / isFsBrowseAncestor)
+        // supaya iklan dan penegakan tak pernah berbeda lagi.
         if (!any) {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.let { d ->
-                if (d.isDirectory) add(d.name, FS_PREFIX + d.absolutePath)
+                if (d.isDirectory && (isFsPathAllowed(d.absolutePath) || isFsBrowseAncestor(d.absolutePath))) {
+                    add(d.name, FS_PREFIX + d.absolutePath)
+                }
             }
         }
         return jsonResponse(JSONObject().put("items", items))

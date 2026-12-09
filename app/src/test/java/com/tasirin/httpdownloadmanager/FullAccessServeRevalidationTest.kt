@@ -138,6 +138,28 @@ class FullAccessServeRevalidationTest {
     }
 
     @Test
+    fun `fallback Download di fsRoots hanya tampil bila bisa dilayani`() {
+        // Pengunci issue #1946: fallback fsRoots() dulu mengiklankan
+        // folder Download publik tanpa syarat (hanya isDirectory),
+        // padahal allowedFsRoots() hanya memasukkannya di API < 29
+        // atau bila akses penuh aktif (di bawah /storage/emulated/0).
+        // Di API 29+ tanpa akses penuh kartu tampil lengkap dengan
+        // total/free bytes tetapi fsListFiles mengembalikan daftar
+        // kosong. Kini fallback memakai vonis yang sama dengan
+        // penegakan (isFsPathAllowed / isFsBrowseAncestor), jadi kartu
+        // tak bisa dilayani tak pernah diiklankan lagi.
+        val server = httpServerSource()
+        val body = functionBody(server, "private fun fsRoots(): Response")
+        assertTrue(body.contains("DIRECTORY_DOWNLOADS"))
+        val fallback = body.indexOf("DIRECTORY_DOWNLOADS")
+        val gateAllowed = body.indexOf("isFsPathAllowed(", fallback)
+        val gateAncestor = body.indexOf("isFsBrowseAncestor(", fallback)
+        assertTrue(gateAllowed >= 0)
+        assertTrue(gateAncestor >= 0)
+        assertFalse(body.contains("if (d.isDirectory) add("))
+    }
+
+    @Test
     fun `rebuild TTL membuang cache kanonik dan mempertahankan penanda akses penuh`() {
         // Pengunci issue #1944, dua racun sekaligus: (1) rebuild TTL di
         // allowedFsRoots() tak pernah mengosongkan
