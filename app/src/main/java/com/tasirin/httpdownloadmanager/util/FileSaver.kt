@@ -92,18 +92,23 @@ class FileSaver(context: Context) {
             allFilesAccess = allFilesAccessGranted(),
             publicDownloadDir = publicDownloadDirPath()
         ) ?: return downloadDir
-        val destDir = File(destPath)
-        // Folder tujuan yang komponen akhirnya symlink (#1921): folder
-        // itu sendiri sudah diganti tautan ke luar — seluruh tulis .part
-        // akan mendarat di ujung tautan. Jatuh ke internal (unduhan
+        // Folder tujuan yang komponen INDUK-nya symlink (#1948): cek
+        // lama hanya lstat komponen akhir (isPlantedSymlink), jadi
+        // induk yang diganti tautan ke luar root lolos dan byte .part
+        // mendarat di folder korban. Samakan dengan semua jalur tulis
+        // lain (pola #1639): kanonikkan segar terhadap
+        // canonicalWriteRoots — symlink di tiap leluhur ikut terurai —
+        // dan jatuh ke internal bila kanoniknya di luar root (unduhan
         // tetap jalan; publish di garis finis tetap penentu tujuan
-        // akhir). lstat hanya menilai komponen akhir: tautan OS di
-        // komponen induk (mis. /storage/emulated/0) tak terpengaruh.
-        if (isPlantedSymlink(destDir)) return downloadDir
-        if (create) {
-            if (!destDir.isDirectory) runCatching { destDir.mkdirs() }
-            if (!destDir.isDirectory || !destDir.canWrite()) return downloadDir
+        // akhir). Varian tulis memakai preparedWriteDir (kanonikkan,
+        // buat bila belum ada, kanonikkan + validasi ulang); varian
+        // baca-saja memakai validatedWriteDir tanpa membuat folder.
+        val destDir = if (create) {
+            preparedWriteDir(File(destPath)) ?: return downloadDir
+        } else {
+            validatedWriteDir(File(destPath)) ?: return downloadDir
         }
+        if (create && (!destDir.isDirectory || !destDir.canWrite())) return downloadDir
         val name = FileNames.safe(item.fileName)
         val resolved = resolvePartialFolder(
             destFolder = destDir.absolutePath,

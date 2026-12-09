@@ -305,11 +305,19 @@ class PartNoFollowTest {
     }
 
     @Test
-    fun `resolvePartialDir jatuh ke internal bila folder tujuan itu sendiri symlink`() {
+    fun `resolvePartialDir kanonikkan folder tujuan terhadap root tulis, bukan hanya lstat komponen akhir`() {
         val body = bodyOf(fileSaverStripped(), "fun resolvePartialDir(")
         assertEquals(
-            "resolvePartialDir harus memeriksa symlink pada folder tujuan",
-            1, countOccurrences(body, "isPlantedSymlink(destDir)")
+            "resolvePartialDir varian tulis harus menyiapkan folder lewat preparedWriteDir (kanonikkan, buat, validasi ulang)",
+            1, countOccurrences(body, "preparedWriteDir(")
+        )
+        assertEquals(
+            "resolvePartialDir varian baca-saja harus memvalidasi folder lewat validatedWriteDir tanpa membuat folder",
+            1, countOccurrences(body, "validatedWriteDir(")
+        )
+        assertEquals(
+            "resolvePartialDir tak boleh lagi hanya lstat komponen akhir (isPlantedSymlink buta terhadap induk symlink)",
+            0, countOccurrences(body, "isPlantedSymlink(destDir)")
         )
     }
 
