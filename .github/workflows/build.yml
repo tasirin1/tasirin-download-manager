@@ -591,6 +591,10 @@ jobs:
           # bila memang dimaksudkan: mengosongkannya berarti latest
           # tak berubah, yang tepat untuk rerun.
           if gh release view "v${VER}" > /dev/null 2>&1; then
+            # (issue #1986) Rilis sudah ada sebelum run ini (jalur
+            # re-run): gagal audit di bawah TIDAK boleh menghapusnya —
+            # ia milik run sebelumnya (#589).
+            BARU_DIBUAT="false"
             gh release upload "v${VER}" "$OUT" $MAPPING_ARGS --clobber
             # --draft=false WAJIB di jalur exists (issue #871): rilis
             # yang ditemukan bisa berupa DRAFT sisa create yang mati
@@ -603,32 +607,76 @@ jobs:
               --draft=false \
               $LATEST_ARGS
           else
+            # (issue #1986) Rilis dibuat segar oleh run ini: gagal audit
+            # di bawah boleh me-rollback-nya (hapus rilis + tag).
+            BARU_DIBUAT="true"
             gh release create "v${VER}" "$OUT" $MAPPING_ARGS \
               --title "Tasirin Download Manager v${VER} (build ${CODE})" \
               --notes "$NOTES" \
               $LATEST_ARGS
           fi
 
+          # (issue #1986) Satu pintu kegagalan audit: rilis yang gagal
+          # audit TIDAK lagi dibiarkan terbit. Bila rilis ini dibuat
+          # segar oleh run ini, hapus rilis + tag-nya (rollback) agar
+          # tak ada rilis setengah-sehat yang live; bila ia sudah ada
+          # sebelum run ini (jalur re-run), JANGAN hapus — rilis itu
+          # milik run sebelumnya (#589) dan hanya butuh tindak manual.
+          # Penghapusan yang gagal pun hanya dicatat: vonis audit tetap
+          # gagal (exit 1).
+          gagal_audit() {
+            echo "::error::$1"
+            if [ "${BARU_DIBUAT:-false}" = "true" ]; then
+              echo "Audit gagal - rollback: hapus rilis v${VER} buatan run ini..."
+              gh release delete "v${VER}" --yes --cleanup-tag \
+                && echo "Rollback selesai: rilis v${VER} + tag dihapus." \
+                || echo "::warning::Rollback GAGAL: rilis v${VER} masih terbit - hapus manual."
+            else
+              echo "::warning::Rilis v${VER} sudah ada sebelum run ini - tidak di-rollback otomatis, hapus/perbaiki manual."
+            fi
+            exit 1
+          }
+
           echo "--- Audit rilis v${VER} ---"
           EXPECTED_APK="$OUT"
-          LATEST_TAG=$(gh api repos/${{ github.repository }}/releases/latest --jq '.tag_name')
-          RELEASE=$(gh release view "v${VER}" --json name,assets)
+          # (issue #1986) Bacaan audit tahan-transien: API GitHub yang
+          # berkedip sesaat sesudah publish sebelumnya membunuh langkah
+          # ini di bawah bash -eo pipefail dan meninggalkan rilis
+          # terbit tanpa rollback. Tiga percobaan berjeda 10 detik
+          # menyerap gangguan sesaat; hanya kegagalan menetap yang
+          # masuk gagal_audit di atas.
+          LATEST_TAG=""
+          for PERCOBAAN in 1 2 3; do
+            LATEST_TAG=$(gh api repos/${{ github.repository }}/releases/latest --jq '.tag_name' 2>/dev/null || true)
+            [ -n "$LATEST_TAG" ] && break
+            echo "Bacaan latest gagal (percobaan $PERCOBAAN/3)."
+            [ "$PERCOBAAN" -lt 3 ] && sleep 10
+          done
+          RELEASE=""
+          for PERCOBAAN in 1 2 3; do
+            RELEASE=$(gh release view "v${VER}" --json name,assets 2>/dev/null || true)
+            [ -n "$RELEASE" ] && break
+            echo "Bacaan rilis v${VER} gagal (percobaan $PERCOBAAN/3)."
+            [ "$PERCOBAAN" -lt 3 ] && sleep 10
+          done
+          [ -n "$LATEST_TAG" ] && [ -n "$RELEASE" ] \
+            || gagal_audit "Audit rilis v${VER} tidak bisa dibaca sesudah 3 percobaan."
 
           if [ -n "$LATEST_ARGS" ]; then
             [ "${LATEST_TAG}" = "v${VER}" ] \
-              || { echo "::error::Release v${VER} bukan release terbaru (latest: ${LATEST_TAG})"; exit 1; }
+              || gagal_audit "Release v${VER} bukan release terbaru (latest: ${LATEST_TAG})"
           else
             echo "Audit latest dilewati: build lama di-re-run, latest tetap ${LATEST_TAG}."
           fi
 
           EXPECTED_NAME="Tasirin Download Manager v${VER} (build ${CODE})"
           echo "$RELEASE" | jq -e --arg name "${EXPECTED_NAME}" '.name == $name' >/dev/null \
-            || { echo "::error::Judul release v${VER} tidak sesuai build ${CODE}"; exit 1; }
+            || gagal_audit "Judul release v${VER} tidak sesuai build ${CODE}"
           echo "$RELEASE" | jq -e --arg apk "${EXPECTED_APK}" --argjson maxapk "$MAX_APK_BYTES" \
             '[.assets[] | select(.name == $apk)] | length == 1 and .[0].size > 0 and .[0].size <= $maxapk' >/dev/null \
-            || { echo "::error::Asset ${EXPECTED_APK} tidak ada, duplikat, kosong, atau melebihi batas"; exit 1; }
+            || gagal_audit "Asset ${EXPECTED_APK} tidak ada, duplikat, kosong, atau melebihi batas"
           echo "$RELEASE" | jq -e '.assets[] | select(.name == "mapping.txt") | .size > 0' >/dev/null \
-            || { echo "::error::mapping.txt tidak ada atau kosong pada release v${VER}"; exit 1; }
+            || gagal_audit "mapping.txt tidak ada atau kosong pada release v${VER}"
           echo "Rilis v${VER}: asset ${EXPECTED_APK} + mapping.txt sehat."
 
           echo "--- Cek rilis sebelumnya (yatim pembatalan, issue #855) ---"
