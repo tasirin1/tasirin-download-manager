@@ -1643,6 +1643,37 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun hasEscapingFileSymlink_symlinkPutusDianggapBerbahaya() {
+        // Issue #2076 (susulan #2060): canonicalFile JVM mengembalikan
+        // path tautan sendiri untuk symlink putus, jadi vonis kanonikal
+        // salah "aman" — anak yang tak exists() wajib berbahaya.
+        val rootDir = root()
+        val sub = File(rootDir, "sub").apply { mkdirs() }
+        File(sub, "biasa.txt").writeText("x")
+        val roots = listOf(rootDir.canonicalPath)
+        assertFalse(ServerSecurity.hasEscapingFileSymlink(rootDir, roots))
+        val outside = tmp.newFolder("outside")
+        // Symlink putus ke target di LUAR root: berbahaya.
+        java.nio.file.Files.createSymbolicLink(
+            File(sub, "link-putus-luar").toPath(),
+            File(outside, "tak-ada.mp4").toPath()
+        )
+        assertTrue(ServerSecurity.hasEscapingFileSymlink(rootDir, roots))
+        // Symlink putus ke target di DALAM root pun berbahaya
+        // (fail-closed seperti isSingleFileEscaping #2060): target
+        // yang tak ada tak bisa diverifikasi.
+        val rootDir2 = root()
+        val sub2 = File(rootDir2, "sub").apply { mkdirs() }
+        java.nio.file.Files.createSymbolicLink(
+            File(sub2, "link-putus-dalam").toPath(),
+            File(rootDir2, "tak-ada.txt").toPath()
+        )
+        assertTrue(
+            ServerSecurity.hasEscapingFileSymlink(rootDir2, listOf(rootDir2.canonicalPath))
+        )
+    }
+
+    @Test
     fun isSingleFileEscaping_symlinkBerkasTunggalKeLuarRoot() {
         // Issue #2060: kedua penjaga fallback salin dijaga
         // file.isDirectory — symlink BERKAS TUNGGAL ke luar root lolos
@@ -1701,6 +1732,35 @@ class ServerSecurityTest {
         )
         assertTrue(
             ServerSecurity.hasEscapingSymlink(rootDir, listOf(rootDir.canonicalPath))
+        )
+    }
+
+    @Test
+    fun hasEscapingSymlink_symlinkDirektoriPutusDianggapBerbahaya() {
+        // Issue #2076 (susulan #2060): tautan putus ke direktori
+        // bernilai isDirectory == false, jadi dulu dilewati continue
+        // tanpa pernah dikanonikkan — vonis salah "aman" walau
+        // targetnya (yang dibuat belakangan) di luar root.
+        val rootDir = root()
+        File(rootDir, "sub").mkdirs()
+        val roots = listOf(rootDir.canonicalPath)
+        assertFalse(ServerSecurity.hasEscapingSymlink(rootDir, roots))
+        val outside = tmp.newFolder("outside")
+        // Symlink putus ke direktori di LUAR root: berbahaya.
+        java.nio.file.Files.createSymbolicLink(
+            File(rootDir, "link-putus-dir").toPath(),
+            File(outside, "tak-ada-dir").toPath()
+        )
+        assertTrue(ServerSecurity.hasEscapingSymlink(rootDir, roots))
+        // Tautan putus ke BERKAS pun ditolak di penjaga ini
+        // (fail-closed: target tak terverifikasi, lihat KDoc).
+        val rootDir2 = root()
+        java.nio.file.Files.createSymbolicLink(
+            File(rootDir2, "link-putus-berkas").toPath(),
+            File(outside, "tak-ada.mp4").toPath()
+        )
+        assertTrue(
+            ServerSecurity.hasEscapingSymlink(rootDir2, listOf(rootDir2.canonicalPath))
         )
     }
 

@@ -527,7 +527,22 @@ object ServerSecurity {
      *  bersarang bisa menyeret penghapusan ke target luar root (issue
      *  #159). Symlink FILE tidak dinilai — menghapusnya hanya melepas
      *  tautan, tidak menyentuh target. Ketidakmampuan memverifikasi satu
-     *  pun anak dianggap berbahaya (gagal-tertutup). */
+     *  pun anak dianggap berbahaya (gagal-tertutup). SYMLINK PUTUS
+     *  (issue #2076, susulan #2060): `child.isDirectory` bernilai false
+     *  untuk tautan putus (targetnya tak ada), jadi anak itu dulu
+     *  dilewati `continue` tanpa pernah dikanonikkan — vonis salah
+     *  "aman" walau targetnya (yang dibuat belakangan) di luar root.
+     *  Karena itu anak yang tak `exists()` — `exists()` mengikuti
+     *  tautan, jadi false tepat untuk tautan putus maupun anak yang
+     *  lenyap di tengah pemeriksaan — dinilai berbahaya sebelum cek
+     *  direktori. Tautan putus ke BERKAS ikut ditolak di sini:
+     *  pengetatan sengaja gagal-tertutup, karena targetnya tak
+     *  terverifikasi; hapus folder berisi tautan putus berkas yang
+     *  tadinya lolos kini ditolak sampai tautannya dibersihkan dulu.
+     *  Sengaja tanpa `Files.readSymbolicLink`/`Os.readlink` (alasan
+     *  yang sama seperti [isSingleFileEscaping]): tanpa itu tautan
+     *  putus ke direktori tak bisa dibedakan dari tautan putus ke
+     *  berkas, jadi penjaga eksistensi diberlakukan untuk semua anak. */
     fun hasEscapingSymlink(dir: File, canonicalRoots: List<String>): Boolean {
         val visited = HashSet<String>()
         val stack = ArrayDeque<File>()
@@ -541,6 +556,9 @@ object ServerSecurity {
             // dalamnya tak terlihat oleh pra-cek delete/move.
             val children = runCatching { cur.listFiles() }.getOrNull() ?: return true
             for (child in children) {
+                // Tautan putus / anak yang lenyap: target tak
+                // terverifikasi (issue #2076, lihat KDoc).
+                if (!child.exists()) return true
                 if (!child.isDirectory) continue
                 val canon = runCatching { child.canonicalFile.absolutePath }.getOrNull()
                     ?: return true
@@ -561,7 +579,18 @@ object ServerSecurity {
      *  Karena itu cek ini hanya dipakai jalur salin. Symlink ke target
      *  di DALAM root aman (isi yang tersalin memang milik root).
      *  Ketidakmampuan memverifikasi satu pun anak dianggap berbahaya
-     *  (gagal-tertutup), seperti kakaknya. */
+     *  (gagal-tertutup), seperti kakaknya. SYMLINK PUTUS (issue #2076,
+     *  susulan #2060): `canonicalFile` JVM TIDAK mengurai symlink yang
+     *  targetnya tak ada — ia mengembalikan path tautan itu sendiri
+     *  (di dalam root), jadi vonis kanonikal salah "aman" walau
+     *  targetnya di luar root. Karena itu anak yang tak `exists()` —
+     *  `exists()` mengikuti tautan, jadi false tepat untuk tautan
+     *  putus maupun anak yang lenyap di tengah pemeriksaan — dinilai
+     *  berbahaya sebelum kanonikasi, pola yang sama seperti
+     *  [isSingleFileEscaping]. Symlink putus ke DALAM root ikut
+     *  ditolak; bukan pelemahan — salin fallback di call-site toh
+     *  membuka sumber lewat O_NOFOLLOW, jadi move atas symlink apa
+     *  pun memang gagal-tertutup di sana. */
     fun hasEscapingFileSymlink(dir: File, canonicalRoots: List<String>): Boolean {
         val visited = HashSet<String>()
         val stack = ArrayDeque<File>()
@@ -570,6 +599,9 @@ object ServerSecurity {
             val cur = stack.removeLast()
             val children = runCatching { cur.listFiles() }.getOrNull() ?: return true
             for (child in children) {
+                // Tautan putus / anak yang lenyap: target tak
+                // terverifikasi (issue #2076, lihat KDoc).
+                if (!child.exists()) return true
                 // Kanonikal per anak (berkas DAN direktori): symlink
                 // file ke luar root terungkap di sini — anak biasa di
                 // dalam root selalu kanonik di dalam root.
