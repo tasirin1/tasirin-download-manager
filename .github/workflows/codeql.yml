@@ -3,18 +3,17 @@ name: CodeQL
 on:
   push:
     branches: ["main"]
-    # Samakan pola build.yml (issue #381) KECUALI docs/ (issue #1723):
-    # docs/sw.js ADALAH kode yang dianalisis sejak CodeQL memindai
-    # JavaScript — push/PR yang hanya menyentuh docs/ tetap memicu
-    # analisis. Analisis terjadwal mingguan tetap menangkap keadaan
-    # pohon apa pun.
+    # Sama seperti build.yml/verify.yml/gitleaks.yml (issue #1909): hanya
+    # LICENSE/.gitignore yang diabaikan. "**.md" sengaja TIDAK diabaikan —
+    # gerbang rilis di build.yml menuntut check "Analyze" ada untuk tiap
+    # push ke main; push docs-only yang melewatkan CodeQL membuat gerbang
+    # menunggu 50 menit lalu gagal (run #2391). docs/sw.js juga kode JS
+    # yang dipindai CodeQL, jadi perubahan docs/ tetap memicu analisis.
     paths-ignore:
-      - "**.md"
       - "LICENSE"
       - ".gitignore"
   pull_request:
     paths-ignore:
-      - "**.md"
       - "LICENSE"
       - ".gitignore"
   schedule:
