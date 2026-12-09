@@ -1483,6 +1483,22 @@ class SocialMediaExtractorTest {
             "akun-a.blob.core.windows.net", "akun-b.blob.core.windows.net"))
         assertTrue(SocialMediaExtractor.cookieJarVisible(
             "akun.blob.core.windows.net", "www.akun.blob.core.windows.net"))
+        // Akhiran dua lapis TAK dikenal di bawah ccTLD (#1900,
+        // fail-closed): daftar kurasi tak pernah lengkap, jadi akhiran
+        // yang tak dikenal diperlakukan sebagai akhiran publik — dua
+        // tenant di bawah akhiran yang sama adalah pemilik berbeda.
+        // Subdomain satu pemilik tetap berbagi domain teregistrasi.
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.co.th", "b.co.th"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.com.sg", "b.com.sg"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.com.ph", "b.com.ph"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.com.mx", "b.com.mx"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.co.il", "b.co.il"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.com.vn", "b.com.vn"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.co.th", "a.co.th"))
+        // Biaya fail-closed yang disengaja: cookie host telanjang di
+        // bawah ccTLD yang akhirannya tak dikenal tidak mengalir ke
+        // subdomainnya (akhiran itu bisa saja akhiran publik).
+        assertFalse(SocialMediaExtractor.cookieJarVisible("www.example.th", "example.th"))
         // Alamat IP hanya terlihat oleh dirinya sendiri (#285).
         assertFalse(SocialMediaExtractor.cookieJarVisible("10.0.0.7", "192.168.0.7"))
         assertTrue(SocialMediaExtractor.cookieJarVisible("10.0.0.7", "10.0.0.7"))

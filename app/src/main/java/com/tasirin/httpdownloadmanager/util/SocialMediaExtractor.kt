@@ -378,7 +378,15 @@ object SocialMediaExtractor {
      *  (`s3.<region>.amazonaws.com`,
      *  `<api-id>.execute-api.<region>.amazonaws.com` — region
      *  bervariasi sehingga tak dientri satu-per-satu; pola labelnya
-     *  yang dicek). */
+     *  yang dicek). Fail-closed (#1900): di bawah ccTLD (label terakhir
+     *  dua huruf), dua label terakhir yang TAK dikenal diperlakukan
+     *  sebagai akhiran publik sehingga domain teregistrasinya tiga
+     *  label — daftar kurasi tak pernah lengkap, jadi yang tak dikenal
+     *  tidak boleh dianggap domain teregistrasi yang aman dibagi antar
+     *  subdomain (`a.co.th` vs `b.co.th` adalah dua pemilik berbeda).
+     *  Biaya yang disengaja: cookie host telanjang di bawah ccTLD yang
+     *  akhirannya tak dikenal (mis. `example.th`) tidak lagi mengalir
+     *  ke subdomainnya. */
     private fun registrableDomainOf(host: String): String {
         val labels = host.split('.')
         val last4 = labels.takeLast(4).joinToString(".")
@@ -401,6 +409,11 @@ object SocialMediaExtractor {
         }
         val last2 = labels.takeLast(2).joinToString(".")
         return if (last2 in TWO_LEVEL_PUBLIC_SUFFIXES) {
+            labels.takeLast(3).joinToString(".")
+        } else if (labels.last().length == 2 && labels.last().all { it.isLetter() }) {
+            // Fail-closed (#1900): akhiran dua lapis tak dikenal di bawah
+            // ccTLD (co.th, com.sg, ...) diperlakukan sebagai akhiran
+            // publik — domain teregistrasi adalah tiga label, bukan dua.
             labels.takeLast(3).joinToString(".")
         } else {
             last2
