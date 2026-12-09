@@ -6565,6 +6565,22 @@ internal fun sanitizeLoadedQueue(items: List<DownloadItem>): SanitizedLoadedQueu
     return SanitizedLoadedQueue(kept, dropped)
 }
 
+/** True bila alamat hasil resolve DNS [addr] berbahaya bagi gerbang SSRF:
+ *  loopback, unspecified, atau link-local IPv4 169.254.0.0/16 (issue
+ *  #1923 — hostname yang me-resolve ke 169.254.169.254 lolos kedua gerbang
+ *  karena keduanya hanya memeriksa isLoopbackAddress/isAnyLocalAddress).
+ *  Link-local IPv6 (fe80::/10) SENGAJA lolos seperti LAN IPv4 — gerbang
+ *  literal (isBlockedLiteralHost) juga membiarkannya — jadi
+ *  isLinkLocalAddress bawaan (yang mencakup fe80::/10) tidak dipakai di
+ *  sini. Murni agar bisa di-unit-test. */
+internal fun isDangerousResolvedAddress(addr: java.net.InetAddress): Boolean {
+    if (addr.isLoopbackAddress || addr.isAnyLocalAddress) return true
+    val bytes = addr.address
+    return bytes.size == 4 &&
+        (bytes[0].toInt() and 0xFF) == 169 &&
+        (bytes[1].toInt() and 0xFF) == 254
+}
+
 /** Host yang tidak boleh dituju redirect/admission: gerbang literal
  *  (isBlockedLiteralHost) ditambah resolve DNS untuk hostname. */
 internal fun isBlockedRedirectHost(host: String): Boolean {
@@ -6573,7 +6589,8 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
     if (h.isEmpty()) return true
     val numeric = h.removePrefix("[").removeSuffix("]")
     // Hostname yang lolos semua cek literal: resolve DNS dan tolak bila
-    // menunjuk loopback/unspecified (DNS-rebinding: evil.com -> 127.0.0.1).
+    // menunjuk loopback/unspecified/link-local IPv4 (DNS-rebinding:
+    // evil.com -> 127.0.0.1 atau -> 169.254.169.254, issue #1923).
     // LAN privat (192.168.x/10.x) SENGAJA lolos agar unduhan NAS tetap jalan.
     // Literal IP tak perlu resolve (sudah diputus di atas); DNS gagal =
     // lolos (fail-open: konek pun akan gagal sendiri, dan guard ini tak boleh
@@ -6591,13 +6608,13 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
     if (!isIpLiteral(numeric) && HOSTNAME_RE.matches(h)) {
         val addrs = runCatching { java.net.InetAddress.getAllByName(h) }.getOrNull()
             ?: return false
-        if (addrs.any { it.isLoopbackAddress || it.isAnyLocalAddress }) return true
+        if (addrs.any { isDangerousResolvedAddress(it) }) return true
     }
     return false
 }
 
-/** True bila hostname [host] saat ini me-resolve ke loopback/unspecified
- *  (#1638): vonis segar milidetik sebelum konek — TITIK PENEGAKAN
+/** True bila hostname [host] saat ini me-resolve ke loopback/unspecified/
+ *  link-local IPv4 (#1638, #1923): vonis segar milidetik sebelum konek — TITIK PENEGAKAN
  *  guard SSRF. Guard admission (isBlockedRedirectHost) sengaja fail-open
  *  (lihat catatannya), jadi cek inilah yang menutup dua lubang itu:
  *  (1) DNS gagal sesaat di admission lalu pulih sebelum konek, dan
@@ -6616,7 +6633,7 @@ internal fun hostResolvesToLoopbackNow(host: String): Boolean {
     if (!HOSTNAME_RE.matches(h)) return false
     val addrs = runCatching { java.net.InetAddress.getAllByName(h) }.getOrNull()
         ?: return true
-    return addrs.any { it.isLoopbackAddress || it.isAnyLocalAddress }
+    return addrs.any { isDangerousResolvedAddress(it) }
 }
 
 /** True bila host adalah literal IP (bukan nama yang butuh resolve DNS).

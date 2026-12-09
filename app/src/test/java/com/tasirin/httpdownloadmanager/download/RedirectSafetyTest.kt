@@ -220,6 +220,27 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `dangerous resolved address covers ipv4 link-local`() {
+        // Issue #1923: hostname yang me-resolve ke 169.254.169.254 lolos
+        // kedua gerbang SSRF karena predikatnya hanya loopback/
+        // unspecified. Predikat murni diuji langsung dengan alamat hasil
+        // parse lokal (tanpa DNS): kedua gerbang hanya memanggil
+        // predikat ini atas hasil getAllByName.
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("169.254.169.254")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("169.254.0.1")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("169.254.255.255")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("127.0.0.1")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("0.0.0.0")))
+        // Link-local IPv6 SENGAJA lolos seperti LAN IPv4 (konsisten
+        // dengan gerbang literal: [fe80::1] diizinkan).
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("fe80::1")))
+        // LAN privat + publik tetap lolos (unduhan NAS sah).
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("192.168.1.10")))
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("10.0.0.5")))
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("8.8.8.8")))
+    }
+
+    @Test
     fun `ip literal helper membedakan nama vs literal`() {
         assertTrue(isIpLiteral("127.0.0.1"))
         assertTrue(isIpLiteral("127.1"))
