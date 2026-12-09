@@ -27,4 +27,33 @@ class CookieSessionTest {
         assertFalse(isStoredSessionCookie(hasMaxAge = false, storedMaxAge = -1))
         assertFalse(isStoredSessionCookie(hasMaxAge = false, storedMaxAge = 0))
     }
+
+    @Test
+    fun `kunci asal - domain dinormalisasi huruf kecil tanpa titik tepi`() {
+        assertTrue(cookieOriginKey("sess", ".Example.COM") == cookieOriginKey("sess", "example.com"))
+        assertFalse(cookieOriginKey("sess", "example.com") == cookieOriginKey("other", "example.com"))
+        assertFalse(cookieOriginKey("sess", "example.com") == cookieOriginKey("sess", "victim.com"))
+    }
+
+    @Test
+    fun `muat - entri tanpa asal dibuang walau domain bukan akhiran publik (issue 2026)`() {
+        // Racun pra-1956 ber-Domain registrable tak bisa dibedakan dari
+        // cookie sah tanpa asal — gagal-tertutup.
+        assertFalse(isStoredCookieOriginAcceptable(origin = null, domain = "victim.com"))
+        assertFalse(isStoredCookieOriginAcceptable(origin = "", domain = "victim.com"))
+        assertFalse(isStoredCookieOriginAcceptable(origin = "   ", domain = "example.com"))
+    }
+
+    @Test
+    fun `muat - entri ber-asal divonis kebijakan scope yang sama seperti put (issue 2026)`() {
+        // Sah: asal sama dengan domain, atau domain suffix asal.
+        assertTrue(isStoredCookieOriginAcceptable(origin = "example.com", domain = "example.com"))
+        assertTrue(isStoredCookieOriginAcceptable(origin = "www.example.com", domain = "example.com"))
+        // Racun: domain bukan suffix asal.
+        assertFalse(isStoredCookieOriginAcceptable(origin = "evil.example", domain = "victim.com"))
+        // Racun: domain suffix asal tetapi akhiran publik.
+        assertFalse(isStoredCookieOriginAcceptable(origin = "tenant.co.uk", domain = "co.uk"))
+        // Asal dinormalisasi seperti kunci (huruf besar / titik akhir).
+        assertTrue(isStoredCookieOriginAcceptable(origin = "WWW.Example.COM.", domain = "example.com"))
+    }
 }

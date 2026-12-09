@@ -73,6 +73,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.net.HttpCookie
 import java.net.CookieManager
 import java.net.CookiePolicy
+import java.net.URI
 import org.json.JSONArray
 import org.json.JSONObject
 class DownloadEngine(appContext: Context) {
@@ -86,6 +87,14 @@ class DownloadEngine(appContext: Context) {
     // Cookie manager in-memory: store per-host cookies so subsequent requests
     // can carry server-set session cookies (helps sites that require cookies,
     // but does not bypass Cloudflare JS challenges).
+    // Asal cookie per kunci nama+domain (issue #2026): CookieStore
+    // platform tidak menyimpan host pemasang — tanpa catatan ini blob
+    // persisten tak bisa membedakan cookie sah dari cookie racun
+    // lintas-domain pra-#1956. Dicatat saat put(), dipakai persist
+    // untuk menulis kunci "origin" ke blob, dan dipakai muat untuk
+    // memvonis scope dengan kebijakan yang sama seperti put().
+    private val cookieOrigins = ConcurrentHashMap<String, String>()
+
     // Kebijakan ber-scope (issue #1956), BUKAN CookiePolicy.ACCEPT_ALL:
     // put() bawaan java.net.CookieManager tidak memeriksa Domain sama
     // sekali sebelum shouldAccept, jadi ACCEPT_ALL membiarkan server mana
@@ -94,11 +103,23 @@ class DownloadEngine(appContext: Context) {
     // menerima cookie host-only atau Domain yang suffix host peminta dan
     // bukan akhiran publik; pengecualian apa pun gagal-tertutup (cookie
     // dibuang, bukan diterima).
-    private val cookieManager = CookieManager(null, CookiePolicy { uri, cookie ->
+    private val cookieManager = object : CookieManager(null, CookiePolicy { uri, cookie ->
         runCatching {
             SocialMediaExtractor.isDownloadCookieDomainAcceptable(uri?.host, cookie?.domain)
         }.getOrDefault(false)
-    }).also {
+    }) {
+        // Catat asal sebelum super.put() memvonis (issue #2026): asal
+        // adalah satu-satunya bukti scope yang hilang di CookieStore,
+        // jadi harus ditangkap di sini — sesudah masuk store, cookie
+        // tak lagi bisa dibedakan dari cookie ber-Domain sama yang
+        // ditanam host lain. Hanya cookie yang lolos kebijakan yang
+        // dicatat: yang ditolak tak pernah masuk store, jadi asalnya
+        // tak boleh menimpa entri sah berkunci sama.
+        override fun put(uri: URI?, responseHeaders: Map<String, List<String>>) {
+            recordCookieOrigins(uri?.host, responseHeaders)
+            super.put(uri, responseHeaders)
+        }
+    }.also {
         // Jangan menimpa CookieHandler global bila sudah dipegang pihak lain
         // (mis. WebView/test); klaim hanya bila belum ada atau milik sendiri.
         val current = runCatching { java.net.CookieHandler.getDefault() }.getOrNull()
@@ -5708,6 +5729,34 @@ class DownloadEngine(appContext: Context) {
     @Volatile private var cookieWriteJob: Job? = null
     private val cookieWriteLock = Any()
 
+    /** Catat host pemasang tiap `Set-Cookie` yang lolos kebijakan
+     *  ber-scope (issue #2026). Kunci sengaja tanpa path: platform
+     *  mengisi path default sendiri saat put() sehingga kunci ber-path
+     *  di sini bisa meleset dari kunci saat persist; nama+domain adalah
+     *  identitas scope-nya, dan pencatatan yang digerbang kebijakan
+     *  membuat host asing tak bisa menimpa asal entri yang tak bisa
+     *  ia tanam. Header dicari case-insensitive seperti put() bawaan;
+     *  baris malformed dilewati, bukan menggagalkan put(). */
+    private fun recordCookieOrigins(host: String?, responseHeaders: Map<String, List<String>>) {
+        val origin = host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+        if (origin.isEmpty()) return
+        for ((key, values) in responseHeaders) {
+            if (key == null) continue
+            if (!key.equals("Set-Cookie", ignoreCase = true) &&
+                !key.equals("Set-Cookie2", ignoreCase = true)
+            ) continue
+            for (raw in values) {
+                runCatching { HttpCookie.parse(raw) }.getOrNull()?.forEach { cookie ->
+                    // Tanpa Domain: put() bawaan mengisi default host
+                    // peminta — asal itulah domain efektifnya.
+                    val domain = cookie.domain?.trim().orEmpty().ifEmpty { origin }
+                    if (!SocialMediaExtractor.isDownloadCookieDomainAcceptable(origin, cookie.domain)) return@forEach
+                    cookieOrigins[cookieOriginKey(cookie.name, domain)] = origin
+                }
+            }
+        }
+    }
+
     /** Simpan cookie ke SharedPreferences agar persist antar restart. */
     private fun persistCookies() {
         // Cancel+pasang di bawah satu kunci (issue #1320): persistCookies
@@ -5727,6 +5776,7 @@ class DownloadEngine(appContext: Context) {
         try {
             val arr = JSONArray()
             val now = System.currentTimeMillis()
+            val liveKeys = HashSet<String>()
             cookieManager.cookieStore.cookies.forEach { c ->
                 if (c.hasExpired()) return@forEach
                 // Cookie sesi tak dipersist (issue #1855): cookie tanpa
@@ -5738,6 +5788,14 @@ class DownloadEngine(appContext: Context) {
                 // (CookieStore) selama proses berjalan.
                 if (!shouldPersistCookie(c.maxAge)) return@forEach
                 val ttlSec = c.maxAge
+                // Asal pemasang (issue #2026): ditulis bila dikenal —
+                // tanpanya entri ini tak bisa divonis scope-nya saat
+                // muat dan akan dibuang di sana. Kunci hidup ikut
+                // dicatat agar peta asal tak menumpuk entri cookie
+                // yang sudah kedaluwarsa/dihapus.
+                val originKey = cookieOriginKey(c.name, c.domain.orEmpty())
+                liveKeys.add(originKey)
+                val origin = cookieOrigins[originKey]
                 arr.put(JSONObject().apply {
                     put("name", c.name)
                     put("value", c.value)
@@ -5745,8 +5803,10 @@ class DownloadEngine(appContext: Context) {
                     put("path", c.path.orEmpty())
                     put("maxAge", c.maxAge)
                     put("expAt", now + ttlSec * 1000L)
+                    if (origin != null) put("origin", origin)
                 })
             }
+            cookieOrigins.keys.retainAll(liveKeys)
             // Cookie (termasuk cookie sesi) dienkripsi seperti kredensial
             // item — bukan plaintext di SharedPreferences (issue #204).
             // Blob yang ditulis dicatat kelemahannya (issue #1873):
@@ -5796,8 +5856,19 @@ class DownloadEngine(appContext: Context) {
                     // muat, jangan hidupkan lagi. Cookie host-only
                     // (domain = host peminta) bukan akhiran publik.
                     if (SocialMediaExtractor.isPublicSuffix(obj.getString("domain"))) return@runCatching
+                    // Racun ber-Domain non-PSL (issue #2026): purge PSL
+                    // saja tak cukup — `Domain=victim.com` dari host
+                    // asing lolos dan terkirim ke korban. Blob warisan
+                    // tak mencatat asal, jadi entri TANPA kunci origin
+                    // tak bisa dibuktikan sah dan dibuang sekali ini
+                    // (fail-closed; sesi sah perlu login ulang sekali).
+                    // Entri ber-origin divonis dengan kebijakan scope
+                    // yang sama seperti put() (#1956).
+                    val domain = obj.getString("domain")
+                    val origin = if (obj.has("origin")) obj.optString("origin", "") else ""
+                    if (!isStoredCookieOriginAcceptable(origin.ifEmpty { null }, domain)) return@runCatching
                     val cookie = HttpCookie(obj.getString("name"), obj.getString("value"))
-                    cookie.domain = obj.getString("domain")
+                    cookie.domain = domain
                     cookie.path = obj.getString("path")
                     if (expAt > 0) {
                         cookie.maxAge = ((expAt - now) / 1000L).coerceAtLeast(1L)
@@ -5807,6 +5878,10 @@ class DownloadEngine(appContext: Context) {
                     }
                     if (cookie.hasExpired()) return@runCatching
                     cookieManager.cookieStore.add(null, cookie)
+                    // Asal ikut dicatat kembali (issue #2026): tanpa ini
+                    // persist berikutnya menulis entri tanpa origin dan
+                    // muat berikutnya membuang cookie sah ini.
+                    cookieOrigins[cookieOriginKey(cookie.name, domain)] = origin
                 }
             }
         } catch (_: Exception) { /* cookie persist is best-effort */ } // audit-ignore: file_scoped_catch_all, kotlin_empty_catch (persist cookie best-effort: gagal tulis tak boleh menggagalkan unduhan)
@@ -6319,6 +6394,27 @@ internal fun shouldPersistCookie(maxAge: Long): Boolean = maxAge > 0
  *  Murni agar bisa di-unit-test. */
 internal fun isStoredSessionCookie(hasMaxAge: Boolean, storedMaxAge: Long): Boolean =
     hasMaxAge && storedMaxAge <= 0
+
+/** Kunci peta asal cookie (issue #2026): nama + domain ternormalisasi
+ *  (huruf kecil, tanpa titik di depan/belakang) — bentuk yang sama
+ *  dipakai saat mencatat asal di put(), saat persist, dan saat muat
+ *  kembali, agar ketiganya cocok walau `Set-Cookie` menulis domain
+ *  dengan huruf besar atau titik di depan. Murni agar bisa di-unit-test. */
+internal fun cookieOriginKey(name: String, domain: String): String =
+    name + "\u0000" + domain.trim().lowercase(Locale.ROOT).trimStart('.').trimEnd('.')
+
+/** Entri cookie tersimpan boleh dimuat (issue #2026): asal pemasang
+ *  harus ada DAN domain-nya lolos kebijakan ber-scope #1956 terhadap
+ *  asal itu — aturan yang sama seperti put(). Entri warisan tanpa asal
+ *  (blob pra-perbaikan ini) tak bisa dibuktikan sah: racun
+ *  `Domain=victim.com` dari host asing tak bisa dibedakan dari cookie
+ *  sah ber-Domain sama, jadi gagal-tertutup (dibuang). Murni agar bisa
+ *  di-unit-test. */
+internal fun isStoredCookieOriginAcceptable(origin: String?, domain: String): Boolean {
+    val host = origin?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+    if (host.isEmpty()) return false
+    return SocialMediaExtractor.isDownloadCookieDomainAcceptable(host, domain)
+}
 
 /** Header kustom aman dipasang (issue #1856): nama dan nilai tidak
  *  boleh memuat CR atau LF — karakter itu bisa menyuntikkan header
