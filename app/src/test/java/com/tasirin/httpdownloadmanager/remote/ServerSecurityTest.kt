@@ -592,6 +592,65 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_fusedHurufKecil2085Disamarkan_kataHitungTampil() {
+        // Issue #2085 (residu #2068): ke-36 nama fused yang
+        // dibuktikan lolos oleh port Python 1:1 kini tersamar —
+        // sebelumnya semuanya lolos mentah karena LOG_SECRET_RE
+        // hanya kenal kata kunci sebagai komponen atau fused
+        // eksplisit yang lebih pendek.
+        val fused = listOf(
+            "adminpwd", "userpasscode", "mypassword", "dbpass",
+            "dbpassword", "oldpassword", "newpassword", "userpass",
+            "masterpass", "adminpass", "loginpwd", "rootpwd",
+            "userpasswd", "dbpasswd", "userotp", "adminotp",
+            "userotpcode", "userpassphrase", "mysecret", "usersecret",
+            "tokensecret", "webhooksecret", "signingsecret",
+            "myapisecret", "myaccesstoken", "mysessionid",
+            "myaccesskey", "authkey", "privatekey", "secretkey",
+            "awssecretkey", "apitoken", "myapitoken", "bottoken",
+            "userpin", "adminpin"
+        )
+        assertEquals(36, fused.size)
+        for (name in fused) {
+            assertEquals(
+                "?$name=<redacted>",
+                ServerSecurity.redactQueryForLog("?$name=RAHASIA")
+            )
+        }
+        // Bentuk kapital penuh (IGNORE_CASE di LOG_SECRET_RE).
+        assertEquals("?USERPIN=<redacted>", ServerSecurity.redactQueryForLog("?USERPIN=123456"))
+        assertEquals("?ADMINPWD=<redacted>", ServerSecurity.redactQueryForLog("?ADMINPWD=SECRET123"))
+        assertEquals("?DBPASS=<redacted>", ServerSecurity.redactQueryForLog("?DBPASS=SECRET123"))
+        // Skenario pemicu issue: URL unduhan ber-`?userpin=` /
+        // `?dbpass=` di log engine (redactUrlForLog) — bukan hanya
+        // query telanjang — dan parameter rahasia di tengah query.
+        assertEquals(
+            "https://cdn.example.com/f.mp4?userpin=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?userpin=123456")
+        )
+        assertEquals(
+            "https://cdn.example.com/f.mp4?dbpass=<redacted>&hd=1",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?dbpass=RAHASIA&hd=1")
+        )
+        assertEquals(
+            "?a=1&adminpin=<redacted>&b=2",
+            ServerSecurity.redactQueryForLog("?a=1&adminpin=123456&b=2")
+        )
+        // Penjaga: turunan hitung nama fused baru tetap tampil
+        // (cerminan pengecualian hitung #2044 — nama fused harus
+        // cocok utuh diikuti `=`), dan kontrol lama tak berubah.
+        assertEquals("?userpincount=3", ServerSecurity.redactQueryForLog("?userpincount=3"))
+        assertEquals("?dbpassCount=3", ServerSecurity.redactQueryForLog("?dbpassCount=3"))
+        assertEquals("?sessioncount=abc", ServerSecurity.redactQueryForLog("?sessioncount=abc"))
+        assertEquals("?tokencount=abc", ServerSecurity.redactQueryForLog("?tokencount=abc"))
+        assertEquals("?mytoken=abc", ServerSecurity.redactQueryForLog("?mytoken=abc"))
+        assertEquals("?bypass=abc", ServerSecurity.redactQueryForLog("?bypass=abc"))
+        assertEquals("?compass=abc", ServerSecurity.redactQueryForLog("?compass=abc"))
+        assertEquals("?passcode=<redacted>", ServerSecurity.redactQueryForLog("?passcode=123456"))
+        assertEquals("?userpwd=<redacted>", ServerSecurity.redactQueryForLog("?userpwd=SECRET123"))
+    }
+
+    @Test
     fun redactQuery_kataHitungLamaTampil_rahasiaTetapDisamarkan() {
         // Issue #2044 (residu #1997 di lapisan runtime): ketujuh
         // bentuk bukti issue kini tampil, bukan tersamar.

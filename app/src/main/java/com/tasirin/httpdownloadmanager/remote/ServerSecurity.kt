@@ -102,9 +102,31 @@ object ServerSecurity {
      *  rahasia; cerminan pengecualian hitung #2044 yang mengunci
      *  `sessionCount`/`tokenCount` tampil. Yang disamarkan adalah
      *  inti rahasia (`pass`/`otp`/`pwd`/`accesskey`) + `code`/
-     *  `phrase`, bukan `count`. Fused lain di luar daftar ini
-     *  (`userpasscode`, `adminpwd`) tetap lolos — generalisasi
-     *  `*pwd`/`*passcode` sengaja tak dilakukan (residu #2068).
+     *  `phrase`, bukan `count`.
+     *  Residu #2068 ditutup (issue #2085): 36 nama fused yang
+     *  dibuktikan lolos oleh port Python 1:1 (`adminpwd`,
+     *  `userpasscode`, `mypassword`, `dbpass`, `dbpassword`,
+     *  `oldpassword`, `newpassword`, `userpass`, `masterpass`,
+     *  `adminpass`, `loginpwd`, `rootpwd`, `userpasswd`,
+     *  `dbpasswd`, `userotp`, `adminotp`, `userotpcode`,
+     *  `userpassphrase`, `mysecret`, `usersecret`, `tokensecret`,
+     *  `webhooksecret`, `signingsecret`, `myapisecret`,
+     *  `myaccesstoken`, `mysessionid`, `myaccesskey`, `authkey`,
+     *  `privatekey`, `secretkey`, `awssecretkey`, `apitoken`,
+     *  `myapitoken`, `bottoken`, `userpin`, `adminpin`) kini
+     *  masuk daftar fused eksplisit di LOG_SECRET_RE — perluasan
+     *  allowlist, bukan generalisasi `*pwd`/`*passcode` (yang
+     *  tetap sengaja tak dilakukan supaya `mytoken` tak ikut
+     *  tersensor). Bentuk camelCase-nya sudah tertutup
+     *  LOG_SECRET_CAMEL_RE (`userPin`, `adminPwd`, `dbPass`, …),
+     *  jadi pola itu tak disentuh. Nama fused harus cocok UTUH
+     *  diikuti `=`/`%3D`, sehingga turunan hitungnya
+     *  (`userpincount`, `dbpassCount`) tetap tampil seperti
+     *  `sessioncount`/`tokencount` — cerminan pengecualian
+     *  hitung #2044. Residu: nama fused + sufiks segmen
+     *  (`userpin_hash`, seperti `accesstoken_hash` yang sudah
+     *  lolos sebelumnya) tetap lolos — batas yang sama berlaku
+     *  untuk semua nama fused, bukan hanya yang baru.
      *  Pemisah terenkode di dalam nama (issue #2018) dihitung sebagai
      *  pemisah juga: `%5F`/`%5f` (= `_`), `%2D`/`%2d` (= `-`),
      *  `%2E`/`%2e` (= `.`), jadi `auth%5Ftoken` dan
@@ -132,7 +154,7 @@ object ServerSecurity {
             // `?key=`) dan bentuk majemuk/camelCase — x-amz-signature,
             // x-goog-signature, x-amz-credential, access_token, api_key
             // kini tertutup bentuk komponen, bukan daftar nama persis.
-            "(^|[?&]|%3F|%26)((?:(?!(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret)(?:=|%3D))[^&]*",
+            "(^|[?&]|%3F|%26)((?:(?!(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass)(?:=|%3D))[^&]*",
             RegexOption.IGNORE_CASE
         )
 
