@@ -1894,9 +1894,16 @@ class SettingsActivity : AppCompatActivity() {
                 val secondaryFailed =
                     (extraInvalid && extraFailedRaw != null && isSecondaryVolumePath(extraFailedRaw)) ||
                         (galleryInvalid && galleryFailedRaw != null && isSecondaryVolumePath(galleryFailedRaw))
-                if (secondaryFailed && Permissions.needsAllFilesAccess(this)) {
+                // #1930 (residu #1907): dialog/Toast memakai token
+                // window activity — Simpan berjalan NonCancellable
+                // (#902), jadi Back di tengah hop IO tak membatalkannya
+                // dan umpan balik ini bisa mendarat sesudah activity
+                // finishing. Yang dilewati hanya umpan balik UI-nya,
+                // bukan Simpannya: pref/port/PIN di bawah tetap jalan.
+                // `return` di sini dilarang: ia menggugurkan sisa Simpan.
+                if (secondaryFailed && !isFinishing && !isDestroyed && Permissions.needsAllFilesAccess(this)) {
                     offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
-                } else {
+                } else if (!isFinishing && !isDestroyed) {
                     // #1885: sebutkan baris yang gagal + tandai barisnya —
                     // satu baris basi (mis. akar volume pra-#1655) dulu
                     // menggagalkan seluruh Simpan dengan toast generik
@@ -2032,12 +2039,17 @@ class SettingsActivity : AppCompatActivity() {
             // kotor tetap menyala dan onResume tak menimpanya.
             if (!portInvalid) formEdited = false
             renderServer()
-            if (portInvalid) {
-                Toast.makeText(this, R.string.settings_port_invalid, Toast.LENGTH_LONG).show()
-            } else if (pinTooShort) {
-                Toast.makeText(this, R.string.settings_pin_too_short, Toast.LENGTH_LONG).show()
-            } else {
-                Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show()
+            // #1930 (residu #1907): toast akhir sesudah hop IO (hash
+            // PIN, stop/restart server) — lewati bila activity sudah
+            // finishing; pref/port/PIN sudah tersimpan di atas.
+            if (!isFinishing && !isDestroyed) {
+                if (portInvalid) {
+                    Toast.makeText(this, R.string.settings_port_invalid, Toast.LENGTH_LONG).show()
+                } else if (pinTooShort) {
+                    Toast.makeText(this, R.string.settings_pin_too_short, Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show()
+                }
             }
     }
 
@@ -2253,9 +2265,12 @@ class SettingsActivity : AppCompatActivity() {
         if (normalized == null) {
             // #1849: sama seperti Simpan — path utama di volume sekunder
             // yang gagal tanpa "All files access" ditawari izinnya dulu.
-            if (isSecondaryVolumePath(raw) && Permissions.needsAllFilesAccess(this)) {
+            // #1930 (residu #1907): dialog/Toast sesudah hop IO —
+            // lewati bila activity sudah finishing; di cabang gagal
+            // ini tak ada yang perlu disimpan.
+            if (isSecondaryVolumePath(raw) && !isFinishing && !isDestroyed && Permissions.needsAllFilesAccess(this)) {
                 offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
-            } else {
+            } else if (!isFinishing && !isDestroyed) {
                 Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
             }
             return
@@ -2264,11 +2279,16 @@ class SettingsActivity : AppCompatActivity() {
         // teks dan pembersihan folder_uri dalam dua edit terpisah.
         StoragePrefs.setTextFolderAndClearFolderUri(this, normalized)
         refreshActiveStorageUi()
-        Toast.makeText(
-            this,
-            getString(R.string.storage_text_folder_saved, normalized),
-            Toast.LENGTH_SHORT
-        ).show()
+        // #1930 (residu #1907): toast sukses sesudah hop IO — path
+        // tetap tersimpan di atas; hanya toast-nya yang dilewati bila
+        // activity sudah finishing.
+        if (!isFinishing && !isDestroyed) {
+            Toast.makeText(
+                this,
+                getString(R.string.storage_text_folder_saved, normalized),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun requestPermissionsIfNeeded() {

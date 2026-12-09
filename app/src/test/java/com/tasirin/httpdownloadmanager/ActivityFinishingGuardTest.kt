@@ -66,6 +66,30 @@ class ActivityFinishingGuardTest {
         assertTrue("penjaga harus sebelum sentuhan UI pertama ($firstUiTouch)", guard < ui)
     }
 
+    // #1930: saveSettings/applyStoragePathRaw adalah suspend fun di
+    // dalam NonCancellable — `return` akan menggugurkan sisa Simpan
+    // (#902/#823), jadi penjaganya berbentuk kondisi
+    // `!isFinishing && !isDestroyed` pada umpan balik UI, bukan
+    // `return@launch` seperti jalur launch #1907.
+    private fun assertSaveUiGuarded(afterHop: String, firstUiTouch: String) {
+        val guard = afterHop.indexOf("!isFinishing && !isDestroyed")
+        assertTrue("penjaga isFinishing/isDestroyed tidak ditemukan sesudah hop IO", guard >= 0)
+        val ui = afterHop.indexOf(firstUiTouch)
+        assertTrue("sentuhan UI $firstUiTouch tidak ditemukan sesudah hop IO", ui >= 0)
+        assertTrue("penjaga harus sebelum sentuhan UI pertama ($firstUiTouch)", guard < ui)
+    }
+
+    private fun countOccurrences(text: String, needle: String): Int {
+        var count = 0
+        var from = 0
+        while (true) {
+            val found = text.indexOf(needle, from)
+            if (found < 0) return count
+            count++
+            from = found + needle.length
+        }
+    }
+
     @Test
     fun `openRemoteNow dijaga sesudah hop IO sebelum startActivity dan Toast`() {
         val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"))
@@ -95,5 +119,38 @@ class ActivityFinishingGuardTest {
         val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/LogActivity.kt"))
         val body = functionBody(src, "private fun exportLogTxt()")
         assertGuardedAfterHop(body, "Toast.makeText")
+    }
+
+    @Test
+    fun `saveSettings tawaran izin dan toast folder tak valid dijaga sesudah hop IO`() {
+        val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"))
+        val body = functionBody(src, "private suspend fun saveSettings(requestedPort: Int?, requestedPin: String)")
+        val hop = body.indexOf("withContext(Dispatchers.IO)")
+        assertTrue("hop IO tidak ditemukan", hop >= 0)
+        val segment = body.substring(hop, body.indexOf("invalidateFsRootsCache()"))
+        assertSaveUiGuarded(segment, "offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)")
+        assertTrue("toast folder tak valid butuh penjaga sendiri, bukan hanya penjaga dialog", countOccurrences(segment, "!isFinishing && !isDestroyed") >= 2)
+    }
+
+    @Test
+    fun `toast akhir saveSettings dijaga sesudah hop IO`() {
+        val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"))
+        val body = functionBody(src, "private suspend fun saveSettings(requestedPort: Int?, requestedPin: String)")
+        val tail = body.substring(body.indexOf("renderServer()"))
+        assertSaveUiGuarded(tail, "Toast.makeText")
+    }
+
+    @Test
+    fun `applyStoragePathRaw tawaran izin dan toast dijaga sesudah hop IO`() {
+        val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"))
+        val body = functionBody(src, "private suspend fun applyStoragePathRaw(raw: String)")
+        val hop = body.indexOf("withContext(Dispatchers.IO)")
+        assertTrue("hop IO tidak ditemukan", hop >= 0)
+        val afterHop = body.substring(hop)
+        assertSaveUiGuarded(afterHop, "offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)")
+        val failSegment = afterHop.substring(0, afterHop.indexOf("setTextFolderAndClearFolderUri"))
+        assertTrue("toast path tak valid butuh penjaga sendiri, bukan hanya penjaga dialog", countOccurrences(failSegment, "!isFinishing && !isDestroyed") >= 2)
+        val tail = body.substring(body.indexOf("refreshActiveStorageUi()"))
+        assertSaveUiGuarded(tail, "R.string.storage_text_folder_saved")
     }
 }
