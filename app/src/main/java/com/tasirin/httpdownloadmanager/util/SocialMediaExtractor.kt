@@ -648,7 +648,20 @@ object SocialMediaExtractor {
         "streamlitapp.com", "hopto.org", "altervista.org",
         "bearblog.dev", "strapiapp.com", "typedream.app",
         "flutterflow.app", "outsystemscloud.com", "sellfy.store",
-        "wpenginepowered.com", "convex.cloud"
+        "wpenginepowered.com", "convex.cloud",
+        // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
+        // Suffix List (#2079, susulan #2055, diverifikasi terhadap
+        // daftar resmi versi 2026-12-08): Azure Front Door, Azure
+        // CDN, API Management, Mobile Apps, dan Cloud Services —
+        // tiap subdomain langsung adalah tenant berbeda, jadi domain
+        // teregistrasinya tiga label. Kelimanya DUA label, jadi
+        // tempatnya di sini, BUKAN `THREE_LEVEL_PUBLIC_SUFFIXES`
+        // (alasan yang sama seperti `my.canva.site` #2030).
+        // `usgovcloudapp.net` (juga entri PSL) SENGAJA tak dientri:
+        // ia di luar daftar final issue — entri baru hanya bila
+        // ada issue yang memintanya.
+        "azurefd.net", "azureedge.net", "azure-api.net",
+        "azure-mobile.net", "cloudapp.net"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):

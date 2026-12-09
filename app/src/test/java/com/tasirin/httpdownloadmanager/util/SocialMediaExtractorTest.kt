@@ -2031,6 +2031,43 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `suffix PSL Azure dua lapis - entri baru dikenali, tenant tak saling melihat cookie (issue 2079)`() {
+        // Issue #2079 (susulan #2055): 5 entri dua lapis PSL (Mozilla
+        // Public Suffix List versi 2026-12-08) masih hilang dari daftar
+        // kurasi — tenant penyerang bisa menanam Domain=.<suffix> lalu
+        // cookie itu terkirim ke tenant korban. Pola yang sama dengan
+        // #2055: tenant berbeda tak saling melihat cookie, subdomain
+        // satu tenant tetap berbagi cookie, dan jar menolak Domain
+        // suffix di pintu masuk. Kelimanya DUA label (azurefd.net
+        // dst.), jadi tempatnya daftar dua lapis — BUKAN tiga lapis
+        // (alasan yang sama seperti `my.canva.site` #2030).
+        for (suffix in listOf(
+            "azurefd.net", "azureedge.net", "azure-api.net",
+            "azure-mobile.net", "cloudapp.net"
+        )) {
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+        }
+        // Skenario issue: penyerang di penyerang.azurefd.net menanam
+        // Domain=.azurefd.net — jar engine kini menolaknya di pintu
+        // masuk, dan cookie itu tak terlihat tenant korban.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "penyerang.azurefd.net", ".azurefd.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "penyerang.azurefd.net", "korban.azurefd.net"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.azurefd.net", ".a.azurefd.net"))
+        // `usgovcloudapp.net` (juga entri PSL) SENGAJA tak dientri —
+        // di luar daftar final issue — jadi tetap BUKAN akhiran publik.
+        assertFalse(SocialMediaExtractor.isPublicSuffix("usgovcloudapp.net"))
+    }
+
+    @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
         // suffix host peminta — termasuk multi-level gaya RFC 6265.
