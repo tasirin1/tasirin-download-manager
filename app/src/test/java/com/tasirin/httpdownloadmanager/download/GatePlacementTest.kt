@@ -195,4 +195,52 @@ class GatePlacementTest {
             body.contains("authAnchorUrl = item.url")
         )
     }
+
+    @Test
+    fun `nama final unduhan diklaim atomik di runSingle dan runSegmented`() {
+        // Issue #1955: unique() terhadap _items.value lalu updateItem()
+        // terpisah adalah check-then-act — dua unduhan yang start
+        // bersamaan bisa resolve ke nama yang sama dan berbagi satu
+        // .part (byte tercampur). Kedua jalur kini memakai
+        // claimUniqueFileName (unique + catat di dalam satu kunci).
+        val src = stripNonCode(engineSource())
+        assertGateInside(
+            src,
+            "fun runSingle(",
+            "claimUniqueFileName(item.id, resolveFinalName(item, headersOf(conn)))"
+        )
+        assertGateInside(
+            src,
+            "fun runSegmented(",
+            "claimUniqueFileName(item.id, resolveFinalName(item, headers))"
+        )
+        // Pola check-then-act lama tak boleh kembali: tak ada lagi
+        // FileNames.unique(resolveFinalName di seluruh berkas.
+        assertEquals(
+            0,
+            countOccurrences(src, "FileNames.unique(resolveFinalName")
+        )
+        // Tepat tiga kemunculan: definisi + dua titik panggil.
+        assertEquals(3, countOccurrences(src, "claimUniqueFileName("))
+        // Definisi helper memakai kunci yang sama dengan updateItem.
+        val decl = src.indexOf("fun claimUniqueFileName(")
+        assertTrue("deklarasi fun claimUniqueFileName( tidak ditemukan", decl >= 0)
+        assertTrue(
+            "claimUniqueFileName wajib @Synchronized (satu kunci dengan updateItem)",
+            src.substring(maxOf(0, decl - 40), decl).contains("@Synchronized")
+        )
+        // Pembatal klaim sesudah rename gagal (issue #1955): dipakai
+        // runSingle, definisinya @Synchronized seperti claim.
+        assertGateInside(
+            src,
+            "fun runSingle(",
+            "settleClaimedFileName(item.id, fileName, resolvedName)"
+        )
+        val settleDecl = src.indexOf("fun settleClaimedFileName(")
+        assertTrue("deklarasi fun settleClaimedFileName( tidak ditemukan", settleDecl >= 0)
+        assertTrue(
+            "settleClaimedFileName wajib @Synchronized (satu kunci dengan updateItem)",
+            src.substring(maxOf(0, settleDecl - 40), settleDecl).contains("@Synchronized")
+        )
+    }
 }

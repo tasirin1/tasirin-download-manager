@@ -4050,22 +4050,36 @@ class DownloadEngine(appContext: Context) {
         val code = conn.responseCode
         if (code !in 200..299) throw IOException("HTTP $code")
 
-        val resolvedName = FileNames.unique(resolveFinalName(item, headersOf(conn))) { n ->
-            _items.value.any { it.id != item.id && it.fileName == n }
-        }
+        // Klaim atomik (issue #1955): nama diklaim + dicatat di daftar
+        // dalam satu kunci — resolver unduhan lain melihatnya terpakai.
+        val resolvedName = claimUniqueFileName(item.id, resolveFinalName(item, headersOf(conn)))
         if (resolvedName != fileName) {
             val newPartial = saver.partialFile(item, resolvedName)
             val keepOld = downloaded > 0 && partialFile.exists()
-            // Rename gagal sementara byte lama ada: pertahankan nama lama agar
-            // byte tetap nyambung ke file yang benar (tanpa ini: file lama
-            // yatim + retry mengunduh ulang penuh dari nol).
+            // Rename gagal sementara byte lama ada: batalkan klaim dan
+            // pertahankan nama lama agar byte tetap nyambung ke file yang
+            // benar (tanpa ini: file lama yatim + retry mengunduh ulang
+            // penuh dari nol). Bila nama lama sudah diklaim item lain
+            // selama klaim, pertahankan nama klaim dan mulai dari nol di
+            // partial baru — partial lama jadi yatim, tanpa byte tercampur
+            // (vonis 206 di bawah menggagalkan resume yang tak cocok).
             if (keepOld && !partialFile.renameTo(newPartial)) {
-                App.logEvent("DOWNLOAD ${item.fileName}: keeping partial name (rename failed)")
+                val settled = settleClaimedFileName(item.id, fileName, resolvedName)
+                if (settled == fileName) {
+                    App.logEvent("DOWNLOAD ${item.fileName}: keeping partial name (rename failed)")
+                } else {
+                    partialFile = newPartial
+                    downloaded = 0
+                    fileName = resolvedName
+                    App.logEvent(
+                        "DOWNLOAD ${item.fileName}: keeping claimed name " +
+                            "(rename failed, old name taken)"
+                    )
+                }
             } else {
                 if (!keepOld) partialFile.delete()
                 partialFile = newPartial
                 fileName = resolvedName
-                updateItem(item.id) { it.copy(fileName = fileName) }
             }
         }
         // Periksa ulang panjang partial TUJUAN (issue #1628):
@@ -4421,10 +4435,10 @@ class DownloadEngine(appContext: Context) {
             segments = emptyList()
         }
         if (segments.isEmpty()) {
-            val resolvedName = FileNames.unique(resolveFinalName(item, headers)) { n ->
-                _items.value.any { it.id != item.id && it.fileName == n }
-            }
-            fileName = resolvedName
+            // Klaim atomik (issue #1955): seperti runSingle — nama
+            // dicatat sebelum segmen dibuat, jadi unduhan bersamaan
+            // tak bisa resolve ke nama yang sama.
+            fileName = claimUniqueFileName(item.id, resolveFinalName(item, headers))
             segments = createSegments(total)
             if (total > 0) {
                 // Sekali baca untuk vonis + pesan (issue #1436).
@@ -5283,6 +5297,36 @@ class DownloadEngine(appContext: Context) {
             contentType = conn.getHeaderField("Content-Type"),
             etag = conn.getHeaderField("ETag")
         )
+    }
+
+    /** Klaim nama final unik + catat di daftar secara atomik (issue #1955):
+     *  unique() terhadap _items.value lalu updateItem() terpisah adalah
+     *  check-then-act — dua unduhan yang start bersamaan bisa resolve ke
+     *  nama yang sama dan berbagi satu .part (byte tercampur, berkas
+     *  campuran berpanjang wajar lolos verifySize). Keduanya berjalan di
+     *  sini di dalam monitor yang sama dengan updateItem() (pola #274),
+     *  jadi nama yang dikembalikan sudah tercatat dan resolver berikut
+     *  melihatnya sebagai terpakai. Dipakai runSingle + runSegmented. */
+    @Synchronized
+    private fun claimUniqueFileName(itemId: String, candidate: String): String {
+        val resolved = FileNames.unique(candidate) { n ->
+            _items.value.any { it.id != itemId && it.fileName == n }
+        }
+        updateItem(itemId) { it.copy(fileName = resolved) }
+        return resolved
+    }
+
+    /** Batalkan klaim nama sesudah rename partial gagal (issue #1955):
+     *  kembalikan nama lama hanya bila masih bebas; bila item lain sudah
+     *  mengklaimnya selama klaim berjalan, pertahankan nama klaim —
+     *  pemanggil wajib mulai dari nol di partial baru (partial lama jadi
+     *  yatim, tanpa byte tercampur). */
+    @Synchronized
+    private fun settleClaimedFileName(itemId: String, oldName: String, claimedName: String): String {
+        val settled =
+            if (_items.value.any { it.id != itemId && it.fileName == oldName }) claimedName else oldName
+        updateItem(itemId) { it.copy(fileName = settled) }
+        return settled
     }
 
     private fun resolveFinalName(item: DownloadItem, headers: ServerHeaders?): String {
