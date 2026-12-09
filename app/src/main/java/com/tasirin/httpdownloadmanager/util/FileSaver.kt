@@ -460,7 +460,10 @@ class FileSaver(context: Context) {
             stagingPath = staging.absolutePath
             StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
             try {
-                BufferedOutputStream(staging.outputStream()).use { out -> writer(out) }
+                // Buka TANPA mengikuti symlink (#1892): staging diklaim
+                // via createNewFile, jadi O_EXCL di openNoFollowOutput
+                // tak bisa dipakai — lihat openClaimedNoFollowOutput.
+                BufferedOutputStream(openClaimedNoFollowOutput(staging)).use { out -> writer(out) }
             } catch (e: Exception) {
                 // Gagal di tengah upload: buang staging + klaim final kosong.
                 runCatching { staging.delete() }
@@ -1411,7 +1414,8 @@ class FileSaver(context: Context) {
                     // writePlainFileStaged untuk alasannya.
                     StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
                     try {
-                        staging.outputStream().use { out -> partial.inputStream().use { it.copyTo(out, IO_BUF) } }
+                        // Buka TANPA mengikuti symlink (#1892).
+                        openClaimedNoFollowOutput(staging).use { out -> partial.inputStream().use { it.copyTo(out, IO_BUF) } }
                         target.delete()
                         if (staging.renameTo(target)) {
                             completed = true
@@ -1434,7 +1438,8 @@ class FileSaver(context: Context) {
                 // writePlainFileStaged untuk alasannya.
                 StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
                 try {
-                    staging.outputStream().use { out -> partial.inputStream().use { it.copyTo(out, IO_BUF) } }
+                    // Buka TANPA mengikuti symlink (#1892).
+                    openClaimedNoFollowOutput(staging).use { out -> partial.inputStream().use { it.copyTo(out, IO_BUF) } }
                     if (staging.renameTo(target)) {
                         completed = true
                     } else {
@@ -2050,9 +2055,9 @@ class FileSaver(context: Context) {
     private fun uniqueTargetFile(file: File): File {
         // Klaim atomik via createNewFile agar dua publish paralel dengan
         // nama sama tidak saling menimpa target yang sama. File klaim (kosong)
-        // TIDAK dihapus: pemanggil menimpanya via outputStream atau renameTo,
-        // sehingga klaim tetap berlaku sampai tulis selesai (tanpa jendela
-        // TOCTOU antara klaim dan pakai).
+        // TIDAK dihapus: pemanggil menimpanya via openClaimedNoFollowOutput
+        // atau renameTo, sehingga klaim tetap berlaku sampai tulis selesai
+        // (tanpa jendela TOCTOU antara klaim dan pakai).
         val parent = file.parentFile
         if (parent != null && !parent.isDirectory) parent.mkdirs()
         var candidate = file
@@ -2370,6 +2375,37 @@ internal fun openNoFollowOutput(target: File): OutputStream {
                 android.system.OsConstants.O_WRONLY or
                 android.system.OsConstants.O_NOFOLLOW,
             420 /* 0644 */
+        )
+    } catch (e: Exception) {
+        throw IOException(
+            "Refusing to open ${target.absolutePath} (may be a planted symlink)", e
+        )
+    }
+    return FileOutputStream(fd)
+}
+
+/** Buka output stream ke berkas staging `.part` yang BARU SAJA diklaim
+ *  via `uniqueTargetFile`, tanpa mengikuti symlink (#1892): `open`
+ *  dengan `O_WRONLY|O_NOFOLLOW` — tanpa `O_CREAT|O_EXCL` karena klaim
+ *  kosong itu SUDAH ADA (memakai `openNoFollowOutput` yang lama akan
+ *  selalu gagal `EEXIST`). Symlink yang ditanam di antara klaim
+ *  `createNewFile` dan bukaan ini membuat open GAGAL (`ELOOP`) secara
+ *  atomik, alih-alih menulis mengikuti tautan ke luar direktori tujuan
+ *  seperti `FileOutputStream`/`outputStream()` polos. Klaim TIDAK
+ *  dihapus dulu: menghapus lalu membuka ulang membuka jendela di mana
+ *  penerbit paralel lain bisa mengklaim nama staging yang sama
+ *  (invarian `uniqueTargetFile`: klaim berlaku sampai tulis selesai).
+ *  Klaim kosong menurut konstruksi, jadi tanpa `O_TRUNC`. Mode
+ *  diabaikan tanpa `O_CREAT` (dioper 0). `android.system.Os`
+ *  tersedia sejak API 21 (minSdk 23). Murni JVM agar bisa
+ *  di-unit-test (tanpa Context). */
+internal fun openClaimedNoFollowOutput(target: File): OutputStream {
+    val fd = try {
+        android.system.Os.open(
+            target.absolutePath,
+            android.system.OsConstants.O_WRONLY or
+                android.system.OsConstants.O_NOFOLLOW,
+            0
         )
     } catch (e: Exception) {
         throw IOException(

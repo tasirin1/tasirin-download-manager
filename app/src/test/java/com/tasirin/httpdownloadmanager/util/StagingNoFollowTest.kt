@@ -1,0 +1,203 @@
+package com.tasirin.httpdownloadmanager.util
+
+import com.tasirin.httpdownloadmanager.SourceLocator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * Pengunci call-site staging `.part` tanpa-follow-symlink (issue #1892).
+ *
+ * Ketiga bukaan staging di `FileSaver` memakai `staging.outputStream()`
+ * polos — `FileOutputStream` mengikuti symlink, sehingga symlink yang
+ * ditanam di antara klaim `createNewFile` (`uniqueTargetFile`) dan
+ * bukaan itu membuat byte unduhan/upload ditulis mengikuti tautan ke
+ * luar folder tujuan. Salinan fallback ke target sudah memakai
+ * `openNoFollowOutput` sejak #1640, tetapi helper itu memakai
+ * `O_CREAT|O_EXCL` dan tak bisa dipakai di sini: klaim staging sudah
+ * ada (kosong), jadi `O_EXCL` selalu gagal `EEXIST`.
+ *
+ * Yang dikunci di sini adalah WIRING-nya: ketiga situs staging harus
+ * membuka lewat `openClaimedNoFollowOutput` (`O_WRONLY|O_NOFOLLOW`,
+ * tanpa `O_CREAT|O_EXCL` — penolakan symlink atomik di `open`, klaim
+ * tetap berlaku tanpa jendela hapus-buka-ulang). `Os.open` adalah stub
+ * di unit test JVM, jadi perilaku `open` itu sendiri tidak bisa
+ * dieksekusi di sini — yang dijaga adalah posisi dan bentuk
+ * pemakaiannya di sumber, mengikuti preseden
+ * `Issue1733CallSiteLocksTest`.
+ */
+class StagingNoFollowTest {
+
+    private fun source(rel: String): String {
+        val found = SourceLocator.findSource(rel)
+        assertTrue(
+            "$rel tidak ditemukan (user.dir=" + System.getProperty("user.dir") + ")",
+            found != null
+        )
+        return found!!.readText()
+    }
+
+    /** Buang komentar + literal string/char: komentar di call-site
+     *  menyebut nama helper sehingga hitungan mentah bohong.
+     *  (Salinan penstrip `Issue1733CallSiteLocksTest`.) */
+    private fun stripNonCode(src: String): String {
+        val out = StringBuilder(src.length)
+        var i = 0
+        val n = src.length
+        while (i < n) {
+            val c = src[i]
+            when {
+                c == '/' && i + 1 < n && src[i + 1] == '/' -> {
+                    while (i < n && src[i] != '\n') i++
+                }
+                c == '/' && i + 1 < n && src[i + 1] == '*' -> {
+                    i += 2
+                    var depth = 1
+                    while (i < n && depth > 0) {
+                        if (src[i] == '/' && i + 1 < n && src[i + 1] == '*') {
+                            depth++; i += 2
+                        } else if (src[i] == '*' && i + 1 < n && src[i + 1] == '/') {
+                            depth--; i += 2
+                        } else {
+                            i++
+                        }
+                    }
+                    out.append(' ')
+                }
+                c == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"' -> {
+                    i += 3
+                    while (i < n && !(src[i] == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"')) i++
+                    i = minOf(n, i + 3)
+                    out.append("\"\"")
+                }
+                c == '"' -> {
+                    i++
+                    while (i < n && src[i] != '"') {
+                        if (src[i] == '\\') i++
+                        i++
+                    }
+                    i = minOf(n, i + 1)
+                    out.append("\"\"")
+                }
+                c == '\'' -> {
+                    i++
+                    while (i < n && src[i] != '\'') {
+                        if (src[i] == '\\') i++
+                        i++
+                    }
+                    i = minOf(n, i + 1)
+                    out.append("''")
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun bodyOf(src: String, funAnchor: String): String {
+        val decl = src.indexOf(funAnchor)
+        assertTrue("deklarasi $funAnchor tidak ditemukan", decl >= 0)
+        val open = src.indexOf('{', decl)
+        assertTrue("badan $funAnchor tidak ditemukan", open >= 0)
+        var depth = 0
+        var i = open
+        while (i < src.length) {
+            when (src[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return src.substring(open, i + 1)
+                }
+            }
+            i++
+        }
+        fail("kurung kurawal $funAnchor tak seimbang")
+        error("unreachable")
+    }
+
+    private fun countOccurrences(src: String, needle: String): Int {
+        var count = 0
+        var i = src.indexOf(needle)
+        while (i >= 0) {
+            count++
+            i = src.indexOf(needle, i + needle.length)
+        }
+        return count
+    }
+
+    private fun fileSaverStripped(): String {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/FileSaver.kt"
+        return stripNonCode(source(rel))
+    }
+
+    @Test
+    fun `writePlainFileStaged membuka staging tanpa mengikuti symlink`() {
+        val body = bodyOf(fileSaverStripped(), "fun writePlainFileStaged(")
+        assertEquals(
+            "writePlainFileStaged tak boleh membuka staging dengan outputStream polos",
+            0, countOccurrences(body, "staging.outputStream()")
+        )
+        assertEquals(
+            "writePlainFileStaged harus membuka staging tepat sekali lewat openClaimedNoFollowOutput",
+            1, countOccurrences(body, "openClaimedNoFollowOutput(staging)")
+        )
+    }
+
+    @Test
+    fun `publishFileIntoDir membuka staging tanpa mengikuti symlink di kedua cabang`() {
+        val body = bodyOf(fileSaverStripped(), "fun publishFileIntoDir(")
+        assertEquals(
+            "publishFileIntoDir tak boleh membuka staging dengan outputStream polos",
+            0, countOccurrences(body, "staging.outputStream()")
+        )
+        assertEquals(
+            "publishFileIntoDir harus membuka staging lewat openClaimedNoFollowOutput di kedua cabang",
+            2, countOccurrences(body, "openClaimedNoFollowOutput(staging)")
+        )
+    }
+
+    @Test
+    fun `openClaimedNoFollowOutput memakai O_NOFOLLOW tanpa O_CREAT dan tanpa O_EXCL`() {
+        val body = bodyOf(fileSaverStripped(), "fun openClaimedNoFollowOutput(")
+        assertTrue(
+            "openClaimedNoFollowOutput harus membuka lewat Os.open",
+            body.contains("Os.open(")
+        )
+        assertTrue(
+            "openClaimedNoFollowOutput harus memakai O_NOFOLLOW",
+            body.contains("O_NOFOLLOW")
+        )
+        assertEquals(
+            "openClaimedNoFollowOutput tak boleh memakai O_EXCL (klaim staging sudah ada)",
+            0, countOccurrences(body, "O_EXCL")
+        )
+        assertEquals(
+            "openClaimedNoFollowOutput tak boleh memakai O_CREAT (klaim staging sudah ada)",
+            0, countOccurrences(body, "O_CREAT")
+        )
+    }
+
+    @Test
+    fun `salinan fallback ke target tetap memakai openNoFollowOutput`() {
+        // Salinan jalan terakhir #1640 tidak disentuh perbaikan ini —
+        // kuncinya di sini agar tetap no-follow bila seseorang
+        // menyentuh publishFileIntoDir kelak.
+        val body = bodyOf(fileSaverStripped(), "fun publishFileIntoDir(")
+        assertEquals(
+            "salinan fallback publishFileIntoDir harus tetap membuka target lewat openNoFollowOutput",
+            2, countOccurrences(body, "openNoFollowOutput(target)")
+        )
+    }
+
+    @Test
+    fun `seluruh FileSaver tak lagi membuka staging dot-part dengan outputStream polos`() {
+        assertEquals(
+            "tak boleh ada sisa staging.outputStream() di FileSaver",
+            0, countOccurrences(fileSaverStripped(), "staging.outputStream()")
+        )
+    }
+}
