@@ -1233,7 +1233,14 @@ class FileSaver(context: Context) {
                         StoragePrefs.getTextFolder(appContext)?.let { add(File(it)) }
                         add(File(publicDownloadDirPath()))
                     }
-                    dirs.forEach { dir ->
+                    dirs.forEach { rawDir ->
+                        // Kanonikkan tiap direktori kandidat (issue
+                        // #2009): sapuan membandingkan path KANONIKAL,
+                        // jadi perlindungan ini wajib kanonikal juga —
+                        // tanpa ini .part item terdaftar di folder yang
+                        // jalurnya memuat symlink (mis. /sdcard) lolos
+                        // dari perlindungan dan bisa tersapu.
+                        val dir = runCatching { rawDir.canonicalFile }.getOrNull() ?: rawDir
                         add(File(dir, partialName(item.fileName)).absolutePath)
                         item.segments.forEach { seg ->
                             add(File(dir, partialName(item.fileName, seg.index)).absolutePath)
@@ -1345,22 +1352,46 @@ class FileSaver(context: Context) {
                 }
             }
             val downloadCanon = runCatching { downloadDir.canonicalFile }.getOrNull()
-            if (includeExternalDirs) sweepDirs.forEach { dir ->
+            if (includeExternalDirs) sweepDirs.forEach { rawDir ->
+                // Sapuan folder teks mentah (issue #2009, residu
+                // #1995): kanonikkan direktori sapu SEGAR sebelum
+                // listFiles — folder teks (atau induknya) yang ditukar
+                // symlink ke folder korban membuat listFiles mentah
+                // menelusuri korban, dan f.delete() menghapus berkas
+                // korban yang namanya kebetulan sama dengan klaim lama.
+                // Dengan induk kanonikal, f.absolutePath sudah
+                // kanonikal dan hanya cocok dengan klaim tercatat bila
+                // berkas itu memang staging milik aplikasi di folder
+                // aslinya — berkas korban di folder lain tak cocok.
+                val dir = runCatching { rawDir.canonicalFile }.getOrNull() ?: return@forEach
                 if (!dir.isDirectory) return@forEach
-                if (downloadCanon != null &&
-                    runCatching { dir.canonicalFile }.getOrNull() == downloadCanon
-                ) return@forEach
+                if (downloadCanon != null && dir == downloadCanon) return@forEach
                 runCatching { dir.listFiles() }.getOrNull()?.forEach { f ->
                     if (!f.isFile) return@forEach
                     // Partial item terdaftar di folder tujuannya bukan
                     // yatim (fitur .part folder tujuan) — lihat
-                    // protectedPaths di atas.
+                    // protectedPaths di atas (dikanonikkan saat dibangun,
+                    // #2009, agar tetap cocok dengan path kanonikal di sini).
                     if (f.absolutePath in protectedPaths) return@forEach
                     val age = System.currentTimeMillis() - f.lastModified()
+                    // Klaim dibandingkan APA ADANYA seperti saat dicatat
+                    // (#2009): klaim dicatat kanonikal saat tulis (dir
+                    // hasil preparedWriteDir), dan mengkanonikkan ulang
+                    // kunci tersimpan di sini justru mengikuti symlink
+                    // yang ditukar lalu membuat penjaga lolos tautologis
+                    // (jebakan yang sama dengan #2006) — berkas korban
+                    // di folder lain punya kanonikal berbeda dari klaim
+                    // sehingga tak cocok dan tak disapu.
                     if (!shouldSweepExternalStaging(f.absolutePath, recordedStaging, age)) return@forEach
                     runCatching {
                         val size = f.length()
-                        if (f.delete()) {
+                        // Periksa ulang SEBELUM hapus (pola #2006):
+                        // induk bisa ditukar di antara listFiles dan
+                        // delete() — kanonikal segar yang berbeda (atau
+                        // berkas yang berubah jadi symlink) berarti
+                        // kandidat bukan lagi berkas klaim itu.
+                        val stable = runCatching { f.canonicalFile.parentFile }.getOrNull() == dir
+                        if (stable && f.delete()) {
                             freed += size
                             StoragePrefs.forgetExternalStagingClaim(appContext, f.absolutePath)
                         }
