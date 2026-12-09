@@ -3289,7 +3289,15 @@ class DownloadEngine(appContext: Context) {
      *  file temp. Mengembalikan false bila HTTP gagal atau file kosong.
      *  Temp attempt sebelumnya DILANJUTKAN dengan Range bila server
      *  mengizinkan (issue #1434) — keputusan APPEND/FRESH/COMPLETE/
-     *  RESTART/FAIL dari fungsi murni adaptiveResumeAction. */
+     *  RESTART/FAIL dari fungsi murni adaptiveResumeAction.
+     *  Jangkar auth bawaan adalah URL item, tetapi pemanggil adaptif
+     *  meneruskan URL kaki ini sendiri (issue #1954): video dan audio
+     *  kerap berada di shard berbeda host (mis. rr1 vs rr2 googlevideo),
+     *  dan gerbang origin eksak di openAuthenticatedConnection dulu
+     *  membuang header item (termasuk Cookie) di kaki yang host-nya
+     *  beda dari item.url — padahal kedua host dipilih ekstraktor
+     *  untuk satu unduhan ini. Redirect tiap kaki tetap digerbang ke
+     *  origin kaki itu (semantik #340 tak berubah). */
     private suspend fun downloadAdaptiveFile(
         item: DownloadItem,
         url: String,
@@ -3308,7 +3316,11 @@ class DownloadEngine(appContext: Context) {
         // memakai folderPath yang sama, jadi evaluasi per sisi (hingga
         // 4x StatFs + baca prefs per evaluasi) mubazir. Null = nilai
         // belum disediakan pemanggil, evaluasi segar di tempat.
-        destFreeBytes: Long? = null
+        destFreeBytes: Long? = null,
+        // Jangkar auth kaki ini (issue #1954): bawaan URL item, tetapi
+        // downloadAdaptiveMuxed meneruskan URL kaki sendiri agar header
+        // item (termasuk Cookie) sampai ke kedua shard.
+        authAnchorUrl: String = item.url
     ): Boolean {
         if (url.isBlank()) return false
         val existing = if (mayResume && target.isFile) target.length() else 0L
@@ -3319,7 +3331,7 @@ class DownloadEngine(appContext: Context) {
                 username = item.username,
                 password = item.password,
                 headers = item.headers,
-                authAnchorUrl = item.url,
+                authAnchorUrl = authAnchorUrl,
                 presetRange = existing.takeIf { it > 0 }
             )
         )
@@ -3364,7 +3376,8 @@ class DownloadEngine(appContext: Context) {
                         item, url, target, buffer, throttle, progress,
                         mayResume = false, totalSink = totalSink,
                         bytesSink = bytesSink,
-                        destFreeBytes = destFreeBytes
+                        destFreeBytes = destFreeBytes,
+                        authAnchorUrl = authAnchorUrl
                     )
                 }
                 AdaptiveResumeAction.FAIL -> {
@@ -3635,10 +3648,18 @@ class DownloadEngine(appContext: Context) {
             totalSink: AtomicLong, bytesSink: AtomicLong
         ) {
             try {
+                // Jangkar auth = URL kaki ini sendiri (issue #1954):
+                // kaki audio di shard host berbeda dari item.url dulu
+                // kehilangan header item (termasuk Cookie) karena
+                // gerbang origin eksak — kini kedua kaki diperlakukan
+                // seperti unduhan tunggal yang dijangkarkan di URL-nya
+                // sendiri, dan redirect tiap kaki tetap digerbang ke
+                // origin kaki itu.
                 val ok = downloadAdaptiveFile(
                     item, url, target, ByteArray(BUFFER_SIZE), throttle, progress,
                     totalSink = totalSink, bytesSink = bytesSink,
-                    destFreeBytes = attemptDestFreeBytes
+                    destFreeBytes = attemptDestFreeBytes,
+                    authAnchorUrl = url
                 )
                 if (!ok) throw IOException("adaptive $label download failed")
             } catch (e: Exception) {

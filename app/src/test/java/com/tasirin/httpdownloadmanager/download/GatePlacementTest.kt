@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.download
 
 import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -164,5 +165,34 @@ class GatePlacementTest {
             "isSegmentComplete(segment.start, segment.end, downloaded)"
         )
         assertEquals(2, countOccurrences(src, "isSegmentComplete("))
+    }
+
+    @Test
+    fun `jangkar auth tiap kaki adaptif adalah URL kaki itu sendiri`() {
+        // Issue #1954: kaki video dan audio adaptif kerap berada di
+        // shard berbeda host (rr1 vs rr2 googlevideo); jangkar tunggal
+        // item.url membuat gerbang origin eksak membuang header item
+        // (termasuk Cookie) di kaki yang host-nya beda. Tiap kaki kini
+        // dijangkarkan di URL-nya sendiri — redirect tiap kaki tetap
+        // digerbang ke origin kaki itu (semantik #340 tak berubah).
+        val src = stripNonCode(engineSource())
+        assertGateInside(
+            src,
+            "fun fetchAdaptive(",
+            "authAnchorUrl = url"
+        )
+        assertGateInside(
+            src,
+            "fun downloadAdaptiveFile(",
+            "authAnchorUrl = authAnchorUrl"
+        )
+        // downloadAdaptiveFile tak lagi memakai item.url sebagai jangkar.
+        val decl = src.indexOf("fun downloadAdaptiveFile(")
+        assertTrue("deklarasi fun downloadAdaptiveFile( tidak ditemukan", decl >= 0)
+        val body = src.substring(decl, bodyEnd(src, decl))
+        assertFalse(
+            "downloadAdaptiveFile masih memakai item.url sebagai jangkar auth",
+            body.contains("authAnchorUrl = item.url")
+        )
     }
 }
