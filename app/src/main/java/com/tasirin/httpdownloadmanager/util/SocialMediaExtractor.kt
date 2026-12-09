@@ -449,7 +449,8 @@ object SocialMediaExtractor {
         // Akhiran tiga lapis wildcard (#2002): `<x>.run.app`,
         // `<x>.replit.dev`, `<x>.azurecontainer.io` adalah akhiran
         // publik (PSL `*.run.app`, `*.replit.dev`,
-        // `*.azurecontainer.io`); berbeda dengan ngrok.io, di sini
+        // `*.azurecontainer.io`); `#2030` menambah `<x>.gateway.dev`
+        // (PSL `*.gateway.dev`). Berbeda dengan ngrok.io, di sini
         // SEMUA lapis ketiga adalah akhiran, bukan hanya region —
         // jadi tidak dicek ke daftar region. Dasarnya sendiri
         // (dua label) bukan akhiran.
@@ -592,7 +593,21 @@ object SocialMediaExtractor {
         "streamlit.app", "ngrok-free.app", "ngrok-free.dev",
         "deno.dev", "azurestaticapps.net", "pantheonsite.io",
         "bubbleapps.io", "square.site", "replit.app",
-        "cloudfunctions.net"
+        "cloudfunctions.net",
+        // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
+        // Suffix List (#2030, diverifikasi terhadap daftar resmi
+        // versi 2026-12-09): Framer, Codeberg, Zeabur, EdgeCompute,
+        // dan Cloud Run — tiap subdomain langsung adalah tenant
+        // berbeda, jadi domain teregistrasinya tiga label.
+        // `my.canva.site` (juga entri PSL) TIDAK dientri di sini:
+        // ia tiga lapis, jadi tempatnya `THREE_LEVEL_PUBLIC_SUFFIXES`
+        // (seperti `up.railway.app` #2002) — entri dua lapis tak
+        // pernah dibaca `registrableDomainOf` untuk host empat label.
+        // `*.gateway.dev` (juga entri PSL) juga bukan di sini:
+        // bentuk wildcard tiga lapisnya ditangani
+        // `WILDCARD_THREE_LEVEL_BASES` di bawah.
+        "framer.website", "framer.app", "codeberg.page",
+        "zeabur.app", "edgecompute.app", "cloud.run"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
@@ -606,7 +621,15 @@ object SocialMediaExtractor {
         // adalah entri persis PSL (bukan wildcard) — tiap deployment
         // di bawahnya tenant berbeda, jadi domain teregistrasinya
         // empat label.
-        "up.railway.app"
+        "up.railway.app",
+        // Akhiran tiga lapis multi-penyewa (#2030, entri persis PSL,
+        // diverifikasi terhadap daftar resmi versi 2026-12-09):
+        // tiap situs Canva di bawah `my.canva.site` tenant berbeda,
+        // jadi domain teregistrasinya empat label. BUKAN di daftar
+        // dua lapis: `registrableDomainOf` hanya membandingkan dua
+        // label terakhir dengan daftar itu, sehingga entri tiga lapis
+        // di sana tak pernah memotong host empat label.
+        "my.canva.site"
     )
 
     /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):
@@ -626,9 +649,13 @@ object SocialMediaExtractor {
      *  — SEMUA lapis ketiga di bawah dasar ini adalah akhiran publik,
      *  bukan hanya region seperti ngrok.io/elasticbeanstalk.com;
      *  domain teregistrasi di bawahnya empat label. Dasarnya sendiri
-     *  (`run.app`, `replit.dev`, `azurecontainer.io`) BUKAN akhiran. */
+     *  (`run.app`, `replit.dev`, `azurecontainer.io`) BUKAN akhiran.
+     *  `#2030` menambah `*.gateway.dev` (entri PSL, diverifikasi
+     *  terhadap daftar resmi versi 2026-12-09): lapis ketiga mana pun
+     *  di bawah `gateway.dev` adalah akhiran publik; `gateway.dev`
+     *  sendiri BUKAN akhiran. */
     private val WILDCARD_THREE_LEVEL_BASES = setOf(
-        "run.app", "replit.dev", "azurecontainer.io"
+        "run.app", "replit.dev", "azurecontainer.io", "gateway.dev"
     )
 
     /** Dasar tiga lapis yang akhiran publiknya empat lapis lewat
@@ -664,7 +691,7 @@ object SocialMediaExtractor {
      *  (`<region>.elasticbeanstalk.com`, `<region>.ngrok.io` — #1961;
      *  tunnel ngrok global tiga label, lihat badan fungsi) atau dasar
      *  wildcard (`run.app`, `replit.dev`, `azurecontainer.io` —
-     *  #2002), atau lima bila tiga label terakhirnya dasar akhiran
+     *  #2002; `gateway.dev` — #2030), atau lima bila tiga label terakhirnya dasar akhiran
      *  empat lapis wildcard (`r.appspot.com`,
      *  `compute.herokuapp.com` — #2002).
      *  Fail-closed (#1900): di bawah ccTLD (label terakhir
@@ -745,7 +772,8 @@ object SocialMediaExtractor {
         // benar untuk kedua bentuk ngrok.io regional; tunnel global
         // ditangani pengecualian di dalam (lapis ketiganya nama tunnel,
         // bukan region). Pola yang sama berlaku untuk dasar wildcard
-        // #2002 (`run.app` / `replit.dev` / `azurecontainer.io`):
+        // #2002 (`run.app` / `replit.dev` / `azurecontainer.io`) dan
+        // #2030 (`gateway.dev`):
         // tiap lapis ketiga adalah akhiran, jadi domain
         // teregistrasinya juga empat label.
         val last2 = labels.takeLast(2).joinToString(".")

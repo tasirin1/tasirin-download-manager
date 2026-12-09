@@ -1882,6 +1882,68 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `suffix PSL multi-penyewa di bawah gTLD - tenant berbeda tak saling melihat cookie (issue 2030)`() {
+        // Issue #2030: 8 entri PSL (Mozilla Public Suffix List versi
+        // 2026-12-09) hilang dari daftar kurasi — tenant penyerang di
+        // suffix yang sama bisa menanam Domain=.<suffix> lalu cookie
+        // itu terkirim ke tenant korban. Semua entri diverifikasi
+        // terhadap daftar resmi sebelum diperbaiki. Berbeda dengan
+        // #2002, keenam suffix dua lapis ini TIDAK tertutup cabang
+        // fail-closed ccTLD (#1900): label terakhirnya (`website`,
+        // `page`, `app`, `run`) panjangnya 3-7 huruf.
+        // Akhiran dua lapis: tenant berbeda = pemilik berbeda;
+        // subdomain satu tenant tetap berbagi cookie.
+        for (suffix in listOf(
+            "framer.website", "framer.app", "codeberg.page",
+            "zeabur.app", "edgecompute.app", "cloud.run"
+        )) {
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+        }
+        // Tiga lapis persis (`my.canva.site`): situs Canva berbeda di
+        // bawahnya adalah pemilik berbeda — tempatnya daftar tiga
+        // lapis, BUKAN dua lapis: `registrableDomainOf` hanya
+        // membandingkan dua label terakhir dengan daftar dua lapis,
+        // sehingga entri tiga lapis di sana tak pernah memotong host
+        // empat label (`a.my.canva.site` vs `b.my.canva.site` tetap
+        // dipetakan ke `canva.site` yang sama).
+        assertTrue(SocialMediaExtractor.isPublicSuffix("my.canva.site"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.my.canva.site"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.my.canva.site", "b.my.canva.site"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.my.canva.site", "a.my.canva.site"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.my.canva.site", ".my.canva.site"))
+        // Skenario issue: penyerang di evil.framer.website menanam
+        // Domain=.framer.website — jar engine kini menolaknya di
+        // pintu masuk, dan cookie itu tak terlihat tenant korban.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.framer.website", ".framer.website"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.framer.website", "victim.framer.website"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.framer.website", ".a.framer.website"))
+        // Wildcard tiga lapis (`*.gateway.dev`): lapis ketiga mana pun
+        // adalah akhiran; dasarnya sendiri BUKAN akhiran — pola yang
+        // sama dengan `*.run.app` di #2002.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.gateway.dev"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("gateway.dev"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.x.gateway.dev"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.x.gateway.dev", "b.x.gateway.dev"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.x.gateway.dev", "a.x.gateway.dev"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.x.gateway.dev", ".x.gateway.dev"))
+    }
+
+    @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
         // suffix host peminta — termasuk multi-level gaya RFC 6265.
