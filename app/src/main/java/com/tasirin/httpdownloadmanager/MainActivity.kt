@@ -2017,12 +2017,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         when {
             // APK -> installer (dikembalikan atas permintaan owner).
             ext == "apk" -> {
-                val uri = if (item.contentUri != null) {
-                    item.contentUri.toUri()
-                } else {
-                    runCatching { fileUriForOpen(File(item.filePath)) }.getOrNull()
-                        ?: return
-                }
+                val uri = autoOpenUri(item) ?: return
                 val intent = Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -2035,12 +2030,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             }
             // Video → pemutar video
             mime.startsWith("video/") || ext in AUTO_OPEN_VIDEO_EXTS -> {
-                val uri = if (item.contentUri != null) {
-                    item.contentUri.toUri()
-                } else {
-                    runCatching { fileUriForOpen(File(item.filePath)) }.getOrNull()
-                        ?: return
-                }
+                val uri = autoOpenUri(item) ?: return
                 val intent = Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, mime)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -2049,6 +2039,25 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 }
             }
         }
+    }
+
+    /** URI untuk auto-open, atau null sesudah memberi toast (issue #1914,
+     *  residu #1865): contentUri menang; filePath dipetakan lewat
+     *  FileProvider, yang melempar bila berkas di luar path provider
+     *  (atau filePath null). Dulu kedua cabang autoOpenSingle memakai
+     *  `runCatching { ... }.getOrNull() ?: return` diam — unduhan
+     *  selesai tak dibuka dan tak ada umpan balik apa pun, padahal
+     *  openDownload di bawah memakai toast yang sama untuk jalur ini. */
+    private fun autoOpenUri(item: DownloadItem): Uri? {
+        val uri = if (item.contentUri != null) {
+            item.contentUri.toUri()
+        } else {
+            runCatching { fileUriForOpen(File(item.filePath)) }.getOrNull()
+        }
+        if (uri == null) {
+            Toast.makeText(this, R.string.no_app_to_open, Toast.LENGTH_SHORT).show()
+        }
+        return uri
     }
 
     /** URI file untuk intent VIEW: installer/pemutar Android 6 hanya andal
