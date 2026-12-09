@@ -271,7 +271,18 @@ RULES = [
         # Ditambah `queryParameterString` (dipakai hidup :482/:896),
         # `getParameters()` (HttpBody.kt) dan `getQueryParameter`
         # (aksesori query Android Uri).
-        r"\b(?:FileInputStream|FileOutputStream|RandomAccessFile|File|Paths\.get|Path\.of|Files\.(?:readAllBytes|readString|readAllLines|newInputStream|newOutputStream|newBufferedReader|newBufferedWriter|write|writeString|copy|lines|delete|deleteIfExists))\s*\([^;\n]*(?:parms\[|getParameter|getParameters\s*\(|getQueryParameter|queryParameters|queryParameterString|request\.query|session\.uri)",
+        # Sink + sumber buta (issue #1982, residu #1941): pola lama
+        # juga buta terhadap `FileReader(parms["f"])` dan
+        # `FileWriter(parms["f"])` — keduanya membuka/menulis berkas
+        # dari string path yang sama berbahayanya dengan
+        # `FileInputStream` — serta terhadap sumber `uri.path`
+        # (`File(uri.path + url)` lolos; probe audit p4.kt:7,9,10).
+        # `uri\.path\b` memakai batas kata agar `uri.pathSegments`
+        # (daftar segmen, bukan string path) tak terbaca sebagai
+        # sumber ini. Tak ada produsen hidup: tidak ada
+        # `FileReader`/`FileWriter`/`uri.path` sebagai sumber path
+        # di kode produksi (DUGAAN issue).
+        r"\b(?:FileInputStream|FileOutputStream|RandomAccessFile|FileReader|FileWriter|File|Paths\.get|Path\.of|Files\.(?:readAllBytes|readString|readAllLines|newInputStream|newOutputStream|newBufferedReader|newBufferedWriter|write|writeString|copy|lines|delete|deleteIfExists))\s*\([^;\n]*(?:parms\[|getParameter|getParameters\s*\(|getQueryParameter|queryParameters|queryParameterString|request\.query|session\.uri|uri\.path\b)",
         frozenset({"kotlin", "java"}),
         multiline=True,
     ),
@@ -1553,7 +1564,12 @@ def run_self_test() -> int:
             # sudah divalidasi (12), oracle `Files.exists` (13) dan
             # `session.uri` tanpa sink berkas (14). Baris 15-16
             # (sink terbungkus formatter) wajib menembak di baris
-            # awalnya lewat lintasan multi-baris.
+            # awalnya lewat lintasan multi-baris. Baris 17-19
+            # (issue #1982, residu #1941): `FileReader`/`FileWriter`
+            # dari `parms[` dan `File(uri.path + url)` dulu lolos
+            # total — kini WAJIB menembak. Baris 20-21 wajib bersih:
+            # `FileReader` atas berkas tervalidasi (20) dan
+            # `FileWriter` atas `File(cacheDir, ...)` (21).
             "class ExtPath {",
             "    fun a() = FileInputStream(parms[\"f\"])",
             "    fun b(session: IHTTPSession) = File(session.uri)",
@@ -1570,6 +1586,11 @@ def run_self_test() -> int:
             "    fun m(session: IHTTPSession) = session.uri",
             "    fun n() = FileInputStream(",
             "        parms[\"f\"])",
+            "    fun o() = FileReader(parms[\"f\"])",
+            "    fun p() = FileWriter(parms[\"f\"])",
+            "    fun q(uri: Uri, url: String) = File(uri.path + url)",
+            "    fun r(validated: File) = FileReader(validated)",
+            "    fun s(cacheDir: File) = FileWriter(File(cacheDir, \"x\"))",
             "}",
         ],
         Path("sample_sql_query.kt"): [
@@ -2465,13 +2486,16 @@ def run_self_test() -> int:
     # Files.* atas Path.of/Paths.get, getQueryParameter,
     # queryParameterString, getParameters()); baris 11-14 wajib
     # bersih; baris 15 (sink terbungkus) wajib menembak di baris
-    # awalnya lewat lintasan multi-baris.
+    # awalnya lewat lintasan multi-baris. Sink + sumber buta
+    # (issue #1982): baris 17-19 wajib menembak (FileReader/
+    # FileWriter dari parms[, File atas uri.path); baris 20-21
+    # wajib bersih (FileReader/FileWriter atas path sah).
     extpath_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "external_path_sink"
         and item["path"] == "sample_extpath.kt"
-    } == {2, 3, 4, 5, 6, 7, 8, 9, 10, 15}
+    } == {2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 17, 18, 19}
     # Penanda maintenance (issue #1978): baris 1-5 sampel wajib
     # menembak (empat penanda + `//TODO` tanpa spasi); baris 6-8  # audit-ignore: maintenance_marker
     # wajib bersih (TLD `.xxx`, notasi escape `\xXX`, ekstensi
