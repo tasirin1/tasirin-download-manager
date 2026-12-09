@@ -451,6 +451,20 @@ class FileSaver(context: Context) {
         fileName: String,
         writer: (OutputStream) -> Unit
     ): PublishResult {
+        // Jalur kanonikal tepercaya + penjaga induk (#2006): sama
+        // seperti publishFileIntoDir — dir dari preparedWriteDir
+        // sudah kanonikal saat validasi, downloadDir privat
+        // aplikasi dikanonikkan sekali di sini.
+        val trustedDir = if (dir == downloadDir) {
+            runCatching { dir.canonicalFile.absolutePath }.getOrNull() ?: dir.absolutePath
+        } else {
+            dir.absolutePath
+        }
+        fun requireDirStable() {
+            if (!dirStillCanonical(dir, trustedDir)) {
+                throw IOException("Refusing to write into ${dir.absolutePath} (parent directory changed)")
+            }
+        }
         val target = uniqueTargetFile(File(dir, fileName))
         // Catat klaim nama final (issue #749): proses mati di tengah
         // tulis meninggalkan klaim 0 byte ini menetap; sapuan
@@ -474,7 +488,10 @@ class FileSaver(context: Context) {
             val staging = uniqueTargetFile(File(dir, target.name + ".part"))
             stagingPath = staging.absolutePath
             StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
+            // Induk bisa ditukar di antara klaim dan bukaan —
+            // periksa sebelum byte upload ditulis (#2006).
             try {
+                requireDirStable()
                 // Buka TANPA mengikuti symlink (#1892): staging diklaim
                 // via createNewFile, jadi O_EXCL di openNoFollowOutput
                 // tak bisa dipakai — lihat openClaimedNoFollowOutput.
@@ -487,6 +504,19 @@ class FileSaver(context: Context) {
             }
             // Terbitkan: hapus klaim kosong lalu rename (urutan #719). Rename
             // sevolume seharusnya selalu berhasil sesudah klaim dihapus.
+            // Tulis panjang selesai: induk bisa ditukar selama tulis —
+            // periksa lagi sebelum hapus klaim/rename (#2006). Tulis
+            // sendiri lewat fd yang sudah terbuka, jadi tak terpengaruh
+            // penukaran sesudah bukaan.
+            try {
+                requireDirStable()
+            } catch (e: IOException) {
+                // Gagal di garis finis: buang staging + klaim final
+                // kosong seperti gagal di tengah tulis.
+                runCatching { staging.delete() }
+                runCatching { target.delete() }
+                throw e
+            }
             runCatching { target.delete() }
             if (!staging.renameTo(target)) {
                 try {
@@ -497,6 +527,7 @@ class FileSaver(context: Context) {
                         // mengikuti symlink — tautan yang ditanam di
                         // antara delete() dan bukaan di atas ditolak,
                         // bukan diikuti ke luar direktori tujuan.
+                        requireDirStable()
                         openNoFollowOutput(target).use { out -> ins.copyTo(out, IO_BUF) }
                     }
                     runCatching { staging.delete() }
@@ -1423,9 +1454,37 @@ class FileSaver(context: Context) {
      *  dicegat `isPlantedSymlink`, salinan membaca lewat
      *  `openNoFollowInput` — isi berkas korban tak pernah tersalin. */
     private fun publishFileIntoDir(partial: File, dir: File, fileName: String): PublishResult {
+        // Jalur kanonikal tepercaya (#2006): untuk dir dari
+        // preparedWriteDir, absolutePath-nya SUDAH kanonikal saat
+        // validasi — pakai string itu apa adanya, jangan
+        // kanonikkan ulang (kanonik segar yang dibaca sesudah
+        // induk ditukar justru menunjuk folder korban dan membuat
+        // penjaga lolos tautologis). downloadDir privat aplikasi
+        // belum tentu kanonikal, jadi kanonikkan sekali di sini —
+        // direktori itu tak bisa ditukar aplikasi lain, jadi
+        // tangkapan saat masuk fungsi sudah cukup.
+        val trustedDir = if (dir == downloadDir) {
+            runCatching { dir.canonicalFile.absolutePath }.getOrNull() ?: dir.absolutePath
+        } else {
+            dir.absolutePath
+        }
+        // Penjaga induk (#2006): gagal-tertutup bila induk tujuan
+        // ditukar sesudah validasi — dipanggil sesudah klaim dan
+        // sesudah tiap salinan panjang, sebelum rename/hapus/buka
+        // apa pun yang memakai string path.
+        fun requireDirStable() {
+            if (!dirStillCanonical(dir, trustedDir)) {
+                throw IOException("Refusing to publish into ${dir.absolutePath} (parent directory changed)")
+            }
+        }
         val target = uniqueTargetFile(File(dir, fileName))
         var completed = false
         try {
+            // Klaim dibuat lewat path — induk bisa ditukar di antara
+            // validasi dan klaim; periksa sebelum rename/buka
+            // (#2006). Gagal di sini dibersihkan catch di bawah
+            // (hapus klaim 0 byte).
+            requireDirStable()
             val sameDir = runCatching {
                 partial.canonicalFile.parentFile == dir.canonicalFile
             }.getOrDefault(false)
@@ -1457,6 +1516,10 @@ class FileSaver(context: Context) {
                         // Buka TANPA mengikuti symlink (#1892); sumber
                         // dibaca TANPA mengikuti symlink (#1947).
                         openClaimedNoFollowOutput(staging).use { out -> openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) } }
+                        // Salinan panjang selesai: induk bisa ditukar
+                        // selama salin — periksa lagi sebelum hapus
+                        // klaim/rename (#2006).
+                        requireDirStable()
                         target.delete()
                         if (staging.renameTo(target)) {
                             completed = true
@@ -1465,6 +1528,7 @@ class FileSaver(context: Context) {
                             // ditolak sesudah klaim dihapus. Buka TANPA
                             // mengikuti symlink (#1640); staging dibaca
                             // TANPA mengikuti symlink (#1947).
+                            requireDirStable()
                             openNoFollowOutput(target).use { out -> openNoFollowInput(staging).use { it.copyTo(out, IO_BUF) } }
                             completed = true
                         }
@@ -1483,6 +1547,10 @@ class FileSaver(context: Context) {
                     // Buka TANPA mengikuti symlink (#1892); sumber
                     // dibaca TANPA mengikuti symlink (#1947).
                     openClaimedNoFollowOutput(staging).use { out -> openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) } }
+                    // Salinan panjang selesai: induk bisa ditukar
+                    // selama salin — periksa lagi sebelum hapus
+                    // klaim/rename (#2006).
+                    requireDirStable()
                     if (staging.renameTo(target)) {
                         completed = true
                     } else {
@@ -1495,6 +1563,7 @@ class FileSaver(context: Context) {
                         } else {
                             // Buka TANPA mengikuti symlink (#1640);
                             // staging dibaca TANPA mengikuti symlink (#1947).
+                            requireDirStable()
                             openNoFollowOutput(target).use { out -> openNoFollowInput(staging).use { it.copyTo(out, IO_BUF) } }
                             completed = true
                         }
@@ -2137,11 +2206,32 @@ class FileSaver(context: Context) {
         // atau renameTo, sehingga klaim tetap berlaku sampai tulis selesai
         // (tanpa jendela TOCTOU antara klaim dan pakai).
         val parent = file.parentFile
+        // Kanonikal induk saat klaim (#2006): ditangkap SEBELUM
+        // createNewFile, lalu dibaca ulang sesudah klaim berhasil —
+        // induk yang ditukar symlink di antaranya membuat kanonikal
+        // segar berbeda dan klaim ditolak sebelum byte apa pun
+        // ditulis. Tanpa ini O_NOFOLLOW di bukaan hanya menjaga
+        // komponen akhir, sementara induk yang ditukar diikuti
+        // kernel ke folder korban.
+        val expectedParent = parent?.let {
+            runCatching { it.canonicalFile.absolutePath }.getOrNull()
+        }
         if (parent != null && !parent.isDirectory) parent.mkdirs()
         var candidate = file
         repeat(1000) {
             if (!candidate.exists()) {
                 if (runCatching { candidate.createNewFile() }.getOrDefault(false)) {
+                    // Verifikasi klaim (#2006): induk harus masih
+                    // menunjuk tempat yang sama seperti saat klaim.
+                    val parentNow = parent?.let {
+                        runCatching { it.canonicalFile.absolutePath }.getOrNull()
+                    }
+                    if (parent != null && (expectedParent == null || parentNow != expectedParent)) {
+                        // Buang klaim 0 byte ke mana pun ia mendarat,
+                        // lalu gagal-tertutup.
+                        runCatching { candidate.delete() }
+                        throw IOException("Refusing to claim file in ${parent.absolutePath} (parent directory changed)")
+                    }
                     return candidate
                 }
                 if (!candidate.exists()) {
@@ -2441,6 +2531,21 @@ internal fun statFsDirForFolderPath(folderPath: String): java.io.File? {
     var cur: java.io.File? = dir
     while (cur != null && !cur.exists()) cur = cur.parentFile
     return cur?.takeIf { it.isDirectory }
+}
+
+/** Masihkah [dir] menunjuk direktori yang sama dengan
+ *  [trustedCanonicalPath] (#2006): bandingkan kanonikal SEGAR
+ *  (symlink di tiap leluhur ikut terurai) dengan jalur kanonikal
+ *  yang dicatat saat direktori itu divalidasi (`preparedWriteDir`).
+ *  Aplikasi lain yang menukar folder induk tujuan dengan symlink
+ *  ke folder korban membuat kanonikal segar berbeda, sehingga
+ *  tulis yang memakai string path itu tertangkap SEBELUM byte
+ *  ditulis. Gagal apa pun (tak bisa di-kanonikkan) berarti tidak
+ *  stabil: fail-closed. Murni JVM agar bisa di-unit-test
+ *  (tanpa Context). */
+internal fun dirStillCanonical(dir: File, trustedCanonicalPath: String): Boolean {
+    val fresh = runCatching { dir.canonicalFile.absolutePath }.getOrNull() ?: return false
+    return fresh == trustedCanonicalPath
 }
 
 /** Buka output stream ke berkas final yang BARU SAJA dikosongkan,

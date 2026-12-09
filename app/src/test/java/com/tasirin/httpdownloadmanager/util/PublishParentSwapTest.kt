@@ -1,0 +1,259 @@
+package com.tasirin.httpdownloadmanager.util
+
+import com.tasirin.httpdownloadmanager.SourceLocator
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * Pengunci penjaga induk publish/tulis tanpa-follow-symlink (issue #2006).
+ *
+ * `preparedWriteDir` mengkanonikkan + memvalidasi direktori tujuan
+ * SEKALI, lalu semua operasi berikut (`mkdirs`, `createNewFile`,
+ * `openClaimedNoFollowOutput`, `renameTo`) memakai string path itu.
+ * `O_NOFOLLOW` di bukaan hanya menjaga komponen AKHIR — symlink pada
+ * komponen INDUK tetap diikuti kernel, jadi aplikasi lain yang
+ * menukar folder induk (mis. `Download` -> symlink ke folder korban)
+ * di antara validasi dan tulis membuat byte unduhan/upload mendarat
+ * di folder korban.
+ *
+ * Perbaikan: kanonikal induk dibaca ulang dan dibandingkan dengan
+ * jalur kanonikal saat validasi (a) segera sesudah klaim
+ * `uniqueTargetFile`, (b) sesudah tiap salinan panjang sebelum
+ * rename/hapus/buka, dan (c) sebelum bukaan staging upload — jadi
+ * penukaran yang bertahan sampai titik mana pun tertangkap SEBELUM
+ * byte ditulis atau berkas final dipindah. `Os` publik Android tak
+ * punya `openat`/`openat2`, jadi traversal berbasis fd tidak
+ * tersedia; jendela sisa hanyalah celah antar-syscall antara cek
+ * terakhir dan syscall berikutnya (pola yang sama dengan penjaga
+ * komponen akhir #1921), bukan lagi seluruh durasi salinan.
+ *
+ * `dirStillCanonical` murni JVM sehingga diuji dengan symlink
+ * sungguhan di sini; wiring di `FileSaver` dikunci lewat tes
+ * call-site mengikuti preseden `StagingNoFollowTest` (Os adalah
+ * stub di unit test JVM).
+ */
+class PublishParentSwapTest {
+
+    private fun source(rel: String): String {
+        val found = SourceLocator.findSource(rel)
+        assertTrue(
+            "$rel tidak ditemukan (user.dir=" + System.getProperty("user.dir") + ")",
+            found != null
+        )
+        return found!!.readText()
+    }
+
+    /** Buang komentar + literal string/char: komentar di call-site
+     *  menyebut nama helper sehingga hitungan mentah bohong.
+     *  (Salinan penstrip `Issue1733CallSiteLocksTest`.) */
+    private fun stripNonCode(src: String): String {
+        val out = StringBuilder(src.length)
+        var i = 0
+        val n = src.length
+        while (i < n) {
+            val c = src[i]
+            when {
+                c == '/' && i + 1 < n && src[i + 1] == '/' -> {
+                    while (i < n && src[i] != '\n') i++
+                }
+                c == '/' && i + 1 < n && src[i + 1] == '*' -> {
+                    i += 2
+                    var depth = 1
+                    while (i < n && depth > 0) {
+                        if (src[i] == '/' && i + 1 < n && src[i + 1] == '*') {
+                            depth++; i += 2
+                        } else if (src[i] == '*' && i + 1 < n && src[i + 1] == '/') {
+                            depth--; i += 2
+                        } else {
+                            i++
+                        }
+                    }
+                    out.append(' ')
+                }
+                c == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"' -> {
+                    i += 3
+                    while (i < n && !(src[i] == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"')) i++
+                    i = minOf(n, i + 3)
+                    out.append("\"\"")
+                }
+                c == '"' -> {
+                    i++
+                    while (i < n && src[i] != '"') {
+                        if (src[i] == '\\') i++
+                        i++
+                    }
+                    i = minOf(n, i + 1)
+                    out.append("\"\"")
+                }
+                c == '\'' -> {
+                    i++
+                    while (i < n && src[i] != '\'') {
+                        if (src[i] == '\\') i++
+                        i++
+                    }
+                    i = minOf(n, i + 1)
+                    out.append("''")
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun bodyOf(src: String, funAnchor: String): String {
+        val decl = src.indexOf(funAnchor)
+        assertTrue("deklarasi $funAnchor tidak ditemukan", decl >= 0)
+        val open = src.indexOf('{', decl)
+        assertTrue("badan $funAnchor tidak ditemukan", open >= 0)
+        var depth = 0
+        var i = open
+        while (i < src.length) {
+            when (src[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return src.substring(open, i + 1)
+                }
+            }
+            i++
+        }
+        fail("kurung kurawal $funAnchor tak seimbang")
+        error("unreachable")
+    }
+
+    private fun countOccurrences(src: String, needle: String): Int {
+        var count = 0
+        var i = src.indexOf(needle)
+        while (i >= 0) {
+            count++
+            i = src.indexOf(needle, i + needle.length)
+        }
+        return count
+    }
+
+    private fun fileSaverStripped(): String {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/FileSaver.kt"
+        return stripNonCode(source(rel))
+    }
+
+    @Test
+    fun `dirStillCanonical menerima direktori yang tidak berubah`() {
+        val base = Files.createTempDirectory("dirStillCanonicalBase").toFile()
+        try {
+            val dir = File(base, "tujuan").apply { mkdirs() }
+            val trusted = dir.canonicalFile.absolutePath
+            assertTrue(dirStillCanonical(dir, trusted))
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `dirStillCanonical menolak direktori yang diganti symlink ke folder lain`() {
+        val base = Files.createTempDirectory("dirStillCanonicalSwap").toFile()
+        try {
+            val dir = File(base, "tujuan").apply { mkdirs() }
+            val korban = File(base, "korban").apply { mkdirs() }
+            val trusted = dir.canonicalFile.absolutePath
+            assertTrue(dirStillCanonical(dir, trusted))
+            // Penukar menukar folder tujuan dengan symlink ke korban.
+            assertTrue(dir.delete())
+            Files.createSymbolicLink(dir.toPath(), korban.toPath())
+            assertFalse(
+                "kanonikal segar harus menunjuk korban, bukan jalur tepercaya",
+                dirStillCanonical(dir, trusted)
+            )
+            // Penukar mengembalikan folder asli: penjaga menerima lagi.
+            Files.delete(dir.toPath())
+            assertTrue(dir.mkdirs())
+            assertTrue(dirStillCanonical(dir, trusted))
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `dirStillCanonical gagal tertutup bila direktori hilang`() {
+        val base = Files.createTempDirectory("dirStillCanonicalGone").toFile()
+        try {
+            val dir = File(base, "tujuan").apply { mkdirs() }
+            val trusted = dir.canonicalFile.absolutePath
+            assertTrue(dir.delete())
+            assertFalse(dirStillCanonical(dir, trusted))
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `dirStillCanonical membandingkan dengan kanonikal segar bukan path mentah`() {
+        val body = bodyOf(fileSaverStripped(), "fun dirStillCanonical(")
+        assertTrue(
+            "dirStillCanonical harus membaca kanonikal segar",
+            body.contains("canonicalFile")
+        )
+        assertTrue(
+            "dirStillCanonical harus membandingkan dengan jalur tepercaya",
+            body.contains("== trustedCanonicalPath")
+        )
+        assertTrue(
+            "dirStillCanonical harus gagal-tertutup bila kanonik gagal",
+            body.contains("getOrNull() ?: return false")
+        )
+    }
+
+    @Test
+    fun `uniqueTargetFile memverifikasi kanonikal induk sesudah klaim`() {
+        val body = bodyOf(fileSaverStripped(), "fun uniqueTargetFile(")
+        assertEquals(
+            "uniqueTargetFile harus menangkap kanonikal induk sebelum klaim dan membacanya ulang sesudah klaim",
+            2, countOccurrences(body, "canonicalFile")
+        )
+        assertEquals(
+            "uniqueTargetFile harus menolak klaim bila induk berubah (dua throw lama + satu throw penjaga baru)",
+            3, countOccurrences(body, "throw IOException(")
+        )
+        assertTrue(
+            "uniqueTargetFile harus membuang klaim bila induk berubah",
+            body.contains("candidate.delete()")
+        )
+    }
+
+    @Test
+    fun `publishFileIntoDir memeriksa kestabilan induk sesudah klaim dan sesudah tiap salinan`() {
+        val body = bodyOf(fileSaverStripped(), "fun publishFileIntoDir(")
+        assertEquals(
+            "publishFileIntoDir harus memakai jalur kanonikal tepercaya dari validasi, bukan kanonik ulang",
+            2, countOccurrences(body, "dir.absolutePath")
+        )
+        assertEquals(
+            "publishFileIntoDir harus memeriksa induk sesudah klaim, sesudah tiap salinan, dan sebelum salinan jalan terakhir di kedua cabang (termasuk definisi lokalnya)",
+            6, countOccurrences(body, "requireDirStable()")
+        )
+        assertEquals(
+            "publishFileIntoDir harus menilai penjaga lewat dirStillCanonical",
+            1, countOccurrences(body, "dirStillCanonical(dir, trustedDir)")
+        )
+    }
+
+    @Test
+    fun `writePlainFileStaged memeriksa kestabilan induk sebelum tulis dan sebelum terbit`() {
+        val body = bodyOf(fileSaverStripped(), "fun writePlainFileStaged(")
+        assertEquals(
+            "writePlainFileStaged harus memeriksa induk sebelum bukaan staging, sesudah tulis, dan sebelum salinan jalan terakhir (termasuk definisi lokalnya)",
+            4, countOccurrences(body, "requireDirStable()")
+        )
+        assertEquals(
+            "writePlainFileStaged harus menilai penjaga lewat dirStillCanonical",
+            1, countOccurrences(body, "dirStillCanonical(dir, trustedDir)")
+        )
+    }
+}
