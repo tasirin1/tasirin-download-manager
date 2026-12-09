@@ -247,6 +247,118 @@ class MediaStreamTest {
     }
 
     @Test
+    fun sanitizeMimeForHeader_crlfJatuhKeFallback() {
+        // Issue #2062: MIME dari provider konten bisa membawa CRLF
+        // (kolom MIME_TYPE MediaStore ditulis aplikasi lain saat
+        // insert) — nilai itu tak boleh sampai ke header Content-Type.
+        assertEquals(
+            "application/octet-stream",
+            sanitizeMimeForHeader("video/mp4\r\nSet-Cookie: x=1")
+        )
+        assertEquals(
+            "application/octet-stream",
+            sanitizeMimeForHeader("video/mp4\nX-Injected: 1")
+        )
+        assertEquals(
+            "application/octet-stream",
+            sanitizeMimeForHeader("text/html\r\nSet-Cookie: x=1")
+        )
+        assertEquals("application/octet-stream", sanitizeMimeForHeader(""))
+        assertEquals("application/octet-stream", sanitizeMimeForHeader("video"))
+        assertEquals("application/octet-stream", sanitizeMimeForHeader("video/"))
+        assertEquals("application/octet-stream", sanitizeMimeForHeader("/mp4"))
+        assertEquals("application/octet-stream", sanitizeMimeForHeader("video/mp4/extra"))
+        assertEquals("application/octet-stream", sanitizeMimeForHeader("video /mp4"))
+        // Bukan over-broad: bentuk sah tetap lolos, parameter dikupas,
+        // huruf besar dikanonikkan ke huruf kecil.
+        assertEquals("video/mp4", sanitizeMimeForHeader("video/mp4"))
+        assertEquals("video/mp4", sanitizeMimeForHeader("video/mp4; codecs=\"avc1\""))
+        assertEquals("video/mp4", sanitizeMimeForHeader("VIDEO/MP4"))
+        assertEquals("video/mp4", sanitizeMimeForHeader("  video/mp4  "))
+        assertEquals("image/svg+xml", sanitizeMimeForHeader("image/svg+xml"))
+        assertEquals(
+            "application/vnd.example-doc",
+            sanitizeMimeForHeader("application/vnd.example-doc")
+        )
+    }
+
+    @Test
+    fun streamMedia_mimeCrlfDisanitasiKeFallback() {
+        // Issue #2062: respons stream atas MIME ber-CRLF wajib membawa
+        // Content-Type fallback dan TANPA header suntikan.
+        ByteArrayInputStream(ByteArray(4)).use { input ->
+            val response = streamMedia(
+                name = "film.mp4",
+                mime = "video/mp4\r\nSet-Cookie: x=1",
+                input = input,
+                total = 4L,
+                rangeHeader = null,
+                download = false
+            )
+            assertEquals("application/octet-stream", response.mimeType)
+            assertNull(response.getHeader("Set-Cookie"))
+        }
+        // Varian rentang (206) memakai jalur respons yang sama.
+        ByteArrayInputStream(ByteArray(4)).use { input ->
+            val response = streamMedia(
+                name = "film.mp4",
+                mime = "video/mp4\r\nSet-Cookie: x=1",
+                input = input,
+                total = 4L,
+                rangeHeader = "bytes=0-1",
+                download = false
+            )
+            assertEquals("application/octet-stream", response.mimeType)
+            assertNull(response.getHeader("Set-Cookie"))
+        }
+    }
+
+    @Test
+    fun streamMedia_mimeNormalDanBerparameterTetapLolos() {
+        // Issue #2062: sanitasi tak boleh merusak MIME sah — normal
+        // dan berparameter tetap ter-serve dengan tipe kanoniknya.
+        ByteArrayInputStream(ByteArray(4)).use { input ->
+            val response = streamMedia(
+                name = "film.mp4",
+                mime = "video/mp4",
+                input = input,
+                total = 4L,
+                rangeHeader = null,
+                download = false
+            )
+            assertEquals("video/mp4", response.mimeType)
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("inline;"))
+        }
+        ByteArrayInputStream(ByteArray(4)).use { input ->
+            val response = streamMedia(
+                name = "film.mp4",
+                mime = "video/mp4; codecs=\"avc1\"",
+                input = input,
+                total = 4L,
+                rangeHeader = null,
+                download = false
+            )
+            // Parameter dikupas: header membawa bentuk kanonik saja.
+            assertEquals("video/mp4", response.mimeType)
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("inline;"))
+        }
+        // Konsistensi baseMime: text/html berparameter tetap dipaksa
+        // attachment atas hasil sanitasi yang sama (#1951 + #2062).
+        ByteArrayInputStream(ByteArray(25)).use { input ->
+            val response = streamMedia(
+                name = "x.html",
+                mime = "text/html; charset=utf-8",
+                input = input,
+                total = 25L,
+                rangeHeader = null,
+                download = false
+            )
+            assertEquals("text/html", response.mimeType)
+            assertTrue(response.getHeader("Content-Disposition")!!.startsWith("attachment;"))
+        }
+    }
+
+    @Test
     fun zipRangeStartOf_unitTidakPekaHuruf() {
         // Issue #1417: ekspektasi dibuktikan port-1417.py (port 1:1).
         assertEquals(-1L, zipRangeStartOf(null))

@@ -12,6 +12,28 @@ internal fun notFound(): NanoHTTPD.Response = NanoHTTPD.newFixedLengthResponse(
 )
 
 
+/** Kanonikalisasi MIME sebelum dipakai sebagai nilai header
+ *  Content-Type (issue #2062).
+ *
+ *  MIME dari provider konten (`ContentResolver.getType`, jalur `u:`)
+ *  diteruskan mentah ke `newFixedLengthResponse`/`newChunkedResponse`,
+ *  padahal kolom `MIME_TYPE` MediaStore bisa ditulis aplikasi lain
+ *  saat insert — nilai ber-CRLF (`video/mp4\r\nSet-Cookie: x=1`)
+ *  menjadi injeksi header ke klien LAN/pemutar lokal.
+ *
+ *  Aturan: kupas parameter (`;...`), pangkas spasi, huruf kecilkan,
+ *  lalu terima hanya bentuk `type/subtype` dari huruf/angka/`-`/`+`/`.`
+ *  (karakter kontrol, CR/LF, spasi, `:` dan `/` kedua otomatis gugur
+ *  karena tak cocok pola). Yang tak valid jatuh ke
+ *  `application/octet-stream` — gagal-tertutup, bukan ditolak mentah.
+ *  Murni agar bisa di-unit-test. */
+internal fun sanitizeMimeForHeader(mime: String): String {
+    val base = mime.substringBefore(';').trim().lowercase()
+    return if (MIME_SANITIZED_RE.matches(base)) base else "application/octet-stream"
+}
+
+private val MIME_SANITIZED_RE = Regex("[a-z0-9][a-z0-9+.-]*/[a-z0-9][a-z0-9+.-]*")
+
 /** Respons media/streaming dengan dukungan HTTP Range (resume & seek). */
 internal fun streamMedia(
     name: String,
@@ -70,8 +92,15 @@ internal fun streamMedia(
     // persis, application/xml / text/xml persis, dan SEMUA tipe yang
     // berakhiran "+xml" (svg, xhtml, rss, atom, dan dialek XML lain yang
     // belum dikenal). MIME lain tetap inline seperti sebelumnya; header
-    // Content-Type respons tetap memakai MIME asli apa adanya.
-    val baseMime = mime.substringBefore(';').trim().lowercase()
+    // Content-Type respons memakai MIME yang sudah disanitasi (#2062),
+    // bukan MIME asli apa adanya.
+    // Issue #2062: MIME provider disanitasi dulu — `mime` mentah bisa
+    // membawa CRLF (injeksi header), jadi header Content-Type memakai
+    // `safeMime` kanonik, dan `baseMime` diturunkan dari hasil sanitasi
+    // yang sama (bukan dari `mime` mentah) supaya keputusan attachment
+    // konsisten dengan yang benar-benar dikirim.
+    val safeMime = sanitizeMimeForHeader(mime)
+    val baseMime = safeMime
     val forceAttachment = baseMime == "text/html" ||
         baseMime == "application/xml" ||
         baseMime == "text/xml" ||
@@ -110,15 +139,15 @@ internal fun streamMedia(
                     throw IOException("Unexpected end of stream")
                 }
                 NanoHTTPD.newFixedLengthResponse(
-                    NanoHTTPD.Response.Status.PARTIAL_CONTENT, mime, input, partLen
+                    NanoHTTPD.Response.Status.PARTIAL_CONTENT, safeMime, input, partLen
                 ).also {
                     it.addHeader("Content-Range", "bytes $start-$end/$total")
                 }
             }
             total > 0 -> NanoHTTPD.newFixedLengthResponse(
-                NanoHTTPD.Response.Status.OK, mime, input, total
+                NanoHTTPD.Response.Status.OK, safeMime, input, total
             )
-            else -> NanoHTTPD.newChunkedResponse(NanoHTTPD.Response.Status.OK, mime, input)
+            else -> NanoHTTPD.newChunkedResponse(NanoHTTPD.Response.Status.OK, safeMime, input)
         }
     }.getOrElse {
         runCatching { input.close() }
