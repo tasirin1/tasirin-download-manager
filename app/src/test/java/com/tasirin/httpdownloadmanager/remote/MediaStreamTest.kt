@@ -185,6 +185,63 @@ class MediaStreamTest {
     }
 
     @Test
+    fun streamMedia_svgTanpaXmlDanXhtmlTanpaXmlSelaluAttachment() {
+        // Issue #2089 (susulan #1684/#1736/#1858/#1951, kelas stored
+        // XSS yang sama): provider konten bisa melaporkan "image/svg"
+        // (tanpa "+xml") untuk .svg dan "application/xhtml" (tanpa
+        // "+xml") untuk .xhtml — keduanya lolos dari paksa attachment
+        // karena bukan turunan keluarga "+xml" dan tak masuk daftar
+        // eksak, lalu inline mengeksekusi skrip di origin remote.
+        val paksa = listOf(
+            "image/svg",
+            "Image/SVG",
+            "image/svg; charset=utf-8",
+            "application/xhtml",
+            "Application/XHTML",
+            "application/xhtml; charset=utf-8"
+        )
+        for (m in paksa) {
+            ByteArrayInputStream(ByteArray(25)).use { input ->
+                val response = streamMedia(
+                    name = "x",
+                    mime = m,
+                    input = input,
+                    total = 25L,
+                    rangeHeader = null,
+                    download = false
+                )
+                assertTrue(
+                    "MIME $m harus attachment",
+                    response.getHeader("Content-Disposition")!!.startsWith("attachment;")
+                )
+            }
+        }
+        // Bukan over-broad: gambar biasa tanpa download tetap inline.
+        val tetapInline = listOf(
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp"
+        )
+        for (m in tetapInline) {
+            ByteArrayInputStream(ByteArray(4)).use { input ->
+                val response = streamMedia(
+                    name = "x",
+                    mime = m,
+                    input = input,
+                    total = 4L,
+                    rangeHeader = null,
+                    download = false
+                )
+                assertTrue(
+                    "MIME $m harus tetap inline",
+                    response.getHeader("Content-Disposition")!!.startsWith("inline;")
+                )
+            }
+        }
+    }
+
+    @Test
     fun streamMedia_mimeBerparameterDanDialekXmlSelaluAttachment() {
         // Issue #1951 (susulan #1684/#1736/#1858, kelas stored XSS yang
         // sama): persamaan eksak di MediaStream dulu lolos bila provider

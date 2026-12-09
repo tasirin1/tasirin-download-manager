@@ -99,11 +99,27 @@ internal fun streamMedia(
     // `safeMime` kanonik, dan `baseMime` diturunkan dari hasil sanitasi
     // yang sama (bukan dari `mime` mentah) supaya keputusan attachment
     // konsisten dengan yang benar-benar dikirim.
+    // Issue #2089 (susulan #1684/#1736/#1858/#1951, kelas stored XSS
+    // yang sama): persamaan eksak di atas masih lolos bila provider
+    // melaporkan MIME dokumen tanpa sufiks "+xml" — "image/svg" dan
+    // "application/xhtml" (tanpa "+xml") bukan turunan keluarga "+xml"
+    // dan tak masuk daftar eksak, jadi disajikan inline; dibuka
+    // langsung di tab browser, skrip di dalam SVG/XHTML berjalan dengan
+    // hak origin remote seperti .html/.xml. Kedua MIME itu ikut SELALU
+    // attachment. Dialek lain yang diperiksa dan TIDAK ikut dipaksa:
+    // "text/x-html"/"application/x-html"/"text/svg" bukan tipe dokumen
+    // yang dirender browser sebagai dokumen berskrip (dengan nosniff
+    // dari secureHeaders, tipe tak dikenal diunduh, bukan dieksekusi),
+    // dan "text/xsl" (stylesheet XSLT saja) tak mengeksekusi skrip
+    // sebagai dokumen — memaksa semuanya hanya menambah false-positive
+    // tanpa menutup jalur eksekusi nyata.
     val safeMime = sanitizeMimeForHeader(mime)
     val baseMime = safeMime
     val forceAttachment = baseMime == "text/html" ||
         baseMime == "application/xml" ||
         baseMime == "text/xml" ||
+        baseMime == "image/svg" ||
+        baseMime == "application/xhtml" ||
         baseMime.endsWith("+xml")
     val disposition = if (download || forceAttachment) {
         "attachment; filename=\"$fallbackName\"; filename*=UTF-8''$encodedName"
