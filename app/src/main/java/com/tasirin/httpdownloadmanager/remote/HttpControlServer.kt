@@ -4092,14 +4092,36 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // kehabisan anggaran jatuh ke triple tak-diketahui #439.
             val statDeadlineNs = System.nanoTime() +
                 TimeUnit.SECONDS.toNanos(STAT_FUTURE_TIMEOUT_SEC)
+            // Daftar root kanonik dipakai vonis tiap entri halaman di
+            // bawah (issue #2058): dihitung sekali, bukan per entri.
+            val fsRoots = canonicalFsRoots()
             try {
                 page.forEach { f ->
                     val o = JSONObject()
                     o.put("name", f.name)
                     o.put("path", FS_PREFIX + f.absolutePath)
                     o.put("kind", if (f.isDirectory) "dir" else "file")
-                    o.put("size", if (f.isFile) f.length() else 0L)
-                    o.put("modified", f.lastModified())
+                    // Entri yang target kanoniknya di luar root (issue
+                    // #2058): symlink berkas/direktori ke luar root
+                    // sebelumnya mencetak length()/lastModified()
+                    // target — ukuran dan mtime folder privat aplikasi
+                    // lain — beserta token media (yang mati di
+                    // serveMedia, tetapi tetap tak pantas dicetak).
+                    // Nama/path/kind tetap tampil: nama itu berada di
+                    // dalam folder yang diizinkan. Nilai 0 adalah
+                    // sentinel "tak diketahui" yang sudah dipakai klien
+                    // (remote.html hanya menampilkan tanggal bila
+                    // modified > 0). Symlink ke DALAM root tetap
+                    // mencetak metadata normal — targetnya memang isi
+                    // yang diizinkan. Canonicalize yang gagal (entri
+                    // terhapus di tengah listing) jatuh ke bukan
+                    // pelarian: length()/lastModified() atas entri
+                    // hilang sudah 0.
+                    val escapesRoot = runCatching { f.canonicalFile }.getOrNull()?.let {
+                        !ServerSecurity.isFsEntryMetadataAllowed(it.path, fsRoots)
+                    } ?: false
+                    o.put("size", if (f.isFile && !escapesRoot) f.length() else 0L)
+                    o.put("modified", if (escapesRoot) 0L else f.lastModified())
                     if (f.isDirectory) {
                         val (itemCount, totalSize, sizeTruncated) = if (allowed) {
                             // Timeout/gagal mengambil statistik berarti ukuran
@@ -4117,7 +4139,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         o.put("itemCount", itemCount)
                         o.put("totalSize", totalSize)
                         if (sizeTruncated) o.put("sizeTruncated", true)
-                    } else if (allowed) {
+                    } else if (allowed && !escapesRoot) {
                         o.put("token", MediaLibrary.tokenForPath(f.absolutePath, StoragePrefs.serverSessionSecret(context)))
                     }
                     items.put(o)
@@ -4461,6 +4483,25 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // frame awal.
         val rootFile = runCatching { File(path).canonicalFile }.getOrNull()
         val cacheKey = rootFile?.path ?: path
+        // Akar di luar root yang diizinkan (issue #2058): fsStats dulu
+        // meng-kanonikkan akar tetapi tak pernah menilainya — symlink
+        // direktori di dalam folder unduhan yang menunjuk ke luar root
+        // (mis. /storage/emulated/0/Android/data/<paket-lain>/) ikut
+        // dipindai sampai plafon 50.000 entri, terhitung ke statistik
+        // induk, dan ter-memo di cache dengan kunci kanonikal luar-root
+        // itu — berbeda dengan anak-anaknya yang dicek dan dilewati
+        // (#1587). Kembalikan statistik TAK DIKETAHUI (semantik #439:
+        // penjaga ZIP menolak angka tak pasti) tanpa menulis cache, dan
+        // buang entri basi berkunci sama bila ada — tanpa ini hasil
+        // memo pra-perbaikan ikut tersaji ke request berikut. Vonis
+        // memakai akar yang sudah dikanonikkan (tanpa canonicalize
+        // kedua, pola #1115). Kedua pemanggil ZIP (pra-cek ukuran
+        // sumber ZIP dan zipTokensSourceSize) tetap aman:
+        // truncated=true ditolak isZipSourceTooLarge.
+        if (!ServerSecurity.isFsEntryMetadataAllowed(cacheKey, canonicalFsRoots())) {
+            fsStatsCache.remove(cacheKey)
+            return Triple(0, 0L, true)
+        }
         val cached = fsStatsCache[cacheKey]
         if (cached != null && now - cached.first < FS_STATS_TTL_MS) return cached.second
         var itemCount = 0

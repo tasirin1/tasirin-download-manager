@@ -439,6 +439,20 @@ object ServerSecurity {
     fun isCanonicalAllowed(canonicalTarget: String, canonicalRoots: List<String>): Boolean =
         canonicalRoots.any { rp -> canonicalTarget == rp || canonicalTarget.startsWith(rp + File.separator) }
 
+    /** Metadata entri listing (ukuran/mtime/token) dan statistik subtree
+     *  boleh dicetak hanya bila target KANONIKAL entri itu berada di
+     *  dalam root yang diizinkan (issue #2058): symlink di dalam folder
+     *  unduhan yang menunjuk ke luar root (mis. folder privat aplikasi
+     *  lain) sebelumnya tampil di File Manager remote lengkap dengan
+     *  itemCount/totalSize targetnya, karena `fsStats` meng-kanonikkan
+     *  akar tetapi tak pernah menilai akar itu — berbeda dengan
+     *  anak-anaknya yang dicek dan dilewati bila di luar root (#1587).
+     *  Vonis yang sama dipakai akar `fsStats` dan tiap entri halaman
+     *  listing; nama entri sendiri tetap tampil (namanya berada di
+     *  dalam folder yang diizinkan). Murni, bisa diuji. */
+    fun isFsEntryMetadataAllowed(canonicalEntryPath: String, canonicalRoots: List<String>): Boolean =
+        isCanonicalAllowed(canonicalEntryPath, canonicalRoots)
+
     /** True bila [canonicalTarget] PERSIS salah satu root yang diizinkan.
      *  Root itu sendiri adalah batas wilayah, bukan isi yang boleh
      *  dimanipulasi: tanpa penjaga ini satu panggilan delete bisa menghapus
