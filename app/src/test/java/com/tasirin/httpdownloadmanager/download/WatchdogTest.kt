@@ -70,6 +70,43 @@ class WatchdogTest {
         }
     }
 
+    @Test fun macetDenganSpeedEmaTinggi_divonisStall30Detik() {
+        // Issue #1898: EMA SpeedTracker dipertahankan saat aliran macet
+        // (tak pernah turun ke 0 sesudah sempat jalan), jadi watchdog
+        // yang hanya memvonis `speed == 0L` lumpuh di jalur single-stream.
+        // Byte beku 30 detik + EMA basi 500 KB/s wajib divonis stall
+        // oleh helper `isStalled` (gerak byte, bukan proksi speed-nol).
+        val w = DownloadHealthWatchdog(0)
+        w.check(1_000L, 5000L, 1_000_000L, 500_000L)
+        try {
+            w.check(31_000L, 5000L, 1_000_000L, 500_000L)
+            fail("harus melempar IOException saat byte macet 30 detik walau speed EMA masih tinggi")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
+        }
+        // Kontrol positif total tak diketahui: vonis yang sama wajib jatuh.
+        val tanpaTotal = DownloadHealthWatchdog(0)
+        tanpaTotal.check(1_000L, 5000L, 0L, 500_000L)
+        try {
+            tanpaTotal.check(31_000L, 5000L, 0L, 500_000L)
+            fail("kontrol: total tak diketahui tapi stall 30 detik harus divonis walau speed EMA tinggi")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
+        }
+        // Kontrol negatif: limit rendah tetap membebaskan vonis (kunci tes
+        // limitTurunKeRendahDiTengah_membebaskanVonisLambat) — byte beku
+        // 40 detik di bawah limit 1 KB/s tak boleh divonis stall.
+        val berlimit = DownloadHealthWatchdog(1)
+        var t = 0L
+        try {
+            repeat(40) {
+                t += 1000
+                berlimit.check(t, 5000L, 1_000_000L, 500_000L)
+            }
+        } catch (e: IOException) {
+            fail("limit 1 KB/s membebaskan vonis stall: ${e.message}")
+        }
+        assertEquals(40_000L, t)
+    }
+
     @Test fun limitUserRendah_bebasVonisLambat() {
         val w = DownloadHealthWatchdog(1)
         var t = 0L

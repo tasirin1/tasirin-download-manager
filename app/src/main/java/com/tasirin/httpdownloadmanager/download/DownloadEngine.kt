@@ -6880,6 +6880,21 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
     private var lastAt = monotonicNow()
     private var slowSince = 0L
 
+    /** Vonis macet (issue #1898): byte beku selama STALL_TIMEOUT_MS.
+     *  Dinilai dari GERAK BYTE (`lastAt` hanya maju saat byte baru
+     *  tiba), bukan dari `speed == 0L` semata — jalur single-stream
+     *  memberi watchdog kecepatan EMA SpeedTracker yang dipertahankan
+     *  saat aliran macet (tak pernah turun ke 0 sesudah sempat jalan),
+     *  sehingga syarat speed-nol melumpuhkan vonis ini. `speed == 0L`
+     *  tetap memvonis seperti sebelumnya; tanpa limit, byte beku +
+     *  speed berapa pun (mis. EMA basi 500 KB/s) ikut memvonis.
+     *  Limit pengguna <= 2 KB/s tetap membebaskan bila speed tak nol:
+     *  throttle sah membuat byte jarang (kunci tes
+     *  limitTurunKeRendahDiTengah_membebaskanVonisLambat). */
+    private fun isStalled(now: Long, speed: Long): Boolean =
+        now - lastAt >= STALL_TIMEOUT_MS &&
+            (speed == 0L || !isLimitedLow(limitSupplier()))
+
     fun check(now: Long, downloaded: Long, total: Long, speed: Long) {
         if (total > 0 && downloaded == total) return
         // Total terbukti salah (issue #618): server menyatakan
@@ -6902,9 +6917,9 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
         }
         if (totalEfektif <= 0) {
             // Total tak diketahui (unknown-length): hanya vonis macet
-            // total (speed nol), bukan vonis lambat — kecepatan unduhan
-            // segmen memang burst sehingga ambang 2 KB/s memberi vonis palsu.
-            if (speed == 0L && now - lastAt >= STALL_TIMEOUT_MS) {
+            // total, bukan vonis lambat — kecepatan unduhan segmen
+            // memang burst sehingga ambang 2 KB/s memberi vonis palsu.
+            if (isStalled(now, speed)) {
                 throw IOException(
                     "Connection stalled: no data for ${STALL_TIMEOUT_MS / 1000} seconds — retrying"
                 )
@@ -6918,7 +6933,7 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
                     "Speed too low (${Formats.bytes(speed)}/s) — try mirror/retry"
                 )
             }
-        } else if (speed == 0L && now - lastAt >= STALL_TIMEOUT_MS) {
+        } else if (isStalled(now, speed)) {
             throw IOException(
                 "Connection stalled: no data for ${STALL_TIMEOUT_MS / 1000} seconds — retrying"
             )
