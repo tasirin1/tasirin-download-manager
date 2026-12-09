@@ -2067,6 +2067,100 @@ class SocialMediaExtractorTest {
         assertFalse(SocialMediaExtractor.isPublicSuffix("usgovcloudapp.net"))
     }
 
+
+    @Test
+    fun `suffix PSL Azure tiga lapis - stamp regional dan wildcard p dikenali, tenant tak saling melihat cookie (issue 2080)`() {
+        // Issue #2080 (susulan #2055/#2079): suffix PSL tiga lapis Azure
+        // masih lolos — tenant penyerang di stamp/region yang sama bisa
+        // menanam Domain=.<stamp> lalu cookie itu terkirim ke tenant
+        // korban. Semua entri di bawah diverifikasi terhadap Mozilla
+        // Public Suffix List resmi versi 2026-12-08 (COMMIT
+        // 46320cb23b6d1c992705ca025e47ff1ec3e2e3a5): 12 entri
+        // `azurestaticapps.net` bernomor/regional + 71 stamp
+        // `<region>-01.azurewebsites.net` + wildcard `*.p.azurewebsites.net`.
+        // Ketiganya TIGA label (stamp/static) atau EMPAT label lewat
+        // wildcard (p), jadi tempatnya `THREE_LEVEL_PUBLIC_SUFFIXES`
+        // dan `FOUR_LEVEL_SUFFIX_BASES` — BUKAN daftar dua lapis
+        // (alasan yang sama seperti `my.canva.site` #2030).
+        // Stamp regional App Service: tenant berbeda = pemilik berbeda;
+        // subdomain satu tenant tetap berbagi cookie.
+        for (suffix in listOf(
+            "australiacentral-01.azurewebsites.net", "australiacentral2-01.azurewebsites.net", "australiaeast-01.azurewebsites.net",
+            "australiasoutheast-01.azurewebsites.net", "austriaeast-01.azurewebsites.net", "belgiumcentral-01.azurewebsites.net",
+            "brazilsouth-01.azurewebsites.net", "brazilsoutheast-01.azurewebsites.net", "canadacentral-01.azurewebsites.net",
+            "canadaeast-01.azurewebsites.net", "centralindia-01.azurewebsites.net", "centralus-01.azurewebsites.net",
+            "centraluseuap-01.azurewebsites.net", "chilecentral-01.azurewebsites.net", "denmarkeast-01.azurewebsites.net",
+            "eastasia-01.azurewebsites.net", "eastasiastage-01.azurewebsites.net", "eastus-01.azurewebsites.net",
+            "eastus2-01.azurewebsites.net", "eastus2euap-01.azurewebsites.net", "eastus3-01.azurewebsites.net",
+            "francecentral-01.azurewebsites.net", "francesouth-01.azurewebsites.net", "germanynorth-01.azurewebsites.net",
+            "germanywestcentral-01.azurewebsites.net", "indiasouthcentral-01.azurewebsites.net", "indonesiacentral-01.azurewebsites.net",
+            "israelcentral-01.azurewebsites.net", "israelnorthwest-01.azurewebsites.net", "italynorth-01.azurewebsites.net",
+            "japaneast-01.azurewebsites.net", "japanwest-01.azurewebsites.net", "jioindiacentral-01.azurewebsites.net",
+            "jioindiawest-01.azurewebsites.net", "koreacentral-01.azurewebsites.net", "koreasouth-01.azurewebsites.net",
+            "malaysiawest-01.azurewebsites.net", "mexicocentral-01.azurewebsites.net", "newzealandnorth-01.azurewebsites.net",
+            "northcentralus-01.azurewebsites.net", "northcentralusstage-01.azurewebsites.net", "northeastus5-01.azurewebsites.net",
+            "northeurope-01.azurewebsites.net", "norwayeast-01.azurewebsites.net", "norwaywest-01.azurewebsites.net",
+            "polandcentral-01.azurewebsites.net", "qatarcentral-01.azurewebsites.net", "southafricanorth-01.azurewebsites.net",
+            "southafricawest-01.azurewebsites.net", "southcentralus-01.azurewebsites.net", "southcentralus2-01.azurewebsites.net",
+            "southeastasia-01.azurewebsites.net", "southeastus5-01.azurewebsites.net", "southindia-01.azurewebsites.net",
+            "spaincentral-01.azurewebsites.net", "swedencentral-01.azurewebsites.net", "swedensouth-01.azurewebsites.net",
+            "switzerlandnorth-01.azurewebsites.net", "switzerlandwest-01.azurewebsites.net", "taiwannorth-01.azurewebsites.net",
+            "taiwannorthwest-01.azurewebsites.net", "uaecentral-01.azurewebsites.net", "uaenorth-01.azurewebsites.net",
+            "uksouth-01.azurewebsites.net", "ukwest-01.azurewebsites.net", "westcentralus-01.azurewebsites.net",
+            "westeurope-01.azurewebsites.net", "westindia-01.azurewebsites.net", "westus-01.azurewebsites.net",
+            "westus2-01.azurewebsites.net", "westus3-01.azurewebsites.net"
+        )) {
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+        }
+        // Static Web Apps bernomor (1.-7.) dan regional.
+        for (suffix in listOf(
+            "1.azurestaticapps.net", "2.azurestaticapps.net", "3.azurestaticapps.net",
+            "4.azurestaticapps.net", "5.azurestaticapps.net", "6.azurestaticapps.net",
+            "7.azurestaticapps.net", "centralus.azurestaticapps.net", "eastasia.azurestaticapps.net",
+            "eastus2.azurestaticapps.net", "westeurope.azurestaticapps.net", "westus2.azurestaticapps.net"
+        )) {
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+        }
+        // Wildcard empat lapis (`*.p.azurewebsites.net`): lapis keempat
+        // mana pun di bawah `p.azurewebsites.net` adalah akhiran publik;
+        // dasarnya sendiri BUKAN akhiran (seperti `r.appspot.com`).
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.p.azurewebsites.net"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("eu.p.azurewebsites.net"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("p.azurewebsites.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "app1.x.p.azurewebsites.net", "app2.x.p.azurewebsites.net"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.app1.x.p.azurewebsites.net", "app1.x.p.azurewebsites.net"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "app1.x.p.azurewebsites.net", ".x.p.azurewebsites.net"))
+        // Skenario issue: penyerang di appjahat.eastus-01.azurewebsites.net
+        // menanam Domain=.eastus-01.azurewebsites.net — jar engine kini
+        // menolaknya di pintu masuk, dan cookie itu tak terlihat tenant
+        // korban di appkorban.eastus-01.azurewebsites.net.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "appjahat.eastus-01.azurewebsites.net", ".eastus-01.azurewebsites.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "appjahat.eastus-01.azurewebsites.net", "appkorban.eastus-01.azurewebsites.net"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "app.eastus-01.azurewebsites.net", ".app.eastus-01.azurewebsites.net"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "app.1.azurestaticapps.net", ".app.1.azurestaticapps.net"))
+        // `azurewebsites.us` (juga entri PSL) SENGAJA tak dientri —
+        // di luar daftar final issue. Ia tetap tertutup cabang fail-closed
+        // ccTLD #1900 sebagai akhiran, jadi tidak diasersi di sini.
+    }
+
     @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang

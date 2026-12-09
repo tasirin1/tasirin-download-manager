@@ -697,7 +697,54 @@ object SocialMediaExtractor {
         "sandbox.deno.net", "media.strapiapp.com",
         "js.wpenginepowered.com",
         "eu-west-1.convex.cloud", "us-east-1.convex.cloud",
-        "static.observableusercontent.com"
+        "static.observableusercontent.com",
+        // Akhiran tiga lapis multi-penyewa (#2080, susulan #2055,
+        // entri persis PSL, diverifikasi terhadap daftar resmi
+        // versi 2026-12-08 — COMMIT 46320cb23b6d1c992705ca025e47ff1ec3e2e3a5):
+        // Static Web Apps Azure bernomor (1.-7.) dan regional —
+        // tiap aplikasi di bawah satu stamp adalah tenant berbeda,
+        // jadi domain teregistrasinya empat label. `azurestaticapps.net`
+        // sendiri SUDAH di daftar dua lapis; kedua belas entri di
+        // sini tiga label, jadi tempatnya di sini (alasan yang sama
+        // seperti `my.canva.site` #2030).
+        "1.azurestaticapps.net", "2.azurestaticapps.net", "3.azurestaticapps.net",
+        "4.azurestaticapps.net", "5.azurestaticapps.net", "6.azurestaticapps.net",
+        "7.azurestaticapps.net", "centralus.azurestaticapps.net", "eastasia.azurestaticapps.net",
+        "eastus2.azurestaticapps.net", "westeurope.azurestaticapps.net", "westus2.azurestaticapps.net",
+        // Stamp regional App Service `<region>-01.azurewebsites.net`
+        // (71 entri PSL) — tiap aplikasi di bawah satu stamp adalah
+        // tenant berbeda, jadi domain teregistrasinya empat label.
+        // Dientri satu-per-satu seperti region Convex #2055, BUKAN
+        // pola `-01`: pola akan ikut menganggap akhiran nama aplikasi
+        // `<nama>-01.azurewebsites.net` yang BUKAN stamp PSL (aplikasi
+        // bernama `<nama>-01` adalah tenant langsung di bawah
+        // `azurewebsites.net`). `azurewebsites.us` (juga entri PSL)
+        // SENGAJA tak dientri: di luar daftar final issue — entri
+        // baru hanya bila ada issue yang memintanya.
+        "australiacentral-01.azurewebsites.net", "australiacentral2-01.azurewebsites.net", "australiaeast-01.azurewebsites.net",
+        "australiasoutheast-01.azurewebsites.net", "austriaeast-01.azurewebsites.net", "belgiumcentral-01.azurewebsites.net",
+        "brazilsouth-01.azurewebsites.net", "brazilsoutheast-01.azurewebsites.net", "canadacentral-01.azurewebsites.net",
+        "canadaeast-01.azurewebsites.net", "centralindia-01.azurewebsites.net", "centralus-01.azurewebsites.net",
+        "centraluseuap-01.azurewebsites.net", "chilecentral-01.azurewebsites.net", "denmarkeast-01.azurewebsites.net",
+        "eastasia-01.azurewebsites.net", "eastasiastage-01.azurewebsites.net", "eastus-01.azurewebsites.net",
+        "eastus2-01.azurewebsites.net", "eastus2euap-01.azurewebsites.net", "eastus3-01.azurewebsites.net",
+        "francecentral-01.azurewebsites.net", "francesouth-01.azurewebsites.net", "germanynorth-01.azurewebsites.net",
+        "germanywestcentral-01.azurewebsites.net", "indiasouthcentral-01.azurewebsites.net", "indonesiacentral-01.azurewebsites.net",
+        "israelcentral-01.azurewebsites.net", "israelnorthwest-01.azurewebsites.net", "italynorth-01.azurewebsites.net",
+        "japaneast-01.azurewebsites.net", "japanwest-01.azurewebsites.net", "jioindiacentral-01.azurewebsites.net",
+        "jioindiawest-01.azurewebsites.net", "koreacentral-01.azurewebsites.net", "koreasouth-01.azurewebsites.net",
+        "malaysiawest-01.azurewebsites.net", "mexicocentral-01.azurewebsites.net", "newzealandnorth-01.azurewebsites.net",
+        "northcentralus-01.azurewebsites.net", "northcentralusstage-01.azurewebsites.net", "northeastus5-01.azurewebsites.net",
+        "northeurope-01.azurewebsites.net", "norwayeast-01.azurewebsites.net", "norwaywest-01.azurewebsites.net",
+        "polandcentral-01.azurewebsites.net", "qatarcentral-01.azurewebsites.net", "southafricanorth-01.azurewebsites.net",
+        "southafricawest-01.azurewebsites.net", "southcentralus-01.azurewebsites.net", "southcentralus2-01.azurewebsites.net",
+        "southeastasia-01.azurewebsites.net", "southeastus5-01.azurewebsites.net", "southindia-01.azurewebsites.net",
+        "spaincentral-01.azurewebsites.net", "swedencentral-01.azurewebsites.net", "swedensouth-01.azurewebsites.net",
+        "switzerlandnorth-01.azurewebsites.net", "switzerlandwest-01.azurewebsites.net", "taiwannorth-01.azurewebsites.net",
+        "taiwannorthwest-01.azurewebsites.net", "uaecentral-01.azurewebsites.net", "uaenorth-01.azurewebsites.net",
+        "uksouth-01.azurewebsites.net", "ukwest-01.azurewebsites.net", "westcentralus-01.azurewebsites.net",
+        "westeurope-01.azurewebsites.net", "westindia-01.azurewebsites.net", "westus-01.azurewebsites.net",
+        "westus2-01.azurewebsites.net", "westus3-01.azurewebsites.net"
     )
 
     /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):
@@ -733,7 +780,13 @@ object SocialMediaExtractor {
      *  `compute.herokuapp.com`) BUKAN akhiran: domain teregistrasi
      *  di bawah appspot.com / herokuapp.com. */
     private val FOUR_LEVEL_SUFFIX_BASES = setOf(
-        "r.appspot.com", "compute.herokuapp.com"
+        "r.appspot.com", "compute.herokuapp.com",
+        // Wildcard PSL (#2080, entri persis `*.p.azurewebsites.net`,
+        // diverifikasi terhadap daftar resmi versi 2026-12-08):
+        // tiap `<x>.p.azurewebsites.net` adalah akhiran publik
+        // empat lapis, jadi domain teregistrasinya lima label.
+        // Dasarnya sendiri (`p.azurewebsites.net`) BUKAN akhiran.
+        "p.azurewebsites.net"
     )
 
     /** Akhiran publik EMPAT lapis yang multi-penyewa (#1872):
