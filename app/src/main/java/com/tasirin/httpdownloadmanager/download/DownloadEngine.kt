@@ -564,12 +564,15 @@ class DownloadEngine(appContext: Context) {
         // tetap diblokir fail-closed di titik konek. LAN privat (NAS)
         // tetap lolos seperti redirect. Mirror manual yang
         // literal-berbahaya ikut dibuang: failover-nya memakai
-        // koneksi yang sama, jadi lubangnya sama.
+        // koneksi yang sama, jadi lubangnya sama. Skema ikut dinilai
+        // (issue #1897): hanya http(s) yang didukung openConn —
+        // mirror ftp/file/... yang lolos admission gagal obscure
+        // (ClassCastException) saat failover, bukan ditolak di awal.
         if (isBlockedLiteralHost(urlHostOf(cleanUrl))) {
             App.logEvent("DOWNLOAD REJECTED: loopback or metadata host (${urlHostOf(cleanUrl)})")
             return ""
         }
-        val safeMirrors = mirrors.filterNot { isBlockedLiteralHost(urlHostOf(it)) }
+        val safeMirrors = mirrors.filter { isHttpUrl(it) && !isBlockedLiteralHost(urlHostOf(it)) }
         val customName = fileName?.trim().orEmpty()
         // Nama + item dibuat dan disisipkan di DALAM monitor
         // (updateTransformed): membaca _items.value di luar kunci lalu
@@ -6388,6 +6391,17 @@ internal fun isBasicAuthAllowed(url: String): Boolean {
     return false
 }
 
+/** True bila URL memakai skema yang didukung engine (issue #1897):
+ *  hanya http(s) yang bisa dibuka `openConn` sebagai HttpURLConnection;
+ *  skema lain (ftp/file/...) melempar ClassCastException di sana. Murni
+ *  agar bisa di-unit-test; dipakai gerbang mirror di addDownload dan
+ *  sanitizeLoadedQueue. */
+internal fun isHttpUrl(url: String): Boolean {
+    val clean = url.trim()
+    return clean.startsWith("http://", ignoreCase = true) ||
+        clean.startsWith("https://", ignoreCase = true)
+}
+
 /** Host literal yang tidak boleh dituju: loopback, unspecified, dan
  *  metadata cloud — termasuk bentuk numerik IPv4 (desimal penuh/okt/heks)
  *  dan IPv6 bentuk penuh/mapped. Murni, tanpa resolve DNS (getByName
@@ -6490,7 +6504,9 @@ internal data class SanitizedLoadedQueue(
  *  — lengkap dengan kredensial Basic Auth/header tersimpan yang jangkarnya
  *  URL itu sendiri. Item ber-URL literal-berbahaya dibuang; item yang
  *  bertahan kehilangan mirror literal-berbahayanya (seperti safeMirrors
- *  di addDownload). URL non-http(s) dibiarkan: importStream menyimpan
+ *  di addDownload). Mirror non-http(s) ikut dibuang (issue #1897): mirror
+ *  ftp/file/... yang terlanjur tersimpan gagal obscure saat failover.
+ *  URL utama non-http(s) dibiarkan: importStream menyimpan
  *  item COMPLETED ber-URL `upload://` yang sah, dan addDownload hanya
  *  pernah menerima http(s) — jadi skema lain di blob bukan URL unduhan.
  *  Murni agar bisa di-unit-test. */
@@ -6506,7 +6522,7 @@ internal fun sanitizeLoadedQueue(items: List<DownloadItem>): SanitizedLoadedQueu
             dropped++
             continue
         }
-        val safeMirrors = item.mirrors.filterNot { isBlockedLiteralHost(urlHostOf(it)) }
+        val safeMirrors = item.mirrors.filter { isHttpUrl(it) && !isBlockedLiteralHost(urlHostOf(it)) }
         kept.add(if (safeMirrors.size == item.mirrors.size) item else item.copy(mirrors = safeMirrors))
     }
     return SanitizedLoadedQueue(kept, dropped)

@@ -77,6 +77,31 @@ class LoadedQueueSanitizeTest {
     }
 
     @Test
+    fun `mirror non-http dibuang dari item yang bertahan (issue 1897)`() {
+        // Mirror ftp/file/... yang terlanjur tersimpan gagal obscure
+        // (ClassCastException di openConn) saat failover — dibuang saat
+        // muat seperti gerbang skema di addDownload. Item upload://
+        // tetap dibiarkan (bukan URL unduhan; mirror-nya kosong).
+        val loaded = listOf(
+            item(
+                "ok", "https://example.com/a.zip",
+                mirrors = listOf(
+                    "ftp://example.com/a.zip",
+                    "https://mirror.example.com/a.zip",
+                    "file:///sdcard/a.zip",
+                    "HTTP://mirror.example.com/b.zip"
+                )
+            )
+        )
+        val result = sanitizeLoadedQueue(loaded)
+        assertEquals(0, result.dropped)
+        assertEquals(
+            listOf("https://mirror.example.com/a.zip", "HTTP://mirror.example.com/b.zip"),
+            result.items.single().mirrors
+        )
+    }
+
+    @Test
     fun `antrean kosong tetap kosong`() {
         val result = sanitizeLoadedQueue(emptyList())
         assertEquals(0, result.dropped)
