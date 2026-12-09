@@ -5264,7 +5264,11 @@ class DownloadEngine(appContext: Context) {
                     // berbahayanya dengan Basic hasil generate (issue
                     // #1604): jangan kirim lewat plaintext walau
                     // username kosong. Header kustom lain tak berubah.
-                    if (key.isNotEmpty() && (allowBasicAuth || !key.equals("Authorization", ignoreCase = true))) {
+                    // (issue #2000): gerbang yang sama kini berlaku
+                    // untuk SEMUA header kredensial — Cookie tempelan
+                    // pengguna sebelumnya lolos tanpa syarat di sini,
+                    // padahal #1964 hanya menutup sisi ekstraktor.
+                    if (shouldSendCustomHeader(key, allowBasicAuth)) {
                         // Validasi CRLF defensif (issue #1856): nama/nilai
                         // header yang memuat CR/LF dibuang sebelum
                         // setRequestProperty — jangan mengandalkan
@@ -5286,6 +5290,12 @@ class DownloadEngine(appContext: Context) {
                         } else {
                             App.logEvent("HEADER: custom header dropped, CR/LF in name/value")
                         }
+                    } else if (key.isNotEmpty()) {
+                        // (issue #2000): header kredensial di atas http
+                        // polos dibuang sebelum terkirim plaintext —
+                        // hanya nama yang dicatat, nilainya tak pernah
+                        // masuk log.
+                        App.logEvent("HEADER: credential header dropped over plain http: $key")
                     }
                 }
             }
@@ -6653,6 +6663,20 @@ internal fun isBasicAuthAllowed(url: String): Boolean {
     ) return true
     if (host == "::1" || host == "[::1]") return true
     return false
+}
+
+/** Header tempelan pengguna boleh dikirim pada hop ini (issue #2000):
+ *  bila Basic Auth diizinkan (https/loopback) semua header lolos seperti
+ *  semula; bila tidak (http polos), header kredensial — Cookie,
+ *  Authorization, Proxy-Authorization, X-Api-Key, dst — dibuang sebelum
+ *  terkirim plaintext. Klasifikasi kredensial dipakai ulang dari
+ *  ekstraktor (#1564/#1964) agar satu daftar saja yang dirawat; header
+ *  standar (Referer, User-Agent, Range, ...) tak tersentuh. Murni agar
+ *  bisa di-unit-test. */
+internal fun shouldSendCustomHeader(key: String, allowBasicAuth: Boolean): Boolean {
+    if (key.isEmpty()) return false
+    if (allowBasicAuth) return true
+    return !SocialMediaExtractor.isExtractCredentialHeader(key)
 }
 
 /** True bila URL memakai skema yang didukung engine (issue #1897):

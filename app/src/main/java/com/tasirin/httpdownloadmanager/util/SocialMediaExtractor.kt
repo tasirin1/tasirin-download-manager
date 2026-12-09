@@ -2850,7 +2850,12 @@ object SocialMediaExtractor {
      *  berkas media besar tidak pernah dimuat ke memori. */
     private fun fetchDrive(urlStr: String, headers: Map<String, String>): DriveFetch? {
         var current = urlStr
-        var activeHeaders = headers
+        // Hop pertama http polos tak boleh membawa kredensial user
+        // (issue #2000, residu #1964): seperti httpGetWithCookies,
+        // pangkas dulu lewat initialExtractHeaders — pemanggil saat ini
+        // memang https semua, tapi satu pemanggil http di masa depan
+        // tak boleh mengulang kebocoran yang sama.
+        var activeHeaders = initialExtractHeaders(urlStr, headers)
         // Jar per nama -> (nilai, host pemasang): cookie hanya dikirim ke
         // host/domain induk yang sama (#239), bukan ke host redirect mana
         // pun seperti jar polos sebelumnya.
@@ -3667,7 +3672,12 @@ object SocialMediaExtractor {
         var current = urlStr
         var method = "POST"
         var payload: ByteArray? = body.toByteArray(Charsets.UTF_8)
-        var activeHeaders = headers
+        // Hop pertama http polos tak boleh membawa kredensial user
+        // (issue #2000, residu #1964): seperti httpGetWithCookies,
+        // pangkas dulu lewat initialExtractHeaders — pemanggil saat ini
+        // memang https semua (youtubei/Cobalt), tapi satu pemanggil http
+        // di masa depan tak boleh mengulang kebocoran yang sama.
+        var activeHeaders = initialExtractHeaders(urlStr, headers)
         // Deadline total rantai yang sama dengan httpGetWithCookies
         // (#307): rantai POST youtubei juga berjalan di benang tahap
         // yang slotnya terbatas.
