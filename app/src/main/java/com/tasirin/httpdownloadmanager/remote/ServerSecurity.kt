@@ -67,7 +67,15 @@ object ServerSecurity {
      *  `api_key` — dulu lolos karena pola hanya mengenal nama persis),
      *  ditambah segmen fused yang dikenal (`authorization`,
      *  `sessionid`, `authtoken`, `accesstoken`, `refreshtoken`,
-     *  `apikey`). Fused lain tanpa pemisah tak bisa digeneralisasi
+     *  `apikey`, `clientsecret`, `appsecret`, `apisecret`,
+     *  `consumersecret` — ejaan fused yang dipakai penyedia nyata).
+     *  Pemisah terenkode di dalam nama (issue #2018) dihitung sebagai
+     *  pemisah juga: `%5F`/`%5f` (= `_`), `%2D`/`%2d` (= `-`),
+     *  `%2E`/`%2e` (= `.`), jadi `auth%5Ftoken` dan
+     *  `client%5Fsecret` ikut tersamar — query mentah NanoHTTPD
+     *  (`queryParameterString`) sampai ke redaktor masih terenkode,
+     *  dan jalur teks bebas pun memakai bentuk terenkode itu.
+     *  Fused lain tanpa pemisah tak bisa digeneralisasi
      *  tanpa ikut menyensor `mytoken`, jadi hanya yang eksplisit ini.
      *  Bentuk camelCase (`accessToken`, `apiKey`) ditangani pola kedua
      *  yang case-sensitive — dengan IGNORE_CASE huruf kapital pembatas
@@ -88,7 +96,7 @@ object ServerSecurity {
             // `?key=`) dan bentuk majemuk/camelCase — x-amz-signature,
             // x-goog-signature, x-amz-credential, access_token, api_key
             // kini tertutup bentuk komponen, bukan daftar nama persis.
-            "(^|[?&]|%3F|%26)((?:(?:[A-Za-z0-9]+[_.-])*(?:tokens|token|pin|verify|zt|password|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:[_.-][A-Za-z0-9]+)*|authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey)(?:=|%3D))[^&]*",
+            "(^|[?&]|%3F|%26)((?:(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret)(?:=|%3D))[^&]*",
             RegexOption.IGNORE_CASE
         )
 
@@ -104,9 +112,10 @@ object ServerSecurity {
      *  berjalan sesudah LOG_SECRET_RE: nama yang tak cocok di sini
      *  tak menelan nilai (mesin regex maju ke `?`/`&` berikut di
      *  dalam nilai `url=`, seperti #289), jadi keduanya aman berurutan.
-     *  Residu: fused huruf kecil lain di luar daftar eksplisit
-     *  (mis. `clientsecret`) dan pemisah terenkode di dalam nama
-     *  (`auth%5Ftoken`) tetap lolos. */
+     *  Residu #2018 sudah ditutup di LOG_SECRET_RE (fused huruf kecil
+     *  yang dikenal + pemisah terenkode); fused lain di luar daftar
+     *  eksplisit tetap tak digeneralisasi supaya `mytoken` tak ikut
+     *  tersensor (terkunci di tes). */
     private val LOG_SECRET_CAMEL_RE =
         Regex(
             "(^|[?&]|%3[Ff]|%26)((?:(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key)[A-Za-z0-9]*|(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*)(?:=|%3[Dd]))[^&]*"

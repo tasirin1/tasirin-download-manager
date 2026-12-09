@@ -412,6 +412,67 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_clientsecretDanPemisahTerenkodeDisamarkan() {
+        // Residu #1974 yang ditutup issue #2018: nama fused huruf kecil
+        // di luar daftar eksplisit dan pemisah terenkode di dalam nama.
+        assertEquals(
+            "?clientsecret=<redacted>",
+            ServerSecurity.redactQueryForLog("?clientsecret=SECRET123")
+        )
+        assertEquals(
+            "?appsecret=<redacted>",
+            ServerSecurity.redactQueryForLog("?appsecret=SECRET123")
+        )
+        assertEquals(
+            "?apisecret=<redacted>",
+            ServerSecurity.redactQueryForLog("?apisecret=SECRET123")
+        )
+        assertEquals(
+            "?consumersecret=<redacted>",
+            ServerSecurity.redactQueryForLog("?consumersecret=SECRET123")
+        )
+        // Pemisah terenkode di dalam nama: %5F (= _), %2D (= -),
+        // %2E (= .) — heksadesimal huruf kecil ikut cocok.
+        assertEquals(
+            "?auth%5Ftoken=<redacted>",
+            ServerSecurity.redactQueryForLog("?auth%5Ftoken=SECRET123")
+        )
+        assertEquals(
+            "?auth%5ftoken=<redacted>",
+            ServerSecurity.redactQueryForLog("?auth%5ftoken=SECRET123")
+        )
+        assertEquals(
+            "?client%5Fsecret=<redacted>",
+            ServerSecurity.redactQueryForLog("?client%5Fsecret=SECRET123")
+        )
+        assertEquals(
+            "?auth%2Dtoken=<redacted>",
+            ServerSecurity.redactQueryForLog("?auth%2Dtoken=SECRET123")
+        )
+        assertEquals(
+            "?auth%2Etoken=<redacted>",
+            ServerSecurity.redactQueryForLog("?auth%2Etoken=SECRET123")
+        )
+        assertEquals(
+            "?a=1&auth%5Ftoken=<redacted>&b=2",
+            ServerSecurity.redactQueryForLog("?a=1&auth%5Ftoken=SECRET123&b=2")
+        )
+        // Jalur ekspor teks bebas (URL lengkap) memakai redaktor sama.
+        assertEquals(
+            "https://cdn.example.com/f.mp4?auth%5Ftoken=<redacted>",
+            ServerSecurity.redactUrlForLog(
+                "https://cdn.example.com/f.mp4?auth%5Ftoken=SECRET"
+            )
+        )
+        // Penjaga: mytoken tetap tampil (keputusan #1974 — fused
+        // lain di luar daftar eksplisit sengaja tak digeneralisasi).
+        assertEquals(
+            "?mytoken=abc",
+            ServerSecurity.redactQueryForLog("?mytoken=abc")
+        )
+    }
+
+    @Test
     fun isStateChangeAllowed_postWajibHeaderKhusus() {
         assertTrue(ServerSecurity.isStateChangeAllowed("GET", "/api/downloads", null))
         assertTrue(ServerSecurity.isStateChangeAllowed("POST", "/api/login", null))
