@@ -1944,6 +1944,93 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `suffix PSL multi-penyewa susulan 2030 - entri baru dikenali, entri bukan PSL tetap tidak (issue 2055)`() {
+        // Issue #2055 (susulan #2030): 18 entri dua lapis + 9 entri
+        // tiga lapis + 2 entri empat lapis PSL (Mozilla Public Suffix
+        // List versi 2026-12-08) masih hilang dari daftar kurasi —
+        // tenant penyerang bisa menanam Domain=.<suffix> lalu cookie
+        // itu terkirim ke tenant korban. Pola yang sama dengan #2030:
+        // tenant berbeda tak saling melihat cookie, subdomain satu
+        // tenant tetap berbagi cookie, dan jar menolak Domain suffix
+        // di pintu masuk.
+        // Akhiran dua lapis (18 entri).
+        for (suffix in listOf(
+            "amplifyapp.com", "js.org", "trafficmanager.net",
+            "r2.dev", "convex.site", "hasura.app", "deno.net",
+            "streamlitapp.com", "hopto.org", "altervista.org",
+            "bearblog.dev", "strapiapp.com", "typedream.app",
+            "flutterflow.app", "outsystemscloud.com", "sellfy.store",
+            "wpenginepowered.com", "convex.cloud"
+        )) {
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+        }
+        // Akhiran tiga lapis persis (9 entri): situs/deployment
+        // berbeda di bawahnya adalah pemilik berbeda.
+        for (suffix in listOf(
+            "servicebus.windows.net",
+            "eu-west-1.convex.site", "us-east-1.convex.site",
+            "sandbox.deno.net", "media.strapiapp.com",
+            "js.wpenginepowered.com",
+            "eu-west-1.convex.cloud", "us-east-1.convex.cloud",
+            "static.observableusercontent.com"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".$suffix"))
+        }
+        // Akhiran empat lapis persis (2 entri): `file`/`web` Azure
+        // Storage — akun berbeda di bawahnya adalah pemilik berbeda.
+        // Keduanya empat label, jadi tempatnya daftar empat lapis
+        // bersama `blob.core.windows.net`, BUKAN daftar tiga lapis:
+        // `registrableDomainOf` hanya membandingkan tiga label
+        // terakhir dengan daftar tiga lapis.
+        for (suffix in listOf(
+            "file.core.windows.net", "web.core.windows.net"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".$suffix"))
+        }
+        // Skenario issue: penyerang di evil.amplifyapp.com menanam
+        // Domain=.amplifyapp.com — jar engine kini menolaknya di
+        // pintu masuk, dan cookie itu tak terlihat tenant korban.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.amplifyapp.com", ".amplifyapp.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.amplifyapp.com", "victim.amplifyapp.com"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.amplifyapp.com", ".a.amplifyapp.com"))
+        // Dicek dan TIDAK ada di PSL 2026-12-08 — JANGAN dientri,
+        // jadi tetap BUKAN akhiran publik: `observableusercontent.com`
+        // telanjang (hanya bentuk `static.`-nya yang masuk PSL),
+        // `queue`/`table.core.windows.net` (hanya
+        // `blob`/`file`/`web.core.windows.net` yang masuk PSL).
+        for (bukanSuffix in listOf(
+            "framer.site", "budibase.app", "cloudapp.azure.com",
+            "queue.core.windows.net", "table.core.windows.net",
+            "observableusercontent.com"
+        )) {
+            assertFalse(SocialMediaExtractor.isPublicSuffix(bukanSuffix))
+        }
+    }
+
+    @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
         // suffix host peminta — termasuk multi-level gaya RFC 6265.

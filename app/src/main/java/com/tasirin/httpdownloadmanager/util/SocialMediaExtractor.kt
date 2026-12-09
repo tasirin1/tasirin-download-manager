@@ -607,7 +607,34 @@ object SocialMediaExtractor {
         // bentuk wildcard tiga lapisnya ditangani
         // `WILDCARD_THREE_LEVEL_BASES` di bawah.
         "framer.website", "framer.app", "codeberg.page",
-        "zeabur.app", "edgecompute.app", "cloud.run"
+        "zeabur.app", "edgecompute.app", "cloud.run",
+        // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
+        // Suffix List (#2055, susulan #2030, diverifikasi terhadap
+        // daftar resmi versi 2026-12-08): Amplify, js.org,
+        // Traffic Manager, R2, Convex, Hasura, Deno, Streamlit,
+        // hopto/altervista, Bear Blog, Strapi, Typedream,
+        // FlutterFlow, OutSystems, Sellfy, WP Engine — tiap subdomain
+        // langsung adalah tenant berbeda, jadi domain teregistrasinya
+        // tiga label. Entri tiga lapis dari kelompok yang sama
+        // (`servicebus.windows.net`, `*.convex.site/cloud` regional,
+        // `sandbox.deno.net`, `media.strapiapp.com`,
+        // `js.wpenginepowered.com`, `static.observableusercontent.com`)
+        // BUKAN di sini: tempatnya `THREE_LEVEL_PUBLIC_SUFFIXES`
+        // (alasan yang sama seperti `my.canva.site` #2030).
+        // `file/web.core.windows.net` juga BUKAN di sini maupun di
+        // daftar tiga lapis: keduanya empat label, jadi tempatnya
+        // `FOUR_LEVEL_PUBLIC_SUFFIXES` bersama
+        // `blob.core.windows.net`. Yang SENGAJA tak dientri (dicek
+        // TIDAK ada di PSL 2026-12-08): `framer.site`, `budibase.app`,
+        // `cloudapp.azure.com`, `queue/table.core.windows.net`, dan
+        // `observableusercontent.com` telanjang (hanya bentuk
+        // `static.`-nya yang masuk PSL).
+        "amplifyapp.com", "js.org", "trafficmanager.net",
+        "r2.dev", "convex.site", "hasura.app", "deno.net",
+        "streamlitapp.com", "hopto.org", "altervista.org",
+        "bearblog.dev", "strapiapp.com", "typedream.app",
+        "flutterflow.app", "outsystemscloud.com", "sellfy.store",
+        "wpenginepowered.com", "convex.cloud"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
@@ -629,7 +656,21 @@ object SocialMediaExtractor {
         // dua lapis: `registrableDomainOf` hanya membandingkan dua
         // label terakhir dengan daftar itu, sehingga entri tiga lapis
         // di sana tak pernah memotong host empat label.
-        "my.canva.site"
+        "my.canva.site",
+        // Akhiran tiga lapis multi-penyewa (#2055, susulan #2030,
+        // entri persis PSL, diverifikasi terhadap daftar resmi versi
+        // 2026-12-08): Service Bus, Convex regional (site + cloud),
+        // sandbox Deno, media Strapi, js WP Engine, dan konten statis
+        // Observable — tiap deployment/situs di bawahnya tenant
+        // berbeda, jadi domain teregistrasinya empat label.
+        // `file/web.core.windows.net` BUKAN di sini: keduanya empat
+        // label, jadi tempatnya `FOUR_LEVEL_PUBLIC_SUFFIXES`.
+        "servicebus.windows.net",
+        "eu-west-1.convex.site", "us-east-1.convex.site",
+        "sandbox.deno.net", "media.strapiapp.com",
+        "js.wpenginepowered.com",
+        "eu-west-1.convex.cloud", "us-east-1.convex.cloud",
+        "static.observableusercontent.com"
     )
 
     /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):
@@ -673,7 +714,17 @@ object SocialMediaExtractor {
      *  langsung (`akun.blob.core.windows.net`), jadi domain
      *  teregistrasi adalah LIMA label. */
     private val FOUR_LEVEL_PUBLIC_SUFFIXES = setOf(
-        "blob.core.windows.net"
+        "blob.core.windows.net",
+        // Akhiran empat lapis multi-penyewa (#2055, susulan #2030,
+        // entri persis PSL, diverifikasi terhadap daftar resmi versi
+        // 2026-12-08): File dan Web di Azure Storage — akun adalah
+        // subdomain langsung, jadi domain teregistrasinya LIMA label,
+        // sama seperti `blob.core.windows.net` di atas. Keduanya
+        // empat label, jadi BUKAN di `THREE_LEVEL_PUBLIC_SUFFIXES`:
+        // `registrableDomainOf` hanya membandingkan tiga label
+        // terakhir dengan daftar itu, sehingga entri empat label di
+        // sana tak pernah memotong host lima label.
+        "file.core.windows.net", "web.core.windows.net"
     )
 
     /** Domain teregistrasi [host]: dua label terakhir, atau tiga bila
