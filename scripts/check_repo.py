@@ -590,6 +590,22 @@ def admin_consistency() -> Result:
             problems.append(
                 "verify.yml: penimpaan guard berbentuk overlay cp -r (issue #1793)"
             )
+        # Langkah CHANGELOG di verify.yml terkunci (issue #1992):
+        # langkah "Pastikan CHANGELOG diperbarui" menjalankan
+        # scripts/check_changelog.py — tanpanya gerbang CHANGELOG CI
+        # mati diam-diam, karena changelog_guard di sini sengaja
+        # dilewati di CI dan tak ada lapisan lain yang memperhatikan
+        # kehilangannya. Pemanggilan dibaca dari baris kode, bukan
+        # komentar: sebutan di penjelasan header tak menjalankan
+        # apa pun (pola yang sama dengan pemicu audit-label #1989).
+        if not any(
+            "python3 scripts/check_changelog.py" in line
+            and not line.strip().startswith("#")
+            for line in verify_yml.splitlines()
+        ):
+            problems.append(
+                "verify.yml: langkah CHANGELOG hilang — scripts/check_changelog.py tak lagi dipanggil, gerbang CHANGELOG CI mati diam-diam (issue #1992)"
+            )
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"verify.yml tak terbaca: {exc}")
     if problems:
