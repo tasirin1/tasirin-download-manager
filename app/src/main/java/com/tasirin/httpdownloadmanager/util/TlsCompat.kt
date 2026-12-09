@@ -1,6 +1,8 @@
 package com.tasirin.httpdownloadmanager.util
 
 import android.content.Context
+import android.os.Build
+import androidx.annotation.RequiresApi
 import com.tasirin.httpdownloadmanager.R
 import java.net.InetAddress
 import java.net.Socket
@@ -8,6 +10,7 @@ import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -184,3 +187,85 @@ internal class TlsFloorSocketFactory(
         return socket
     }
 }
+
+/** SSLSocketFactory yang memaksa SNI = hostname asal untuk koneksi
+ *  ter-pin (issue #2001): URL koneksi memakai literal IP hasil
+ *  resolve, jadi tanpa ini SNI yang terkirim adalah literal IP (atau
+ *  tak ada sama sekali) dan host yang memakai SNI untuk memilih
+ *  sertifikat menyajikan sertifikat bawaan yang gagal verifikasi
+ *  hostname. Semua pembuatan soket didelegasikan ke factory asal —
+ *  hanya SNI yang ditambahkan, dan createSocket tak memulai handshake,
+ *  jadi SNI dipasang sebelum handshake dimulai. Verifikasi hostname
+ *  TIDAK disentuh di sini (urusan HostnameVerifier koneksi, yang
+ *  memverifikasi nama asal). */
+internal class PinnedSniSocketFactory(
+    private val delegate: SSLSocketFactory,
+    private val sniHost: String
+) : SSLSocketFactory() {
+    override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+    override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+    override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+        withSni(delegate.createSocket(s, host, port, autoClose))
+
+    override fun createSocket(host: String, port: Int): Socket =
+        withSni(delegate.createSocket(host, port))
+
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        withSni(delegate.createSocket(host, port, localHost, localPort))
+
+    override fun createSocket(host: InetAddress, port: Int): Socket =
+        withSni(delegate.createSocket(host, port))
+
+    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+        withSni(delegate.createSocket(address, port, localAddress, localPort))
+
+    private fun withSni(socket: Socket): Socket {
+        if (socket is SSLSocket) {
+            // API 24+ punya jalan publik (SSLParameters + SNIHostName);
+            // API 23 (minSdk) tak punya — jalannya metode tersembunyi
+            // setHostname (lihat applySniByReflection). Bila jalan
+            // pertama gagal (mis. nama bergaris bawah ditolak
+            // SNIHostName), jalan kedua dicoba sebagai cadangan;
+            // bila keduanya gagal, koneksi tetap jalan tanpa SNI
+            // eksplisit — host yang tak butuh SNI tetap lolos, host
+            // SNI-dependent gagal verifikasi (gagal-tertutup secara
+            // fungsi, bukan lubang: tak ada byte yang terkirim ke
+            // host yang salah).
+            if (Build.VERSION.SDK_INT >= 24) {
+                if (!applySniParameters(socket, sniHost)) {
+                    applySniByReflection(socket, sniHost)
+                }
+            } else {
+                applySniByReflection(socket, sniHost)
+            }
+        }
+        return socket
+    }
+}
+
+/** Pasang SNI [host] pada [socket] lewat API publik SSLParameters
+ *  (API 24+). True bila terpasang. False bila nama tak valid untuk SNI
+ *  (SNIHostName menolak garis bawah, mis. `foo_bar.example` — padahal
+ *  gerbang hostname repo sengaja menerima label bergaris bawah, issue
+ *  #1925) atau soket menolak parameternya. Murni agar bisa
+ *  di-unit-test (di JVM, tanpa Build.VERSION). */
+@RequiresApi(24)
+internal fun applySniParameters(socket: SSLSocket, host: String): Boolean = runCatching {
+    val params = socket.sslParameters
+    params.serverNames = listOf(SNIHostName(host))
+    socket.sslParameters = params
+    true
+}.getOrDefault(false)
+
+/** Pasang SNI [host] pada [socket] lewat metode tersembunyi
+ *  `setHostname(String)` — metode yang sama dipakai tumpukan HTTP
+ *  platform sendiri (OkHttp AndroidPlatform.configureTlsExtensions)
+ *  untuk SNI di API 23, saat belum ada API publiknya. Hanya dipakai
+ *  di API < 24 atau sebagai cadangan jalan publik; di API 23 akses
+ *  metode tersembunyi tak dibatasi. True bila terpanggil. Murni agar
+ *  bisa di-unit-test. */
+internal fun applySniByReflection(socket: SSLSocket, host: String): Boolean = runCatching {
+    val method = socket.javaClass.getMethod("setHostname", String::class.java)
+    method.invoke(socket, host)
+    true
+}.getOrDefault(false)

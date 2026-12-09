@@ -1,9 +1,18 @@
 package com.tasirin.httpdownloadmanager.util
 
+import android.annotation.SuppressLint
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.Socket
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSession
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /** Issue #1686: SSLContext dulu di-cache selamanya — perubahan trust
  *  store sistem (mis. root dimatikan pengguna) tak berlaku sampai
@@ -58,5 +67,107 @@ class TlsCompatTest {
             arrayOf("TLSv1", "TLSv1.1"),
             floorTlsProtocols(TLS_FLOOR_PROTOCOLS, arrayOf("TLSv1", "TLSv1.1"))
         )
+    }
+
+    @Test
+    @SuppressLint("NewApi")
+    fun `sni parameters terpasang lewat api publik`() {
+        // Issue #2001: SNI = hostname asal, bukan literal IP pin.
+        // SuppressLint: fungsi yang diuji memang API 24+; di JVM unit
+        // test kelas SNI-nya tersedia.
+        val socket = FakeSslSocket()
+        assertTrue(applySniParameters(socket, "example.com"))
+        assertEquals(
+            listOf(SNIHostName("example.com")),
+            socket.storedParams.serverNames
+        )
+    }
+
+    @Test
+    @SuppressLint("NewApi")
+    fun `sni parameters menolak nama bergaris bawah`() {
+        // Issue #2001: SNIHostName menolak garis bawah (padahal gerbang
+        // hostname repo menerimanya, #1925) — penolakan ini yang
+        // memicu cadangan reflection di factory.
+        assertFalse(applySniParameters(FakeSslSocket(), "foo_bar.example"))
+    }
+
+    @Test
+    fun `sni reflection memanggil setHostname`() {
+        // Issue #2001: jalan API 23 — metode tersembunyi yang dipakai
+        // tumpukan HTTP platform sendiri.
+        val socket = FakeSslSocketWithHostname()
+        assertTrue(applySniByReflection(socket, "example.com"))
+        assertEquals("example.com", socket.hostnameSet)
+    }
+
+    @Test
+    fun `sni reflection gagal tanpa metode setHostname`() {
+        // Issue #2001: soket tanpa setHostname — false, bukan lemparan;
+        // factory melanjutkan tanpa SNI eksplisit.
+        assertFalse(applySniByReflection(FakeSslSocket(), "example.com"))
+    }
+
+    @Test
+    fun `factory pinning memasang sni pada soket buatan delegate`() {
+        // Issue #2001: kabel factory — tiap createSocket meneruskan
+        // soket delegate sesudah SNI dipasang. Di JVM unit test,
+        // Build.VERSION.SDK_INT = 0 sehingga yang jalan adalah
+        // cadangan reflection; di perangkat API 24+ jalan publik
+        // yang dipakai — keduanya diterima di sini.
+        val socket = FakeSslSocketWithHostname()
+        val delegate = object : SSLSocketFactory() {
+            override fun getDefaultCipherSuites(): Array<String> = emptyArray()
+            override fun getSupportedCipherSuites(): Array<String> = emptyArray()
+            override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket = socket
+            override fun createSocket(host: String, port: Int): Socket = socket
+            override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket = socket
+            override fun createSocket(host: InetAddress, port: Int): Socket = socket
+            override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket = socket
+        }
+        val factory = PinnedSniSocketFactory(delegate, "example.com")
+        assertTrue(factory.createSocket(Socket(), "93.184.216.34", 443, true) === socket)
+        assertTrue(
+            socket.hostnameSet == "example.com" ||
+                socket.storedParams.serverNames == listOf(SNIHostName("example.com"))
+        )
+    }
+
+    /** Soket SSL palsu untuk menguji pemasangan SNI tanpa jaringan:
+     *  menyimpan SSLParameters yang dipasang. Sengaja TANPA metode
+     *  setHostname — untuk menguji jalan reflection yang gagal. */
+    private class FakeSslSocket : SSLSocket() {
+        var storedParams: SSLParameters = SSLParameters()
+
+        override fun getSupportedCipherSuites(): Array<String> = emptyArray()
+        override fun getEnabledCipherSuites(): Array<String> = emptyArray()
+        override fun setEnabledCipherSuites(suites: Array<String>) {}
+        override fun getSupportedProtocols(): Array<String> = emptyArray()
+        override fun getEnabledProtocols(): Array<String> = emptyArray()
+        override fun setEnabledProtocols(protocols: Array<String>) {}
+        override fun getSession(): SSLSession = throw UnsupportedOperationException()
+        override fun startHandshake() {}
+        override fun setUseClientMode(mode: Boolean) {}
+        override fun getUseClientMode(): Boolean = true
+        override fun setNeedClientAuth(need: Boolean) {}
+        override fun getNeedClientAuth(): Boolean = false
+        override fun setWantClientAuth(want: Boolean) {}
+        override fun getWantClientAuth(): Boolean = false
+        override fun setEnableSessionCreation(flag: Boolean) {}
+        override fun getEnableSessionCreation(): Boolean = false
+        override fun getSSLParameters(): SSLParameters = storedParams
+        override fun setSSLParameters(params: SSLParameters) {
+            storedParams = params
+        }
+    }
+
+    /** Varian palsu DENGAN metode tersembunyi setHostname (yang dipakai
+     *  Conscrypt/OkHttp untuk SNI) — untuk menguji jalan reflection. */
+    private class FakeSslSocketWithHostname : FakeSslSocket() {
+        var hostnameSet: String? = null
+
+        fun setHostname(hostname: String) {
+            hostnameSet = hostname
+        }
     }
 }

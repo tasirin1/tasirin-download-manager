@@ -4,7 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
+import java.net.URL
 
 class RedirectSafetyTest {
     @Test
@@ -217,6 +220,98 @@ class RedirectSafetyTest {
         // resolver (kasus `.invalid` yang setara di resolver standar).
         val unresolvable = ("a".repeat(63) + ".").repeat(4) + "invalid"
         assertTrue(hostResolvesToLoopbackNow(unresolvable))
+    }
+
+    @Test
+    fun `resolvePinnedAddresses menolak loopback dan dns gagal, melewati literal`() {
+        // Issue #2001: pinning berangkat dari resolve+vonis tunggal —
+        // localhost selalu loopback (via /etc/hosts, tanpa jaringan),
+        // DNS gagal fail-closed, literal dilewati tanpa resolve.
+        assertNull(resolvePinnedAddresses("127.0.0.1"))
+        assertNull(resolvePinnedAddresses("::1"))
+        assertNull(resolvePinnedAddresses("192.168.1.10"))
+        assertNull(resolvePinnedAddresses(""))
+        assertNull(resolvePinnedAddresses("bukan host!!"))
+        try {
+            resolvePinnedAddresses("localhost")
+            fail("localhost harus ditolak: me-resolve ke loopback")
+        } catch (e: IOException) {
+            // diharapkan
+        }
+        // Nama 263 karakter = gagal resolve deterministik di semua
+        // resolver (pola yang sama dengan tes hostResolvesToLoopbackNow).
+        val unresolvable = ("a".repeat(63) + ".").repeat(4) + "invalid"
+        try {
+            resolvePinnedAddresses(unresolvable)
+            fail("DNS gagal harus ditolak fail-closed")
+        } catch (e: IOException) {
+            // diharapkan
+        }
+    }
+
+    @Test
+    fun `rewriteUrlHost mengganti host dengan literal pin dan mempertahankan sisanya`() {
+        // Issue #2001: penulisan ulang murni (tanpa DNS) — alamatnya
+        // sudah hasil resolve+vonis pemanggil; diuji dengan alamat
+        // rakitan byte mentah agar tak butuh jaringan.
+        val ipv4 = java.net.InetAddress.getByAddress(byteArrayOf(93, 184, 216, 34))
+        assertEquals(
+            "http://93.184.216.34:8080/a/b?x=1",
+            rewriteUrlHost(URL("http://example.com:8080/a/b?x=1"), ipv4)
+        )
+        assertEquals(
+            "https://93.184.216.34",
+            rewriteUrlHost(URL("https://example.com"), ipv4)
+        )
+        assertEquals(
+            "http://user:pass@93.184.216.34/a",
+            rewriteUrlHost(URL("http://user:pass@example.com/a"), ipv4)
+        )
+        assertEquals(
+            "http://93.184.216.34/a#frag",
+            rewriteUrlHost(URL("http://example.com/a#frag"), ipv4)
+        )
+        // IPv6 dibungkus [] — alamat dirakit lewat Inet6Address agar
+        // tak dinormalisasi getByAddress (pelajaran #1962).
+        val ipv6 = java.net.Inet6Address.getByAddress(
+            null,
+            byteArrayOf(
+                0x20, 0x01, 0x0d, 0xb8.toByte(), 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 1
+            ),
+            0
+        )
+        assertEquals(
+            "http://[2001:db8::1]/x",
+            rewriteUrlHost(URL("http://example.com/x"), ipv6)
+        )
+    }
+
+    @Test
+    fun `pinnedHostHeader menyertakan port non-bawaan saja`() {
+        // Issue #2001: Host header memakai hostname asal, bukan literal
+        // pin — pola yang sama dengan originRefererOf (#1488).
+        assertEquals("example.com", pinnedHostHeader(URL("http://example.com/file")))
+        assertEquals("example.com", pinnedHostHeader(URL("http://example.com:80/file")))
+        assertEquals("example.com:8080", pinnedHostHeader(URL("http://example.com:8080/file")))
+        assertEquals("example.com", pinnedHostHeader(URL("https://example.com/x")))
+        assertEquals("example.com", pinnedHostHeader(URL("https://example.com:443/x")))
+        assertEquals("example.com:8443", pinnedHostHeader(URL("https://example.com:8443/x")))
+    }
+
+    @Test
+    fun `pinnedTarget melewati host literal dan menolak loopback`() {
+        // Issue #2001: literal tak perlu pinning; hostname loopback
+        // ditolak di resolve-nya (tanpa jaringan — localhost via
+        // /etc/hosts).
+        assertNull(pinnedTarget(URL("http://127.0.0.1:8080/x")))
+        assertNull(pinnedTarget(URL("http://192.168.1.10/file.bin")))
+        try {
+            pinnedTarget(URL("http://localhost:8080/x"))
+            fail("localhost harus ditolak sebelum konek")
+        } catch (e: IOException) {
+            // diharapkan
+        }
     }
 
     @Test

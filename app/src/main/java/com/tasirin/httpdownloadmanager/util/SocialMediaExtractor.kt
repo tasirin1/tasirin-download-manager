@@ -46,18 +46,24 @@ object SocialMediaExtractor {
      *  try/catch yang mengembalikan null/false, jadi lemparan ini hanya
      *  menggugurkan hop itu. DNS gagal = tolak (fail-closed): konek pun
      *  akan gagal sendiri dengan UnknownHost. Literal IP dilewati fungsi
-     *  itu sendiri (urusannya admission, bukan koneksi). */
+     *  itu sendiri (urusannya admission, bukan koneksi). Pinning IP
+     *  (issue #2001): cek di atas dan konek adalah DUA lookup terpisah,
+     *  jadi tanpa pinning jawaban DNS masih bisa berganti di antaranya —
+     *  koneksi di bawah dibuka openPinnedConnection ke alamat hasil
+     *  resolve+vonis tunggal, dan TlsCompat.apply tetap di sini (context
+     *  ekstraktor bisa null) supaya pembungkus SNI dipasang sesudahnya
+     *  di dalam helper. */
     private fun openTlsConn(urlStr: String): HttpURLConnection {
         val host = runCatching { URL(urlStr).host }.getOrNull().orEmpty()
         if (com.tasirin.httpdownloadmanager.download.hostResolvesToLoopbackNow(host)) {
             throw java.io.IOException("Host resolves to loopback or DNS failed — refusing to connect")
         }
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
         val ctx = appContext
-        if (ctx != null && conn is HttpsURLConnection) {
-            runCatching { TlsCompat.apply(conn, ctx) }
+        return com.tasirin.httpdownloadmanager.download.openPinnedConnection(urlStr) { conn ->
+            if (ctx != null && conn is HttpsURLConnection) {
+                runCatching { TlsCompat.apply(conn, ctx) }
+            }
         }
-        return conn
     }
 
     /** Batas total waktu ekstraksi media sosial (ms). */

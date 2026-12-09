@@ -29,6 +29,7 @@ import com.tasirin.httpdownloadmanager.util.NotificationHelper
 import com.tasirin.httpdownloadmanager.util.Crypto
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.TlsCompat
+import com.tasirin.httpdownloadmanager.util.PinnedSniSocketFactory
 import com.tasirin.httpdownloadmanager.util.SocialMediaExtractor
 import com.tasirin.httpdownloadmanager.util.adaptiveTempsDisposable
 import com.tasirin.httpdownloadmanager.util.decodePercentEncoded
@@ -55,6 +56,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -107,13 +109,18 @@ class DownloadEngine(appContext: Context) {
         // persisten ikut muatan latar di init (#242), bukan main thread.
     }
 
-    /** Buka koneksi; untuk https tambahkan trust anchor CA lama (Android 6-7). */
+    /** Buka koneksi; untuk https tambahkan trust anchor CA lama (Android 6-7).
+     *  Pinning IP (issue #2001): koneksi TIDAK dibuka dari hostname —
+     *  [openPinnedConnection] me-resolve SEKALI, memvonis hasilnya, lalu
+     *  membuka koneksi ke alamat yang sudah divonis itu, jadi jawaban DNS
+     *  tak bisa berganti antara cek dan konek (TOCTOU DNS-rebinding).
+     *  Pemanggil tetap memakai URL hostname (Referer/origin/kredensial
+     *  dinilai dari nama itu); penulisan ulang ke literal hanya terjadi
+     *  di dalam koneksi ini. */
     private fun openConn(url: String): HttpURLConnection {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        if (conn is HttpsURLConnection) {
-            TlsCompat.apply(conn, context)
+        return openPinnedConnection(url) { conn ->
+            if (conn is HttpsURLConnection) TlsCompat.apply(conn, context)
         }
-        return conn
     }
 
     private val repository = DownloadRepository(context)
@@ -1217,9 +1224,12 @@ class DownloadEngine(appContext: Context) {
             // di sisi ekstraktor/admission, dan hop redirect dijaga
             // redirectTarget yang fail-open saat DNS gagal — DNS bisa
             // berubah (rebinding TTL pendek) atau sempat gagal di antara
-            // cek itu dan koneksi ini. Vonis DNS segar + fail-closed di
-            // sini, milidetik sebelum tiap konek (awal maupun redirect);
-            // literal IP dilewati (lihat hostResolvesToLoopbackNow).
+            // cek itu dan koneksi ini. Vonis DNS segar + fail-closed
+            // di sini (fail-fast, milidetik sebelum tiap konek), dan
+            // PENEGAKAN sesungguhnya adalah pinning di openConn (issue
+            // #2001): koneksi dibuka ke alamat hasil resolve+vonis
+            // tunggal, bukan ke hostname yang bisa berganti jawaban.
+            // Literal IP dilewati (lihat hostResolvesToLoopbackNow).
             if (hostResolvesToLoopbackNow(urlHostOf(current))) {
                 throw IOException("Host resolves to loopback or DNS failed — refusing to connect")
             }
@@ -6874,12 +6884,13 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
     // adalah gerbang admission/penawaran (ekstraktor, /api/add), dan
     // fixture tes repo memakai host `.example` yang memang tak ter-resolve;
     // fail-closed di sini memerahkan tes + menahan penawaran sah saat DNS
-    // tersendat. Penegakannya ada di titik konek engine:
-    // hostResolvesToLoopbackNow di openAuthenticatedConnection memvonis
-    // segar + fail-closed untuk SETIAP hop milidetik sebelum konek — di
-    // sana DNS gagal memang berarti konek gagal juga, jadi fail-closed
-    // gratis. Tanpa cek engine itu, hostname yang menunjuk loopback bisa
-    // lolos lewat jendela DNS-gagal-sesaat + rebinding ini.
+    // tersendat. Penegakannya ada di titik konek: pinning IP di
+    // openPinnedConnection (issue #2001) — koneksi dibuka ke alamat hasil
+    // resolve+vonis tunggal yang fail-closed, jadi hostname yang menunjuk
+    // loopback tak bisa lolos lewat jendela DNS-gagal-sesaat + rebinding
+    // ini; hostResolvesToLoopbackNow di tiap hop hanya gerbang fail-fast
+    // sebelum pinning itu. Tanpa pinning, hostname yang menunjuk loopback
+    // bisa lolos lewat jendela tersebut.
     if (!isIpLiteral(numeric)) {
         // Audit #1925: hostname bergaris bawah/non-ASCII dulu gagal
         // HOSTNAME_RE sehingga tak pernah di-resolve dan lolos semua
@@ -6915,49 +6926,184 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
     return false
 }
 
+/** Nama yang diteruskan ke resolver untuk [host], atau null bila host
+ *  ini dilewati tanpa resolve: kosong, literal IP (tak bisa berubah
+ *  antara cek dan konek), atau sampah yang resolver tolak sebelum
+ *  menyentuh jaringan. Audit #1925: seperti gerbang admission — garis
+ *  bawah diterima HOSTNAME_RE dan non-ASCII dinormalisasi ke punycode
+ *  sebelum match + resolve. Audit #1963: nama yang gagal dinormalisasi
+ *  (label kosong / >63 karakter) atau HOSTNAME_RE (label
+ *  berawalan/berakhiran `-`) dulu dilewati TANPA resolve — padahal
+ *  HttpURLConnection tetap mencoba me-resolve-nya dan resolver
+ *  menjawab nama semacam itu. Bila hanya berisi karakter yang
+ *  resolver mau teruskan (isDnsTransmittableHostname), resolve bentuk
+ *  mentahnya; DNS gagal tetap fail-closed di pemakai (konek pun akan
+ *  gagal sendiri). Sampah berkarakter lain (spasi, `!`, ...) tetap
+ *  dilewati — resolver menolaknya sebelum menyentuh jaringan, dan tes
+ *  lama mengunci perilaku itu. Murni agar bisa di-unit-test (kecuali
+ *  resolve-nya sendiri). */
+internal fun resolvableHostName(host: String): String? {
+    val h = host.trim().trimEnd('.').lowercase(Locale.ROOT)
+    if (h.isEmpty()) return null
+    if (isIpLiteral(h)) return null
+    val ascii = toAsciiHostname(h)
+    if (ascii == null) {
+        if (!isDnsTransmittableHostname(h)) return null
+        return h
+    }
+    if (!HOSTNAME_RE.matches(ascii)) {
+        if (!isDnsTransmittableHostname(ascii)) return null
+        return ascii
+    }
+    return ascii
+}
+
+/** Resolve [host] SEKALI dan vonis SEMUA jawabannya (issue #2001) —
+ *  separuh pinning DNS-rebinding. DNS gagal = lempar (fail-closed:
+ *  konek pun akan gagal UnknownHost, jadi tak ada unduhan sah yang
+ *  dikorbankan). SATU jawaban berbahaya saja = lempar: jawaban
+ *  campuran aman+berbahaya ditolak utuh karena dalam skenario
+ *  rebinding DNS dikuasai penyerang. Null = host dilewati tanpa
+ *  resolve (literal IP/kosong/sampah — lihat resolvableHostName);
+ *  literal tak bisa berubah antara cek dan konek, jadi tak perlu
+ *  pinning. Pemanggil WAJIB memakai alamat kembalian inilah untuk
+ *  konek, bukan me-resolve ulang — resolve kedua adalah TOCTOU-nya.
+ *  Murni agar bisa di-unit-test (kecuali resolve-nya sendiri). */
+internal fun resolvePinnedAddresses(host: String): List<java.net.InetAddress>? {
+    val toResolve = resolvableHostName(host) ?: return null
+    val addrs = runCatching { java.net.InetAddress.getAllByName(toResolve) }.getOrNull()
+        ?: throw IOException("DNS failed for host — refusing to connect")
+    if (addrs.isEmpty()) {
+        throw IOException("DNS returned no address — refusing to connect")
+    }
+    if (addrs.any { isDangerousResolvedAddress(it) }) {
+        throw IOException("Host resolves to loopback or link-local address — refusing to connect")
+    }
+    return addrs.toList()
+}
+
 /** True bila hostname [host] saat ini me-resolve ke loopback/unspecified/
- *  link-local IPv4 (#1638, #1923, #1925): vonis segar milidetik sebelum konek — TITIK PENEGAKAN
- *  guard SSRF. Guard admission (isBlockedRedirectHost) sengaja fail-open
- *  (lihat catatannya), jadi cek inilah yang menutup dua lubang itu:
- *  (1) DNS gagal sesaat di admission lalu pulih sebelum konek, dan
- *  (2) rebinding TTL pendek — jawaban DNS bisa berganti sesudah cek
- *  pertama. DNS gagal DI SINI = diblokir (fail-closed): konek pun
- *  akan gagal sendiri dengan UnknownHost, jadi tak ada unduhan sah
- *  yang dikorbankan. Literal IP dilewati: literal tak bisa berubah
- *  antara cek dan konek, dan loopback literal yang diketik pemilik di
- *  UI native tetap jalurnya sendiri (blokir literal adalah urusan
- *  admission #1576, bukan koneksi). Murni agar bisa di-unit-test
+ *  link-local IPv4 (#1638, #1923, #1925): vonis segar milidetik sebelum konek.
+ *  Sejak issue #2001 fungsi ini hanya gerbang fail-fast (defense in depth);
+ *  PENEGAKAN sesungguhnya adalah pinning di [openPinnedConnection] — vonis
+ *  di sini dan koneksi memakai DUA lookup terpisah, jadi tanpa pinning
+ *  jawaban DNS masih bisa berganti di antaranya. DNS gagal DI SINI =
+ *  diblokir (fail-closed): konek pun akan gagal sendiri dengan UnknownHost,
+ *  jadi tak ada unduhan sah yang dikorbankan. Literal IP dilewati: literal
+ *  tak bisa berubah antara cek dan konek, dan loopback literal yang diketik
+ *  pemilik di UI native tetap jalurnya sendiri (blokir literal adalah
+ *  urusan admission #1576, bukan koneksi). Murni agar bisa di-unit-test
  *  (kecuali resolve-nya sendiri). */
 internal fun hostResolvesToLoopbackNow(host: String): Boolean {
-    val h = host.trim().trimEnd('.').lowercase(Locale.ROOT)
-    if (h.isEmpty()) return false
-    if (isIpLiteral(h)) return false
-    // Audit #1925: seperti gerbang admission — garis bawah diterima
-    // HOSTNAME_RE dan non-ASCII dinormalisasi ke punycode sebelum
-    // match + resolve. Audit #1963: nama yang gagal dinormalisasi
-    // (label kosong / >63 karakter) atau HOSTNAME_RE (label
-    // berawalan/berakhiran `-`) dulu dilewati TANPA resolve — padahal
-    // HttpURLConnection tetap mencoba me-resolve-nya dan resolver
-    // menjawab nama semacam itu. Bila hanya berisi karakter yang
-    // resolver mau teruskan (isDnsTransmittableHostname), resolve
-    // bentuk mentahnya; DNS gagal tetap fail-closed di sini (konek
-    // pun akan gagal sendiri). Sampah berkarakter lain (spasi, `!`,
-    // ...) tetap dilewati — resolver menolaknya sebelum menyentuh
-    // jaringan, dan tes lama mengunci perilaku itu.
-    val ascii = toAsciiHostname(h)
-    val toResolve: String
-    if (ascii == null) {
-        if (!isDnsTransmittableHostname(h)) return false
-        toResolve = h
-    } else if (!HOSTNAME_RE.matches(ascii)) {
-        if (!isDnsTransmittableHostname(ascii)) return false
-        toResolve = ascii
-    } else {
-        toResolve = ascii
+    return try {
+        resolvePinnedAddresses(host)
+        false
+    } catch (e: IOException) {
+        true
     }
-    val addrs = runCatching { java.net.InetAddress.getAllByName(toResolve) }.getOrNull()
-        ?: return true
-    return addrs.any { isDangerousResolvedAddress(it) }
+}
+
+/** Target koneksi ter-pin untuk satu URL (issue #2001): URL yang sama
+ *  dengan host diganti literal alamat hasil [resolvePinnedAddresses],
+ *  beserta hostname asal yang wajib dipertahankan koneksi (header Host,
+ *  verifikasi TLS, SNI). */
+internal data class PinnedTarget(
+    /** URL string dengan host diganti literal alamat pin. */
+    val url: String,
+    /** Hostname asal — untuk header Host, verifikasi TLS, dan SNI. */
+    val originalHost: String,
+    /** Nilai header Host: hostname asal (+ :port non-bawaan). */
+    val hostHeader: String
+)
+
+/** Target ter-pin untuk [url], atau null bila host [url] sudah literal
+ *  IP (tak perlu pinning — literal tak bisa berubah antara cek dan
+ *  konek). Melempar IOException bila DNS gagal atau ada jawaban
+ *  berbahaya (lihat [resolvePinnedAddresses]). */
+internal fun pinnedTarget(url: URL): PinnedTarget? {
+    val addrs = resolvePinnedAddresses(url.host) ?: return null
+    return PinnedTarget(
+        url = rewriteUrlHost(url, addrs.first()),
+        originalHost = url.host,
+        hostHeader = pinnedHostHeader(url)
+    )
+}
+
+/** Tulis ulang [url] dengan host diganti literal [pinned] (murni,
+ *  tanpa DNS — alamatnya sudah hasil resolve+vonis pemanggil).
+ *  Skema, userInfo, port, path, query, dan fragment dipertahankan;
+ *  IPv6 dibungkus `[]`, dan zone id (`%eth0`) dienkode `%25` (RFC 6874)
+ *  agar parser URL menerimanya. Panjang byte mentah (bukan jenis
+ *  kelas) yang menentukan IPv6 — pelajaran #1962: getByName/
+ *  getByAddress menormalisasi IPv4-mapped menjadi Inet4Address,
+ *  jadi `is Inet6Address` tak bisa dipercaya. */
+internal fun rewriteUrlHost(url: URL, pinned: java.net.InetAddress): String {
+    val raw = pinned.hostAddress
+    val hostPart = if (pinned.address.size == 16) {
+        "[" + raw.replace("%", "%25") + "]"
+    } else {
+        raw
+    }
+    val sb = StringBuilder()
+    sb.append(url.protocol).append("://")
+    url.userInfo?.let { sb.append(it).append('@') }
+    sb.append(hostPart)
+    if (url.port != -1) sb.append(':').append(url.port)
+    sb.append(url.file)
+    url.ref?.let { sb.append('#').append(it) }
+    return sb.toString()
+}
+
+/** Nilai header Host untuk koneksi ter-pin ke [url]: hostname asal,
+ *  ditambah `:port` hanya bila port eksplisit dan bukan port bawaan
+ *  skema. Murni (tanpa DNS). */
+internal fun pinnedHostHeader(url: URL): String {
+    val host = url.host
+    val port = url.port
+    return if (port != -1 && port != url.defaultPort) "$host:$port" else host
+}
+
+/** Buka koneksi HTTP(S) yang ter-pin ke SATU hasil resolve (issue
+ *  #2001) — penutup TOCTOU DNS-rebinding. Alurnya: [resolvePinnedAddresses]
+ *  me-resolve SEKALI + memvonis semua jawaban (DNS gagal / satu jawaban
+ *  berbahaya = tolak fail-closed), lalu koneksi dibuka ke alamat pertama
+ *  yang sudah divonis itu — URL hostname TIDAK pernah di-resolve kedua
+ *  kalinya oleh koneksi ini, jadi jawaban DNS tak bisa berganti antara
+ *  cek dan konek. Yang dipertahankan dari hostname asal: header Host
+ *  (virtual hosting), verifikasi hostname TLS (verifier bawaan dipanggil
+ *  dengan nama asal, bukan literal IP), dan SNI ([PinnedSniSocketFactory]
+ *  — dipasang sesudah [applyTls] agar membungkus factory akhir,
+ *  termasuk floor TLS TlsCompat). Host literal IP dilewati tanpa
+ *  pinning: literal tak bisa berubah antara cek dan konek.
+ *  Residu yang disadari: hanya alamat pertama yang dipakai — bila
+ *  alamat itu tak terjangkau padahal jawaban lain bisa, koneksi gagal
+ *  (dulu stack mencoba semua jawaban). Resolver sistem (getAllByName)
+ *  sudah mengurutkan jawaban mengikuti kemampuan alamat perangkat
+ *  (RFC 6724), jadi yang pertama adalah pilihan sistem sendiri; retry
+ *  engine/ekstraktor memvonis ulang dari nol. [applyTls] dipanggil
+ *  pemanggil untuk trust anchor / factory TLS mereka sebelum
+ *  pembungkus SNI dipasang. */
+internal fun openPinnedConnection(
+    urlStr: String,
+    applyTls: (HttpURLConnection) -> Unit = {}
+): HttpURLConnection {
+    val url = URL(urlStr)
+    val target = pinnedTarget(url)
+    val connUrl = if (target == null) url else URL(target.url)
+    val conn = connUrl.openConnection() as HttpURLConnection
+    if (target != null) {
+        conn.setRequestProperty("Host", target.hostHeader)
+        if (conn is HttpsURLConnection) {
+            conn.hostnameVerifier = HostnameVerifier { _, session ->
+                HttpsURLConnection.getDefaultHostnameVerifier().verify(target.originalHost, session)
+            }
+        }
+    }
+    applyTls(conn)
+    if (target != null && conn is HttpsURLConnection) {
+        conn.sslSocketFactory = PinnedSniSocketFactory(conn.sslSocketFactory, target.originalHost)
+    }
+    return conn
 }
 
 /** True bila host adalah literal IP (bukan nama yang butuh resolve DNS).
