@@ -17,15 +17,27 @@ import org.junit.Test
  * tanpa Robolectric (yang tidak dipakai repo ini): logika murni diuji
  * langsung, dan kabel setter-nya dikunci struktural mengikuti preseden
  * `StoragePrefsCommitTest`.
+ *
+ * Issue #2016: de-duplikasi dulu peka kapital penuh — varian
+ * `/storage/6EC3-C749/Download` vs `.../download` lolos sebagai dua
+ * folder, padahal di volume FAT/exFAT keduanya satu folder yang sama;
+ * dan getter tak membersihkan duplikat warisan. Kini kunci dedup
+ * dilipat hurufnya hanya di volume FAT/exFAT (ID XXXX-XXXX) —
+ * penyimpanan primer yang peka kapital tetap menyimpan kedua ejaan —
+ * dan kedua getter membaca lewat `cleanFolderList` yang sama.
  */
 class GalleryFolderDedupTest {
 
     private val folder = "/storage/emulated/0/DCIM/Camera"
     private val other = "/storage/emulated/0/Movies"
+    private val fatFolder = "/storage/6EC3-C749/Download"
+    private val fatFolderLower = "/storage/6EC3-C749/download"
 
     private fun prefsSource(): String = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/util/StoragePrefs.kt")?.readText() ?: error("StoragePrefs.kt tidak ditemukan")
 
     private fun setterBody(funAnchor: String): String = prefsSource().substringAfter(funAnchor).substringBefore("\n    fun ").substringBefore("\n    /**")
+
+    private fun getterBody(funAnchor: String): String = prefsSource().substringAfter(funAnchor).substringBefore("\n    /**")
 
     @Test
     fun `duplikat eksak - tersimpan sekali`() {
@@ -66,5 +78,52 @@ class GalleryFolderDedupTest {
     @Test
     fun `setExtraFolders - tetap lewat cleanFolderList yang sama`() {
         assertTrue("setExtraFolders harus memakai cleanFolderList", setterBody("fun setExtraFolders(").contains("cleanFolderList(folders)"))
+    }
+
+    @Test
+    fun `varian kapital di volume FAT - tersimpan sekali ejaan pertama menang`() {
+        assertEquals(listOf(fatFolder), StoragePrefs.cleanFolderList(listOf(fatFolder, fatFolderLower)))
+        assertEquals(listOf(fatFolderLower), StoragePrefs.cleanFolderList(listOf(fatFolderLower, fatFolder)))
+    }
+
+    @Test
+    fun `varian kapital di penyimpanan primer - keduanya dipertahankan`() {
+        val upper = "/storage/emulated/0/Download"
+        val lower = "/storage/emulated/0/download"
+        assertEquals(listOf(upper, lower), StoragePrefs.cleanFolderList(listOf(upper, lower)))
+    }
+
+    @Test
+    fun `varian kapital di volume adopsi ber-UUID panjang - keduanya dipertahankan`() {
+        val upper = "/storage/1234abcd-5678-90ef-1234-567890abcdef/Download"
+        val lower = "/storage/1234abcd-5678-90ef-1234-567890abcdef/download"
+        assertEquals(listOf(upper, lower), StoragePrefs.cleanFolderList(listOf(upper, lower)))
+    }
+
+    @Test
+    fun `akar volume FAT beda kapital - tersimpan sekali`() {
+        assertEquals(
+            listOf("/storage/6EC3-C749"),
+            StoragePrefs.cleanFolderList(listOf("/storage/6EC3-C749", "/storage/6ec3-c749"))
+        )
+    }
+
+    @Test
+    fun `isFatVolumePath - hanya segmen ID FAT XXXX-XXXX`() {
+        assertTrue(StoragePrefs.isFatVolumePath("/storage/6EC3-C749/Download"))
+        assertTrue(StoragePrefs.isFatVolumePath("/storage/6EC3-C749"))
+        assertTrue(!StoragePrefs.isFatVolumePath("/storage/emulated/0/Download"))
+        assertTrue(!StoragePrefs.isFatVolumePath("/storage/1234abcd-5678-90ef-1234-567890abcdef/Download"))
+        assertTrue(!StoragePrefs.isFatVolumePath("/sdcard/Download"))
+    }
+
+    @Test
+    fun `getExtraFolders - baca lewat cleanFolderList`() {
+        assertTrue("getExtraFolders harus membersihkan duplikat warisan", getterBody("fun getExtraFolders(").contains("cleanFolderList"))
+    }
+
+    @Test
+    fun `getGalleryFolders - baca lewat cleanFolderList`() {
+        assertTrue("getGalleryFolders harus membersihkan duplikat warisan", getterBody("fun getGalleryFolders(").contains("cleanFolderList"))
     }
 }

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Base64
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import androidx.core.content.edit
 import androidx.core.net.toUri
 
@@ -212,20 +213,47 @@ object StoragePrefs {
         prefs(context)
             .safeString(KEY_TEXT_FOLDER, null)?.takeIf { it.isNotBlank() }
 
+    /** Folder ekstra (issue #2016): baca lewat cleanFolderList supaya
+     *  duplikat warisan sembuh saat dibaca, sama seperti galeri. */
     fun getExtraFolders(context: Context): List<String> =
         prefs(context)
             .safeString(KEY_EXTRA_FOLDERS, null)
             ?.split("\n")
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
+            ?.let { cleanFolderList(it) }
             .orEmpty()
+
+    /** Pola ID volume FAT/exFAT (issue #2016): segmen volume sekunder
+     *  berbentuk 4 heksa-dash-4 heksa, mis. "6EC3-C749". */
+    private val FAT_VOLUME_ID_RE = Regex("^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$")
+
+    /** true bila path berada di volume sekunder ber-ID FAT/exFAT
+     *  (issue #2016): volume lepas (USB/SD) berformat FAT/exFAT yang
+     *  lookup namanya tak peka kapital, jadi dua ejaan yang hanya beda
+     *  kapital menunjuk folder yang sama. Primer (/storage/emulated/0,
+     *  ext4/f2fs) peka kapital — dua ejaan di sana adalah dua folder
+     *  berbeda yang sah dan wajib dipertahankan. Pola ID dibatasi ke
+     *  XXXX-XXXX (serial FAT) supaya volume adopsi ber-UUID panjang
+     *  (ext4, peka kapital) tak ikut terlipat. */
+    internal fun isFatVolumePath(path: String): Boolean {
+        val rest = path.removePrefix("/storage/")
+        if (rest == path) return false
+        val seg = rest.substringBefore('/')
+        return seg.isNotEmpty() && seg != "emulated" && FAT_VOLUME_ID_RE.matches(seg)
+    }
 
     /** Bersihkan daftar folder sebelum disimpan (issue #1933): trim +
      *  buang baris kosong + de-duplikasi. Pola yang sama dipakai
      *  setExtraFolders dan setGalleryFolders, supaya folder yang sama
-     *  (termasuk varian sesudah trim) tersimpan sekali, bukan ganda. */
+     *  (termasuk varian sesudah trim) tersimpan sekali, bukan ganda.
+     *  De-duplikasi tak peka kapital hanya di volume FAT/exFAT (issue
+     *  #2016): kunci huruf kecil untuk path di volume itu, ejaan persis
+     *  di tempat lain — di penyimpanan primer yang peka kapital, dua
+     *  ejaan adalah dua folder berbeda yang sah. Ejaan kemunculan
+     *  pertama dipertahankan. */
     internal fun cleanFolderList(folders: List<String>): List<String> =
-        folders.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        folders.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { if (isFatVolumePath(it)) it.lowercase(Locale.ROOT) else it }
 
     fun setExtraFolders(context: Context, folders: List<String>) {
         prefs(context).edit {
@@ -690,12 +718,14 @@ object StoragePrefs {
     }
 
     /** Folder yang disertakan di galeri (path absolut, e.g. "/storage/emulated/0/DCIM/Camera").
-     *  String kosong = semua folder (default). Disimpan sebagai baris per folder. */
+     *  String kosong = semua folder (default). Disimpan sebagai baris per folder.
+     *  Baca lewat cleanFolderList (issue #2016) supaya duplikat warisan
+     *  (tersimpan sebelum #1933, termasuk varian kapital di volume
+     *  FAT/exFAT) sembuh saat dibaca, tanpa menunggu Simpan berikutnya. */
     fun getGalleryFolders(context: Context): List<String> =
         prefs(context).safeString(KEY_GALLERY_FOLDERS, null)
             ?.split("\n")
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
+            ?.let { cleanFolderList(it) }
             ?: emptyList()
 
     fun setGalleryFolders(context: Context, folders: List<String>) {
