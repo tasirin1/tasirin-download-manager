@@ -419,7 +419,7 @@ object ZipCreator {
                         return@forEachIndexed
                     }
                     name = displayNameFor(context, uri)
-                    expectedSize = sizeFor(context, uri)
+                    expectedSize = mediaUriSize(context, uri)
                     input = runCatching {
                         context.contentResolver.openInputStream(uri)
                     }.getOrNull()
@@ -491,7 +491,30 @@ object ZipCreator {
         }
     }
 
-    private fun sizeFor(context: Context, uri: android.net.Uri): Long = runCatching {
+    /** Jumlah ukuran sumber ZIP dengan jalan-pintas ambang (issue #1890):
+     *  penjaga pra-cek "ZIP too large" butuh total ukuran sumber SEBELUM
+     *  satu byte pun ditulis — tanpa membaca/mengompres apa pun. Ukuran
+     *  tak diketahui (-1) membuat total tak pasti: ditandai terpotong
+     *  agar pemanggil menolak seperti angka terpotong plafon (doktrin
+     *  #415), bukan menjumlahnya sebagai 0. Iterasi berhenti begitu
+     *  total melewati ambang: folder raksasa tak perlu dipindai sampai
+     *  habis hanya untuk membuktikan ia terlalu besar. Murni agar bisa
+     *  di-unit-test. */
+    internal fun sumZipSourceSizes(sizes: Sequence<Long>, maxBytes: Long): Pair<Long, Boolean> {
+        var total = 0L
+        var truncated = false
+        for (size in sizes) {
+            if (size < 0) {
+                truncated = true
+                continue
+            }
+            total += size
+            if (total > maxBytes) break
+        }
+        return total to truncated
+    }
+
+    internal fun mediaUriSize(context: Context, uri: android.net.Uri): Long = runCatching {
         val projection = arrayOf(MediaStore.MediaColumns.SIZE)
         context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
             if (c.moveToFirst()) {

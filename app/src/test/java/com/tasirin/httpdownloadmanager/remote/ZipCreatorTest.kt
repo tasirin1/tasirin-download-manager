@@ -580,4 +580,49 @@ class ZipCreatorTest {
         assertTrue(mp4Bytes.contentEquals(contents[mp4Name]))
         assertTrue(txtBytes.contentEquals(contents[txtName]))
     }
+
+    @Test
+    fun `sumZipSourceSizes menjumlah ukuran di bawah ambang tanpa terpotong`() {
+        val (total, truncated) = ZipCreator.sumZipSourceSizes(sequenceOf(10L, 20L, 30L), 1000L)
+        assertEquals(60L, total)
+        assertFalse(truncated)
+    }
+
+    @Test
+    fun `sumZipSourceSizes berhenti begitu total melewati ambang`() {
+        var consumed = 0
+        val sizes = sequence {
+            for (size in listOf(150L * 1024 * 1024, 150L * 1024 * 1024, 1L, 2L, 3L)) {
+                consumed++
+                yield(size)
+            }
+        }
+        val (total, truncated) = ZipCreator.sumZipSourceSizes(sizes, 200L * 1024 * 1024)
+        assertEquals(300L * 1024 * 1024, total)
+        assertFalse(truncated)
+        assertEquals(2, consumed)
+    }
+
+    @Test
+    fun `sumZipSourceSizes menandai ukuran tak diketahui sebagai terpotong`() {
+        val (total, truncated) = ZipCreator.sumZipSourceSizes(sequenceOf(10L, -1L, 20L), 1000L)
+        assertEquals(30L, total)
+        assertTrue(truncated)
+    }
+
+    @Test
+    fun `sumZipSourceSizes kosong menghasilkan nol tanpa terpotong`() {
+        val (total, truncated) = ZipCreator.sumZipSourceSizes(emptySequence(), 1000L)
+        assertEquals(0L, total)
+        assertFalse(truncated)
+    }
+
+    @Test
+    fun `sumZipSourceSizes di atas ambang ditolak gerbang sumber ZIP`() {
+        val max = 200L * 1024 * 1024
+        val (total, truncated) = ZipCreator.sumZipSourceSizes(sequenceOf(150L * 1024 * 1024, 150L * 1024 * 1024), max)
+        assertTrue(ServerSecurity.isZipSourceTooLarge(total, truncated, max))
+        val (smallTotal, smallTruncated) = ZipCreator.sumZipSourceSizes(sequenceOf(10L, 20L), max)
+        assertFalse(ServerSecurity.isZipSourceTooLarge(smallTotal, smallTruncated, max))
+    }
 }

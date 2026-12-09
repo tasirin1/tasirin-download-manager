@@ -70,3 +70,4 @@ normalizePinHash
 isPublishStagingName
 referenceFsStamp
 newServerSessionSecret
+sizeFor

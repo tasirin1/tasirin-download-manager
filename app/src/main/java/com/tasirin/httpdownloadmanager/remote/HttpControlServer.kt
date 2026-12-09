@@ -2275,6 +2275,27 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         .put("error", "ZIP too large (max ${ZIP_SOURCE_MAX_MB} MB source)")
                 )
             }
+        } else if (raw.startsWith(MS_PREFIX)) {
+            // Pra-cek ukuran sumber MediaStore (issue #1890): cabang
+            // f: di atas menolak folder di atas ambang sebelum menulis
+            // apa pun, tetapi cabang m: ini langsung membuat ZIP sampai
+            // BoundedOutputStream melempar di 256 MB. Kueri ukuran
+            // memakai kolom SIZE yang sama dengan zipMedia (stat saja,
+            // tanpa buka/kompres); null = ukuran tak bisa dibaca, pra-cek
+            // dilewati dan ZIP gagal alami seperti sebelumnya.
+            val mediaSize = zipMediaFolderSize(raw.removePrefix(MS_PREFIX))
+            if (mediaSize != null &&
+                ServerSecurity.isZipSourceTooLarge(mediaSize.first, mediaSize.second, ZIP_SOURCE_MAX_BYTES)
+            ) {
+                appendLog(
+                    "ZIP REJECTED: source too large ($folderName, ${Formats.bytes(mediaSize.first)}" +
+                        (if (mediaSize.second) ", truncated" else "") + ")"
+                )
+                return jsonResponse(
+                    JSONObject().put("ok", false)
+                        .put("error", "ZIP too large (max ${ZIP_SOURCE_MAX_MB} MB source)")
+                )
+            }
         }
         val (input, total, zipCreated) = try {
             openZipStream(key) {
@@ -2494,6 +2515,84 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }.getOrDefault("m-err")
     }
 
+    /** Total ukuran sumber folder MediaStore + apakah angkanya tak pasti
+     *  (issue #1890): satu kueri atas kolom SIZE dengan seleksi LIKE
+     *  yang sama seperti zipMedia/zipMediaFolderStamp — stat saja, tanpa
+     *  membuka stream maupun mengompres. Baris yang sama dengan yang
+     *  dilewati zipMedia (RELATIVE_PATH tak cocok peka-huruf, nama
+     *  kosong) tidak dijumlah agar pra-cek tidak menolak ZIP yang
+     *  sebenarnya kecil. null = ukuran tak bisa dibaca (kueri gagal /
+     *  kolom tak ada / API < 29): pra-cek dilewati, ZIP berjalan seperti
+     *  sebelumnya dan gagal alami bila kuerinya memang rusak. Ukuran
+     *  baris yang gagal dibaca (-1) membuat total tak pasti (terpotong),
+     *  bukan 0. */
+    private fun zipMediaFolderSize(relative: String): Pair<Long, Boolean>? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        val base = relative.trim('/')
+        val folder = base + "/"
+        val collection = MediaLibrary.mediaCollectionForRoot(base)
+        val projection = arrayOf(
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.DISPLAY_NAME
+        )
+        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"
+        val args = arrayOf(ServerSecurity.escapeLike(folder) + "%")
+        val cursor = runCatching {
+            context.contentResolver.query(collection, projection, selection, args, null)
+        }.getOrNull() ?: return null
+        cursor.use { c ->
+            val iSize = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+            val iRel = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+            val iName = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            if (iSize < 0 || iRel < 0 || iName < 0) return null
+            val sizes = sequence {
+                while (c.moveToNext()) {
+                    val relPath = runCatching { c.getString(iRel) }.getOrNull()
+                    val name = runCatching { c.getString(iName) }.getOrNull()
+                    if (relPath == null || name == null || !relPath.startsWith(folder)) continue
+                    yield(runCatching { c.getLong(iSize) }.getOrDefault(-1L))
+                }
+            }
+            return ZipCreator.sumZipSourceSizes(sizes, ZIP_SOURCE_MAX_BYTES)
+        }
+    }
+
+    /** Total ukuran sumber daftar token mediaZip + apakah angkanya tak
+     *  pasti (issue #1890). Token sudah divalidasi pemanggil, jadi
+     *  decode di sini tak pernah gagal; bila pun gagal, token itu
+     *  dilewati (zipTokens juga melewatinya). Penjumlahan berhenti
+     *  begitu ambang terlampaui. */
+    private fun zipTokensSourceSize(tokens: List<String>): Pair<Long, Boolean> {
+        var total = 0L
+        var truncated = false
+        for (token in tokens) {
+            val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context))
+                ?: continue
+            when {
+                raw.startsWith(FS_PREFIX) -> {
+                    val f = File(raw.removePrefix(FS_PREFIX))
+                    if (f.isFile) {
+                        total += f.length()
+                    } else if (f.isDirectory) {
+                        val (_, folderTotal, folderTruncated) = fsStats(f.absolutePath)
+                        total += folderTotal
+                        if (folderTruncated) truncated = true
+                    }
+                    // Path hilang di antara validasi dan pra-cek: zipTokens
+                    // melewatinya, pra-cek ikut melewati (bukan menolak
+                    // seluruh batch dengan pesan yang salah).
+                }
+                raw.startsWith("u:") -> {
+                    val size = ZipCreator.mediaUriSize(context, raw.removePrefix("u:").toUri())
+                    if (size < 0) truncated = true else total += size
+                }
+            }
+            if (total > ZIP_SOURCE_MAX_BYTES) break
+        }
+        return total to truncated
+    }
+
     /** File ZIP untuk [key] + apakah request ini yang MEMBUATnya
      *  (issue #1384): pasangan kedua false berarti cache hit — pemanggil
      *  yang mencatat log pembuatan wajib membedakannya agar log tak
@@ -2695,6 +2794,23 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         val tokens = (requestedTokens.filter(::isMediaTokenAllowed) + pathTokens).distinct()
         if (tokens.isEmpty()) return notFound()
+        // Pra-cek ukuran sumber (issue #1890): seperti cabang f: di
+        // fsZip — tolak sebelum createTempZip menulis apa pun, bukan
+        // sesudah membayar kompresi sampai batas 256 MB. Token f:
+        // berkas dinilai dari length(), folder dari fsStats (cache 10
+        // detik); token u: dari kolom SIZE provider. Ukuran tak
+        // diketahui membuat total tak pasti dan ditolak.
+        val tokenSize = zipTokensSourceSize(tokens)
+        if (ServerSecurity.isZipSourceTooLarge(tokenSize.first, tokenSize.second, ZIP_SOURCE_MAX_BYTES)) {
+            appendLog(
+                "ZIP REJECTED: source too large (media, ${Formats.bytes(tokenSize.first)}" +
+                    (if (tokenSize.second) ", truncated" else "") + ")"
+            )
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "ZIP too large (max ${ZIP_SOURCE_MAX_MB} MB source)")
+            )
+        }
         // Cap sumber per token (issue #961), dilipat dalam urutan
         // terurut yang sama dengan kunci agar deterministik. Token
         // WAJIB di-decode dulu (issue #968): token yang beredar adalah
