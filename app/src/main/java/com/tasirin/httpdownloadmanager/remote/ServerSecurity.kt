@@ -69,6 +69,14 @@ object ServerSecurity {
      *  `sessionid`, `authtoken`, `accesstoken`, `refreshtoken`,
      *  `apikey`, `clientsecret`, `appsecret`, `apisecret`,
      *  `consumersecret` — ejaan fused yang dipakai penyedia nyata).
+     *  Nama diperluas (issue #2032): `passwd`/`passwds`/`pwd`/
+     *  `pass`/`otp` sebagai kata kunci komponen (termasuk bentuk
+     *  `user_pass`, `pass-through`) dan `accesskey` sebagai kata
+     *  kunci komponen — bukan fused — supaya `user_accesskey` ikut
+     *  tersamar; cerminan pola kunci linter statik #1997 yang
+     *  sebelumnya hanya hidup di `security_audit.py`. Bentuk
+     *  camelCase-nya (`userPasswd`, `passwdHash`, `otpCode`) di
+     *  LOG_SECRET_CAMEL_RE di bawah.
      *  Pemisah terenkode di dalam nama (issue #2018) dihitung sebagai
      *  pemisah juga: `%5F`/`%5f` (= `_`), `%2D`/`%2d` (= `-`),
      *  `%2E`/`%2e` (= `.`), jadi `auth%5Ftoken` dan
@@ -96,7 +104,7 @@ object ServerSecurity {
             // `?key=`) dan bentuk majemuk/camelCase — x-amz-signature,
             // x-goog-signature, x-amz-credential, access_token, api_key
             // kini tertutup bentuk komponen, bukan daftar nama persis.
-            "(^|[?&]|%3F|%26)((?:(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret)(?:=|%3D))[^&]*",
+            "(^|[?&]|%3F|%26)((?:(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|pwd|pass|otp|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret)(?:=|%3D))[^&]*",
             RegexOption.IGNORE_CASE
         )
 
@@ -115,10 +123,23 @@ object ServerSecurity {
      *  Residu #2018 sudah ditutup di LOG_SECRET_RE (fused huruf kecil
      *  yang dikenal + pemisah terenkode); fused lain di luar daftar
      *  eksplisit tetap tak digeneralisasi supaya `mytoken` tak ikut
-     *  tersensor (terkunci di tes). */
+     *  tersensor (terkunci di tes).
+     *  Kata kunci baru (issue #2032): `Passwd`/`Pwd`/`Pass`/`Otp`
+     *  (kapital) dan `passwd`/`pwd`/`pass`/`otp` (huruf kecil +
+     *  kapital berikut) sebagai cabang terpisah dengan penjaga
+     *  nama-utuh: nama yang berakhiran sufiks hitung (`Count`/
+     *  `Counts`/`Size`/`Sizes`/`Length`/`Lengths`) TETAP TAMPIL —
+     *  cerminan pengecualian hitung linter statik #2024 — supaya
+     *  perbaikan ini tak menambah false-positive baru atas kata
+     *  hitung (`passCount`, `otpCount`, `PasswdCount`); penjaga
+     *  menilai nama utuh dari delimiter, karena kata kunci bisa
+     *  berupa prefiks kata kunci lain (`Pass` di dalam `Passwd`).
+     *  False-positive hitung atas kata kunci LAMA (`sessionCount`,
+     *  `pinCount`, `tokenCount`) sengaja TAK diubah di sini —
+     *  itu antrean #2044. */
     private val LOG_SECRET_CAMEL_RE =
         Regex(
-            "(^|[?&]|%3[Ff]|%26)((?:(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key)[A-Za-z0-9]*|(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*)(?:=|%3[Dd]))[^&]*"
+            "(^|[?&]|%3[Ff]|%26)((?:(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key)[A-Za-z0-9]*|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp)[A-Za-z0-9]*)|(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp)(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
         )
 
     // Segmen URL sesudah pemisah skema di dalam nilai query, untuk

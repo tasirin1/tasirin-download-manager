@@ -473,6 +473,57 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_passwdAccesskeyPwdPassOtpDisamarkan_kataHitungTampil() {
+        // Issue #2032: kesembilan bentuk bukti bocor kini tersamar —
+        // sebelumnya semuanya lolos mentah karena LOG_SECRET_RE hanya
+        // kenal `password`/`accesstoken`, bukan `passwd`/`accesskey`.
+        assertEquals("?passwd=<redacted>", ServerSecurity.redactQueryForLog("?passwd=ZZZ9"))
+        assertEquals("?passwdHash=<redacted>", ServerSecurity.redactQueryForLog("?passwdHash=ZZZ9"))
+        assertEquals("?passwds=<redacted>", ServerSecurity.redactQueryForLog("?passwds=ZZZ9"))
+        assertEquals("?accesskey=<redacted>", ServerSecurity.redactQueryForLog("?accesskey=ZZZ9"))
+        assertEquals("?userPasswd=<redacted>", ServerSecurity.redactQueryForLog("?userPasswd=ZZZ9"))
+        assertEquals("?myPasswd=<redacted>", ServerSecurity.redactQueryForLog("?myPasswd=ZZZ9"))
+        assertEquals("?pwd=<redacted>", ServerSecurity.redactQueryForLog("?pwd=ZZZ9"))
+        assertEquals("?pass=<redacted>", ServerSecurity.redactQueryForLog("?pass=ZZZ9"))
+        assertEquals("?otp=<redacted>", ServerSecurity.redactQueryForLog("?otp=ZZZ9"))
+        // Saudara camelCase / komponen yang wajar ikut tertutup.
+        assertEquals("?userPwd=<redacted>", ServerSecurity.redactQueryForLog("?userPwd=ZZZ9"))
+        assertEquals("?myPass=<redacted>", ServerSecurity.redactQueryForLog("?myPass=ZZZ9"))
+        assertEquals("?userOtp=<redacted>", ServerSecurity.redactQueryForLog("?userOtp=ZZZ9"))
+        assertEquals("?otpCode=<redacted>", ServerSecurity.redactQueryForLog("?otpCode=ZZZ9"))
+        assertEquals("?pwdHash=<redacted>", ServerSecurity.redactQueryForLog("?pwdHash=ZZZ9"))
+        assertEquals("?user_pass=<redacted>", ServerSecurity.redactQueryForLog("?user_pass=ZZZ9"))
+        assertEquals("?user_accesskey=<redacted>", ServerSecurity.redactQueryForLog("?user_accesskey=ZZZ9"))
+        assertEquals("?OTP=<redacted>", ServerSecurity.redactQueryForLog("?OTP=ZZZ9"))
+        assertEquals("?PASSWD=<redacted>", ServerSecurity.redactQueryForLog("?PASSWD=ZZZ9"))
+        // Jalur ekspor/teks bebas memakai redaktor yang sama: URL
+        // lengkap dengan ?passwd= ikut tersamar (crash.log + ekspor TXT).
+        assertEquals(
+            "https://cdn.example.com/v.mp4?passwd=<redacted>&hd=1",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?passwd=ZZZ9&hd=1")
+        )
+        // Penjaga: substring (`bypass`, `compass`) tetap tampil.
+        assertEquals("?bypass=abc", ServerSecurity.redactQueryForLog("?bypass=abc"))
+        assertEquals("?compass=abc", ServerSecurity.redactQueryForLog("?compass=abc"))
+        // Penjaga hitung: kata hitung BARU dari kata kunci baru ini
+        // tetap tampil (cerminan pengecualian hitung #2024) — perbaikan
+        // ini tak boleh menambah false-positive baru atas kata hitung.
+        assertEquals("?passCount=3", ServerSecurity.redactQueryForLog("?passCount=3"))
+        assertEquals("?passwdCount=3", ServerSecurity.redactQueryForLog("?passwdCount=3"))
+        assertEquals("?pwdCount=3", ServerSecurity.redactQueryForLog("?pwdCount=3"))
+        assertEquals("?otpCount=3", ServerSecurity.redactQueryForLog("?otpCount=3"))
+        assertEquals("?PassCount=3", ServerSecurity.redactQueryForLog("?PassCount=3"))
+        assertEquals("?PasswdCount=3", ServerSecurity.redactQueryForLog("?PasswdCount=3"))
+        assertEquals("?otpCounts=3", ServerSecurity.redactQueryForLog("?otpCounts=3"))
+        assertEquals("?passSize=3", ServerSecurity.redactQueryForLog("?passSize=3"))
+        assertEquals("?otpLength=6", ServerSecurity.redactQueryForLog("?otpLength=6"))
+        // Kata hitung LAMA tetap tersensor seperti sebelum perbaikan —
+        // itu antrean #2044, sengaja tak diubah di sini.
+        assertEquals("?sessionCount=<redacted>", ServerSecurity.redactQueryForLog("?sessionCount=5"))
+        assertEquals("?pinCount=<redacted>", ServerSecurity.redactQueryForLog("?pinCount=1"))
+    }
+
+    @Test
     fun isStateChangeAllowed_postWajibHeaderKhusus() {
         assertTrue(ServerSecurity.isStateChangeAllowed("GET", "/api/downloads", null))
         assertTrue(ServerSecurity.isStateChangeAllowed("POST", "/api/login", null))
