@@ -79,23 +79,45 @@ class UploadChunkTrackerTest {
     }
 
     @Test
-    fun `seed awalan parsial hanya menanam chunk utuh`() {
-        // tmp 3 MB: chunk 0 utuh (2 MB), chunk 1 baru separuh.
+    fun `seed menolak awalan bila tmp lebih pendek dari offset`() {
+        // Issue #1895: dulu tmp 3 MB menanam chunk 0 (2 MB) walau prefix
+        // yang diklaim (offset 4 MB) tak utuh di disk — dan request itu
+        // pun pasti ditolak "offset beyond EOF". Kini seed hanya bila tmp
+        // berakhir persis di offset; prefix parsial tak ditebak.
         val t = UploadChunkTracker()
         t.reset(4)
         t.seedPrefix(2, 4 * mb, 3 * mb)
-        assertEquals(1, t.receivedCount)
-        assertEquals(2 * mb, t.totalBytes)
+        assertEquals(0, t.receivedCount)
+        assertEquals(0L, t.totalBytes)
     }
 
     @Test
-    fun `seed tidak menebak chunk yang sedang dikirim`() {
-        // tmp 6 MB (chunk 2 pun sudah di disk dari respons yang hilang):
-        // seed tetap berhenti di chunk 0-1; chunk 2 dicatat penulisannya.
+    fun `seed menolak awalan bila tmp lebih panjang dari offset`() {
+        // Issue #1895: dulu tmp 6 MB (chunk 2 pun sudah di disk dari
+        // percobaan lama, mungkin grid chunk berbeda) tetap menanam
+        // chunk 0-1 — byte di luar prefix tak terverifikasi, berkas
+        // campuran lama+baru bisa terbit sebagai sukses. Kini seed hanya
+        // bila tmp berakhir persis di offset.
         val t = UploadChunkTracker()
         t.reset(4)
         t.seedPrefix(2, 4 * mb, 6 * mb)
-        assertEquals(2, t.receivedCount)
+        assertEquals(0, t.receivedCount)
+        assertEquals(0L, t.totalBytes)
+    }
+
+    @Test
+    fun `seed grid lain tak bisa false-complete`() {
+        // Issue #1895: percobaan lama grid 3 MB meninggalkan tmp 6 MB;
+        // sesi baru grid 2 MB mengirim chunk 2-3. Tanpa seed prefix,
+        // chunk 0-1 tak pernah tercatat sehingga finalisasi menolak
+        // walau total byte kebetulan sama dengan panjang tmp.
+        val t = UploadChunkTracker()
+        t.reset(4)
+        t.seedPrefix(2, 4 * mb, 6 * mb)
+        t.record(2, 2 * mb)
+        t.record(3, 1 * mb)
+        assertFalse(t.isComplete(7 * mb))
+        assertEquals(2, t.missingCount())
     }
 
     @Test
@@ -129,7 +151,7 @@ class UploadChunkTrackerTest {
         // melebihi expectedChunks -> ArrayIndexOutOfBoundsException.
         val t = UploadChunkTracker()
         t.reset(3)
-        t.seedPrefix(5, 500, 1000) // chunk 100 byte, tmp 1000 byte
+        t.seedPrefix(5, 500, 500) // chunk 100 byte, tmp berakhir persis di offset
         assertEquals(3, t.receivedCount)
         assertEquals(300L, t.totalBytes)
         t.record(0, 100)

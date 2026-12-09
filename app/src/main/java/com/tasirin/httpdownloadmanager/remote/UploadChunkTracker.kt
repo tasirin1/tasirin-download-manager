@@ -57,10 +57,22 @@ class UploadChunkTracker {
      *  pasti chunk 0..k-1 berukuran penuh. Chunk yang sedang dikirim tak
      *  pernah ditebak (walau byte-nya kebetulan sudah di disk) — ia dicatat
      *  hanya sesudah penulisannya sendiri berhasil. No-op bila tracker
-     *  sudah punya catatan sesi ini. */
+     *  sudah punya catatan sesi ini.
+     *
+     *  Grid wajib terbukti, bukan ditebak (issue #1895): dulu ukuran chunk
+     *  dihitung dari `offset / chunkIdx` lalu prefix ditanam walau tmp
+     *  lebih panjang/pendek dari offset — tmp yang disusun percobaan lain
+     *  (ukuran chunk berbeda, byte di luar prefix) ikut ditandai diterima,
+     *  sehingga berkas campuran byte lama+baru bisa terbit sebagai sukses.
+     *  Kini seed hanya bila tmp BERAKHIR persis di offset chunk ini
+     *  (`tmpLength == offset`): prefix di disk persis chunk 0..k-1 penuh
+     *  menurut grid sesi berjalan, tanpa byte ekstra yang tak terverifikasi.
+     *  Bila tmp lebih panjang/pendek, klien harus mengirim ulang dari
+     *  chunk 0 (yang memotong tmp dan memulai sesi bersih). */
     fun seedPrefix(chunkIdx: Int, offset: Long, tmpLength: Long) {
         if (receivedCount > 0 || chunkIdx <= 0 || offset <= 0L) return
         if (offset % chunkIdx != 0L) return
+        if (tmpLength != offset) return
         val chunkSize = offset / chunkIdx
         if (chunkSize <= 0L) return
         // Dijepit ke expectedChunks (issue #1592): chunkIdx boleh

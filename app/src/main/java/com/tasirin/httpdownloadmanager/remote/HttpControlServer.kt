@@ -2033,10 +2033,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     // Tulis di offset persis: retry potongan sama tidak menggandakan data.
                     // Tolak offset melampaui EOF: seek melewati ujung membuat lubang
                     // sparse berisi nol (file korup) saat ukuran chunk tak seragam.
-                    // Bukti kelengkapan (#1036): samakan sesi, lalu tanam
-                    // awalan pra-restart dari panjang tmp SEBELUM tulis ini.
+                    // Bukti kelengkapan (#1036): samakan sesi di sini; awalan
+                    // pra-restart ditanam SESUDAH validasi offset di bawah
+                    // (issue #1895) — dulu seedPrefix berjalan sebelum cek
+                    // offset, sehingga request yang akhirnya ditolak
+                    // "offset beyond EOF" tetap memutasi tracker tanpa
+                    // rollback. Panjang tmp dibaca dari raf yang sama.
                     tracker.ensureSession(chunks)
-                    if (chunkIdx > 0) tracker.seedPrefix(chunkIdx, offset, tmp.length())
                     RandomAccessFile(tmp, "rw").use { raf ->
                         // Chunk 0 pada tmp yang SUDAH ada = unggahan dimulai
                         // ulang memakai ID sama: potong dulu, sisa ekor
@@ -2050,6 +2053,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                                 JSONObject().put("ok", false).put("error", "invalid offset")
                             ).closeConnection()
                         }
+                        if (chunkIdx > 0) tracker.seedPrefix(chunkIdx, offset, raf.length())
                         raf.seek(offset)
                         copyUploadBody(session, length, RandomAccessOutputStream(raf))
                     }
