@@ -1644,7 +1644,14 @@ class SettingsActivity : AppCompatActivity() {
         val treeId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
         val path = treeId?.let { VolumePaths.treeDocumentIdToPath(it) }
         val fullAccess = hasFullStorageAccess()
-        if (path == null || !ServerSecurity.isUserFolderPathAllowed(path, fullAccess)) {
+        // Issue #1905: pra-saring leksikal — segmen ".." pada tree ID
+        // bisa menipu cek tekstual isUserFolderPathAllowed (segmen
+        // pertama tampak sah padahal kanoniknya keluar dari akar
+        // primer yang sah dan ditolak admission).
+        // Normalisasi leksikal murni string, aman di main thread;
+        // penilaian kanonik penuh (canonicalPath) ada di blok IO di
+        // bawah, sejalan dengan Simpan (normalizeFolderPaths).
+        if (path == null || !ServerSecurity.isUserFolderPathAllowed(VolumePaths.normalizeLexically(path), fullAccess)) {
             Toast.makeText(this, R.string.storage_pick_subfolder, Toast.LENGTH_LONG).show()
             return
         }
@@ -1655,10 +1662,17 @@ class SettingsActivity : AppCompatActivity() {
             // sistem menentukan pesan yang benar. Semua I/O + binder di
             // latar; dialog/setText tetap di main.
             val resolved = withContext(Dispatchers.IO) {
-                val segment = VolumePaths.volumeSegmentOfPath(path)
+                // Issue #1905: kanonik dulu, baru nilai admission —
+                // sama seperti Simpan (normalizeFolderPaths). canonicalPath
+                // bisa melempar untuk folder yang belum terlihat
+                // java.io.File (#1849); fallback leksikal menjaga alur
+                // tawaran izin tetap jalan.
+                val canonical = runCatching { File(path).canonicalPath }.getOrNull()
+                    ?: VolumePaths.normalizeLexically(path)
+                val segment = VolumePaths.volumeSegmentOfPath(canonical)
                 val lookup = segment?.let { resolvePickedVolume(it) }
                 val apiPath = if (lookup?.directory != null && segment != null) {
-                    VolumePaths.relativeOfPath(path)?.let { rel ->
+                    VolumePaths.relativeOfPath(canonical)?.let { rel ->
                         File(lookup.directory, rel).absolutePath
                     }
                 } else {
@@ -1666,8 +1680,12 @@ class SettingsActivity : AppCompatActivity() {
                 }
                 // Jalur final: direktori API bila ada, bila tidak jalur
                 // hasil konversi string (perilaku lama). Admission dinilai
-                // ulang pada jalur final — satu sumber kebenaran.
-                val finalPath = apiPath ?: path
+                // ulang pada jalur final yang sudah dikanonik — satu
+                // sumber kebenaran.
+                val finalPath = (apiPath ?: canonical).let { raw ->
+                    runCatching { File(raw).canonicalPath }.getOrNull()
+                        ?: VolumePaths.normalizeLexically(raw)
+                }
                 val admitted = ServerSecurity.isUserFolderPathAllowed(finalPath, fullAccess)
                 val isDir = admitted &&
                     runCatching { File(finalPath).isDirectory }.getOrDefault(false)

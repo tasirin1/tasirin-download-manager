@@ -74,6 +74,31 @@ object VolumePaths {
     }
 
     /**
+     * Normalisasi leksikal path: selesaikan segmen "." dan ".." tanpa
+     * menyentuh filesystem (issue #1905). Dipakai pemilih folder sebagai
+     * pra-saring di main thread (canonicalPath adalah I/O, jadi hanya
+     * boleh jalan di Dispatchers.IO seperti normalizeFolderPaths) dan
+     * sebagai fallback bila canonicalPath melempar — mis. folder volume
+     * sekunder yang belum terlihat java.io.File tanpa "All files access"
+     * (#1849), supaya alur tawaran izin tetap jalan, bukan gagal toast.
+     * Path absolut: ".." melewati akar dibuang (seperti realpath).
+     * Path relatif dikembalikan apa adanya (pemanggil hanya memakai
+     * path absolut /storage).
+     */
+    fun normalizeLexically(path: String): String {
+        if (!path.startsWith('/')) return path
+        val out = mutableListOf<String>()
+        for (seg in path.split('/')) {
+            when (seg) {
+                "", "." -> Unit
+                ".." -> if (out.isNotEmpty()) out.removeAt(out.size - 1)
+                else -> out.add(seg)
+            }
+        }
+        return "/" + out.joinToString("/")
+    }
+
+    /**
      * Segmen volume ("primary" / "<uuid>") dari path berkas hasil konversi,
      * mis. "/storage/6EC3-C749/Download" -> "6EC3-C749" dan
      * "/storage/emulated/0/Download" -> "primary". null bila bukan path

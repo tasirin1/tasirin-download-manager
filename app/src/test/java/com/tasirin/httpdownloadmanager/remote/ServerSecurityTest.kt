@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.remote
 
+import com.tasirin.httpdownloadmanager.util.VolumePaths
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
@@ -390,6 +391,18 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD/Android/obb"))
         // "android" huruf kecil bukan direktori sistem — bukan target blokir.
         assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/android"))
+    }
+
+    @Test
+    fun isUserFolderPathAllowed_segmenDotDotMenipuCekTekstual_issue1905() {
+        // Cek ini murni tekstual atas parameter bernama canonicalPath:
+        // path mentah ber-".." lolos (segmen pertama Download), padahal
+        // sesudah dikanonik ia keluar dari akar primer yang sah dan
+        // ditolak. Karena itu pemilih WAJIB menormalkan dulu seperti
+        // Simpan (normalizeFolderPaths); tes ini mengunci alasannya.
+        val raw = "/storage/emulated/0/Download/../../Android"
+        assertTrue(ServerSecurity.isUserFolderPathAllowed(raw))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed(VolumePaths.normalizeLexically(raw)))
     }
 
     @Test

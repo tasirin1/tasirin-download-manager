@@ -38,6 +38,39 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `normalizeLexically - segmen dot-dot diselesaikan tanpa I-O (issue #1905)`() {
+        // Skenario issue: tree ID "primary:Download/../../Android" —
+        // segmen pertama tampak sah, kanoniknya keluar dari akar primer
+        // dan ditolak admission (bukan lagi /storage/emulated/0/...).
+        assertEquals(
+            "/storage/emulated/Android",
+            VolumePaths.normalizeLexically("/storage/emulated/0/Download/../../Android")
+        )
+        assertEquals(
+            "/storage/emulated/0/Android",
+            VolumePaths.normalizeLexically("/storage/emulated/0/Download/../Android")
+        )
+        assertEquals(
+            "/storage/emulated/0/Download",
+            VolumePaths.normalizeLexically("/storage/emulated/0/Download/../Download")
+        )
+        assertEquals(
+            "/storage/6EC3-C749/Movies/Action",
+            VolumePaths.normalizeLexically("/storage/6EC3-C749/Movies/./Action")
+        )
+        // Path normal dan garis miring akhir tak berubah isinya.
+        assertEquals(
+            "/storage/emulated/0/Download",
+            VolumePaths.normalizeLexically("/storage/emulated/0/Download")
+        )
+        assertEquals("/storage/emulated/0", VolumePaths.normalizeLexically("/storage/emulated/0/"))
+        assertEquals("/", VolumePaths.normalizeLexically("/"))
+        assertEquals("/", VolumePaths.normalizeLexically("/storage/emulated/0/../../../Download/../.."))
+        // Path relatif bukan urusan pemanggil (hanya absolut /storage).
+        assertEquals("Download/../Android", VolumePaths.normalizeLexically("Download/../Android"))
+    }
+
+    @Test
     fun `treeDocumentIdToPath - ID rusak ditolak`() {
         assertNull(VolumePaths.treeDocumentIdToPath("6EC3-C749"))
         assertNull(VolumePaths.treeDocumentIdToPath(""))
