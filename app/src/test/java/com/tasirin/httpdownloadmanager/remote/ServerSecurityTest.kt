@@ -1576,6 +1576,54 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isSingleFileEscaping_symlinkBerkasTunggalKeLuarRoot() {
+        // Issue #2060: kedua penjaga fallback salin dijaga
+        // file.isDirectory — symlink BERKAS TUNGGAL ke luar root lolos
+        // sampai copyTo yang mengikuti tautan. Vonis baru ini menilai
+        // kanonikal berkas itu sendiri.
+        val rootDir = root()
+        val roots = listOf(rootDir.canonicalPath)
+        val biasa = File(rootDir, "biasa.txt").apply { writeText("x") }
+        assertFalse(ServerSecurity.isSingleFileEscaping(biasa, roots))
+        // Symlink berkas ke target di DALAM root: aman menurut vonis
+        // ini (isinya memang milik root; lapisan NO_FOLLOW di call-site
+        // yang menolak menyalinnya sebagai berkas biasa).
+        java.nio.file.Files.createSymbolicLink(
+            File(rootDir, "link-dalam").toPath(), biasa.toPath()
+        )
+        assertFalse(
+            ServerSecurity.isSingleFileEscaping(File(rootDir, "link-dalam"), roots)
+        )
+        // Symlink berkas ke target di LUAR root: berbahaya.
+        val outside = tmp.newFolder("outside")
+        val rahasia = File(outside, "rahasia.pdf").apply { writeText("rahasia") }
+        java.nio.file.Files.createSymbolicLink(
+            File(rootDir, "link-luar").toPath(), rahasia.toPath()
+        )
+        assertTrue(
+            ServerSecurity.isSingleFileEscaping(File(rootDir, "link-luar"), roots)
+        )
+        // Jebakan awalan nama: root-evil bukan di dalam root.
+        val evil = tmp.newFolder("root-evil")
+        val jebakan = File(evil, "jebakan.txt").apply { writeText("y") }
+        java.nio.file.Files.createSymbolicLink(
+            File(rootDir, "link-jebakan").toPath(), jebakan.toPath()
+        )
+        assertTrue(
+            ServerSecurity.isSingleFileEscaping(File(rootDir, "link-jebakan"), roots)
+        )
+        // Symlink putus ke target di luar root tetap berbahaya
+        // (kanonikalnya tetap di luar root).
+        java.nio.file.Files.createSymbolicLink(
+            File(rootDir, "link-putus").toPath(),
+            File(outside, "tak-ada.txt").toPath()
+        )
+        assertTrue(
+            ServerSecurity.isSingleFileEscaping(File(rootDir, "link-putus"), roots)
+        )
+    }
+
+    @Test
     fun hasEscapingSymlink_symlinkDirektoriKeLuarRoot() {
         val rootDir = root()
         File(rootDir, "sub").mkdirs()

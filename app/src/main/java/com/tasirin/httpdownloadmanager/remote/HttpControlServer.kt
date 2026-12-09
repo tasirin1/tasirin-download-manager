@@ -25,6 +25,7 @@ import com.tasirin.httpdownloadmanager.download.isBlockedRedirectHost
 import com.tasirin.httpdownloadmanager.download.urlHostOf
 import com.tasirin.httpdownloadmanager.util.FileSaver
 import com.tasirin.httpdownloadmanager.util.openClaimedNoFollowOutput
+import com.tasirin.httpdownloadmanager.util.openNewNoFollowOutput
 import com.tasirin.httpdownloadmanager.util.openNoFollowInput
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
 import com.tasirin.httpdownloadmanager.util.FileNames
@@ -4886,13 +4887,46 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     ) {
                         return false
                     }
+                    // Symlink BERKAS TUNGGAL (issue #2060): kedua penjaga
+                    // di atas dijaga file.isDirectory, jadi tak pernah
+                    // berjalan untuk berkas tunggal — symlink berkas ke
+                    // luar root lolos sampai copyTo yang mengikuti tautan.
+                    // Vonis kanonikal berkas itu sendiri, di dalam gate
+                    // yang sama dengan salin di bawah.
+                    if (!file.isDirectory &&
+                        ServerSecurity.isSingleFileEscaping(file, canonicalFsRoots())
+                    ) {
+                        return false
+                    }
                     runCatching {
                         try {
                             if (file.isDirectory) {
                                 file.copyRecursively(target, overwrite = false)
                                 if (!file.deleteRecursively()) throw java.io.IOException("Failed to remove source")
                             } else {
-                                file.copyTo(target, overwrite = false)
+                                // Salin tanpa-follow (issue #2060): copyTo
+                                // membuka sumber lewat FileInputStream yang
+                                // mengikuti symlink — symlink yang ditanam
+                                // di antara vonis di atas dan salin menyalin
+                                // isi target luar root sebagai berkas biasa,
+                                // lalu sumber (tautan) ikut terhapus. Kini
+                                // sumber dibuka atomik lewat openNoFollowInput
+                                // (O_NOFOLLOW: symlink apa pun — termasuk ke
+                                // DALAM root — membuat open gagal ELOOP,
+                                // jadi move lintas volume atas symlink
+                                // memang gagal-tertutup; jalur cepat renameTo
+                                // tetap memindahkan tautannya sendiri) dan
+                                // target dibuat atomik lewat
+                                // openNewNoFollowOutput (O_CREAT|O_EXCL:
+                                // target yang muncul di sela cek tetap
+                                // melempar FileAlreadyExistsException seperti
+                                // copyTo(overwrite = false), jadi catch #177
+                                // di bawah tetap melindunginya).
+                                openNewNoFollowOutput(target).use { dst ->
+                                    openNoFollowInput(file).use { src ->
+                                        src.copyTo(dst, SERVER_IO_BUF)
+                                    }
+                                }
                                 if (!file.delete()) throw java.io.IOException("Failed to remove source")
                             }
                         } catch (e: kotlin.io.FileAlreadyExistsException) {

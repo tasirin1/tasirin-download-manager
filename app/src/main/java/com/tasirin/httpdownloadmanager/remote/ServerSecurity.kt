@@ -557,6 +557,27 @@ object ServerSecurity {
         return false
     }
 
+    /** True bila berkas TUNGGAL [file] lolos dari root yang diizinkan
+     *  (issue #2060): path kanonikalnya — symlink pada komponen akhir
+     *  ikut terurai — berada DI LUAR root. Sengaja TERPISAH dari
+     *  [hasEscapingFileSymlink]: penjaga itu memanggil `listFiles()`
+     *  pada argumennya, jadi berkas tunggal selalu gagal-list dan
+     *  gagal-tertutup (true) untuk SEMUA berkas, termasuk yang sah —
+     *  tak bisa dipakai ulang untuk berkas tunggal. Vonis ini menutup
+     *  celah fallback salin `move`: kedua penjaga lama dijaga
+     *  `file.isDirectory`, jadi symlink berkas tunggal ke luar root
+     *  lolos sampai `copyTo` yang mengikuti tautan. Symlink ke DALAM
+     *  root dinilai aman di sini (isinya memang milik root) — lapisan
+     *  atomik `openNoFollowInput` di call-site tetap menolak
+     *  menyalinnya sebagai berkas biasa. Ketidakmampuan meng-kanonikkan
+     *  dianggap berbahaya (gagal-tertutup), seperti kakaknya. Murni,
+     *  bisa di-unit-test. */
+    fun isSingleFileEscaping(file: File, canonicalRoots: List<String>): Boolean {
+        val canon = runCatching { file.canonicalFile.absolutePath }.getOrNull()
+            ?: return true
+        return !isCanonicalAllowed(canon, canonicalRoots)
+    }
+
     /** Path adalah induk (strict) dari salah satu root? Dipakai untuk listing
      *  browse-only di File Manager: folder di atas root (mis. /storage di atas
      *  /storage/emulated/0/Download) boleh dilihat isinya, tapi aksi tulis

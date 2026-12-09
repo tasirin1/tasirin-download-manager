@@ -2724,6 +2724,50 @@ internal fun openClaimedNoFollowOutput(target: File): OutputStream {
     return FileOutputStream(fd)
 }
 
+/** Buka output stream tulis berkas BARU tanpa mengikuti symlink
+ *  (issue #2060): `open(O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW)` atomik.
+ *  Beda dengan [openClaimedNoFollowOutput] yang menimpa klaim yang
+ *  SUDAH dibuat (`createNewFile` dulu, tanpa `O_CREAT`/`O_EXCL`):
+ *  helper ini membuat targetnya sendiri dan GAGAL bila target sudah
+ *  ada — semantik `copyTo(overwrite = false)` yang digantikannya di
+ *  fallback salin `move`. Tanpa `O_EXCL`, target yang muncul di sela
+ *  cek akan tertimpa lalu dihapus pembersihan catch (pelanggaran
+ *  #177); tanpa `O_NOFOLLOW`, symlink yang ditanam di path target
+ *  membuat tulis mengikuti tautan ke luar folder tujuan. `EEXIST`
+ *  dipetakan ke `kotlin.io.FileAlreadyExistsException` supaya cabang
+ *  catch #177 yang sudah ada di pemanggil tetap mengenalinya dan
+ *  TIDAK menghapus target sah itu. Mode 0644 seperti berkas klaim
+ *  createNewFile. `android.system.Os` tersedia sejak API 21
+ *  (minSdk 23). Murni JVM agar bisa di-unit-test (tanpa Context) —
+ *  tetapi `Os` adalah stub di unit test JVM, jadi pemakaiannya
+ *  dikunci lewat tes call-site (pola #1892). */
+internal fun openNewNoFollowOutput(target: File): OutputStream {
+    val fd = try {
+        android.system.Os.open(
+            target.absolutePath,
+            android.system.OsConstants.O_WRONLY or
+                android.system.OsConstants.O_CREAT or
+                android.system.OsConstants.O_EXCL or
+                android.system.OsConstants.O_NOFOLLOW,
+            420 /* 0644 */
+        )
+    } catch (e: android.system.ErrnoException) {
+        if (e.errno == android.system.OsConstants.EEXIST) {
+            throw kotlin.io.FileAlreadyExistsException(
+                target, null, "Target already exists"
+            )
+        }
+        throw IOException(
+            "Refusing to open ${target.absolutePath} (may be a planted symlink)", e
+        )
+    } catch (e: Exception) {
+        throw IOException(
+            "Refusing to open ${target.absolutePath} (may be a planted symlink)", e
+        )
+    }
+    return FileOutputStream(fd)
+}
+
 /** Buka input stream baca .part TANPA mengikuti symlink (#1945):
  *  `open(O_RDONLY|O_NOFOLLOW)` atomik — symlink yang ditanam pada
  *  komponen akhir membuat open GAGAL (`ELOOP`) secara atomik, alih-alih
