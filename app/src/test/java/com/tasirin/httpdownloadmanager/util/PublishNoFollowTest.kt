@@ -23,7 +23,11 @@ import org.junit.Test
  * Yang dikunci di sini adalah WIRING-nya: semua situs baca `.part` /
  * staging publish harus lewat `openNoFollowInput` (`O_RDONLY|O_NOFOLLOW`
  * atomik, #1945), dan rename same-dir harus dicegat `isPlantedSymlink`
- * sebelum `renameTo`. `Os.open`/`Os.lstat` adalah stub di unit test JVM,
+ * sebelum rename — sejak #2036 rename itu (dan semua rename staging
+ * publish) wajib lewat `renameRegularFile`, yang juga memverifikasi
+ * target SESUDAH rename: penukaran yang menang di antara cek dan
+ * rename tetap tertangkap karena yang dipindah adalah tautan.
+ * `Os.open`/`Os.lstat` adalah stub di unit test JVM,
  * jadi perilaku `open` itu sendiri tidak bisa dieksekusi di sini — yang
  * dijaga adalah posisi dan bentuk pemakaiannya di sumber, mengikuti
  * preseden `ServePartialNoFollowTest` (#1945) dan `StagingNoFollowTest`
@@ -196,10 +200,31 @@ class PublishNoFollowTest {
     fun `publishFileIntoDir menolak rename dot-part symlink ke nama final`() {
         val body = bodyOf(saverStripped(), "fun publishFileIntoDir(")
         val gate = body.indexOf("isPlantedSymlink(partial)")
-        val rename = body.indexOf("partial.renameTo(target)")
+        val rename = body.indexOf("renameRegularFile(partial, target)")
         assertTrue(
             "publishFileIntoDir harus mencegat symlink sebelum rename same-dir",
             gate >= 0 && rename >= 0 && gate < rename
+        )
+        assertEquals(
+            "publishFileIntoDir tak boleh lagi renameTo langsung untuk .part (tautan ikut pindah, #2036)",
+            0, countOccurrences(body, "partial.renameTo(target)")
+        )
+        assertEquals(
+            "publishFileIntoDir harus memindah .part lewat renameRegularFile (#2036)",
+            1, countOccurrences(body, "renameRegularFile(partial, target)")
+        )
+    }
+
+    @Test
+    fun `publishFileIntoDir memindah staging lewat renameRegularFile bukan renameTo langsung`() {
+        val body = bodyOf(saverStripped(), "fun publishFileIntoDir(")
+        assertEquals(
+            "publishFileIntoDir tak boleh lagi renameTo langsung untuk staging (tautan ikut pindah, #2036)",
+            0, countOccurrences(body, "staging.renameTo(target)")
+        )
+        assertEquals(
+            "publishFileIntoDir harus memindah staging lewat renameRegularFile di ketiga situs (#2036)",
+            3, countOccurrences(body, "renameRegularFile(staging, target)")
         )
     }
 
@@ -213,6 +238,19 @@ class PublishNoFollowTest {
         assertEquals(
             "writePlainFileStaged harus membaca staging lewat openNoFollowInput di salinan fallback",
             1, countOccurrences(body, "openNoFollowInput(staging)")
+        )
+    }
+
+    @Test
+    fun `writePlainFileStaged memindah staging lewat renameRegularFile bukan renameTo langsung`() {
+        val body = bodyOf(saverStripped(), "fun writePlainFileStaged(")
+        assertEquals(
+            "writePlainFileStaged tak boleh lagi renameTo langsung untuk staging (tautan ikut pindah, #2036)",
+            0, countOccurrences(body, "staging.renameTo(target)")
+        )
+        assertEquals(
+            "writePlainFileStaged harus memindah staging lewat renameRegularFile (#2036)",
+            1, countOccurrences(body, "renameRegularFile(staging, target)")
         )
     }
 }

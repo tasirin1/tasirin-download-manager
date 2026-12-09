@@ -518,7 +518,12 @@ class FileSaver(context: Context) {
                 throw e
             }
             runCatching { target.delete() }
-            if (!staging.renameTo(target)) {
+            // Terbitkan lewat renameRegularFile (#2036): staging yang
+            // ditukar symlink di antara tulis dan rename tidak boleh
+            // menjadi nama final — helper mencegat sebelum rename dan
+            // memverifikasi target sesudahnya; gagal jatuh ke salinan
+            // jalan terakhir yang membaca lewat openNoFollowInput.
+            if (!renameRegularFile(staging, target)) {
                 try {
                     // Staging dibaca TANPA mengikuti symlink (#1947):
                     // tautan yang ditanam sesudah klaim ditolak (ELOOP).
@@ -1483,7 +1488,11 @@ class FileSaver(context: Context) {
      *  final (pengecualian di jalur tangkap tetap menghapusnya).
      *  Partial yang berupa symlink ditolak (#1947): rename same-dir
      *  dicegat `isPlantedSymlink`, salinan membaca lewat
-     *  `openNoFollowInput` — isi berkas korban tak pernah tersalin. */
+     *  `openNoFollowInput` — isi berkas korban tak pernah tersalin.
+     *  Semua rename publish (.part maupun staging, #2036) lewat
+     *  `renameRegularFile`: penukaran yang menang di antara cek dan
+     *  rename tetap tertangkap lewat verifikasi target sesudah rename,
+     *  lalu pindahan dibatalkan — nama final tak pernah jadi symlink. */
     private fun publishFileIntoDir(partial: File, dir: File, fileName: String): PublishResult {
         // Jalur kanonikal tepercaya (#2006): untuk dir dari
         // preparedWriteDir, absolutePath-nya SUDAH kanonikal saat
@@ -1525,10 +1534,13 @@ class FileSaver(context: Context) {
                 // sehingga berkas final menjadi symlink ke berkas korban.
                 // Tolak di sini (lstat); salinan di bawah pun menolak
                 // lewat openNoFollowInput, jadi publish gagal-tertutup.
+                // (#2036) Rename lewat renameRegularFile: penukaran
+                // yang menang di antara lstat di atas dan rename tetap
+                // tertangkap lewat verifikasi target sesudah rename.
                 if (isPlantedSymlink(partial)) {
                     throw IOException("Refusing to publish ${partial.absolutePath} (may be a planted symlink)")
                 }
-                if (partial.renameTo(target)) {
+                if (renameRegularFile(partial, target)) {
                     completed = true
                 } else {
                     // renameTo menolak menimpa klaim di sebagian
@@ -1552,7 +1564,9 @@ class FileSaver(context: Context) {
                         // klaim/rename (#2006).
                         requireDirStable()
                         target.delete()
-                        if (staging.renameTo(target)) {
+                        // (#2036) Staging yang ditukar symlink di antara
+                        // salin dan rename tidak boleh menjadi nama final.
+                        if (renameRegularFile(staging, target)) {
                             completed = true
                         } else {
                             // Jalan terakhir (lihat KDoc): rename pun
@@ -1582,14 +1596,17 @@ class FileSaver(context: Context) {
                     // selama salin — periksa lagi sebelum hapus
                     // klaim/rename (#2006).
                     requireDirStable()
-                    if (staging.renameTo(target)) {
+                    // (#2036) Lihat cabang same-dir: staging yang ditukar
+                    // symlink di antara salin dan rename tidak boleh
+                    // menjadi nama final.
+                    if (renameRegularFile(staging, target)) {
                         completed = true
                     } else {
                         // Sama seperti cabang satu direktori (issue
                         // #719): hapus klaim kosong lalu rename ulang;
                         // salinan langsung hanya jalan terakhir.
                         target.delete()
-                        if (staging.renameTo(target)) {
+                        if (renameRegularFile(staging, target)) {
                             completed = true
                         } else {
                             // Buka TANPA mengikuti symlink (#1640);
