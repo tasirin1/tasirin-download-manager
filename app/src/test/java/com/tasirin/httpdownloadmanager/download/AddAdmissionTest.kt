@@ -1,0 +1,87 @@
+package com.tasirin.httpdownloadmanager.download
+
+import com.tasirin.httpdownloadmanager.data.DownloadItem
+import com.tasirin.httpdownloadmanager.data.DownloadState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/** Gerbang admission tambah unduhan (issue #1960). */
+class AddAdmissionTest {
+
+    private fun item(id: String, url: String, state: DownloadState) = DownloadItem(
+        id = id,
+        url = url,
+        fileName = id,
+        state = state,
+        bytesDownloaded = 0,
+        totalBytes = 0
+    )
+
+    private val url = "https://example.com/file.mp4"
+
+    @Test
+    fun `url sama yang masih antre ditolak duplikat`() {
+        val items = listOf(item("a", url, DownloadState.PENDING))
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, url))
+    }
+
+    @Test
+    fun `url sama yang sedang diunduh atau dijeda ditolak duplikat`() {
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(listOf(item("a", url, DownloadState.DOWNLOADING)), url)
+        )
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(listOf(item("a", url, DownloadState.PAUSED)), url)
+        )
+    }
+
+    @Test
+    fun `url sama yang sudah selesai atau gagal boleh ditambah lagi`() {
+        assertNull(checkAddAdmission(listOf(item("a", url, DownloadState.COMPLETED)), url))
+        assertNull(checkAddAdmission(listOf(item("a", url, DownloadState.FAILED)), url))
+        assertNull(checkAddAdmission(listOf(item("a", url, DownloadState.CANCELLED)), url))
+    }
+
+    @Test
+    fun `penerus monitor dikecualikan dari dedup pendahulunya`() {
+        val items = listOf(item("lama", url, DownloadState.PENDING))
+        assertNull(checkAddAdmission(items, url, replacesItemId = "lama"))
+    }
+
+    @Test
+    fun `antrean aktif mencapai cap ditolak penuh`() {
+        val items = (0 until MAX_ACTIVE_QUEUE_ITEMS).map {
+            item("id$it", "https://example.com/$it", DownloadState.PENDING)
+        }
+        assertEquals(AddRejection.QUEUE_FULL, checkAddAdmission(items, url))
+    }
+
+    @Test
+    fun `riwayat selesai tidak dihitung ke cap antrean`() {
+        val items = (0 until MAX_ACTIVE_QUEUE_ITEMS).map {
+            item("id$it", "https://example.com/$it", DownloadState.COMPLETED)
+        }
+        assertNull(checkAddAdmission(items, url))
+    }
+
+    @Test
+    fun `duplikat menang atas antrean penuh`() {
+        val items = (0 until MAX_ACTIVE_QUEUE_ITEMS).map {
+            item("id$it", "https://example.com/$it", DownloadState.PENDING)
+        } + item("dup", url, DownloadState.PENDING)
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, url))
+    }
+
+    @Test
+    fun `status antre aktif hanya pending downloading paused`() {
+        assertEquals(true, isActiveQueueState(DownloadState.PENDING))
+        assertEquals(true, isActiveQueueState(DownloadState.DOWNLOADING))
+        assertEquals(true, isActiveQueueState(DownloadState.PAUSED))
+        assertEquals(false, isActiveQueueState(DownloadState.COMPLETED))
+        assertEquals(false, isActiveQueueState(DownloadState.FAILED))
+        assertEquals(false, isActiveQueueState(DownloadState.CANCELLED))
+    }
+}

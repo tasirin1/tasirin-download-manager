@@ -36,6 +36,8 @@
     <string name="weak_storage_warning">Warning: some saved credentials are stored unencrypted. They will be re-encrypted automatically when possible.</string>
     <string name="update_title">Update available</string>
     <string name="invalid_url">URL must not be empty</string>
+    <string name="add_duplicate">This URL is already in the download queue.</string>
+    <string name="add_queue_full">Download queue is full (max 200 downloads).</string>
 
     <string name="retry">Retry</string>
     <string name="pause">Pause</string>

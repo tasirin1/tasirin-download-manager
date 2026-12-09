@@ -18,6 +18,9 @@ import com.tasirin.httpdownloadmanager.App
 import com.tasirin.httpdownloadmanager.util.CrashLog
 import com.tasirin.httpdownloadmanager.data.DownloadItem
 import com.tasirin.httpdownloadmanager.data.DownloadState
+import com.tasirin.httpdownloadmanager.download.AddDownloadResult
+import com.tasirin.httpdownloadmanager.download.AddRejection
+import com.tasirin.httpdownloadmanager.download.MAX_ACTIVE_QUEUE_ITEMS
 import com.tasirin.httpdownloadmanager.download.isBlockedRedirectHost
 import com.tasirin.httpdownloadmanager.download.urlHostOf
 import com.tasirin.httpdownloadmanager.util.FileSaver
@@ -1359,7 +1362,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 JSONObject().put("ok", false).put("error", "Destination folder not allowed")
             ).closeConnection()
         }
-        App.engine.addDownload(
+        // Dedup + cap antrean ditegakkan engine (issue #1960): penolakan
+        // dikembalikan sebagai error beralasan, bukan ok:true palsu —
+        // sebelumnya hasil addDownload diabaikan sehingga klien mengira
+        // URL ganda/antrean penuh berhasil ditambah.
+        val added = App.engine.addDownloadDetailed(
             url = url,
             fileName = params["name"],
             headers = headers,
@@ -1374,7 +1381,21 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // Ditambahkan dari remote (issue #1660): tak ikut auto-open.
             addedViaRemote = true
         )
-        return jsonResponse(JSONObject().put("ok", true))
+        return when (added) {
+            is AddDownloadResult.Added -> jsonResponse(JSONObject().put("ok", true))
+            is AddDownloadResult.Rejected -> jsonResponse(
+                JSONObject().put("ok", false).put(
+                    "error",
+                    when (added.reason) {
+                        AddRejection.DUPLICATE -> "duplicate url already in queue"
+                        AddRejection.QUEUE_FULL ->
+                            "queue is full (max ${MAX_ACTIVE_QUEUE_ITEMS} downloads)"
+                        AddRejection.BLOCKED_HOST -> "loopback or metadata host not allowed"
+                        AddRejection.INVALID_URL -> "only http(s) URLs supported"
+                    }
+                )
+            )
+        }
     }
 
 

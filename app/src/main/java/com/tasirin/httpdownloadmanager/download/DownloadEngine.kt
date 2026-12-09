@@ -557,7 +557,57 @@ class DownloadEngine(appContext: Context) {
         preferredHeight: Int = 0,
         preferredAudioLang: String = "",
         addedViaRemote: Boolean = false
-    ): String {
+    ): String = when (
+        val result = addDownloadDetailed(
+            url = url,
+            fileName = fileName,
+            username = username,
+            password = password,
+            headers = headers,
+            method = method,
+            postBody = postBody,
+            speedLimitKbps = speedLimitKbps,
+            priority = priority,
+            checksum = checksum,
+            destination = destination,
+            folderPath = folderPath,
+            mirrors = mirrors,
+            monitor = monitor,
+            replacesItemId = replacesItemId,
+            preferredHeight = preferredHeight,
+            preferredAudioLang = preferredAudioLang,
+            addedViaRemote = addedViaRemote
+        )
+    ) {
+        is AddDownloadResult.Added -> result.id
+        is AddDownloadResult.Rejected -> ""
+    }
+
+    /** Varian terperinci addDownload (issue #1960): sama seperti
+     *  addDownload, tetapi penolakan membawa alasannya agar endpoint
+     *  remote dan dialog tambah bisa menjawab dengan jelas, bukan
+     *  diam-diam. */
+    @Synchronized
+    fun addDownloadDetailed(
+        url: String,
+        fileName: String?,
+        username: String = "",
+        password: String = "",
+        headers: String = "",
+        method: String = "GET",
+        postBody: String = "",
+        speedLimitKbps: Int = 0,
+        priority: Int = 0,
+        checksum: String = "",
+        destination: String = "",
+        folderPath: String = "",
+        mirrors: List<String> = emptyList(),
+        monitor: Boolean = false,
+        replacesItemId: String = "",
+        preferredHeight: Int = 0,
+        preferredAudioLang: String = "",
+        addedViaRemote: Boolean = false
+    ): AddDownloadResult {
         val cleanUrl = url.trim()
         // Hanya http(s) yang didukung engine; skema lain (file/ftp/…) hanya
         // gagal obscure di openConnection — tolak sejak antre (defense in depth
@@ -566,7 +616,7 @@ class DownloadEngine(appContext: Context) {
             (!cleanUrl.startsWith("http://", ignoreCase = true) &&
                 !cleanUrl.startsWith("https://", ignoreCase = true))
         ) {
-            return ""
+            return AddDownloadResult.Rejected(AddRejection.INVALID_URL)
         }
         // SSRF loopback/metadata (issue #1862): URL awal literal-IP
         // (127.x, 0.0.0.0, 169.254.169.254, bentuk numerik, [::1])
@@ -585,7 +635,7 @@ class DownloadEngine(appContext: Context) {
         // (ClassCastException) saat failover, bukan ditolak di awal.
         if (isBlockedLiteralHost(urlHostOf(cleanUrl))) {
             App.logEvent("DOWNLOAD REJECTED: loopback or metadata host (${urlHostOf(cleanUrl)})")
-            return ""
+            return AddDownloadResult.Rejected(AddRejection.BLOCKED_HOST)
         }
         val safeMirrors = mirrors.filter { isHttpUrl(it) && !isBlockedLiteralHost(urlHostOf(it)) }
         val customName = fileName?.trim().orEmpty()
@@ -595,7 +645,13 @@ class DownloadEngine(appContext: Context) {
         // berjalan bersamaan saling menimpa — satu unduhan hilang
         // dari daftar (pola #274).
         var addedItem: DownloadItem? = null
+        var rejection: AddRejection? = null
         updateTransformed { cur ->
+            // Dedup + cap antrean (issue #1960): dinilai terhadap daftar
+            // terkini di dalam kunci agar dua penambahan bersamaan tak
+            // lolos berdua (pola #274 yang sama dengan nama unik di bawah).
+            rejection = checkAddAdmission(cur, cleanUrl, replacesItemId)
+            if (rejection != null) return@updateTransformed cur
             // Nama dipakai sebagai kunci file partial (.part): dua item bernama
             // sama (mis. fallback timestamp sedetik yang sama) akan menulis file
             // yang sama dan saling merusak. Unikkan saat antre, dinilai
@@ -635,12 +691,26 @@ class DownloadEngine(appContext: Context) {
             addedItem = newItem
             ArrayList<DownloadItem>(cur.size + 1).apply { add(newItem); addAll(cur) }
         }
-        val item = addedItem ?: return ""
+        // Penolakan dicatat di log agar terlihat, bukan hilang diam-diam.
+        val reason = rejection
+        if (reason != null) {
+            val why = when (reason) {
+                AddRejection.DUPLICATE -> "duplicate URL already in queue"
+                AddRejection.QUEUE_FULL -> "queue full (max $MAX_ACTIVE_QUEUE_ITEMS active downloads)"
+                else -> "rejected"
+            }
+            App.logEvent("DOWNLOAD REJECTED: $why ($cleanUrl)")
+            return AddDownloadResult.Rejected(reason)
+        }
+        // Tanpa penolakan, transform di atas selalu menambah item; bila
+        // ini tercapai berarti invarian internal rusak — jangan
+        // mengembalikan sukses palsu.
+        val item = checkNotNull(addedItem) { "addDownload: item not added without rejection" }
         flushSave()
         val host = runCatching { URL(cleanUrl).host }.getOrDefault("")
         App.logEvent("DOWNLOAD ADDED: ${item.fileName} (${host.ifEmpty { "custom URL" }})")
         attemptStart(item.id)
-        return item.id
+        return AddDownloadResult.Added(item.id)
     }
 
     fun pause(id: String): Boolean {
@@ -5770,6 +5840,15 @@ class DownloadEngine(appContext: Context) {
 /** Jam monotonik untuk interval (throttle/watchdog/progres): jam dinding bisa
  *  melompat (NTP/ubah jam manual) dan membuat throttle macet berjam-jam atau
  *  watchdog salah vonis stall. Fallback ke currentTimeMillis di JVM unit test. */
+/** Hasil penambahan unduhan (issue #1960): pemanggil yang butuh alasan
+ *  penolakan (endpoint remote, dialog tambah) memakai varian terperinci
+ *  ini; `addDownload` lama tetap ada sebagai pembungkus yang mengembalikan
+ *  id atau "" agar pemanggil lama tak berubah. */
+sealed class AddDownloadResult {
+    data class Added(val id: String) : AddDownloadResult()
+    data class Rejected(val reason: AddRejection) : AddDownloadResult()
+}
+
 /** Ujung Content-Range respons segmen valid: tak dikirim (null) atau tidak
  *  melebihi ujung yang diminta. Murni agar bisa di-unit-test. */
 internal fun isSegmentEndAllowed(returnedEnd: Long?, requestedEnd: Long): Boolean =

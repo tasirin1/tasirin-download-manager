@@ -22,6 +22,8 @@ import android.view.MenuItem
 import java.util.Locale
 import android.view.View
 import androidx.core.view.isVisible
+import com.tasirin.httpdownloadmanager.download.AddDownloadResult
+import com.tasirin.httpdownloadmanager.download.AddRejection
 import com.tasirin.httpdownloadmanager.download.DownloadService
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -935,6 +937,27 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         fun parseMirrors(): List<String> =
             extractUrls(mirrorInput.text?.toString()?.trim().orEmpty())
 
+        // Penolakan admission dari dialog ini (issue #1960): dihitung
+        // di sini agar submitDownload bisa memberi tahu pengguna dengan
+        // Toast, bukan menutup dialog diam-diam saat URL-nya duplikat
+        // atau antrean sudah penuh.
+        var duplicateRejected = 0
+        var queueFullRejected = 0
+
+        /** Catat hasil addDownloadDetailed: sukses mengembalikan id,
+         *  penolakan dihitung menurut alasannya. */
+        fun noteResult(result: AddDownloadResult): String = when (result) {
+            is AddDownloadResult.Added -> result.id
+            is AddDownloadResult.Rejected -> {
+                when (result.reason) {
+                    AddRejection.DUPLICATE -> duplicateRejected++
+                    AddRejection.QUEUE_FULL -> queueFullRejected++
+                    else -> Unit
+                }
+                ""
+            }
+        }
+
         fun addYoutubeWithHeight(
             urls: List<String>,
             height: Int,
@@ -948,17 +971,19 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             mirrors: List<String>
         ) {
             urls.forEachIndexed { index, url ->
-                App.engine.addDownload(
-                    url = url,
-                    fileName = if (index == 0) name else null,
-                    username = username,
-                    password = password,
-                    headers = headers,
-                    speedLimitKbps = perSpeed,
-                    priority = priority,
-                    checksum = if (index == 0) checksum else "",
-                    mirrors = if (index == 0) mirrors else emptyList(),
-                    preferredHeight = height
+                noteResult(
+                    App.engine.addDownloadDetailed(
+                        url = url,
+                        fileName = if (index == 0) name else null,
+                        username = username,
+                        password = password,
+                        headers = headers,
+                        speedLimitKbps = perSpeed,
+                        priority = priority,
+                        checksum = if (index == 0) checksum else "",
+                        mirrors = if (index == 0) mirrors else emptyList(),
+                        preferredHeight = height
+                    )
                 )
             }
         }
@@ -975,16 +1000,18 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             mirrors: List<String>
         ) {
             urls.forEachIndexed { index, url ->
-                App.engine.addDownload(
-                    url = url,
-                    fileName = if (index == 0) name else null,
-                    username = username,
-                    password = password,
-                    headers = headers,
-                    speedLimitKbps = perSpeed,
-                    priority = priority,
-                    checksum = if (index == 0) checksum else "",
-                    mirrors = if (index == 0) mirrors else emptyList()
+                noteResult(
+                    App.engine.addDownloadDetailed(
+                        url = url,
+                        fileName = if (index == 0) name else null,
+                        username = username,
+                        password = password,
+                        headers = headers,
+                        speedLimitKbps = perSpeed,
+                        priority = priority,
+                        checksum = if (index == 0) checksum else "",
+                        mirrors = if (index == 0) mirrors else emptyList()
+                    )
                 )
             }
         }
@@ -1237,35 +1264,47 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 socialPhotoOptions.forEachIndexed { idx, opt ->
                     val mergedHeaders =
                         SocialMediaExtractor.mergeCookiesIntoHeaders(headers, opt.cookies)
-                    App.engine.addDownload(
-                        url = opt.directUrl,
-                        fileName = opt.fileName,
-                        username = username,
-                        password = password,
-                        headers = mergedHeaders,
-                        speedLimitKbps = perSpeed,
-                        priority = priority,
-                        checksum = if (idx == 0) checksum else "",
-                        mirrors = if (idx == 0) parseMirrors() else emptyList()
+                    noteResult(
+                        App.engine.addDownloadDetailed(
+                            url = opt.directUrl,
+                            fileName = opt.fileName,
+                            username = username,
+                            password = password,
+                            headers = mergedHeaders,
+                            speedLimitKbps = perSpeed,
+                            priority = priority,
+                            checksum = if (idx == 0) checksum else "",
+                            mirrors = if (idx == 0) parseMirrors() else emptyList()
+                        )
                     )
                 }
             } else if (selectedOption != null) {
                 val mergedHeaders = SocialMediaExtractor.mergeCookiesIntoHeaders(
                     headers, selectedOption.cookies
                 )
-                App.engine.addDownload(
-                    url = selectedOption.directUrl,
-                    fileName = selectedOption.fileName ?: name,
-                    username = username,
-                    password = password,
-                    headers = mergedHeaders,
-                    speedLimitKbps = perSpeed,
-                    priority = priority,
-                    checksum = checksum,
-                    mirrors = parseMirrors()
+                noteResult(
+                    App.engine.addDownloadDetailed(
+                        url = selectedOption.directUrl,
+                        fileName = selectedOption.fileName ?: name,
+                        username = username,
+                        password = password,
+                        headers = mergedHeaders,
+                        speedLimitKbps = perSpeed,
+                        priority = priority,
+                        checksum = checksum,
+                        mirrors = parseMirrors()
+                    )
                 )
             } else {
                 addAll(urls, name, username, password, headers, perSpeed, priority, checksum, parseMirrors())
+            }
+            // Penolakan admission diberitahukan sebelum dialog tertutup
+            // (issue #1960): antrean penuh mengalahkan duplikat bila
+            // keduanya terjadi dalam satu submit batch.
+            if (queueFullRejected > 0) {
+                Toast.makeText(this, R.string.add_queue_full, Toast.LENGTH_LONG).show()
+            } else if (duplicateRejected > 0) {
+                Toast.makeText(this, R.string.add_duplicate, Toast.LENGTH_LONG).show()
             }
             dialog.dismiss()
         }
