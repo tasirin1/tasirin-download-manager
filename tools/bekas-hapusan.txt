@@ -69,3 +69,4 @@ shouldBlockEmptySave
 normalizePinHash
 isPublishStagingName
 referenceFsStamp
+newServerSessionSecret

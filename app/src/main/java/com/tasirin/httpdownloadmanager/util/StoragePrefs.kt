@@ -285,7 +285,10 @@ object StoragePrefs {
         // yang mati di antara keduanya meninggalkan pasangan
         // setengah-jadi: PIN baru tersimpan tapi sesi lama tetap valid,
         // atau sebaliknya. Satu transaksi commit menjamin keduanya
-        // mendarat bersama atau tak satu pun.
+        // mendarat bersama atau tak satu pun. Secret parsial ikut
+        // dirotasi di transaksi yang sama (issue #1889): token stream
+        // parsial dan token verifikasi upload 24 jam yang diterbitkan
+        // sebelum ganti PIN harus mati bersama sesi lama.
         // Editor eksplisit + @Synchronized (issue #1762): fungsi ini
         // kini memegang monitor yang sama dengan
         // rotateServerSessionSecret agar balapan ganti-PIN vs
@@ -295,12 +298,15 @@ object StoragePrefs {
         // sehingga kegagalan tulis (mis. disk penuh) sebelumnya
         // meninggalkan cache berisi secret baru padahal disk masih
         // secret lama, divergen tanpa jejak.
-        val newSecret = newServerSessionSecret()
+        val newSecret = newRandomSecret()
+        val newPartialSecret = newRandomSecret()
         val editor = prefs(context).edit()
         editor.putString(KEY_SERVER_PIN, hash)
         editor.putString(KEY_SERVER_SESSION_SECRET, newSecret)
+        editor.putString(KEY_PARTIAL_STREAM_SECRET, newPartialSecret)
         if (editor.commit()) {
             sessionSecretCache = newSecret
+            partialSecretCache = newPartialSecret
         }
     }
 
@@ -358,10 +364,9 @@ object StoragePrefs {
 
     /** Cache in-memory secret stream parsial (issue #1456), pola yang
      *  sama dengan sessionSecretCache di bawah. Aman di-cache karena
-     *  KEY_PARTIAL_STREAM_SECRET ditulis TEPAT SATU KALI — di dalam
-     *  fungsi ini sendiri, hanya saat belum ada — dan tidak pernah
-     *  dirotasi (terverifikasi grep: tak ada penulis lain); jadi nilai
-     *  tak berubah seumur proses dan cache tak bisa basi. */
+     *  SEMUA penulisan lewat fungsi ini sendiri (tulis pertama, hanya
+     *  saat belum ada) atau rotatePartialStreamSecret (issue #1889) —
+     *  keduanya memperbarui cache; jadi nilai tak bisa basi. */
     @Volatile private var partialSecretCache: String? = null
 
     /** Secret acak untuk tanda tangan URL stream parsial; tidak memakai nama package. */
@@ -379,10 +384,12 @@ object StoragePrefs {
             Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
         )
         // Penulisan pertama sinkron (issue #1571): secret ini harus
-        // persis satu kali seumur instalasi — apply() asinkron yang
-        // hilang karena proses mati cepat akan membuat secret
-        // tergenerasi ulang dan semua URL stream parsial bertanda
-        // tangan lama mati. Cabang ini hanya berjalan sekali.
+        // mendarat sebelum URL stream parsial pertama diterbitkan —
+        // apply() asinkron yang hilang karena proses mati cepat akan
+        // membuat secret tergenerasi ulang dan semua URL stream parsial
+        // bertanda tangan lama mati. Cabang ini hanya berjalan sekali
+        // (sesudahnya nilai sudah tersimpan; rotasi lewat
+        // rotatePartialStreamSecret, issue #1889).
         prefs(context).edit(commit = true) { putString(KEY_PARTIAL_STREAM_SECRET, value) }
         partialSecretCache = value
         return value
@@ -394,9 +401,10 @@ object StoragePrefs {
      *  cache — tak ada basi. */
     @Volatile private var sessionSecretCache: String? = null
 
-    /** Bangkitkan nilai secret sesi baru (acak 32 byte) TANPA menulis:
-     *  dipakai setServerPin agar rotasi + tulis PIN bisa satu commit. */
-    private fun newServerSessionSecret(): String {
+    /** Bangkitkan nilai secret acak baru (32 byte) TANPA menulis:
+     *  dipakai setServerPin agar rotasi + tulis PIN bisa satu commit,
+     *  dan rotatePartialStreamSecret. */
+    private fun newRandomSecret(): String {
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
         return Base64.encodeToString(
@@ -420,13 +428,28 @@ object StoragePrefs {
 
     @Synchronized
     fun rotateServerSessionSecret(context: Context): String {
-        val value = newServerSessionSecret()
+        val value = newRandomSecret()
         // Tulis sinkron (issue #1677): rotasi ini membatalkan semua sesi
         // remote (logout / ganti PIN) — apply() asinkron yang hilang
         // karena proses mati cepat membuat sesi lama tetap valid padahal
         // pengguna sudah logout/ganti PIN. Frekuensi panggilnya rendah.
         prefs(context).edit(commit = true) { putString(KEY_SERVER_SESSION_SECRET, value) }
         sessionSecretCache = value
+        return value
+    }
+
+    /** Rotasi secret stream parsial (issue #1889): logout / ganti PIN
+     *  harus mematikan token stream parsial (TTL 10 menit) dan token
+     *  verifikasi upload 24 jam yang memakai secret yang sama —
+     *  keputusan pemilik, konsisten dengan #1860 yang merotasi shared
+     *  session secret saat logout di semua mode. Tulis sinkron seperti
+     *  rotateServerSessionSecret (issue #1677) agar rotasi tak hilang
+     *  bila proses mati cepat sesudah logout. */
+    @Synchronized
+    fun rotatePartialStreamSecret(context: Context): String {
+        val value = newRandomSecret()
+        prefs(context).edit(commit = true) { putString(KEY_PARTIAL_STREAM_SECRET, value) }
+        partialSecretCache = value
         return value
     }
 

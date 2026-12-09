@@ -19,8 +19,10 @@ import org.junit.Test
  * `StoragePrefs` butuh Context sehingga jalur ini tak bisa diuji unit
  * tanpa Robolectric (yang tidak dipakai repo ini) — yang dijaga di sini,
  * mengikuti preseden `GatePlacementTest`, adalah POSISI dan BENTUK
- * tulisnya di sumber: bila seseorang mengembalikan `apply()` di ketiga
- * fungsi keamanan ini, tes ini merah.
+ * tulisnya di sumber: bila seseorang mengembalikan `apply()` di keempat
+ * fungsi keamanan ini, tes ini merah. Issue #1889 menambah
+ * `rotatePartialStreamSecret` (rotasi secret parsial saat logout/ganti
+ * PIN) dan mengunci kabelnya di `logout()` + `setServerPin`.
  */
 class StoragePrefsCommitTest {
 
@@ -35,7 +37,9 @@ class StoragePrefsCommitTest {
         return found!!.readText()
     }
 
-    /** Buang komentar + literal string/char: komentar di ketiga fungsi
+    private fun httpServerSource(): String = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt")?.readText() ?: error("HttpControlServer.kt tidak ditemukan")
+
+    /** Buang komentar + literal string/char: komentar di keempat fungsi
      *  menyebut "apply()" dan "commit" sehingga hitungan mentah bohong. */
     private fun stripNonCode(src: String): String {
         val out = StringBuilder(src.length)
@@ -170,7 +174,7 @@ class StoragePrefsCommitTest {
         assertTrue("putString secret harus sebelum commit", secretAt in 0 until commitAt)
         assertTrue(
             "rotasi secret harus dibangkitkan di fungsi ini (satu transaksi)",
-            body.contains("newServerSessionSecret()")
+            body.contains("newRandomSecret()")
         )
         // Cache sesi hanya diperbarui bila commit() berhasil (issue
         // #1762): penugasan cache wajib berada di dalam if (commit()).
@@ -214,5 +218,38 @@ class StoragePrefsCommitTest {
             body.indexOf("putString(KEY_PARTIAL_STREAM_SECRET") >
                 body.indexOf("edit(commit = true)")
         )
+    }
+
+    @Test
+    fun `rotatePartialStreamSecret - rotasi commit sinkron`() {
+        val src = stripNonCode(prefsSource())
+        assertSingleCommitNoApply(src, "fun rotatePartialStreamSecret(")
+        val body = bodyOf(src, "fun rotatePartialStreamSecret(")
+        assertTrue(
+            "secret parsial baru harus ditulis di transaksi commit",
+            body.indexOf("putString(KEY_PARTIAL_STREAM_SECRET") >
+                body.indexOf("edit(commit = true)")
+        )
+    }
+
+    @Test
+    fun `setServerPin - ganti PIN ikut merotasi secret parsial`() {
+        val src = stripNonCode(prefsSource())
+        val body = bodyOf(src, "fun setServerPin(")
+        val commitAt = body.indexOf(".commit()")
+        val partialAt = body.indexOf("putString(KEY_PARTIAL_STREAM_SECRET")
+        assertTrue("putString secret parsial harus sebelum commit", partialAt in 0 until commitAt)
+        assertTrue(
+            "penugasan partialSecretCache harus sesudah commit",
+            body.indexOf("partialSecretCache = newPartialSecret") > commitAt
+        )
+    }
+
+    @Test
+    fun `logout - logout merotasi secret parsial`() {
+        val src = stripNonCode(httpServerSource())
+        val body = bodyOf(src, "fun logout(")
+        assertTrue("logout harus merotasi secret sesi", body.contains("rotateServerSessionSecret(context)"))
+        assertTrue("logout harus merotasi secret parsial (issue #1889)", body.contains("rotatePartialStreamSecret(context)"))
     }
 }

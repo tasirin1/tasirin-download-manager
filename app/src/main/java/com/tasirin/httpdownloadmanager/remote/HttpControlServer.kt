@@ -947,6 +947,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val readOnly = StoragePrefs.isServerReadOnly(context)
         appendLog(if (readOnly) "LOGOUT (read-only)" else "LOGOUT")
         StoragePrefs.rotateServerSessionSecret(context)
+        // Secret stream parsial ikut dirotasi (issue #1889): token
+        // stream parsial (TTL 10 menit) dan token verifikasi upload
+        // 24 jam memakai secret ini, jadi tanpa rotasi keduanya tetap
+        // valid kriptografis sesudah logout — konsisten dengan #1860.
+        StoragePrefs.rotatePartialStreamSecret(context)
         synchronized(sessionSecretLock) { cachedSessionSecret = null }
         // Stream SSE yang sudah terbuka ikut ditutup segera (dulu hanya
         // jalur read-only, issue #1742): rotasi di atas juga mencabutnya
