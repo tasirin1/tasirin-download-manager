@@ -393,6 +393,31 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isUserFolderPathAllowed_akarVolumeDenganAksesPenuh() {
+        // Akar volume utuh: hanya bila akses penuh (issue #1886).
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0", true))
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD", true))
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/6EC3-C749", true))
+        // Tanpa akses penuh, gerbang lama tetap berlaku (fail-closed).
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0", false))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD", false))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD"))
+        // Subtree Android tetap ditolak walau akses penuh.
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/Android", true))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/Android/data", true))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD/Android", true))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD/Android/obb", true))
+        // Bukan akar volume: tetap ditolak walau akses penuh.
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage", true))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated", true))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/", true))
+        // Subfolder biasa tetap lolos dengan akses penuh.
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/Download", true))
+        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD/Movies", true))
+    }
+
+    @Test
     fun isPathAllowed_diDalamRoot_true() {
         val r = root()
         val child = File(r, "sub/file.txt")

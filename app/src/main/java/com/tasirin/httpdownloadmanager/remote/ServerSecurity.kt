@@ -426,16 +426,29 @@ object ServerSecurity {
      *  `/storage/emulated/0/<nama>/...` atau
      *  `/storage/<volume>/<nama>/...` dengan `<nama>` satu segmen
      *  bukan `Android`. Ditolak: `/`, `/data`, `/storage`,
-     *  `/storage/emulated`, `/storage/emulated/0` dan
-     *  `/storage/<volume>` (akar volume utuh — padanan full-access,
-     *  yang punya gerbang izin sistemnya sendiri), serta subtree
-     *  `Android/` (data privat aplikasi lain). Dipanggil dari
+     *  `/storage/emulated`, serta subtree `Android/` (data privat
+     *  aplikasi lain). PENGECUALIAN (issue #1886, keputusan pemilik):
+     *  akar volume utuh (`/storage/emulated/0` dan
+     *  `/storage/<volume>`) BOLEH menjadi root bila [fullAccess]
+     *  true — izin sistem full-access itulah gerbangnya; tanpa itu
+     *  akar volume tetap ditolak (fail-closed). Dipanggil dari
      *  `normalizeFolderPaths` SEBELUM `mkdirs`, supaya salah ketik
      *  tak menciptakan direktori sembarang. Murni agar bisa
      *  di-unit-test. */
-    fun isUserFolderPathAllowed(canonicalPath: String): Boolean {
+    fun isUserFolderPathAllowed(canonicalPath: String, fullAccess: Boolean = false): Boolean {
         val p = canonicalPath.trim()
         if (p.isEmpty()) return false
+        // Akar volume utuh (issue #1886): hanya bila akses penuh.
+        if (fullAccess) {
+            if (p == "/storage/emulated/0") return true
+            if (p.startsWith("/storage/")) {
+                val parts = p.removePrefix("/storage/").split('/')
+                if (parts.size == 1) {
+                    val volume = parts[0]
+                    return volume.isNotEmpty() && volume != "emulated"
+                }
+            }
+        }
         // Akar volume primer: wajib satu segmen nama di bawahnya.
         val primary = "/storage/emulated/0/"
         if (p.startsWith(primary)) {

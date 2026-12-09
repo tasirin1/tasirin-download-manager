@@ -64,6 +64,22 @@ object Permissions {
     fun needsAllFilesAccess(context: Context): Boolean =
         Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()
 
+    /** Apakah akses penuh berlaku untuk [sdk] ini (issue #1886):
+     *  API 30+ = izin sistem MANAGE_EXTERNAL_STORAGE; API <30 (tanpa
+     *  izin itu) = pref `fs_full_access`. `!needsAllFilesAccess()`
+     *  saja SALAH di API <30 karena selalu true — pref wajib dibaca
+     *  di sana. `needsAccess` diteruskan sudah dihitung pemanggil
+     *  (aman di semua API karena short-circuit di dalamnya); jangan
+     *  panggil `Environment.isExternalStorageManager()` di sini
+     *  karena metodenya baru ada di API 30. Murni agar bisa
+     *  di-unit-test. */
+    internal fun hasFullAccessForSdk(
+        sdk: Int,
+        needsAccess: Boolean,
+        fsFullAccessPref: Boolean
+    ): Boolean =
+        if (sdk >= 30) !needsAccess else fsFullAccessPref
+
     /** Sinkronkan "Full access to main storage" dengan izin sistem: bila user baru
      *  saja menekan Enable lalu benar-benar memberi izin "All files access", aktifkan
      *  `fs_full_access` otomatis. Dipanggil di onResume MainActivity & SettingsActivity.

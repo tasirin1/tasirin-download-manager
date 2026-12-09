@@ -598,6 +598,17 @@ class SettingsActivity : AppCompatActivity() {
         return raws
     }
 
+    /** Akses penuh penyimpanan (issue #1886): API 30+ = izin sistem
+     *  MANAGE_EXTERNAL_STORAGE; API <30 (tanpa izin itu, mis. STB
+     *  Android 6) = pref `fs_full_access` (saklar "Full access to
+     *  main storage"). */
+    private fun hasFullStorageAccess(): Boolean =
+        Permissions.hasFullAccessForSdk(
+            Build.VERSION.SDK_INT,
+            Permissions.needsAllFilesAccess(this),
+            StoragePrefs.isFsFullAccessEnabled(this)
+        )
+
     /** Apakah path mentah menunjuk volume sekunder (/storage/<uuid>/...):
      *  volume inilah yang tak terlihat java.io.File tanpa "All files
      *  access" di Android 11+ (issue #1849). Primer (/storage/emulated/...)
@@ -615,12 +626,16 @@ class SettingsActivity : AppCompatActivity() {
      *  kegagalannya berarti tak sah, bukan crash. Batas admission
      *  (issue #1655) dicek SEBELUM mkdirs, supaya salah ketik tak
      *  menciptakan direktori sembarang di disk. */
-    private fun normalizeFolderPaths(raws: List<String>, createMissing: Boolean): List<String>? {
+    private fun normalizeFolderPaths(
+        raws: List<String>,
+        createMissing: Boolean,
+        fullAccess: Boolean = false
+    ): List<String>? {
         val paths = mutableListOf<String>()
         for (path in raws) {
             val normalized = runCatching { java.io.File(path).canonicalPath }.getOrNull()
             if (normalized.isNullOrEmpty()) return null
-            if (!ServerSecurity.isUserFolderPathAllowed(normalized)) return null
+            if (!ServerSecurity.isUserFolderPathAllowed(normalized, fullAccess)) return null
             val dir = java.io.File(normalized)
             if (!dir.isDirectory && !(createMissing && dir.mkdirs())) return null
             paths.add(normalized)
@@ -1583,7 +1598,8 @@ class SettingsActivity : AppCompatActivity() {
         if (uri == null || input == null) return
         val treeId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
         val path = treeId?.let { VolumePaths.treeDocumentIdToPath(it) }
-        if (path == null || !ServerSecurity.isUserFolderPathAllowed(path)) {
+        val fullAccess = hasFullStorageAccess()
+        if (path == null || !ServerSecurity.isUserFolderPathAllowed(path, fullAccess)) {
             Toast.makeText(this, R.string.storage_pick_subfolder, Toast.LENGTH_LONG).show()
             return
         }
@@ -1607,7 +1623,7 @@ class SettingsActivity : AppCompatActivity() {
                 // hasil konversi string (perilaku lama). Admission dinilai
                 // ulang pada jalur final — satu sumber kebenaran.
                 val finalPath = apiPath ?: path
-                val admitted = ServerSecurity.isUserFolderPathAllowed(finalPath)
+                val admitted = ServerSecurity.isUserFolderPathAllowed(finalPath, fullAccess)
                 val isDir = admitted &&
                     runCatching { File(finalPath).isDirectory }.getOrDefault(false)
                 val mountVisible = lookup?.directory?.let { dir ->
@@ -1735,8 +1751,9 @@ class SettingsActivity : AppCompatActivity() {
             val galleryRaws = folderInputValues(R.id.gallery_folders_container)
             var extraInvalid = false
             var galleryInvalid = false
+            val fullAccess = hasFullStorageAccess()
             withContext(Dispatchers.IO) {
-                val extra = normalizeFolderPaths(extraRaws, createMissing = true)
+                val extra = normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess)
                 if (extra == null) extraInvalid = true
                 // Penjaga nilai-sama sekelas #1100 (issue #1118):
                 // apply() menserialisasi seluruh berkas prefs, jadi
@@ -1744,7 +1761,7 @@ class SettingsActivity : AppCompatActivity() {
                 else if (extra != StoragePrefs.getExtraFolders(this@SettingsActivity)) {
                     StoragePrefs.setExtraFolders(this@SettingsActivity, extra)
                 }
-                val gallery = normalizeFolderPaths(galleryRaws, createMissing = false)
+                val gallery = normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess)
                 if (gallery == null) galleryInvalid = true
                 else if (gallery != StoragePrefs.getGalleryFolders(this@SettingsActivity)) {
                     StoragePrefs.setGalleryFolders(this@SettingsActivity, gallery)
@@ -2088,8 +2105,9 @@ class SettingsActivity : AppCompatActivity() {
     private suspend fun applyStoragePathRaw(raw: String) {
         if (!storagePathEdited) return
         if (raw.isEmpty()) return
+        val fullAccess = hasFullStorageAccess()
         val normalized = withContext(Dispatchers.IO) {
-            normalizeFolderPaths(listOf(raw), createMissing = true)?.firstOrNull()
+            normalizeFolderPaths(listOf(raw), createMissing = true, fullAccess = fullAccess)?.firstOrNull()
         }
         if (normalized == null) {
             // #1849: sama seperti Simpan — path utama di volume sekunder

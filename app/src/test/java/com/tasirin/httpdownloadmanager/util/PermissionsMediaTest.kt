@@ -2,7 +2,9 @@ package com.tasirin.httpdownloadmanager.util
 
 import android.Manifest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Issue #1690: galeri sepenuhnya bergantung ke All-files-access karena
@@ -50,5 +52,26 @@ class PermissionsMediaTest {
     fun `di bawah 29 tak ada izin baca media`() {
         assertNull(Permissions.mediaReadPermissionForSdk(28))
         assertNull(Permissions.mediaReadPermissionForSdk(23))
+    }
+
+    @Test
+    fun `akses penuh api 30 ke atas ditentukan izin sistem`() {
+        // Izin sistem ada -> penuh, pref tak relevan.
+        assertTrue(Permissions.hasFullAccessForSdk(30, needsAccess = false, fsFullAccessPref = false))
+        assertTrue(Permissions.hasFullAccessForSdk(33, needsAccess = false, fsFullAccessPref = false))
+        assertTrue(Permissions.hasFullAccessForSdk(36, needsAccess = false, fsFullAccessPref = true))
+        // Izin sistem belum ada -> tidak penuh walau pref menyala (pref basi).
+        assertFalse(Permissions.hasFullAccessForSdk(30, needsAccess = true, fsFullAccessPref = true))
+        assertFalse(Permissions.hasFullAccessForSdk(30, needsAccess = true, fsFullAccessPref = false))
+    }
+
+    @Test
+    fun `akses penuh di bawah 30 ditentukan pref`() {
+        // API 23 (STB): pref menyala -> penuh; pref mati -> tidak penuh.
+        assertTrue(Permissions.hasFullAccessForSdk(23, needsAccess = false, fsFullAccessPref = true))
+        assertFalse(Permissions.hasFullAccessForSdk(23, needsAccess = false, fsFullAccessPref = false))
+        // Jebakan: !needsAccess saja selalu true di API <30 — bukan definisi.
+        assertFalse(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = false))
+        assertTrue(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = true))
     }
 }
