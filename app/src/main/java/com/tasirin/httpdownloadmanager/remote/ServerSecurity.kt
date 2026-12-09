@@ -595,9 +595,27 @@ object ServerSecurity {
      *  root dinilai aman di sini (isinya memang milik root) — lapisan
      *  atomik `openNoFollowInput` di call-site tetap menolak
      *  menyalinnya sebagai berkas biasa. Ketidakmampuan meng-kanonikkan
-     *  dianggap berbahaya (gagal-tertutup), seperti kakaknya. Murni,
-     *  bisa di-unit-test. */
+     *  dianggap berbahaya (gagal-tertutup), seperti kakaknya. SYMLINK
+     *  PUTUS (issue #2060, susulan): `canonicalFile` JVM TIDAK
+     *  mengurai symlink yang targetnya tak ada — ia mengembalikan
+     *  path tautan itu sendiri (di dalam root), jadi vonis kanonikal
+     *  salah "aman" walau targetnya di luar root (terbukti CI: hanya
+     *  asersi symlink putus yang gagal, empat asersi lain lolos).
+     *  Karena itu berkas yang tak `exists()` — `exists()` mengikuti
+     *  tautan, jadi false tepat untuk tautan putus maupun berkas yang
+     *  memang tak ada — dinilai berbahaya sebelum kanonikasi: target
+     *  yang tak bisa diverifikasi gagal-tertutup. Symlink putus ke
+     *  DALAM root ikut ditolak; bukan pelemahan — salin fallback di
+     *  call-site toh membuka sumber lewat O_NOFOLLOW, jadi move atas
+     *  symlink apa pun memang gagal-tertutup di sana. Sengaja TIDAK
+     *  membaca target lewat `Files.readSymbolicLink`: repo memakai
+     *  varian desugar tanpa nio, jadi API itu (API 26) lolos lint
+     *  NewApi dan crash di bawah API 26; `Os.readlink` pun tak bisa
+     *  dipakai di sini karena `Os` adalah stub di unit test JVM.
+     *  Murni, bisa di-unit-test. */
     fun isSingleFileEscaping(file: File, canonicalRoots: List<String>): Boolean {
+        // Tautan putus / berkas tak ada: target tak terverifikasi.
+        if (!file.exists()) return true
         val canon = runCatching { file.canonicalFile.absolutePath }.getOrNull()
             ?: return true
         return !isCanonicalAllowed(canon, canonicalRoots)
