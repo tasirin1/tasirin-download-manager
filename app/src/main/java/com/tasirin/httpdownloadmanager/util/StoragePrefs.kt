@@ -90,6 +90,10 @@ object StoragePrefs {
     private const val KEY_PARTIAL_STREAM_SECRET = "partial_stream_secret"
     private const val KEY_SERVER_SESSION_SECRET = "server_session_secret"
     private const val KEY_USER_AGENT = "user_agent"
+    /** Batas panjang User-Agent kustom (issue #1973): tanpa cap, UA
+     *  sepanjang apa pun tersimpan mentah ke prefs dan dipakai sebagai
+     *  header request — prefs membengkak, header bisa ditolak server. */
+    const val MAX_USER_AGENT_LENGTH = 512
     private const val KEY_GALLERY_FOLDERS = "gallery_folders"
 
     // Cache set section collapsed: getStringSet mengembalikan salinan baru
@@ -655,9 +659,13 @@ object StoragePrefs {
 
     fun getUserAgent(context: Context): String =
         prefs(context).safeString(KEY_USER_AGENT, "").orEmpty()
+            // Nilai warisan yang tersimpan sebelum cap (issue #1973)
+            // ikut dipangkas saat dibaca, supaya engine tak pernah
+            // memakai header lebih dari batas walau belum disimpan ulang.
+            .take(MAX_USER_AGENT_LENGTH)
 
     fun setUserAgent(context: Context, value: String) {
-        prefs(context).edit { putString(KEY_USER_AGENT, value) }
+        prefs(context).edit { putString(KEY_USER_AGENT, value.take(MAX_USER_AGENT_LENGTH)) }
     }
 
     /** Folder yang disertakan di galeri (path absolut, e.g. "/storage/emulated/0/DCIM/Camera").
