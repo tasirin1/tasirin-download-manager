@@ -447,10 +447,19 @@ RULES = [
         # penilai yang sama atas argumennya. `shell=` bernilai truthy
         # di luar string tetap menembak, begitu pula unpack `**`
         # yang asli — termasuk bila string glob mendahuluinya di
-        # baris yang sama. Sisa batas yang diakui: baris yang
-        # seluruhnya literal string (mis. contoh kode di dalam
-        # string) masih bisa tertuduh — span cocoknya berawal di
-        # dalam string sehingga penilai tak melihat pembukanya.
+        # baris yang sama. Sisa residu #1996 DITUTUP (issue #2048):
+        # baris yang seluruhnya literal string (mis. contoh kode di
+        # dalam string/docstring) dulu masih tertuduh — span cocoknya
+        # berawal di dalam string sehingga penilai tak melihat
+        # pembukanya. Kini lintasan per baris hanya memakai cocok
+        # yang berawal di kode (awal cocok di dalam string/komentar
+        # dilewati lewat mask baris terblanko, offset 1:1) dan
+        # lintasan multi-baris memakai penilai Python yang sama
+        # untuk berkas .py — jadi `x = "subprocess.run(cmd,
+        # **opts)"`, `'''...'''`, isi docstring, dan
+        # `val s = "eval(userInput)"` bersih, sementara panggilan
+        # asli (termasuk di interpolasi f-string dan sesudah string
+        # di baris yang sama) tetap menembak.
         # Gaya impor buta (issue #2019): `from subprocess import
         # run` + `run(cmd, shell=True)` dan `import subprocess as
         # sp` + `sp.run(cmd, shell=True)` dulu lolos total karena
@@ -1347,7 +1356,7 @@ _SHELL_UNPACK_RE = re.compile(r"\*\*\s*(?:[A-Za-z_]|{)")
 
 def _blanko_literal_python(teks: str) -> str:
     """Salinan [teks] dengan isi literal string Python dan komentar `#`
-    diblanko jadi spasi (issue #2025, residu #1996).
+    diblanko jadi spasi (issue #2025, residu #1996; issue #2048).
 
     Dipakai menilai temuan shell_true: cabang `**` polanya menuduh
     `**` di dalam argumen string (mis. glob `"**/*.kt"`) karena
@@ -1360,46 +1369,140 @@ def _blanko_literal_python(teks: str) -> str:
     dinilai per baris) dikenali; apostrof tanpa penutup di baris yang
     sama (mis. `don't` di komentar) dibiarkan sebagai kode. Tanda
     kutip pembuka/penutup dipertahankan agar offset tetap 1:1.
+    Newline dipertahankan (tak diblanko) dan string satu baris yang
+    tak tertutup hanya diblanko sampai akhir barisnya — tanpa itu
+    penilai ini tak aman dipakai atas teks utuh: string tak tertutup
+    dulu memblanko sampai akhir teks (sisa berkas ikut buta) dan
+    newline di dalam string rangkap-tiga tak tertutup ikut hilang
+    sehingga nomor baris sesudahnya bergeser (issue #2048).
+    Interpolasi f-string `{...}` adalah KODE, bukan isi string:
+    isinya tidak diblanko (hanya literal bersarang di dalamnya yang
+    ikut diblanko, rekursif), supaya `f"{subprocess.run(cmd,
+    shell=True)}"` tetap menembak sementara `f"contoh
+    subprocess.run(cmd, **opts)"` bersih (issue #2048). `{{`/`}}`
+    adalah kurung literal dan tetap diblanko sebagai isi; string
+    mentah (`r`) tak mengenal escape.
     """
     keluar = list(teks)
     n = len(teks)
+
+    def blanko(i: int, j: int) -> None:
+        for k in range(i, j):
+            if keluar[k] != "\n":
+                keluar[k] = " "
+
+    def akhir_baris(i: int) -> int:
+        akhir = teks.find("\n", i)
+        return n if akhir < 0 else akhir
+
+    def pindai_string(i: int) -> int:
+        # i di pembuka string (" atau '); kembalikan posisi sesudah
+        # penutup (atau akhir baris / akhir teks bila tak tertutup).
+        # Prefiks dibaca mundur (f/fr/rf, r, b, u): hanya sah bila
+        # bukan ekor nama lain (`xf"..."` bukan f-string).
+        j = i - 1
+        while j >= 0 and teks[j] in "rRbBfFuU":
+            j -= 1
+        awalan = teks[j + 1 : i].lower()
+        sah_awalan = bool(awalan) and (
+            j < 0
+            or teks[j]
+            not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_."
+        )
+        f_string = sah_awalan and "f" in awalan
+        mentah = sah_awalan and "r" in awalan
+        kutip = teks[i]
+        rangkap = teks.startswith(kutip * 3, i)
+        lebar_buka = 3 if rangkap else 1
+        segmen_awal = i + lebar_buka
+        j = segmen_awal
+        tutup = None
+        while j < n:
+            char = teks[j]
+            if not mentah and char == "\\":
+                j += 2
+                continue
+            if rangkap:
+                if teks.startswith(kutip * 3, j):
+                    tutup = j
+                    break
+                if f_string and char == "{" and not teks.startswith("{{", j):
+                    blanko(segmen_awal, j)
+                    j = pindai_interpolasi(j)
+                    segmen_awal = j
+                    continue
+                j += 1
+                continue
+            if char == kutip:
+                tutup = j
+                break
+            if char == "\n":
+                break
+            if f_string and char == "{" and not teks.startswith("{{", j):
+                blanko(segmen_awal, j)
+                j = pindai_interpolasi(j)
+                segmen_awal = j
+                continue
+            j += 1
+        if tutup is not None:
+            blanko(segmen_awal, tutup)
+            return tutup + lebar_buka
+        if rangkap:
+            blanko(segmen_awal, n)
+            return n
+        akhir = akhir_baris(segmen_awal)
+        blanko(segmen_awal, akhir)
+        return akhir
+
+    def pindai_interpolasi(i: int) -> int:
+        # i di '{' pembuka interpolasi f-string; kembalikan posisi
+        # sesudah '}' penyeimbang. Isi adalah KODE: hanya literal
+        # string/komentar di dalamnya yang diblanko (rekursif).
+        # Kurung pembuka/penutup diblanko sebagai pembatas; `{`
+        # bersarang (mis. di spesifikasi format) menaikkan kedalaman.
+        blanko(i, i + 1)
+        kedalaman = 1
+        j = i + 1
+        while j < n:
+            char = teks[j]
+            if char == "#":
+                # Komentar di dalam interpolasi (sah sejak Python
+                # 3.12): blanko sampai akhir baris, lalu lanjut
+                # memindai interpolasi di baris berikut.
+                akhir = akhir_baris(j)
+                blanko(j, akhir)
+                j = akhir
+                continue
+            if char == "\\":
+                j += 2
+                continue
+            if char in "\"'":
+                j = pindai_string(j)
+                continue
+            if char == "{":
+                kedalaman += 1
+                j += 1
+                continue
+            if char == "}":
+                kedalaman -= 1
+                if kedalaman == 0:
+                    blanko(j, j + 1)
+                    return j + 1
+                j += 1
+                continue
+            j += 1
+        return n
+
     i = 0
     while i < n:
         char = teks[i]
         if char == "#":
-            akhir = teks.find("\n", i)
-            akhir = n if akhir < 0 else akhir
-            for k in range(i, akhir):
-                keluar[k] = " "
+            akhir = akhir_baris(i)
+            blanko(i, akhir)
             i = akhir
             continue
         if char in "\"'":
-            kutip = char
-            rangkap = teks.startswith(kutip * 3, i)
-            lebar_buka = 3 if rangkap else 1
-            isi_awal = i + lebar_buka
-            j = isi_awal
-            tutup = None
-            while j < n:
-                if teks[j] == "\\":
-                    j += 2
-                    continue
-                if rangkap:
-                    if teks.startswith(kutip * 3, j):
-                        tutup = j
-                        break
-                    j += 1
-                    continue
-                if teks[j] == kutip:
-                    tutup = j
-                    break
-                if teks[j] == "\n":
-                    break
-                j += 1
-            isi_akhir = tutup if tutup is not None else n
-            for k in range(isi_awal, isi_akhir):
-                keluar[k] = " "
-            i = (tutup + lebar_buka) if tutup is not None else n
+            i = pindai_string(i)
             continue
         i += 1
     return "".join(keluar)
@@ -1591,6 +1694,23 @@ def scan_text(
     findings: list[dict[str, object]] = []
     seen: set[tuple[Path, int, str]] = set()
 
+    # Teks terblanko (issue #2048, sisa residu #1996): salinan teks
+    # utuh dengan isi literal string/komentar jadi spasi, offset
+    # tetap 1:1. Dipakai lintasan per baris untuk aturan shell_true
+    # di bawah dan lintasan multi-baris sesudahnya. Penilai Python
+    # dipakai untuk berkas .py — ia mengenal string kutip-tunggal
+    # dan komentar `#` yang tak dikenal blank_literals, serta
+    # interpolasi f-string `{...}` yang adalah kode; blank_literals
+    # dipakai untuk Kotlin/Java. Tanpa ini, baris yang seluruhnya
+    # literal string (contoh kode di dalam string/docstring) tetap
+    # tertuduh karena pola dicocokkan pada teks mentah.
+    teks_utuh = "\n".join(lines)
+    if language == "python":
+        teks_terblanko = _blanko_literal_python(teks_utuh)
+    else:
+        teks_terblanko = blank_literals(teks_utuh)
+    baris_terblanko = teks_terblanko.split("\n") if lines else []
+
     for index, line in enumerate(lines):
         previous = lines[index - 1] if index else None
         # Konvensi umum (seperti eslint-disable-next-line): marker
@@ -1604,6 +1724,33 @@ def scan_text(
                 continue
             if rule.skip_in_strings and _in_string(line, match.start()):
                 continue
+            # Sisa residu #1996 (issue #2048): baris yang seluruhnya
+            # literal string — span cocok berawal di dalam string
+            # sehingga _cocok_shell_true_semu di bawah tak melihat
+            # pembukanya (contoh: `x = "subprocess.run(cmd,
+            # **opts)"`, `'''subprocess.run(cmd, **opts)'''`, isi
+            # docstring, dan `val s = "eval(userInput)"`). Dipakai
+            # cocok pertama yang berawal di KODE: posisi berawal di
+            # string/komentar bila baris terblanko berisi spasi di
+            # sana sementara baris asli bukan spasi — cocok di
+            # dalam string dilewati, panggilan asli sesudah string
+            # di baris yang sama tetap dipakai. (Cocok ulang atas
+            # baris terblanko saja TIDAK cukup: cabang ProcessBuilder
+            # justru menuntut isi string literal `"sh"`/`"bash"` —
+            # blanking menghapus pemicunya dan membutakan deteksi
+            # itu; di sini yang diperiksa hanya awal cocoknya.)
+            if rule.rule_id == "shell_true":
+                cocok_kode = None
+                baris_kode = baris_terblanko[index]
+                for calon in pattern.finditer(line):
+                    awal = calon.start()
+                    if baris_kode[awal] == " " and line[awal] != " ":
+                        continue
+                    cocok_kode = calon
+                    break
+                if cocok_kode is None:
+                    continue
+                match = cocok_kode
             # Residu #1996 (issue #2025): cabang `**` aturan shell_true
             # menuduh `**` di dalam literal string/komentar pada
             # lintasan per baris — lintasan multi-baris tak kena karena
@@ -1669,12 +1816,17 @@ def scan_text(
     # Alternatif pola tetap terpisah tegas menurut karakter pertama
     # (kurung buka vs bukan kurung) agar backtracking tetap linear.
     # Lintasan ini berjalan pada salinan yang isi literal string/char-nya
-    # sudah diblanko (blank_literals, issue #254): kurung/titik-koma di
-    # dalam string tidak lagi memutus atau memanjangkan rentang, dengan
-    # offset yang tetap 1:1 terhadap teks asli.
+    # sudah diblanko (issue #254): kurung/titik-koma di dalam string
+    # tidak lagi memutus atau memanjangkan rentang, dengan offset yang
+    # tetap 1:1 terhadap teks asli. Salinannya adalah teks_terblanko
+    # yang dihitung sebelum lintasan per baris di atas — untuk berkas
+    # .py memakai _blanko_literal_python (issue #2048: blank_literals
+    # tak membblanko string kutip-tunggal, jadi `x =
+    # 'subprocess.run(cmd, shell=True)'` dulu menembak lewat sini
+    # walau lintasan per baris sudah diperbaiki).
     # Temuan dipetakan ke baris awal match dan didedupe terhadap hasil
     # per baris lewat `seen`.
-    full = blank_literals("\n".join(lines))
+    full = teks_terblanko
     # Peta pola multi-baris dari cache kompilasi (issue #1315); untuk
     # aturan kustom (bukan RULES) dikompilasi di tempat seperti dulu.
     long_by_id = {}
@@ -2550,6 +2702,11 @@ def run_self_test() -> int:
                 "val e = conn.inputStream.readAllBytes()",
                 "val f = Files.readAllBytes(path)",
                 "val ok2 = conn.inputStream.readNBytes(4096)",
+                # Baris yang seluruhnya literal string (issue
+                # #2048, sisa residu #1996): contoh pemakaian eval
+                # di dalam string Kotlin dulu ikut tertuduh
+                # shell_true — kini wajib bersih.
+                'val s = "eval(userInput)"',
             ],
             "extra_wrapped.kt": [
                 # Bentuk terbungkus baris (issue #1779): nilai dibungkus
@@ -2642,6 +2799,24 @@ def run_self_test() -> int:
                 "subprocess.run(cmd)  # komentar **opts",
                 'subprocess.run(["echo", "**"], shell=True)',  # audit-ignore: shell_true
                 'subprocess.run(["**"], **opts)',  # audit-ignore: shell_true
+                # Baris yang seluruhnya literal string (issue
+                # #2048, sisa residu #1996): contoh kode di dalam
+                # string (kutip ganda, tunggal, rangkap-tiga) dan
+                # isi docstring multi-baris (baris 41-43) dulu ikut
+                # tertuduh — kini wajib bersih semua. Baris 44-45
+                # wajib tetap menembak: panggilan asli sesudah
+                # string di baris yang sama, dan panggilan di dalam
+                # interpolasi f-string (itu KODE, bukan isi string);
+                # baris 46 (f-string tanpa interpolasi) wajib bersih.
+                'x = "subprocess.run(cmd, **opts)"',
+                "x = 'subprocess.run(cmd, **opts)'",
+                "'''subprocess.run(cmd, **opts)'''",
+                'doc = """',
+                "subprocess.run(cmd, **opts)",
+                '"""',
+                'x = "subprocess.run(cmd, **opts)"; subprocess.run(cmd, shell=True)',  # audit-ignore: shell_true
+                'x = f"jalankan {subprocess.run(cmd, shell=True)}"',  # audit-ignore: shell_true
+                'x = f"contoh subprocess.run(cmd, **opts)"',
             ],
             "extra_shell_alias.py": [
                 # Gaya impor buta (issue #2019): `from subprocess
@@ -2907,11 +3082,15 @@ def run_self_test() -> int:
     # Glob/string `**` (issue #2025): baris 36-37 extra.py
     # (shell=True asli dan unpack `**opts` asli yang didahului
     # string glob) wajib ikut menembak.
+    # Baris yang seluruhnya literal string (issue #2048): baris
+    # 44-45 extra.py (panggilan asli sesudah string di baris yang
+    # sama, dan panggilan di dalam interpolasi f-string) wajib
+    # ikut menembak.
     shell_os_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra.py"
-    } == {1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 15, 16, 17, 19, 20, 21, 22, 26, 27, 28, 36, 37}
+    } == {1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 15, 16, 17, 19, 20, 21, 22, 26, 27, 28, 36, 37, 44, 45}
     # Nilai falsy (issue #1814): baris 8-10 extra.py (nol, False,
     # string kosong) TIDAK boleh menembak shell_true; baris 14
     # (0x0, issue #1831) juga falsy dan ikut bersih; baris 18
@@ -2939,11 +3118,17 @@ def run_self_test() -> int:
     # baris 31-35 extra.py (glob `"**/*.kt"`, `"**"` kutip ganda
     # maupun tunggal, `shell=False` + `"**"`, `**` di komentar `#`)
     # juga TIDAK boleh menembak shell_true.
+    # Baris yang seluruhnya literal string (issue #2048, sisa
+    # residu #1996): baris 38-43 extra.py (contoh kode di dalam
+    # string kutip ganda/tunggal/rangkap-tiga dan isi docstring
+    # multi-baris) dan baris 46 (f-string tanpa interpolasi),
+    # serta baris 21 extra.kt (`eval` di dalam string Kotlin),
+    # juga TIDAK boleh menembak shell_true.
     shell_fp_clean = not any(
         item["rule_id"] == "shell_true"
         and (
-            (item["path"] == "extra.py" and int(item["line"]) in (23, 24, 25, 29, 30, 31, 32, 33, 34, 35))
-            or (item["path"] == "extra.kt" and int(item["line"]) == 17)
+            (item["path"] == "extra.py" and int(item["line"]) in (23, 24, 25, 29, 30, 31, 32, 33, 34, 35, 38, 39, 40, 41, 42, 43, 46))
+            or (item["path"] == "extra.kt" and int(item["line"]) in (17, 21))
         )
         for item in findings
     )
