@@ -6,7 +6,6 @@ import com.tasirin.httpdownloadmanager.data.DownloadState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -53,7 +52,7 @@ class LimitPriorityUnknownIdTest {
     fun `id dikenal - limit dan prioritas berubah`() {
         val items = listOf(item("a", speed = 0, priority = 0), item("b", speed = 100, priority = -1))
         val updated = applyLimitAndPriority(items, "b", 512, 1)
-            ?: fail("id dikenal harus ketemu")
+            ?: error("id dikenal harus ketemu")
         // Hanya item target yang berubah; item lain dan daftar asal utuh.
         assertEquals(0, updated[0].speedLimitKbps)
         assertEquals(0, updated[0].priority)
@@ -69,7 +68,7 @@ class LimitPriorityUnknownIdTest {
         // sama persis; cerminnya di sini juga tak boleh null — menulis
         // balik nilai yang sama tetap "ditemukan", bukan no-op tak dikenal.
         val updated = applyLimitAndPriority(listOf(item("a", speed = 512, priority = 1)), "a", 512, 1)
-            ?: fail("id dikenal harus ketemu")
+            ?: error("id dikenal harus ketemu")
         assertEquals(512, updated[0].speedLimitKbps)
         assertEquals(1, updated[0].priority)
     }
