@@ -145,7 +145,7 @@ class FullAccessServeRevalidationTest {
         assertTrue(body.contains("fsRootsCacheTtlMs"))
         assertTrue(body.contains("elapsedRealtime()"))
         assertTrue(server.contains("private val fsRootsCacheTtlMs = 5_000L"))
-        assertTrue(server.contains("\n        cachedFsRootsBuiltAtMs = 0L"))
+        assertTrue(server.contains("\n            cachedFsRootsBuiltAtMs = 0L"))
     }
 
     @Test
