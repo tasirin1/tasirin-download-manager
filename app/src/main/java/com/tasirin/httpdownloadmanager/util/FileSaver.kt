@@ -18,6 +18,7 @@ import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.io.BufferedOutputStream
 import java.io.FilterOutputStream
 import java.io.OutputStream
@@ -91,6 +92,13 @@ class FileSaver(context: Context) {
             publicDownloadDir = publicDownloadDirPath()
         ) ?: return downloadDir
         val destDir = File(destPath)
+        // Folder tujuan yang komponen akhirnya symlink (#1921): folder
+        // itu sendiri sudah diganti tautan ke luar — seluruh tulis .part
+        // akan mendarat di ujung tautan. Jatuh ke internal (unduhan
+        // tetap jalan; publish di garis finis tetap penentu tujuan
+        // akhir). lstat hanya menilai komponen akhir: tautan OS di
+        // komponen induk (mis. /storage/emulated/0) tak terpengaruh.
+        if (isPlantedSymlink(destDir)) return downloadDir
         if (create) {
             if (!destDir.isDirectory) runCatching { destDir.mkdirs() }
             if (!destDir.isDirectory || !destDir.canWrite()) return downloadDir
@@ -2448,6 +2456,89 @@ internal fun openClaimedNoFollowOutput(target: File): OutputStream {
         )
     }
     return FileOutputStream(fd)
+}
+
+/** Benarkah [file] itu sendiri symlink (#1921): `lstat` menilai
+ *  komponen akhir TANPA mengikuti tautan — `isFile`/`length()`/
+ *  `canonicalFile` semuanya mengikuti symlink sehingga tak bisa
+ *  membedakannya. Gagal apa pun (termasuk belum ada = ENOENT)
+ *  berarti bukan symlink: berkas yang belum ada tak bisa ditanam.
+ *  `Os.lstat` tersedia sejak API 21 (minSdk 23). Murni JVM agar
+ *  bisa di-unit-test — tetapi `Os` adalah stub di unit test JVM,
+ *  jadi pemakaiannya dikunci lewat tes call-site (pola #1892). */
+internal fun isPlantedSymlink(file: File): Boolean {
+    return try {
+        val st = android.system.Os.lstat(file.absolutePath)
+        android.system.OsConstants.S_ISLNK(st.st_mode)
+    } catch (e: Exception) {
+        false
+    }
+}
+
+/** Buka output stream tulis .part TANPA mengikuti symlink (#1921):
+ *  `open(O_WRONLY|O_CREAT|O_NOFOLLOW)` + `O_APPEND` bila [append],
+ *  `O_TRUNC` bila bukan — semantik persis `FileOutputStream(file,
+ *  append)` yang digantikannya, ditambah penolakan atomik: symlink
+ *  yang ditanam pada komponen akhir membuat open GAGAL (`ELOOP`)
+ *  alih-alih menulis mengikuti tautan ke luar folder tujuan, dan
+ *  tak ada jendela cek-lalu-buka. Tanpa `O_EXCL` karena .part resume
+ *  memang sudah ada (pola openClaimedNoFollowOutput #1892). Mode
+ *  0644 seperti berkas klaim createNewFile. `android.system.Os`
+ *  tersedia sejak API 21 (minSdk 23). Murni JVM agar bisa
+ *  di-unit-test (tanpa Context). */
+internal fun openPartNoFollowOutput(target: File, append: Boolean): OutputStream {
+    val flags = android.system.OsConstants.O_WRONLY or
+        android.system.OsConstants.O_CREAT or
+        android.system.OsConstants.O_NOFOLLOW or
+        if (append) android.system.OsConstants.O_APPEND else android.system.OsConstants.O_TRUNC
+    val fd = try {
+        android.system.Os.open(target.absolutePath, flags, 420 /* 0644 */)
+    } catch (e: Exception) {
+        throw IOException(
+            "Refusing to open ${target.absolutePath} (may be a planted symlink)", e
+        )
+    }
+    return FileOutputStream(fd)
+}
+
+/** Buka RandomAccessFile tulis .part TANPA mengikuti symlink (#1921):
+ *  `RandomAccessFile` tak punya padanan `O_NOFOLLOW`, jadi penjaganya
+ *  dua lapis — `lstat` dulu (tolak bila tautan), lalu sesudah buka
+ *  verifikasi fd yang dibuka (`fstat`) masih menunjuk berkas yang
+ *  sama dengan `lstat` segar di path itu (perangkat+inode sama dan
+ *  bukan symlink). Tanpa lapis kedua, symlink yang ditanam di antara
+ *  cek dan buka tetap diikuti: pangkas/isi mengikuti target.
+ *  Verifikasi dilakukan SEBELUM tulis apa pun, dan tulis berikutnya
+ *  lewat fd yang sudah terbuka (tautan yang ditanam sesudahnya tak
+ *  berpengaruh), jadi penolakan tak meninggalkan byte di target.
+ *  `Os.lstat`/`fstat` tersedia sejak API 21 (minSdk 23). Murni JVM
+ *  agar bisa di-unit-test (tanpa Context). */
+internal fun openNoFollowRandomAccess(target: File): RandomAccessFile {
+    if (isPlantedSymlink(target)) {
+        throw IOException(
+            "Refusing to open ${target.absolutePath} (may be a planted symlink)"
+        )
+    }
+    val raf = RandomAccessFile(target, "rw")
+    try {
+        val opened = android.system.Os.fstat(raf.fd)
+        val current = android.system.Os.lstat(target.absolutePath)
+        val sameFile = opened.st_dev == current.st_dev && opened.st_ino == current.st_ino
+        if (!sameFile || android.system.OsConstants.S_ISLNK(current.st_mode)) {
+            throw IOException(
+                "Refusing to open ${target.absolutePath} (may be a planted symlink)"
+            )
+        }
+    } catch (e: IOException) {
+        runCatching { raf.close() }
+        throw e
+    } catch (e: Exception) {
+        runCatching { raf.close() }
+        throw IOException(
+            "Refusing to open ${target.absolutePath} (may be a planted symlink)", e
+        )
+    }
+    return raf
 }
 
 /** Folder yang menampung .part unduhan menurut representasi tujuannya

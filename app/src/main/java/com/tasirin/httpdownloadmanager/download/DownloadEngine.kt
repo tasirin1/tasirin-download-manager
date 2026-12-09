@@ -19,6 +19,9 @@ import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.FileSaver
 import com.tasirin.httpdownloadmanager.util.Formats
 import com.tasirin.httpdownloadmanager.util.Hex
+import com.tasirin.httpdownloadmanager.util.isPlantedSymlink
+import com.tasirin.httpdownloadmanager.util.openNoFollowRandomAccess
+import com.tasirin.httpdownloadmanager.util.openPartNoFollowOutput
 import com.tasirin.httpdownloadmanager.util.MimeTypes
 import com.tasirin.httpdownloadmanager.util.StorageCleanup
 import com.tasirin.httpdownloadmanager.util.NotificationHelper
@@ -46,7 +49,6 @@ import kotlin.random.Random
 import kotlin.coroutines.coroutineContext
 import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -1725,11 +1727,20 @@ class DownloadEngine(appContext: Context) {
      *  rename — keduanya wajib memakai vonis yang sama (resumeAction),
      *  kalau tidak byte yatim di tujuan lolos tanpa terlihat. */
     private fun alignPartialToRecord(partialFile: File, downloaded: Long): Long {
+        // .part ditanam sebagai symlink (#1921): hapus TAUTANNYA saja
+        // (delete() pada symlink tak menyentuh target) lalu mulai dari
+        // nol — tanpa ini length() di bawah membaca panjang target dan
+        // pangkas mengikuti tautan. Cek di sini menutup kedua pemanggil
+        // (prepareResumeOffset + runSingle).
+        if (isPlantedSymlink(partialFile)) {
+            runCatching { partialFile.delete() }
+            return 0
+        }
         var aligned = downloaded
         when (resumeAction(downloaded, partialFile.length())) {
             ResumeAction.TRUNCATE_TO_RECORD -> {
                 val truncated = runCatching {
-                    RandomAccessFile(partialFile, "rw").use { it.setLength(aligned) }
+                    openNoFollowRandomAccess(partialFile).use { it.setLength(aligned) }
                     true
                 }.getOrDefault(false)
                 if (!truncated) {
@@ -3431,7 +3442,11 @@ class DownloadEngine(appContext: Context) {
                 }
             }
             val byteCap = (freeAtStart - MIN_FREE_BYTES).coerceAtLeast(0)
-            BufferedOutputStream(FileOutputStream(target, append), BUFFER_SIZE).use { out ->
+            // Temp adaptif tinggal di dir internal aplikasi (paparan
+            // lebih rendah: hanya proses ini/root yang bisa menanam
+            // symlink di sana), tetapi bukaan yang sama tetap dipakai
+            // — satu baris, tanpa perilaku khusus (#1921).
+            BufferedOutputStream(openPartNoFollowOutput(target, append), BUFFER_SIZE).use { out ->
                 val input = conn.inputStream
                 try {
                     // bytes = posisi berkas (resume menghitung byte lama);
@@ -4080,7 +4095,11 @@ class DownloadEngine(appContext: Context) {
                     "${Formats.bytes(downloaded)} discarded"
             )
             downloaded = 0
-            partialFile.writeBytes(ByteArray(0))
+            // Kosongkan TANPA mengikuti symlink (#1921): writeBytes
+            // polos memotong TARGET tautan jadi 0 byte. Buka
+            // O_TRUNC|O_NOFOLLOW lalu tutup — penolakan atomik bila
+            // .part ternyata tautan.
+            openPartNoFollowOutput(partialFile, false).use { }
             // throttle.reset(downloaded) di bawah memakai nilai 0 ini,
             // jadi baseline batas kecepatan ikut benar setelah fallback.
         }
@@ -4102,7 +4121,9 @@ class DownloadEngine(appContext: Context) {
 
         throttle.reset(downloaded)
         val input = conn.inputStream
-        val output = BufferedOutputStream(FileOutputStream(partialFile, true), BUFFER_SIZE)
+        // Tulis TANPA mengikuti symlink (#1921): FileOutputStream polos
+        // menempelkan byte ke TARGET tautan. O_APPEND|O_NOFOLLOW atomik.
+        val output = BufferedOutputStream(openPartNoFollowOutput(partialFile, true), BUFFER_SIZE)
         val buffer = ByteArray(BUFFER_SIZE)
         var lastNotify = 0L
         var iters = 0
@@ -4276,13 +4297,19 @@ class DownloadEngine(appContext: Context) {
             if (owner != null) saver.partialFile(owner, fileName, segment)
             else saver.partialFile(fileName, segment)
         val unified = partFile()
+        // .part tunggal ditanam sebagai symlink (#1921): hapus TAUTANNYA
+        // saja (target tak tersentuh) lalu lanjut seperti berkas hilang
+        // — cabang di bawah menol-kan catatan progres karena byte lama
+        // memang tak ada, dan pra-alokasi membuatnya ulang. Tanpa ini
+        // RAF di bawah mengikuti tautan.
+        if (isPlantedSymlink(unified)) runCatching { unified.delete() }
         val segTotal = segments.maxOfOrNull { it.end }?.let { end ->
             if (end == Long.MAX_VALUE) total else end + 1
         } ?: total
         val effectiveTotal = maxOf(total, segTotal)
         if (segments.any { partFile(it.index).isFile }) {
             var result = segments
-            RandomAccessFile(unified, "rw").use { raf ->
+            openNoFollowRandomAccess(unified).use { raf ->
                 if (effectiveTotal > 0) raf.setLength(effectiveTotal)
                 result = segments.map { seg ->
                     val part = partFile(seg.index)
@@ -4291,7 +4318,12 @@ class DownloadEngine(appContext: Context) {
                     // catatan downloaded-nya tak bisa dipercaya — nol-kan
                     // agar segmen diunduh ulang, jangan diterbitkan sebagai
                     // lubang nol berstatus COMPLETED (issue #1759).
-                    if (!part.isFile) return@map seg.copy(downloaded = 0L)
+                    // Part warisan yang ternyata symlink (#1921):
+                    // isFile mengikuti tautan — baca inputStream-nya
+                    // akan menyalin isi TARGET ke berkas tunggal.
+                    // Perlakukan seperti part hilang: segmen diunduh
+                    // ulang, jangan terbitkan byte asing.
+                    if (!part.isFile || isPlantedSymlink(part)) return@map seg.copy(downloaded = 0L)
                     val keep = segmentResumeBytes(
                         seg.downloaded, part.length(), segmentLength(seg.start, seg.end)
                     )
@@ -4335,7 +4367,7 @@ class DownloadEngine(appContext: Context) {
             runCatching { unified.delete() }
         }
         if (effectiveTotal > 0 && (!unified.isFile || unified.length() != effectiveTotal)) {
-            RandomAccessFile(unified, "rw").use { it.setLength(effectiveTotal) }
+            openNoFollowRandomAccess(unified).use { it.setLength(effectiveTotal) }
         }
         return result
     }
@@ -4765,7 +4797,12 @@ class DownloadEngine(appContext: Context) {
             // menutupnya bila seek yang gagal.
             var output: RandomAccessFile? = null
             try {
-                val raf = RandomAccessFile(partial, "rw")
+                // Tulis TANPA mengikuti symlink (#1921): .part yang
+                // ditanam sebagai symlink sesudah prepareSegmentedFile
+                // memvalidasinya akan diikuti RAF polos — tolak sebelum
+                // seek/tulis apa pun; retry berikutnya menyembuhkan
+                // lewat gerbang prepareSegmentedFile.
+                val raf = openNoFollowRandomAccess(partial)
                 output = raf
                 raf.seek(segment.start + downloaded)
                 while (true) {
