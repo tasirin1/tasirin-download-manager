@@ -1885,6 +1885,38 @@ class FileSaver(context: Context) {
         }
     }
 
+    /** Pindah berkas biasa TANPA memindahkan symlink (issue #2007):
+     *  `renameTo` memindahkan tautannya sendiri, bukan isinya — berkas
+     *  terbitan yang ditukar symlink ke berkas lain tepat sebelum
+     *  rename membuat item menunjuk isi berkas yang salah. Dua lapis,
+     *  mengikuti pola penjaga komponen akhir #1921 dan penjaga induk
+     *  #2006: (1) `lstat` ulang sumber tepat sebelum rename — jendela
+     *  cek-lalu-rename di sini jauh lebih sempit daripada cek di awal
+     *  cabang karena `uniqueTargetFile` sudah lewat; (2) verifikasi
+     *  target SESUDAH rename — penukaran yang menang di antara cek
+     *  dan rename tetap tertangkap karena yang dipindah adalah
+     *  tautan, lalu pindahan dibatalkan (rename kembali ke sumber)
+     *  dan gagal-tertutup. Tanpa lapis kedua, race di perangkat tak
+     *  bisa ditutup: tak ada `renameat2` / `O_NOFOLLOW` untuk rename
+     *  di API publik Android. Gagal apa pun (termasuk sumber hilang)
+     *  = false; pemanggil yang membersihkan klaim kosong
+     *  `uniqueTargetFile` seperti bila rename gagal biasa. */
+    private fun renameRegularFile(source: File, target: File): Boolean {
+        if (isPlantedSymlink(source)) {
+            App.logEvent("RENAME SKIPPED: source is a symlink: ${source.absolutePath}")
+            return false
+        }
+        if (!source.renameTo(target)) return false
+        if (isPlantedSymlink(target)) {
+            // Yang dipindah ternyata tautan: batalkan pindahan
+            // (keadaan kembali seperti sebelum rename) dan tolak.
+            val movedBack = runCatching { target.renameTo(source) }.getOrDefault(false)
+            App.logEvent("RENAME SKIPPED: renamed target is a symlink, moved back=$movedBack: ${source.absolutePath}")
+            return false
+        }
+        return true
+    }
+
     /** Rename file di disk/MediaStore. Kembalikan PublishResult berisi
      *  path/URI baru DAN nama aktual bila berhasil: nama bisa diunikkkan
      *  lagi di dalam sini terhadap berkas asing (bukan hanya item lain),
@@ -1983,7 +2015,11 @@ class FileSaver(context: Context) {
                     // uniqueTargetFile: renameTo menimpa target yang ada tanpa
                     // peringatan — file item lain bisa hilang diam-diam.
                     val target = uniqueTargetFile(File(file.parentFile, clean))
-                    if (file.exists() && file.renameTo(target)) {
+                    // (issue #2007): sumber bisa ditukar symlink di antara
+                    // validasi root di atas dan rename — pindah lewat
+                    // renameRegularFile yang mencegat symlink sebelum dan
+                    // memverifikasi target sesudah rename.
+                    if (file.exists() && renameRegularFile(file, target)) {
                         renameSidecars(file, target)
                         MediaLibrary.notifyMediaChanged(appContext, file.absolutePath, target.absolutePath)
                         PublishResult(filePath = target.absolutePath, fileName = target.name)
@@ -2469,7 +2505,11 @@ class FileSaver(context: Context) {
                     // asal (result tak berubah), bukan pindah ke luar root.
                     val subDir = preparedWriteDir(File(parent, sub)) ?: return result
                     val target = uniqueTargetFile(File(subDir, file.name))
-                    if (file.renameTo(target)) {
+                    // (issue #2007): sumber belum divalidasi sama sekali di
+                    // cabang ini — pindah lewat renameRegularFile yang
+                    // mencegat symlink sebelum dan memverifikasi target
+                    // sesudah rename, seperti rename().
+                    if (renameRegularFile(file, target)) {
                         // Sidecar checksum ikut pindah folder (issue
                         // #1268): tanpa ini berkas kehilangan verifikasi
                         // dan sidecar yatim tertinggal di folder induk.
