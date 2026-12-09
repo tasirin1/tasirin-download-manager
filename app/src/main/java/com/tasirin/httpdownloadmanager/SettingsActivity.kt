@@ -711,6 +711,32 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** Bekukan/lepas baris folder selama Simpan (issue #1972): kolom +
+     *  tombol Pilih/Hapus tiap baris Extra dan Galeri, plus tombol
+     *  Tambah kedua kategori, dinonaktifkan selama saveSettings
+     *  berjalan. Port/PIN sudah dibekukan lewat snapshot saat ketuk
+     *  (#1663), tetapi folder hanya dibaca mentah di awal lalu hop
+     *  IO — editan di jendela itu membuat markInvalidFolderRow gagal
+     *  cocok (teks sudah berubah) dan editan itu sendiri tak tersimpan
+     *  tanpa penjelasan. Dipanggil dari wireSave; finally yang
+     *  mengembalikannya, supaya baris tak tertinggal beku bila Simpan
+     *  melempar. setText programatik dari pemilih folder tetap jalan
+     *  pada kolom yang dinonaktifkan, jadi hasil pilih yang kembali
+     *  di tengah Simpan tak hilang. */
+    private fun setFolderRowsEnabled(enabled: Boolean) {
+        for (containerId in listOf(R.id.extra_folders_container, R.id.gallery_folders_container)) {
+            val box = findViewById<LinearLayout>(containerId)
+            for (i in 0 until box.childCount) {
+                val row = box.getChildAt(i)
+                row.findViewById<EditText>(R.id.extra_folder_path).isEnabled = enabled
+                row.findViewById<Button>(R.id.btn_pick_folder).isEnabled = enabled
+                row.findViewById<Button>(R.id.btn_remove_folder).isEnabled = enabled
+            }
+        }
+        findViewById<Button>(R.id.btn_add_folder).isEnabled = enabled
+        findViewById<Button>(R.id.btn_add_gallery_folder).isEnabled = enabled
+    }
+
     /** Hapus file .part menggantung + cache thumbnail. Tidak menyentuh file
      *  milik download yang masih berjalan/antre/jeda. (KDoc ini sebelumnya
      *  menggantung di atas addGalleryFolderRow — dipindah ke sini pada
@@ -1930,6 +1956,12 @@ class SettingsActivity : AppCompatActivity() {
             if (savingSettings) return@setOnClickListener
             savingSettings = true
             binding.btnSave.isEnabled = false
+            // Baris folder dibekukan selama Simpan (issue #1972,
+            // pola yang sama dengan port/PIN #1663): dibekukan di
+            // sini, sebelum snapshot folder dibaca di saveSettings,
+            // supaya tak ada editan di jendela hop IO yang membuat
+            // markInvalidFolderRow gagal cocok.
+            setFolderRowsEnabled(false)
             lifecycleScope.launch {
                 try {
                     // Simpan adalah satu rangkaian konsekuensi yang
@@ -1952,6 +1984,10 @@ class SettingsActivity : AppCompatActivity() {
                 } finally {
                     savingSettings = false
                     binding.btnSave.isEnabled = true
+                    // Lepas beku baris folder (issue #1972): di
+                    // finally supaya tak tertinggal beku bila Simpan
+                    // melempar di tengah jalan.
+                    setFolderRowsEnabled(true)
                 }
             }
         }
