@@ -676,6 +676,18 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** Bersihkan penanda error baris folder (issue #1903): `input.error`
+     *  yang dipasang markInvalidFolderRow (#1885) tak pernah dibersihkan
+     *  — sesudah baris diperbaiki dan Simpan berhasil, ikon/pesan merah
+     *  tetap menempel sampai Activity dibuat ulang. */
+    private fun clearInvalidFolderRowErrors(containerId: Int) {
+        val box = findViewById<LinearLayout>(containerId)
+        for (i in 0 until box.childCount) {
+            val input = box.getChildAt(i).findViewById<EditText>(R.id.extra_folder_path)
+            input.error = null
+        }
+    }
+
     /** Hapus file .part menggantung + cache thumbnail. Tidak menyentuh file
      *  milik download yang masih berjalan/antre/jeda. (KDoc ini sebelumnya
      *  menggantung di atas addGalleryFolderRow — dipindah ke sini pada
@@ -1809,6 +1821,12 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
             if (extraInvalid || galleryInvalid) {
+                // #1903: bersihkan dulu penanda basi dari Simpan gagal
+                // sebelumnya — tanpa ini, baris yang sudah diperbaiki
+                // tetap merah bila Simpan ini jatuh ke cabang penawaran
+                // izin (tanpa penanda baru) atau menandai baris lain.
+                clearInvalidFolderRowErrors(R.id.extra_folders_container)
+                clearInvalidFolderRowErrors(R.id.gallery_folders_container)
                 // #1849: kegagalan normalisasi pada volume sekunder tanpa
                 // "All files access" bukan path tak valid — tawarkan halaman
                 // izin sistem seperti di pemilih folder; toast generik hanya
@@ -1842,6 +1860,12 @@ class SettingsActivity : AppCompatActivity() {
                         Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
                     }
                 }
+            } else {
+                // #1903: Simpan berhasil — baris yang dulu ditandai kini
+                // sah, hapus penanda error-nya supaya tak menempel satu
+                // sesi (penanda #1885 tak pernah dibersihkan).
+                clearInvalidFolderRowErrors(R.id.extra_folders_container)
+                clearInvalidFolderRowErrors(R.id.gallery_folders_container)
             }
             App.httpServer.invalidateFsRootsCache()
             App.httpServer.invalidateStatusCache()
