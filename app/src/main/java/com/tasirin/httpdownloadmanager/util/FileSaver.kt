@@ -1787,6 +1787,16 @@ class FileSaver(context: Context) {
             when {
                 !item.contentUri.isNullOrEmpty() -> {
                     val uri = item.contentUri.toUri()
+                    // (issue #1913): contentUri dari item tanpa validasi
+                    // kepemilikan bisa mengganti nama baris MediaStore /
+                    // dokumen SAF milik aplikasi lain — penjaga yang sama
+                    // dengan hapus (#1867). Provider memang lazimnya
+                    // menolak tanpa hibah tulis, tapi jangan mengandalkan
+                    // itu. Tolak bila bukan milik aplikasi sendiri.
+                    if (!isOwnedContentUri(uri, knownPublishDirs(listOf(item)))) {
+                        App.logEvent("RENAME SKIPPED: contentUri not owned by app: ${item.contentUri}")
+                        return null
+                    }
                     if (Build.VERSION.SDK_INT >= 29 && uri.authority == MediaStore.AUTHORITY) {
                         val rel = mediaRelativePath(uri)?.trim('/')
                         // Klaim nama + update terkunci (issue #658), kunci yang
@@ -1879,6 +1889,7 @@ class FileSaver(context: Context) {
     fun move(item: DownloadItem, destTreeUri: Uri): PublishResult? {
         return runCatching {
             val tree = DocumentFile.fromTreeUri(appContext, destTreeUri) ?: return null
+            val knownDirs = knownPublishDirs(listOf(item))
             // (issue #1867): sumber filePath hanya dibaca bila lolos
             // penjaga yang sama dengan hapus — filePath dari item yang
             // ditanam bisa menyalin berkas arbitrer yang bisa dibaca
@@ -1886,7 +1897,17 @@ class FileSaver(context: Context) {
             // ditolak menjadi null di sini, jadi kedua cabang baca di
             // bawah dan salinan sidecar tak pernah menyentuhnya.
             val srcFilePath = item.filePath?.takeIf {
-                it.isNotEmpty() && isPublishedFileAllowed(File(it), knownPublishDirs(listOf(item)))
+                it.isNotEmpty() && isPublishedFileAllowed(File(it), knownDirs)
+            }
+            // (issue #1913): sumber contentUri hanya dibaca bila terbukti
+            // milik aplikasi sendiri — penjaga yang sama dengan hapus
+            // (#1867). contentUri tanaman (daftar impor/rusak) yang
+            // menunjuk media aplikasi lain sebaliknya disalin utuh ke
+            // folder tujuan tanpa satu pun cek. URI yang ditolak menjadi
+            // null di sini, jadi kedua cabang baca di bawah tak pernah
+            // menyentuhnya.
+            val srcContentUri = item.contentUri?.takeIf {
+                it.isNotEmpty() && isOwnedContentUri(it.toUri(), knownDirs)
             }
             // Staging SAF (issue #746): salin ke `<nama>.part` lalu
             // rename, pola writeCustomFolder (#734) — proses mati di
@@ -1896,8 +1917,8 @@ class FileSaver(context: Context) {
             // agar rename bisa mendarat.
             val staged = copyToStagingDoc(tree, item.fileName) { out ->
                 val input = when {
-                    !item.contentUri.isNullOrEmpty() ->
-                        appContext.contentResolver.openInputStream(item.contentUri.toUri())
+                    !srcContentUri.isNullOrEmpty() ->
+                        appContext.contentResolver.openInputStream(srcContentUri.toUri())
                     !srcFilePath.isNullOrEmpty() ->
                         runCatching { File(srcFilePath).inputStream() }.getOrNull()
                     else -> null
@@ -1916,8 +1937,8 @@ class FileSaver(context: Context) {
                     // file hilang / null), target kosong yang terlanjur dibuat
                     // wajib dibuang agar tak jadi yatim di folder tujuan.
                     val input = when {
-                        !item.contentUri.isNullOrEmpty() ->
-                            appContext.contentResolver.openInputStream(item.contentUri.toUri())
+                        !srcContentUri.isNullOrEmpty() ->
+                            appContext.contentResolver.openInputStream(srcContentUri.toUri())
                         !srcFilePath.isNullOrEmpty() ->
                             runCatching { File(srcFilePath).inputStream() }.getOrNull()
                         else -> null

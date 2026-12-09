@@ -1,0 +1,156 @@
+package com.tasirin.httpdownloadmanager.util
+
+import com.tasirin.httpdownloadmanager.SourceLocator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * Pengunci wiring validasi kepemilikan contentUri di rename/move
+ * (issue #1913, residu #1867).
+ *
+ * Cabang filePath rename/move sudah dijaga `isPublishedFileAllowed`
+ * (#1867) dan hapus sudah dijaga `isOwnedContentUri`, tetapi cabang
+ * contentUri rename (`update` MediaStore / `renameDocument` SAF)
+ * dan kedua situs baca move (`openInputStream` atas contentUri
+ * tanaman) berjalan tanpa satu pun cek kepemilikan — item dari daftar
+ * impor/rusak yang menunjuk media aplikasi lain bisa diganti namanya
+ * dan disalin utuh ke folder tujuan.
+ *
+ * `FileSaver` butuh Context Android sehingga perilaku provider itu
+ * sendiri tidak bisa dieksekusi di unit test JVM — yang dijaga
+ * adalah posisi dan bentuk pemakaiannya di sumber, mengikuti preseden
+ * `StagingNoFollowTest` / `OrganizeByTypeTest`: rename menolak URI
+ * tak dimiliki SEBELUM menyentuh provider, dan move hanya membuka
+ * stream dari URI yang sudah lolos penjaga yang sama dengan hapus.
+ */
+class MoveRenameContentUriOwnershipTest {
+
+    private fun source(rel: String): String {
+        val found = SourceLocator.findSource(rel)
+        assertTrue("$rel tidak ditemukan (user.dir=" + System.getProperty("user.dir") + ")", found != null)
+        return found!!.readText()
+    }
+
+    /** Buang komentar + literal string/char: komentar di call-site menyebut nama helper sehingga hitungan mentah bohong. (Salinan penstrip `StagingNoFollowTest`.) */
+    private fun stripNonCode(src: String): String {
+        val out = StringBuilder(src.length)
+        var i = 0
+        val n = src.length
+        while (i < n) {
+            val c = src[i]
+            when {
+                c == '/' && i + 1 < n && src[i + 1] == '/' -> {
+                    while (i < n && src[i] != '\n') i++
+                }
+                c == '/' && i + 1 < n && src[i + 1] == '*' -> {
+                    i += 2
+                    var depth = 1
+                    while (i < n && depth > 0) {
+                        if (src[i] == '/' && i + 1 < n && src[i + 1] == '*') {
+                            depth++; i += 2
+                        } else if (src[i] == '*' && i + 1 < n && src[i + 1] == '/') {
+                            depth--; i += 2
+                        } else {
+                            i++
+                        }
+                    }
+                    out.append(' ')
+                }
+                c == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"' -> {
+                    i += 3
+                    while (i < n && !(src[i] == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"')) i++
+                    i = minOf(n, i + 3)
+                    out.append("\"\"")
+                }
+                c == '"' -> {
+                    i++
+                    while (i < n && src[i] != '"') {
+                        if (src[i] == '\\') i++
+                        i++
+                    }
+                    i = minOf(n, i + 1)
+                    out.append("\"\"")
+                }
+                c == '\'' -> {
+                    i++
+                    while (i < n && src[i] != '\'') {
+                        if (src[i] == '\\') i++
+                        i++
+                    }
+                    i = minOf(n, i + 1)
+                    out.append("''")
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun bodyOf(src: String, funAnchor: String): String {
+        val decl = src.indexOf(funAnchor)
+        assertTrue("deklarasi $funAnchor tidak ditemukan", decl >= 0)
+        val open = src.indexOf('{', decl)
+        assertTrue("badan $funAnchor tidak ditemukan", open >= 0)
+        var depth = 0
+        var i = open
+        while (i < src.length) {
+            when (src[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return src.substring(open, i + 1)
+                }
+            }
+            i++
+        }
+        fail("kurung kurawal $funAnchor tak seimbang")
+        error("unreachable")
+    }
+
+    private fun countOccurrences(src: String, needle: String): Int {
+        var count = 0
+        var i = src.indexOf(needle)
+        while (i >= 0) {
+            count++
+            i = src.indexOf(needle, i + needle.length)
+        }
+        return count
+    }
+
+    private fun fileSaverStripped(): String {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/FileSaver.kt"
+        return stripNonCode(source(rel))
+    }
+
+    @Test
+    fun `rename menolak contentUri tak dimiliki sebelum menyentuh provider`() {
+        val body = bodyOf(fileSaverStripped(), "fun rename(")
+        assertEquals("rename harus memeriksa kepemilikan contentUri tepat sekali", 1, countOccurrences(body, "isOwnedContentUri(uri,"))
+        val gate = body.indexOf("isOwnedContentUri(uri,")
+        assertTrue("gerbang rename harus sebelum update MediaStore", gate >= 0 && gate < body.indexOf("contentResolver.update("))
+        assertTrue("gerbang rename harus sebelum renameDocument SAF", gate < body.indexOf("renameDocument("))
+        assertTrue("rename yang ditolak harus kembali null", body.indexOf("return null", gate) in gate + 1 until body.indexOf("contentResolver.update("))
+    }
+
+    @Test
+    fun `move hanya membuka stream dari contentUri yang sudah lolos penjaga`() {
+        val body = bodyOf(fileSaverStripped(), "fun move(")
+        assertEquals("move tak boleh lagi membuka stream dari item.contentUri mentah", 0, countOccurrences(body, "openInputStream(item.contentUri"))
+        assertEquals("kedua situs baca move harus memakai URI yang sudah terjaga", 2, countOccurrences(body, "openInputStream(srcContentUri.toUri())"))
+        assertTrue("move harus memeriksa kepemilikan contentUri", body.contains("isOwnedContentUri(it.toUri(), knownDirs)"))
+        val gate = body.indexOf("val srcContentUri")
+        assertTrue("gerbang move harus sebelum situs baca pertama", gate >= 0 && gate < body.indexOf("openInputStream(srcContentUri.toUri())"))
+    }
+
+    @Test
+    fun `move tetap memakai penjaga filePath yang sama seperti sebelumnya`() {
+        val body = bodyOf(fileSaverStripped(), "fun move(")
+        assertTrue("move harus tetap menjaga sumber filePath", body.contains("isPublishedFileAllowed(File(it), knownDirs)"))
+        assertEquals("move harus membuka stream filePath yang terjaga di kedua situs baca", 2, countOccurrences(body, "File(srcFilePath).inputStream()"))
+    }
+}
