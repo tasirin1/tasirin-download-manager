@@ -7141,6 +7141,17 @@ internal fun isBlockedLiteralHost(host: String): Boolean {
         if (mapped != null) return isDangerousEmbeddedIpv4(mapped)
         val compatible = ipv4CompatibleOf(numeric)
         if (compatible != null && isDangerousEmbeddedIpv4(compatible)) return true
+        // IPv4 tertanam lewat prefiks NAT64 well-known 64:ff9b::/96
+        // (RFC 6052, issue #2040): sama seperti mapped — alamat ini
+        // tak lebih dari IPv4 itu sendiri, jadi vonisnya langsung
+        // diputus di sini. NAT64 berisi IPv4 publik/LAN lolos seperti
+        // mapped publik/LAN (pemakaian NAT64 sah di jaringan IPv6-only
+        // tak rusak); hanya yang membungkus loopback/0/8/link-local
+        // yang ditolak. Prefiks NAT64 khusus-jaringan (PREF64 dari
+        // RA/DNS64) tak bisa dikenali dari alamatnya saja — di luar
+        // cakupan perbaikan ini.
+        val nat64 = ipv4Nat64Of(numeric)
+        if (nat64 != null) return isDangerousEmbeddedIpv4(nat64)
         val addr = runCatching { java.net.InetAddress.getByName(numeric) }.getOrNull()
         if (addr != null && (addr.isLoopbackAddress || addr.isAnyLocalAddress)) return true
     }
@@ -7234,7 +7245,9 @@ internal fun sanitizeLoadedQueue(items: List<DownloadItem>): SanitizedLoadedQueu
  *  Ditambah (issue #1962): IPv4-mapped/compatible (::ffff:a.b.c.d,
  *  ::a.b.c.d) yang IPv4 tertanamnya berbahaya, dan 0.0.0.0/8 ("this
  *  host" di kernel Linux — konek ke 0.1.2.3 berperilaku seperti
- *  loopback). isLoopbackAddress tak dijamin mengenali bentuk mapped
+ *  loopback). Ditambah (issue #2040): IPv4 tertanam lewat prefiks
+ *  NAT64 well-known 64:ff9b::/96 (RFC 6052) — jalur yang sama,
+ *  lewat embeddedIpv4OfAddressBytes. isLoopbackAddress tak dijamin mengenali bentuk mapped
  *  sebagai loopback di semua JVM/Android, dan isAnyLocalAddress hanya
  *  mengenal 0.0.0.0 persis — jadi keduanya diurai deterministik dari
  *  byte alamat, pola yang sama dengan gerbang literal #1636 (yang
@@ -7661,27 +7674,53 @@ internal fun ipv4CompatibleOf(ipv6: String): Int? {
     return (groups[6] shl 16) or groups[7]
 }
 
+/** IPv4 tertanam dalam literal IPv6 bentuk NAT64 well-known
+ *  (64:ff9b::a.b.c.d, RFC 6052), sebagai Int 32-bit (network order);
+ *  null bila bukan bentuk itu. Prefiks 96-bit = 0064 ff9b 0000 0000
+ *  0000 0000; IPv4 tertanam di 2 grup terakhir. Bentuk heks
+ *  (64:ff9b::7f00:1) dan dotted (64:ff9b::127.0.0.1) sama-sama diurai
+ *  deterministik lewat expandIpv6Groups — jangan bertumpu pada
+ *  InetAddress.isLoopbackAddress yang tak dijamin mengenali alamat
+ *  NAT64 sebagai loopback (issue #2040). Murni. */
+internal fun ipv4Nat64Of(ipv6: String): Int? {
+    val groups = expandIpv6Groups(ipv6) ?: return null
+    if (groups[0] != 0x0064 || groups[1] != 0xFF9B) return null
+    if (!groups.subList(2, 6).all { it == 0 }) return null
+    return (groups[6] shl 16) or groups[7]
+}
+
 /** IPv4 tertanam dalam alamat IPv6 16-byte bentuk mapped
- *  (::ffff:a.b.c.d) atau compatible (::a.b.c.d), sebagai Int 32-bit
- *  (network order); null bila bukan keduanya. Varian berbasis byte
- *  dari ipv4MappedOf/ipv4CompatibleOf untuk alamat HASIL resolve
- *  (issue #1962): byte InetAddress sudah kanonik, jadi tak perlu
- *  mengurai ulang teks hostAddress yang bentuk ringkasnya bisa
- *  beragam. Mapped = 80 bit nol + 0xFFFF; compatible = 96 bit nol
- *  (::1/:: sudah ditangkap isLoopbackAddress/isAnyLocalAddress
- *  sebelum pemanggil sampai ke sini). Murni. */
+ *  (::ffff:a.b.c.d), compatible (::a.b.c.d), atau NAT64 well-known
+ *  (64:ff9b::a.b.c.d, RFC 6052), sebagai Int 32-bit (network order);
+ *  null bila bukan ketiganya. Varian berbasis byte
+ *  dari ipv4MappedOf/ipv4CompatibleOf/ipv4Nat64Of untuk alamat HASIL
+ *  resolve (issue #1962, #2040): byte InetAddress sudah kanonik, jadi
+ *  tak perlu mengurai ulang teks hostAddress yang bentuk ringkasnya
+ *  bisa beragam. Mapped = 80 bit nol + 0xFFFF; compatible = 96 bit
+ *  nol; NAT64 = 00 64 ff 9b + 64 bit nol (::1/:: sudah ditangkap
+ *  isLoopbackAddress/isAnyLocalAddress sebelum pemanggil sampai ke
+ *  sini). Prefiks NAT64 khusus-jaringan (PREF64 dari RA/DNS64) tak
+ *  bisa dikenali dari alamatnya saja — di luar cakupan. Murni. */
 internal fun embeddedIpv4OfAddressBytes(bytes: ByteArray): Int? {
     if (bytes.size != 16) return null
+    val tail = ((bytes[12].toInt() and 0xFF) shl 24) or
+        ((bytes[13].toInt() and 0xFF) shl 16) or
+        ((bytes[14].toInt() and 0xFF) shl 8) or
+        (bytes[15].toInt() and 0xFF)
+    // NAT64 well-known (issue #2040): 00 64 ff 9b + 8 byte nol.
+    // Bukan mapped/compatible, jadi pemeriksaan 10 byte nol di bawah
+    // tak berlaku untuknya — cabangnya berdiri sendiri di sini.
+    if (bytes[0] == 0.toByte() && bytes[1] == 0x64.toByte() &&
+        bytes[2] == 0xFF.toByte() && bytes[3] == 0x9B.toByte() &&
+        (4 until 12).all { bytes[it] == 0.toByte() }
+    ) return tail
     for (i in 0 until 10) {
         if (bytes[i] != 0.toByte()) return null
     }
     val isMapped = bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()
     val isCompatible = bytes[10] == 0.toByte() && bytes[11] == 0.toByte()
     if (!isMapped && !isCompatible) return null
-    return ((bytes[12].toInt() and 0xFF) shl 24) or
-        ((bytes[13].toInt() and 0xFF) shl 16) or
-        ((bytes[14].toInt() and 0xFF) shl 8) or
-        (bytes[15].toInt() and 0xFF)
+    return tail
 }
 
 /** True bila IPv4 32-bit adalah loopback/0.0.0.0/8/link-local yang

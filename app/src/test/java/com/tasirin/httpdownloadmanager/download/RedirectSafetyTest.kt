@@ -232,6 +232,44 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `blocked redirect host covers nat64 loopback`() {
+        // Issue #2040: IPv4 tertanam lewat prefiks NAT64 well-known
+        // 64:ff9b::/96 (RFC 6052) dulu lolos semua gerbang — hanya
+        // mapped dan compatible yang dikenali. Bentuk heks, dotted,
+        // penuh, dan berkurung wajib ditolak seperti mapped loopback.
+        assertTrue(isBlockedRedirectHost("64:ff9b::127.0.0.1"))
+        assertTrue(isBlockedRedirectHost("[64:ff9b::127.0.0.1]"))
+        assertTrue(isBlockedRedirectHost("64:ff9b::7f00:1"))
+        assertTrue(isBlockedRedirectHost("[64:ff9b::7f00:1]"))
+        assertTrue(isBlockedRedirectHost("64:ff9b::7F00:0001"))
+        assertTrue(isBlockedRedirectHost("0064:ff9b:0:0:0:0:7f00:1"))
+        // Metadata / link-local / 0/8 tertanam lewat NAT64.
+        assertTrue(isBlockedRedirectHost("64:ff9b::169.254.169.254"))
+        assertTrue(isBlockedRedirectHost("64:ff9b::0.0.0.1"))
+        assertTrue(isBlockedRedirectHost("64:ff9b::a9fe:a9fe"))
+        // Redirect ke NAT64 loopback ditolak.
+        assertNull(redirectTarget("https://example.com/a", "http://[64:ff9b::127.0.0.1]/x"))
+        assertNull(redirectTarget("https://example.com/a", "http://[64:ff9b::7f00:1]/x"))
+        // Bukan loopback: NAT64 berisi IPv4 publik/LAN tetap lolos —
+        // pemakaian NAT64 sah di jaringan IPv6-only tak boleh rusak.
+        assertFalse(isBlockedRedirectHost("64:ff9b::8.8.8.8"))
+        assertFalse(isBlockedRedirectHost("64:ff9b::808:808"))
+        assertFalse(isBlockedRedirectHost("64:ff9b::192.168.1.1"))
+        // Helper murni: nilai IPv4 tertanam (ekspektasi dibuktikan
+        // dulu lewat port Python 1:1, 27/27 lolos).
+        assertEquals(0x7f000001, ipv4Nat64Of("64:ff9b::7f00:1"))
+        assertEquals(0x7f000001, ipv4Nat64Of("64:ff9b::127.0.0.1"))
+        assertEquals(0x08080808, ipv4Nat64Of("64:ff9b::8.8.8.8"))
+        assertEquals(0x7f000001, ipv4Nat64Of("0064:ff9b:0:0:0:0:7f00:1"))
+        assertNull(ipv4Nat64Of("2001:db8::1"))
+        assertNull(ipv4Nat64Of("::ffff:7f00:1"))
+        // Prefiks local-use 64:ff9b:1::/48 (RFC 8215) BUKAN /96 —
+        // susunan byte-nya beda, jadi sengaja tak dikenali (residu).
+        assertNull(ipv4Nat64Of("64:ff9b:1::7f00:1"))
+        assertNull(ipv4Nat64Of("64:ff9c::7f00:1"))
+    }
+
+    @Test
     fun `blocked redirect host stays fail-open when dns fails - enforcement is at connect time`() {
         // #1638: guard admission/penawaran SENGAJA tetap fail-open saat
         // DNS gagal — fixture repo memakai host `.example` yang memang
@@ -424,6 +462,22 @@ class RedirectSafetyTest {
             )
         )
 
+    // Alamat NAT64 well-known 16-byte ASLI (issue #2040): 00 64 ff 9b
+    // + 8 byte nol + 4 byte IPv4. Dibangun lewat Inet6Address
+    // .getByAddress seperti mappedAddress agar tak bergantung pada
+    // normalisasi getByName (NAT64 sendiri tak dinormalisasi seperti
+    // mapped, tetapi helper byte mentah membuat premisnya eksplisit).
+    private fun nat64Address(a: Int, b: Int, c: Int, d: Int): java.net.InetAddress =
+        java.net.Inet6Address.getByAddress(
+            null,
+            byteArrayOf(
+                0, 0x64.toByte(), 0xFF.toByte(), 0x9B.toByte(),
+                0, 0, 0, 0, 0, 0, 0, 0,
+                a.toByte(), b.toByte(), c.toByte(), d.toByte()
+            ),
+            0
+        )
+
     @Test
     fun `dangerous resolved address covers ipv4-mapped and zero slash 8`() {
         // Issue #1962: hostname yang AAAA-nya ::ffff:127.0.0.1 atau
@@ -494,6 +548,61 @@ class RedirectSafetyTest {
         )
         assertNull(
             embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("8.8.8.8").address)
+        )
+    }
+
+    @Test
+    fun `dangerous resolved address covers nat64 embedded ipv4`() {
+        // Issue #2040: hostname yang AAAA-nya 64:ff9b::127.0.0.1 lolos
+        // karena embeddedIpv4OfAddressBytes hanya kenal mapped/
+        // compatible. NAT64 berbahaya: loopback, 0/8, metadata/
+        // link-local — dirakit 16-byte eksplisit (helper nat64Address).
+        assertTrue(isDangerousResolvedAddress(nat64Address(127, 0, 0, 1)))
+        assertTrue(isDangerousResolvedAddress(nat64Address(0, 1, 2, 3)))
+        assertTrue(isDangerousResolvedAddress(nat64Address(0, 0, 0, 0)))
+        assertTrue(isDangerousResolvedAddress(nat64Address(169, 254, 169, 254)))
+        // Bukan berbahaya: NAT64 berisi IPv4 publik/LAN tetap lolos
+        // (konsisten dengan gerbang literal di atas).
+        assertFalse(isDangerousResolvedAddress(nat64Address(8, 8, 8, 8)))
+        assertFalse(isDangerousResolvedAddress(nat64Address(192, 168, 1, 1)))
+        // Jalur parse nyata: getByName atas literal NAT64 TIDAK
+        // dinormalisasi menjadi Inet4Address (bukan mapped) — 16 byte
+        // dan langsung divonis berbahaya.
+        val parsed = java.net.InetAddress.getByName("64:ff9b::127.0.0.1")
+        assertEquals(16, parsed.address.size)
+        assertTrue(isDangerousResolvedAddress(parsed))
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("64:ff9b::8.8.8.8")))
+        // Helper murni: IPv4 tertanam dari byte alamat mentah.
+        assertEquals(
+            0x7f000001,
+            embeddedIpv4OfAddressBytes(
+                byteArrayOf(
+                    0, 0x64.toByte(), 0xFF.toByte(), 0x9B.toByte(),
+                    0, 0, 0, 0, 0, 0, 0, 0,
+                    127, 0, 0, 1
+                )
+            )
+        )
+        assertEquals(
+            0x00010203,
+            embeddedIpv4OfAddressBytes(
+                byteArrayOf(
+                    0, 0x64.toByte(), 0xFF.toByte(), 0x9B.toByte(),
+                    0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 1, 2, 3
+                )
+            )
+        )
+        // Prefiks local-use 64:ff9b:1::/48: byte ke-5 bukan nol — bukan
+        // /96, jadi sengaja null (residu #2040).
+        assertNull(
+            embeddedIpv4OfAddressBytes(
+                byteArrayOf(
+                    0, 0x64.toByte(), 0xFF.toByte(), 0x9B.toByte(),
+                    0, 1, 0, 0, 0, 0, 0, 0,
+                    127, 0, 0, 1
+                )
+            )
         )
     }
 
