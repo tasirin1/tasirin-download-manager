@@ -134,6 +134,14 @@ class SettingsActivity : AppCompatActivity() {
     private var restoredExtraFolders: List<String>? = null
     private var restoredGalleryFolders: List<String>? = null
 
+    // Posisi baris Extra yang sedang menunggu hasil pemilih folder,
+    // dipulihkan dari bundle keadaan (issue #1932): EditText tak bisa
+    // disimpan ke bundle, jadi yang disimpan adalah peringkatnya di
+    // antara nilai tersimpan + apakah barisnya kosong (pola
+    // pendingMoveId di MainActivity, issue #241).
+    private var restoredPendingExtraFolderIndex: Int = -1
+    private var restoredPendingExtraFolderEmpty: Boolean = false
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* hasil izin tidak wajib untuk fungsi inti */ }
@@ -157,6 +165,10 @@ class SettingsActivity : AppCompatActivity() {
             savedInstanceState?.getStringArrayList(STATE_EXTRA_FOLDERS)
         restoredGalleryFolders =
             savedInstanceState?.getStringArrayList(STATE_GALLERY_FOLDERS)
+        restoredPendingExtraFolderIndex =
+            savedInstanceState?.getInt(STATE_PENDING_EXTRA_FOLDER_INDEX, -1) ?: -1
+        restoredPendingExtraFolderEmpty =
+            savedInstanceState?.getBoolean(STATE_PENDING_EXTRA_FOLDER_EMPTY, false) ?: false
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
         applyEdgeToEdge(binding.root)
@@ -817,6 +829,28 @@ class SettingsActivity : AppCompatActivity() {
         outState.putStringArrayList(
             STATE_GALLERY_FOLDERS,
             ArrayList(folderInputValues(R.id.gallery_folders_container))
+        )
+        // Baris yang sedang menunggu pemilih folder (issue #1932):
+        // simpan peringkatnya di antara nilai tersimpan, bukan
+        // EditText-nya — EditText mati bersama activity lama. Baris
+        // kosong tak masuk STATE_EXTRA_FOLDERS di atas, jadi tanpa
+        // penanda ini baris penunggu yang masih kosong lenyap dan
+        // hasil pemilih tak punya baris tujuan.
+        val extraBox = findViewById<LinearLayout>(R.id.extra_folders_container)
+        val allExtraValues = ArrayList<String>()
+        var pendingUiIndex = -1
+        for (i in 0 until extraBox.childCount) {
+            val input = extraBox.getChildAt(i).findViewById<EditText>(R.id.extra_folder_path)
+            if (input === pendingExtraFolderInput) pendingUiIndex = i
+            allExtraValues.add(input.text?.toString()?.trim().orEmpty())
+        }
+        outState.putInt(
+            STATE_PENDING_EXTRA_FOLDER_INDEX,
+            pendingExtraFolderRank(allExtraValues, pendingUiIndex)
+        )
+        outState.putBoolean(
+            STATE_PENDING_EXTRA_FOLDER_EMPTY,
+            allExtraValues.getOrNull(pendingUiIndex).isNullOrEmpty()
         )
     }
 
@@ -1515,12 +1549,26 @@ class SettingsActivity : AppCompatActivity() {
         val box = findViewById<LinearLayout>(R.id.extra_folders_container)
         (restoredExtraFolders ?: StoragePrefs.getExtraFolders(this))
             .forEach { addExtraFolderRow(box, it) }
+        // Baris penunggu pemilih folder (issue #1932): pulihkan slotnya
+        // ke baris yang sama sesudah activity dibuat ulang, supaya
+        // hasil pemilih yang kembali tetap dipasangkan. Baris kosong
+        // tak tersimpan di STATE_EXTRA_FOLDERS — sisipkan lagi di
+        // peringkatnya sebelum mengikat slotnya.
+        if (restoredPendingExtraFolderIndex >= 0) {
+            if (restoredPendingExtraFolderEmpty) {
+                addExtraFolderRow(box, "", restoredPendingExtraFolderIndex)
+            }
+            pendingExtraFolderInput = box.getChildAt(restoredPendingExtraFolderIndex)
+                ?.findViewById<EditText>(R.id.extra_folder_path)
+            restoredPendingExtraFolderIndex = -1
+            restoredPendingExtraFolderEmpty = false
+        }
         findViewById<Button>(R.id.btn_add_folder).setOnClickListener {
             addExtraFolderRow(box, "")
         }
     }
 
-    private fun addExtraFolderRow(box: LinearLayout, path: String) {
+    private fun addExtraFolderRow(box: LinearLayout, path: String, atIndex: Int = -1) {
         val row = layoutInflater.inflate(R.layout.row_extra_folder, box, false)
         val input = row.findViewById<EditText>(R.id.extra_folder_path)
         input.setText(path)
@@ -1535,7 +1583,9 @@ class SettingsActivity : AppCompatActivity() {
         row.findViewById<Button>(R.id.btn_remove_folder).setOnClickListener {
             box.removeView(row)
         }
-        box.addView(row)
+        // atIndex >= 0: sisipkan di posisi itu (pemulihan baris
+        // penunggu kosong, issue #1932); selebihnya tambah di akhir.
+        if (atIndex in 0..box.childCount) box.addView(row, atIndex) else box.addView(row)
     }
 
     /**
@@ -2366,7 +2416,24 @@ class SettingsActivity : AppCompatActivity() {
     companion object {
         private const val STATE_EXTRA_FOLDERS = "state_extra_folders"
         private const val STATE_GALLERY_FOLDERS = "state_gallery_folders"
+        private const val STATE_PENDING_EXTRA_FOLDER_INDEX = "state_pending_extra_folder_index"
+        private const val STATE_PENDING_EXTRA_FOLDER_EMPTY = "state_pending_extra_folder_empty"
         private const val MIN_SERVER_PIN_LENGTH = 6
         private val PART_PATTERN = Regex("\\.part(\\.\\d+)?$")
     }
+}
+
+/**
+ * Peringkat baris penunggu pemilih folder di antara nilai tersimpan
+ * (issue #1932): nilai kosong tidak masuk STATE_EXTRA_FOLDERS, jadi
+ * posisinya bukan indeks mentah di kontainer melainkan jumlah baris
+ * tak-kosong sebelum baris penunggu — peringkat inilah yang sama
+ * dengan indeks baris itu di daftar tersimpan, atau posisi sisipnya
+ * bila barisnya sendiri kosong. -1 bila tak ada baris penunggu.
+ */
+internal fun pendingExtraFolderRank(values: List<String>, pendingIndex: Int): Int {
+    if (pendingIndex < 0 || pendingIndex >= values.size) return -1
+    var rank = 0
+    for (i in 0 until pendingIndex) if (values[i].isNotEmpty()) rank++
+    return rank
 }
