@@ -283,7 +283,8 @@ class FileSaver(context: Context) {
             if (!isValidatedMediaRelative(relative)) return null
             val published = runCatching {
                 val result = saveToMediaStore(fileName, relative.ifEmpty { null }) { out ->
-                    partial.inputStream().use { it.copyTo(out, IO_BUF) }
+                    // Baca .part TANPA mengikuti symlink (#1947).
+                    openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) }
                 }
                 partial.delete()
                 result
@@ -484,7 +485,9 @@ class FileSaver(context: Context) {
             runCatching { target.delete() }
             if (!staging.renameTo(target)) {
                 try {
-                    staging.inputStream().use { ins ->
+                    // Staging dibaca TANPA mengikuti symlink (#1947):
+                    // tautan yang ditanam sesudah klaim ditolak (ELOOP).
+                    openNoFollowInput(staging).use { ins ->
                         // Salinan jalan terakhir (#1640): buka TANPA
                         // mengikuti symlink — tautan yang ditanam di
                         // antara delete() dan bukaan di atas ditolak,
@@ -902,7 +905,8 @@ class FileSaver(context: Context) {
         // pengguna. Nama unik dipilih di dalam kunci nama TANPA membuat
         // dokumen final lebih dulu agar rename bisa mendarat.
         val staged = copyToStagingDoc(tree, fileName) { out ->
-            partial.inputStream().use { input -> input.copyTo(out, IO_BUF) }
+            // Baca .part TANPA mengikuti symlink (#1947).
+            openNoFollowInput(partial).use { input -> input.copyTo(out, IO_BUF) }
         }
         if (staged != null) {
             val (stagedDoc, stagedUnique) = staged
@@ -920,7 +924,8 @@ class FileSaver(context: Context) {
             }
         try {
             output.use { out ->
-                partial.inputStream().use { input -> input.copyTo(out, IO_BUF) }
+                // Baca .part TANPA mengikuti symlink (#1947).
+                openNoFollowInput(partial).use { input -> input.copyTo(out, IO_BUF) }
             }
         } catch (e: Exception) {
             // Salinan gagal di tengah jalan: buang target setengah-tulis agar
@@ -1347,7 +1352,8 @@ class FileSaver(context: Context) {
     private fun publishToMediaStore(partial: File, fileName: String): PublishResult {
         val result = runCatching {
             saveToMediaStore(fileName, null) { out ->
-                partial.inputStream().use { it.copyTo(out, IO_BUF) }
+                // Baca .part TANPA mengikuti symlink (#1947).
+                openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) }
             }
         }.getOrNull()
         if (result != null) {
@@ -1398,7 +1404,10 @@ class FileSaver(context: Context) {
      *  kosong. Salinan langsung ke nama final hanya jalan terakhir
      *  bila rename itu pun ditolak — satu-satunya titik di mana
      *  kematian proses bisa menyisakan berkas terpotong bernama
-     *  final (pengecualian di jalur tangkap tetap menghapusnya). */
+     *  final (pengecualian di jalur tangkap tetap menghapusnya).
+     *  Partial yang berupa symlink ditolak (#1947): rename same-dir
+     *  dicegat `isPlantedSymlink`, salinan membaca lewat
+     *  `openNoFollowInput` — isi berkas korban tak pernah tersalin. */
     private fun publishFileIntoDir(partial: File, dir: File, fileName: String): PublishResult {
         val target = uniqueTargetFile(File(dir, fileName))
         var completed = false
@@ -1407,6 +1416,14 @@ class FileSaver(context: Context) {
                 partial.canonicalFile.parentFile == dir.canonicalFile
             }.getOrDefault(false)
             if (sameDir) {
+                // .part yang diganti symlink TAK BOLEH di-rename ke nama
+                // final (#1947): rename memindahkan tautan itu sendiri
+                // sehingga berkas final menjadi symlink ke berkas korban.
+                // Tolak di sini (lstat); salinan di bawah pun menolak
+                // lewat openNoFollowInput, jadi publish gagal-tertutup.
+                if (isPlantedSymlink(partial)) {
+                    throw IOException("Refusing to publish ${partial.absolutePath} (may be a planted symlink)")
+                }
                 if (partial.renameTo(target)) {
                     completed = true
                 } else {
@@ -1423,16 +1440,18 @@ class FileSaver(context: Context) {
                     // writePlainFileStaged untuk alasannya.
                     StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
                     try {
-                        // Buka TANPA mengikuti symlink (#1892).
-                        openClaimedNoFollowOutput(staging).use { out -> partial.inputStream().use { it.copyTo(out, IO_BUF) } }
+                        // Buka TANPA mengikuti symlink (#1892); sumber
+                        // dibaca TANPA mengikuti symlink (#1947).
+                        openClaimedNoFollowOutput(staging).use { out -> openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) } }
                         target.delete()
                         if (staging.renameTo(target)) {
                             completed = true
                         } else {
                             // Jalan terakhir (lihat KDoc): rename pun
                             // ditolak sesudah klaim dihapus. Buka TANPA
-                            // mengikuti symlink (#1640).
-                            openNoFollowOutput(target).use { out -> staging.inputStream().use { it.copyTo(out, IO_BUF) } }
+                            // mengikuti symlink (#1640); staging dibaca
+                            // TANPA mengikuti symlink (#1947).
+                            openNoFollowOutput(target).use { out -> openNoFollowInput(staging).use { it.copyTo(out, IO_BUF) } }
                             completed = true
                         }
                     } finally {
@@ -1447,8 +1466,9 @@ class FileSaver(context: Context) {
                 // writePlainFileStaged untuk alasannya.
                 StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
                 try {
-                    // Buka TANPA mengikuti symlink (#1892).
-                    openClaimedNoFollowOutput(staging).use { out -> partial.inputStream().use { it.copyTo(out, IO_BUF) } }
+                    // Buka TANPA mengikuti symlink (#1892); sumber
+                    // dibaca TANPA mengikuti symlink (#1947).
+                    openClaimedNoFollowOutput(staging).use { out -> openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) } }
                     if (staging.renameTo(target)) {
                         completed = true
                     } else {
@@ -1459,8 +1479,9 @@ class FileSaver(context: Context) {
                         if (staging.renameTo(target)) {
                             completed = true
                         } else {
-                            // Buka TANPA mengikuti symlink (#1640).
-                            openNoFollowOutput(target).use { out -> staging.inputStream().use { it.copyTo(out, IO_BUF) } }
+                            // Buka TANPA mengikuti symlink (#1640);
+                            // staging dibaca TANPA mengikuti symlink (#1947).
+                            openNoFollowOutput(target).use { out -> openNoFollowInput(staging).use { it.copyTo(out, IO_BUF) } }
                             completed = true
                         }
                     }
