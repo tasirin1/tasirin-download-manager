@@ -780,6 +780,38 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_add_gallery_folder).isEnabled = enabled
     }
 
+    /** Bekukan satu baris Extra folder (issue #2041): kolom + kedua
+     *  tombolnya dinonaktifkan selama hop IO sesudah pemilih folder
+     *  kembali, supaya baris tak bisa dihapus/diedit di jendela itu —
+     *  setText hasil pilih pada EditText yang sudah dilepas dari
+     *  kontainer hilang diam-diam. Baris dicari lewat induk EditText,
+     *  bukan indeks — indeks bisa bergeser bila baris lain
+     *  ditambah/dihapus. setText programatik tetap jalan pada kolom
+     *  yang dinonaktifkan (pola #1972), jadi hasil pilih tetap
+     *  mendarat pada baris yang dibekukan. Dilepas oleh pemanggil
+     *  (onExtraFolderPicked sesudah hop IO, atau finally Simpan bila
+     *  Simpan sedang berjalan). */
+    private fun setExtraFolderRowEnabled(input: EditText, enabled: Boolean) {
+        val row = input.parent as? View ?: return
+        input.isEnabled = enabled
+        row.findViewById<Button>(R.id.btn_pick_folder).isEnabled = enabled
+        row.findViewById<Button>(R.id.btn_remove_folder).isEnabled = enabled
+    }
+
+    /** Baris tujuan hasil pemilih masih hidup (issue #2041): EditText
+     *  yang sama persis masih menjadi kolom salah satu baris di
+     *  kontainer Extra folders. Dicocokkan per instans (===), bukan
+     *  per nilai — dua baris bisa berisi teks yang sama, dan baris
+     *  yang dihapus lalu dibuat ulang bisa berisi teks yang sama
+     *  pula. */
+    private fun isExtraFolderRowAlive(input: EditText): Boolean {
+        val box = findViewById<LinearLayout>(R.id.extra_folders_container)
+        for (i in 0 until box.childCount) {
+            if (box.getChildAt(i).findViewById<EditText>(R.id.extra_folder_path) === input) return true
+        }
+        return false
+    }
+
     /** Hapus file .part menggantung + cache thumbnail. Tidak menyentuh file
      *  milik download yang masih berjalan/antre/jeda. (KDoc ini sebelumnya
      *  menggantung di atas addGalleryFolderRow — dipindah ke sini pada
@@ -1897,6 +1929,14 @@ class SettingsActivity : AppCompatActivity() {
             showPickerRejectionToast(path?.let { VolumePaths.normalizeLexically(it) }, fullAccess)
             return
         }
+        // Issue #2041: bekukan baris tujuan selama hop IO — tanpa ini
+        // Hapus/ketik pada baris di jendela itu membuat setText di
+        // bawah mendarat pada EditText yang sudah dilepas (hilang
+        // diam-diam). Dibekukan sinkron di main sebelum launch, jadi
+        // tak ada titik suspensi di antaranya yang bisa disela aksi
+        // pengguna. Dilepas sesudah hop IO di bawah (atau oleh
+        // finally Simpan bila Simpan sedang berjalan).
+        setExtraFolderRowEnabled(input, false)
         lifecycleScope.launch {
             // Tahap 2 issue #1850: petakan dulu volume lewat API sistem
             // (StorageManager) — direktori mount sebenarnya bisa berbeda
@@ -1938,6 +1978,18 @@ class SettingsActivity : AppCompatActivity() {
                 } ?: false
                 PickedResolution(finalPath, admitted, isDir, lookup?.mounted, mountVisible)
             }
+            // Issue #2041: lepas beku baris di sini — sesudah hop IO,
+            // jalan ke setText tak punya titik suspensi lagi, jadi
+            // baris tak bisa dihapus/diedit sebelum hasil diterapkan.
+            // Bila Simpan sedang berjalan, baris sudah dibekukan juga
+            // oleh Simpan — lewati pelepasan di sini, finally Simpan
+            // mengaktifkan lagi semuanya. Blok IO di atas tak punya
+            // jalur lempar (canonicalPath/isDirectory/resolve di
+            // runCatching, helper VolumePaths murni string), dan
+            // pembatalan coroutine hanya terjadi saat activity
+            // dihancurkan (view-nya sudah mati), jadi pelepasan di
+            // titik ini cukup tanpa finally.
+            if (!savingSettings) setExtraFolderRowEnabled(input, true)
             // Penjaga seumur activity (pola #300, issue #1868): cek
             // isDirectory jalan di IO — pengguna bisa menekan Back di
             // tengah jalan, dan dialog/setText pada activity yang sedang
@@ -1978,6 +2030,17 @@ class SettingsActivity : AppCompatActivity() {
                         }
                     }
                 }
+                return@launch
+            }
+            // Issue #2041: baris tujuan harus masih hidup sebelum
+            // hasil diterapkan — bila baris dihapus selama hop IO,
+            // setText pada EditText yang sudah dilepas hilang
+            // diam-diam. Beku di atas mencegahnya lewat UI, tapi cek
+            // ini yang menjaminnya: bila baris sudah tak ada, gagal
+            // dengan pemberitahuan supaya pengguna memilih ulang,
+            // bukan kehilangan hasil tanpa jejak.
+            if (!isExtraFolderRowAlive(input)) {
+                Toast.makeText(this, R.string.storage_pick_row_gone, Toast.LENGTH_LONG).show()
                 return@launch
             }
             input.setText(resolved.path)
