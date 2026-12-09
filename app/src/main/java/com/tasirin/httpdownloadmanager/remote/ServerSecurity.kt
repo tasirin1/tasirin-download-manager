@@ -89,6 +89,22 @@ object ServerSecurity {
      *  sebelumnya hanya hidup di `security_audit.py`. Bentuk
      *  camelCase-nya (`userPasswd`, `passwdHash`, `otpCode`) di
      *  LOG_SECRET_CAMEL_RE di bawah.
+     *  Bentuk fused huruf kecil (issue #2068): `passcode`/`otpcode`/
+     *  `passphrase` (kata kunci + `code`/`phrase`), `userpwd`/
+     *  `mypwd` (awalan menempel ke `pwd`), dan `accesskeyid`/
+     *  `awsaccesskeyid` (ID kunci AWS) kini kata kunci komponen —
+     *  bukan sekadar fused eksplisit — supaya bentuk berpemisah
+     *  (`user_passcode`, `passcode_hash`) ikut tertutup, bukan
+     *  hanya nama persisnya. Penjaga hitung yang sama berlaku
+     *  (`passcode_count` tampil, seperti `pass_count`).
+     *  Keputusan #2068: `sessioncount`/`tokencount` SENGAJA tetap
+     *  tampil — keduanya nama hitung (sufiks `count`), bukan
+     *  rahasia; cerminan pengecualian hitung #2044 yang mengunci
+     *  `sessionCount`/`tokenCount` tampil. Yang disamarkan adalah
+     *  inti rahasia (`pass`/`otp`/`pwd`/`accesskey`) + `code`/
+     *  `phrase`, bukan `count`. Fused lain di luar daftar ini
+     *  (`userpasscode`, `adminpwd`) tetap lolos — generalisasi
+     *  `*pwd`/`*passcode` sengaja tak dilakukan (residu #2068).
      *  Pemisah terenkode di dalam nama (issue #2018) dihitung sebagai
      *  pemisah juga: `%5F`/`%5f` (= `_`), `%2D`/`%2d` (= `-`),
      *  `%2E`/`%2e` (= `.`), jadi `auth%5Ftoken` dan
@@ -116,7 +132,7 @@ object ServerSecurity {
             // `?key=`) dan bentuk majemuk/camelCase — x-amz-signature,
             // x-goog-signature, x-amz-credential, access_token, api_key
             // kini tertutup bentuk komponen, bukan daftar nama persis.
-            "(^|[?&]|%3F|%26)((?:(?!(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|pwd|pass|otp|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|pwd|pass|otp|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret)(?:=|%3D))[^&]*",
+            "(^|[?&]|%3F|%26)((?:(?!(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret)(?:=|%3D))[^&]*",
             RegexOption.IGNORE_CASE
         )
 
@@ -151,10 +167,19 @@ object ServerSecurity {
      *  (`SessionCount`, `TokenCount`) dan cabang huruf kecil +
      *  kapital (`sessionCount`, `pinCount`, `authLength`) — yang
      *  sebelumnya ikut tersensor; bentuk snake_case-nya
-     *  (`session_count`) ditangani LOG_SECRET_RE di atas. */
+     *  (`session_count`) ditangani LOG_SECRET_RE di atas.
+     *  Kata kunci baru (issue #2068): `Accesskey` (kapital) menutup
+     *  `userAccesskey` — bentuk camelCase dari kata kunci komponen
+     *  #2032 yang lolos karena cabang kapital lama tak mengenal
+     *  `Access`; dan `passcode`/`otpcode`/`passphrase`/`accesskey`
+     *  (huruf kecil + kapital berikut) menutup `passcodeHash`,
+     *  `otpcodeValue`, `passphraseHash`, `accesskeyId` — turunan
+     *  kata kunci komponen baru yang tanpa cabang ini lolos karena
+     *  huruf sesudah kata kunci bukan pemisah. Penjaga hitung yang
+     *  sama berlaku (`AccesskeyCount`, `passcodeCount` tampil). */
     private val LOG_SECRET_CAMEL_RE =
         Regex(
-            "(^|[?&]|%3[Ff]|%26)((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp)(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
+            "(^|[?&]|%3[Ff]|%26)((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp|Accesskey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp|passcode|otpcode|passphrase|accesskey)(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
         )
 
     // Segmen URL sesudah pemisah skema di dalam nilai query, untuk

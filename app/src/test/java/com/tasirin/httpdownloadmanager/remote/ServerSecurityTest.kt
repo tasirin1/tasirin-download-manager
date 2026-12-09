@@ -525,6 +525,73 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_fusedHurufKecil2068Disamarkan_kataHitungTampil() {
+        // Issue #2068: bentuk fused huruf kecil dari #2032 yang lolos
+        // mentah karena LOG_SECRET_RE hanya kenal kata kunci sebagai
+        // komponen (dipisah `_`/`-`/`.`) atau fused eksplisit —
+        // `passcode`/`otpcode`/`passphrase`/`userpwd`/`mypwd`/
+        // `accesskeyid`/`awsaccesskeyid` kini kata kunci komponen.
+        assertEquals("?passcode=<redacted>", ServerSecurity.redactQueryForLog("?passcode=123456"))
+        assertEquals("?otpcode=<redacted>", ServerSecurity.redactQueryForLog("?otpcode=123456"))
+        assertEquals("?userpwd=<redacted>", ServerSecurity.redactQueryForLog("?userpwd=SECRET123"))
+        assertEquals("?mypwd=<redacted>", ServerSecurity.redactQueryForLog("?mypwd=SECRET123"))
+        assertEquals("?passphrase=<redacted>", ServerSecurity.redactQueryForLog("?passphrase=SECRET123"))
+        assertEquals("?accesskeyid=<redacted>", ServerSecurity.redactQueryForLog("?accesskeyid=SECRET123"))
+        assertEquals("?awsaccesskeyid=<redacted>", ServerSecurity.redactQueryForLog("?awsaccesskeyid=SECRET123"))
+        // Bentuk kapital penuh (IGNORE_CASE di LOG_SECRET_RE).
+        assertEquals("?PASSCODE=<redacted>", ServerSecurity.redactQueryForLog("?PASSCODE=123456"))
+        assertEquals("?OTPCODE=<redacted>", ServerSecurity.redactQueryForLog("?OTPCODE=123456"))
+        assertEquals("?ACCESSKEYID=<redacted>", ServerSecurity.redactQueryForLog("?ACCESSKEYID=SECRET123"))
+        // Bentuk camelCase: `Accesskey` kini cabang kapital,
+        // `passcode`/`otpcode`/`passphrase`/`accesskey` kini cabang
+        // huruf-kecil-diikuti-kapital di LOG_SECRET_CAMEL_RE.
+        assertEquals("?userAccesskey=<redacted>", ServerSecurity.redactQueryForLog("?userAccesskey=SECRET123"))
+        assertEquals("?Accesskey=<redacted>", ServerSecurity.redactQueryForLog("?Accesskey=SECRET123"))
+        assertEquals("?passcodeHash=<redacted>", ServerSecurity.redactQueryForLog("?passcodeHash=SECRET123"))
+        assertEquals("?otpcodeValue=<redacted>", ServerSecurity.redactQueryForLog("?otpcodeValue=SECRET123"))
+        assertEquals("?passphraseHash=<redacted>", ServerSecurity.redactQueryForLog("?passphraseHash=SECRET123"))
+        assertEquals("?accesskeyId=<redacted>", ServerSecurity.redactQueryForLog("?accesskeyId=SECRET123"))
+        assertEquals("?userAccesskeyId=<redacted>", ServerSecurity.redactQueryForLog("?userAccesskeyId=SECRET123"))
+        // Bentuk komponen (pemisah) dari kata kunci baru ikut tertutup.
+        assertEquals("?user_passcode=<redacted>", ServerSecurity.redactQueryForLog("?user_passcode=SECRET123"))
+        assertEquals("?user_otpcode=<redacted>", ServerSecurity.redactQueryForLog("?user_otpcode=SECRET123"))
+        assertEquals("?passcode_hash=<redacted>", ServerSecurity.redactQueryForLog("?passcode_hash=SECRET123"))
+        // Skenario pemicu issue: URL unduhan terproteksi di log engine
+        // (redactUrlForLog) — bukan hanya query telanjang.
+        assertEquals(
+            "https://cdn.example.com/f.mp4?passcode=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?passcode=RAHASIA")
+        )
+        assertEquals(
+            "https://cdn.example.com/f.mp4?otpcode=<redacted>&hd=1",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?otpcode=123456&hd=1")
+        )
+        // Keputusan #2068: `sessioncount`/`tokencount` TETAP TAMPIL —
+        // keduanya nama hitung (sufiks `count`), bukan rahasia;
+        // cerminan pengecualian hitung #2044 yang mengunci
+        // `sessionCount`/`tokenCount` tampil. Yang disamarkan adalah
+        // inti rahasia (`pass`/`otp`/`pwd`/`accesskey`) + `code`/
+        // `phrase`, bukan `count` — penjaga yang sama menutup
+        // turunan hitung kata kunci baru (`passcodeCount`,
+        // `passcode_count`, `AccesskeyCount`).
+        assertEquals("?sessioncount=abc", ServerSecurity.redactQueryForLog("?sessioncount=abc"))
+        assertEquals("?tokencount=abc", ServerSecurity.redactQueryForLog("?tokencount=abc"))
+        assertEquals("?passcodeCount=3", ServerSecurity.redactQueryForLog("?passcodeCount=3"))
+        assertEquals("?AccesskeyCount=3", ServerSecurity.redactQueryForLog("?AccesskeyCount=3"))
+        assertEquals("?passcode_count=3", ServerSecurity.redactQueryForLog("?passcode_count=3"))
+        assertEquals("?otpcode_count=3", ServerSecurity.redactQueryForLog("?otpcode_count=3"))
+        // Kontrol lama tak berubah (issue #2032/#2044, #1939, #1974).
+        assertEquals("?passwd=<redacted>", ServerSecurity.redactQueryForLog("?passwd=ZZZ9"))
+        assertEquals("?otpCode=<redacted>", ServerSecurity.redactQueryForLog("?otpCode=ZZZ9"))
+        assertEquals("?passCount=3", ServerSecurity.redactQueryForLog("?passCount=3"))
+        assertEquals("?bypass=abc", ServerSecurity.redactQueryForLog("?bypass=abc"))
+        assertEquals("?compass=abc", ServerSecurity.redactQueryForLog("?compass=abc"))
+        assertEquals("?mytoken=abc", ServerSecurity.redactQueryForLog("?mytoken=abc"))
+        assertEquals("?author=abc", ServerSecurity.redactQueryForLog("?author=abc"))
+        assertEquals("?authority=abc", ServerSecurity.redactQueryForLog("?authority=abc"))
+    }
+
+    @Test
     fun redactQuery_kataHitungLamaTampil_rahasiaTetapDisamarkan() {
         // Issue #2044 (residu #1997 di lapisan runtime): ketujuh
         // bentuk bukti issue kini tampil, bukan tersamar.
