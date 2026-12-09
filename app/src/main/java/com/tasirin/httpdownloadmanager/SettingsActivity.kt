@@ -53,6 +53,7 @@ import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.setupSpinner
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -166,6 +167,19 @@ class SettingsActivity : AppCompatActivity() {
     // (issue #1846): satu slot karena pemilih hanya dibuka satu kali
     // jalan; dikosongkan di semua jalan keluar callback.
     private var pendingExtraFolderInput: EditText? = null
+
+    // Job resolusi hasil pemilih folder Extra yang masih berjalan
+    // (issue #2056, residu #2041): satu job per hasil pilih yang
+    // kembali — tombol Pilih baris LAIN tetap aktif selama hop IO
+    // baris pertama, jadi bisa ada lebih dari satu job sekaligus.
+    // Hanya disentuh dari main thread (callback pemilih dan coroutine
+    // Simpan sama-sama jalan di main): didaftarkan sinkron sesudah
+    // launch di onExtraFolderPicked, ditunggu (join) + dibersihkan
+    // di wireSave sebelum snapshot folder dibaca. Tanpa daftar ini,
+    // Simpan yang ditekan selama hop IO membaca nilai lama baris
+    // tujuan, lalu setText hasil pilih mendarat sesudah snapshot —
+    // toast berkata "Settings saved" padahal prefs berisi nilai lama.
+    private val extraFolderPickerJobs = mutableSetOf<Job>()
 
     private val extraFolderPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -760,8 +774,11 @@ class SettingsActivity : AppCompatActivity() {
      *  tanpa penjelasan. Dipanggil dari wireSave; finally yang
      *  mengembalikannya, supaya baris tak tertinggal beku bila Simpan
      *  melempar. setText programatik dari pemilih folder tetap jalan
-     *  pada kolom yang dinonaktifkan, jadi hasil pilih yang kembali
-     *  di tengah Simpan tak hilang. Kolom path utama ikut dibekukan
+     *  pada kolom yang dinonaktifkan; sejak issue #2056 hasil pilih
+     *  bahkan tak bisa lagi mendarat di tengah Simpan — wireSave
+     *  menunggu (join) job resolusi pemilih selesai sebelum snapshot
+     *  folder dibaca, jadi nilai yang tersimpan selalu memuat hasil
+     *  pilih itu. Kolom path utama ikut dibekukan
      *  (issue #2015): sebelumnya kolom itu tetap bisa diketik selama
      *  Simpan, lalu refreshActiveStorageUi di jalur sukses menimpa
      *  ketikan dengan nilai lama yang baru tersimpan. */
@@ -1950,7 +1967,7 @@ class SettingsActivity : AppCompatActivity() {
         // pengguna. Dilepas sesudah hop IO di bawah (atau oleh
         // finally Simpan bila Simpan sedang berjalan).
         setExtraFolderRowEnabled(input, false)
-        lifecycleScope.launch {
+        val pickerJob = lifecycleScope.launch {
             // Tahap 2 issue #1850: petakan dulu volume lewat API sistem
             // (StorageManager) — direktori mount sebenarnya bisa berbeda
             // dari tebakan string "/storage/<uuid>", dan keadaan mount
@@ -2059,6 +2076,14 @@ class SettingsActivity : AppCompatActivity() {
             input.setText(resolved.path)
             input.setSelection(resolved.path.length)
         }
+        // Issue #2056: daftarkan job resolusi ini supaya Simpan bisa
+        // menunggunya (lihat wireSave). Didaftarkan sinkron di main
+        // sesudah launch, jadi tak ada celah Simpan menyela di
+        // antaranya; job selesai dihapus dari daftar saat Simpan
+        // menunggu, bukan lewat callback selesai job — thread callback
+        // itu tak dijamin main, sedangkan daftar ini hanya disentuh
+        // dari main.
+        extraFolderPickerJobs.add(pickerJob)
     }
 
     // applyExtraFolders/applyGalleryFolders/applyStoragePath yang lama
@@ -2091,6 +2116,32 @@ class SettingsActivity : AppCompatActivity() {
             setFolderRowsEnabled(false)
             lifecycleScope.launch {
                 try {
+                    // Issue #2056 (residu #2041): tunggu semua hasil
+                    // pemilih folder Extra yang masih resolving
+                    // SEBELUM snapshot folder dibaca di saveSettings.
+                    // Tanpa ini, Simpan yang ditekan selama hop IO
+                    // pemilih (canonicalPath + StorageManager, bisa
+                    // ratusan ms di STB Android 6) membaca nilai lama
+                    // baris tujuan, lalu setText hasil pilih mendarat
+                    // sesudah snapshot — prefs berisi nilai lama
+                    // sementara layar + toast berkata tersimpan.
+                    // join() hanya menangguhkan coroutine Simpan, bukan
+                    // memblokir main thread: hop IO pemilih jalan di
+                    // Dispatchers.IO dan setText-nya tetap bisa mendarat
+                    // di main selama menunggu. Pemilih baru tak bisa
+                    // mulai selama Simpan (baris sudah dibekukan di atas
+                    // + savingSettings menahan ketuk Simpan kedua),
+                    // jadi daftar job di sini sudah lengkap dan join
+                    // tak menunggu job yang belum ada. Menunggu di sini
+                    // — sebelum withContext(NonCancellable) — juga
+                    // menutup arah sebaliknya: hasil pilih yang kembali
+                    // selama Simpan berjalan tak lagi bisa mendarat
+                    // sesudah snapshot, karena hasil pilih itu pasti
+                    // berasal dari job yang sudah ada sebelum Simpan
+                    // ditekan. Job selesai dibersihkan dari daftar
+                    // supaya daftar tak menumpuk job mati.
+                    for (job in extraFolderPickerJobs.toList()) job.join()
+                    extraFolderPickerJobs.removeAll { it.isCompleted }
                     // Simpan adalah satu rangkaian konsekuensi yang
                     // sudah dimulai pengguna (issue #902, kelas #823):
                     // tanpa NonCancellable, Back di tengah proses
