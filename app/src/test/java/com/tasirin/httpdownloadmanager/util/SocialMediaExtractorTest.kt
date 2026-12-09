@@ -2162,6 +2162,53 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `suffix PSL ngrok dua lapis - entri baru dikenali, tenant tak saling melihat cookie (issue 2081)`() {
+        // Issue #2081 (susulan #1961/#2002): 4 entri dua lapis PSL
+        // (Mozilla Public Suffix List resmi versi 2026-12-08, COMMIT
+        // 46320cb23b6d1c992705ca025e47ff1ec3e2e3a5 — diverifikasi
+        // langsung dari `public_suffix_list.dat`, baris 15293-15306)
+        // masih hilang dari daftar kurasi — tenant penyerang di satu
+        // tunnel ngrok bisa menanam Domain=.ngrok.app lalu cookie itu
+        // terkirim ke tunnel korban. Pola yang sama dengan #2079:
+        // tenant berbeda tak saling melihat cookie, subdomain satu
+        // tenant tetap berbagi cookie, dan jar menolak Domain suffix
+        // di pintu masuk. Keempatnya DUA label (ngrok.app dst.), jadi
+        // tempatnya daftar dua lapis — BUKAN tiga lapis (alasan yang
+        // sama seperti `my.canva.site` #2030). `.app`/`.dev`/`.pizza`/
+        // `.pro` adalah gTLD, jadi cabang fail-closed ccTLD #1900
+        // tidak menutup keempatnya — entri eksplisit ini satu-satunya
+        // penutup.
+        for (suffix in listOf(
+            "ngrok.app", "ngrok.dev", "ngrok.pizza", "ngrok.pro"
+        )) {
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+        }
+        // Skenario issue: penyerang di penyerang.ngrok.app menanam
+        // Domain=.ngrok.app — jar engine kini menolaknya di pintu
+        // masuk, dan cookie itu tak terlihat tunnel korban.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "penyerang.ngrok.app", ".ngrok.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "penyerang.ngrok.app", "korban.ngrok.app"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.ngrok.app", ".a.ngrok.app"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.ngrok.dev", ".a.ngrok.dev"))
+        // `ngrok.io` dan `ngrok-free.app`/`ngrok-free.dev` sudah
+        // dientri (#1961/#2002) — dikunci di sini supaya regresi
+        // penghapusan ketahuan, bukan sebagai entri baru.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("ngrok.io"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("ngrok-free.app"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("ngrok-free.dev"))
+    }
+
+    @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
         // suffix host peminta — termasuk multi-level gaya RFC 6265.

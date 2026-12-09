@@ -661,7 +661,20 @@ object SocialMediaExtractor {
         // ia di luar daftar final issue — entri baru hanya bila
         // ada issue yang memintanya.
         "azurefd.net", "azureedge.net", "azure-api.net",
-        "azure-mobile.net", "cloudapp.net"
+        "azure-mobile.net", "cloudapp.net",
+        // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
+        // Suffix List (#2081, susulan #1961/#2002, diverifikasi
+        // terhadap daftar resmi versi 2026-12-08 — COMMIT
+        // 46320cb23b6d1c992705ca025e47ff1ec3e2e3a5): ngrok — tiap
+        // subdomain langsung adalah tenant berbeda, jadi domain
+        // teregistrasinya tiga label. Keempatnya DUA label, jadi
+        // tempatnya di sini, BUKAN `THREE_LEVEL_PUBLIC_SUFFIXES`
+        // (alasan yang sama seperti `my.canva.site` #2030).
+        // `ngrok.io` dan `ngrok-free.app`/`ngrok-free.dev` SUDAH
+        // dientri (#1961/#2002); tunnel regional ngrok.io
+        // (`<region>.ngrok.io`, entri PSL tiga lapis) sudah tertutup
+        // `THREE_LEVEL_SUFFIX_BASES`.
+        "ngrok.app", "ngrok.dev", "ngrok.pizza", "ngrok.pro"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
