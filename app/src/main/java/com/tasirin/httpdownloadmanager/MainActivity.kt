@@ -56,6 +56,7 @@ import com.tasirin.httpdownloadmanager.util.MimeTypes
 import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.Updater
+import com.tasirin.httpdownloadmanager.util.VolumePaths
 import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.setupSpinner
 import com.tasirin.httpdownloadmanager.util.versionCodeCompat
@@ -2158,12 +2159,18 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         if (!item.filePath.isNullOrEmpty()) {
             val parent = File(item.filePath).parentFile
             if (parent != null && parent.isDirectory) {
-                val rel = parent.absolutePath.removePrefix("/storage/emulated/0/")
-                if (rel != parent.absolutePath) {
+                // ID dokumen SAF dari path induk (issue #1906): pemetaan
+                // lama hanya mengenal volume primer (removePrefix
+                // "/storage/emulated/0/"), sehingga berkas di volume
+                // sekunder ("6EC3-C749:Download") tak pernah mendapat
+                // intent DocumentsContract dan ketukan jatuh ke aplikasi
+                // Downloads umum. null = bukan path /storage yang dikenal.
+                val docId = VolumePaths.documentIdOfPath(parent.absolutePath)
+                if (docId != null) {
                     list.add(
                         Intent(Intent.ACTION_VIEW).setDataAndType(
                             DocumentsContract.buildDocumentUri(
-                                "com.android.externalstorage.documents", "primary:$rel"
+                                "com.android.externalstorage.documents", docId
                             ),
                             "vnd.android.document/directory"
                         )

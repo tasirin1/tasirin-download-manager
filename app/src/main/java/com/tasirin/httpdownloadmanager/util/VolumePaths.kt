@@ -136,6 +136,22 @@ object VolumePaths {
         return rel.ifEmpty { null }
     }
 
+    /**
+     * ID dokumen SAF ("primary:Download" / "6EC3-C749:Download") dari path
+     * berkas, mis. "/storage/6EC3-C749/Download" -> "6EC3-C749:Download".
+     * Akar volume -> "primary:" / "6EC3-C749:" (kebalikan dari
+     * treeDocumentIdToPath). null bila bukan path /storage yang dikenal.
+     * Dipakai "Open folder" di MainActivity (issue #1906): pemetaan lama
+     * hanya mengenal volume primer (removePrefix "/storage/emulated/0/"),
+     * sehingga berkas di volume sekunder tak pernah mendapat intent
+     * DocumentsContract dan ketukan jatuh ke aplikasi Downloads umum.
+     */
+    fun documentIdOfPath(path: String): String? {
+        val seg = volumeSegmentOfPath(path) ?: return null
+        val rel = relativeOfPath(path)
+        return if (rel == null) "$seg:" else "$seg:$rel"
+    }
+
     /** Sebab folder tak terlihat java.io.File padahal pemilih SAF membuktikan foldernya ada (issue #1850, tahap 2). */
     enum class UnseenFolderCause { NOT_MOUNTED, MOUNT_NOT_VISIBLE, FOLDER_NOT_VISIBLE }
 

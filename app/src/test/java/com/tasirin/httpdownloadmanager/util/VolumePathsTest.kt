@@ -151,6 +151,42 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `documentIdOfPath - primer dan sekunder, akar jadi ID kosong (issue #1906)`() {
+        // Volume primer tak berubah: pemetaan lama sudah benar di sini.
+        assertEquals("primary:Download", VolumePaths.documentIdOfPath("/storage/emulated/0/Download"))
+        assertEquals("primary:Download/Video", VolumePaths.documentIdOfPath("/storage/emulated/0/Download/Video"))
+        // Volume sekunder: inilah yang dulu tak pernah dibuat — removePrefix
+        // "/storage/emulated/0/" tak mengubah string, jadi folderIntents
+        // tak menambahkan intent apa pun dan "Open folder" jatuh ke
+        // aplikasi Downloads umum.
+        assertEquals("6EC3-C749:Download", VolumePaths.documentIdOfPath("/storage/6EC3-C749/Download"))
+        assertEquals("6EC3-C749:Movies/Action", VolumePaths.documentIdOfPath("/storage/6EC3-C749/Movies/Action"))
+        // Akar volume (berkas langsung di akar): ID berujung ':'.
+        assertEquals("primary:", VolumePaths.documentIdOfPath("/storage/emulated/0"))
+        assertEquals("6EC3-C749:", VolumePaths.documentIdOfPath("/storage/6EC3-C749"))
+        // Bukan path /storage yang dikenal -> null (folderIntents tak
+        // menambahkan intent, perilaku lama dipertahankan).
+        assertNull(VolumePaths.documentIdOfPath("/storage/emulated"))
+        assertNull(VolumePaths.documentIdOfPath("/storage"))
+        assertNull(VolumePaths.documentIdOfPath("/data/data/com.example/files"))
+        assertNull(VolumePaths.documentIdOfPath(""))
+        // Bolak-balik dengan treeDocumentIdToPath: ID yang dihasilkan
+        // kembali ke path asal.
+        assertEquals(
+            "/storage/6EC3-C749/Download",
+            VolumePaths.treeDocumentIdToPath(VolumePaths.documentIdOfPath("/storage/6EC3-C749/Download")!!)
+        )
+        assertEquals(
+            "/storage/6EC3-C749",
+            VolumePaths.treeDocumentIdToPath(VolumePaths.documentIdOfPath("/storage/6EC3-C749")!!)
+        )
+        assertEquals(
+            "/storage/emulated/0/Download",
+            VolumePaths.treeDocumentIdToPath(VolumePaths.documentIdOfPath("/storage/emulated/0/Download")!!)
+        )
+    }
+
+    @Test
     fun `classifyUnseenFolder - tiga sebab dibedakan (issue #1850 tahap 2)`() {
         // Volume tak ter-mount -> cabut-pasang, apa pun visibilitas mount.
         assertEquals(
