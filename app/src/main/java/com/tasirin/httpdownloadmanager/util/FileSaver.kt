@@ -2290,8 +2290,16 @@ class FileSaver(context: Context) {
                 !result.filePath.isNullOrEmpty() -> {
                     val file = File(result.filePath)
                     val parent = file.parentFile ?: return result
-                    val subDir = File(parent, sub)
-                    if (!subDir.isDirectory && !subDir.mkdirs()) return result
+                    // Validasi kanonik tujuan (issue #1893, lolos dari
+                    // #1639): subfolder jenis (Videos/...) di-kanonikkan
+                    // + dinilai ulang terhadap root tulis saat ini lewat
+                    // preparedWriteDir, seperti semua jalur publish/tulis
+                    // lain — symlink `Videos` yang ditanam di folder
+                    // terbitan bersama ke luar root tak lagi diikuti, dan
+                    // klaim kosong uniqueTargetFile tak lagi dibuat di
+                    // lokasi itu. Gagal validasi = berkas tetap di folder
+                    // asal (result tak berubah), bukan pindah ke luar root.
+                    val subDir = preparedWriteDir(File(parent, sub)) ?: return result
                     val target = uniqueTargetFile(File(subDir, file.name))
                     if (file.renameTo(target)) {
                         // Sidecar checksum ikut pindah folder (issue
