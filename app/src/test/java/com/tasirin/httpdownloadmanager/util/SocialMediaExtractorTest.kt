@@ -2087,6 +2087,31 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `isDownloadCookieDomainAcceptable - domain IP literal ditolak ke hostname ber-sufiks numerik (issue 2063)`() {
+        // Residu #2028: domain 192.168.1.1 lolos ke x.192.168.1.1
+        // lewat endsWith karena gerbang hanya memeriksa host peminta.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "x.192.168.1.1", "192.168.1.1"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "x.192.168.1.1", ".192.168.1.1"))
+        // Host-only IP literal tetap terkirim ke IP yang sama persis.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "192.168.1.1", "192.168.1.1"))
+        // Domain IPv6 literal: hanya kecocokan persis.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "example.com", "::1"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "2001:db8::2", "2001:db8::1"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "2001:db8::1", "2001:db8::1"))
+        // Jalur ekstraktor yang sudah aman tetap terkunci.
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "192.168.1.1", "x.192.168.1.1"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "192.168.1.1", "192.168.1.1"))
+    }
+
+    @Test
     fun `cookieJarVisible - trailing dot tidak meruntuhkan pemetaan domain`() {
         // Issue #1927: host bertitik-akhir (FQDN root, mis. a.com.)
         // sebelumnya di-split dengan label kosong terakhir sehingga

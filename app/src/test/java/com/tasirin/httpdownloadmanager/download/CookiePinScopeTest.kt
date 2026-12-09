@@ -75,6 +75,41 @@ class CookiePinScopeTest {
     }
 
     @Test
+    fun `kirim - cookie ber-domain IP literal tidak terkirim ke hostname ber-sufiks numerik (issue 2063)`() {
+        // Residu #2028: gerbang kirim hanya memeriksa host peminta,
+        // jadi domain 192.168.1.1 lolos ke x.192.168.1.1 lewat
+        // endsWith — cookie sesi NAS/router terkirim ke penyerang.
+        val header = jarCookieHeaderFor(
+            listOf(cookie("sess", "abc", "192.168.1.1")),
+            "x.192.168.1.1", "https", "/", emptyMap()
+        )
+        assertEquals("", header)
+    }
+
+    @Test
+    fun `kirim - cookie host-only IP literal tetap terkirim ke IP yang sama persis (issue 2063)`() {
+        val header = jarCookieHeaderFor(
+            listOf(cookie("sess", "abc", "192.168.1.1")),
+            "192.168.1.1", "https", "/", emptyMap()
+        )
+        assertEquals("sess=abc", header)
+    }
+
+    @Test
+    fun `kirim - cookie ber-domain IPv6 literal tidak terkirim ke host lain (issue 2063)`() {
+        val dropped = jarCookieHeaderFor(
+            listOf(cookie("sess", "abc", "::1")),
+            "example.com", "https", "/", emptyMap()
+        )
+        assertEquals("", dropped)
+        val kept = jarCookieHeaderFor(
+            listOf(cookie("sess", "abc", "::1")),
+            "::1", "https", "/", emptyMap()
+        )
+        assertEquals("sess=abc", kept)
+    }
+
+    @Test
     fun `kirim - cookie yang dipasang lewat https tidak turun ke http (issue 2028)`() {
         val httpsSet = mapOf(cookieOriginKey("sess", "example.com") to true)
         val dropped = jarCookieHeaderFor(

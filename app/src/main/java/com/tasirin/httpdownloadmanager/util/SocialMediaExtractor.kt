@@ -490,7 +490,11 @@ object SocialMediaExtractor {
      *  atau Domain adalah suffix host peminta (batas titik — menutup
      *  tanam lintas-domain dan `.com`) DAN bukan akhiran publik
      *  ([isPublicSuffix] — menutup `.co.uk`/`.github.io`/`.com.au`).
-     *  Host IP literal hanya boleh cookie persis hostnya.
+     *  Host IP literal hanya boleh cookie persis hostnya — begitu pula
+     *  Domain IP literal (issue #2063, residu #2028): domain cookie
+     *  yang sendiri IP literal hanya cocok dengan host peminta yang
+     *  sama persis, tak pernah dengan hostname ber-sufiks numerik
+     *  (mis. `x.192.168.1.1`).
      *  Sengaja TIDAK memakai `HttpCookie.domainMatches`: aturan ketat
      *  RFC 2965-nya (bagian H tak boleh mengandung titik) menolak cookie
      *  sah gaya RFC 6265 seperti `Domain=.example.com` dari
@@ -516,6 +520,16 @@ object SocialMediaExtractor {
         // untuk cookie host-only-nya; bentuk itu tetap host-only.
         if (!host.contains('.') && domain == "$host.local") return true
         // IP literal tak punya domain induk: hanya kecocokan persis.
+        // Domain IP literal pun ditolak bila bukan host peminta
+        // (issue #2063, residu #2028): gerbang di bawah hanya memeriksa
+        // host peminta, jadi domain `192.168.1.1` lolos ke hostname
+        // ber-sufiks numerik `x.192.168.1.1` lewat `endsWith` — cookie
+        // sesi NAS/router terkirim ke server penyerang. Domain yang
+        // mengandung ':' (literal IPv6) ditolak dengan aturan yang
+        // sama, mengikuti `cookieJarVisible` yang memeriksa kedua
+        // sisi. Kecocokan persis di atas sudah lolos, jadi yang
+        // ditolak di sini hanya domain IP yang bukan host peminta.
+        if (isIpv4Literal(domain) || domain.contains(':')) return false
         if (isIpv4Literal(host) || host.contains(':')) return false
         // Bukan suffix host peminta (tanam lintas-domain, `.com` tanpa
         // embedded dot, `Domain=` host asing) → tolak.
