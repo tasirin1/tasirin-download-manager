@@ -632,12 +632,65 @@ jobs:
           # --latest untuk edit hanya diteruskan
           # bila memang dimaksudkan: mengosongkannya berarti latest
           # tak berubah, yang tepat untuk rerun.
-          if gh release view "v${VER}" > /dev/null 2>&1; then
+          # (issue #1986, diperluas #2051) Satu pintu kegagalan publish:
+          # rilis yang gagal dibuat, diunggah, atau diaudit TIDAK lagi
+          # dibiarkan terbit. Bila rilis ini dibuat segar oleh run ini,
+          # hapus rilis + tag-nya (rollback) agar tak ada rilis
+          # setengah-sehat yang live; bila ia sudah ada sebelum run ini
+          # (jalur re-run), JANGAN hapus — rilis itu milik run
+          # sebelumnya (#589) dan hanya butuh tindak manual.
+          # Penghapusan yang gagal pun hanya dicatat: vonis tetap
+          # gagal (exit 1). Definisi ini HARUS di atas blok publish:
+          # dulu fungsi baru didefinisikan sesudah perintah publish,
+          # sehingga kegagalan upload/edit/create mematikan langkah
+          # lewat bash -eo pipefail sebelum rollback terjangkau dan
+          # rilis tertinggal tanpa APK.
+          gagal_audit() {
+            echo "::error::$1"
+            if [ "${BARU_DIBUAT:-false}" = "true" ]; then
+              echo "Gagal - rollback: hapus rilis v${VER} buatan run ini..."
+              gh release delete "v${VER}" --yes --cleanup-tag \
+                && echo "Rollback selesai: rilis v${VER} + tag dihapus." \
+                || echo "::warning::Rollback GAGAL: rilis v${VER} masih terbit - hapus manual."
+            else
+              echo "::warning::Rilis v${VER} sudah ada sebelum run ini - tidak di-rollback otomatis, hapus/perbaiki manual."
+            fi
+            exit 1
+          }
+
+          # (issue #2051) Cek keberadaan tahan-transien: `gh release
+          # view` sekali yang gagal sesaat (API berkedip) padahal rilis
+          # sudah ada akan menjatuhkan run ke jalur create, dan create
+          # yang gagal "already exists" kini masuk gagal_audit — dengan
+          # BARU_DIBUAT=true rollback akan menghapus rilis milik run
+          # sebelumnya (#589). Tiga percobaan berjeda 10 detik (pola
+          # yang sama dengan bacaan audit di bawah) menyerap gangguan
+          # sesaat; 404 berarti rilis memang belum ada, langsung jatuh
+          # ke jalur create tanpa menunggu.
+          RILIS_ADA="false"
+          for PERCOBAAN in 1 2 3; do
+            if VIEW_ERR=$(gh release view "v${VER}" 2>&1 >/dev/null); then
+              RILIS_ADA="true"
+              break
+            fi
+            case "$VIEW_ERR" in
+              *404*)
+                # Rilis memang belum ada — bukan gangguan transien.
+                break
+                ;;
+              *)
+                echo "Cek rilis v${VER} gagal (percobaan $PERCOBAAN/3)."
+                [ "$PERCOBAAN" -lt 3 ] && sleep 10
+                ;;
+            esac
+          done
+          if [ "$RILIS_ADA" = "true" ]; then
             # (issue #1986) Rilis sudah ada sebelum run ini (jalur
             # re-run): gagal audit di bawah TIDAK boleh menghapusnya —
             # ia milik run sebelumnya (#589).
             BARU_DIBUAT="false"
-            gh release upload "v${VER}" "$OUT" $MAPPING_ARGS --clobber
+            gh release upload "v${VER}" "$OUT" $MAPPING_ARGS --clobber \
+              || gagal_audit "Upload aset ke rilis v${VER} gagal."
             # --draft=false WAJIB di jalur exists (issue #871): rilis
             # yang ditemukan bisa berupa DRAFT sisa create yang mati
             # di tengah publish; edit tanpa bendera ini tidak mengubah
@@ -647,7 +700,7 @@ jobs:
               --title "Tasirin Download Manager v${VER} (build ${CODE})" \
               --notes "$NOTES" \
               --draft=false \
-              $LATEST_ARGS
+              $LATEST_ARGS || gagal_audit "Edit rilis v${VER} gagal."
           else
             # (issue #1986) Rilis dibuat segar oleh run ini: gagal audit
             # di bawah boleh me-rollback-nya (hapus rilis + tag).
@@ -655,29 +708,8 @@ jobs:
             gh release create "v${VER}" "$OUT" $MAPPING_ARGS \
               --title "Tasirin Download Manager v${VER} (build ${CODE})" \
               --notes "$NOTES" \
-              $LATEST_ARGS
+              $LATEST_ARGS || gagal_audit "Buat rilis v${VER} gagal."
           fi
-
-          # (issue #1986) Satu pintu kegagalan audit: rilis yang gagal
-          # audit TIDAK lagi dibiarkan terbit. Bila rilis ini dibuat
-          # segar oleh run ini, hapus rilis + tag-nya (rollback) agar
-          # tak ada rilis setengah-sehat yang live; bila ia sudah ada
-          # sebelum run ini (jalur re-run), JANGAN hapus — rilis itu
-          # milik run sebelumnya (#589) dan hanya butuh tindak manual.
-          # Penghapusan yang gagal pun hanya dicatat: vonis audit tetap
-          # gagal (exit 1).
-          gagal_audit() {
-            echo "::error::$1"
-            if [ "${BARU_DIBUAT:-false}" = "true" ]; then
-              echo "Audit gagal - rollback: hapus rilis v${VER} buatan run ini..."
-              gh release delete "v${VER}" --yes --cleanup-tag \
-                && echo "Rollback selesai: rilis v${VER} + tag dihapus." \
-                || echo "::warning::Rollback GAGAL: rilis v${VER} masih terbit - hapus manual."
-            else
-              echo "::warning::Rilis v${VER} sudah ada sebelum run ini - tidak di-rollback otomatis, hapus/perbaiki manual."
-            fi
-            exit 1
-          }
 
           echo "--- Audit rilis v${VER} ---"
           EXPECTED_APK="$OUT"
