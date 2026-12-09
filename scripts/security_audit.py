@@ -483,7 +483,12 @@ RULES = [
         # listOf/arrayOf — dulu lolos total, padahal sama berbahayanya
         # dengan Runtime.exec yang sudah ditangkap. Biner lain ("ls")
         # sengaja TAK ditangkap: itu eksekusi program biasa, bukan
-        # shell. Fungsi bawaan Python eval dan exec serta keluarga
+        # shell. Residu #2048 (issue #2072): cabang ProcessBuilder di
+        # pola ini tetap buta terhadap bentuk terbungkus baris —
+        # lintasan multi-baris berjalan atas blank_literals yang
+        # menghapus isi "sh"/"bash". Penutupnya bukan di pola ini,
+        # melainkan lintasan khusus atas teks asli di scan_text
+        # (_PROCESS_BUILDER_SH_RE). Fungsi bawaan Python eval dan exec serta keluarga
         # os.spawn* juga dulu buta: ketiganya mengeksekusi kode atau
         # program dinamis dari string. Dua penjaga agar kode sah tetap
         # bersih: pemanggilan metode dan deklarasi metode dikecualikan
@@ -1361,6 +1366,19 @@ _SHELL_TRUTHY = (
 _SHELL_ARG_RE = re.compile(r"\bshell\s*=\s*" + _SHELL_TRUTHY)
 _SHELL_UNPACK_RE = re.compile(r"\*\*\s*(?:[A-Za-z_]|{)")
 
+# Cabang ProcessBuilder aturan shell_true, dipakai lintasan khusus
+# atas teks asli di scan_text (issue #2072, residu #2048): pola ini
+# adalah cabang yang sama dengan yang tertulis di aturan — awalan
+# `ProcessBuilder(`, pembungkus listOf/arrayOf/mutableListOf
+# opsional, lalu literal `"sh"`/`"bash"`. `\s` mencakup newline,
+# jadi bentuk terbungkus ke baris berikut ikut cocok — justru yang
+# tak bisa dilakukan lintasan per baris maupun lintasan multi-baris
+# (yang terakhir berjalan atas teks terblanko, tempat isi string
+# sudah jadi spasi).
+_PROCESS_BUILDER_SH_RE = re.compile(
+    r"""\bProcessBuilder\s*\(\s*(?:(?:listOf|arrayOf|mutableListOf)\s*\(\s*)?"(?:sh|bash)\""""
+)
+
 
 def _blanko_literal_python(teks: str) -> str:
     """Salinan [teks] dengan isi literal string Python dan komentar `#`
@@ -1894,6 +1912,75 @@ def scan_text(
                     "excerpt": excerpt,
                 }
             )
+    # Lintasan khusus ProcessBuilder (issue #2072, residu #2048):
+    # cabang ProcessBuilder aturan shell_true menuntut literal
+    # "sh"/"bash" — tetapi lintasan multi-baris di atas berjalan
+    # atas teks_terblanko yang isi string-nya sudah jadi spasi,
+    # jadi cabang itu TAK PERNAH bisa cocok di sana, sementara
+    # lintasan per baris tak bisa menyeberangi newline. Lintasan
+    # ini menjalankan cabang itu saja atas teks ASLI (teks_utuh),
+    # dengan pola yang sama persis (_PROCESS_BUILDER_SH_RE) —
+    # `\s` sudah mencakup newline, jadi bentuk terbungkus ke baris
+    # berikut (termasuk listOf/arrayOf/mutableListOf terbungkus)
+    # tertangkap. Hanya Kotlin/Java: ProcessBuilder adalah
+    # konstruktor JVM. Awal cocok wajib di kode, bukan di dalam
+    # string/komentar — dicek lewat teks_terblanko seperti
+    # lintasan per baris (di sana awal cocok jadi spasi), jadi
+    # `"""ProcessBuilder("sh", ...)` di string mentah dan
+    # `// ProcessBuilder("sh", ...)` di komentar tetap bersih.
+    # Dedupe lewat `seen` membuat bentuk sebaris (sudah tertangkap
+    # lintasan per baris di baris yang sama) tidak ganda.
+    if language in ("kotlin", "java"):
+        rule_shell_pb = next(
+            (rule for rule, _pattern in compiled if rule.rule_id == "shell_true"),
+            None,
+        )
+        if rule_shell_pb is not None:
+            for cocok_pb in _PROCESS_BUILDER_SH_RE.finditer(teks_utuh):
+                awal_pb = cocok_pb.start()
+                if teks_terblanko[awal_pb] == " " and teks_utuh[awal_pb] != " ":
+                    continue
+                baris_pb = teks_utuh.count("\n", 0, awal_pb)
+                baris_teks_pb = lines[baris_pb]
+                sebelumnya_pb = lines[baris_pb - 1] if baris_pb else None
+                kunci_pb = (relative_path, baris_pb + 1, rule_shell_pb.rule_id)
+                if kunci_pb in seen:
+                    continue
+                if ignored_on_line(baris_teks_pb, rule_shell_pb.rule_id):
+                    _catat_suppressed(
+                        relative_posix, baris_pb + 1, rule_shell_pb, "audit-ignore", baris_teks_pb
+                    )
+                    continue
+                abaikan_pb = (
+                    NEXT_IGNORE_RE.search(sebelumnya_pb) if sebelumnya_pb else None
+                )
+                if abaikan_pb and rule_shell_pb.rule_id in (
+                    bagian.strip() for bagian in abaikan_pb.group(1).split(",")
+                ):
+                    _catat_suppressed(
+                        relative_posix, baris_pb + 1, rule_shell_pb, "audit-ignore-next", baris_teks_pb
+                    )
+                    continue
+                if (rule_shell_pb.rule_id, relative_posix) in ACCEPTED_RISKS:
+                    _catat_suppressed(
+                        relative_posix, baris_pb + 1, rule_shell_pb, "accepted-risk", baris_teks_pb
+                    )
+                    continue
+                seen.add(kunci_pb)
+                kutipan_pb = baris_teks_pb.strip()
+                if len(kutipan_pb) > 180:
+                    kutipan_pb = kutipan_pb[:177] + "..."
+                findings.append(
+                    {
+                        "path": relative_path.as_posix(),
+                        "line": baris_pb + 1,
+                        "column": awal_pb - (teks_utuh.rfind("\n", 0, awal_pb) + 1) + 1,
+                        "rule_id": rule_shell_pb.rule_id,
+                        "severity": rule_shell_pb.severity,
+                        "title": rule_shell_pb.title,
+                        "excerpt": kutipan_pb,
+                    }
+                )
     # Lintasan sadar-impor (issue #2019): pola regex shell_true
     # menuntut awalan literal `subprocess.` sehingga gaya impor
     # `from subprocess import run` dan `import subprocess as sp`
@@ -2734,6 +2821,32 @@ def run_self_test() -> int:
                 "settings.setJavaScriptEnabled(",
                 "    true)",
             ],
+            "extra_pb_wrap.kt": [
+                # ProcessBuilder terbungkus (issue #2072, residu
+                # #2048): "sh"/"bash" di baris berikut — langsung
+                # maupun dibungkus listOf/arrayOf/mutableListOf,
+                # sampai "sh" dua baris di bawah (baris 9-11) —
+                # dulu lolos total karena lintasan multi-baris
+                # berjalan atas blank_literals yang menghapus isi
+                # string; kini wajib menembak di baris awalnya
+                # (1, 3, 5, 7, 9) lewat lintasan khusus atas teks
+                # asli. Baris 12 ("ls") dan 13-14 (di dalam string
+                # mentah / komentar) wajib bersih.
+                "val p = ProcessBuilder(",
+                '    "sh", "-c", cmd)',
+                "val p2 = ProcessBuilder(listOf(",
+                '    "sh", "-c", cmd))',
+                "val p3 = ProcessBuilder(arrayOf(",
+                '    "bash", "-c", cmd))',
+                "val p4 = ProcessBuilder(mutableListOf(",
+                '    "bash", "-c", cmd))',
+                "val p5 = ProcessBuilder(",
+                "",
+                '    "sh", "-c", cmd)',
+                'val ok = ProcessBuilder("ls", "-la")',
+                'val s = """ProcessBuilder("sh", "-c", cmd)"""',
+                '// ProcessBuilder("sh", "-c", cmd)',
+            ],
             "extra.xml": [
                 '<application android:allowBackup="true">',
                 '<base-config cleartextTrafficPermitted="true"/>',
@@ -3125,6 +3238,17 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra.kt"
     } == {14, 15, 16}
+    # ProcessBuilder terbungkus (issue #2072, residu #2048):
+    # baris 1, 3, 5, 7, 9 extra_pb_wrap.kt (langsung, listOf,
+    # arrayOf, mutableListOf, dan "sh" dua baris di bawah) wajib
+    # menembak di baris awalnya; baris 12 ("ls") dan baris 13-14
+    # (di dalam string mentah / komentar) wajib bersih — asersi
+    # himpunan eksak mengunci keduanya sekaligus.
+    shell_pb_wrap_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "shell_true" and item["path"] == "extra_pb_wrap.kt"
+    } == {1, 3, 5, 7, 9}
     # Positif palsu eksekusi dinamis (issue #1980): baris 23-25
     # extra.py (substring eval, pemanggilan metode .exec) dan baris
     # 17 extra.kt (biner non-shell) TIDAK boleh menembak shell_true.
@@ -3513,9 +3637,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
