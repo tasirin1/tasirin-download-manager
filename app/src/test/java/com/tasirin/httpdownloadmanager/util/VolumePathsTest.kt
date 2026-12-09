@@ -277,6 +277,45 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `parseMountedPaths - kolom titik mount dan escape oktal (issue #2043)`() {
+        val mounts = "/dev/block/vold/public:179,65 /storage/6EC3-C749 vfat rw,dirsync 0 0\n" +
+            "/dev/fuse /storage/emulated fuse rw,nosuid,nodev 0 0\n" +
+            "tmpfs /storage tmpfs rw,nosuid,nodev 0 0\n" +
+            "/dev/block/vold/public:179,66 /storage/USB\\040Drive vfat rw 0 0\n"
+        assertEquals(
+            setOf(
+                "/storage/6EC3-C749", "/storage/emulated",
+                "/storage", "/storage/USB Drive"
+            ),
+            VolumePaths.parseMountedPaths(mounts)
+        )
+        assertEquals(emptySet<String>(), VolumePaths.parseMountedPaths(""))
+        // Baris rusak (kurang dari dua kolom) dilewati, bukan melempar.
+        assertEquals(
+            emptySet<String>(),
+            VolumePaths.parseMountedPaths("baris-rusak-tanpa-kolom\n")
+        )
+    }
+
+    @Test
+    fun `storageChildRoots - direktori hantu bukan titik mount dibuang (issue #2043)`() {
+        val storage = temp.newFolder("storage-hantu")
+        File(storage, "emulated/0").mkdirs()
+        val usb = File(storage, "6EC3-C749").apply { mkdir() }
+        // Direktori bekas volume yang sudah dicabut: ada di /storage
+        // tapi tak ada di daftar titik mount hidup.
+        val hantu = File(storage, "DEAD-BEEF").apply { mkdir() }
+        val mounted = setOf(usb.canonicalPath)
+        assertEquals(listOf(usb), VolumePaths.storageChildRoots(storage, mounted))
+        // Tanpa daftar mount (null = keadaan tak diketahui), perilaku
+        // lama dipertahankan: hantu tetap lolos (fail-open).
+        assertEquals(
+            listOf(hantu, usb).sortedBy { it.name },
+            VolumePaths.storageChildRoots(storage).sortedBy { it.name }
+        )
+    }
+
+    @Test
     fun `classifyUnseenFolder - tiga sebab dibedakan (issue #1850 tahap 2)`() {
         // Volume tak ter-mount -> cabut-pasang, apa pun visibilitas mount.
         assertEquals(

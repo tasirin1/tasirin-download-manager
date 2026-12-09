@@ -1728,8 +1728,11 @@ class SettingsActivity : AppCompatActivity() {
      * (StorageManager, API 24+) memakai enumerasi volume sistem yang
      * sama dengan resolvePickedVolume (#1850); sumber 3 (anak /storage)
      * satu-satunya yang tersedia di API 23 (STB pemilik, Android 6).
-     * Kandidat dari sumber 2/3 hanya diterima bila benar-benar ada
-     * sebagai direktori, supaya tak ada volume hantu. Ruang bebas
+     * Kandidat dari sumber 2 hanya diterima bila benar-benar ada
+     * sebagai direktori dan ter-mount (MEDIA_MOUNTED); kandidat sumber 3
+     * juga disaring titik mount hidup dari /proc/mounts (issue #2043)
+     * supaya direktori bekas volume yang sudah dicabut tak tampil
+     * sebagai volume hantu. Ruang bebas
      * dibaca lewat StatFs; null bila tak terbaca (volume tetap tampil
      * tanpa angka). Murni I/O berkas — dipanggil dari Dispatchers.IO.
      */
@@ -1740,7 +1743,14 @@ class SettingsActivity : AppCompatActivity() {
             ?.mapNotNull { VolumePaths.volumeRootOf(it) }
             ?.let { roots += it }
         roots += storageManagerRoots()
-        roots += VolumePaths.storageChildRoots(File("/storage"))
+        // Issue #2043: baca gagal / kosong = keadaan mount tak
+        // diketahui -> himpunan null, storageChildRoots fail-open ke
+        // perilaku lama supaya volume sah tak hilang dari pemilih.
+        // Sumber 1/2 di atas tetap jalan apa pun hasilnya.
+        val mountedPaths = runCatching { File("/proc/mounts").readText() }
+            .getOrNull()?.let { VolumePaths.parseMountedPaths(it) }
+            ?.takeIf { it.isNotEmpty() }
+        roots += VolumePaths.storageChildRoots(File("/storage"), mountedPaths)
         return roots.distinctBy { it.absolutePath }
             .map { root ->
                 val free = runCatching {

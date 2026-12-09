@@ -13,7 +13,10 @@ import java.io.File
  * — lalu folder yang dipilih lewat pemilih sistem (ACTION_OPEN_DOCUMENT_TREE) diubah
  * kembali ke path berkas supaya tetap tersimpan sebagai path seperti Extra
  * folders selama ini (StoragePrefs extra_folders) — bukan URI. Semua fungsi
- * di sini murni (tanpa Context) supaya bisa di-unit-test JVM.
+ * di sini murni (tanpa Context) supaya bisa di-unit-test JVM. Anak
+ * /storage disaring titik mount hidup dari /proc/mounts (issue #2043)
+ * supaya direktori bekas volume yang sudah dicabut tak tampil sebagai
+ * volume hantu.
  */
 object VolumePaths {
 
@@ -51,6 +54,49 @@ object VolumePaths {
     }
 
     /**
+     * Titik mount dari isi /proc/mounts (issue #2043): tiap baris
+     * berbentuk "<perangkat> <titik-mount> <tipe> ..." — kolom kedua
+     * adalah titik mount-nya. Spasi/tab/baris-baru/garis-miring-
+     * terbalik di path ditulis oktal (\040, \011, \012, \134) dan
+     * dikembalikan ke aslinya di sini. Baris rusak (kurang dari dua
+     * kolom) dilewati. Murni (tanpa Context) supaya bisa di-unit-test
+     * JVM dengan teks tiruan.
+     */
+    fun parseMountedPaths(mountsText: String): Set<String> {
+        val out = mutableSetOf<String>()
+        for (line in mountsText.lineSequence()) {
+            if (line.isBlank()) continue
+            val fields = line.split(' ', '\t').filter { it.isNotEmpty() }
+            if (fields.size < 2) continue
+            out += unescapeMountPath(fields[1])
+        }
+        return out
+    }
+
+    /** Kembalikan escape oktal /proc/mounts ke karakter aslinya. */
+    private fun unescapeMountPath(escaped: String): String {
+        if (!escaped.contains('\\')) return escaped
+        val out = StringBuilder(escaped.length)
+        var i = 0
+        while (i < escaped.length) {
+            val c = escaped[i]
+            if (c == '\\' && i + 3 < escaped.length &&
+                escaped[i + 1] in '0'..'7' && escaped[i + 2] in '0'..'7' &&
+                escaped[i + 3] in '0'..'7'
+            ) {
+                val code = (escaped[i + 1] - '0') * 64 +
+                    (escaped[i + 2] - '0') * 8 + (escaped[i + 3] - '0')
+                out.append(code.toChar())
+                i += 4
+            } else {
+                out.append(c)
+                i++
+            }
+        }
+        return out.toString()
+    }
+
+    /**
      * Akar volume dari anak direktori /storage (issue #1968): tiap
      * subdirektori di bawah /storage adalah satu volume yang terpasang
      * — termasuk USB flash drive yang menurut dokumen Android TIDAK
@@ -64,8 +110,19 @@ object VolumePaths {
      * (hanya direktori yang dihitung), dan anak yang gagal
      * dikanonikkan dibuang fail-closed. Murni (tanpa Context) supaya
      * bisa di-unit-test JVM dengan direktori sementara.
+     *
+     * Issue #2043: direktori bekas volume yang sudah dicabut bisa
+     * tertinggal di /storage sebagai direktori kosong — ia bukan
+     * volume ter-mount, tapi listing direktori tak bisa membedakannya
+     * dari volume hidup. Bila [mountedPaths] (titik mount hidup dari
+     * [parseMountedPaths] atas /proc/mounts) diberikan, hanya anak
+     * yang kanoniknya ada di himpunan itu yang diterima. [mountedPaths]
+     * null = keadaan mount tak diketahui (baca /proc/mounts gagal) —
+     * fail-open ke perilaku lama supaya volume sah tak hilang dari
+     * pemilih; dialog volume-tak-ter-mount hilir tetap menjaga bila
+     * hantu lolos lewat jalur ini.
      */
-    fun storageChildRoots(storageDir: File): List<File> {
+    fun storageChildRoots(storageDir: File, mountedPaths: Set<String>? = null): List<File> {
         val children = runCatching { storageDir.listFiles() }.getOrNull()
             ?: return emptyList()
         // Kanonik primer: /storage/emulated/0 (bukan "emulated" —
@@ -78,11 +135,10 @@ object VolumePaths {
             val name = child.name
             if (name == "emulated" || name == "self") return@filter false
             if (!child.isDirectory) return@filter false
-            if (primaryCanonical != null) {
-                val canonical = runCatching { child.canonicalPath }.getOrNull()
-                    ?: return@filter false
-                if (canonical == primaryCanonical) return@filter false
-            }
+            val canonical = runCatching { child.canonicalPath }.getOrNull()
+                ?: return@filter false
+            if (primaryCanonical != null && canonical == primaryCanonical) return@filter false
+            if (mountedPaths != null && canonical !in mountedPaths) return@filter false
             true
         }
     }
