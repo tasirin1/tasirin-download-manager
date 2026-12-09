@@ -37,6 +37,13 @@ import org.junit.Test
  * walau akses penuh ada — kini sebab gagal dinilai lewat admission
  * dengan akses penuh, jadi baris begitu ditandai, bukan ditawari
  * dialog izin.
+ *
+ * Issue #2013 (residu #1970): dialog izin path utama dulu ditawarkan
+ * tanpa onCancel — bila dibatalkan, baris Extra/Galeri yang gagal
+ * karena izin tak ditandai dan tak ada toast, karena cabang folder
+ * ditekan oleh mainOffered. Kini onCancel dialog utama menandai baris
+ * izin lewat feedback yang disimpan saat dihitung, atau lewat bendera
+ * bila batal datang lebih dulu dari hop IO.
  */
 class FolderSaveFeedbackTest {
 
@@ -241,5 +248,27 @@ class FolderSaveFeedbackTest {
         val body = functionBody(settingsSource(), "private suspend fun applyStoragePathRaw")
         assertTrue(body.contains("): Boolean"))
         assertTrue(body.contains("return true"))
+    }
+
+    @Test
+    fun `dialog izin path utama yang dibatalkan menandai baris izin`() {
+        // Issue #2013: tawaran izin path utama dulu tanpa onCancel —
+        // batalnya hilang tanpa jejak. Kini onCancel menaikkan bendera
+        // dan menandai lewat feedback yang disimpan bila sudah ada.
+        val body = functionBody(settingsSource(), "private suspend fun applyStoragePathRaw")
+        assertTrue(body.contains("mainOfferCancelled = true"))
+        assertTrue(body.contains("mainOfferFeedback?.let"))
+        assertTrue(body.contains("markCancelledPermissionRows(it)"))
+    }
+
+    @Test
+    fun `Simpan menandai baris izin bila dialog utama sudah dibatalkan`() {
+        // Issue #2013: batal bisa datang saat hop IO, sebelum feedback
+        // dihitung — saveSettings menyimpannya untuk onCancel dan
+        // menandai langsung bila bendera batal sudah naik.
+        val body = functionBody(settingsSource(), "private suspend fun saveSettings")
+        assertTrue(body.contains("mainOfferFeedback = feedback"))
+        assertTrue(body.contains("mainOffered && mainOfferCancelled"))
+        assertTrue(body.contains("markCancelledPermissionRows(feedback)"))
     }
 }

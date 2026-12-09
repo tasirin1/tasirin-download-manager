@@ -93,6 +93,15 @@ class SettingsActivity : AppCompatActivity() {
 
     private var activeStorageInput: EditText? = null
     private var storagePathEdited = false
+    // #2013: penanda dialog izin path utama — dialog itu tampil
+    // sebelum baris Extra/Galeri dinilai, jadi onCancel-nya tak bisa
+    // menandai baris izin langsung (feedback belum ada). Feedback
+    // disimpan di mainOfferFeedback saat sudah dihitung; onCancel
+    // menandainya bila sudah ada, atau menaikkan mainOfferCancelled
+    // supaya saveSettings menandainya sesudah feedback dihitung
+    // (batal datang lebih dulu dari hop IO).
+    private var mainOfferFeedback: VolumePaths.FolderSaveFeedback? = null
+    private var mainOfferCancelled = false
     private var updatingStorageInput = false
 
     // Referensi spinner + kolom User-Agent untuk penyegaran
@@ -274,6 +283,29 @@ class SettingsActivity : AppCompatActivity() {
             .setNegativeButton(R.string.cancel) { _, _ -> onCancel?.invoke() }
             .setOnCancelListener { onCancel?.invoke() }
             .show()
+    }
+
+    /** #2013: tandai baris izin (+ toast) saat dialog izin path utama
+     *  dibatalkan — cermin onCancel dialog cabang folder (#1970).
+     *  Penjaga finishing diulang: batal bisa mendarat sesudah activity
+     *  finishing. */
+    private fun markCancelledPermissionRows(feedback: VolumePaths.FolderSaveFeedback) {
+        if (isFinishing || isDestroyed) return
+        feedback.extraPermissionRow?.let {
+            markInvalidFolderRow(R.id.extra_folders_container, it)
+        }
+        feedback.galleryPermissionRow?.let {
+            markInvalidFolderRow(R.id.gallery_folders_container, it)
+        }
+        val firstPermissionRow = feedback.extraPermissionRow
+            ?: feedback.galleryPermissionRow
+        if (firstPermissionRow != null) {
+            Toast.makeText(
+                this,
+                getString(R.string.storage_text_folder_invalid_row, firstPermissionRow),
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     /**
@@ -2012,6 +2044,11 @@ class SettingsActivity : AppCompatActivity() {
             // #1931: path utama bisa sudah menawar izin di bawah —
             // kembalikan penandanya supaya cabang folder tak menawar
             // kedua kalinya dalam satu Simpan (dua dialog identik).
+            // #2013: bersihkan penanda dialog izin path utama dari
+            // Simpan sebelumnya — tanpa ini, batal lama bisa menandai
+            // baris Simpan baru yang tak terkait.
+            mainOfferFeedback = null
+            mainOfferCancelled = false
             val mainOffered = applyStoragePathRaw(
                 findViewById<EditText>(R.id.input_storage_path).text?.toString()?.trim().orEmpty()
             )
@@ -2123,6 +2160,17 @@ class SettingsActivity : AppCompatActivity() {
                                 }
                             }
                         }
+                    }
+                    // #2013: simpan feedback untuk onCancel dialog
+                    // utama — bila batal datang sesudah titik ini,
+                    // onCancel itulah yang menandai baris izinnya.
+                    // Bila batal sudah datang lebih dulu (saat hop IO
+                    // normalisasi folder), tandai baris izinnya
+                    // sekarang; tanpa ini Simpan gagal tanpa jejak
+                    // persis seperti yang #1970 tutup di cabang folder.
+                    if (mainOffered) mainOfferFeedback = feedback
+                    if (feedback.offerPermission && mainOffered && mainOfferCancelled) {
+                        markCancelledPermissionRows(feedback)
                     }
                     // #1885: sebutkan baris yang gagal + tandai barisnya —
                     // satu baris basi (mis. akar volume pra-#1655) dulu
@@ -2503,7 +2551,19 @@ class SettingsActivity : AppCompatActivity() {
             // lewati bila activity sudah finishing; di cabang gagal
             // ini tak ada yang perlu disimpan.
             if (isSecondaryVolumePath(raw) && !isFinishing && !isDestroyed && Permissions.needsAllFilesAccess(this)) {
-                offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
+                offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files) {
+                    // #2013: dialog izin path utama dibatalkan — baris
+                    // Extra/Galeri yang gagal karena izin harus ditandai
+                    // + disebut, seperti onCancel dialog cabang folder
+                    // (#1970). Feedback belum ada saat dialog ini
+                    // ditawarkan (baris folder baru dinilai sesudahnya),
+                    // jadi tandai lewat mainOfferFeedback bila sudah
+                    // dihitung; bila batal datang lebih dulu, bendera
+                    // ini membuat saveSettings menandainya sesudah
+                    // feedback dihitung.
+                    mainOfferCancelled = true
+                    mainOfferFeedback?.let { markCancelledPermissionRows(it) }
+                }
                 return true
             } else if (!isFinishing && !isDestroyed) {
                 Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
