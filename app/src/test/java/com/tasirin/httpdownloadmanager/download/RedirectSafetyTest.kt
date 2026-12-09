@@ -330,11 +330,15 @@ class RedirectSafetyTest {
             ),
             0
         )
-        // Bentuk penuh: Inet6Address.getHostAddress() di JDK
-        // mengembalikan 2001:db8:0:0:0:0:0:1 tanpa kompresi —
-        // URL bentuk penuh sah dan setara dengan 2001:db8::1.
+        // getByAddress(null, bytes, 0) tetap menandai scope: scope_id
+        // 0 >= 0 membuat scope_id_set=true, jadi getHostAddress()
+        // mengembalikan bentuk penuh tanpa kompresi + akhiran "%0"
+        // (2001:db8:0:0:0:0:0:1%0); rewriteUrlHost mengenkode "%"
+        // menjadi "%25" (RFC 6874). Konstruksi ber-scope ini sengaja
+        // dipertahankan — sekaligus mengunci jalur enkode zone-id
+        // produksi, bukan kebetulan.
         assertEquals(
-            "http://[2001:db8:0:0:0:0:0:1]/x",
+            "http://[2001:db8:0:0:0:0:0:1%250]/x",
             rewriteUrlHost(URL("http://example.com/x"), ipv6)
         )
     }
