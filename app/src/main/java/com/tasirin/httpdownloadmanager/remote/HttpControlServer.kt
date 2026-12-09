@@ -128,6 +128,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private val mediaUriAllowedCache = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     private val mediaUriWritableCache = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     private val mediaUriAllowedCacheTtlMs = 5_000L
+    // TTL cache root FS (issue #1917): sama 5 detik dengan vonis URI
+    // MediaStore di atas, supaya pencabutan izin All files access saat
+    // server jalan tanpa UI menutup akses FS paling lambat 5 detik —
+    // bukan tanpa batas waktu seperti sebelumnya.
+    private val fsRootsCacheTtlMs = 5_000L
 
     private val fsStatsCache = ConcurrentHashMap<String, Pair<Long, Triple<Int, Long, Boolean>>>()
     private val fsStatsCacheTtlMs = 60_000L
@@ -187,10 +192,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // satu probe menahan 1 worker HTTP sampai 20 detik, jadi tanpa
     // throttle satu IP bisa menghabiskan seluruh pool 32 worker.
     private val socialLastHit = ConcurrentHashMap<String, Long>()
-    // Cache allowedFsRoots: dibangun ulang hanya saat settings berubah,
-    // bukan setiap request (16x per request file manager). Varian canonical
-    // di-cache sejajar agar cek path tak membayar canonicalize N root
-    // per panggilan (satu I/O per root) — invalidasi ikut yang sama.
+    // Cache allowedFsRoots: dibangun ulang saat settings berubah ATAU
+    // saat TTL 5 detik habis (issue #1917), bukan setiap request (16x
+    // per request file manager). Varian canonical di-cache sejajar agar
+    // cek path tak membayar canonicalize N root per panggilan (satu I/O
+    // per root) — invalidasi ikut yang sama.
     @Volatile private var cachedFsRoots: List<File>? = null
     @Volatile private var cachedFsRootsCanonical: List<String>? = null
     // Akses penuh yang dipakai saat cachedFsRoots dibangun (issue
@@ -198,6 +204,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // invalidasi lain, jadi onResume membandingkan nilai ini dengan
     // yang berlaku kini dan baru membuang cache bila berubah.
     @Volatile private var cachedFsRootsFullAccess: Boolean? = null
+    // Jam monotonik (elapsedRealtime) saat cachedFsRoots dibangun
+    // (issue #1917): tanpa cap waktu, cache hidup selamanya dan
+    // pencabutan izin di luar UI tak pernah menutup akses FS.
+    @Volatile private var cachedFsRootsBuiltAtMs = 0L
 
     private fun newStatPool(): ThreadPoolExecutor {
         val pool = Executors.newFixedThreadPool(
@@ -3624,6 +3634,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         cachedFsRoots = null
         cachedFsRootsCanonical = null
         cachedFsRootsFullAccess = null
+        cachedFsRootsBuiltAtMs = 0L
         fsFileListingCache = null
         fsMediaCache.clear()
         galleryCache = null
@@ -4914,14 +4925,25 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // ---------- Keamanan FS: hanya izinkan path di dalam root yang sah ----------
 
     private fun allowedFsRoots(): List<File> {
-        cachedFsRoots?.let { return it }
+        val cached = cachedFsRoots
+        val now = android.os.SystemClock.elapsedRealtime()
+        // TTL 5 detik (issue #1917): cache yang masih segar dipakai
+        // ulang; yang basi dibangun ulang lewat allowedFsRoots() yang
+        // menilai Permissions.hasFullAccess live — pencabutan izin All
+        // files access saat server jalan tanpa UI menutup akses FS
+        // paling lambat satu TTL, tanpa menunggu onResume Activity.
+        if (cached != null &&
+            ServerSecurity.isFsRootsCacheFresh(cachedFsRootsBuiltAtMs, now, fsRootsCacheTtlMs)
+        ) return cached
         val roots = ServerSecurity.allowedFsRoots(context)
         cachedFsRoots = roots
         cachedFsRootsFullAccess = Permissions.hasFullAccess(context)
+        cachedFsRootsBuiltAtMs = now
         return roots
     }
 
-    /** Root di-canonical SEKALI per perubahan settings (bukan per request). */
+    /** Root di-canonical SEKALI per perubahan settings / habis TTL
+     *  (issue #1917), bukan per request. */
     private fun canonicalFsRoots(): List<String> {
         cachedFsRootsCanonical?.let { return it }
         val canonical = ServerSecurity.canonicalRootPaths(allowedFsRoots())

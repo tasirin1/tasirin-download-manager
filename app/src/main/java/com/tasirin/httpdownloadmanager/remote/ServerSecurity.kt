@@ -254,6 +254,15 @@ object ServerSecurity {
     /** ID internal upload hanya boleh token aman; larang separator dan traversal. */
     fun isUploadIdAllowed(id: String): Boolean = UPLOAD_ID_RE.matches(id)
 
+    /** Cache root FS segar hanya dalam TTL (issue #1917): predikat
+     *  murni agar bisa di-unit-test. `builtAtMs` memakai jam yang
+     *  sama dengan `nowMs` (pemanggil memakai elapsedRealtime, jadi
+     *  lompatan jam dinding tak membuat cache basi lama atau segar
+     *  prematur). Batas tegas `< ttlMs`: tepat di TTL cache sudah
+     *  basi dan root dibangun ulang terhadap izin live. */
+    fun isFsRootsCacheFresh(builtAtMs: Long, nowMs: Long, ttlMs: Long): Boolean =
+        builtAtMs > 0 && ttlMs > 0 && nowMs >= builtAtMs && nowMs - builtAtMs < ttlMs
+
     /** Canonicalisasi daftar root SEKALI (satu I/O per root): hasilnya
      *  dipakai ulang oleh isPathAllowedFast agar request file manager tak
      *  membayar canonicalize N root di tiap dari belasan cek per request.

@@ -497,6 +497,23 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isFsRootsCacheFresh_dalamTtlSegar_tepatTtlBasi() {
+        // Pengunci issue #1917: cache root FS hanya segar di dalam TTL
+        // 5 detik — sesudah itu root dibangun ulang terhadap izin live,
+        // jadi pencabutan All files access menutup akses FS tanpa
+        // menunggu onResume Activity. Batas tegas: tepat di TTL basi.
+        assertTrue(ServerSecurity.isFsRootsCacheFresh(1000L, 1000L, 5_000L))
+        assertTrue(ServerSecurity.isFsRootsCacheFresh(1000L, 5999L, 5_000L))
+        assertFalse(ServerSecurity.isFsRootsCacheFresh(1000L, 6000L, 5_000L))
+        assertFalse(ServerSecurity.isFsRootsCacheFresh(1000L, 60_000L, 5_000L))
+        // Cache yang belum pernah dibangun (cap 0) tak pernah segar.
+        assertFalse(ServerSecurity.isFsRootsCacheFresh(0L, 1000L, 5_000L))
+        // Jam mundur (jam dinding yang dipakai keliru) tak membuat
+        // cache basi jadi segar lagi.
+        assertFalse(ServerSecurity.isFsRootsCacheFresh(6000L, 1000L, 5_000L))
+    }
+
+    @Test
     fun isPathAllowed_diDalamRoot_true() {
         val r = root()
         val child = File(r, "sub/file.txt")

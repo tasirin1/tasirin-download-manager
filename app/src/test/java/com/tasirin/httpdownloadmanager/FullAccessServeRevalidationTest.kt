@@ -85,4 +85,20 @@ class FullAccessServeRevalidationTest {
         assertTrue(server.contains("fun invalidateFsRootsCacheIfFullAccessChanged()"))
         assertTrue(server.contains("cachedFsRootsFullAccess"))
     }
+
+    @Test
+    fun `allowedFsRoots memakai TTL 5 detik agar pencabutan izin tanpa UI menutup akses FS`() {
+        // Pengunci issue #1917: root yang dibangun saat akses penuh
+        // aktif tidak lagi dipakai selamanya — allowedFsRoots menilai
+        // kesegaran cache lewat predikat TTL dan mencap waktu bangun
+        // tiap rebuild; invalidateFsRootsCache ikut mereset capnya.
+        val server = httpServerSource()
+        val body = functionBody(server, "private fun allowedFsRoots(): List<File>")
+        assertTrue(body.contains("isFsRootsCacheFresh("))
+        assertTrue(body.contains("cachedFsRootsBuiltAtMs"))
+        assertTrue(body.contains("fsRootsCacheTtlMs"))
+        assertTrue(body.contains("elapsedRealtime()"))
+        assertTrue(server.contains("private val fsRootsCacheTtlMs = 5_000L"))
+        assertTrue(server.contains("\n        cachedFsRootsBuiltAtMs = 0L"))
+    }
 }
