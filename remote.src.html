@@ -5361,6 +5361,9 @@ const moveModal = document.getElementById('moveModal');
 let moveItems = [];
 let movePath = '';
 let movePickSeq = 0;
+// Folder yang sedang dibuka di picker adalah browse-only (induk root yang
+// diizinkan, #1585) sehingga "Move here" tak boleh ditawarkan (issue #1965).
+let moveBrowseOnly = false;
 // Batas entri yang dimuat move picker per folder (issue #642).
 const MOVE_PICK_MAX = 5000;
 
@@ -5381,6 +5384,11 @@ function closeMovePicker() {
   moveModal.classList.add('hidden');
   if (!wasHidden) popReturnFocus(); // issue #947
   moveItems = [];
+  // Kembalikan "Move here" ke aktif bila picker ditutup selagi daftar
+  // masih dimuat (issue #1965): movePickOpen yang tertunda batal lewat
+  // seq dan tak lagi menyentuh tombol, jadi tanpa ini tombol bisa
+  // tertinggal nonaktif di pembukaan berikut.
+  document.getElementById('moveYes').disabled = false;
   // Batalkan loop paginasi yang sedang berjalan (issue #656): tanpa
   // menaikkan nomor urut, pemeriksaan seq di movePickOpen tetap lolos
   // dan request halaman berikutnya terus berjalan di latar walau
@@ -5432,6 +5440,12 @@ function renderMoveFolders(dirs, list) {
 async function movePickOpen(path) {
   const seq = ++movePickSeq;
   movePath = path || '';
+  moveBrowseOnly = false;
+  const yesBtn = document.getElementById('moveYes');
+  // Nonaktifkan selama daftar dimuat (issue #1965): status tulis folder
+  // baru diketahui sesudah halaman pertama tiba, jadi klik di jendela
+  // ini bisa memakai vonis folder sebelumnya.
+  yesBtn.disabled = true;
   const pathEl = document.getElementById('movePath');
   const list = document.getElementById('moveList');
   pathEl.innerHTML = '';
@@ -5448,6 +5462,9 @@ async function movePickOpen(path) {
     const dirs = [];
     let offset = 0;
     let truncated = false;
+    // Bendera browse-only dibaca dari halaman pertama (issue #1965):
+    // semua halaman berasal dari folder yang sama, jadi satu vonis cukup.
+    let firstPage = true;
     // Path berkas biasa memakai kursor keyset seperti paginasi FS utama
     // (issue #657): jendela offset bergeser bila isi folder berubah
     // antar-halaman sehingga folder bisa terlewat/terduplikasi; kursor
@@ -5466,6 +5483,7 @@ async function movePickOpen(path) {
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       if (seq !== movePickSeq) return;
+      if (firstPage) { moveBrowseOnly = !!data.browseOnly; firstPage = false; }
       const items = data.items || [];
       items.forEach(function (it) {
         if (!movePath || it.kind === 'dir') dirs.push(it);
@@ -5488,6 +5506,16 @@ async function movePickOpen(path) {
       if (offset >= MOVE_PICK_MAX) { truncated = true; break; }
     }
     renderMoveFolders(dirs, list);
+    // Tujuan browse-only (issue #1965): "Move here" dimatikan dan alasannya
+    // ditampilkan di tempat — dulu tombol selalu aktif dan kegagalan baru
+    // ketahuan sesudah move dicoba, dengan toast "Move failed — HTTP 200".
+    yesBtn.disabled = moveBrowseOnly;
+    if (moveBrowseOnly) {
+      const note = document.createElement('div');
+      note.className = 'move-empty';
+      note.textContent = 'This location is read-only (browse-only) \u2014 move is not allowed here';
+      list.appendChild(note);
+    }
     if (truncated) {
       const note = document.createElement('div');
       note.className = 'move-empty';
@@ -5496,6 +5524,10 @@ async function movePickOpen(path) {
     }
   } catch (e) {
     if (seq !== movePickSeq) return;
+    // Daftar gagal dimuat: vonis tulis tak diketahui, kembalikan perilaku
+    // lama (tombol aktif) supaya kegagalan tetap dilaporkan lewat respons
+    // fsAction ber-alasan (issue #1965), bukan diblokir membabi buta.
+    yesBtn.disabled = false;
     list.innerHTML = '<div class="move-empty">Failed to load: ' + escapeHtml(String(e)) + '</div>';
   }
 }
@@ -5512,6 +5544,12 @@ async function moveHere() {
       mmShowToast('Can\'t move a folder into its own subfolder', 3000, 'error');
       return;
     }
+  }
+  // Pengaman lapis kedua (issue #1965): tombol sudah nonaktif di folder
+  // browse-only, tetapi cegah juga bila state-nya basi.
+  if (moveBrowseOnly) {
+    mmShowToast('This location is read-only \u2014 choose a writable folder', 3000, 'error');
+    return;
   }
   const yesBtn = document.getElementById('moveYes');
   yesBtn.disabled = true;

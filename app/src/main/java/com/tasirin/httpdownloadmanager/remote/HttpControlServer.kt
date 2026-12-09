@@ -4075,6 +4075,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         return jsonResponse(
             JSONObject().put("path", path).put("items", items).put("total", total)
+                // Penanda browse-only untuk picker Move (issue #1965): folder
+                // induk root yang diizinkan (#1585) bisa dijelajahi tetapi
+                // bukan tujuan tulis yang sah — klien menonaktifkan
+                // "Move here" di sana. Hanya dikirim bila benar, supaya
+                // respons folder biasa tak berubah.
+                .apply { if (browseOnly) put("browseOnly", true) }
         )
     }
 
@@ -4535,6 +4541,34 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         var sourceLeft = false
     }
 
+    /** Alasan gagal fsAction untuk klien (issue #1965): dulu respons hanya
+     *  {"ok": false} sehingga klien mengarang "HTTP 200" — alasan sebenarnya
+     *  (mis. tujuan browse-only) hilang. Vonis memakai predikat yang sama
+     *  dengan penegakan (isFsPathAllowed), jadi alasan dan penolakan tak
+     *  pernah berbeda; teksnya Inggris karena tampil di UI. */
+    private fun fsActionError(action: String, path: String, dest: String): String {
+        if (path.isEmpty()) return "No file selected"
+        if (action == "move") {
+            if (dest.isBlank()) return "No destination folder"
+            if (!dest.startsWith(MS_PREFIX)) {
+                val destDir = File(dest.removePrefix(FS_PREFIX))
+                if (!destDir.isDirectory) return "Destination folder does not exist"
+                if (!isFsPathAllowed(destDir.absolutePath)) {
+                    return "Destination is read-only (browse-only folder)"
+                }
+            }
+        }
+        if (!path.startsWith(MS_PREFIX) &&
+            !isFsPathAllowed(path.removePrefix(FS_PREFIX))
+        ) return "File is not in an allowed folder"
+        return when (action) {
+            "delete" -> "Could not delete the file"
+            "rename" -> "Could not rename the file"
+            "move" -> "Could not move the file"
+            else -> "Operation failed"
+        }
+    }
+
     private fun fsAction(session: IHTTPSession): Response {
         // Body form belum dibaca di titik ini: tutup koneksi pada penolakan
         // read-only agar sisa byte tak merusak request keep-alive berikutnya.
@@ -4553,6 +4587,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (ok) invalidateFsListingCache()
         appendLog("FS ${action.uppercase(java.util.Locale.ROOT)}: $path -> ${if (ok) "OK" else "FAILED"}")
         val resp = JSONObject().put("ok", ok)
+        if (!ok) resp.put("error", fsActionError(action, path, dest))
         if (outcome.sourceLeft) resp.put("sourceLeft", true)
         return jsonResponse(resp)
     }

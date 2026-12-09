@@ -2551,6 +2551,7 @@ const moveModal = document.getElementById('moveModal');
 let moveItems = [];
 let movePath = '';
 let movePickSeq = 0;
+let moveBrowseOnly = false;
 const MOVE_PICK_MAX = 5000;
 function openMovePicker(items) {
 if (moveModal.classList.contains('hidden')) pushReturnFocus(); // #947
@@ -2568,6 +2569,7 @@ const wasHidden = moveModal.classList.contains('hidden');
 moveModal.classList.add('hidden');
 if (!wasHidden) popReturnFocus(); // issue #947
 moveItems = [];
+document.getElementById('moveYes').disabled = false;
 movePickSeq++;
 }
 function renderMoveCrumbs(p, el) {
@@ -2612,6 +2614,9 @@ list.appendChild(b);
 async function movePickOpen(path) {
 const seq = ++movePickSeq;
 movePath = path || '';
+moveBrowseOnly = false;
+const yesBtn = document.getElementById('moveYes');
+yesBtn.disabled = true;
 const pathEl = document.getElementById('movePath');
 const list = document.getElementById('moveList');
 pathEl.innerHTML = '';
@@ -2621,6 +2626,7 @@ try {
 const dirs = [];
 let offset = 0;
 let truncated = false;
+let firstPage = true;
 const useCursor = !!movePath && !movePath.startsWith('m:');
 let afterName = null;
 let afterDir = false;
@@ -2633,6 +2639,7 @@ const res = await fetchTimeout(pageUrl, undefined, 20000);
 if (!res.ok) throw new Error('HTTP ' + res.status);
 const data = await res.json();
 if (seq !== movePickSeq) return;
+if (firstPage) { moveBrowseOnly = !!data.browseOnly; firstPage = false; }
 const items = data.items || [];
 items.forEach(function (it) {
 if (!movePath || it.kind === 'dir') dirs.push(it);
@@ -2649,6 +2656,13 @@ if (!items.length || offset >= total) break;
 if (offset >= MOVE_PICK_MAX) { truncated = true; break; }
 }
 renderMoveFolders(dirs, list);
+yesBtn.disabled = moveBrowseOnly;
+if (moveBrowseOnly) {
+const note = document.createElement('div');
+note.className = 'move-empty';
+note.textContent = 'This location is read-only (browse-only) \u2014 move is not allowed here';
+list.appendChild(note);
+}
 if (truncated) {
 const note = document.createElement('div');
 note.className = 'move-empty';
@@ -2657,6 +2671,7 @@ list.appendChild(note);
 }
 } catch (e) {
 if (seq !== movePickSeq) return;
+yesBtn.disabled = false;
 list.innerHTML = '<div class="move-empty">Failed to load: ' + escapeHtml(String(e)) + '</div>';
 }
 }
@@ -2672,6 +2687,10 @@ if (it.kind === 'dir' && dest.indexOf(it.path + '/') === 0) {
 mmShowToast('Can\'t move a folder into its own subfolder', 3000, 'error');
 return;
 }
+}
+if (moveBrowseOnly) {
+mmShowToast('This location is read-only \u2014 choose a writable folder', 3000, 'error');
+return;
 }
 const yesBtn = document.getElementById('moveYes');
 yesBtn.disabled = true;
