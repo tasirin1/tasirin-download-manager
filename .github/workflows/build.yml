@@ -606,8 +606,13 @@ jobs:
           fi
           # Lampirkan mapping.txt (deobfuscation R8) bila ada — tidak masuk APK.
           MAPPING_ARGS=""
+          # (issue #2050) Hash lokal mapping.txt dicatat sebelum upload
+          # sebagai pembanding audit pasca-publish (integrity.txt hanya
+          # mencatat hash APK).
+          MAPPING_SHA=""
           if [ -f publish-pkg/mapping.txt ]; then
             MAPPING_ARGS="publish-pkg/mapping.txt"
+            MAPPING_SHA=$(sha256sum publish-pkg/mapping.txt | awk '{print $1}')
           fi
           # Tag unik per build (v<VER_NAME>) -- rilis lama dipertahankan
           # sebagai riwayat. Upsert TANPA delete (issue #589): pasangan
@@ -714,7 +719,43 @@ jobs:
             || gagal_audit "Asset ${EXPECTED_APK} tidak ada, duplikat, kosong, atau melebihi batas"
           echo "$RELEASE" | jq -e '.assets[] | select(.name == "mapping.txt") | .size > 0' >/dev/null \
             || gagal_audit "mapping.txt tidak ada atau kosong pada release v${VER}"
-          echo "Rilis v${VER}: asset ${EXPECTED_APK} + mapping.txt sehat."
+          # (issue #2050) Verifikasi hash pasca-publish: ukuran saja
+          # tidak membuktikan isi — aset yang terpotong/tertukar tetapi
+          # tetap berukuran > 0 dan <= batas lolos cek ukuran di atas.
+          # Unduh ulang aset yang terbit lalu bandingkan SHA-256-nya
+          # dengan hash artefak yang dibangun (APK: $ACTUAL_SHA yang
+          # sudah terverifikasi pra-upload terhadap integrity.txt;
+          # mapping.txt: $MAPPING_SHA yang dicatat sebelum upload).
+          # Unduhan yang gagal sesudah 3 percobaan = gagal audit
+          # (fail-closed, seperti bacaan rilis di atas): rilis yang
+          # hash-nya tak bisa dibuktikan tidak dinyatakan sehat.
+          DL_DIR=$(mktemp -d)
+          for PERCOBAAN in 1 2 3; do
+            gh release download "v${VER}" --pattern "$EXPECTED_APK" --dir "$DL_DIR" --clobber >/dev/null 2>&1 && [ -f "$DL_DIR/$EXPECTED_APK" ] && break
+            echo "Unduh ulang ${EXPECTED_APK} gagal (percobaan $PERCOBAAN/3)."
+            [ "$PERCOBAAN" -lt 3 ] && sleep 10
+          done
+          [ -f "$DL_DIR/$EXPECTED_APK" ] \
+            || gagal_audit "Aset ${EXPECTED_APK} tidak bisa diunduh ulang sesudah publish (3 percobaan)"
+          DL_SHA=$(sha256sum "$DL_DIR/$EXPECTED_APK" | awk '{print $1}')
+          [ "$DL_SHA" = "$ACTUAL_SHA" ] \
+            || gagal_audit "SHA-256 aset ${EXPECTED_APK} yang terbit (${DL_SHA:-<tidak terbaca>}) tidak cocok dengan APK yang dibangun ($ACTUAL_SHA)"
+          echo "Hash ${EXPECTED_APK} terbit cocok: sha256=$DL_SHA"
+          if [ -n "$MAPPING_SHA" ]; then
+            for PERCOBAAN in 1 2 3; do
+              gh release download "v${VER}" --pattern "mapping.txt" --dir "$DL_DIR" --clobber >/dev/null 2>&1 && [ -f "$DL_DIR/mapping.txt" ] && break
+              echo "Unduh ulang mapping.txt gagal (percobaan $PERCOBAAN/3)."
+              [ "$PERCOBAAN" -lt 3 ] && sleep 10
+            done
+            [ -f "$DL_DIR/mapping.txt" ] \
+              || gagal_audit "mapping.txt tidak bisa diunduh ulang sesudah publish (3 percobaan)"
+            DL_MAPPING_SHA=$(sha256sum "$DL_DIR/mapping.txt" | awk '{print $1}')
+            [ "$DL_MAPPING_SHA" = "$MAPPING_SHA" ] \
+              || gagal_audit "SHA-256 mapping.txt yang terbit (${DL_MAPPING_SHA:-<tidak terbaca>}) tidak cocok dengan mapping.txt yang dibangun ($MAPPING_SHA)"
+            echo "Hash mapping.txt terbit cocok: sha256=$DL_MAPPING_SHA"
+          fi
+          rm -rf "$DL_DIR"
+          echo "Rilis v${VER}: asset ${EXPECTED_APK} + mapping.txt sehat (hash SHA-256 terverifikasi)."
 
           echo "--- Cek rilis sebelumnya (yatim pembatalan, issue #855) ---"
           # Rilis terbaru selain versi ini = pendahulu langsung (versi
