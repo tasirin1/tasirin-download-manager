@@ -4,12 +4,14 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.io.path.writeText
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -207,6 +209,62 @@ class ZipCreatorTest {
             }
         }
         assertEquals(listOf("dup/tautan1.mp4"), names)
+    }
+
+    @Test
+    fun `zipFile menulis hardlink ke berkas sama sekali saja`() {
+        // Issue #1894: 2 hardlink + berkas aslinya berbagi satu inode
+        // tetapi canonical-nya berbeda, sehingga dedup kanonik #1598
+        // lolos dan isi yang sama tertulis 3x. Resolver disuntik dari
+        // fileKey (Os.stat bawaan di JVM hanya stub yang melempar).
+        // Urutan nama: keras1 < keras2 < lain.txt < video.mp4 — yang
+        // pertama (keras1) menang, keras2 + video terlewat, lain.txt
+        // (berkas berbeda, inode berbeda) tetap tertulis.
+        val root = temp.newFolder("hard")
+        val target = java.io.File(root, "video.mp4").apply { writeText("isi-video") }
+        Files.createLink(root.toPath().resolve("keras1.mp4"), target.toPath())
+        Files.createLink(root.toPath().resolve("keras2.mp4"), target.toPath())
+        java.io.File(root, "lain.txt").writeText("lain")
+        val allowedPath = root.absolutePath
+        var reported: Pair<Int, Int>? = null
+        val bytes = ByteArrayOutputStream().use { raw ->
+            ZipOutputStream(raw).use { zip ->
+                reported = ZipCreator.zipFile(zip, root, "", fileIdentity = { f ->
+                    runCatching {
+                        Files.readAttributes(f.toPath(), BasicFileAttributes::class.java).fileKey()?.toString()
+                    }.getOrNull()
+                }) { path ->
+                    path == allowedPath || path.startsWith("$allowedPath/")
+                }
+            }
+            raw.toByteArray()
+        }
+        assertEquals(2 to 2, reported)
+        val names = mutableListOf<String>()
+        val contents = mutableMapOf<String, String>()
+        ByteArrayInputStream(bytes).use { input ->
+            ZipInputStream(input).use { zip ->
+                while (true) {
+                    val entry: ZipEntry = zip.nextEntry ?: break
+                    names.add(entry.name)
+                    contents[entry.name] = zip.readBytes().toString(StandardCharsets.UTF_8)
+                    zip.closeEntry()
+                }
+            }
+        }
+        assertEquals(listOf("hard/keras1.mp4", "hard/lain.txt"), names)
+        assertEquals("isi-video", contents["hard/keras1.mp4"])
+        assertEquals("lain", contents["hard/lain.txt"])
+    }
+
+    @Test
+    fun `zipFileIdentity mengembalikan null di JVM tanpa melempar`() {
+        // Issue #1894: Os.stat di uji JVM hanya stub yang melempar,
+        // jadi resolver bawaan selalu null di sini — dedup hardlink di
+        // uji memakai resolver suntikan (fileKey), bukan resolver ini.
+        val f = temp.newFile("satu.txt").apply { writeText("x") }
+        assertNull(ZipCreator.zipFileIdentity(f))
+        assertNull(ZipCreator.zipFileIdentity(java.io.File(f.parentFile, "hilang.txt")))
     }
 
     @Test

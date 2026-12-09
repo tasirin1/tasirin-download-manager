@@ -154,6 +154,20 @@ object ZipCreator {
         }
     }
 
+    /** Identitas fisik berkas untuk dedup hardlink (issue #1894):
+     *  "perangkat:inode" via Os.stat — hardlink berbagi inode yang sama
+     *  walau canonical-nya berbeda; berkas berbeda di perangkat berbeda
+     *  bisa berbagi nomor inode, jadi perangkat ikut dikunci. Stat gagal
+     *  -> null (pemanggil jatuh ke dedup kanonik saja). Pola yang sama
+     *  dengan thumbFileInode (ServerThumbnail) dan cap share
+     *  (HttpControlServer): Os.stat dibungkus runCatching. Di uji JVM,
+     *  Os.stat hanya stub yang melempar sehingga selalu null — uji
+     *  memakai resolver suntikan (lihat ZipCreatorTest). */
+    internal fun zipFileIdentity(file: File): String? = runCatching {
+        val st = android.system.Os.stat(file.absolutePath)
+        "${st.st_dev}:${st.st_ino}"
+    }.getOrNull()
+
     // isFileAllowed wajib terakhir agar trailing lambda tetap jalan.
     // Mengembalikan (entri tertulis, berkas terlewat) agar pemanggil
     // bisa melaporkan isi arsip dengan jujur sampai granularitas anak
@@ -168,6 +182,12 @@ object ZipCreator {
         seen: MutableSet<String> = mutableSetOf(),
         budget: ZipBudget = ZipBudget(),
         usedNames: MutableMap<String, Int> = mutableMapOf(),
+        // Resolver identitas fisik disuntik (issue #1894): bawaan memakai
+        // Os.stat (lihat zipFileIdentity); uji JVM menyuntik fileKey
+        // karena Os.stat di JVM hanya stub yang melempar. Diletakkan
+        // SEBELUM isFileAllowed agar pemanggil trailing-lambda yang ada
+        // tetap mengikat ke isFileAllowed (parameter terakhir).
+        fileIdentity: (File) -> String? = { f -> zipFileIdentity(f) },
         isFileAllowed: (String) -> Boolean
     ): Pair<Int, Int> {
         // Izin dicek terhadap canonical path: symlink file di dalam root
@@ -234,7 +254,7 @@ object ZipCreator {
                     skipped++
                     return@forEach
                 }
-                val (w, s) = zipFile(zos, child, entryPath, depth + 1, seen, budget, usedNames, isFileAllowed)
+                val (w, s) = zipFile(zos, child, entryPath, depth + 1, seen, budget, usedNames, fileIdentity = fileIdentity, isFileAllowed = isFileAllowed)
                 written += w
                 skipped += s
             }
@@ -246,10 +266,20 @@ object ZipCreator {
             // ZIP gagal total. `seen` dipakai bersama direktori (siklus)
             // dan berkas: satu kanonikal = satu entri (yang pertama menang,
             // sisanya terlewat). Dicek SEBELUM buka + ambil budget supaya
-            // duplikat tak memakan FD maupun jatah. Catatan: hardlink tak
-            // tertangkap cara ini (tiap hardlink punya canonical berbeda;
-            // butuh inode via Os.stat yang akan merusak uji JVM ZipCreator).
+            // duplikat tak memakan FD maupun jatah.
             if (!seen.add(canonicalForAllow)) return 0 to 1
+            // Dedup hardlink (issue #1894): tiap hardlink punya canonical
+            // berbeda sehingga cek di atas lolos, padahal isinya satu
+            // berkas fisik yang sama — folder berisi 50 hardlink ke satu
+            // video menulis isinya 50 kali. Identitas fisik
+            // (perangkat+inode) ditanam ke `seen` yang sama dengan
+            // prefiks "ino:": path kanonik selalu absolut berawalan '/',
+            // jadi kunci ini tak bertabrakan dengan kunci direktori/
+            // berkas. Dicek SEBELUM buka + ambil budget seperti cek
+            // kanonik di atas. Stat gagal (identity null) jatuh ke
+            // perilaku lama (dedup kanonik saja).
+            val identity = fileIdentity(file)
+            if (identity != null && !seen.add("ino:$identity")) return 0 to 1
             // Gagal MEMBUKA sumber = berkas terlewat (issue #866, selaras
             // #857 untuk token flat): berkas yang hilang di antara
             // listing dan buka tak boleh membunuh seluruh ZIP folder.
