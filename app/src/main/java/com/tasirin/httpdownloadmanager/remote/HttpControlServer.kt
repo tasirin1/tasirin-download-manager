@@ -998,7 +998,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // 24 jam). Dulu dua pemanggilan rotasi terpisah — proses yang
         // mati di antaranya meninggalkan pasangan setengah-jadi. Pola
         // yang sama dengan setServerPin (issue #1677).
-        StoragePrefs.rotateAllSessionSecrets(context)
+        // Gagal tulis (issue #2017): rotasi tak mendarat di disk,
+        // jadi secret lama masih berlaku — JANGAN diam: catat di log
+        // server supaya kegagalan logout ini terlihat, bukan tampak
+        // berhasil. Cookie pemanggil tetap dihapus di bawah, dan
+        // tautan share tetap dicabut; yang tak bisa dipastikan tanpa
+        // storage yang bisa ditulis hanyalah matinya sesi lama.
+        if (!StoragePrefs.rotateAllSessionSecrets(context)) {
+            appendLog("LOGOUT FAILED: session secret rotation was not saved (storage full?) — old session still valid")
+        }
         // Cabut semua tautan share + token ZIP (issue #1934): tautan
         // /share adalah bearer tanpa PIN — logout yang tak mencabutnya
         // membiarkan tautan cetakan sesi lama mengunduh sampai TTL 24 jam.

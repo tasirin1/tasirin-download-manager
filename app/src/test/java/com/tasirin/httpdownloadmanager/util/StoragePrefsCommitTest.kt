@@ -28,6 +28,13 @@ import org.junit.Test
  * PIN) dan mengunci kabelnya di `logout()` + `setServerPin`. Issue #1920
  * menyatukan kedua rotasi saat logout ke `rotateAllSessionSecrets` —
  * satu commit, bukan dua — dan mengunci kabelnya di `logout()` di sini.
+ * Issue #2017 (sisa #1976): guard cache saja tak cukup — keempat fungsi
+ * di atas tetap mengembalikan nilai BARU walau commit() gagal, sehingga
+ * pemanggil memakai secret/PIN baru yang tak tersimpan di disk dan sesi
+ * lama hidup lagi sesudah restart. Kini rotasi mengembalikan secret
+ * LAMA yang masih sah bila tulis gagal (fallback), `setServerPin` +
+ * `rotateAllSessionSecrets` mengembalikan Boolean, dan pemanggil
+ * (logout, Settings) wajib memeriksa hasil itu sebelum mencatat sukses.
  */
 class StoragePrefsCommitTest {
 
@@ -43,6 +50,8 @@ class StoragePrefsCommitTest {
     }
 
     private fun httpServerSource(): String = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt")?.readText() ?: error("HttpControlServer.kt tidak ditemukan")
+
+    private fun settingsSource(): String = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt")?.readText() ?: error("SettingsActivity.kt tidak ditemukan")
 
     /** Buang komentar + literal string/char: komentar di keempat fungsi
      *  menyebut "apply()" dan "commit" sehingga hitungan mentah bohong. */
@@ -329,5 +338,118 @@ class StoragePrefsCommitTest {
         assertTrue("logout harus merotasi kedua secret sekaligus (issue #1920)", body.contains("rotateAllSessionSecrets(context)"))
         assertTrue("logout tak boleh lagi merotasi secret sesi terpisah (issue #1920)", !body.contains("rotateServerSessionSecret(context)"))
         assertTrue("logout tak boleh lagi merotasi secret parsial terpisah (issue #1920)", !body.contains("rotatePartialStreamSecret(context)"))
+    }
+
+    /** Gagal commit (issue #2017): rotasi wajib mengembalikan secret
+     *  LAMA yang masih sah lewat fallback — bukan nilai baru yang gagal
+     *  tersimpan. `return value` hanya boleh ada di cabang sukses
+     *  (sebelum fallback); sesudah fallback yang dikembalikan adalah
+     *  nilai efektif (lama dari disk/cache, atau baru-hanya-di-memori
+     *  bila belum ada secret tersimpan sama sekali). */
+    private fun assertRotateFallsBackToOldSecret(src: String, funAnchor: String) {
+        val body = bodyOf(src, funAnchor)
+        val commitAt = body.indexOf("if (editor.commit())")
+        assertTrue("$funAnchor harus memakai fallback bila commit gagal (issue #2017)", commitAt >= 0)
+        val fallbackAt = body.indexOf("fallbackSecretAfterFailedWrite(")
+        assertTrue("$funAnchor harus memanggil fallback sesudah commit", fallbackAt > commitAt)
+        assertTrue(
+            "$funAnchor harus mengembalikan nilai efektif fallback, bukan nilai baru",
+            body.indexOf("return effective") > fallbackAt
+        )
+        assertTrue(
+            "$funAnchor tak boleh mengembalikan nilai baru sesudah fallback",
+            body.indexOf("return value") in 0 until fallbackAt
+        )
+    }
+
+    @Test
+    fun `rotateServerSessionSecret - gagal commit memakai secret lama`() {
+        val src = stripNonCode(prefsSource())
+        assertRotateFallsBackToOldSecret(src, "fun rotateServerSessionSecret(")
+    }
+
+    @Test
+    fun `rotatePartialStreamSecret - gagal commit memakai secret lama`() {
+        val src = stripNonCode(prefsSource())
+        assertRotateFallsBackToOldSecret(src, "fun rotatePartialStreamSecret(")
+    }
+
+    @Test
+    fun `partialStreamSecret - gagal commit memakai secret lama`() {
+        val src = stripNonCode(prefsSource())
+        assertRotateFallsBackToOldSecret(src, "fun partialStreamSecret(")
+    }
+
+    @Test
+    fun `setServerPin - gagal commit mengembalikan false`() {
+        val raw = prefsSource()
+        assertTrue(
+            "setServerPin harus mengembalikan Boolean (issue #2017)",
+            raw.contains("fun setServerPin(context: Context, pin: String?): Boolean")
+        )
+        val body = bodyOf(stripNonCode(raw), "fun setServerPin(")
+        assertTrue(
+            "setServerPin harus mengembalikan false bila commit gagal",
+            body.contains("return false")
+        )
+        assertTrue(
+            "setServerPin harus mengembalikan true bila tak berubah (no-op)",
+            body.contains("if (unchanged) return true")
+        )
+    }
+
+    @Test
+    fun `rotateAllSessionSecrets - gagal commit mengembalikan false`() {
+        val raw = prefsSource()
+        assertTrue(
+            "rotateAllSessionSecrets harus mengembalikan Boolean (issue #2017)",
+            raw.contains("fun rotateAllSessionSecrets(context: Context): Boolean")
+        )
+        val body = bodyOf(stripNonCode(raw), "fun rotateAllSessionSecrets(")
+        assertTrue(
+            "rotateAllSessionSecrets harus mengembalikan false bila commit gagal",
+            body.contains("return false")
+        )
+    }
+
+    @Test
+    fun `logout - gagal rotasi dicatat di log, bukan diam`() {
+        val src = stripNonCode(httpServerSource())
+        val body = bodyOf(src, "fun logout(")
+        assertTrue(
+            "logout harus memeriksa hasil rotasi (issue #2017)",
+            body.contains("if (!StoragePrefs.rotateAllSessionSecrets(context))")
+        )
+    }
+
+    @Test
+    fun `removeServerPin - gagal hapus tak mencatat PIN REMOVED`() {
+        val raw = settingsSource()
+        val body = bodyOf(stripNonCode(raw), "fun removeServerPin(")
+        assertTrue(
+            "removeServerPin harus memeriksa hasil setServerPin (issue #2017)",
+            body.contains("if (StoragePrefs.setServerPin(this, null))")
+        )
+        assertTrue(
+            "removeServerPin harus mencatat kegagalan, bukan sukses diam-diam",
+            raw.contains("PIN REMOVE FAILED")
+        )
+    }
+
+    @Test
+    fun `saveSettings - gagal simpan PIN tak mencatat PIN SET`() {
+        val raw = settingsSource()
+        assertTrue(
+            "Simpan harus memakai hasil setServerPin (issue #2017)",
+            raw.contains("val saved = StoragePrefs.setServerPin(this@SettingsActivity, newPin)")
+        )
+        assertTrue(
+            "Simpan harus mencatat PIN SET FAILED bila tulis gagal",
+            raw.contains("PIN SET FAILED")
+        )
+        assertTrue(
+            "Simpan harus memberi tahu pengguna lewat toast gagal, bukan toast tersimpan",
+            raw.contains("R.string.settings_pin_save_failed")
+        )
     }
 }

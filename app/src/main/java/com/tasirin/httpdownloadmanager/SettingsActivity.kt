@@ -1278,11 +1278,18 @@ class SettingsActivity : AppCompatActivity() {
      *  PIN wajib. Pola aman yang sama seperti handler penegakan
      *  lain di berkas ini: pref dulu, efek berat belakangan. */
     private fun removeServerPin() {
-        StoragePrefs.setServerPin(this, null)
-        // Cabut tautan share + token ZIP (issue #1934): hapus PIN adalah
-        // ganti PIN — tautan cetakan sesi lama tak boleh tetap hidup.
-        App.revokeAllShareTokens()
-        App.logEvent("PIN REMOVED")
+        // Gagal tulis (issue #2017): PIN tak terhapus — jangan catat
+        // "PIN REMOVED" dan jangan cabut tautan share (tak ada yang
+        // berubah); beri tahu pengguna lewat log + toast.
+        if (StoragePrefs.setServerPin(this, null)) {
+            // Cabut tautan share + token ZIP (issue #1934): hapus PIN adalah
+            // ganti PIN — tautan cetakan sesi lama tak boleh tetap hidup.
+            App.revokeAllShareTokens()
+            App.logEvent("PIN REMOVED")
+        } else {
+            App.logEvent("PIN REMOVE FAILED")
+            Toast.makeText(this, R.string.settings_pin_remove_failed, Toast.LENGTH_LONG).show()
+        }
         // Kolom PIN dikosongkan: PIN yang sempat diketik (belum
         // disimpan) tak boleh tersimpan diam-diam lewat Simpan
         // berikutnya (issue #1653).
@@ -2253,7 +2260,6 @@ class SettingsActivity : AppCompatActivity() {
                     // di sini sekaligus berarti "sudah modern".)
                     val pinUnchanged =
                         oldPinHash != null && StoragePrefs.verifyStoredPin(oldPinHash, newPin)
-                    val event = if (pinUnchanged) null else "PIN SET"
                     // setServerPin menjalankan verify yang sama lagi di
                     // cek tak-berubahnya (issue #1118): PBKDF2 dibayar
                     // dua kali per Simpan. Bila PIN terbukti tak berubah
@@ -2263,24 +2269,38 @@ class SettingsActivity : AppCompatActivity() {
                     // yang mengetik ulang PIN lamanya — itulah cara
                     // migrasi paksa #1678 bekerja: Simpan menulis hash
                     // modern + merotasi secret).
-                    if (!pinUnchanged) {
-                        StoragePrefs.setServerPin(this@SettingsActivity, newPin)
-                        // Cabut tautan share + token ZIP (issue #1934):
-                        // PIN berubah (termasuk migrasi paksa hash warisan
-                        // #1678) — tautan cetakan PIN lama tak boleh hidup.
-                        App.revokeAllShareTokens()
+                    val event = if (pinUnchanged) null else {
+                        // Gagal tulis (issue #2017): PIN tak tersimpan —
+                        // jangan catat "PIN SET" dan jangan cabut tautan
+                        // share (tak ada yang berubah); kembalikan
+                        // penanda gagal supaya toast akhir memberitahu
+                        // pengguna, bukan "tersimpan".
+                        val saved = StoragePrefs.setServerPin(this@SettingsActivity, newPin)
+                        if (saved) {
+                            // Cabut tautan share + token ZIP (issue #1934):
+                            // PIN berubah (termasuk migrasi paksa hash warisan
+                            // #1678) — tautan cetakan PIN lama tak boleh hidup.
+                            App.revokeAllShareTokens()
+                            "PIN SET"
+                        } else {
+                            "PIN SET FAILED"
+                        }
                     }
                     event
                 }
             }
             if (pinEvent != null) App.logEvent(pinEvent)
+            // Gagal tulis PIN (issue #2017): ketikan dipertahankan di
+            // kolom seperti PIN terlalu pendek (#903) — bisa dicoba lagi
+            // tanpa mengetik ulang — dan toast akhir memakai pesan gagal.
+            val pinSaveFailed = pinEvent == "PIN SET FAILED"
             // PIN tidak boleh tertinggal terlihat di field setelah disimpan.
             // PIN yang ditolak (terlalu pendek) justru dipertahankan di
             // field agar pengguna bisa memperpanjangnya (#903).
             // Bila kolom berubah selama Simpan berjalan (issue #1663),
             // ketikan baru itu BUKAN yang tersimpan — jangan hapus,
             // supaya bisa disimpan pada Simpan berikutnya.
-            if (!pinTooShort &&
+            if (!pinTooShort && !pinSaveFailed &&
                 binding.inputPin.text?.toString()?.trim().orEmpty() == newPin
             ) {
                 binding.inputPin.setText("")
@@ -2337,6 +2357,8 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.makeText(this, R.string.settings_port_invalid, Toast.LENGTH_LONG).show()
                 } else if (pinTooShort) {
                     Toast.makeText(this, R.string.settings_pin_too_short, Toast.LENGTH_LONG).show()
+                } else if (pinSaveFailed) {
+                    Toast.makeText(this, R.string.settings_pin_save_failed, Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show()
                 }

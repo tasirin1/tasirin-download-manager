@@ -306,9 +306,13 @@ object StoragePrefs {
         prefs(context)
             .safeString(KEY_SERVER_PIN, null)?.takeIf { it.isNotBlank() }
 
-    /** Simpan PIN sebagai PBKDF2-HMAC-SHA1 (lihat PinHash); nilai kosong menghapus PIN. */
+    /** Simpan PIN sebagai PBKDF2-HMAC-SHA1 (lihat PinHash); nilai kosong menghapus PIN.
+     *  Mengembalikan false bila PIN berubah tetapi commit() gagal (issue #2017):
+     *  pemanggil JANGAN mencatat "PIN SET"/"PIN REMOVED" — PIN lama masih
+     *  tersimpan di disk dan tetap berlaku. true bila tak berubah (no-op)
+     *  atau commit berhasil. */
     @Synchronized
-    fun setServerPin(context: Context, pin: String?) {
+    fun setServerPin(context: Context, pin: String?): Boolean {
         val clean = pin?.trim()?.takeIf { it.isNotEmpty() }
         val old = getServerPin(context)
         // PIN tak berubah (termasuk kosong->kosong): jangan rotate secret sesi —
@@ -317,7 +321,7 @@ object StoragePrefs {
         // (verifyStoredPin, tanpa efek samping — pola #375).
         val unchanged = (clean == null && old == null) ||
             (clean != null && old != null && verifyStoredPin(old, clean))
-        if (unchanged) return
+        if (unchanged) return true
         val hash = clean?.let { PinHash.hash(it) }
         // Rotasi secret + tulis PIN dalam SATU commit() (issue #1677):
         // dulu dua apply() terpisah (rotate lalu tulis PIN) — proses
@@ -346,7 +350,14 @@ object StoragePrefs {
         if (editor.commit()) {
             sessionSecretCache = newSecret
             partialSecretCache = newPartialSecret
+            return true
         }
+        // Gagal tulis (issue #2017): PIN + secret baru tak satu pun
+        // mendarat — cache sengaja tak disentuh supaya nilai yang
+        // dipakai proses ini tetap sama dengan disk (PIN lama + secret
+        // lama), dan false memberitahu pemanggil agar tak mencatat
+        // "PIN SET"/"PIN REMOVED".
+        return false
     }
 
     /** Verifikasi MURNI PIN terhadap nilai tersimpan (tanpa migrasi,
@@ -439,8 +450,38 @@ object StoragePrefs {
         editor.putString(KEY_PARTIAL_STREAM_SECRET, value)
         if (editor.commit()) {
             partialSecretCache = value
+            return value
         }
-        return value
+        // Gagal tulis (issue #2017): JANGAN kembalikan nilai baru —
+        // disk masih kosong/lama, dan nilai baru yang dipakai pemanggil
+        // akan membuat URL stream parsial yang tak cocok dengan secret
+        // sesudah restart (atau berbeda tiap panggilan, karena cabang
+        // ini membangkitkan nilai baru setiap kali). Kembalikan secret
+        // lama yang masih sah; bila belum ada sama sekali, nilai baru
+        // dipakai hanya di memori agar proses ini konsisten.
+        val effective = fallbackSecretAfterFailedWrite(
+            partialSecretCache, KEY_PARTIAL_STREAM_SECRET, context, value
+        )
+        partialSecretCache = effective
+        return effective
+    }
+
+    /** Cadangan saat tulis secret gagal (issue #2017): kembalikan secret
+     *  lama yang masih tersimpan (cache dulu, lalu disk) supaya nilai
+     *  yang dipakai pemanggil sama dengan yang dibaca sesudah restart.
+     *  Bila belum ada secret tersimpan sama sekali, nilai baru dipakai
+     *  hanya di memori — restart akan membangkitkan yang baru karena
+     *  disk tetap kosong, dan itu tak ada jalan lain: tak ada nilai
+     *  persisten yang bisa dipertahankan. */
+    private fun fallbackSecretAfterFailedWrite(
+        cache: String?,
+        key: String,
+        context: Context,
+        generated: String
+    ): String {
+        cache?.let { return it }
+        prefs(context).safeString(key, null)?.takeIf { it.isNotEmpty() }?.let { return it }
+        return generated
     }
 
     /** Cache in-memory secret sesi: pinOk() server memanggil ini tiap request.
@@ -490,8 +531,20 @@ object StoragePrefs {
         editor.putString(KEY_SERVER_SESSION_SECRET, value)
         if (editor.commit()) {
             sessionSecretCache = value
+            return value
         }
-        return value
+        // Gagal tulis (issue #2017): JANGAN kembalikan nilai baru —
+        // disk masih menyimpan secret lama, jadi cookie sesi yang
+        // diterbitkan dari nilai baru akan lolos selama proses hidup
+        // tetapi secret lama hidup lagi sesudah restart (cookie lama
+        // yang sempat disalin penyerang valid lagi). Kembalikan secret
+        // lama yang masih sah; bila belum ada sama sekali, nilai baru
+        // dipakai hanya di memori agar proses ini konsisten.
+        val effective = fallbackSecretAfterFailedWrite(
+            sessionSecretCache, KEY_SERVER_SESSION_SECRET, context, value
+        )
+        sessionSecretCache = effective
+        return effective
     }
 
     /** Rotasi secret stream parsial (issue #1889): logout / ganti PIN
@@ -510,8 +563,16 @@ object StoragePrefs {
         editor.putString(KEY_PARTIAL_STREAM_SECRET, value)
         if (editor.commit()) {
             partialSecretCache = value
+            return value
         }
-        return value
+        // Gagal tulis (issue #2017): sama seperti
+        // rotateServerSessionSecret — kembalikan secret lama yang masih
+        // sah, bukan nilai baru yang gagal tersimpan.
+        val effective = fallbackSecretAfterFailedWrite(
+            partialSecretCache, KEY_PARTIAL_STREAM_SECRET, context, value
+        )
+        partialSecretCache = effective
+        return effective
     }
 
     /** Rotasi KEDUA secret sesi dalam SATU commit (issue #1920):
@@ -523,9 +584,12 @@ object StoragePrefs {
      *  tetap valid sampai TTL habis (atau sebaliknya). Pola yang sama
      *  dengan setServerPin (issue #1677): satu editor eksplisit +
      *  `if (editor.commit())`, cache hanya diperbarui bila commit
-     *  benar-benar berhasil (issue #1762). */
+     *  benar-benar berhasil (issue #1762). Mengembalikan false bila
+     *  commit() gagal (issue #2017): pemanggil (logout) wajib mencatat
+     *  kegagalan itu, bukan menganggap sesi lama sudah mati — secret
+     *  lama masih tersimpan di disk dan tetap berlaku. */
     @Synchronized
-    fun rotateAllSessionSecrets(context: Context) {
+    fun rotateAllSessionSecrets(context: Context): Boolean {
         val newSecret = newRandomSecret()
         val newPartialSecret = newRandomSecret()
         val editor = prefs(context).edit()
@@ -534,7 +598,9 @@ object StoragePrefs {
         if (editor.commit()) {
             sessionSecretCache = newSecret
             partialSecretCache = newPartialSecret
+            return true
         }
+        return false
     }
 
     fun isPinEnforced(context: Context): Boolean =
