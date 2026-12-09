@@ -3,7 +3,9 @@ package com.tasirin.httpdownloadmanager.util
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -313,6 +315,26 @@ class VolumePathsTest {
             listOf(hantu, usb).sortedBy { it.name },
             VolumePaths.storageChildRoots(storage).sortedBy { it.name }
         )
+    }
+
+    @Test
+    fun `shouldAcceptPickedFolder - volume hantu yang terlihat direktori tetap ditolak (issue #2065)`() {
+        // Skenario issue: /proc/mounts tak terbaca (fail-open #2043),
+        // direktori /storage/6EC3-C749 tertinggal kosong sesudah USB
+        // dicabut — isDir true, tapi StorageManager menyatakan volume
+        // tak ter-mount. Dulu hasil pilih langsung diterima; kini tolak.
+        assertFalse(VolumePaths.shouldAcceptPickedFolder(isDir = true, volumeMounted = false))
+        // Folder tak terlihat tetap ditolak apa pun keadaan mount —
+        // gerbang ini pelengkap cabang !isDir, bukan penggantinya.
+        assertFalse(VolumePaths.shouldAcceptPickedFolder(isDir = false, volumeMounted = true))
+        assertFalse(VolumePaths.shouldAcceptPickedFolder(isDir = false, volumeMounted = false))
+        assertFalse(VolumePaths.shouldAcceptPickedFolder(isDir = false, volumeMounted = null))
+        // Volume ter-mount yang terlihat direktori tetap diterima.
+        assertTrue(VolumePaths.shouldAcceptPickedFolder(isDir = true, volumeMounted = true))
+        // Keadaan sistem tak terbaca (null — API < 24 atau query gagal)
+        // tetap diterima, fail-open seperti jalur #1850: volume sah di
+        // perangkat lama tak boleh jadi tak pernah bisa dipilih.
+        assertTrue(VolumePaths.shouldAcceptPickedFolder(isDir = true, volumeMounted = null))
     }
 
     @Test

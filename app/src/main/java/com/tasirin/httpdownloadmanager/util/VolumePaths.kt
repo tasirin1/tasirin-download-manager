@@ -119,8 +119,19 @@ object VolumePaths {
      * yang kanoniknya ada di himpunan itu yang diterima. [mountedPaths]
      * null = keadaan mount tak diketahui (baca /proc/mounts gagal) —
      * fail-open ke perilaku lama supaya volume sah tak hilang dari
-     * pemilih; dialog volume-tak-ter-mount hilir tetap menjaga bila
-     * hantu lolos lewat jalur ini.
+     * pemilih.
+     *
+     * Issue #2065 (koreksi klaim lama): dialog volume-tak-ter-mount
+     * hilir TIDAK menjaga semua jalur lolosnya hantu — ia hanya hidup
+     * di cabang folder tak terlihat (`!isDir`, issue #1850 tahap 2).
+     * Hantu yang kebetulan terlihat sebagai direktori kosong (`isDir`
+     * true) dulu langsung diterima tanpa dialog apa pun. Sejak #2065
+     * pemanggil juga mengonsultasikan sinyal `volumeMounted=false`
+     * dari `resolvePickedVolume` di jalur `isDir` lewat
+     * [shouldAcceptPickedFolder] sebelum `setText`/simpan — tapi
+     * hanya bila keadaan sistem terbaca (API 24+, StorageManager):
+     * bila `volumeMounted` null (API < 24 atau query gagal), hantu
+     * tetap bisa lolos lewat jalur fail-open ini.
      */
     fun storageChildRoots(storageDir: File, mountedPaths: Set<String>? = null): List<File> {
         val children = runCatching { storageDir.listFiles() }.getOrNull()
@@ -301,6 +312,31 @@ object VolumePaths {
         if (!volumeMounted) return UnseenFolderCause.NOT_MOUNTED
         if (!mountVisible) return UnseenFolderCause.MOUNT_NOT_VISIBLE
         return UnseenFolderCause.FOLDER_NOT_VISIBLE
+    }
+
+    /**
+     * Gerbang terima/tolak hasil pemilih folder (issue #2065): satu
+     * sumber kebenaran yang dipakai `onExtraFolderPicked` di jalur
+     * `isDir` — jalur yang dulu tak pernah mengonsultasikan sinyal
+     * `volumeMounted` dari `resolvePickedVolume`, sehingga akar
+     * volume hantu yang kebetulan terlihat sebagai direktori kosong
+     * langsung `setText` + tersimpan tanpa dialog apa pun.
+     *
+     * Terima hanya bila foldernya benar-benar direktori DAN volumenya
+     * tidak diketahui tak ter-mount: `volumeMounted == false` (volume
+     * dikenal sistem tapi tak ter-mount) selalu ditolak, apa pun
+     * `isDir`-nya. `volumeMounted == null` (keadaan sistem tak bisa
+     * dibaca — API < 24 atau query gagal) tetap diterima, fail-open
+     * seperti jalur #1850: menolak di sini berarti volume sah di
+     * perangkat lama tak pernah bisa dipilih. `isDir == false` tetap
+     * ditolak — gerbang ini bukan pengganti cabang `!isDir` yang
+     * menampilkan dialog diagnostik/restart, melainkan pelengkapnya
+     * di jalur `isDir`.
+     */
+    fun shouldAcceptPickedFolder(isDir: Boolean, volumeMounted: Boolean?): Boolean {
+        if (!isDir) return false
+        if (volumeMounted == false) return false
+        return true
     }
 
     /**

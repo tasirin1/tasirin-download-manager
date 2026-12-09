@@ -123,6 +123,26 @@ class PickedFolderDiagTest {
     }
 
     @Test
+    fun `volume hantu yang terlihat direktori ditolak dialog tak-ter-mount di jalur isDir (issue #2065)`() {
+        // Celah issue: dialog showVolumeNotMountedDialog hanya hidup di
+        // cabang !isDir, sementara sinyal volumeMounted=false sudah
+        // dihitung tapi terbuang di jalur isDir=true. Gerbang baru
+        // harus duduk sesudah cabang !isDir dan sebelum setText —
+        // di sanalah hasil pilih hantu dulu lolos tanpa peringatan.
+        val body = functionBody(settingsSource(), "private fun onExtraFolderPicked")
+        val gate = body.indexOf("VolumePaths.shouldAcceptPickedFolder(")
+        assertTrue(gate >= 0)
+        assertTrue(body.indexOf("showVolumeNotMountedDialog(", gate) >= 0)
+        val notDirBranch = body.indexOf("if (!resolved.isDir)")
+        assertTrue(notDirBranch >= 0 && gate > notDirBranch)
+        val setText = body.indexOf("input.setText(resolved.path)")
+        assertTrue(setText >= 0 && gate < setText)
+        // Gerbang memakai sinyal yang sama dengan cabang !isDir, bukan
+        // vonis baru yang berpisah: volumeMounted dari PickedResolution.
+        assertTrue(body.substring(gate, gate + 120).contains("resolved.volumeMounted"))
+    }
+
+    @Test
     fun `volume ter-mount tapi tak terlihat menampilkan dialog restart (issue #1850 tahap 2)`() {
         val body = functionBody(settingsSource(), "private fun onExtraFolderPicked")
         assertTrue(body.contains("UnseenFolderCause.MOUNT_NOT_VISIBLE"))

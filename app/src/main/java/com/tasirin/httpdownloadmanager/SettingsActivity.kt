@@ -1923,6 +1923,13 @@ class SettingsActivity : AppCompatActivity() {
      * (tree ID + path). Bila keadaan sistem tak bisa dibaca (API < 24
      * atau query gagal), pakai dialog diagnostik lama. Validasi akhir
      * tetap di Simpan.
+     *
+     * Issue #2065: sinyal volume tak ter-mount yang sama juga
+     * dikonsultasikan bila folder TERLIHAT sebagai direktori — akar
+     * volume hantu (direktori kosong bekas volume yang dicabut, lolos
+     * lewat fail-open #2043) dulu langsung diterima di jalur `isDir`;
+     * kini ia ditolak dengan dialog tak-ter-mount yang sama dan hasil
+     * pilih dibuang, kecuali keadaan sistem tak terbaca (null).
      */
     /** Toast penolakan pemilih folder yang menyebut sebabnya (issue
      *  #1971): sebab dinilai lewat
@@ -2060,6 +2067,21 @@ class SettingsActivity : AppCompatActivity() {
                         }
                     }
                 }
+                return@launch
+            }
+            // Issue #2065: konsultasikan sinyal volumeMounted JUGA di
+            // jalur isDir=true — dialog tak-ter-mount di cabang !isDir
+            // di atas tak pernah menjaga jalur ini. Direktori hantu
+            // (akar volume yang sudah dicabut tapi tertinggal sebagai
+            // direktori kosong, lolos lewat fail-open #2043 saat
+            // /proc/mounts tak terbaca) dulu langsung setText +
+            // tersimpan; kini volume yang diketahui tak ter-mount
+            // ditolak dengan dialog yang sama dan hasil pilih dibuang.
+            // volumeMounted null (keadaan tak diketahui, API < 24 atau
+            // query gagal) tetap diterima — fail-open seperti #1850.
+            if (!VolumePaths.shouldAcceptPickedFolder(resolved.isDir, resolved.volumeMounted)) {
+                val seg = VolumePaths.volumeSegmentOfPath(resolved.path) ?: "unknown"
+                showVolumeNotMountedDialog(seg)
                 return@launch
             }
             // Issue #2041: baris tujuan harus masih hidup sebelum
