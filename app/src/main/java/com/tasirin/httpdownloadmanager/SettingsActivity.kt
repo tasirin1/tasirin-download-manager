@@ -993,10 +993,13 @@ class SettingsActivity : AppCompatActivity() {
                 run {
                     if (!operation) {
                         if (started) {
+                            // #2042: gagal menghentikan server dulu
+                            // dilaporkan sebagai "Failed to start server"
+                            // — toast memakai string stop sendiri.
                             if (!finishing) {
                                 Toast.makeText(
                                     this@SettingsActivity,
-                                    getString(R.string.remote_start_failed, "stop failed"),
+                                    getString(R.string.remote_stop_failed),
                                     Toast.LENGTH_LONG
                                 ).show()
                             }
