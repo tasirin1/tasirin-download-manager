@@ -2770,7 +2770,9 @@ class SettingsActivity : AppCompatActivity() {
         private const val STATE_GALLERY_FOLDERS = "state_gallery_folders"
         private const val STATE_PENDING_EXTRA_FOLDER_INDEX = "state_pending_extra_folder_index"
         private const val STATE_PENDING_EXTRA_FOLDER_EMPTY = "state_pending_extra_folder_empty"
-        private const val MIN_SERVER_PIN_LENGTH = 6
+        // Panjang minimum PIN: satu sumber kebenaran di StoragePrefs
+        // (issue #2046) — nilai yang sama dipakai setServerPin.
+        private const val MIN_SERVER_PIN_LENGTH = StoragePrefs.MIN_SERVER_PIN_LENGTH
         private val PART_PATTERN = Regex("\\.part(\\.\\d+)?$")
     }
 }

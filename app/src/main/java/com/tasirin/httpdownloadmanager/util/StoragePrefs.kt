@@ -14,6 +14,14 @@ object StoragePrefs {
 
     const val DEFAULT_PORT = 8080
 
+    /** Panjang minimum PIN server (issue #1678, keputusan pemilik
+     *  4 Des 2026): PIN 1-5 digit memberi perlindungan praktis nol
+     *  (PBKDF2 tak menyelamatkan PIN pendek dari brute-force offline
+     *  bila prefs bocor). Nilai ini dijaga di [setServerPin]
+     *  (issue #2046) — bukan hanya di UI Settings — supaya pemanggil
+     *  non-UI pun tak bisa menyimpan PIN pendek. */
+    const val MIN_SERVER_PIN_LENGTH = 6
+
     private const val PREFS = "storage_settings"
     private val prefsLock = Any()
     @Volatile private var cachedPrefs: android.content.SharedPreferences? = null
@@ -310,7 +318,9 @@ object StoragePrefs {
      *  Mengembalikan false bila PIN berubah tetapi commit() gagal (issue #2017):
      *  pemanggil JANGAN mencatat "PIN SET"/"PIN REMOVED" — PIN lama masih
      *  tersimpan di disk dan tetap berlaku. true bila tak berubah (no-op)
-     *  atau commit berhasil. */
+     *  atau commit berhasil. PIN 1-5 digit juga ditolak dengan false
+     *  (issue #2046): batas minimum 6 digit dijaga di sini, bukan
+     *  hanya di UI. */
     @Synchronized
     fun setServerPin(context: Context, pin: String?): Boolean {
         val clean = pin?.trim()?.takeIf { it.isNotEmpty() }
@@ -322,6 +332,16 @@ object StoragePrefs {
         val unchanged = (clean == null && old == null) ||
             (clean != null && old != null && verifyStoredPin(old, clean))
         if (unchanged) return true
+        // Batas minimum PIN (issue #2046, keputusan #1678): panjang
+        // minimum 6 digit sebelumnya hanya dijaga UI Settings
+        // (pinTooShort) — pemanggil non-UI bisa menyimpan PIN 1-5
+        // digit yang langsung diterima pinMatches. Tolak fail-closed:
+        // false, tanpa tulis dan tanpa rotasi secret. PIN kosong/null
+        // tetap berarti hapus PIN (jalur removeServerPin). Cek
+        // tak-berubah di atas tetap didahulukan: mengetik ulang PIN
+        // warisan pendek yang sama persis adalah no-op (tak ada yang
+        // baru tersimpan), bukan kegagalan simpan.
+        if (clean != null && clean.length < MIN_SERVER_PIN_LENGTH) return false
         val hash = clean?.let { PinHash.hash(it) }
         // Rotasi secret + tulis PIN dalam SATU commit() (issue #1677):
         // dulu dua apply() terpisah (rotate lalu tulis PIN) — proses

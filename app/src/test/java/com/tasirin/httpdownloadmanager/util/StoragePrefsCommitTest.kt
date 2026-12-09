@@ -399,6 +399,42 @@ class StoragePrefsCommitTest {
     }
 
     @Test
+    fun `setServerPin - PIN di bawah 6 digit ditolak tanpa tulis`() {
+        val src = stripNonCode(prefsSource())
+        // Konstanta penjaga (issue #2046, keputusan #1678): satu
+        // sumber kebenaran dengan UI Settings.
+        assertTrue(
+            "StoragePrefs harus mendefinisikan MIN_SERVER_PIN_LENGTH = 6 (issue #2046)",
+            src.contains("const val MIN_SERVER_PIN_LENGTH = 6")
+        )
+        val body = bodyOf(src, "fun setServerPin(")
+        val guardAt = body.indexOf("clean.length < MIN_SERVER_PIN_LENGTH")
+        assertTrue(
+            "setServerPin harus menolak PIN di bawah panjang minimum (issue #2046)",
+            guardAt >= 0
+        )
+        // Tolakan fail-closed: guard harus sebelum tulis apa pun
+        // (PIN, rotasi secret, commit) — PIN pendek tak boleh
+        // mendarat di disk maupun memutar secret sesi.
+        val commitAt = body.indexOf(".commit()")
+        assertTrue(
+            "penjaga panjang PIN harus sebelum commit (issue #2046)",
+            guardAt in 0 until commitAt
+        )
+        assertTrue(
+            "penjaga panjang PIN harus sebelum putString PIN (issue #2046)",
+            guardAt < body.indexOf("putString(KEY_SERVER_PIN")
+        )
+        // PIN kosong/null tetap berarti hapus PIN (jalur
+        // removeServerPin), bukan ditolak: guard hanya berlaku
+        // bila clean != null.
+        assertTrue(
+            "penjaga panjang PIN hanya berlaku untuk PIN tak-kosong (issue #2046)",
+            body.contains("clean != null && clean.length < MIN_SERVER_PIN_LENGTH")
+        )
+    }
+
+    @Test
     fun `rotateAllSessionSecrets - gagal commit mengembalikan false`() {
         val raw = prefsSource()
         assertTrue(
