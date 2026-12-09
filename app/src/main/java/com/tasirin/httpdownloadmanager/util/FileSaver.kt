@@ -248,7 +248,7 @@ class FileSaver(context: Context) {
         val roots = canonicalWriteRoots()
         if (!ServerSecurity.isRemoteDestinationAllowedFast("m:$relative", roots)) return false
         return ServerSecurity.isMediaStorePathAllowedFast(
-            relative, roots, StoragePrefs.isFsFullAccessEnabled(appContext)
+            relative, roots, Permissions.hasFullAccess(appContext)
         )
     }
 

@@ -216,6 +216,11 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         if (Permissions.syncFullAccessAfterGrant(this)) {
             runCatching { App.httpServer.invalidateFsRootsCache() }
+        } else {
+            // Pencabutan izin sistem di luar aplikasi tak melewati sync
+            // di atas (issue #1887): buang cache root bila akses penuh
+            // yang berlaku kini berbeda dari saat cache dibangun.
+            runCatching { App.httpServer.invalidateFsRootsCacheIfFullAccessChanged() }
         }
         renderServer()
         renderChecks()

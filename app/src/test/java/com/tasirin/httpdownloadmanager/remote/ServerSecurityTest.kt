@@ -418,6 +418,71 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun serveExtraFolders_tanpaAksesPenuh_akarVolumeGugur_subfolderTetap() {
+        // Issue #1887: akar volume yang tersimpan saat akses penuh aktif
+        // hilang dari daftar serve begitu akses penuh mati — tanpa
+        // menghapus baris tersimpan (fungsi ini hanya menyaring).
+        val kept = ServerSecurity.serveExtraFolders(
+            listOf(
+                "/storage/emulated/0",
+                "/storage/1234-ABCD",
+                "/storage/emulated/0/Download",
+                "/storage/1234-ABCD/Movies",
+                "/storage/emulated/0/Android",
+                "/storage/emulated/0/Android/data",
+                "/data/data/com.example",
+                "",
+                "   "
+            ),
+            fullAccess = false
+        ).map { it.absolutePath }
+        assertEquals(
+            listOf("/storage/emulated/0/Download", "/storage/1234-ABCD/Movies"),
+            kept
+        )
+    }
+
+    @Test
+    fun serveExtraFolders_denganAksesPenuh_akarVolumeTetap_androidTetapDitolak() {
+        val kept = ServerSecurity.serveExtraFolders(
+            listOf(
+                "/storage/emulated/0",
+                "/storage/6EC3-C749",
+                "/storage/emulated/0/Download",
+                "/storage/emulated/0/Android/data"
+            ),
+            fullAccess = true
+        ).map { it.absolutePath }
+        assertEquals(
+            listOf(
+                "/storage/emulated/0",
+                "/storage/6EC3-C749",
+                "/storage/emulated/0/Download"
+            ),
+            kept
+        )
+    }
+
+    @Test
+    fun serveExtraFolders_kanonikDulu_baruDinilai() {
+        // Slash ganda / trailing slash dinormalkan; segmen ".." yang
+        // lolos dari cek tekstual diselesaikan dulu — Download/.. lalu
+        // Android adalah Android/.
+        val kept = ServerSecurity.serveExtraFolders(
+            listOf(
+                "/storage/emulated/0//Download/",
+                "/storage/emulated/0/Download/../Movies",
+                "/storage/emulated/0/Download/../Android"
+            ),
+            fullAccess = false
+        ).map { it.absolutePath }
+        assertEquals(
+            listOf("/storage/emulated/0/Download", "/storage/emulated/0/Movies"),
+            kept
+        )
+    }
+
+    @Test
     fun isPathAllowed_diDalamRoot_true() {
         val r = root()
         val child = File(r, "sub/file.txt")

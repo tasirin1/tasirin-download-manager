@@ -80,6 +80,20 @@ object Permissions {
     ): Boolean =
         if (sdk >= 30) !needsAccess else fsFullAccessPref
 
+    /** Akses penuh yang BERLAKU saat ini (issue #1887): pembungkus
+     *  [hasFullAccessForSdk] dengan nilai live dari perangkat — API 30+
+     *  = izin sistem MANAGE_EXTERNAL_STORAGE, API <30 = pref
+     *  `fs_full_access`. Vonis serve (root FS, jalur media) WAJIB lewat
+     *  sini, bukan pref mentah `isFsFullAccessEnabled`: saklar OFF di
+     *  API 30+ tidak mencabut izin sistem, dan pencabutan izin sistem
+     *  tidak mematikan pref — pref mentah bisa basi ke dua arah. */
+    fun hasFullAccess(context: Context): Boolean =
+        hasFullAccessForSdk(
+            Build.VERSION.SDK_INT,
+            needsAllFilesAccess(context),
+            StoragePrefs.isFsFullAccessEnabled(context)
+        )
+
     /** Sinkronkan "Full access to main storage" dengan izin sistem: bila user baru
      *  saja menekan Enable lalu benar-benar memberi izin "All files access", aktifkan
      *  `fs_full_access` otomatis. Dipanggil di onResume MainActivity & SettingsActivity.

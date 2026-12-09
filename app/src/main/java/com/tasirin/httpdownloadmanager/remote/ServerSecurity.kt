@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import com.tasirin.httpdownloadmanager.util.Hex
+import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.sha256Hex
 import java.io.File
@@ -260,19 +261,41 @@ object ServerSecurity {
     fun canonicalRootPaths(roots: List<File>): List<String> =
         roots.mapNotNull { runCatching { it.canonicalFile.absolutePath }.getOrNull() }.distinct()
 
+    /** Extra folder yang masih boleh jadi root serve SAAT INI (issue
+     *  #1887): tiap baris tersimpan dikanonikkan lalu dinilai ulang
+     *  terhadap [isUserFolderPathAllowed] dengan akses penuh yang
+     *  berlaku — akar volume gugur begitu akses penuh mati (saklar OFF
+     *  / izin sistem dicabut), begitu pula baris basi lain (mis.
+     *  `Android/`). Baris tersimpan TIDAK dihapus/diubah: simpan ulang
+     *  dengan akses penuh menyalakannya lagi. Murni agar bisa
+     *  di-unit-test. */
+    fun serveExtraFolders(extraFolders: List<String>, fullAccess: Boolean): List<File> =
+        extraFolders.mapNotNull { raw ->
+            val canonical = runCatching { File(raw).canonicalFile.absolutePath }.getOrNull()
+                ?: return@mapNotNull null
+            if (isUserFolderPathAllowed(canonical, fullAccess)) File(canonical) else null
+        }
+
     /** Root filesystem yang diizinkan untuk tulis (#1639): SATU sumber
      *  untuk admission (HttpControlServer) dan validasi-ulang saat tulis
      *  (FileSaver) — keputusan keamanan ini tak boleh didupkan di dua
      *  tempat. Isinya: folder unduhan internal aplikasi, folder teks,
      *  folder ekstra, /storage/emulated/0 bila full access aktif, dan
      *  folder Downloads publik di API < 29. Butuh Context (bukan murni
-     *  JVM); daftarnya di-canonical pemanggil lewat [canonicalRootPaths]. */
+     *  JVM); daftarnya di-canonical pemanggil lewat [canonicalRootPaths].
+     *  Validasi ulang saat dipakai (issue #1887): Extra folder tidak
+     *  lagi ditelan mentah — tiap baris dinilai ulang lewat
+     *  [serveExtraFolders] terhadap akses penuh yang BERLAKU saat ini
+     *  ([Permissions.hasFullAccess], bukan pref mentah), jadi akar
+     *  volume yang tersimpan saat akses penuh aktif hilang dari daftar
+     *  serve begitu akses itu mati, tanpa menghapus baris tersimpan. */
     fun allowedFsRoots(context: Context): List<File> {
         val roots = mutableListOf<File>()
         roots.add(File(context.filesDir, "downloads"))
         StoragePrefs.getTextFolder(context)?.let { roots.add(File(it)) }
-        StoragePrefs.getExtraFolders(context).forEach { roots.add(File(it)) }
-        if (StoragePrefs.isFsFullAccessEnabled(context)) {
+        val fullAccess = Permissions.hasFullAccess(context)
+        roots.addAll(serveExtraFolders(StoragePrefs.getExtraFolders(context), fullAccess))
+        if (fullAccess) {
             roots.add(File("/storage/emulated/0"))
         }
         if (Build.VERSION.SDK_INT < 29) {

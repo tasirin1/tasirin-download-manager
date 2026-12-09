@@ -510,6 +510,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // main storage" bila izin "All files access" baru saja diberikan.
         if (Permissions.syncFullAccessAfterGrant(this)) {
             runCatching { App.httpServer.invalidateFsRootsCache() }
+        } else {
+            // Pencabutan izin sistem di luar aplikasi tak melewati sync
+            // di atas (issue #1887): buang cache root bila akses penuh
+            // yang berlaku kini berbeda dari saat cache dibangun.
+            runCatching { App.httpServer.invalidateFsRootsCacheIfFullAccessChanged() }
         }
     }
 

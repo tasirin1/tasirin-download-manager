@@ -25,6 +25,7 @@ import com.tasirin.httpdownloadmanager.util.MediaLibrary
 import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.Formats
 import com.tasirin.httpdownloadmanager.util.MimeTypes
+import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.SocialMediaExtractor
 import com.tasirin.httpdownloadmanager.util.versionCodeCompat
@@ -192,6 +193,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // per panggilan (satu I/O per root) — invalidasi ikut yang sama.
     @Volatile private var cachedFsRoots: List<File>? = null
     @Volatile private var cachedFsRootsCanonical: List<String>? = null
+    // Akses penuh yang dipakai saat cachedFsRoots dibangun (issue
+    // #1887): pencabutan izin sistem di luar aplikasi tak memicu
+    // invalidasi lain, jadi onResume membandingkan nilai ini dengan
+    // yang berlaku kini dan baru membuang cache bila berubah.
+    @Volatile private var cachedFsRootsFullAccess: Boolean? = null
 
     private fun newStatPool(): ThreadPoolExecutor {
         val pool = Executors.newFixedThreadPool(
@@ -3479,6 +3485,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         zipStampMemo.clear()
         cachedFsRoots = null
         cachedFsRootsCanonical = null
+        cachedFsRootsFullAccess = null
         fsFileListingCache = null
         fsMediaCache.clear()
         galleryCache = null
@@ -3494,6 +3501,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 }
             }
         }
+    }
+
+    /** Buang cache root FS hanya bila akses penuh yang berlaku kini
+     *  berbeda dari yang dipakai saat cache dibangun (issue #1887):
+     *  dipanggil onResume MainActivity & SettingsActivity — pencabutan
+     *  (atau pemberian diam-diam) izin sistem di luar aplikasi tak
+     *  melewati syncFullAccessAfterGrant, jadi tanpa ini root basi
+     *  tetap tersaji sampai ada perubahan settings lain. Tanpa
+     *  perubahan, cache (termasuk ZIP) tak disentuh. */
+    fun invalidateFsRootsCacheIfFullAccessChanged() {
+        val built = cachedFsRootsFullAccess ?: return
+        if (built != Permissions.hasFullAccess(context)) invalidateFsRootsCache()
     }
 
     /** Invalidate statusObject cache saat port/readOnly berubah. */
@@ -3819,7 +3838,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // ke Fast dengan argumen yang sama) — tanpa perantara.
         if (!ServerSecurity.isMediaStorePathAllowedFast(
                 relative, canonicalFsRoots(),
-                StoragePrefs.isFsFullAccessEnabled(context)
+                Permissions.hasFullAccess(context)
             )
         ) return jsonResponse(
             JSONObject().put("items", items).put("total", total)
@@ -3991,7 +4010,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // ke Fast dengan argumen yang sama) — tanpa perantara.
         if (!ServerSecurity.isMediaStorePathAllowedFast(
                 relative, canonicalFsRoots(),
-                StoragePrefs.isFsFullAccessEnabled(context)
+                Permissions.hasFullAccess(context)
             )
         ) return jsonResponse(
             JSONObject().put("items", items).put("total", total)
@@ -4760,6 +4779,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         cachedFsRoots?.let { return it }
         val roots = ServerSecurity.allowedFsRoots(context)
         cachedFsRoots = roots
+        cachedFsRootsFullAccess = Permissions.hasFullAccess(context)
         return roots
     }
 
@@ -4779,7 +4799,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (!path.startsWith(MS_PREFIX)) return true
         return ServerSecurity.isMediaStorePathAllowedFast(
             path.removePrefix(MS_PREFIX), canonicalFsRoots(),
-            StoragePrefs.isFsFullAccessEnabled(context)
+            Permissions.hasFullAccess(context)
         )
     }
 
@@ -4787,7 +4807,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         ServerSecurity.isMediaStorePathAllowedFast(
             relativePath,
             canonicalFsRoots(),
-            StoragePrefs.isFsFullAccessEnabled(context)
+            Permissions.hasFullAccess(context)
         )
 
     /** URI konten hanya sah bila berasal dari MediaStore (koleksi video yang
@@ -4865,7 +4885,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // dipilih pengguna untuk dibagikan).
                         ServerSecurity.isMediaStorePathAllowedFast(
                             relative.trim('/'), canonicalFsRoots(),
-                            StoragePrefs.isFsFullAccessEnabled(context)
+                            Permissions.hasFullAccess(context)
                         ) ||
                             context.contentResolver.persistedUriPermissions.any {
                                 it.isReadPermission && it.uri == uri
@@ -4909,7 +4929,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         return runCatching {
             when (uri.authority) {
                 MediaStore.AUTHORITY -> {
-                    val fullAccess = StoragePrefs.isFsFullAccessEnabled(context)
+                    val fullAccess = Permissions.hasFullAccess(context)
                     if (Build.VERSION.SDK_INT >= 29) {
                         val relative = mediaStoreRelativePath(uri) ?: return@runCatching false
                         ServerSecurity.isMediaStorePathAllowedFast(
