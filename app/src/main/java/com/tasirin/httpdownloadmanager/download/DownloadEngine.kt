@@ -6863,12 +6863,30 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
         // non-ASCII dinormalisasi ke punycode (toAsciiHostname) —
         // resolve tetap jadi penentu, DNS gagal tetap fail-open di
         // sini (#1638), penegakan fail-closed-nya di titik konek.
-        val ascii = toAsciiHostname(h) ?: return false
-        if (HOSTNAME_RE.matches(ascii)) {
-            val addrs = runCatching { java.net.InetAddress.getAllByName(ascii) }.getOrNull()
-                ?: return false
-            if (addrs.any { isDangerousResolvedAddress(it) }) return true
+        // Audit #1963: nama yang gagal toAsciiHostname (label kosong
+        // / >63 karakter) atau HOSTNAME_RE (label berawalan/berakhiran
+        // `-`) dulu dilewati TANPA resolve — padahal HttpURLConnection
+        // tetap mencoba me-resolve-nya, dan resolver menjawab nama
+        // semacam itu (probe: `x-.tidak-ada.invalid` ter-resolve).
+        // Bila namanya hanya berisi karakter yang resolver mau
+        // teruskan (isDnsTransmittableHostname), resolve bentuk
+        // mentahnya: jawaban loopback tetap tertangkap di sini.
+        // Sampah berkarakter lain (spasi, `!`, ...) ditolak resolver
+        // sebelum menyentuh jaringan, jadi tetap dilewati.
+        val ascii = toAsciiHostname(h)
+        val toResolve: String
+        if (ascii == null) {
+            if (!isDnsTransmittableHostname(h)) return false
+            toResolve = h
+        } else if (!HOSTNAME_RE.matches(ascii)) {
+            if (!isDnsTransmittableHostname(ascii)) return false
+            toResolve = ascii
+        } else {
+            toResolve = ascii
         }
+        val addrs = runCatching { java.net.InetAddress.getAllByName(toResolve) }.getOrNull()
+            ?: return false
+        if (addrs.any { isDangerousResolvedAddress(it) }) return true
     }
     return false
 }
@@ -6892,12 +6910,28 @@ internal fun hostResolvesToLoopbackNow(host: String): Boolean {
     if (isIpLiteral(h)) return false
     // Audit #1925: seperti gerbang admission — garis bawah diterima
     // HOSTNAME_RE dan non-ASCII dinormalisasi ke punycode sebelum
-    // match + resolve; nama yang gagal dinormalisasi tetap dilewati
-    // seperti dulu (tak pernah ter-resolve). DNS gagal tetap
-    // fail-closed di sini.
-    val ascii = toAsciiHostname(h) ?: return false
-    if (!HOSTNAME_RE.matches(ascii)) return false
-    val addrs = runCatching { java.net.InetAddress.getAllByName(ascii) }.getOrNull()
+    // match + resolve. Audit #1963: nama yang gagal dinormalisasi
+    // (label kosong / >63 karakter) atau HOSTNAME_RE (label
+    // berawalan/berakhiran `-`) dulu dilewati TANPA resolve — padahal
+    // HttpURLConnection tetap mencoba me-resolve-nya dan resolver
+    // menjawab nama semacam itu. Bila hanya berisi karakter yang
+    // resolver mau teruskan (isDnsTransmittableHostname), resolve
+    // bentuk mentahnya; DNS gagal tetap fail-closed di sini (konek
+    // pun akan gagal sendiri). Sampah berkarakter lain (spasi, `!`,
+    // ...) tetap dilewati — resolver menolaknya sebelum menyentuh
+    // jaringan, dan tes lama mengunci perilaku itu.
+    val ascii = toAsciiHostname(h)
+    val toResolve: String
+    if (ascii == null) {
+        if (!isDnsTransmittableHostname(h)) return false
+        toResolve = h
+    } else if (!HOSTNAME_RE.matches(ascii)) {
+        if (!isDnsTransmittableHostname(ascii)) return false
+        toResolve = ascii
+    } else {
+        toResolve = ascii
+    }
+    val addrs = runCatching { java.net.InetAddress.getAllByName(toResolve) }.getOrNull()
         ?: return true
     return addrs.any { isDangerousResolvedAddress(it) }
 }
@@ -6916,10 +6950,12 @@ internal fun isIpLiteral(host: String): Boolean {
  *  dicocokkan HOSTNAME_RE + di-resolve: label non-ASCII diubah per
  *  label via IDN.toASCII, label ASCII murni dipertahankan apa adanya
  *  (garis bawah utuh — perilaku IDN atas `_` tak diandalkan). Null
- *  bila ada label kosong/lebih dari 63 karakter/tak valid: nama itu
- *  tak pernah ter-resolve, jadi kedua gerbang memperlakukannya
- *  seperti dulu (fail-open di admission, dilewati di titik konek).
- *  Murni agar bisa di-unit-test. */
+ *  bila ada label kosong/lebih dari 63 karakter/tak valid. Null
+ *  BUKAN berarti nama itu tak ter-resolve (audit #1963): kedua
+ *  gerbang tetap mencoba me-resolve bentuk mentahnya bila hanya
+ *  berisi karakter yang resolver mau teruskan
+ *  (isDnsTransmittableHostname) — resolver menjawab nama semacam
+ *  itu. Murni agar bisa di-unit-test. */
 internal fun toAsciiHostname(host: String): String? {
     if (host.isEmpty()) return null
     val labels = host.split('.')
@@ -6938,6 +6974,20 @@ internal fun toAsciiHostname(host: String): String? {
     }
     return ascii.joinToString(".")
 }
+
+/** True bila [host] hanya berisi karakter yang resolver DNS mau teruskan
+ *  ke server (huruf/angka/strip/garis bawah/titik): bentuk yang gagal
+ *  HOSTNAME_RE/toAsciiHostname karena label berawalan/berakhiran `-`,
+ *  label kosong, atau label >63 karakter, tapi masih mungkin dijawab
+ *  resolver — probe (issue #1963): `x-.tidak-ada.invalid` ter-resolve
+ *  di resolver glibc, jadi nama semacam itu tak boleh dilewati tanpa
+ *  resolve. Sampah berkarakter lain (spasi, `!`, ...) ditolak resolver
+ *  sebelum menyentuh jaringan, jadi tak perlu di-resolve — koneksi
+ *  gagal sendiri. Murni agar bisa di-unit-test. */
+internal fun isDnsTransmittableHostname(host: String): Boolean =
+    host.isNotEmpty() && host.all {
+        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' || it == '.'
+    }
 
 /** Hostname valid (label alfanumerik + strip + garis bawah, tanpa
  *  spasi): guard sebelum resolve agar sampah tak memicu lookup DNS.

@@ -357,6 +357,43 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `hostname malformed yang masih teruskan-resolver tidak lagi dilewati tanpa resolve`() {
+        // Issue #1963: hostname yang gagal toAsciiHostname (label
+        // kosong / >63 karakter) atau HOSTNAME_RE (label berawalan /
+        // berakhiran `-`) dulu dilewati TANPA resolve di kedua gerbang
+        // — padahal HttpURLConnection tetap mencoba me-resolve-nya,
+        // dan resolver menjawab nama semacam itu (probe: label
+        // berakhiran `-` ter-resolve di resolver glibc). Kini nama
+        // yang hanya berisi karakter teruskan-resolver masuk jalur
+        // resolve: admission tetap fail-open saat DNS gagal (#1638),
+        // titik konek fail-closed seperti hostname valid yang tak
+        // ter-resolve. Nama 263+ karakter dipakai agar gagal resolve
+        // deterministik di semua resolver (batas 253 DNS) — pola yang
+        // sama dengan tes #1638/#1925 di atas.
+        val leadingHyphen = ("-x" + "a".repeat(61) + ".").repeat(4) + "invalid"
+        val trailingHyphen = ("a".repeat(62) + "-.").repeat(4) + "invalid"
+        val emptyLabel = ("a".repeat(63) + "..").repeat(4) + "invalid"
+        val longLabel = ("a".repeat(64) + ".").repeat(4) + "invalid"
+        for (host in listOf(leadingHyphen, trailingHyphen, emptyLabel, longLabel)) {
+            assertFalse(isBlockedRedirectHost(host))
+            assertTrue(hostResolvesToLoopbackNow(host))
+        }
+        // Sampah berkarakter lain tetap dilewati tanpa resolve (tes
+        // lama di atas mengunci `bukan host!!`): resolver menolaknya
+        // sebelum menyentuh jaringan, jadi koneksi gagal sendiri.
+        assertFalse(hostResolvesToLoopbackNow("bukan host!!"))
+        assertFalse(hostResolvesToLoopbackNow("exa mple.com"))
+        // Helper bentuk-teruskan-resolver, murni:
+        assertTrue(isDnsTransmittableHostname("-x.evil.test"))
+        assertTrue(isDnsTransmittableHostname("x-.evil.test"))
+        assertTrue(isDnsTransmittableHostname("a..b.com"))
+        assertTrue(isDnsTransmittableHostname("a".repeat(64) + ".com"))
+        assertTrue(!isDnsTransmittableHostname("bukan host!!"))
+        assertTrue(!isDnsTransmittableHostname("exa mple.com"))
+        assertTrue(!isDnsTransmittableHostname(""))
+    }
+
+    @Test
     fun `blocked literal host - gerbang admission addDownload tanpa DNS`() {
         // Issue #1862: addDownload kini memakai isBlockedLiteralHost —
         // separuh literal isBlockedRedirectHost, tanpa resolve DNS
