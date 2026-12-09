@@ -336,6 +336,93 @@ object SocialMediaExtractor {
         return if (cookieJarVisible(pageHost, resultHost)) cookies else ""
     }
 
+    /** Domain [domain] adalah akhiran publik (public suffix): cookie
+     *  yang Domain-nya akhiran publik tak boleh diterima (issue #1956).
+     *  Satu sumber kebenaran dengan [registrableDomainOf]: daftar kurasi
+     *  dua/tiga/empat lapis yang sama, pola regional AWS yang sama, dan
+     *  aturan fail-closed #1900 untuk akhiran dua lapis tak dikenal di
+     *  bawah ccTLD. Label tunggal (TLD telanjang, mis. `com`) juga
+     *  akhiran publik; domain kosong diperlakukan sebagai akhiran
+     *  (gagal-tertutup). Bandingkan SELURUH domain dengan daftar —
+     *  `evil.co.uk` berakhiran `co.uk` tetapi BUKAN akhiran publik.
+     *  Murni. */
+    internal fun isPublicSuffix(domain: String): Boolean {
+        val d = domain.trim().lowercase(Locale.ROOT).trimStart('.').trimEnd('.')
+        if (d.isEmpty()) return true
+        val labels = d.split('.')
+        if (labels.size == 1) return true
+        if (d in TWO_LEVEL_PUBLIC_SUFFIXES) return true
+        if (d in THREE_LEVEL_PUBLIC_SUFFIXES) return true
+        if (d in FOUR_LEVEL_PUBLIC_SUFFIXES) return true
+        // Akhiran regional AWS: `s3.<region>.amazonaws.com` dan
+        // `<api>.execute-api.<region>.amazonaws.com` (4 label) adalah
+        // akhiran; label kelima (bucket / id API) sudah domain
+        // teregistrasi, bukan akhiran.
+        if (labels.size == 4 && labels[2] == "amazonaws" && labels[3] == "com" &&
+            (labels[0] == "s3" || labels[0] == "execute-api")
+        ) return true
+        // Fail-closed (#1900): dua label di bawah ccTLD yang tak dikenal
+        // (co.th, com.sg, ...) diperlakukan sebagai akhiran publik.
+        if (labels.size == 2 && labels.last().length == 2 &&
+            labels.last().all { it.isLetter() }
+        ) return true
+        return false
+    }
+
+    /** Terima `Set-Cookie` dari host [requestHost] dengan Domain
+     *  [cookieDomain] (issue #1956)? Kebijakan pengganti
+     *  `CookiePolicy.ACCEPT_ALL` untuk jar unduhan engine. `put()` bawaan
+     *  `java.net.CookieManager` TIDAK memeriksa Domain sama sekali —
+     *  hanya mengisi default (host peminta bila kosong) lalu memanggil
+     *  `shouldAccept` — jadi dengan ACCEPT_ALL server mana pun bisa
+     *  menanam cookie untuk domain mana pun, dan di sisi kirim
+     *  `InMemoryCookieStore` hanya memakai `netscapeDomainMatches`
+     *  (suffix-match tanpa PSL): `Domain=.co.uk` dari satu tenant
+     *  terkirim ke semua tenant `.co.uk`, dan `Domain=victim.com` dari
+     *  host asing terkirim ke `victim.com`. `Domain=.com` sendiri sudah
+     *  ditolak platform saat kirim (tanpa embedded dot), tetapi tetap
+     *  disimpan + dipersist — kebijakan ini menolaknya di pintu masuk.
+     *  Terima hanya bila: Domain persis host peminta (cookie host-only,
+     *  termasuk bentuk default `host.local` untuk host tanpa titik),
+     *  atau Domain adalah suffix host peminta (batas titik — menutup
+     *  tanam lintas-domain dan `.com`) DAN bukan akhiran publik
+     *  ([isPublicSuffix] — menutup `.co.uk`/`.github.io`/`.com.au`).
+     *  Host IP literal hanya boleh cookie persis hostnya.
+     *  Sengaja TIDAK memakai `HttpCookie.domainMatches`: aturan ketat
+     *  RFC 2965-nya (bagian H tak boleh mengandung titik) menolak cookie
+     *  sah gaya RFC 6265 seperti `Domain=.example.com` dari
+     *  `a.b.example.com` — cookie yang platform sendiri tetap kirim.
+     *  Murni. */
+    internal fun isDownloadCookieDomainAcceptable(
+        requestHost: String?,
+        cookieDomain: String?
+    ): Boolean {
+        val host = requestHost?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.')
+            .orEmpty()
+        if (host.isEmpty()) return false
+        // Tanpa Domain: cookie host-only — put() sudah mengisinya dengan
+        // host peminta sebelum shouldAccept dipanggil.
+        if (cookieDomain == null) return true
+        val domain = cookieDomain.trim().lowercase(Locale.ROOT)
+            .trimStart('.').trimEnd('.')
+        // `Domain=` kosong: mati saat kirim (tanpa embedded dot), buang.
+        if (domain.isEmpty()) return false
+        // Cookie persis host peminta hanya terkirim ke host itu sendiri.
+        if (domain == host) return true
+        // Host tanpa titik: put() mengisi default Domain=`host.local`
+        // untuk cookie host-only-nya; bentuk itu tetap host-only.
+        if (!host.contains('.') && domain == "$host.local") return true
+        // IP literal tak punya domain induk: hanya kecocokan persis.
+        if (isIpv4Literal(host) || host.contains(':')) return false
+        // Bukan suffix host peminta (tanam lintas-domain, `.com` tanpa
+        // embedded dot, `Domain=` host asing) → tolak.
+        if (!host.endsWith(".$domain")) return false
+        // Suffix host peminta tetapi akhiran publik (`.co.uk`,
+        // `.github.io`, ...) → milik semua tenant, bukan penyetel. Tolak.
+        if (isPublicSuffix(domain)) return false
+        return true
+    }
+
     /** Akhiran publik dua lapis yang umum: di bawah akhiran ini domain
      *  teregistrasi adalah TIGA label (a.co.uk dan b.co.uk adalah dua
      *  pemilik berbeda; example.co.uk satu pemilik). Daftar kurasi

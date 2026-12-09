@@ -1609,6 +1609,89 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `isPublicSuffix - akhiran publik dikenali, domain teregistrasi bukan (issue 1956)`() {
+        // TLD telanjang + akhiran kurasi dua/tiga/empat lapis.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("co.uk"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("github.io"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("blogspot.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("s3.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("blob.core.windows.net"))
+        // Akhiran regional AWS (4 label) adalah akhiran; label kelima
+        // (bucket / id API) sudah domain teregistrasi.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("s3.us-east-1.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("execute-api.eu-west-1.amazonaws.com"))
+        // Fail-closed ccTLD (#1900): dua label tak dikenal di bawah ccTLD.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("co.th"))
+        // Normalisasi: titik depan/belakang + huruf besar tak mengubah vonis.
+        assertTrue(SocialMediaExtractor.isPublicSuffix(".co.uk"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("CO.UK"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix(""))
+        // BUKAN akhiran: domain teregistrasi (termasuk yang berakhiran
+        // suffix kurasi) dan bucket/id API di bawah akhiran AWS.
+        assertFalse(SocialMediaExtractor.isPublicSuffix("example.com"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("evil.co.uk"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.github.io"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("mybucket.s3.us-east-1.amazonaws.com"))
+    }
+
+    @Test
+    fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
+        // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
+        // suffix host peminta — termasuk multi-level gaya RFC 6265.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "www.example.com", "www.example.com"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "www.example.com", null))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "www.example.com", ".example.com"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.b.example.com", ".example.com"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "drive.google.com", ".google.com"))
+        // Normalisasi titik akhir + host tanpa titik (default put():
+        // Domain=host.local untuk cookie host-only-nya).
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "www.example.com.", ".example.com."))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "printer", "printer.local"))
+        // Tanam lintas-domain: server asing menanam cookie untuk domain lain.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.com", "victim.com"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.com", ".victim.com"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "www.example.com", "api.example.com"))
+        // Akhiran publik: satu tenant menanam untuk semua tenant suffix itu.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.co.uk", ".co.uk"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.b.co.uk", ".co.uk"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.github.io", ".github.io"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.com", ".com"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.com", "com"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "printer", ".local"))
+        // IP literal: hanya kecocokan persis.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "192.168.0.7", "192.168.0.7"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "192.168.0.7", ".0.7"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "10.0.0.7", "192.168.0.7"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable("::1", "::1"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable("::1", ".1"))
+        // Tanpa host / Domain kosong: gagal-tertutup.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            null, "example.com"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "www.example.com", ""))
+    }
+
+    @Test
     fun `cookieJarVisible - trailing dot tidak meruntuhkan pemetaan domain`() {
         // Issue #1927: host bertitik-akhir (FQDN root, mis. a.com.)
         // sebelumnya di-split dengan label kosong terakhir sehingga

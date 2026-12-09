@@ -83,7 +83,19 @@ class DownloadEngine(appContext: Context) {
     // Cookie manager in-memory: store per-host cookies so subsequent requests
     // can carry server-set session cookies (helps sites that require cookies,
     // but does not bypass Cloudflare JS challenges).
-    private val cookieManager = CookieManager(null, CookiePolicy.ACCEPT_ALL).also {
+    // Kebijakan ber-scope (issue #1956), BUKAN CookiePolicy.ACCEPT_ALL:
+    // put() bawaan java.net.CookieManager tidak memeriksa Domain sama
+    // sekali sebelum shouldAccept, jadi ACCEPT_ALL membiarkan server mana
+    // pun menanam cookie untuk domain mana pun / akhiran publik (.co.uk,
+    // .github.io) yang lalu terkirim ke host korban. Kebijakan ini hanya
+    // menerima cookie host-only atau Domain yang suffix host peminta dan
+    // bukan akhiran publik; pengecualian apa pun gagal-tertutup (cookie
+    // dibuang, bukan diterima).
+    private val cookieManager = CookieManager(null, CookiePolicy { uri, cookie ->
+        runCatching {
+            SocialMediaExtractor.isDownloadCookieDomainAcceptable(uri?.host, cookie?.domain)
+        }.getOrDefault(false)
+    }).also {
         // Jangan menimpa CookieHandler global bila sudah dipegang pihak lain
         // (mis. WebView/test); klaim hanya bila belum ada atau milik sendiri.
         val current = runCatching { java.net.CookieHandler.getDefault() }.getOrNull()
@@ -5626,6 +5638,12 @@ class DownloadEngine(appContext: Context) {
                     if (isStoredSessionCookie(obj.has("maxAge"), obj.optLong("maxAge", -1))) return@runCatching
                     val expAt = obj.optLong("expAt", 0L)
                     if (expAt > 0 && expAt <= now) return@runCatching
+                    // Cookie racun pra-#1956 (issue #1956): blob lama bisa
+                    // memuat cookie ber-Domain akhiran publik yang
+                    // disimpan sebelum kebijakan ber-scope — buang saat
+                    // muat, jangan hidupkan lagi. Cookie host-only
+                    // (domain = host peminta) bukan akhiran publik.
+                    if (SocialMediaExtractor.isPublicSuffix(obj.getString("domain"))) return@runCatching
                     val cookie = HttpCookie(obj.getString("name"), obj.getString("value"))
                     cookie.domain = obj.getString("domain")
                     cookie.path = obj.getString("path")
