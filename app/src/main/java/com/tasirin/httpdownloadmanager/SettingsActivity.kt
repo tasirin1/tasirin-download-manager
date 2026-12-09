@@ -880,14 +880,23 @@ class SettingsActivity : AppCompatActivity() {
                 } else {
                     withContext(NonCancellable + Dispatchers.IO) { App.startHttpServer() }
                 }
+                // #1967 (residu #1907/#1930): Toast memakai token window
+                // activity — operasi berjalan NonCancellable (#901), jadi
+                // Back di tengah hop IO tak membatalkannya dan Toast bisa
+                // mendarat sesudah activity finishing. Yang dilewati
+                // hanya Toast-nya, bukan konsekuensinya: penulisan pref
+                // dan layanan di bawah tetap jalan apa pun keadaannya.
+                val finishing = isFinishing || isDestroyed
                 run {
                     if (!operation) {
                         if (started) {
-                            Toast.makeText(
-                                this@SettingsActivity,
-                                getString(R.string.remote_start_failed, "stop failed"),
-                                Toast.LENGTH_LONG
-                            ).show()
+                            if (!finishing) {
+                                Toast.makeText(
+                                    this@SettingsActivity,
+                                    getString(R.string.remote_start_failed, "stop failed"),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         } else {
                             // Pasangan pref ditulis bersama seperti semua
                             // penulis false lain (issue #916): background
@@ -895,14 +904,16 @@ class SettingsActivity : AppCompatActivity() {
                             // yang mati senyap sesudah boot.
                             StoragePrefs.setServerBackgroundEnabled(this@SettingsActivity, false)
                             StoragePrefs.setServerAutoStartEnabled(this@SettingsActivity, false)
-                            Toast.makeText(
-                                this@SettingsActivity,
-                                getString(
-                                    R.string.remote_start_failed,
-                                    App.httpServer.lastError ?: "start failed"
-                                ),
-                                Toast.LENGTH_LONG
-                            ).show()
+                            if (!finishing) {
+                                Toast.makeText(
+                                    this@SettingsActivity,
+                                    getString(
+                                        R.string.remote_start_failed,
+                                        App.httpServer.lastError ?: "start failed"
+                                    ),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                     } else if (!started) {
                         StoragePrefs.setServerBackgroundEnabled(this@SettingsActivity, true)
@@ -910,20 +921,24 @@ class SettingsActivity : AppCompatActivity() {
                         // kalau tidak ia mati senyap saat proses direbut
                         // sistem (issue #1028).
                         DownloadService.ensureRunning(this@SettingsActivity)
-                        Toast.makeText(
-                            this@SettingsActivity,
-                            getString(R.string.remote_started, App.httpServer.listeningPort),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        if (!finishing) {
+                            Toast.makeText(
+                                this@SettingsActivity,
+                                getString(R.string.remote_started, App.httpServer.listeningPort),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     } else {
                         StoragePrefs.setServerBackgroundEnabled(this@SettingsActivity, false)
                         StoragePrefs.setServerAutoStartEnabled(this@SettingsActivity, false)
                         stopServiceIfIdle()
-                        Toast.makeText(
-                            this@SettingsActivity,
-                            R.string.remote_stopped,
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        if (!finishing) {
+                            Toast.makeText(
+                                this@SettingsActivity,
+                                R.string.remote_stopped,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                     binding.serverSwitch.isEnabled = true
                     renderServer()
