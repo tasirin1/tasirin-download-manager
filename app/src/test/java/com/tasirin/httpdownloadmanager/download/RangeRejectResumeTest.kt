@@ -47,6 +47,19 @@ class RangeRejectResumeTest {
         assertTrue(isFreshResumeEtagValid(null, null))
     }
 
+    @Test fun freshEtagWeakAndStrongFormsAreSameValidator() {
+        // Issue #1958: `W/"abc"` vs `"abc"` adalah validator yang sama
+        // untuk perbandingan lemah (RFC 9110) — pergantian bentuk di
+        // antara attempt tak boleh membuang resume / menolak URL segar.
+        assertTrue(isFreshResumeEtagValid("\"abc\"", "W/\"abc\""))
+        assertTrue(isFreshResumeEtagValid("W/\"abc\"", "\"abc\""))
+        assertTrue(isFreshResumeEtagValid("W/\"abc\"", "W/\"abc\""))
+        assertTrue(isFreshResumeEtagValid("w/\"abc\"", "\"abc\""))
+        // Nilai beda tetap ditolak walau sama-sama bentuk lemah.
+        assertFalse(isFreshResumeEtagValid("W/\"abc\"", "W/\"def\""))
+        assertFalse(isFreshResumeEtagValid("W/\"abc\"", "\"def\""))
+    }
+
     @Test fun rangeRejectMatchesRawErrorsOnly() {
         assertTrue(isRangeRejectError("Server does not support Range (HTTP 200)"))
         assertTrue(isRangeRejectError("Server does not support Range (HTTP 501)"))

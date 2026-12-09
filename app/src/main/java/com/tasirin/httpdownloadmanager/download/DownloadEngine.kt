@@ -1720,7 +1720,12 @@ class DownloadEngine(appContext: Context) {
         // sama sekali, perbandingan mustahil dan resume berjalan
         // tanpa verifikasi identitas (kondisi di atas sudah pulang
         // false lebih dulu untuk currentEtag kosong).
-        return currentEtag != item.etag
+        // Bandingkan lewat normalisasi (issue #1958): `W/"abc"` dan
+        // `"abc"` adalah validator yang sama untuk perbandingan lemah
+        // (RFC 9110) — server/probe yang berganti bentuk tak boleh
+        // membuang partial yang sah. Kedua sisi dijamin tak blank di
+        // titik ini, jadi hasil normalisasi tak pernah null.
+        return normalizeEtagForCompare(currentEtag) != normalizeEtagForCompare(item.etag)
     }
 
     /** Hitung offset resume + selaraskan file parsial dengan catatan bytes.
@@ -6481,10 +6486,13 @@ internal fun isFreshCdnUrlAllowed(freshUrl: String): Boolean =
  *  sama tak menjamin resource sama — bila kedua sisi mengirim ETag dan
  *  berbeda, resource berganti dan resume segmen akan menggabung file
  *  beda. Kosong di salah satu sisi = tak ada yang dibandingkan (perilaku
- *  lama). Perbandingan mentah seperti shouldInvalidateResume; normalisasi
- *  prefix W/ milik #1621, bukan di sini. Murni agar bisa di-unit-test. */
+ *  lama). Perbandingan dinormalisasi (issue #1958): prefix `W/` dicopot
+ *  lewat normalizeEtagForCompare (#1621) — `W/"abc"` vs `"abc"` adalah
+ *  validator yang sama, jadi URL segar yang sah tak lagi ditolak hanya
+ *  karena bentuk ETag berganti. Murni agar bisa di-unit-test. */
 internal fun isFreshResumeEtagValid(storedEtag: String?, freshEtag: String?): Boolean =
-    storedEtag.isNullOrBlank() || freshEtag.isNullOrBlank() || storedEtag == freshEtag
+    storedEtag.isNullOrBlank() || freshEtag.isNullOrBlank() ||
+        normalizeEtagForCompare(storedEtag) == normalizeEtagForCompare(freshEtag)
 
 internal fun monotonicNow(): Long =
     runCatching { SystemClock.elapsedRealtime() }.getOrDefault(System.currentTimeMillis())
