@@ -13,18 +13,25 @@ issue ini. Tanpa pengecualian dependabot: tak ada rentang commit yang
 bisa disertifikasi, jadi gagal-tertutup.
 
 Tanpa base yang valid guard GAGAL-TERTUTUP (issue #1765): menilai diff
-mustahil, dan fallback lama (cukup [Unreleased] tak kosong) praktis
-selalu lolos karena seksi itu tak pernah dikosongkan di repo ini.
-Satu-satunya pengecualian adalah pemanggil yang memang tak punya base
-by-design (workflow_dispatch manual di build.yml) — ia wajib menyebut
-flag eksplisit `--tanpa-base-ok` agar mode darurat itu disengaja,
-bukan jalan memutar diam-diam.
+rentang mustahil. Satu-satunya pengecualian adalah pemanggil yang
+memang tak punya base by-design (workflow_dispatch manual di build.yml)
+— ia wajib menyebut flag eksplisit `--tanpa-base-ok` agar mode darurat
+itu disengaja, bukan jalan memutar diam-diam. Mode darurat itu TIDAK
+lagi menilai [Unreleased] tak kosong (issue #1991): bullet basi
+berbulan-bulan meloloskannya karena seksi itu tak pernah dikosongkan
+di repo ini — mode ini kini menilai commit HEAD sendiri terhadap
+induk pertamanya: HEAD yang menyentuh kode wajib membawa CHANGELOG.md.
 """
 import re
 import subprocess
 import sys
 
-CODE_PREFIXES = ("app/src/main/", "app/src/test/", "app/src/androidTest/", "scripts/", "tools/", "gradle/", ".github/", ".githooks/")
+CODE_PREFIXES = ("app/src/main/", "app/src/test/", "app/src/androidTest/", "scripts/", "tools/", "gradle/", ".github/", ".githooks/", "docs/")
+# docs/ ikut tercakup (issue #1991): service worker PWA (docs/sw.js)
+# dan halaman instal (docs/index.html, docs/site.webmanifest) mengubah
+# perilaku pengguna, jadi wajib entri CHANGELOG seperti kode lain —
+# sebelumnya perubahan docs/ lolos guard tanpa jejak. Ikon/screenshot
+# di bawah docs/ ikut tercakup (fail-closed, satu awalan).
 # .githooks/ ikut tercakup (issue #699): isinya skrip gerbang yang
 # dieksekusi pada tiap commit/push lokal — perubahan di sana kelas
 # yang sama dengan scripts/ dan tools/, jadi wajib entri CHANGELOG.
@@ -382,19 +389,19 @@ def check_unreleased_bullets(lines) -> str | None:
     return vonis_blok()
 
 
-def count_unreleased_bullets(lines) -> int:
-    """Hitung bullet di seksi [Unreleased] (issue #1716): penilai
-    darurat KHUSUS mode --tanpa-base-ok (issue #1765) — tanpa diff,
-    satu-satunya bukti perubahan tercatat adalah entri di seksi ini."""
-    in_unreleased = False
-    count = 0
-    for line in lines:
-        if line.startswith("## "):
-            in_unreleased = line.strip() == "## [Unreleased]"
-            continue
-        if in_unreleased and line.startswith("- "):
-            count += 1
-    return count
+def head_commit_files():
+    # Berkas yang diubah commit HEAD terhadap induk pertamanya
+    # (issue #1991): satu-satunya diff yang bisa dinilai mode
+    # --tanpa-base-ok tanpa base rentang. Commit gabung dinilai
+    # terhadap induk pertama, jadi isi cabang yang digabung ikut
+    # terhitung; commit akar tanpa induk dibandingkan terhadap
+    # pohon kosong. Mengembalikan None bila git gagal (fail-closed).
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", "HEAD^"],
+        capture_output=True)
+    induk = "HEAD^" if proc.returncode == 0 else \
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    return git_status_paths(induk, "HEAD")
 
 
 def main():
@@ -452,7 +459,7 @@ def main():
             print("::error::Perubahan kode di working tree (app/src/main/, "
                   "app/src/test/, app/src/androidTest/, remote.src.html, "
                   "berkas Gradle, gradle.properties, proguard-rules.pro, "
-                  "scripts/, tools/, gradle/, .github/, .githooks/) wajib "
+                  "scripts/, tools/, gradle/, .github/, .githooks/, docs/) wajib "
                   "menyertakan update CHANGELOG.md (mode --kerja, "
                   "issue #1935)")
             print("\n".join(needs))
@@ -464,36 +471,50 @@ def main():
     if not base or base == "null":
         base = before
     if not base or base == "0000000000000000000000000000000000000000":
-        # Tanpa base, guard tak bisa menilai diff (issue #1716): dulu
-        # kasus ini dilewati diam-diam (return 0) — satu-satunya jalan
-        # memutar guard CHANGELOG (push pertama / workflow_dispatch /
-        # manual tanpa argumen). Perbaikan #1716 hanya menggagalkan
-        # bila [Unreleased] kosong, padahal seksi itu tak pernah
-        # dikosongkan di repo ini — fallback-nya tetap fail-open
-        # praktis. Kini GAGAL-TERTUTUP penuh (issue #1765): base WAJIB
-        # diberikan, kecuali pemanggil sah yang memang tak punya base
-        # by-design menyebut --tanpa-base-ok secara eksplisit
-        # (workflow_dispatch di build.yml) — mode darurat itu lalu
-        # menilai apa yang BISA dinilai: [Unreleased] wajib memuat
-        # sedikitnya satu entri.
+        # Tanpa base, guard tak bisa menilai diff rentang (issue #1716):
+        # dulu kasus ini dilewati diam-diam (return 0) — satu-satunya
+        # jalan memutar guard CHANGELOG (push pertama /
+        # workflow_dispatch / manual tanpa argumen). Perbaikan #1716
+        # hanya menggagalkan bila [Unreleased] kosong, padahal seksi
+        # itu tak pernah dikosongkan di repo ini — fallback-nya tetap
+        # fail-open praktis. Kini GAGAL-TERTUTUP penuh (issue #1765):
+        # base WAJIB diberikan, kecuali pemanggil sah yang memang tak
+        # punya base by-design menyebut --tanpa-base-ok secara eksplisit
+        # (workflow_dispatch di build.yml) — mode darurat itu kini
+        # menilai commit HEAD sendiri, bukan isi [Unreleased]
+        # (issue #1991).
         if not tanpa_base_ok:
             print("::error::Base commit tidak tersedia — guard CHANGELOG gagal-tertutup "
                   "(issue #1765): base SHA wajib diberikan agar diff bisa dinilai. "
                   "Pemanggil yang memang tak punya base by-design (workflow_dispatch) "
                   "wajib memakai flag --tanpa-base-ok secara eksplisit.")
             return 1
-        if lines_now is None:
-            print("::error::Base commit tidak tersedia dan CHANGELOG.md tak terbaca — "
-                  "guard CHANGELOG gagal-tertutup.")
-            return 1
-        entries = count_unreleased_bullets(lines_now)
-        if entries == 0:
+        # Mode darurat --tanpa-base-ok (issue #1991): penilaian lama —
+        # [Unreleased] memuat sedikitnya satu entri — lolos oleh bullet
+        # basi berbulan-bulan karena seksi itu tak pernah dikosongkan
+        # di repo ini. Tanpa base rentang, satu-satunya diff yang bisa
+        # dinilai adalah commit HEAD sendiri terhadap induk pertamanya
+        # (pohon kosong untuk commit akar): HEAD yang menyentuh kode
+        # wajib membawa CHANGELOG.md; HEAD non-kode tetap lolos.
+        # Residu yang diterima sadar: commit DI BAWAH HEAD tak dinilai
+        # mode ini — push berisi beberapa commit yang dinilai hanya
+        # dari commit teratasnya tetap wewenang jalur ber-base
+        # (push/PR), bukan dispatch manual.
+        berubah_head = head_commit_files()
+        if berubah_head is None:
             print("::error::Base commit tidak tersedia (mode --tanpa-base-ok) dan "
-                  "seksi [Unreleased] CHANGELOG.md kosong — guard CHANGELOG gagal-tertutup: "
-                  "tambahkan entri untuk perubahan ini atau panggil dengan base SHA eksplisit.")
+                  "diff commit HEAD gagal dibaca — guard CHANGELOG gagal-tertutup.")
             return 1
-        print("Base commit tidak tersedia (mode --tanpa-base-ok eksplisit) — guard dinilai dari "
-              f"seksi [Unreleased] saat ini: {entries} entri.")
+        butuh_head = [f for f in berubah_head
+                      if f.startswith(CODE_PREFIXES) or f in CODE_EXACT]
+        if butuh_head and "CHANGELOG.md" not in berubah_head:
+            print("::error::Base commit tidak tersedia (mode --tanpa-base-ok): commit HEAD "
+                  "mengubah kode tanpa menyertakan CHANGELOG.md — guard CHANGELOG "
+                  "gagal-tertutup (bullet [Unreleased] lama tak lagi dihitung, issue #1991).")
+            print("\n".join(butuh_head))
+            return 1
+        print("Guard CHANGELOG (--tanpa-base-ok): OK — commit HEAD dinilai sendiri "
+              "terhadap induk pertamanya (tanpa base).")
         return 0
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", base],
                        capture_output=True).returncode != 0:
@@ -520,7 +541,7 @@ def main():
               "app/src/androidTest/, "
               "remote.src.html, berkas Gradle, gradle.properties, "
               "proguard-rules.pro, scripts/, tools/, gradle/, .github/, "
-              ".githooks/) wajib menyertakan update CHANGELOG.md")
+              ".githooks/, docs/) wajib menyertakan update CHANGELOG.md")
         print("\n".join(needs))
         return 1
     print("Guard CHANGELOG: OK")
