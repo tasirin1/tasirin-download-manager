@@ -101,7 +101,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── app/src/test/                     # Unit test JVM (junit4): download queue/resume/speed,
 │                                     # item codec, formats/names/mime/hex/pin,
 │                                     # checksums, streams, scan cache, server log/security/stream
-├── gradle/verification-metadata.xml  # Checksum sha256 semua dependensi + tanda tangan PGP hanya artefak yang penerbitnya menyediakan (saat ini 5 berkas POM/module dari 1.442 artefak, nol biner jar/aar; verify-signatures AKTIF sejak #1767; keyring: gradle/verification-keyring.keys; verifikasi strict di CI)
+├── gradle/verification-metadata.xml  # Checksum sha256 semua dependensi + tanda tangan PGP hanya artefak yang penerbitnya menyediakan (saat ini 5 berkas POM/module dari 1.442 artefak, nol biner jar/aar; verify-signatures AKTIF sejak #1767; keyring: gradle/verification-keyring.keys; daftar kunci dikenal yang digerbang check_verification_keys.py: gradle/verification-known-keys.txt, issue #1990; verifikasi strict di CI)
 └── gradle wrapper                    # build via ./gradlew (CI saja untuk rilis)
 ```
 
@@ -404,10 +404,15 @@ kuat dan tanpa diskusi:
   manual `update-deps-verification.yml` (pakai `--ref <branch>`), unduh
   artifact, commit metadata + `gradle/verification-keyring.keys` (bila
   dihasilkan), lalu push bersama PR-nya. Regenerasi kini merekam tanda
-  tangan PGP (`pgp,sha256 --export-keys`, issue #1724) — periksa
-  fingerprint kunci baru terhadap halaman KEYS resmi penerbit sebelum
-  commit; `verify-signatures` baru boleh di-flip ke `true` sesudah
-  metadata hasil regenerasi (dengan trusted keys) ter-commit.
+  tangan PGP (`pgp,sha256 --export-keys`, issue #1724) — dan kunci baru
+  digerbang otomatis (issue #1990): setiap trusted-key hasil regenerasi
+  harus tercantum di `gradle/verification-known-keys.txt` (daftar manual);
+  `scripts/check_verification_keys.py` menolak kunci tak dikenal di
+  workflow regenerasi maupun gerbang lokal/CI (`check_repo.py`), jadi
+  kunci baru hanya masuk daftar itu sesudah fingerprint-nya diperiksa
+  manusia terhadap halaman KEYS resmi penerbit. `verify-signatures` baru
+  boleh di-flip ke `true` sesudah metadata hasil regenerasi (dengan
+  trusted keys) ter-commit.
 - **Entri multi-versi di metadata itu WAJAR, bukan kotoran** (issue
   #1802): metadata merekam SELURUH graf resolusi — termasuk versi
   internal yang diminta AGP/lint dan dependensi transitif — jadi satu

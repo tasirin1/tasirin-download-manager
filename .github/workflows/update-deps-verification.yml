@@ -49,9 +49,24 @@ jobs:
         # membaca mode pgp ini sebagai "semua dependensi bertanda
         # tangan PGP".
         # Catatan: bootstrap ini optimistis (docs Gradle) — kunci yang
-        # dihasilkan HARUS diperiksa manusianya (bandingkan fingerprint
-        # dengan halaman KEYS resmi tiap penerbit) sebelum di-commit.
+        # dihasilkan dulu HANYA diperiksa manusianya (bandingkan fingerprint
+        # dengan halaman KEYS resmi tiap penerbit) sebelum di-commit, dan
+        # pemeriksaan itu bisa terlewat diam-diam (issue #1990). Kini ada
+        # gerbang otomatis di langkah berikut: setiap trusted-key hasil
+        # regenerasi harus tercantum di gradle/verification-known-keys.txt
+        # (daftar manual); kunci tak dikenal MENGGAGALKAN workflow sebelum
+        # metadata sempat di-commit. Kunci baru hanya masuk daftar itu
+        # sesudah fingerprint-nya diperiksa manusia.
         run: ./gradlew --write-verification-metadata pgp,sha256 --export-keys build --no-daemon
+
+      - name: Tolak kunci PGP tak dikenal di metadata hasil regenerasi
+        # Gerbang anti-TOFU (issue #1990): tanpa langkah ini, kunci
+        # penyerang dari upstream yang dibajak ikut tercatat sebagai
+        # tepercaya bila pemeriksaan manual terlewat — dan CI tetap hijau.
+        # Langkah ini gagal bila ada trusted-key di metadata yang tak ada
+        # di daftar dikenal; penambahannya ke daftar itu langkah manual
+        # terpisah sesudah pemeriksaan fingerprint manusia.
+        run: python3 scripts/check_verification_keys.py
 
       - name: Upload verification-metadata.xml + verification-keyring.keys
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

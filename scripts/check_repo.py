@@ -342,6 +342,19 @@ def admin_consistency() -> Result:
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"audit-label.yml tak terbaca: {exc}")
     try:
+        # Gerbang kunci PGP regenerasi (issue #1990): pemeriksaan manual
+        # fingerprint saja bisa terlewat diam-diam, jadi workflow
+        # update-deps-verification.yml wajib menjalankan
+        # check_verification_keys.py sesudah regenerasi — tanpa langkah
+        # itu, kunci penyerang dari upstream yang dibajak ikut tercatat
+        # sebagai tepercaya dan CI tetap hijau. Fail-closed: langkah
+        # yang hilang adalah masalah, bukan default aman.
+        regen_wf = (ROOT / ".github/workflows/update-deps-verification.yml").read_text(encoding="utf-8")
+        if "scripts/check_verification_keys.py" not in regen_wf:
+            problems.append("update-deps-verification.yml: langkah check_verification_keys.py hilang — kunci PGP baru tak lagi diperiksa terhadap daftar dikenal (issue #1990)")
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"update-deps-verification.yml tak terbaca: {exc}")
+    try:
         owners = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
         if "assets/remote.html" in owners and "app/src/main/assets/remote.html" not in owners:
             problems.append("CODEOWNERS masih memakai path usang assets/remote.html")
@@ -715,6 +728,18 @@ def changelog_guard() -> Result:
     )
 
 
+def verification_keys() -> Result:
+    """Gerbang kunci PGP metadata verifikasi (issue #1990): setiap
+    trusted-key di gradle/verification-metadata.xml harus tercantum di
+    daftar manual gradle/verification-known-keys.txt — kunci tak dikenal
+    (mis. dari upstream yang dibajak) menggagalkan gerbang sebelum
+    metadata itu ter-commit. Berkas yang dinilai keduanya dari working
+    tree, jadi gerbang ini sah di CI verify atas PR maupun di lokal."""
+    return python_tool(
+        "kunci verifikasi", "scripts/check_verification_keys.py"
+    )
+
+
 def fast_checks() -> list[Result]:
     results = [no_local_sdk()]
     results += list(static_checks())
@@ -743,6 +768,7 @@ def fast_checks() -> list[Result]:
             # pemeriksaan yang sama dua kali per lari.
             python_tool("audit self-test", "scripts/security_audit.py", ["--self-test"]),
             python_tool("security audit", "scripts/security_audit.py"),
+            verification_keys(),
         ]
     )
     results.append(changelog_guard())
