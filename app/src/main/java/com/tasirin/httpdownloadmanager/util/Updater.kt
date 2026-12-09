@@ -3,7 +3,6 @@ package com.tasirin.httpdownloadmanager.util
 import android.content.Context
 import androidx.core.content.edit
 import org.json.JSONObject
-import java.net.HttpURLConnection
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
@@ -226,8 +225,24 @@ object Updater {
     }
 
     private fun get(context: Context, url: String): String? = runCatching {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        if (conn is HttpsURLConnection) TlsCompat.apply(conn, context)
+        // Jalur cek update kini lewat pinning DNS #2001 (issue #2053):
+        // dulu ini satu-satunya openConnection() mentah yang tersisa di
+        // app/src/main — cek dan konek me-resolve dua kali sehingga
+        // jawaban DNS bisa berganti di antaranya (TOCTOU
+        // DNS-rebinding). openPinnedConnection me-resolve SEKALI,
+        // memvonis semua jawaban (loopback/link-local = tolak
+        // fail-closed), lalu konek ke alamat yang sudah divonis itu;
+        // hostname asal dipertahankan untuk header Host, verifikasi
+        // TLS, dan SNI. TlsCompat.apply tetap dipanggil lewat lambda
+        // agar pembungkus SNI dipasang sesudah factory TLS akhir.
+        // Redirect juga dimatikan: respons API GitHub semestinya 200
+        // langsung — 302 lintas-host yang diikuti lalu di-parse sebagai
+        // rilis adalah dugaan issue yang ditutup deterministik di sini
+        // (gagal -> null -> fallback cache, bukan parse JSON asing).
+        val conn = com.tasirin.httpdownloadmanager.download.openPinnedConnection(url) { c ->
+            if (c is HttpsURLConnection) TlsCompat.apply(c, context)
+        }
+        conn.instanceFollowRedirects = false
         conn.connectTimeout = 15_000
         conn.readTimeout = 15_000
         conn.setRequestProperty("Accept", "application/vnd.github+json")
