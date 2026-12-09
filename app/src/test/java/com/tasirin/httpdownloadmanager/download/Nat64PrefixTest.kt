@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class Nat64PrefixTest {
 
@@ -240,5 +241,68 @@ class Nat64PrefixTest {
             )
         )
         assertFalse(isDangerousResolvedAddress(publik))
+    }
+
+    @Test
+    fun `gerbang literal dengan prefiks discovery menutup literal operator`() {
+        // Issue #2083: skenario pemicu — unduhan PERTAMA dalam proses
+        // berupa literal IPv6 di bawah PREF64 operator yang membungkus
+        // 127.0.0.1; discovery belum pernah jalan sehingga gerbang
+        // admission (peek-only) buta terhadap prefiks itu. Vonis yang
+        // sama dengan prefiks discovery diteruskan menutupnya — inilah
+        // jahitan yang dipakai vonis titik konek.
+        val prefix48 = Nat64Prefix(prefixOperator.copyOf(6), 48)
+        val prefix96 = Nat64Prefix(prefixOperator.copyOf(12), 96)
+        // /48: "2001:db8:abcd:7f00:0:100:0:0" = 127.0.0.1 terbelah
+        // u-octet (vektor yang sama dengan tes ipv4Nat64Of di atas).
+        assertTrue(
+            "literal operator /48 pembungkus loopback ditolak dengan prefiks discovery",
+            isBlockedLiteralHost("[2001:db8:abcd:7f00:0:100:0:0]", prefix48)
+        )
+        // Tanpa prefiks (admission sebelum discovery) ia tetap lolos —
+        // itu disengaja (gerbang UI tak boleh memicu DNS); penutupnya
+        // adalah vonis ulang di titik konek dengan prefiks discovery.
+        assertFalse(
+            "admission peek-only tetap buta tanpa prefiks",
+            isBlockedLiteralHost("[2001:db8:abcd:7f00:0:100:0:0]")
+        )
+        // /96: IPv4 di 32 bit terbawah.
+        assertTrue(
+            "literal operator /96 pembungkus loopback ditolak dengan prefiks discovery",
+            isBlockedLiteralHost("[2001:db8:abcd:1234:5678:9abc:7f00:1]", prefix96)
+        )
+        assertFalse(
+            "admission peek-only tetap buta tanpa prefiks (/96)",
+            isBlockedLiteralHost("[2001:db8:abcd:1234:5678:9abc:7f00:1]")
+        )
+        // Yang aman tetap aman: 8.8.8.8 di bawah kedua prefiks itu
+        // lolos seperti mapped publik — pemakaian NAT64 sah tak rusak.
+        assertFalse(
+            "literal operator /48 pembungkus publik tetap lolos",
+            isBlockedLiteralHost("[2001:db8:abcd:808:8:800:0:0]", prefix48)
+        )
+        assertFalse(
+            "literal operator /96 pembungkus publik tetap lolos",
+            isBlockedLiteralHost("[2001:db8:abcd:1234:5678:9abc:808:808]", prefix96)
+        )
+    }
+
+    @Test
+    fun `penjaga konek literal menolak loopback dan melewatkan yang sah tanpa DNS`() {
+        // Issue #2083: vonis titik konek untuk literal IPv4 tak butuh
+        // discovery (NAT64 hanya soal IPv6) sehingga bisa diuji murni:
+        // loopback IPv4 ditolak, publik dan hostname dilewati tanpa
+        // lookup. Literal IPv6 pembungkus loopback di bawah prefiks
+        // operator diuji lewat gerbang ber-prefiks di atas — penjaga
+        // ini hanya meneruskannya dengan prefiks hasil discovery.
+        var tertolak = false
+        try {
+            assertLiteralHostAllowedAtConnect("127.0.0.1")
+        } catch (e: IOException) {
+            tertolak = true
+        }
+        assertTrue("literal loopback IPv4 ditolak di titik konek", tertolak)
+        assertLiteralHostAllowedAtConnect("8.8.8.8")
+        assertLiteralHostAllowedAtConnect("example.com")
     }
 }

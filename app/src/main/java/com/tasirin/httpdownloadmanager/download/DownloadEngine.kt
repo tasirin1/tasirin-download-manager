@@ -7160,8 +7160,11 @@ internal fun isHttpUrl(url: String): Boolean {
  *  pada literal hanya parse lokal, tak memicu lookup): aman dipanggil
  *  dari thread UI, mis. gerbang admission addDownload (issue #1862).
  *  Bukan blokir DNS umum agar unduhan LAN (NAS 192.168.x/10.x) tetap
- *  jalan; hanya literal berbahaya yang ditolak. */
-internal fun isBlockedLiteralHost(host: String): Boolean {
+ *  jalan; hanya literal berbahaya yang ditolak. Prefiks NAT64 yang
+ *  dipakai untuk vonis (issue #2064): bawaan adalah yang SUDAH
+ *  ditemukan (peek, tanpa DNS); pemanggil titik konek boleh meneruskan
+ *  hasil discovery segar (issue #2083). */
+internal fun isBlockedLiteralHost(host: String, nat64Prefix: Nat64Prefix? = cachedNat64PrefixOrNull()): Boolean {
     val h = host.trim().trimEnd('.').lowercase(Locale.ROOT)
     if (h.isEmpty()) return true
     if (h == "localhost" || h.endsWith(".localhost")) return true
@@ -7204,13 +7207,17 @@ internal fun isBlockedLiteralHost(host: String): Boolean {
         // mapped publik/LAN (pemakaian NAT64 sah di jaringan IPv6-only
         // tak rusak); hanya yang membungkus loopback/0/8/link-local
         // yang ditolak. Prefiks NAT64 khusus-jaringan (PREF64 dari
-        // RA/DNS64, issue #2064): dikenali bila discovery RFC 7050
-        // sudah pernah jalan (cachedNat64PrefixOrNull — peek tanpa
-        // lookup DNS, supaya gerbang yang bisa dipanggil dari thread
-        // UI ini tak pernah memicu DNS); blok local-use
-        // 64:ff9b:1::/48 divonis konservatif tanpa discovery (lihat
-        // ipv4UnderAmbiguousLocalNat64).
-        val nat64 = ipv4Nat64Of(numeric, cachedNat64PrefixOrNull())
+        // RA/DNS64, issue #2064): dikenali lewat [nat64Prefix] —
+        // bawaan (pemanggil admission) adalah yang SUDAH ditemukan
+        // (cachedNat64PrefixOrNull — peek tanpa lookup DNS, supaya
+        // gerbang yang bisa dipanggil dari thread UI ini tak pernah
+        // memicu DNS); pemanggil titik konek
+        // (assertLiteralHostAllowedAtConnect, issue #2083) meneruskan
+        // hasil discovery RFC 7050 yang baru dijalankan, sehingga
+        // literal operator yang buta di admission tertangkap di sana.
+        // Blok local-use 64:ff9b:1::/48 divonis konservatif tanpa
+        // discovery (lihat ipv4UnderAmbiguousLocalNat64).
+        val nat64 = ipv4Nat64Of(numeric, nat64Prefix)
         if (nat64 != null) return isDangerousEmbeddedIpv4(nat64)
         val addr = runCatching { java.net.InetAddress.getByName(numeric) }.getOrNull()
         if (addr != null && (addr.isLoopbackAddress || addr.isAnyLocalAddress)) return true
@@ -7555,6 +7562,42 @@ internal fun pinnedHostHeader(url: URL): String {
     return if (port != -1 && port != url.defaultPort) "$host:$port" else host
 }
 
+/** Vonis literal di titik konek (issue #2083): gerbang admission
+ *  [isBlockedLiteralHost] sengaja peek-only — ia boleh dipanggil dari
+ *  thread UI, jadi ia hanya memakai prefiks NAT64 yang SUDAH ditemukan
+ *  dan buta terhadap PREF64 operator bila discovery RFC 7050 belum
+ *  pernah jalan. Literal IPv6 di bawah prefiks operator yang
+ *  membungkus loopback pun lolos admission DAN lolos titik konek,
+ *  karena [resolvePinnedAddresses] mengembalikan null untuk literal
+ *  (tak perlu pinning) sehingga [pinnedTarget] null dan koneksi dibuka
+ *  langsung tanpa vonis apa pun. Fungsi ini menutup celah itu di titik
+ *  konek — satu-satunya tempat yang boleh memicu DNS:
+ *  [discoveredNat64Prefix] dijalankan di sini (thread worker, sekali
+ *  per proses, batas 3 detik — biaya yang sama dengan yang sudah
+ *  dibayar jalur hostname di [resolvePinnedAddresses]) lalu gerbang
+ *  literal dijalankan ulang dengan prefiks hasil discovery itu.
+ *  Literal IPv4 ikut divonis ulang di sini (tanpa DNS — NAT64 hanya
+ *  soal IPv6, jadi cukup prefiks yang sudah di-cache) sebagai penahan
+ *  ganda atas admission: [resolvePinnedAddresses] mengembalikan null
+ *  untuk SEMUA literal, jadi tanpa vonis ini literal loopback yang
+ *  lolos admission — mis. URL ekstraksi yang tak melewati gerbang
+ *  admission — juga mencapai konek tanpa vonis. Host bukan-literal
+ *  dilewati (jalur hostname sudah divonis [resolvePinnedAddresses]).
+ *  Melempar IOException bila literal itu berbahaya — persis seperti
+ *  [resolvePinnedAddresses] untuk hostname. Murni kecuali
+ *  discovery-nya sendiri. */
+internal fun assertLiteralHostAllowedAtConnect(host: String) {
+    if (!isIpLiteral(host)) return
+    // IPv6: discovery boleh jalan di sini (thread worker) — prefiks
+    // operator yang belum dikenal admission tertangkap di sini.
+    // IPv4: NAT64 tak relevan; cukup vonis ulang dengan prefiks yang
+    // sudah di-cache (tanpa DNS) sebagai penahan ganda atas admission.
+    val prefix = if (host.contains(':')) discoveredNat64Prefix() else cachedNat64PrefixOrNull()
+    if (isBlockedLiteralHost(host, prefix)) {
+        throw IOException("Literal host is loopback or link-local — refusing to connect")
+    }
+}
+
 /** Buka koneksi HTTP(S) yang ter-pin ke SATU hasil resolve (issue
  *  #2001) — penutup TOCTOU DNS-rebinding. Alurnya: [resolvePinnedAddresses]
  *  me-resolve SEKALI + memvonis semua jawaban (DNS gagal / satu jawaban
@@ -7566,7 +7609,14 @@ internal fun pinnedHostHeader(url: URL): String {
  *  dengan nama asal, bukan literal IP), dan SNI ([PinnedSniSocketFactory]
  *  — dipasang sesudah [applyTls] agar membungkus factory akhir,
  *  termasuk floor TLS TlsCompat). Host literal IP dilewati tanpa
- *  pinning: literal tak bisa berubah antara cek dan konek.
+ *  pinning: literal tak bisa berubah antara cek dan konek — tetapi
+ *  host literal tetap divonis di sini sebelum konek
+ *  ([assertLiteralHostAllowedAtConnect], issue #2083): gerbang
+ *  admission hanya memakai prefiks NAT64 yang sudah ditemukan, jadi
+ *  literal di bawah PREF64 operator yang membungkus loopback lolos
+ *  admission bila discovery belum pernah jalan, dan satu-satunya
+ *  penutupnya adalah vonis ulang di titik konek ini dengan prefiks
+ *  hasil discovery.
  *  Residu yang disadari: hanya alamat pertama yang dipakai — bila
  *  alamat itu tak terjangkau padahal jawaban lain bisa, koneksi gagal
  *  (dulu stack mencoba semua jawaban). Resolver sistem (getAllByName)
@@ -7581,6 +7631,7 @@ internal fun openPinnedConnection(
 ): HttpURLConnection {
     val url = URL(urlStr)
     val target = pinnedTarget(url)
+    if (target == null) assertLiteralHostAllowedAtConnect(url.host)
     val connUrl = if (target == null) url else URL(target.url)
     val conn = connUrl.openConnection() as HttpURLConnection
     if (target != null) {
