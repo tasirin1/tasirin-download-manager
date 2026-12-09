@@ -1853,8 +1853,11 @@ class DownloadEngine(appContext: Context) {
         return false
     }
 
-    fun setLimitAndPriority(id: String, speedLimitKbps: Int, priority: Int) {
-        updateItem(id) { it.copy(speedLimitKbps = speedLimitKbps, priority = priority) }
+    fun setLimitAndPriority(id: String, speedLimitKbps: Int, priority: Int): Boolean {
+        // updateItem mengembalikan null bila id tak dikenal (issue
+        // #2057): pulang false supaya pemanggil (remote) tahu tidak
+        // ada yang berubah, bukan sukses palsu seperti lima aksi lain.
+        if (updateItem(id) { it.copy(speedLimitKbps = speedLimitKbps, priority = priority) } == null) return false
         // Dorong batas baru ke throttle attempt yang sedang berjalan
         // (issue #747): tanpa ini limit per-item baru berlaku sesudah
         // attempt berikutnya — tak seperti limit global yang langsung
@@ -1867,6 +1870,7 @@ class DownloadEngine(appContext: Context) {
                 throttle.updateLimit(StoragePrefs.speedLimitKbps(context), globalRateLimiter())
             }
         }
+        return true
     }
 
     fun setMonitor(id: String, enabled: Boolean) {
@@ -6514,6 +6518,27 @@ internal fun normalizeEtagForCompare(etag: String?): String? {
  *  mati bila global dimatikan). Murni agar bisa di-unit-test. */
 internal fun refreshedGlobalThrottle(itemLimitKbps: Int, globalLimitKbps: Int): Int? =
     if (itemLimitKbps > 0) null else globalLimitKbps
+
+/** Terapkan limit/prioritas ke satu item dalam daftar (issue #2057):
+ *  kembalikan null bila id tak dikenal, daftar baru dengan item itu
+ *  diubah bila ketemu (daftar asal tak disentuh, item lain tak berubah).
+ *  Cermin murni dari keputusan `setLimitAndPriority` — yang memakai
+ *  `updateItem` dengan semantik cari-atau-null yang sama (`indexOfFirst`
+ *  lalu null bila < 0) — supaya perilaku "id tak dikenal = no-op yang
+ *  dilaporkan" terkunci di tes JVM: engine butuh Context sehingga tak
+ *  bisa diinstansiasi tanpa Robolectric (yang tidak dipakai repo ini). */
+internal fun applyLimitAndPriority(
+    items: List<DownloadItem>,
+    id: String,
+    speedLimitKbps: Int,
+    priority: Int
+): List<DownloadItem>? {
+    val idx = items.indexOfFirst { it.id == id }
+    if (idx < 0) return null
+    val copy = ArrayList(items)
+    copy[idx] = items[idx].copy(speedLimitKbps = speedLimitKbps, priority = priority)
+    return copy
+}
 
 /** Berhenti menulis karena ruang berjalan menipis (issue #1624)?
  *  Aturan yang sama dengan penjaga di runSingle dan downloadSegment:

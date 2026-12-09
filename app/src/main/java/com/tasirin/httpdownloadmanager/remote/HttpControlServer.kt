@@ -3028,7 +3028,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 // Normal. Bila absen, pertahankan prioritas item kini.
                 val priority = params["priority"]?.toIntOrNull()?.coerceIn(-1, 1)
                     ?: App.engine.items.value.find { it.id == id }?.priority ?: 0
-                App.engine.setLimitAndPriority(id, speed, priority)
+                // Id tak dikenal = no-op (issue #2057): balas ok:false
+                // seperti lima aksi lain, bukan sukses palsu.
+                if (!App.engine.setLimitAndPriority(id, speed, priority)) {
+                    return jsonResponse(JSONObject().put("ok", false)
+                        .put("error", "This action is not available for the item's current state"))
+                }
             }
             "pause_all" -> App.engine.pauseAll()
             "resume_all" -> App.engine.resumeAll()
