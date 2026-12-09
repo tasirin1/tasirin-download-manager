@@ -657,7 +657,11 @@ object MediaLibrary {
      *     dan filesystem FAT/SD;
      *  3) bila path memakai alias root primer (/sdcard, /mnt/sdcard, ...),
      *     bandingkan bagian relatifnya terhadap folder — menutup DATA Android
-     *     5-6 yang memakai symlink lama. */
+     *     5-6 yang memakai symlink lama.
+     *  Whole-root (seluruh root dipilih) hanya menerima path di volume yang
+     *  sama (issue #2070): awalan root itu sendiri atau alias root primer
+     *  bila rootnya memang primer — path volume lain ditolak, konsisten
+     *  dengan cabang relativePath yang menolak volume non-primer. */
     private fun pathMatchesFolder(fp: String, folder: AllowedFolder): Boolean {
         if (fp == folder.raw || fp.startsWith(folder.prefix)) return true
         // Awalan case-insensitive tanpa alokasi lowercase (panas: per baris scan).
@@ -666,7 +670,21 @@ object MediaLibrary {
             (fp.length == folder.raw.length || fp[folder.raw.length] == '/')
         ) return true
         val relLc = folder.relLc ?: return false
-        if (folder.isWholeRoot) return true // seluruh root dipilih
+        if (folder.isWholeRoot) {
+            // Seluruh root dipilih (issue #2070): awalan root sudah
+            // diperiksa di atas (tepat + case-insensitive), jadi yang
+            // tersisa hanyalah alias root primer. Alias hanya sah bila
+            // root folder memang root primer; path volume lain
+            // (/storage/<id-volume>/...) ditolak di sini.
+            if (!folder.cleanRoot.equals(PRIMARY_STORAGE_ALIASES[0], ignoreCase = true)) return false
+            for (alias in PRIMARY_STORAGE_ALIASES) {
+                if (fp.length > alias.length &&
+                    fp.regionMatches(0, alias, 0, alias.length, ignoreCase = true) &&
+                    fp[alias.length] == '/'
+                ) return true
+            }
+            return false
+        }
         for (alias in PRIMARY_STORAGE_ALIASES) {
             // Prefix alias wajib case-insensitive seperti kode lama (DATA Android 6
             // kadang "/SDCARD/..."): regionMatches tanpa alokasi "$alias/" per entry.

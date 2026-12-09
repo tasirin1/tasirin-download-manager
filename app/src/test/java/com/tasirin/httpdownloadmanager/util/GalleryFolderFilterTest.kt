@@ -125,6 +125,35 @@ class GalleryFolderFilterTest {
     }
 
     @Test
+    fun `pilih seluruh root primer - video USB dan SD ditolak, isi primer tetap tampil`() {
+        // Issue #2070: cabang whole-root di pathMatchesFolder dulu
+        // mengembalikan true untuk path absolut mana pun — video dari
+        // volume sekunder lolos walau hanya root primer yang dipilih.
+        assertFalse(tampil("/storage/9999-ABCD/DCIM/Camera/VID.mp4", null, root, listOf(root)))
+        assertFalse(tampil("/storage/9999-ABCD/VID.mp4", null, root, listOf(root)))
+        assertFalse(tampil("/storage/6EC3-C749/Movies/VID.mp4", null, root, listOf(root)))
+        assertTrue(tampil("$root/Movies/VID.mp4", null, root, listOf(root)))
+        assertTrue(tampil("$root/VID.mp4", null, root, listOf(root)))
+        assertTrue(tampil("$root/DCIM/Camera/sub/VID.mp4", null, root, listOf(root)))
+        // Alias root primer tetap sah (DATA Android 5-6): itu volume
+        // yang sama, bukan volume lain.
+        assertTrue(tampil("/sdcard/Movies/VID.mp4", null, root, listOf(root)))
+        assertTrue(tampil("/mnt/sdcard/DCIM/VID.mp4", null, root, listOf(root)))
+        assertTrue(tampil("/storage/emulated/legacy/Movies/VID.mp4", null, root, listOf(root)))
+        assertTrue(tampil("/SDCARD/Movies/VID.mp4", null, root, listOf(root)))
+    }
+
+    @Test
+    fun `pilih seluruh root volume sekunder - alias primer tidak ikut lolos`() {
+        // Whole-root di volume sekunder hanya menerima volume itu
+        // sendiri; alias /sdcard adalah root primer, bukan volume ini.
+        val usbRoot = "/storage/9999-ABCD"
+        assertTrue(tampil("$usbRoot/Movies/VID.mp4", null, usbRoot, listOf(usbRoot)))
+        assertFalse(tampil("$root/Movies/VID.mp4", null, usbRoot, listOf(usbRoot)))
+        assertFalse(tampil("/sdcard/Movies/VID.mp4", null, usbRoot, listOf(usbRoot)))
+    }
+
+    @Test
     fun `prefix mirip tapi beda folder - ditolak (batas slash)`() {
         // /DCIM/Camera2 bukan subfolder /DCIM/Camera; tanpa cek batas,
         // startsWith polos ikut mencocokkan.
