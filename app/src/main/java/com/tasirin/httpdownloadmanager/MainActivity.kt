@@ -40,6 +40,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.net.toUri
 import androidx.core.content.FileProvider
 import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
@@ -168,16 +169,32 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             // (ANR/jank; callback ActivityResult jalan di main).
             // Pola sama seperti openRemote() di atas.
             lifecycleScope.launch {
-                // Keberhasilan dinilai dari nilai kembalian move
-                // (issue #999): runCatching atas panggilan yang tak
-                // pernah melempar membuat toast error ini kode mati.
-                val ok = withContext(Dispatchers.IO) {
+                // Pra-cek tujuan + alasan gagal per kasus (issue #1966):
+                // dulu move langsung dipanggil dan gagalnya hanya jadi
+                // satu toast generik ("Failed to use the selected folder")
+                // — pengguna tak tahu apakah gagal karena tujuan
+                // read-only (mis. akar USB browse-only), berkas hilang,
+                // atau salinnya sendiri yang gagal; sukses pun senyap.
+                // Vonis pra-cek memakai DocumentFile yang sama dengan
+                // FileSaver.move, jadi alasan dan penolakan tak pernah
+                // berbeda. Toast sukses ikut ditampilkan supaya pengguna
+                // tahu pindahnya benar terjadi, bukan hanya daftar berubah.
+                val messageRes = withContext(Dispatchers.IO) {
                     runCatching { takePersistablePermission(uri) }
-                    App.engine.move(id, uri)
+                    val tree = DocumentFile.fromTreeUri(this@MainActivity, uri)
+                    when {
+                        tree == null || !tree.exists() ->
+                            R.string.move_destination_unavailable
+                        !tree.canWrite() ->
+                            R.string.move_destination_read_only
+                        App.engine.items.value.find { it.id == id }?.state !=
+                            DownloadState.COMPLETED ->
+                            R.string.move_source_unavailable
+                        App.engine.move(id, uri) -> R.string.move_succeeded
+                        else -> R.string.move_failed
+                    }
                 }
-                if (!ok) {
-                    Toast.makeText(this@MainActivity, R.string.storage_picker_error, Toast.LENGTH_LONG).show()
-                }
+                Toast.makeText(this@MainActivity, messageRes, Toast.LENGTH_LONG).show()
             }
         }
     }

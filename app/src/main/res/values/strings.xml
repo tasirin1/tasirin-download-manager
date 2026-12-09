@@ -104,6 +104,11 @@
     <string name="action_move_down">Move Down</string>
     <string name="moved_up">Moved up</string>
     <string name="moved_down">Moved down</string>
+    <string name="move_succeeded">File moved</string>
+    <string name="move_failed">Could not move the file</string>
+    <string name="move_destination_read_only">Destination folder is read-only</string>
+    <string name="move_destination_unavailable">Could not open the selected folder</string>
+    <string name="move_source_unavailable">File is no longer available</string>
 
     <string name="status_pending">Pending</string>
     <string name="status_downloading">Downloading</string>
@@ -112,7 +117,6 @@
     <string name="status_cancelled">Cancelled</string>
     <string name="status_failed">Failed</string>
 
-    <string name="storage_picker_error">Failed to use the selected folder</string>
     <string name="storage_picker_unavailable">No app available to pick a folder</string>
     <string name="storage_download_folder">Download folder</string>
     <string name="storage_extra_folders">Extra folders</string>
