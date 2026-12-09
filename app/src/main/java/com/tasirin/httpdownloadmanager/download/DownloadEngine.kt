@@ -5127,6 +5127,36 @@ class DownloadEngine(appContext: Context) {
             val encoded = Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
             conn.setRequestProperty("Authorization", "Basic $encoded")
         }
+        // Cookie manual + jar (issue #1957): platform TIDAK pernah
+        // menimpa Cookie manual — AOSP OkHeaders.addCookies memakai
+        // addHeader (bukan set), dan CookieManager.get mengabaikan
+        // header request — tetapi kabel membawa DUA baris Cookie
+        // (manual dulu, jar sesudahnya; Http1xStream menulis tiap
+        // entri sebagai baris sendiri), melanggar RFC 6265 §5.4.
+        // Server yang hanya membaca baris pertama kehilangan cookie
+        // jar; yang hanya membaca baris terakhir kehilangan cookie
+        // manual (403 varian #1928). Jadi gabungkan cookie jar ke
+        // nilai Cookie manual di sini (manual menang bila nama sama,
+        // pola #238) — baris pertama kini memuat semuanya. Hanya
+        // bila handler default memang jar milik engine; gagal apa
+        // pun (URI tak ter-parse, jar kosong) → manual apa adanya,
+        // jangan pernah buang cookie manual. Koneksi tanpa Cookie
+        // manual tak berubah (jar terkirim sendiri seperti semula).
+        // Residu: baris kedua (jar saja) tetap dikirim platform —
+        // server last-only tetap hanya melihat jar; menghilangkannya
+        // butuh cookie manual dimasukkan ke jar (desain, butuh
+        // keputusan pemilik).
+        val mergedCookie: String? = runCatching {
+            if (java.net.CookieHandler.getDefault() !== cookieManager) null
+            else {
+                val manual = SocialMediaExtractor.extractCookieValue(headers)
+                    ?: return@runCatching null
+                val uri = conn.url.toURI()
+                val jarMap = cookieManager.get(uri, emptyMap())
+                val jarValues = jarMap["Cookie"].orEmpty() + jarMap["Cookie2"].orEmpty()
+                SocialMediaExtractor.mergeJarCookiesIntoManual(manual, jarValues)
+            }
+        }.getOrNull()
         // Loop tanpa split() — hindari alokasi List<String> per request.
         var start = 0
         while (start <= headers.length) {
@@ -5150,7 +5180,17 @@ class DownloadEngine(appContext: Context) {
                         // menolak, kita gagal lebih awal dengan jelas;
                         // bila tidak menolak, injeksi header tertutup.
                         if (isSafeCustomHeader(key, value)) {
-                            conn.setRequestProperty(key, value)
+                            // (issue #1957): baris Cookie memakai nilai
+                            // gabungan manual+jar; bila nilai gabungan
+                            // tak lolos validasi CRLF, pakai nilai
+                            // manual mentah (perilaku lama) — jangan
+                            // pernah buang Cookie manual gara-gara jar.
+                            val effectiveValue =
+                                if (key.equals("Cookie", ignoreCase = true) &&
+                                    mergedCookie != null &&
+                                    isSafeCustomHeader(key, mergedCookie)
+                                ) mergedCookie else value
+                            conn.setRequestProperty(key, effectiveValue)
                         } else {
                             App.logEvent("HEADER: custom header dropped, CR/LF in name/value")
                         }

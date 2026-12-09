@@ -1507,6 +1507,50 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `extractCookieValue - nilai Cookie diambil dari blok header (issue 1957)`() {
+        // Tanpa baris Cookie: null.
+        assertNull(SocialMediaExtractor.extractCookieValue("Referer: https://x/"))
+        assertNull(SocialMediaExtractor.extractCookieValue(""))
+        // Satu baris Cookie.
+        assertEquals("a=1; b=2",
+            SocialMediaExtractor.extractCookieValue("Cookie: a=1; b=2"))
+        // Kunci huruf kecil tetap dikenali.
+        assertEquals("s=U",
+            SocialMediaExtractor.extractCookieValue("cookie: s=U"))
+        // Dua baris Cookie digabung; baris kosong dilewati.
+        assertEquals("a=1; b=2",
+            SocialMediaExtractor.extractCookieValue("Cookie: a=1\nCookie: b=2"))
+        assertNull(SocialMediaExtractor.extractCookieValue("Cookie:"))
+        // Header lain tak ikut terbawa.
+        assertEquals("a=1",
+            SocialMediaExtractor.extractCookieValue(
+                "Referer: https://x/\nCookie: a=1\nAccept: */*"))
+    }
+
+    @Test
+    fun `mergeJarCookiesIntoManual - cookie jar ditambahkan, manual menang (issue 1957)`() {
+        // Jar kosong: manual apa adanya.
+        assertEquals("session=U",
+            SocialMediaExtractor.mergeJarCookiesIntoManual("session=U", emptyList()))
+        // Nama baru dari jar ditambahkan di belakang.
+        assertEquals("session=U; NID=xyz",
+            SocialMediaExtractor.mergeJarCookiesIntoManual(
+                "session=U", listOf("NID=xyz")))
+        // Nama sama: nilai manual menang (ekstraksi segar), jar dibuang.
+        assertEquals("session=U; NID=xyz",
+            SocialMediaExtractor.mergeJarCookiesIntoManual(
+                "session=U", listOf("session=J", "NID=xyz")))
+        // Nama dibandingkan tanpa memperhatikan huruf besar.
+        assertEquals("Session=U",
+            SocialMediaExtractor.mergeJarCookiesIntoManual(
+                "Session=U", listOf("session=J")))
+        // Elemen jar kosong/ber-spasi dibuang.
+        assertEquals("a=1; b=2",
+            SocialMediaExtractor.mergeJarCookiesIntoManual(
+                "a=1", listOf("  ", "b=2")))
+    }
+
+    @Test
     fun `cookieJarVisible - hanya host sama atau domain induk sama`() {
         assertTrue(SocialMediaExtractor.cookieJarVisible(
             "drive.google.com", "drive.usercontent.google.com"))

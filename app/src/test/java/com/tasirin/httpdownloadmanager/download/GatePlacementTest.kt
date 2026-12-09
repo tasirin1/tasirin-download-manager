@@ -197,6 +197,42 @@ class GatePlacementTest {
     }
 
     @Test
+    fun `cookie jar digabung ke Cookie manual di applyAuthHeaders`() {
+        // Issue #1957: platform tidak pernah menimpa Cookie manual
+        // (OkHeaders.addCookies memakai addHeader), tetapi kabel
+        // membawa DUA baris Cookie — server first-only kehilangan
+        // cookie jar, server last-only kehilangan cookie manual.
+        // applyAuthHeaders kini menggabungkan cookie jar ke nilai
+        // Cookie manual (manual menang bila nama sama) sebelum
+        // setRequestProperty, jadi baris pertama memuat semuanya.
+        val src = stripNonCode(engineSource())
+        assertGateInside(
+            src,
+            "fun applyAuthHeaders(",
+            "mergeJarCookiesIntoManual("
+        )
+        assertGateInside(
+            src,
+            "fun applyAuthHeaders(",
+            "extractCookieValue("
+        )
+        // Gabung hanya bila handler default memang jar milik engine:
+        // bila WebView/test memegang handler lain, isi jar itu tak
+        // dikenal dan manual harus dibiarkan apa adanya.
+        assertGateInside(
+            src,
+            "fun applyAuthHeaders(",
+            "CookieHandler.getDefault() !== cookieManager"
+        )
+        // Baris Cookie memakai nilai gabungan; header lain tak berubah.
+        assertGateInside(
+            src,
+            "fun applyAuthHeaders(",
+            "setRequestProperty(key, effectiveValue)"
+        )
+    }
+
+    @Test
     fun `nama final unduhan diklaim atomik di runSingle dan runSegmented`() {
         // Issue #1955: unique() terhadap _items.value lalu updateItem()
         // terpisah adalah check-then-act — dua unduhan yang start

@@ -296,6 +296,37 @@ object SocialMediaExtractor {
         return merged.joinToString("; ")
     }
 
+    /** Ambil nilai `Cookie` dari blok header multi-baris (issue #1957):
+     *  semua baris `Cookie:` digabung dengan "; " (bila ada dua baris,
+     *  nilai gabungan tetap memuat keduanya); tanpa baris Cookie atau
+     *  hanya baris kosong → null. Murni. */
+    internal fun extractCookieValue(headers: String): String? {
+        val parts = mutableListOf<String>()
+        for (rawLine in headers.split("\n")) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val key = line.substringBefore(':', "").trim()
+            if (key.equals("Cookie", ignoreCase = true)) {
+                val value = line.substringAfter(':', "").trim()
+                if (value.isNotEmpty()) parts += value
+            }
+        }
+        return parts.joinToString("; ").takeIf { it.isNotEmpty() }
+    }
+
+    /** Gabung cookie jar ke nilai `Cookie` manual (issue #1957):
+     *  pasangan manual dipertahankan dan didahulukan (menang bila nama
+     *  sama); pasangan jar hanya ditambahkan bila namanya belum ada —
+     *  sama seperti [mergeCookiePairs]. Daftar jar adalah nilai-nilai
+     *  mentah `Cookie` dari `CookieManager.get` (satu "nama=nilai" per
+     *  elemen, digabung seperti `OkHeaders.buildCookieHeader` platform).
+     *  Jar kosong → manual apa adanya. Murni. */
+    internal fun mergeJarCookiesIntoManual(manual: String, jarValues: List<String>): String {
+        val jar = jarValues.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("; ")
+        if (jar.isEmpty()) return manual
+        return mergeCookiePairs(manual, jar)
+    }
+
     /** Cookie yang dipasang [setHost] boleh dikirim ke [targetHost] hanya
      *  bila host sama atau berbagi domain TEREGISTRASI yang sama
      *  (mis. drive.google.com -> drive.usercontent.google.com).
