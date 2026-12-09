@@ -21,6 +21,7 @@ import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.download.isBlockedRedirectHost
 import com.tasirin.httpdownloadmanager.download.urlHostOf
 import com.tasirin.httpdownloadmanager.util.FileSaver
+import com.tasirin.httpdownloadmanager.util.openClaimedNoFollowOutput
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
 import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.Formats
@@ -4838,8 +4839,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     /** Klaim berkas target secara atomik dengan createNewFile (pola yang
      *  sama dengan FileSaver.uniqueTargetFile): berkas klaim kosong TIDAK
-     *  dihapus — pemanggil menimpanya via outputStream, jadi klaim berlaku
-     *  sampai tulis selesai tanpa jendela cek-lalu-pakai. Null = direktori
+     *  dihapus — pemanggil menimpanya via openClaimedNoFollowOutput, jadi
+     *  klaim berlaku sampai tulis selesai tanpa jendela cek-lalu-pakai. Null = direktori
      *  tak bisa ditulisi atau 1000 tabrakan nama. */
     private fun claimFileTarget(dir: File, fileName: String): File? {
         var candidate = File(dir, fileName)
@@ -4872,8 +4873,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // hanya menyerialkan aksi server, sedangkan jalur terbit upload
         // (FileSaver.saveStream) berada di luar gerbang — cek exists()
         // saja menyisakan jendela di mana penerbit mengklaim nama yang
-        // sama lebih dulu, lalu outputStream() di sini menimpa inode yang
-        // sama dan byte kedua penulis tercampur.
+        // sama lebih dulu, lalu openClaimedNoFollowOutput di sini menimpa
+        // inode yang sama dan byte kedua penulis tercampur.
         val target = synchronized(fsModifyGate) {
             val claimed = claimFileTarget(dir, FileNames.safe(sourceName)) ?: return false
             val written = runCatching {
@@ -4884,7 +4885,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 // createNewFile, stream null akan meninggalkan berkas kosong
                 // yatim di folder tujuan. Pola yang sama dengan #268.
                 val input = resolver.openInputStream(uri) ?: return@runCatching false
-                input.use { src -> claimed.outputStream().use { dst -> src.copyTo(dst, SERVER_IO_BUF) } }
+                input.use { src -> openClaimedNoFollowOutput(claimed).use { dst -> src.copyTo(dst, SERVER_IO_BUF) } }
                 true
             }.getOrDefault(false)
             // Salin gagal: target kosong/setengah wajib dibuang (yatim di folder user).
