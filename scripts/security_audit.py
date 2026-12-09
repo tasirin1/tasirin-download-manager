@@ -178,12 +178,19 @@ RULES = [
     # `"npm_" + name` (sambung ke pengenal, bukan literal) dan
     # belahan pendek (`"ghp_" + "abc"`, `"ghp_" "abc"`); pemisah
     # koma (dua argumen fungsi) tetap bersih karena koma bukan
-    # pemisah yang diizinkan. Residu yang diakui: belahan ke
-    # literal pendek berantai, bentuk ulang (`"B" * 36` — idiom
-    # yang dipakai self-test ini sendiri agar lolos Push
-    # Protection), dan belahan yang terbungkus ke baris berikut
-    # (aturan ini dicocokkan per baris) tetap buta;
-    # backstop-nya gitleaks.
+    # pemisah yang diizinkan. Tiga lubang pola ini ditutup
+    # lintasan khusus atas teks asli di scan_text
+    # (_temuan_split_literal, issue #2073, residu #2049) —
+    # regex satu baris tak bisa menjumlah panjang rantai:
+    # belahan yang terbungkus ke baris berikut (dengan/tanpa
+    # `+`), rantai pendek yang total rakitannya >=10 (`5+15`,
+    # `4+4+12`), dan bentuk ulang (`"B" * 36` — idiom yang
+    # dipakai self-test ini sendiri agar lolos Push Protection,
+    # kini ditekan eksplisit via audit-ignore di barisnya).
+    # Residu yang diakui: rakit lewat variabel (`a = "ghp_";
+    # x = a + b`) tak bisa ditutup regex tanpa menuduh tiap
+    # `+` atas pengenal; backstop-nya gitleaks. Bentuk ulang
+    # Kotlin (`"X".repeat(N)`) juga di luar lintasan ini.
     Rule(
         "secret_split_literal",
         "error",
@@ -1380,6 +1387,172 @@ _PROCESS_BUILDER_SH_RE = re.compile(
 )
 
 
+# Awalan rahasia yang sama dengan aturan secret_split_literal di
+# atas (issue #2073, residu #2049): literal pertama rantai wajib
+# memuat salah satunya, dengan paling banyak 16 karakter sebelumnya
+# — cerminan `[^"'\n]{0,16}` pola aturan (mis. `"TOKEN=ghp_"` sah,
+# awalan yang terkubur jauh di dalam literal panjang bukan).
+_SECRET_SPLIT_PREFIX_RE = re.compile(
+    r"(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-"
+    r"|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_)",
+    re.IGNORECASE,
+)
+# Literal string satu baris berkutip-ganda/-tunggal, sadar escape
+# (`\"` bukan penutup). Dipakai lintasan belah di bawah, bukan
+# aturan regex: regex tak bisa menjumlah panjang rantai.
+_LITERAL_RE = re.compile(r"""(["'])(?:\\.|(?!\1)[^\\\n])*\1""")
+
+
+def _temuan_split_literal(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_utuh: str,
+    teks_terblanko: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+) -> list[dict[str, object]]:
+    """Temuan secret_split_literal atas rantai literal terbelah.
+
+    Pola regex aturan hanya menilai satu baris dan satu literal
+    lanjutan (`[^"'\\n]{10,}`), sehingga tiga bentuk lolos (issue
+    #2073, residu #2049): (1) belahan yang terbungkus ke baris
+    berikut (`+` di ujung baris, atau literal lanjutan di baris
+    berikut tanpa `+` — konkatenasi implisit Python/C); (2) rantai
+    pendek — tiap lanjutan <10 karakter tetapi total rakitannya
+    >=10 (`5+15`, `4+4+12`); (3) bentuk ulang (`"B" * 36`,
+    `"A" * 32` — panjang efektif = panjang literal × pengali).
+    Lintasan ini memindai literal demi literal atas teks asli:
+    literal berawalan rahasia diikuti rantai literal lanjutan
+    (dipisah `+` opsional dan whitespace, termasuk newline) lalu
+    panjang lanjutan DIJUMLAH — ambang 10 yang sama dengan aturan
+    lama, kini atas total, bukan per literal. Bentuk ulang hanya
+    dihitung bila pengalinya angka desimal; `"X" * n` (variabel)
+    tak bisa dinilai dan hanya menyumbang panjang literalnya.
+    Penjaga agar kode sah tetap bersih: lanjutan pendek yang
+    totalnya <10 (`"ghp_" + "abc"`, `"ghp_" + "AAAAA" + "AAAA"`
+    = 9, `"B" * 5`) tetap bersih; lanjutan tanpa `+` yang
+    menyeberangi LEBIH dari satu newline bukan kelanjutan (itu
+    pernyataan lain); dan lanjutan tanpa `+` di baris berikut
+    yang ISINYA SENDIRI berawalan rahasia (`"ghp_" + "abc"`
+    diikuti baris `"TOKEN=ghp_" + ...`) bukan kelanjutan —
+    itu awal ekspresi sendiri, bukan sambungan (tanpa penjaga
+    ini, baris-baris fixture pendek yang berdampingan saling
+    menelan dan jadi positif palsu); rantai dibatasi 20 literal
+    / 2000 karakter; awal literal wajib di kode (bukan di dalam
+    string/komentar — dicek lewat teks_terblanko seperti
+    lintasan ProcessBuilder, jadi contoh di dalam string
+    mentah/komentar tetap bersih).
+    Rakit lewat variabel (`a = "ghp_"; x = a + b`) SENGAJA tak
+    ditutup: regex tak bisa mengikuti aliran nilai tanpa
+    menuduh tiap `+` atas pengenal — residu yang didokumentasikan
+    di komentar aturan. Suppression dan dedupe mengikuti lintasan
+    lain (temuan dipetakan ke baris literal pertama).
+    """
+    temuan: list[dict[str, object]] = []
+    for cocok in _LITERAL_RE.finditer(teks_utuh):
+        awal = cocok.start()
+        if teks_terblanko[awal] == " " and teks_utuh[awal] != " ":
+            continue
+        isi = cocok.group(0)[1:-1]
+        awalan = _SECRET_SPLIT_PREFIX_RE.search(isi)
+        if awalan is None or awalan.start() > 16:
+            continue
+        pos = cocok.end()
+        total = 0
+        jumlah = 0
+        while jumlah < 20 and pos - awal <= 2000:
+            jeda_awal = pos
+            while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+                pos += 1
+            punya_plus = False
+            if pos < len(teks_utuh) and teks_utuh[pos] == "+":
+                punya_plus = True
+                pos += 1
+                while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+                    pos += 1
+            baris_baru = teks_utuh.count("\n", jeda_awal, pos)
+            if not punya_plus and baris_baru > 1:
+                break
+            lanjut = _LITERAL_RE.match(teks_utuh, pos)
+            if lanjut is None:
+                break
+            if teks_terblanko[lanjut.start()] == " " and teks_utuh[lanjut.start()] != " ":
+                break
+            isi_lanjut = lanjut.group(0)[1:-1]
+            # Lanjutan tanpa `+` di baris berikut yang isinya
+            # sendiri berawalan rahasia adalah awal ekspresi
+            # sendiri, bukan sambungan — jangan ditelan (lihat
+            # dok fungsi). Sama baris atau sesudah `+`, penjaga
+            # ini tak berlaku: di sana sambungannya eksplisit.
+            if baris_baru >= 1 and not punya_plus:
+                awalan_lanjut = _SECRET_SPLIT_PREFIX_RE.search(isi_lanjut)
+                if awalan_lanjut is not None and awalan_lanjut.start() <= 16:
+                    break
+            # Escape (`\"`, `\\`, ...) dihitung satu karakter isi.
+            panjang = len(re.sub(r"\\.", "X", isi_lanjut))
+            pos = lanjut.end()
+            # Bentuk ulang: `"X" * N` — spasi/tab saja sebelum `*`
+            # (bintang di baris berikut bukan pola ini).
+            simpan_pos = pos
+            while pos < len(teks_utuh) and teks_utuh[pos] in " \t":
+                pos += 1
+            if pos < len(teks_utuh) and teks_utuh[pos] == "*":
+                j = pos + 1
+                while j < len(teks_utuh) and teks_utuh[j] in " \t":
+                    j += 1
+                angka = re.match(r"\d+", teks_utuh[j:])
+                if angka is not None:
+                    digit = angka.group(0)
+                    # Batas int Python atas literal digit raksasa.
+                    faktor = int(digit) if len(digit) <= 6 else 1000000
+                    panjang *= faktor
+                    pos = j + len(digit)
+                else:
+                    pos = simpan_pos
+            total += panjang
+            jumlah += 1
+            if total >= 10:
+                break
+        if total < 10:
+            continue
+        baris_ke = teks_utuh.count("\n", 0, awal) + 1
+        baris = lines[baris_ke - 1]
+        kolom = awal - (teks_utuh.rfind("\n", 0, awal) + 1)
+        kunci = (relative_path, baris_ke, rule.rule_id)
+        if kunci in seen:
+            continue
+        if ignored_on_line(baris, rule.rule_id):
+            _catat_suppressed(relative_posix, baris_ke, rule, "audit-ignore", baris)
+            continue
+        sebelumnya = lines[baris_ke - 2] if baris_ke > 1 else None
+        penanda_next = NEXT_IGNORE_RE.search(sebelumnya) if sebelumnya else None
+        if penanda_next and rule.rule_id in (
+            bagian.strip() for bagian in penanda_next.group(1).split(",")
+        ):
+            _catat_suppressed(relative_posix, baris_ke, rule, "audit-ignore-next", baris)
+            continue
+        if (rule.rule_id, relative_posix) in ACCEPTED_RISKS:
+            _catat_suppressed(relative_posix, baris_ke, rule, "accepted-risk", baris)
+            continue
+        seen.add(kunci)
+        kutipan = baris.strip()
+        if len(kutipan) > 180:
+            kutipan = kutipan[:177] + "..."
+        temuan.append(
+            {
+                "path": relative_posix,
+                "line": baris_ke,
+                "column": kolom + 1,
+                "rule_id": rule.rule_id,
+                "severity": rule.severity,
+                "title": rule.title,
+                "excerpt": kutipan,
+            }
+        )
+    return temuan
+
+
 def _blanko_literal_python(teks: str) -> str:
     """Salinan [teks] dengan isi literal string Python dan komentar `#`
     diblanko jadi spasi (issue #2025, residu #1996; issue #2048).
@@ -1981,6 +2154,28 @@ def scan_text(
                         "excerpt": kutipan_pb,
                     }
                 )
+    # Lintasan khusus literal terbelah (issue #2073, residu
+    # #2049): pola regex aturan di atas hanya menilai satu baris
+    # dan satu literal lanjutan, sehingga belahan terbungkus,
+    # rantai pendek, dan bentuk ulang `"X" * N` lolos total —
+    # regex tak bisa menjumlah panjang rantai. Lintasan ini
+    # menjalankan _temuan_split_literal atas teks asli (bukan
+    # teks terblanko — isi string-lah yang dinilai) untuk semua
+    # bahasa, dengan penjaga awal-di-kode lewat teks_terblanko
+    # seperti lintasan ProcessBuilder di atas. Dedupe lewat
+    # `seen` membuat bentuk sebaris (sudah tertangkap lintasan
+    # per baris di baris yang sama) tidak ganda.
+    rule_split = next(
+        (rule for rule, _pattern in compiled if rule.rule_id == "secret_split_literal"),
+        None,
+    )
+    if rule_split is not None:
+        findings.extend(
+            _temuan_split_literal(
+                relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
+                rule_split, seen,
+            )
+        )
     # Lintasan sadar-impor (issue #2019): pola regex shell_true
     # menuntut awalan literal `subprocess.` sehingga gaya impor
     # `from subprocess import run` dan `import subprocess as sp`
@@ -2711,15 +2906,15 @@ def run_self_test() -> int:
                 # Nilai contoh DIRAKIT dari potongan: literal utuh
                 # berbentuk token ditolak GitHub Push Protection saat
                 # berkas ini sendiri di-push, walau isinya contoh palsu.
-                "gho_" + "B" * 36,  # audit-ignore: secret_github_token
-                "xoxb-" + "1" * 20,  # audit-ignore: secret_slack_token
-                "AIza" + "C" * 35,  # audit-ignore: secret_google_api_key
-                "sk_live_" + "D" * 24,  # audit-ignore: secret_stripe_key
+                "gho_" + "B" * 36,  # audit-ignore: secret_github_token, secret_split_literal
+                "xoxb-" + "1" * 20,  # audit-ignore: secret_slack_token, secret_split_literal
+                "AIza" + "C" * 35,  # audit-ignore: secret_google_api_key, secret_split_literal
+                "sk_live_" + "D" * 24,  # audit-ignore: secret_stripe_key, secret_split_literal
                 # Token npm/GitLab + kunci Stripe test (issue #1937):
                 # ketiganya dulu lolos total dari aturan secret.
-                "npm_" + "A" * 36,  # audit-ignore: secret_npm_token
-                "glpat-" + "B" * 20,  # audit-ignore: secret_gitlab_token
-                "sk_test_" + "C" * 24,  # audit-ignore: secret_stripe_key
+                "npm_" + "A" * 36,  # audit-ignore: secret_npm_token, secret_split_literal
+                "glpat-" + "B" * 20,  # audit-ignore: secret_gitlab_token, secret_split_literal
+                "sk_test_" + "C" * 24,  # audit-ignore: secret_stripe_key, secret_split_literal
                 # Token Telegram + whsec_ + xoxe- + literal terbelah
                 # (issue #1985, residu #1937): keempatnya dulu lolos
                 # total dari aturan secret (probe audit 0/4). Token
@@ -2727,8 +2922,8 @@ def run_self_test() -> int:
                 # (rahasia 34 karakter); xoxe- memakai idiom ulang
                 # yang sama dengan xoxb- di atas.
                 "123456:" + "ABC-DEF1234ghIkl-zyx57W2v1u123ew11",  # audit-ignore: secret_telegram_token
-                "whsec_" + "A" * 32,  # audit-ignore: secret_stripe_webhook
-                "xoxe-" + "1" * 20,  # audit-ignore: secret_slack_token
+                "whsec_" + "A" * 32,  # audit-ignore: secret_stripe_webhook, secret_split_literal
+                "xoxe-" + "1" * 20,  # audit-ignore: secret_slack_token, secret_split_literal
                 '"ghp_" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"',  # audit-ignore: secret_split_literal
                 # Literal terbelah bersebelahan tanpa `+`
                 # (issue #2049): konkatenasi implisit Python yang
@@ -2738,7 +2933,7 @@ def run_self_test() -> int:
             # Cakupan ekstensi baru (#847): token di berkas .env dan di
             # berkas tanpa ekstensi wajib tertangkap aturan secret.
             "extra.env": [
-                "TOKEN=ghp_" + "B" * 36,  # audit-ignore: secret_github_token
+                "TOKEN=ghp_" + "B" * 36,  # audit-ignore: secret_github_token, secret_split_literal
             ],
             "extra_hook": [
                 "-----BEGIN EC PRIVATE KEY-----",  # audit-ignore: secret_private_key
@@ -2753,7 +2948,7 @@ def run_self_test() -> int:
                 "glpat-abc",
                 "KEY=pk_test_" + "F" * 24,
                 "KEY=sk_test_abc",
-                "TOKEN=npm_" + "G" * 19,
+                "TOKEN=npm_" + "G" * 19,  # audit-ignore: secret_split_literal
                 # Positif palsu aturan secret baru (issue #1985):
                 # id Telegram 4 digit, rahasia Telegram 33 karakter,
                 # whsec_/xoxe- pendek, dan belahan lanjutan pendek
@@ -2846,6 +3041,50 @@ def run_self_test() -> int:
                 'val ok = ProcessBuilder("ls", "-la")',
                 'val s = """ProcessBuilder("sh", "-c", cmd)"""',
                 '// ProcessBuilder("sh", "-c", cmd)',
+            ],
+            "extra_split_wrap.txt": [
+                # Literal terbelah terbungkus/berantai/bentuk ulang
+                # (issue #2073, residu #2049): baris 1-2 (`+` di
+                # ujung baris), 3-4 (tanpa `+` di baris berikut),
+                # 5 (5+15), 6 (4+4+12), 7-8 (`"X" * N`), dan 9
+                # (kontrol 10+10) wajib menembak di baris literal
+                # pertamanya; baris 10 (lanjutan 3), 11 (total 9,
+                # tepat di bawah ambang), 12 (`"B" * 5`), dan 14
+                # (rakit lewat variabel — residu yang diakui, regex
+                # tak bisa mengikuti aliran nilai) wajib bersih;
+                # baris 13 (`"AB" * 5` = 10, tepat di ambang) wajib
+                # menembak. Baris 9 membawa marker karena pola
+                # sebaris lama juga cocok pada baris sumber ini.
+                '"ghp_" +',
+                '    "AAAAAAAAAAAAAAAAAAAA"',
+                '"ghp_"',
+                '    "AAAAAAAAAAAAAAAAAAAA"',
+                '"ghp_" + "AAAAA" + "AAAAAAAAAAAAAAA"',
+                '"ghp_" + "AAAA" + "AAAA" + "AAAAAAAAAAAA"',
+                '"ghp_" + "B" * 36',
+                '"ghp_" + "A" * 32',
+                '"ghp_" + "AAAAAAAAAA" + "AAAAAAAAAA"',  # audit-ignore: secret_split_literal
+                '"ghp_" + "abc"',
+                '"ghp_" + "AAAAA" + "AAAA"',
+                '"ghp_" + "B" * 5',
+                '"ghp_" + "AB" * 5',
+                'a = "ghp_"; b = "AAAAAAAAAAAAAAAAAAAA"; x = a + b',
+            ],
+            "extra_split_wrap.kt": [
+                # Bentuk yang sama di Kotlin (issue #2073): baris
+                # 1-2 dan 3-4 terbungkus, baris 5 rantai pendek,
+                # baris 7 kontrol sebaris yang sudah tertangkap —
+                # semuanya wajib menembak di baris awalnya; baris
+                # 6 (`"abc"` pendek) wajib bersih. Baris 7 membawa
+                # marker karena pola sebaris lama juga cocok pada
+                # baris sumber ini.
+                'val a = "ghp_" +',
+                '    "AAAAAAAAAAAAAAAAAAAA"',
+                'val b = "ghp_"',
+                '    "AAAAAAAAAAAAAAAAAAAA"',
+                'val c = "ghp_" + "AAAAA" + "AAAAAAAAAAAAAAA"',
+                'val d = "ghp_" + "abc"',
+                'val e = "ghp_" + "AAAAAAAAAA"',  # audit-ignore: secret_split_literal
             ],
             "extra.xml": [
                 '<application android:allowBackup="true">',
@@ -3249,6 +3488,25 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra_pb_wrap.kt"
     } == {1, 3, 5, 7, 9}
+    # Literal terbelah terbungkus/berantai/bentuk ulang (issue
+    # #2073, residu #2049): baris 1, 3, 5, 6, 7, 8, 9, 13
+    # extra_split_wrap.txt wajib menembak secret_split_literal
+    # di baris literal pertamanya; baris 10 (lanjutan 3), 11
+    # (total 9), 12 (`"B" * 5`), dan 14 (rakit lewat variabel)
+    # wajib bersih — asersi himpunan eksak mengunci keduanya
+    # sekaligus. Bentuk yang sama di Kotlin
+    # (extra_split_wrap.kt): baris 1, 3, 5, 7 wajib menembak,
+    # baris 6 wajib bersih.
+    split_wrap_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_wrap.txt"
+    } == {1, 3, 5, 6, 7, 8, 9, 13}
+    split_wrap_kt_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_wrap.kt"
+    } == {1, 3, 5, 7}
     # Positif palsu eksekusi dinamis (issue #1980): baris 23-25
     # extra.py (substring eval, pemanggilan metode .exec) dan baris
     # 17 extra.kt (biner non-shell) TIDAK boleh menembak shell_true.
@@ -3637,9 +3895,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not split_wrap_hit or not split_wrap_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
