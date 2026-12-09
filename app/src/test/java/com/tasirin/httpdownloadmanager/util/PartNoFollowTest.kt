@@ -273,6 +273,14 @@ class PartNoFollowTest {
             1, countOccurrences(body, "isPlantedSymlink(part)")
         )
         assertEquals(
+            "prepareSegmentedFile harus membaca part warisan lewat openNoFollowInput (issue #1959)",
+            1, countOccurrences(body, "openNoFollowInput(part)")
+        )
+        assertEquals(
+            "prepareSegmentedFile tak boleh membaca part warisan lewat inputStream polos (issue #1959)",
+            0, countOccurrences(body, "part.inputStream()")
+        )
+        assertEquals(
             "prepareSegmentedFile tak boleh membuka RandomAccessFile polos",
             0, countOccurrences(body, "RandomAccessFile(")
         )

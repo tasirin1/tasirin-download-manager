@@ -20,6 +20,7 @@ import com.tasirin.httpdownloadmanager.util.FileSaver
 import com.tasirin.httpdownloadmanager.util.Formats
 import com.tasirin.httpdownloadmanager.util.Hex
 import com.tasirin.httpdownloadmanager.util.isPlantedSymlink
+import com.tasirin.httpdownloadmanager.util.openNoFollowInput
 import com.tasirin.httpdownloadmanager.util.openNoFollowRandomAccess
 import com.tasirin.httpdownloadmanager.util.openPartNoFollowOutput
 import com.tasirin.httpdownloadmanager.util.MimeTypes
@@ -4371,10 +4372,13 @@ class DownloadEngine(appContext: Context) {
                     // agar segmen diunduh ulang, jangan diterbitkan sebagai
                     // lubang nol berstatus COMPLETED (issue #1759).
                     // Part warisan yang ternyata symlink (#1921):
-                    // isFile mengikuti tautan — baca inputStream-nya
-                    // akan menyalin isi TARGET ke berkas tunggal.
-                    // Perlakukan seperti part hilang: segmen diunduh
-                    // ulang, jangan terbitkan byte asing.
+                    // isFile mengikuti tautan — tanpa penjaga, baca
+                    // part-nya akan menyalin isi TARGET ke berkas
+                    // tunggal. Perlakukan seperti part hilang: segmen
+                    // diunduh ulang, jangan terbitkan byte asing.
+                    // Cek ini hanya jalan pintas: tautan yang ditanam
+                    // sesudah cek tetap ditolak bukaan atomik di bawah
+                    // (issue #1959).
                     if (!part.isFile || isPlantedSymlink(part)) return@map seg.copy(downloaded = 0L)
                     val keep = segmentResumeBytes(
                         seg.downloaded, part.length(), segmentLength(seg.start, seg.end)
@@ -4387,7 +4391,20 @@ class DownloadEngine(appContext: Context) {
                     var copied = 0L
                     if (keep > 0) {
                         raf.seek(seg.start)
-                        part.inputStream().use { input ->
+                        // Migrasi part warisan membaca via inputStream()
+                        // polos (issue #1959): cek isPlantedSymlink di
+                        // atas meninggalkan jendela TOCTOU — tautan yang
+                        // ditanam di antara cek dan buka membuat isi
+                        // TARGET tersalin ke berkas tunggal. Bukaan
+                        // atomik openNoFollowInput (O_RDONLY|O_NOFOLLOW,
+                        // #1945) menolak tautan itu dengan ELOOP;
+                        // perlakukan seperti part hilang — segmen diunduh
+                        // ulang, jangan salin byte asing, dan jangan
+                        // hapus part-nya (tautan yang ditanam bukan
+                        // milik kita).
+                        val opened = runCatching { openNoFollowInput(part) }.getOrNull()
+                            ?: return@map seg.copy(downloaded = 0L)
+                        opened.use { input ->
                             copied = copyLegacyPartBytes(input, raf, keep, ByteArray(BUFFER_SIZE))
                         }
                     }
