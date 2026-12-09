@@ -48,10 +48,12 @@ object VolumePaths {
 
     /**
      * Path berkas dari ID dokumen tree SAF, mis. "primary:Download" atau
-     * "6EC3-C749:Movies/Action". null bila ID tak berbentuk volume:path,
-     * volumenya tak dikenal, atau menunjuk AKAR volume (tanpa subfolder) —
-     * akar volume bukan folder extra yang sah (ditolak validator
-     * isUserFolderPathAllowed karena wajib satu segmen di bawah volume).
+     * "6EC3-C749:Movies/Action". null bila ID tak berbentuk volume:path
+     * atau volumenya tak dikenal. ID akar volume ("primary:" /
+     * "6EC3-C749:") dipetakan ke akar volume itu (issue #1904) —
+     * apakah akar itu boleh jadi Extra folder dinilai pemanggil lewat
+     * validator isUserFolderPathAllowed (akar hanya bila fullAccess,
+     * #1886), supaya satu sumber kebenaran admission.
      * Pengecualian "Android" TIDAK dinilai di sini — itu urusan validator
      * saat dipilih/disimpan, supaya satu sumber kebenaran admission.
      */
@@ -60,7 +62,12 @@ object VolumePaths {
         if (colon <= 0) return null
         val volume = treeDocumentId.substring(0, colon)
         val relative = treeDocumentId.substring(colon + 1).trimEnd('/')
-        if (relative.isEmpty()) return null
+        if (relative.isEmpty()) {
+            // Akar volume (issue #1904): "primary:" / "6EC3-C749:".
+            if (volume == "primary") return "/storage/emulated/0"
+            if (volume.isEmpty() || volume == "emulated") return null
+            return "/storage/$volume"
+        }
         if (volume == "primary") return "/storage/emulated/0/$relative"
         if (volume.isEmpty() || volume == "emulated") return null
         return "/storage/$volume/$relative"

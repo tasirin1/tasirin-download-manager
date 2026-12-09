@@ -28,10 +28,17 @@ class VolumePathsTest {
     }
 
     @Test
-    fun `treeDocumentIdToPath - akar volume dan ID rusak ditolak`() {
-        // Akar volume bukan folder extra yang sah (issue #1846).
-        assertNull(VolumePaths.treeDocumentIdToPath("primary:"))
-        assertNull(VolumePaths.treeDocumentIdToPath("6EC3-C749:"))
+    fun `treeDocumentIdToPath - akar volume dipetakan ke akar volume (issue #1904)`() {
+        // Akar volume kini sah sebagai Extra folder bila fullAccess (#1886);
+        // konversi tak lagi menolaknya — admission dinilai pemanggil.
+        assertEquals("/storage/emulated/0", VolumePaths.treeDocumentIdToPath("primary:"))
+        assertEquals("/storage/6EC3-C749", VolumePaths.treeDocumentIdToPath("6EC3-C749:"))
+        assertEquals("/storage/emulated/0", VolumePaths.treeDocumentIdToPath("primary:/"))
+        assertEquals("/storage/6EC3-C749", VolumePaths.treeDocumentIdToPath("6EC3-C749:/"))
+    }
+
+    @Test
+    fun `treeDocumentIdToPath - ID rusak ditolak`() {
         assertNull(VolumePaths.treeDocumentIdToPath("6EC3-C749"))
         assertNull(VolumePaths.treeDocumentIdToPath(""))
         assertNull(VolumePaths.treeDocumentIdToPath(":Download"))
