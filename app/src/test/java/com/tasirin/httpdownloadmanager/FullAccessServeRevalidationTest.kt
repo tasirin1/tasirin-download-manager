@@ -209,4 +209,61 @@ class FullAccessServeRevalidationTest {
         assertTrue(marker >= 0)
         assertTrue(marker > guard)
     }
+
+    @Test
+    fun `rebuild dan invalidasi cache root memakai satu kunci yang sama`() {
+        // Pengunci issue #2004: allowedFsRoots() membangun ulang tanpa
+        // kunci sementara invalidateFsRootsCache() bisa berjalan di
+        // tengah rebuild — rebuild menimpa cache segar tetapi penanda
+        // akses-penuh tetap null, dan jaring pengaman onResume menjadi
+        // no-op sampai invalidasi + rebuild-dari-kosong berikutnya.
+        // Kini satu kunci fsRootsLock menutup rebuild, pengosongan
+        // field, penugasan kanonik, dan pembacaan penanda.
+        val server = httpServerSource()
+        assertTrue(server.contains("private val fsRootsLock = Any()"))
+        val rebuild = functionBody(server, "private fun allowedFsRoots(): List<File>")
+        assertTrue(rebuild.contains("synchronized(fsRootsLock)"))
+        val invalidate = functionBody(server, "fun invalidateFsRootsCache()")
+        assertTrue(invalidate.contains("synchronized(fsRootsLock)"))
+        val canonical = functionBody(server, "private fun canonicalFsRoots(): List<String>")
+        assertTrue(canonical.contains("synchronized(fsRootsLock)"))
+        val guard = functionBody(server, "fun invalidateFsRootsCacheIfFullAccessChanged()")
+        assertTrue(guard.contains("synchronized(fsRootsLock)"))
+    }
+
+    @Test
+    fun `kunci menutup seluruh urutan baca rebuild tulis di allowedFsRoots`() {
+        // Pengunci issue #2004: kunci harus dibuka SEBELUM pembacaan
+        // `cached` dan baru ditutup sesudah penugasan penanda + cap
+        // waktu — kunci yang hanya menutup penugasan akhir tetap
+        // membiarkan invalidasi menyelinap di antara baca dan tulis.
+        val server = httpServerSource()
+        val body = functionBody(server, "private fun allowedFsRoots(): List<File>")
+        val lock = body.indexOf("synchronized(fsRootsLock)")
+        val read = body.indexOf("val cached = cachedFsRoots")
+        val assign = body.indexOf("cachedFsRoots = roots")
+        val marker = body.indexOf("cachedFsRootsFullAccess = Permissions.hasFullAccess(context)")
+        val stamp = body.indexOf("cachedFsRootsBuiltAtMs = now")
+        assertTrue(lock >= 0)
+        assertTrue(read > lock)
+        assertTrue(assign > read)
+        assertTrue(marker > assign)
+        assertTrue(stamp > marker)
+    }
+
+    @Test
+    fun `jaring pengaman onResume membaca penanda di bawah kunci yang sama`() {
+        // Pengunci issue #2004: vonis berubah/tidak harus dibaca di
+        // bawah fsRootsLock yang sama dengan rebuild/invalidasi —
+        // bila dibaca di luar kunci, rebuild di tengah pembacaan bisa
+        // membuat vonis basi dan invalidasi penuh terlewat.
+        val server = httpServerSource()
+        val body = functionBody(server, "fun invalidateFsRootsCacheIfFullAccessChanged()")
+        val lock = body.indexOf("synchronized(fsRootsLock)")
+        val read = body.indexOf("cachedFsRootsFullAccess")
+        val call = body.indexOf("invalidateFsRootsCache()")
+        assertTrue(lock >= 0)
+        assertTrue(read > lock)
+        assertTrue(call >= 0)
+    }
 }

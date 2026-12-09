@@ -204,6 +204,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // per root) — invalidasi ikut yang sama.
     @Volatile private var cachedFsRoots: List<File>? = null
     @Volatile private var cachedFsRootsCanonical: List<String>? = null
+    // Kunci balapan cache root FS (issue #2004): urutan baca-rebuild-
+    // tulis di allowedFsRoots() harus atomik terhadap pengosongan
+    // field di invalidateFsRootsCache() — tanpa kunci, invalidasi
+    // yang menyelinap di tengah rebuild membuat rebuild menimpa cache
+    // segar sementara penanda akses-penuh tetap null, dan jaring
+    // pengaman onResume (invalidateFsRootsCacheIfFullAccessChanged)
+    // menjadi no-op sampai invalidasi + rebuild-dari-kosong
+    // berikutnya. Satu kunci ini juga menutup penugasan kanonik di
+    // canonicalFsRoots() (balapan kembar yang sama: kanonik basi bisa
+    // bangkit lagi sesudah invalidasi) dan pembacaan penanda di
+    // invalidateFsRootsCacheIfFullAccessChanged().
+    private val fsRootsLock = Any()
     // Akses penuh yang dipakai saat cachedFsRoots dibangun (issue
     // #1887): pencabutan izin sistem di luar aplikasi tak memicu
     // invalidasi lain, jadi onResume membandingkan nilai ini dengan
@@ -3733,10 +3745,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // tanpa ini rantai salah-saji #974 hidup lagi lewat jalur
         // pindah berkas native.
         zipStampMemo.clear()
-        cachedFsRoots = null
-        cachedFsRootsCanonical = null
-        cachedFsRootsFullAccess = null
-        cachedFsRootsBuiltAtMs = 0L
+        // (issue #2004) Keempat field cache root dikosongkan di bawah
+        // fsRootsLock yang sama dengan rebuild — invalidasi tak lagi
+        // bisa menyelinap di tengah rebuild dan membuat penanda
+        // akses-penuh hilang. Kerja turunan (listing/galeri/ZIP) tetap
+        // di luar kunci supaya penghapusan berkas tak menahan rebuild.
+        synchronized(fsRootsLock) {
+            cachedFsRoots = null
+            cachedFsRootsCanonical = null
+            cachedFsRootsFullAccess = null
+            cachedFsRootsBuiltAtMs = 0L
+        }
         fsFileListingCache = null
         fsMediaCache.clear()
         galleryCache = null
@@ -3762,8 +3781,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  tetap tersaji sampai ada perubahan settings lain. Tanpa
      *  perubahan, cache (termasuk ZIP) tak disentuh. */
     fun invalidateFsRootsCacheIfFullAccessChanged() {
-        val built = cachedFsRootsFullAccess ?: return
-        if (built != Permissions.hasFullAccess(context)) invalidateFsRootsCache()
+        // (issue #2004) Baca penanda + bandingkan di bawah fsRootsLock:
+        // tanpa ini rebuild yang berjalan di antara pembacaan dan
+        // invalidasi bisa membuat vonis basi. Invalidasi sendiri
+        // dijalankan di luar kunci supaya kerja turunan (penghapusan
+        // berkas ZIP) tak menahan rebuild; yang dijaga atomik di sini
+        // hanyalah vonis berubah/tidak — bila berubah, invalidasi
+        // tetap jalan walau rebuild sempat menyela.
+        val changed = synchronized(fsRootsLock) {
+            val built = cachedFsRootsFullAccess ?: return
+            built != Permissions.hasFullAccess(context)
+        }
+        if (changed) invalidateFsRootsCache()
     }
 
     /** Invalidate statusObject cache saat port/readOnly berubah. */
@@ -5088,6 +5117,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // ---------- Keamanan FS: hanya izinkan path di dalam root yang sah ----------
 
     private fun allowedFsRoots(): List<File> {
+        // (issue #2004) Seluruh urutan baca-rebuild-tulis di bawah
+        // fsRootsLock: tanpa ini invalidateFsRootsCache() bisa berjalan
+        // di antara pembacaan `cached` dan penugasan ulang, sehingga
+        // rebuild menimpa cache segar sementara penanda akses-penuh
+        // tetap null. Penanda #1944 (hanya dipasang bila dibangun dari
+        // kosong) tetap dipertahankan di dalam kunci ini.
+        synchronized(fsRootsLock) {
         val cached = cachedFsRoots
         val now = android.os.SystemClock.elapsedRealtime()
         // TTL 5 detik (issue #1917): cache yang masih segar dipakai
@@ -5119,11 +5155,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         cachedFsRootsBuiltAtMs = now
         return roots
+        }
     }
 
     /** Root di-canonical SEKALI per perubahan settings / habis TTL
      *  (issue #1917, diperbaiki #1944), bukan per request. */
     private fun canonicalFsRoots(): List<String> {
+        // (issue #2004) Di bawah fsRootsLock yang sama: tanpa ini
+        // penugasan kanonik bisa bangkit lagi sesudah invalidasi yang
+        // berjalan di antara penilaian TTL dan penugasan, menyajikan
+        // daftar kanonik dari root yang sudah dibuang.
+        synchronized(fsRootsLock) {
         // (issue #1944) Jalankan dulu penilaian TTL lewat
         // allowedFsRoots(): sebelumnya fungsi ini mengembalikan cache
         // kanonik apa adanya tanpa pernah memanggil allowedFsRoots(),
@@ -5137,6 +5179,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val canonical = ServerSecurity.canonicalRootPaths(allowedFsRoots())
         cachedFsRootsCanonical = canonical
         return canonical
+        }
     }
 
     private fun isFsPathAllowed(path: String): Boolean =
