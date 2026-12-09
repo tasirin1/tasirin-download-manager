@@ -40,6 +40,15 @@ private class ThumbLock {
 
 private const val THUMB_FAILURE_TTL_MS = 30L * 60 * 1000
 
+/** TTL cache kegagalan thumbnail untuk kunci TANPA cap isi (issue
+ *  #2091): kunci path-saja tak membawa identitas isi, jadi isi yang
+ *  berganti sesudah gagal tetap dianggap gagal sampai TTL habis —
+ *  30 menit terlalu lama untuk vonis atas isi yang tak dikenal.
+ *  5 menit tetap meredam decode ulang tiap scroll galeri untuk video
+ *  yang memang korup, tetapi membatasi jendela buta itu. Kunci
+ *  bercap (isi dikenal, mtime+ukuran/inode) tetap 30 menit. */
+internal const val THUMB_FAILURE_TTL_UNSTAMPED_MS = 5L * 60 * 1000
+
 /** Jumlah thumbnail terbaru yang dipertahankan + umur maksimum
  *  (issue #1599): dipakai cleanupCache saat start dan pruneThumbCache
  *  tiap 5 menit — satu definisi supaya kebijakannya tak menyimpang. */
@@ -94,6 +103,12 @@ internal fun isThumbFailureFresh(
     val age = now - storedAt
     return age >= 0 && age < ttlMs
 }
+
+/** TTL cache kegagalan untuk satu kunci (issue #2091): kunci bercap
+ *  memakai TTL penuh, kunci tanpa cap (identitas isi tak diketahui)
+ *  memakai TTL pendek. Murni agar bisa di-unit-test. */
+internal fun thumbFailureTtlMs(stamped: Boolean): Long =
+    if (stamped) THUMB_FAILURE_TTL_MS else THUMB_FAILURE_TTL_UNSTAMPED_MS
 
 /** Satu lock per media mencegah banyak permintaan thumbnail awal men-decode
  *  video yang sama secara paralel (hemat CPU/RAM di device kelas bawah).
@@ -407,8 +422,15 @@ internal fun <T> withThumbFile(
     }
     val key = if (effectiveStamp.isEmpty()) sha256Hex(raw) else sha256Hex("$raw|$effectiveStamp")
     val slotInode: Long? = if (growing) fileInode else null
+    // Vonis gagal atas kunci tanpa cap memakai TTL pendek (issue
+    // #2091): isi di balik kunci path-saja bisa berganti tanpa
+    // mengubah kunci, jadi menahannya 30 menit sama dengan menahan
+    // isi baru yang sudah diperbaiki. Kunci bercap tetap TTL penuh.
+    // (Kegagalan saat bertumbuh tak pernah dicatat — #1419 — jadi
+    // TTL pendek di sini hanya menyentuh kunci tanpa cap yang diam.)
+    val failureTtlMs = thumbFailureTtlMs(effectiveStamp.isNotEmpty())
     thumbFailures[key]?.let { at ->
-        if (isThumbFailureFresh(at, System.currentTimeMillis())) return null
+        if (isThumbFailureFresh(at, System.currentTimeMillis(), failureTtlMs)) return null
     }
     val dir = File(ctx.cacheDir, "thumbs").apply { runCatching { mkdirs() } }
     if (!dir.isDirectory) return null
@@ -430,7 +452,7 @@ internal fun <T> withThumbFile(
             // decode MediaMetadataRetriever mahal satu per satu, persis
             // beban yang hendak dicegah cache kegagalan itu.
             thumbFailures[key]?.let { at ->
-                if (isThumbFailureFresh(at, System.currentTimeMillis())) return@withThumbLock null
+                if (isThumbFailureFresh(at, System.currentTimeMillis(), failureTtlMs)) return@withThumbLock null
             }
             // Decode MMR berbatas waktu (issue #1891): dulu generateThumb
             // berjalan sinkron di thread pemanggil (worker HTTP serveThumb

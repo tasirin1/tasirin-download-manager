@@ -61,6 +61,25 @@ class ServerThumbnailTest {
     }
 
     @Test
+    fun `kegagalan thumbnail tanpa cap isi memakai TTL pendek`() {
+        // Issue #2091: kunci path-saja tak membawa identitas isi, jadi
+        // vonis gagal atas isi tak dikenal tak boleh menahan 30 menit.
+        // 5 menit tetap meredam decode ulang tiap scroll galeri untuk
+        // video yang memang korup, tetapi isi yang diperbaiki dicoba
+        // lagi jauh sebelum TTL bercap habis.
+        assertEquals(30L * 60 * 1000, thumbFailureTtlMs(stamped = true))
+        assertEquals(5L * 60 * 1000, thumbFailureTtlMs(stamped = false))
+        val now = 1_000_000_000L
+        val minute = 60_000L
+        // 4 menit: segar di kedua TTL.
+        assertTrue(isThumbFailureFresh(now - 4 * minute, now, thumbFailureTtlMs(stamped = false)))
+        assertTrue(isThumbFailureFresh(now - 4 * minute, now, thumbFailureTtlMs(stamped = true)))
+        // 6 menit: kedaluwarsa tanpa cap, masih segar bila bercap.
+        assertFalse(isThumbFailureFresh(now - 6 * minute, now, thumbFailureTtlMs(stamped = false)))
+        assertTrue(isThumbFailureFresh(now - 6 * minute, now, thumbFailureTtlMs(stamped = true)))
+    }
+
+    @Test
     fun `cap segar berarti masih bertumbuh`() {
         val now = 1_000_000L
         // #418: mtime dalam jendela 20 dtk (termasuk sedikit di masa
