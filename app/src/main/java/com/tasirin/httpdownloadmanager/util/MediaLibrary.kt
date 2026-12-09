@@ -895,14 +895,29 @@ object MediaLibrary {
         }
 
         // 1) Folder teks (Android 6-7 / folder kustom lewat path)
-        StoragePrefs.getTextFolder(context)?.let { tf ->
+        // Validasi ulang saat dipakai (issue #2037, residu #1995):
+        // folder teks dinilai ulang lewat serveTextFolder terhadap
+        // akses penuh yang BERLAKU — sumber kebenaran yang sama
+        // dengan jalur serve remote sejak #1995. Sebelumnya folder
+        // teks ditelan mentah dari pref, sehingga folder yang ditukar
+        // symlink ke folder korban (atau akar volume yang tersimpan
+        // saat akses penuh aktif) tetap dipindai sesudah akses penuh
+        // dicabut; penjaga staysInScanRoot pun lolos tautologis
+        // karena kanonik folder itu sendiri adalah folder korban.
+        // serveTextFolder sudah mengembalikan File kanonikal, jadi
+        // rootCanon tinggal absolutePath-nya; nilai tersimpan tidak
+        // dihapus, dan penjaga #1950 untuk symlink video di dalam
+        // folder tetap dipertahankan.
+        ServerSecurity.serveTextFolder(
+            StoragePrefs.getTextFolder(context),
+            Permissions.hasFullAccess(context)
+        )?.let { f ->
             val videoFilter = java.io.FilenameFilter { _, name -> isGalleryVideo(name) }
             // (issue #1950): listFiles datar wajib memakai penjaga yang
             // sama dengan walk blok 4b/6 — symlink video di folder ini
             // yang menunjuk ke luar folder ditolak addFile.
-            val rootCanon = runCatching { File(tf).canonicalPath }.getOrNull()
-                ?: File(tf).absolutePath
-            runCatching { File(tf).listFiles(videoFilter)?.forEach { addFile(it, rootCanon = rootCanon) } }
+            val rootCanon = f.absolutePath
+            runCatching { f.listFiles(videoFilter)?.forEach { addFile(it, rootCanon = rootCanon) } }
         }
 
         // 2) Folder kustom (SAF tree)

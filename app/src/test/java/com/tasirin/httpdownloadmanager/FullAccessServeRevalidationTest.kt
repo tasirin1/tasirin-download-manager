@@ -51,6 +51,8 @@ class FullAccessServeRevalidationTest {
 
     private fun serverSecuritySource(): String = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/remote/ServerSecurity.kt"))
 
+    private fun mediaLibrarySource(): String = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/util/MediaLibrary.kt"))
+
     private fun httpServerSource(): String = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"))
 
     @Test
@@ -73,6 +75,34 @@ class FullAccessServeRevalidationTest {
         assertTrue(body.contains("serveTextFolder("))
         assertTrue(body.contains("Permissions.hasFullAccess(context)"))
         assertFalse(body.contains("roots.add(File(it))"))
+    }
+
+    @Test
+    fun `pemindai galeri menilai ulang folder teks lewat serveTextFolder`() {
+        // Pengunci issue #2037 (residu #1995): blok 1 scanUncached()
+        // menelan folder teks mentah dari pref (File(tf) langsung),
+        // sehingga folder teks yang ditukar symlink ke folder korban
+        // — atau akar volume yang tersimpan saat akses penuh aktif —
+        // tetap dipindai sesudah akses penuh dicabut; penjaga
+        // staysInScanRoot pun lolos tautologis karena kanonik folder
+        // itu sendiri adalah folder korban. Perbaikan #1995 hanya
+        // menutup jalur serve remote. Kini pemindai memakai sumber
+        // kebenaran yang sama dengan serve: serveTextFolder terhadap
+        // akses penuh yang berlaku, dan penjaga #1950 untuk symlink
+        // video di dalam folder tetap dipertahankan (lihat
+        // FlatScanSymlinkTest: hitungan addFile rootCanon tetap 2).
+        val body = functionBody(
+            mediaLibrarySource(),
+            "private fun scanUncached(context: Context, selectedFolders: List<String> = emptyList()): MediaScanResult"
+        )
+        assertTrue(body.contains("serveTextFolder("))
+        assertTrue(body.contains("Permissions.hasFullAccess(context)"))
+        assertFalse(body.contains("getTextFolder(context)?.let"))
+        // Validasi ulang terjadi SEBELUM listFiles blok 1 berjalan.
+        val gate = body.indexOf("serveTextFolder(")
+        val scan = body.indexOf("listFiles(videoFilter)")
+        assertTrue(gate >= 0)
+        assertTrue(scan > gate)
     }
 
     @Test
