@@ -175,13 +175,16 @@ class ShareTokenRevokeTest {
 
     @Test
     fun `saveSettings - ganti PIN mencabut tautan share`() {
+        // Struktur baru (issue #2017): cabang PIN berubah bukan lagi
+        // `if (!pinUnchanged) { ... }` melainkan ekspresi
+        // `val event = if (pinUnchanged) null else { ... }` — PIN
+        // ditulis lewat setServerPin yang mengembalikan saved, dan
+        // revoke hanya di dalam `if (saved)`.
         val src = stripNonCode(settingsSource())
         val body = bodyOf(src, "fun saveSettings(")
-        val branchAt = body.indexOf("if (!pinUnchanged)")
+        val branchAt = body.indexOf("if (pinUnchanged)")
         assertTrue("cabang PIN berubah tidak ditemukan di saveSettings", branchAt >= 0)
-        val closeAt = body.indexOf('}', branchAt)
-        assertTrue("penutup cabang PIN berubah tidak ditemukan", closeAt > branchAt)
-        val branch = body.substring(branchAt, closeAt)
+        val branch = body.substring(branchAt)
         assertTrue(
             "cabang PIN berubah harus memanggil setServerPin",
             branch.contains("setServerPin(")
@@ -193,6 +196,33 @@ class ShareTokenRevokeTest {
         assertTrue(
             "pencabutan harus sesudah setServerPin (PIN baru dulu, lalu tautan lama dicabut)",
             branch.indexOf("App.revokeAllShareTokens()") > branch.indexOf("setServerPin(")
+        )
+        // Revoke hanya bila simpan berhasil (issue #2017): PIN yang
+        // gagal ditulis tak boleh mencabut tautan share yang masih sah.
+        val savedAt = branch.indexOf("if (saved)")
+        assertTrue("cabang simpan-berhasil tidak ditemukan", savedAt >= 0)
+        val savedOpen = branch.indexOf('{', savedAt)
+        assertTrue("badan cabang simpan-berhasil tidak ditemukan", savedOpen >= 0)
+        var depth = 0
+        var i = savedOpen
+        var savedClose = -1
+        while (i < branch.length) {
+            when (branch[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) {
+                        savedClose = i
+                        break
+                    }
+                }
+            }
+            i++
+        }
+        assertTrue("penutup cabang simpan-berhasil tidak ditemukan", savedClose > savedOpen)
+        assertTrue(
+            "pencabutan hanya boleh bila PIN tersimpan (di dalam if (saved))",
+            branch.substring(savedOpen, savedClose).contains("App.revokeAllShareTokens()")
         )
     }
 
