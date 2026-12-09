@@ -17,8 +17,10 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
+import com.tasirin.httpdownloadmanager.download.isBlockedLiteralHost
 import com.tasirin.httpdownloadmanager.util.SocialMediaExtractor
 import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.readBounded
@@ -109,13 +111,25 @@ class WebExtractActivity : AppCompatActivity() {
         // Kunci masuk: hanya URL http(s) dengan host. WebView ekstraksi bukan
         // browser umum (tidak ada address bar), jadi jangan muat skema aneh
         // (intent:, file:, javascript:) yang bisa disalahgunakan pemanggil.
+        // Gerbang literal #1862 (issue #2012): host literal loopback /
+        // metadata (127.x, 0/8, [::1], 169.254.169.254, bentuk numerik)
+        // ditolak SEBELUM loadUrl — gerbang hilir di hasil grab (#1899)
+        // tak menahan GET awal + eksekusi JS halaman itu sendiri.
+        // Murni (tanpa resolve DNS) sehingga aman di thread UI.
         allowedHost = runCatching { watchUrl.toUri() }.getOrNull()?.host.orEmpty()
         allowedHostLower = allowedHost.lowercase(Locale.ROOT)
+        val blockedLiteral = allowedHost.isNotEmpty() && isBlockedLiteralHost(allowedHost)
         if (watchUrl.isBlank() ||
             !(watchUrl.startsWith("http://", ignoreCase = true) ||
                 watchUrl.startsWith("https://", ignoreCase = true)) ||
-            allowedHost.isEmpty()
+            allowedHost.isEmpty() ||
+            blockedLiteral
         ) {
+            // Beri tahu pemanggil kenapa ditutup: tanpa ini URL loopback
+            // ketikan user menutup activity diam-diam tanpa jejak.
+            if (blockedLiteral) {
+                Toast.makeText(this, R.string.web_extract_blocked_host, Toast.LENGTH_LONG).show()
+            }
             setResult(RESULT_CANCELED)
             finish()
             return

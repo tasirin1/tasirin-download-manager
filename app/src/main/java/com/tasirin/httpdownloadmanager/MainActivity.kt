@@ -25,6 +25,8 @@ import androidx.core.view.isVisible
 import com.tasirin.httpdownloadmanager.download.AddDownloadResult
 import com.tasirin.httpdownloadmanager.download.AddRejection
 import com.tasirin.httpdownloadmanager.download.DownloadService
+import com.tasirin.httpdownloadmanager.download.isBlockedLiteralHost
+import com.tasirin.httpdownloadmanager.download.urlHostOf
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -1050,6 +1052,17 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 // Batch selesai: kembalikan handler default agar ketukan tombol
                 // ekstrak berikutnya tetap mengisi form, bukan handler basi.
                 onWebExtractResult = fallbackWebExtractHandler
+                return
+            }
+            // Episode dari DOM halaman tontonan menunjuk host literal
+            // berbahaya (issue #2012): lewati TANPA meluncurkan
+            // WebExtract — gerbang onCreate di sana memang menolaknya,
+            // tetapi penolakan itu membatalkan (RESULT_CANCELED) dan
+            // menggugurkan seluruh batch; satu link jahat tak boleh
+            // mematikan episode sah sesudahnya. Murni (tanpa DNS).
+            if (isBlockedLiteralHost(urlHostOf(next.url))) {
+                Toast.makeText(this, R.string.batch_episodes_skipped, Toast.LENGTH_SHORT).show()
+                runEpisodeBatch(remaining, total, added)
                 return
             }
             Toast.makeText(
