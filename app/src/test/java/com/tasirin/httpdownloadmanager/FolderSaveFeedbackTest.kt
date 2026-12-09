@@ -44,6 +44,18 @@ import org.junit.Test
  * ditekan oleh mainOffered. Kini onCancel dialog utama menandai baris
  * izin lewat feedback yang disimpan saat dihitung, atau lewat bendera
  * bila batal datang lebih dulu dari hop IO.
+ *
+ * Issue #2014 (residu #1970(b)/#1931): baris Galeri sekunder yang
+ * gagal dulu ditahan seperti Extra sampai dialog izin dibatalkan,
+ * padahal Galeri (createMissing=false) gagal dengan cara yang sama
+ * persis untuk folder tak-ada/berkas dan folder yang ada tapi tak
+ * terlihat tanpa izin — dan izin takkan pernah memperbaiki folder
+ * Galeri yang tak ada. Salah ketik di Galeri dulu membuka dialog
+ * izin yang sia-sia dan baru ditandai sesudah Simpan kedua. Kini
+ * baris Galeri yang gagal selalu ditandai langsung (dialog izin
+ * tetap ditawarkan untuk folder yang memang ada tapi tak terlihat);
+ * Extra tak berubah karena mkdirs sesudah izin memang memperbaiki
+ * folder Extra yang hilang.
  */
 class FolderSaveFeedbackTest {
 
@@ -88,7 +100,10 @@ class FolderSaveFeedbackTest {
         )
         assertTrue(feedback.offerPermission)
         assertEquals("/storage/emulated/0/Android/data/com.contoh", feedback.extraRowToMark)
-        assertNull(feedback.galleryRowToMark)
+        // Issue #2014: baris Galeri yang gagal karena izin langsung
+        // ditandai (bukan ditahan) — lihat KDoc kelas.
+        assertEquals("/storage/ABCD-1234/Movies", feedback.galleryRowToMark)
+        assertNull(feedback.galleryPermissionRow)
     }
 
     @Test
@@ -116,7 +131,7 @@ class FolderSaveFeedbackTest {
     }
 
     @Test
-    fun `dua kegagalan sekunder hanya menawar izin tanpa menandai`() {
+    fun `dua kegagalan sekunder menawar izin dan Galeri langsung ditandai`() {
         val feedback = VolumePaths.planFolderSaveFeedback(
             "/storage/ABCD-1234/Movies",
             "/storage/ABCD-1234/Photos",
@@ -124,7 +139,11 @@ class FolderSaveFeedbackTest {
         )
         assertTrue(feedback.offerPermission)
         assertNull(feedback.extraRowToMark)
-        assertNull(feedback.galleryRowToMark)
+        // Issue #2014: Galeri ditandai langsung walau dialog izin
+        // ditawarkan; hanya Extra yang ditahan sebagai permissionRow.
+        assertEquals("/storage/ABCD-1234/Photos", feedback.galleryRowToMark)
+        assertNull(feedback.galleryPermissionRow)
+        assertEquals("/storage/ABCD-1234/Movies", feedback.extraPermissionRow)
     }
 
     @Test
@@ -172,14 +191,18 @@ class FolderSaveFeedbackTest {
         )
         assertTrue(feedback.offerPermission)
         assertEquals("/storage/ABCD-1234/Android/data/com.contoh", feedback.extraRowToMark)
-        assertNull(feedback.galleryRowToMark)
-        assertEquals("/storage/ABCD-1234/Movies", feedback.galleryPermissionRow)
+        // Issue #2014: baris Galeri ikut ditandai langsung, bukan
+        // ditahan sebagai permissionRow.
+        assertEquals("/storage/ABCD-1234/Movies", feedback.galleryRowToMark)
+        assertNull(feedback.galleryPermissionRow)
     }
 
     @Test
-    fun `baris soal izin ditahan sebagai permissionRow bukan rowToMark`() {
-        // Issue #1970 (a): baris yang ditahan selama dialog ditawarkan
-        // disimpan terpisah supaya pembatalan dialog bisa menandainya.
+    fun `baris Extra soal izin ditahan sedang Galeri langsung ditandai`() {
+        // Issue #1970 (a): baris Extra yang ditahan selama dialog
+        // ditawarkan disimpan terpisah supaya pembatalan dialog bisa
+        // menandainya. Issue #2014: Galeri tak lagi ditahan — barisnya
+        // langsung ditandai walau dialog izin ditawarkan.
         val feedback = VolumePaths.planFolderSaveFeedback(
             "/storage/ABCD-1234/Movies",
             "/storage/ABCD-1234/Photos",
@@ -187,9 +210,29 @@ class FolderSaveFeedbackTest {
         )
         assertTrue(feedback.offerPermission)
         assertNull(feedback.extraRowToMark)
-        assertNull(feedback.galleryRowToMark)
+        assertEquals("/storage/ABCD-1234/Photos", feedback.galleryRowToMark)
         assertEquals("/storage/ABCD-1234/Movies", feedback.extraPermissionRow)
-        assertEquals("/storage/ABCD-1234/Photos", feedback.galleryPermissionRow)
+        assertNull(feedback.galleryPermissionRow)
+    }
+
+    @Test
+    fun `salah ketik Galeri sekunder langsung ditandai walau dialog izin ditawar`() {
+        // Issue #2014: skenario pemicu — /storage/6EC3-C749/FotoTypo
+        // (salah ketik / sudah dihapus) tanpa All-files-access dulu
+        // membuka dialog izin yang sia-sia dan baru ditandai sesudah
+        // Simpan kedua. Kini barisnya ditandai pada Simpan pertama;
+        // dialog tetap ditawarkan karena folder yang memang ada tapi
+        // tak terlihat tanpa izin tak bisa dibedakan dari yang tak ada.
+        val feedback = VolumePaths.planFolderSaveFeedback(
+            null,
+            "/storage/6EC3-C749/FotoTypo",
+            true
+        )
+        assertTrue(feedback.offerPermission)
+        assertEquals("/storage/6EC3-C749/FotoTypo", feedback.galleryRowToMark)
+        assertNull(feedback.galleryPermissionRow)
+        assertNull(feedback.extraRowToMark)
+        assertNull(feedback.extraPermissionRow)
     }
 
     @Test

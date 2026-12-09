@@ -268,7 +268,19 @@ object VolumePaths {
      *  tawaran izin); [extraPermissionRow]/[galleryPermissionRow] =
      *  baris gagal yang DITAHAN selama tawaran izin (issue #1970) —
      *  bila dialog izin dibatalkan, pemanggil menandai baris ini
-     *  supaya Simpan yang gagal tak hilang tanpa jejak. */
+     *  supaya Simpan yang gagal tak hilang tanpa jejak.
+     *
+     *  Pengecualian Galeri (issue #2014): [galleryPermissionRow]
+     *  selalu null — baris Galeri yang gagal TAK PERNAH ditahan,
+     *  melainkan langsung masuk [galleryRowToMark]. Galeri gagal
+     *  (createMissing=false) dengan cara yang sama persis untuk folder
+     *  tak-ada/berkas dan folder yang ada tapi tak terlihat tanpa izin
+     *  — java.io.File tak bisa membedakan keduanya tanpa izin itu
+     *  (premis #1849) — dan izin takkan pernah memperbaiki folder
+     *  Galeri yang tak ada (tak dibuat ulang). Menahannya berarti
+     *  salah ketik baru ditandai sesudah Simpan kedua, sesudah dialog
+     *  izin yang sia-sia. Extra tetap ditahan: mkdirs sesudah izin
+     *  memang memperbaiki folder Extra yang hilang. */
     data class FolderSaveFeedback(
         val offerPermission: Boolean,
         val extraRowToMark: String?,
@@ -299,6 +311,19 @@ object VolumePaths {
      * hanyalah baris sekunder yang admission-nya LOLOS bila akses
      * penuh ada (izinlah yang kurang, mis. akar volume tanpa izin
      * atau folder yang tak terlihat tanpa izin).
+     *
+     * Asimetri Galeri (issue #2014): baris Galeri yang gagal karena
+     * izin TIDAK ditahan — selalu ditandai langsung. Galeri
+     * (createMissing=false) gagal dengan cara yang sama persis untuk
+     * folder tak-ada/berkas dan folder yang ada tapi tak terlihat
+     * tanpa izin, dan izin takkan pernah memperbaiki folder Galeri
+     * yang tak ada. Menahannya berarti salah ketik baru ditandai
+     * sesudah Simpan kedua, sesudah dialog izin yang sia-sia.
+     * Dialognya tetap ditawarkan (kedua sebab tak bisa dibedakan
+     * java.io.File tanpa izin itu), tetapi penandanya tak menunggu:
+     * itulah satu-satunya sinyal yang benar di kedua kasus.
+     * Extra tak ikut: mkdirs sesudah izin memang memperbaiki folder
+     * Extra yang hilang, jadi menahannya tetap benar.
      */
     fun planFolderSaveFeedback(
         extraFailedRaw: String?,
@@ -317,9 +342,11 @@ object VolumePaths {
             )
         val offerPermission = needsPermission && (extraPermissionCaused || galleryPermissionCaused)
         val extraRowToMark = extraFailedRaw?.takeUnless { extraPermissionCaused && needsPermission }
-        val galleryRowToMark = galleryFailedRaw?.takeUnless { galleryPermissionCaused && needsPermission }
+        // (issue #2014) Galeri selalu ditandai langsung — lihat KDoc
+        // di atas; galleryPermissionRow karenanya selalu null.
+        val galleryRowToMark = galleryFailedRaw
         val extraPermissionRow = extraFailedRaw?.takeIf { extraPermissionCaused && needsPermission }
-        val galleryPermissionRow = galleryFailedRaw?.takeIf { galleryPermissionCaused && needsPermission }
+        val galleryPermissionRow: String? = null
         return FolderSaveFeedback(
             offerPermission, extraRowToMark, galleryRowToMark,
             extraPermissionRow, galleryPermissionRow

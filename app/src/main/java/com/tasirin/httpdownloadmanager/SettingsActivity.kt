@@ -2116,6 +2116,12 @@ class SettingsActivity : AppCompatActivity() {
                 // layar tetap tak menunjukkan baris mana pun yang gagal.
                 // Kini baris itu disimpan di feedback.*PermissionRow dan
                 // ditandai (+ toast) lewat onCancel dialog di bawah.
+                // #2014: (a) itu kini hanya berlaku untuk Extra —
+                // baris Galeri yang gagal karena izin tetap ditandai
+                // langsung (lihat planFolderSaveFeedback): Galeri tak
+                // membuat folder yang hilang, jadi salah ketik di sana
+                // takkan diperbaiki izin dan tak boleh menunggu Simpan
+                // kedua untuk ditandai.
                 // (b) Sekunder belum tentu soal izin: subtree Android/
                 // di volume sekunder ditolak admission walau akses penuh
                 // ada, jadi planFolderSaveFeedback kini menilai
