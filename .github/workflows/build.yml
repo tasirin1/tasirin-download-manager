@@ -513,6 +513,15 @@ jobs:
               LATEST_ARGS=""
               echo "Build ${{ github.run_number }} lebih lama dari latest saat ini ($CURRENT_LATEST) - rilis dibuat TANPA --latest."
             fi
+          else
+            # Fail-closed (issue #1910): CURRENT_LATEST kosong berarti
+            # `gh api releases/latest` gagal (bukan "belum ada rilis
+            # latest") — guard #153 dilewati diam-diam bila dibiarkan,
+            # dan re-run run lama bisa menobatkan rilis lamanya menjadi
+            # latest. Gagalkan langkah, sejajar gerbang CodeQL di atas
+            # (gh api gagal -> exit 1).
+            echo "::error::Gagal membaca rilis latest saat ini - rilis dibatalkan."
+            exit 1
           fi
           # Lampirkan mapping.txt (deobfuscation R8) bila ada — tidak masuk APK.
           MAPPING_ARGS=""
