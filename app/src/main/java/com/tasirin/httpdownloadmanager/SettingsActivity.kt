@@ -2053,7 +2053,7 @@ class SettingsActivity : AppCompatActivity() {
             // dengan pemberitahuan supaya pengguna memilih ulang,
             // bukan kehilangan hasil tanpa jejak.
             if (!isExtraFolderRowAlive(input)) {
-                Toast.makeText(this, R.string.storage_pick_row_gone, Toast.LENGTH_LONG).show()
+                Toast.makeText(this@SettingsActivity, R.string.storage_pick_row_gone, Toast.LENGTH_LONG).show()
                 return@launch
             }
             input.setText(resolved.path)
