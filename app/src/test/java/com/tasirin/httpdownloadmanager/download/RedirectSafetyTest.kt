@@ -303,7 +303,7 @@ class RedirectSafetyTest {
         // Issue #2001: penulisan ulang murni (tanpa DNS) — alamatnya
         // sudah hasil resolve+vonis pemanggil; diuji dengan alamat
         // rakitan byte mentah agar tak butuh jaringan.
-        val ipv4 = java.net.InetAddress.getByAddress(byteArrayOf(93, 184, 216, 34))
+        val ipv4 = java.net.InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))
         assertEquals(
             "http://93.184.216.34:8080/a/b?x=1",
             rewriteUrlHost(URL("http://example.com:8080/a/b?x=1"), ipv4)

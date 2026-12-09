@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 import java.net.Socket
+import javax.net.ssl.HandshakeCompletedListener
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSession
@@ -136,7 +137,7 @@ class TlsCompatTest {
     /** Soket SSL palsu untuk menguji pemasangan SNI tanpa jaringan:
      *  menyimpan SSLParameters yang dipasang. Sengaja TANPA metode
      *  setHostname — untuk menguji jalan reflection yang gagal. */
-    private class FakeSslSocket : SSLSocket() {
+    private open class FakeSslSocket : SSLSocket() {
         var storedParams: SSLParameters = SSLParameters()
 
         override fun getSupportedCipherSuites(): Array<String> = emptyArray()
@@ -147,6 +148,8 @@ class TlsCompatTest {
         override fun setEnabledProtocols(protocols: Array<String>) {}
         override fun getSession(): SSLSession = throw UnsupportedOperationException()
         override fun startHandshake() {}
+        override fun addHandshakeCompletedListener(listener: HandshakeCompletedListener) {}
+        override fun removeHandshakeCompletedListener(listener: HandshakeCompletedListener) {}
         override fun setUseClientMode(mode: Boolean) {}
         override fun getUseClientMode(): Boolean = true
         override fun setNeedClientAuth(need: Boolean) {}
