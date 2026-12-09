@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.remote
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import com.tasirin.httpdownloadmanager.util.VolumePaths
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -1233,5 +1234,105 @@ class ServerSecurityTest {
         assertNull(ServerSecurity.aesGcmUnseal(secret, sealed.copyOf(20)))
         assertNull(ServerSecurity.aesGcmUnseal(secret, ByteArray(0)))
         assertNull(ServerSecurity.aesGcmUnseal(secret, ByteArray(28)))
+    }
+
+    @Test
+    fun deleteGatePublishedFile_hanyaRootTulisAtauTerbitanDikenal() {
+        // Issue #1912: komposisi isPublishedFileAllowed yang kini
+        // murni — komponennya (isCanonicalAllowed, isOnExternalStorage,
+        // isKnownPublishDir) sudah teruji sendiri; di sini vonis
+        // gabungannya yang dikunci.
+        val roots = listOf(
+            "/storage/emulated/0/Download",
+            "/data/user/0/com.tasirin.httpdownloadmanager/files/downloads"
+        )
+        val known = setOf("/storage/emulated/0/Download", "/storage/emulated/0/FolderTeks")
+        // Di bawah root tulis saat ini.
+        assertTrue(ServerSecurity.isPublishedFileAllowedPure("/storage/emulated/0/Download/film.mp4", "/storage/emulated/0/Download", roots, known))
+        // Root itu sendiri (isCanonicalAllowed menerima target == root).
+        assertTrue(ServerSecurity.isPublishedFileAllowedPure("/storage/emulated/0/Download", "/storage/emulated/0", roots, known))
+        // Di luar root, induk terbitan dikenal di penyimpanan eksternal.
+        assertTrue(ServerSecurity.isPublishedFileAllowedPure("/storage/emulated/0/FolderTeks/film.mp4", "/storage/emulated/0/FolderTeks", roots, known))
+        // Di luar root dan di luar kandidat, tanpa induk dikenal.
+        assertFalse(ServerSecurity.isPublishedFileAllowedPure("/storage/emulated/0/DCIM/foto.mp4", "/storage/emulated/0/DCIM", roots, known))
+        // Induk privat aplikasi lain tak pernah lolos.
+        assertFalse(ServerSecurity.isPublishedFileAllowedPure("/data/data/com.other.app/files/x", "/data/data/com.other.app/files", roots, known))
+        // Batas segmen: DownloadEvil bukan Download.
+        assertFalse(ServerSecurity.isPublishedFileAllowedPure("/storage/emulated/0/DownloadEvil/film.mp4", "/storage/emulated/0/DownloadEvil", roots, known))
+        // Tanpa root dan tanpa kandidat sama sekali.
+        assertFalse(ServerSecurity.isPublishedFileAllowedPure("/storage/emulated/0/Download/film.mp4", "/storage/emulated/0/Download", emptyList(), emptySet()))
+        // Fail-closed: kanonik tak terbaca.
+        assertFalse(ServerSecurity.isPublishedFileAllowedPure(null, "/storage/emulated/0/Download", roots, known))
+        // Fail-closed: induk tak terbaca dan di luar root.
+        assertFalse(ServerSecurity.isPublishedFileAllowedPure("/storage/emulated/0/DCIM/foto.mp4", null, roots, known))
+    }
+
+    @Test
+    fun deleteGateAuthority_hanyaMediaStoreDanSafDocuments() {
+        // Issue #1912: tabel routing isOwnedContentUri sebagai partisi
+        // — tiap otoritas dikenal tepat satu predikat yang true.
+        assertTrue(ServerSecurity.isMediaStoreDeleteAuthority("media"))
+        assertFalse(ServerSecurity.isSafDocumentsDeleteAuthority("media"))
+        assertTrue(ServerSecurity.isSafDocumentsDeleteAuthority("com.android.externalstorage.documents"))
+        assertFalse(ServerSecurity.isMediaStoreDeleteAuthority("com.android.externalstorage.documents"))
+        assertTrue(ServerSecurity.isSafDocumentsDeleteAuthority("com.android.providers.downloads.documents"))
+        assertFalse(ServerSecurity.isMediaStoreDeleteAuthority("com.android.providers.downloads.documents"))
+        // Otoritas lain, kosong, dan null ditolak kedua predikat.
+        assertFalse(ServerSecurity.isMediaStoreDeleteAuthority("com.other.app.provider"))
+        assertFalse(ServerSecurity.isSafDocumentsDeleteAuthority("com.other.app.provider"))
+        assertFalse(ServerSecurity.isMediaStoreDeleteAuthority("com.android.contacts"))
+        assertFalse(ServerSecurity.isSafDocumentsDeleteAuthority("com.android.contacts"))
+        assertFalse(ServerSecurity.isMediaStoreDeleteAuthority(""))
+        assertFalse(ServerSecurity.isSafDocumentsDeleteAuthority(""))
+        assertFalse(ServerSecurity.isMediaStoreDeleteAuthority(null))
+        assertFalse(ServerSecurity.isSafDocumentsDeleteAuthority(null))
+    }
+
+    @Test
+    fun deleteGateMediaStoreOwner_hanyaPaketSendiri() {
+        // Issue #1912: baris MediaStore hanya milik aplikasi bila
+        // OWNER_PACKAGE_NAME sama dengan paket aplikasi.
+        val pkg = "com.tasirin.httpdownloadmanager"
+        assertTrue(ServerSecurity.isMediaStoreOwnerMatch(pkg, pkg))
+        assertFalse(ServerSecurity.isMediaStoreOwnerMatch("com.other.app", pkg))
+        assertFalse(ServerSecurity.isMediaStoreOwnerMatch(null, pkg))
+        assertFalse(ServerSecurity.isMediaStoreOwnerMatch("", pkg))
+    }
+
+    @Test
+    fun deleteGatePersistedGrant_uriPersisAtauDiBawahPohon() {
+        // Issue #1912: hibah SAF persisten — URI persis yang dihibahkan
+        // atau dokumen di bawah pohon yang dihibahkan.
+        val doc = "primary:Download/film.mp4"
+        val tree = "primary:Download"
+        val uri = "content://com.android.externalstorage.documents/document/primary%3ADownload%2Ffilm.mp4"
+        val treeUri = "content://com.android.externalstorage.documents/tree/primary%3ADownload"
+        // Hibah dokumen tunggal: URI persis.
+        assertTrue(ServerSecurity.isUriUnderPersistedGrant(uri, listOf(uri), doc, emptyList()))
+        // Hibah pohon: anak di bawahnya, dan pohon itu sendiri.
+        assertTrue(ServerSecurity.isUriUnderPersistedGrant(uri, emptyList(), doc, listOf(tree)))
+        assertTrue(ServerSecurity.isUriUnderPersistedGrant(uri, emptyList(), tree, listOf(tree)))
+        // Tanpa hibah apa pun.
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, emptyList(), doc, emptyList()))
+        // Hibah pohon TIDAK cocok lewat cabang URI persis (harus lewat ID pohon).
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, listOf(treeUri), doc, emptyList()))
+        // Di bawah pohon lain, dan batas segmen (Download2 bukan Download).
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, emptyList(), "primary:DCIM/foto.mp4", listOf(tree)))
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, emptyList(), "primary:Download2/film.mp4", listOf(tree)))
+    }
+
+    @Test
+    fun deleteGateWiring_fileSaverMemakaiPredikatMurni() {
+        // Issue #1912: predikat di atas bukan kode mati — keempat
+        // fungsi gerbang hapus FileSaver wajib mendelegasikan vonisnya
+        // ke sana (bukan logika inline sendiri).
+        val found = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/util/FileSaver.kt")
+        assertTrue("FileSaver.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        assertTrue(src.contains("ServerSecurity.isPublishedFileAllowedPure("))
+        assertTrue(src.contains("ServerSecurity.isMediaStoreDeleteAuthority("))
+        assertTrue(src.contains("ServerSecurity.isSafDocumentsDeleteAuthority("))
+        assertTrue(src.contains("ServerSecurity.isMediaStoreOwnerMatch("))
+        assertTrue(src.contains("ServerSecurity.isUriUnderPersistedGrant("))
     }
 }

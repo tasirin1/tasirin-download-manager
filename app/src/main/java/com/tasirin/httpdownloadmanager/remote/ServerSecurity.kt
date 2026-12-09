@@ -837,6 +837,62 @@ object ServerSecurity {
     fun isDocumentIdUnderTree(documentId: String, treeDocumentId: String): Boolean =
         documentId == treeDocumentId || documentId.startsWith("$treeDocumentId/")
 
+    /** Vonis murni gerbang hapus filePath (issue #1912): inti
+     *  `FileSaver.isPublishedFileAllowed` yang bisa diuji JVM.
+     *  Path kanonik + induk kanonik diselesaikan pemanggil (I/O);
+     *  di sini hanya vonisnya: di bawah root tulis saat ini, ATAU
+     *  induk di penyimpanan eksternal bersama DAN direktori terbit
+     *  yang dikenal. Fail-closed: kanonik tak terbaca (null) =
+     *  tidak diizinkan. Murni, bisa diuji. */
+    fun isPublishedFileAllowedPure(
+        canonicalPath: String?,
+        parentCanonicalPath: String?,
+        canonicalWriteRoots: List<String>,
+        knownDirs: Collection<String>
+    ): Boolean {
+        val canon = canonicalPath ?: return false
+        return isCanonicalAllowed(canon, canonicalWriteRoots) ||
+            (parentCanonicalPath != null && isOnExternalStorage(parentCanonicalPath) &&
+                isKnownPublishDir(parentCanonicalPath, knownDirs))
+    }
+
+    /** Otoritas URI yang dikenal gerbang hapus contentUri (issue
+     *  #1912): hanya MediaStore dan kedua DocumentsProvider SAF yang
+     *  punya cabang bukti kepemilikan; otoritas lain (termasuk null)
+     *  ditolak fail-closed oleh `isOwnedContentUri`. Diuji sebagai
+     *  partisi: tiap otoritas dikenal tepat satu predikat yang true.
+     *  Murni, bisa diuji. */
+    fun isMediaStoreDeleteAuthority(authority: String?): Boolean =
+        authority == "media" // MediaStore.AUTHORITY
+
+    fun isSafDocumentsDeleteAuthority(authority: String?): Boolean =
+        authority == "com.android.externalstorage.documents" ||
+            authority == "com.android.providers.downloads.documents"
+
+    /** Bukti kepemilikan baris MediaStore (issue #1912): inti
+     *  `FileSaver.isOwnedMediaStoreUri` di API 29+ — baris hanya
+     *  milik aplikasi bila kolom OWNER_PACKAGE_NAME-nya sama dengan
+     *  paket aplikasi; tanpa pemilik yang terbaca (null) pemanggil
+     *  jatuh ke penjaga jalur DATA, bukan ke vonis ini. Murni,
+     *  bisa diuji. */
+    fun isMediaStoreOwnerMatch(ownerPackage: String?, packageName: String): Boolean =
+        ownerPackage != null && ownerPackage == packageName
+
+    /** Vonis murni hibah SAF persisten (issue #1912): inti
+     *  `FileSaver.isUnderPersistedTree` yang bisa diuji JVM.
+     *  URI persis yang dihibahkan ATAU dokumen di bawah salah satu
+     *  pohon yang dihibahkan (batas segmen lewat
+     *  [isDocumentIdUnderTree]); hibah baca saja sudah disaring
+     *  pemanggil. Murni, bisa diuji. */
+    fun isUriUnderPersistedGrant(
+        targetUri: String,
+        grantedUriStrings: Collection<String>,
+        documentId: String,
+        grantedTreeIds: Collection<String>
+    ): Boolean =
+        targetUri in grantedUriStrings ||
+            grantedTreeIds.any { isDocumentIdUnderTree(documentId, it) }
+
     /** true bila path (terenkode) memuat segmen ".." sesudah %XX
      *  di-decode — termasuk ".." mentah, "%2E%2E" (huruf besar/kecil),
      *  dan "%2F" yang menyelundupkan pemisah. Hanya untuk uji ini;

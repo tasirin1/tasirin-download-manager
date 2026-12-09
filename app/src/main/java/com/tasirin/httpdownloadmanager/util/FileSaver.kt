@@ -1528,11 +1528,11 @@ class FileSaver(context: Context) {
      *  menyentuh berkas asing. Fail-closed: kanonikal gagal dibaca =
      *  tidak diizinkan. */
     private fun isPublishedFileAllowed(file: File, knownDirs: Set<String>): Boolean {
-        val canonPath = runCatching { file.canonicalFile.absolutePath }.getOrNull() ?: return false
+        // (issue #1912): kanonik diselesaikan di sini (I/O), vonisnya
+        // predikat murni ServerSecurity agar bisa diuji JVM.
+        val canonPath = runCatching { file.canonicalFile.absolutePath }.getOrNull()
         val parentCanon = runCatching { file.parentFile?.canonicalFile?.absolutePath }.getOrNull()
-        return ServerSecurity.isCanonicalAllowed(canonPath, canonicalWriteRoots()) ||
-            (parentCanon != null && ServerSecurity.isOnExternalStorage(parentCanon) &&
-                ServerSecurity.isKnownPublishDir(parentCanon, knownDirs))
+        return ServerSecurity.isPublishedFileAllowedPure(canonPath, parentCanon, canonicalWriteRoots(), knownDirs)
     }
 
     /** Validasi otoritas/kepemilikan contentUri sebelum hapus (issue
@@ -1542,10 +1542,11 @@ class FileSaver(context: Context) {
      *  SAF dibuktikan hibah tulis persisten atas pohon yang
      *  menaunginya. Otoritas lain ditolak. Fail-closed. */
     private fun isOwnedContentUri(uri: Uri, knownDirs: Set<String>): Boolean {
-        return when (uri.authority) {
-            MediaStore.AUTHORITY -> isOwnedMediaStoreUri(uri, knownDirs)
-            "com.android.externalstorage.documents",
-            "com.android.providers.downloads.documents" -> isUnderPersistedTree(uri)
+        // (issue #1912): routing otoritas lewat predikat murni agar
+        // tabelnya bisa diuji JVM; cabang bukti di bawah tak berubah.
+        return when {
+            ServerSecurity.isMediaStoreDeleteAuthority(uri.authority) -> isOwnedMediaStoreUri(uri, knownDirs)
+            ServerSecurity.isSafDocumentsDeleteAuthority(uri.authority) -> isUnderPersistedTree(uri)
             else -> false
         }
     }
@@ -1561,7 +1562,7 @@ class FileSaver(context: Context) {
                     null, null, null
                 )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
             }.getOrNull()
-            if (owner != null) return owner == appContext.packageName
+            if (owner != null) return ServerSecurity.isMediaStoreOwnerMatch(owner, appContext.packageName)
         }
         // API < 29 tak punya kolom pemilik: bukti kepemilikan adalah
         // jalur DATA yang lolos penjaga filePath yang sama (baris
@@ -1576,14 +1577,19 @@ class FileSaver(context: Context) {
 
     private fun isUnderPersistedTree(uri: Uri): Boolean {
         val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return false
-        return appContext.contentResolver.persistedUriPermissions.any { perm ->
-            if (!perm.isWritePermission) return@any false
-            // Hibah dokumen tunggal: URI persis yang dihibahkan.
-            if (perm.uri == uri) return@any true
-            val treeId = runCatching { DocumentsContract.getTreeDocumentId(perm.uri) }.getOrNull()
-                ?: return@any false
-            ServerSecurity.isDocumentIdUnderTree(docId, treeId)
-        }
+        // (issue #1912): pemetaan hibah tulis (I/O + parse Android)
+        // diselesaikan di sini, vonisnya predikat murni ServerSecurity
+        // agar bisa diuji JVM. Hibah dokumen tunggal cocok lewat URI
+        // persisnya; hibah pohon lewat ID pohonnya.
+        val writePerms = appContext.contentResolver.persistedUriPermissions.filter { it.isWritePermission }
+        return ServerSecurity.isUriUnderPersistedGrant(
+            uri.toString(),
+            writePerms.map { it.uri.toString() },
+            docId,
+            writePerms.mapNotNull { perm ->
+                runCatching { DocumentsContract.getTreeDocumentId(perm.uri) }.getOrNull()
+            }
+        )
     }
 
     fun deleteFiles(item: DownloadItem) {
