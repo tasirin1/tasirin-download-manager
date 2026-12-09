@@ -264,8 +264,11 @@ class RedirectSafetyTest {
         assertNull(ipv4Nat64Of("2001:db8::1"))
         assertNull(ipv4Nat64Of("::ffff:7f00:1"))
         // Prefiks local-use 64:ff9b:1::/48 (RFC 8215) BUKAN /96 —
-        // susunan byte-nya beda, jadi sengaja tak dikenali (residu).
-        assertNull(ipv4Nat64Of("64:ff9b:1::7f00:1"))
+        // susunan byte-nya beda, jadi dulu sengaja tak dikenali
+        // (residu #2040); sejak #2064 ia divonis konservatif: tafsir
+        // /96 atas 64:ff9b:1::7f00:1 adalah 127.0.0.1 (tafsir /48-nya
+        // 0.0.0.0, sama berbahayanya — lihat Nat64PrefixTest).
+        assertEquals(0x7f000001, ipv4Nat64Of("64:ff9b:1::7f00:1"))
         assertNull(ipv4Nat64Of("64:ff9c::7f00:1"))
     }
 
@@ -594,8 +597,11 @@ class RedirectSafetyTest {
             )
         )
         // Prefiks local-use 64:ff9b:1::/48: byte ke-5 bukan nol — bukan
-        // /96, jadi sengaja null (residu #2040).
-        assertNull(
+        // /96, jadi dulu sengaja null (residu #2040); sejak #2064 ia
+        // divonis konservatif — tafsir /96-nya 127.0.0.1 (lihat
+        // Nat64PrefixTest untuk tafsir belahan /48-nya).
+        assertEquals(
+            0x7f000001,
             embeddedIpv4OfAddressBytes(
                 byteArrayOf(
                     0, 0x64.toByte(), 0xFF.toByte(), 0x9B.toByte(),

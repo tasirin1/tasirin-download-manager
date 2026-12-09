@@ -7173,9 +7173,13 @@ internal fun isBlockedLiteralHost(host: String): Boolean {
         // mapped publik/LAN (pemakaian NAT64 sah di jaringan IPv6-only
         // tak rusak); hanya yang membungkus loopback/0/8/link-local
         // yang ditolak. Prefiks NAT64 khusus-jaringan (PREF64 dari
-        // RA/DNS64) tak bisa dikenali dari alamatnya saja — di luar
-        // cakupan perbaikan ini.
-        val nat64 = ipv4Nat64Of(numeric)
+        // RA/DNS64, issue #2064): dikenali bila discovery RFC 7050
+        // sudah pernah jalan (cachedNat64PrefixOrNull — peek tanpa
+        // lookup DNS, supaya gerbang yang bisa dipanggil dari thread
+        // UI ini tak pernah memicu DNS); blok local-use
+        // 64:ff9b:1::/48 divonis konservatif tanpa discovery (lihat
+        // ipv4UnderAmbiguousLocalNat64).
+        val nat64 = ipv4Nat64Of(numeric, cachedNat64PrefixOrNull())
         if (nat64 != null) return isDangerousEmbeddedIpv4(nat64)
         val addr = runCatching { java.net.InetAddress.getByName(numeric) }.getOrNull()
         if (addr != null && (addr.isLoopbackAddress || addr.isAnyLocalAddress)) return true
@@ -7277,12 +7281,23 @@ internal fun sanitizeLoadedQueue(items: List<DownloadItem>): SanitizedLoadedQueu
  *  mengenal 0.0.0.0 persis — jadi keduanya diurai deterministik dari
  *  byte alamat, pola yang sama dengan gerbang literal #1636 (yang
  *  mengurai tertanamnya eksplisit via ipv4MappedOf). Asimetri literal
- *  vs hasil-resolve itu yang ditutup di sini.
+ *  vs hasil-resolve itu yang ditutup di sini. Ditambah (issue #2064):
+ *  IPv4 tertanam lewat prefiks NAT64 khusus-jaringan (PREF64 operator)
+ *  yang ditemukan discovery RFC 7050 — [nat64Prefix] adalah hasil
+ *  discovery itu (null = belum/tak ditemukan; blok local-use
+ *  64:ff9b:1::/48 tetap divonis konservatif tanpa discovery, lihat
+ *  ipv4UnderAmbiguousLocalNat64). Pemanggil di titik konek
+ *  (resolvePinnedAddresses) meneruskan hasil discoveredNat64Prefix();
+ *  pemanggil tes boleh meneruskan prefiks rakitan agar vonisnya
+ *  deterministik tanpa DNS.
  *  Link-local IPv6 (fe80::/10) SENGAJA lolos seperti LAN IPv4 — gerbang
  *  literal (isBlockedLiteralHost) juga membiarkannya — jadi
  *  isLinkLocalAddress bawaan (yang mencakup fe80::/10) tidak dipakai di
  *  sini. Murni agar bisa di-unit-test. */
-internal fun isDangerousResolvedAddress(addr: java.net.InetAddress): Boolean {
+internal fun isDangerousResolvedAddress(
+    addr: java.net.InetAddress,
+    nat64Prefix: Nat64Prefix? = null
+): Boolean {
     if (addr.isLoopbackAddress || addr.isAnyLocalAddress) return true
     val bytes = addr.address
     if (bytes.size == 4) {
@@ -7297,7 +7312,7 @@ internal fun isDangerousResolvedAddress(addr: java.net.InetAddress): Boolean {
         // IPv4 tertanam (mapped/compatible): vonis dengan aturan IPv4
         // yang sama — isDangerousEmbeddedIpv4 kini mengenal 0/8
         // (issue #2011), jadi baris berikut hanya penahan ganda.
-        val embedded = embeddedIpv4OfAddressBytes(bytes) ?: return false
+        val embedded = embeddedIpv4OfAddressBytes(bytes, nat64Prefix) ?: return false
         if (isDangerousEmbeddedIpv4(embedded)) return true
         return ((embedded ushr 24) and 0xFF) == 0
     }
@@ -7359,7 +7374,11 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
         }
         val addrs = runCatching { java.net.InetAddress.getAllByName(toResolve) }.getOrNull()
             ?: return false
-        if (addrs.any { isDangerousResolvedAddress(it) }) return true
+        // Prefiks NAT64 perangkat (issue #2064): discovery sekali per
+        // proses, hasilnya di-cache — di sini DNS sudah sukses, jadi
+        // satu lookup tambahan berbatas waktu tak menambah kelas biaya.
+        val nat64Prefix = discoveredNat64Prefix()
+        if (addrs.any { isDangerousResolvedAddress(it, nat64Prefix) }) return true
     }
     return false
 }
@@ -7414,7 +7433,11 @@ internal fun resolvePinnedAddresses(host: String): List<java.net.InetAddress>? {
     if (addrs.isEmpty()) {
         throw IOException("DNS returned no address — refusing to connect")
     }
-    if (addrs.any { isDangerousResolvedAddress(it) }) {
+    // Prefiks NAT64 perangkat (issue #2064): discovery sekali per
+    // proses, hasilnya di-cache; vonis embedding di bawah prefiks itu
+    // ikut menentukan penolakan di bawah.
+    val nat64Prefix = discoveredNat64Prefix()
+    if (addrs.any { isDangerousResolvedAddress(it, nat64Prefix) }) {
         throw IOException("Host resolves to loopback or link-local address — refusing to connect")
     }
     return addrs.toList()
@@ -7699,6 +7722,172 @@ internal fun ipv4CompatibleOf(ipv6: String): Int? {
     return (groups[6] shl 16) or groups[7]
 }
 
+/** Prefiks NAT64 (RFC 6052): byte awalan + panjangnya dalam bit.
+ *  Panjang yang sah hanya 32/40/48/56/64/96 — semuanya kelipatan byte,
+ *  jadi byte awalan = panjang/8 byte pertama alamat. Kelas biasa,
+ *  bukan data class: ByteArray tak punya equals isi, jadi kesetaraan
+ *  tak boleh diandalkan dari data class. */
+internal class Nat64Prefix(val prefixBytes: ByteArray, val prefixLength: Int)
+
+/** Panjang prefiks NAT64 yang sah (RFC 6052 pasal 2.2). */
+internal val NAT64_PREFIX_LENGTHS = listOf(32, 40, 48, 56, 64, 96)
+
+/** Dua IPv4 terkenal yang disintesis `ipv4only.arpa` (RFC 7050
+ *  pasal 2.2): 192.0.0.170 dan 192.0.2.1 — dari keduanya prefiks +
+ *  panjangnya bisa diturunkan tanpa tahu dulu panjangnya. */
+internal val NAT64_KNOWN_IPV4_A: Int = (192 shl 24) or 170
+internal val NAT64_KNOWN_IPV4_B: Int = (192 shl 24) or (2 shl 8) or 1
+
+/** IPv4 tertanam dalam alamat IPv6 16-byte di bawah prefiks NAT64
+ *  [prefix] (RFC 6052 pasal 2.2), sebagai Int 32-bit (network order);
+ *  null bila alamat tak cocok dengan prefiks itu. Letak IPv4 ditentukan
+ *  panjang prefiks: bit IPv4 mengisi berurutan sesudah prefiks,
+ *  melompati u-octet (bit 64-71, wajib 0) bila rentangnya melewatinya,
+ *  dan semua bit sesudah IPv4 (sufiks) wajib 0:
+ *  /32 jadi byte 4-7; /40 jadi byte 5,6,7,9; /48 jadi byte 6,7,9,10;
+ *  /56 jadi byte 7,9,10,11; /64 jadi byte 9-12; /96 jadi byte 12-15.
+ *  Murni, bekerja pada array byte mentah (issue #2064). */
+internal fun ipv4UnderNat64Prefix(bytes: ByteArray, prefix: Nat64Prefix): Int? {
+    if (bytes.size != 16) return null
+    val n = prefix.prefixLength / 8
+    if (prefix.prefixBytes.size != n) return null
+    for (i in 0 until n) {
+        if (bytes[i] != prefix.prefixBytes[i]) return null
+    }
+    fun v4(a: Int, b: Int, c: Int, d: Int): Int =
+        ((bytes[a].toInt() and 0xFF) shl 24) or
+            ((bytes[b].toInt() and 0xFF) shl 16) or
+            ((bytes[c].toInt() and 0xFF) shl 8) or
+            (bytes[d].toInt() and 0xFF)
+    fun sufiksNol(dari: Int): Boolean = (dari until 16).all { bytes[it] == 0.toByte() }
+    return when (prefix.prefixLength) {
+        32 -> if (sufiksNol(8)) v4(4, 5, 6, 7) else null
+        40 -> if (bytes[8] == 0.toByte() && sufiksNol(10)) v4(5, 6, 7, 9) else null
+        48 -> if (bytes[8] == 0.toByte() && sufiksNol(11)) v4(6, 7, 9, 10) else null
+        56 -> if (bytes[8] == 0.toByte() && sufiksNol(12)) v4(7, 9, 10, 11) else null
+        64 -> if (bytes[8] == 0.toByte() && sufiksNol(13)) v4(9, 10, 11, 12) else null
+        96 -> v4(12, 13, 14, 15)
+        else -> null
+    }
+}
+
+/** Turunkan prefiks NAT64 perangkat dari alamat-alamat hasil sintesis
+ *  `ipv4only.arpa` (RFC 7050): tiap alamat sintesis mengandung salah
+ *  satu dari dua IPv4 terkenal di atas. Tiap panjang kandidat
+ *  (32/40/48/56/64/96) dicoba: panjang itu benar hanya bila SEMUA
+ *  alamat mengekstrak ke salah satu IPv4 terkenal itu dan byte
+ *  prefiksnya sama di semua alamat — dan bila dua alamat tersedia,
+ *  keduanya harus terwakili (dua alamat yang mengekstrak ke nilai yang
+ *  sama tak membuktikan apa-apa selain satu alamat). Prefiks
+ *  dikembalikan hanya bila TEPAT SATU panjang yang cocok; nol atau
+ *  lebih dari satu = tak diketahui (null), bukan tebakan. Murni. */
+internal fun deriveNat64PrefixFromSynthesized(addresses: List<ByteArray>): Nat64Prefix? {
+    val v6 = ArrayList<ByteArray>()
+    for (addr in addresses) {
+        if (addr.size == 16 && v6.none { it.contentEquals(addr) }) v6.add(addr)
+    }
+    if (v6.isEmpty()) return null
+    var cocok: Nat64Prefix? = null
+    var jumlahCocok = 0
+    for (panjang in NAT64_PREFIX_LENGTHS) {
+        val n = panjang / 8
+        val kandidat = Nat64Prefix(v6[0].copyOf(n), panjang)
+        val tertanam = ArrayList<Int>()
+        var ok = true
+        for (addr in v6) {
+            val v4 = ipv4UnderNat64Prefix(addr, kandidat)
+            if (v4 == null || (v4 != NAT64_KNOWN_IPV4_A && v4 != NAT64_KNOWN_IPV4_B)) {
+                ok = false
+                break
+            }
+            tertanam.add(v4)
+        }
+        if (!ok) continue
+        if (v6.size >= 2 && tertanam.toSet().size < 2) continue
+        cocok = kandidat
+        jumlahCocok++
+    }
+    return if (jumlahCocok == 1) cocok else null
+}
+
+/** IPv4 tertanam di bawah blok local-use 64:ff9b:1::/48 (RFC 8215):
+ *  operator boleh memakai /96 (IPv4 di 32 bit terbawah) atau /48 itu
+ *  sendiri (IPv4 terbelah u-octet) — alamat saja tak bisa membedakan
+ *  keduanya. Karena itu vonisnya konservatif: bila salah satu tafsir
+ *  menghasilkan IPv4 berbahaya, kembalikan yang berbahaya itu; bila
+ *  keduanya aman, kembalikan tafsir /96 (deterministik). Null bila
+ *  alamat tak berada di blok itu. Hanya dipakai bila prefiks perangkat
+ *  TAK ditemukan — bila discovery membuktikan panjangnya, tafsir
+ *  terbukti itu yang dipakai dan fungsi ini tak dipanggil. Murni. */
+internal fun ipv4UnderAmbiguousLocalNat64(bytes: ByteArray): Int? {
+    if (bytes.size != 16) return null
+    if (!(bytes[0] == 0.toByte() && bytes[1] == 0x64.toByte() &&
+            bytes[2] == 0xFF.toByte() && bytes[3] == 0x9B.toByte() &&
+            bytes[4] == 0.toByte() && bytes[5] == 1.toByte())
+    ) return null
+    val sebagai96 = ((bytes[12].toInt() and 0xFF) shl 24) or
+        ((bytes[13].toInt() and 0xFF) shl 16) or
+        ((bytes[14].toInt() and 0xFF) shl 8) or
+        (bytes[15].toInt() and 0xFF)
+    val sebagai48 = ipv4UnderNat64Prefix(
+        bytes,
+        Nat64Prefix(
+            byteArrayOf(0, 0x64.toByte(), 0xFF.toByte(), 0x9B.toByte(), 0, 1),
+            48
+        )
+    )
+    if (sebagai48 != null && isDangerousEmbeddedIpv4(sebagai48)) return sebagai48
+    if (isDangerousEmbeddedIpv4(sebagai96)) return sebagai96
+    return sebagai96
+}
+
+/** Hasil discovery prefiks NAT64 perangkat (RFC 7050), sekali per
+ *  proses: null = tak ditemukan / tak ada DNS64 / lookup gagal.
+ *  Discovery-nya satu query AAAA `ipv4only.arpa` — resolver di jaringan
+ *  ber-DNS64 menjawab dengan AAAA sintesis yang mengandung 192.0.0.170
+ *  / 192.0.2.1, lalu deriveNat64PrefixFromSynthesized menurunkan
+ *  prefiks + panjangnya. Lookup jalan di thread daemon dengan batas 3
+ *  detik: gagal atau lambat TAK PERNAH menggagalkan unduhan — pemanggil
+ *  jatuh ke vonis well-known + konservatif 64:ff9b:1::/48. Sekali
+ *  dicoba, hasilnya (termasuk gagal) di-cache dan tak diulang selama
+ *  proses hidup. */
+@Volatile
+private var cachedDiscoveredNat64Prefix: Nat64Prefix? = null
+
+@Volatile
+private var nat64DiscoveryDone: Boolean = false
+
+private val nat64DiscoveryLock = Any()
+
+internal fun discoveredNat64Prefix(): Nat64Prefix? {
+    if (nat64DiscoveryDone) return cachedDiscoveredNat64Prefix
+    synchronized(nat64DiscoveryLock) {
+        if (nat64DiscoveryDone) return cachedDiscoveredNat64Prefix
+        var ditemukan: Nat64Prefix? = null
+        val pekerja = Thread({
+            ditemukan = runCatching {
+                val jawaban = java.net.InetAddress.getAllByName("ipv4only.arpa")
+                deriveNat64PrefixFromSynthesized(jawaban.map { it.address })
+            }.getOrNull()
+        }, "nat64-discovery")
+        pekerja.isDaemon = true
+        pekerja.start()
+        // Batas waktu: DNS lambat menahan jalur unduh paling lama 3
+        // detik, sekali per proses. Bila pekerja belum selesai saat
+        // batas habis, hasilnya tetap null untuk panggilan ini.
+        runCatching { pekerja.join(3000) }
+        cachedDiscoveredNat64Prefix = ditemukan
+        nat64DiscoveryDone = true
+        return cachedDiscoveredNat64Prefix
+    }
+}
+
+/** Prefiks yang SUDAH ditemukan, tanpa memicu discovery: untuk gerbang
+ *  literal yang bisa dipanggil dari thread UI — lookup DNS tak boleh
+ *  dipicu dari sana. Null bila discovery belum pernah jalan. */
+internal fun cachedNat64PrefixOrNull(): Nat64Prefix? =
+    if (nat64DiscoveryDone) cachedDiscoveredNat64Prefix else null
+
 /** IPv4 tertanam dalam literal IPv6 bentuk NAT64 well-known
  *  (64:ff9b::a.b.c.d, RFC 6052), sebagai Int 32-bit (network order);
  *  null bila bukan bentuk itu. Prefiks 96-bit = 0064 ff9b 0000 0000
@@ -7706,12 +7895,36 @@ internal fun ipv4CompatibleOf(ipv6: String): Int? {
  *  (64:ff9b::7f00:1) dan dotted (64:ff9b::127.0.0.1) sama-sama diurai
  *  deterministik lewat expandIpv6Groups — jangan bertumpu pada
  *  InetAddress.isLoopbackAddress yang tak dijamin mengenali alamat
- *  NAT64 sebagai loopback (issue #2040). Murni. */
-internal fun ipv4Nat64Of(ipv6: String): Int? {
+ *  NAT64 sebagai loopback (issue #2040). Ditambah (issue #2064):
+ *  [nat64Prefix] yang ditemukan discovery RFC 7050 ikut dikenali
+ *  (semua panjang /32-/96), dan blok local-use 64:ff9b:1::/48 divonis
+ *  konservatif tanpa discovery (lihat ipv4UnderAmbiguousLocalNat64).
+ *  Murni. */
+internal fun ipv4Nat64Of(ipv6: String, nat64Prefix: Nat64Prefix? = null): Int? {
     val groups = expandIpv6Groups(ipv6) ?: return null
-    if (groups[0] != 0x0064 || groups[1] != 0xFF9B) return null
-    if (!groups.subList(2, 6).all { it == 0 }) return null
-    return (groups[6] shl 16) or groups[7]
+    val bytes = ByteArray(16)
+    for (i in 0 until 8) {
+        bytes[i * 2] = (groups[i] ushr 8).toByte()
+        bytes[i * 2 + 1] = groups[i].toByte()
+    }
+    // Well-known (perilaku lama, #2040): 00 64 ff 9b + 8 byte nol.
+    if (bytes[0] == 0.toByte() && bytes[1] == 0x64.toByte() &&
+        bytes[2] == 0xFF.toByte() && bytes[3] == 0x9B.toByte() &&
+        (4 until 12).all { bytes[it] == 0.toByte() }
+    ) {
+        return ((bytes[12].toInt() and 0xFF) shl 24) or
+            ((bytes[13].toInt() and 0xFF) shl 16) or
+            ((bytes[14].toInt() and 0xFF) shl 8) or
+            (bytes[15].toInt() and 0xFF)
+    }
+    // Prefiks perangkat yang ditemukan (issue #2064): bila cocok,
+    // tafsirnya deterministik — pakai itu, bukan tebakan.
+    if (nat64Prefix != null) {
+        ipv4UnderNat64Prefix(bytes, nat64Prefix)?.let { return it }
+    }
+    // Blok local-use 64:ff9b:1::/48 (RFC 8215): konservatif.
+    ipv4UnderAmbiguousLocalNat64(bytes)?.let { return it }
+    return null
 }
 
 /** IPv4 tertanam dalam alamat IPv6 16-byte bentuk mapped
@@ -7724,9 +7937,10 @@ internal fun ipv4Nat64Of(ipv6: String): Int? {
  *  bisa beragam. Mapped = 80 bit nol + 0xFFFF; compatible = 96 bit
  *  nol; NAT64 = 00 64 ff 9b + 64 bit nol (::1/:: sudah ditangkap
  *  isLoopbackAddress/isAnyLocalAddress sebelum pemanggil sampai ke
- *  sini). Prefiks NAT64 khusus-jaringan (PREF64 dari RA/DNS64) tak
- *  bisa dikenali dari alamatnya saja — di luar cakupan. Murni. */
-internal fun embeddedIpv4OfAddressBytes(bytes: ByteArray): Int? {
+ *  sini). Ditambah (issue #2064): [nat64Prefix] dari discovery RFC 7050
+ *  ikut dikenali (semua panjang /32-/96), dan blok local-use
+ *  64:ff9b:1::/48 divonis konservatif tanpa discovery. Murni. */
+internal fun embeddedIpv4OfAddressBytes(bytes: ByteArray, nat64Prefix: Nat64Prefix? = null): Int? {
     if (bytes.size != 16) return null
     val tail = ((bytes[12].toInt() and 0xFF) shl 24) or
         ((bytes[13].toInt() and 0xFF) shl 16) or
@@ -7739,6 +7953,14 @@ internal fun embeddedIpv4OfAddressBytes(bytes: ByteArray): Int? {
         bytes[2] == 0xFF.toByte() && bytes[3] == 0x9B.toByte() &&
         (4 until 12).all { bytes[it] == 0.toByte() }
     ) return tail
+    // Prefiks NAT64 perangkat yang ditemukan via RFC 7050 (issue
+    // #2064): bila cocok, tafsirnya deterministik — pakai itu.
+    if (nat64Prefix != null) {
+        ipv4UnderNat64Prefix(bytes, nat64Prefix)?.let { return it }
+    }
+    // Blok local-use 64:ff9b:1::/48 (RFC 8215): tanpa discovery, kedua
+    // tafsir panjangnya mungkin — vonis konservatif (lihat helper).
+    ipv4UnderAmbiguousLocalNat64(bytes)?.let { return it }
     for (i in 0 until 10) {
         if (bytes[i] != 0.toByte()) return null
     }
