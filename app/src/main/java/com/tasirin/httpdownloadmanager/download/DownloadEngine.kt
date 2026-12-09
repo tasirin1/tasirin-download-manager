@@ -95,6 +95,12 @@ class DownloadEngine(appContext: Context) {
     // memvonis scope dengan kebijakan yang sama seperti put().
     private val cookieOrigins = ConcurrentHashMap<String, String>()
 
+    // Skema pasang tiap cookie (issue #2028): true bila terakhir
+    // dipasang lewat https — dipakai gerbang turun-skema #1924 di
+    // sisi kirim (cookie yang dipasang lewat https tak boleh turun ke
+    // http polos). Kunci sama dengan cookieOrigins (nama+domain).
+    private val cookieSetHttps = ConcurrentHashMap<String, Boolean>()
+
     // Kebijakan ber-scope (issue #1956), BUKAN CookiePolicy.ACCEPT_ALL:
     // put() bawaan java.net.CookieManager tidak memeriksa Domain sama
     // sekali sebelum shouldAccept, jadi ACCEPT_ALL membiarkan server mana
@@ -115,9 +121,56 @@ class DownloadEngine(appContext: Context) {
         // ditanam host lain. Hanya cookie yang lolos kebijakan yang
         // dicatat: yang ditolak tak pernah masuk store, jadi asalnya
         // tak boleh menimpa entri sah berkunci sama.
+        // URI literal IP DIBUANG (issue #2028): koneksi engine dibuka
+        // ke URL literal hasil pinning, jadi put() platform selalu
+        // menerima URI ber-host IP literal — handler tak bisa
+        // membedakan stand-in pin (a-contoh.com) dari host literal
+        // asli. Menyimpan di bawah IP berarti cookie sesi host-only
+        // terkunci ke IP itu lalu terkirim ke host LAIN yang berbagi
+        // IP yang sama, dan kebijakan Domain dinilai terhadap IP
+        // (Domain= sah dibuang diam-diam). Panen Set-Cookie yang sah
+        // dilakukan eksplisit di openAuthenticatedConnection lewat
+        // storeResponseCookies (hostname asal dikenal di sana).
         override fun put(uri: URI?, responseHeaders: Map<String, List<String>>) {
-            recordCookieOrigins(uri?.host, responseHeaders)
+            val host = uri?.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+            if (host.isEmpty() || isIpLiteral(host)) return
+            recordCookieOrigins(host, responseHeaders, uri?.scheme)
             super.put(uri, responseHeaders)
+        }
+
+        // Kirim ter-scope (issue #2028): get() bawaan mengirim cookie
+        // store yang domain-nya cocok dengan URI — untuk koneksi
+        // ter-pin URI itu ber-host IP literal, jadi cookie sesi
+        // a-contoh.com terkirim ke evil.com yang berbagi IP yang sama
+        // (termasuk lewat http polos), melewati gerbang #2000/#1924
+        // yang hanya menutup header manual. URI literal IP selalu
+        // kosong: pengiriman jar untuk koneksi ter-pin dilakukan
+        // eksplisit di applyAuthHeaders lewat jarCookieValuesFor
+        // (hostname asal + skema + path dinilai di sana). URI
+        // hostname (koneksi tak ter-pin) tetap memakai store, dengan
+        // saringan turun-skema #1924: cookie yang dipasang lewat
+        // https tak boleh turun ke http.
+        override fun get(uri: URI?, requestHeaders: Map<String, List<String>>): Map<String, List<String>> {
+            val host = uri?.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+            if (host.isEmpty() || isIpLiteral(host)) return emptyMap()
+            val scheme = uri?.scheme.orEmpty()
+            val out = super.get(uri, requestHeaders)
+            if (!scheme.equals("http", ignoreCase = true)) return out
+            val httpsNames = httpsSetCookieNamesFor(host, cookieSetHttps)
+            if (httpsNames.isEmpty()) return out
+            val filtered = HashMap<String, List<String>>()
+            for ((key, values) in out) {
+                if (key.equals("Cookie", ignoreCase = true) ||
+                    key.equals("Cookie2", ignoreCase = true)
+                ) {
+                    val kept = values.map { stripHttpsSetCookies(it, httpsNames) }
+                        .filter { it.isNotEmpty() }
+                    if (kept.isNotEmpty()) filtered[key] = kept
+                } else {
+                    filtered[key] = values
+                }
+            }
+            return filtered
         }
     }.also {
         // Jangan menimpa CookieHandler global bila sudah dipegang pihak lain
@@ -1308,7 +1361,7 @@ class DownloadEngine(appContext: Context) {
                         "Basic auth requires HTTPS — refusing credentials over plain http"
                     )
                 }
-                applyAuthHeaders(conn, username, password, headers, isBasicAuthAllowed(current))
+                applyAuthHeaders(conn, username, password, headers, isBasicAuthAllowed(current), current)
             }
             // Header Range resume wajib di-set SEBELUM connect/responseCode:
             // setRequestProperty setelah konek melempar IllegalStateException
@@ -1327,6 +1380,12 @@ class DownloadEngine(appContext: Context) {
                 conn.disconnect()
                 throw e
             }
+            // Panen Set-Cookie hop ini di bawah hostname asal (issue
+            // #2028): handler global hanya melihat URI literal pin,
+            // jadi tanpa panen eksplisit di sini cookie sesi tak pernah
+            // tercatat ber-scope hostname. Best-effort — gagal panen
+            // tak boleh menggagalkan hop yang sudah tersambung.
+            runCatching { storeResponseCookies(current, conn.headerFields) }
             // Hanya redirect asli yang diikuti: 304 (Not Modified) serta
             // 305/306 (proxy/unused) bukan redirect dan tidak punya Location.
             if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) return conn
@@ -5243,7 +5302,8 @@ class DownloadEngine(appContext: Context) {
         username: String,
         password: String,
         headers: String,
-        allowBasicAuth: Boolean
+        allowBasicAuth: Boolean,
+        requestUrl: String
     ) {
         if (username.isNotEmpty() && allowBasicAuth) {
             val raw = "$username:$password"
@@ -5263,24 +5323,38 @@ class DownloadEngine(appContext: Context) {
         // pola #238) — baris pertama kini memuat semuanya. Hanya
         // bila handler default memang jar milik engine; gagal apa
         // pun (URI tak ter-parse, jar kosong) → manual apa adanya,
-        // jangan pernah buang cookie manual. Koneksi tanpa Cookie
-        // manual tak berubah (jar terkirim sendiri seperti semula).
-        // Residu: baris kedua (jar saja) tetap dikirim platform —
-        // server last-only tetap hanya melihat jar; menghilangkannya
-        // butuh cookie manual dimasukkan ke jar (desain, butuh
-        // keputusan pemilik).
+        // jangan pernah buang cookie manual. Tanpa Cookie manual,
+        // jar ditempel eksplisit sesudah loop (di bawah) — dulu jar
+        // terkirim otomatis oleh platform, kini get() kosong untuk
+        // URI literal sehingga tanpa tempelan ini unduhan sesi tanpa
+        // Cookie manual kehilangan cookie jar-nya.
+        // Residu #1957 (baris kedua jar saja dari platform) kini
+        // tertutup untuk koneksi ter-pin: get() mengembalikan kosong
+        // untuk URI literal, jadi satu-satunya baris Cookie adalah
+        // yang ditempel eksplisit di sini.
+        // (issue #2028): sumber jar BUKAN lagi cookieManager.get
+        // atas conn.url — URL itu literal IP hasil pinning dan
+        // get() kini mengembalikan kosong untuknya. Jar dibaca
+        // lewat jarCookieValuesFor(requestUrl): hostname ASAL yang
+        // dinilai (domain + path + skema), jadi cookie sesi
+        // a-contoh.com tak pernah ikut ke host lain berbagi IP.
+        var jarOnlyCookie: String? = null
         val mergedCookie: String? = runCatching {
             if (java.net.CookieHandler.getDefault() !== cookieManager) null
             else {
                 val manual = SocialMediaExtractor.extractCookieValue(headers)
-                    ?: return@runCatching null
-                val uri = conn.url.toURI()
-                val jarMap = cookieManager.get(uri, emptyMap())
-                val jarValues = jarMap["Cookie"].orEmpty() + jarMap["Cookie2"].orEmpty()
+                val jarValues = jarCookieValuesFor(requestUrl)
+                jarOnlyCookie = jarValues.firstOrNull()
+                if (manual == null) return@runCatching null
                 SocialMediaExtractor.mergeJarCookiesIntoManual(manual, jarValues)
             }
         }.getOrNull()
         // Loop tanpa split() — hindari alokasi List<String> per request.
+        // (issue #2028): catat apakah baris Cookie benar-benar
+        // terpasang — bila Cookie manual dibuang gerbang #2000/CRLF,
+        // jar tetap harus ditempel eksplisit sesudah loop (bukan
+        // hanya bila tak ada Cookie manual sama sekali).
+        var cookieHeaderSet = false
         var start = 0
         while (start <= headers.length) {
             val nl = headers.indexOf('\n', start)
@@ -5317,6 +5391,7 @@ class DownloadEngine(appContext: Context) {
                                     mergedCookie != null &&
                                     isSafeCustomHeader(key, mergedCookie)
                                 ) mergedCookie else value
+                            if (key.equals("Cookie", ignoreCase = true)) cookieHeaderSet = true
                             conn.setRequestProperty(key, effectiveValue)
                         } else {
                             App.logEvent("HEADER: custom header dropped, CR/LF in name/value")
@@ -5332,6 +5407,19 @@ class DownloadEngine(appContext: Context) {
             }
             if (nl < 0) break
             start = nl + 1
+        }
+        // (issue #2028): tanpa baris Cookie terpasang, jar tetap
+        // harus terkirim (sesi antar-segmen/probe) — dulu otomatis
+        // via platform, kini ditempel eksplisit di sini, ter-scope
+        // hostname asal + skema (turun https->http sudah disaring
+        // di jarCookieValuesFor). Bila baris Cookie manual terpasang,
+        // nilainya sudah gabungan manual+jar di atas. Lolos validasi
+        // CRLF seperti header lain.
+        val jarOnly = jarOnlyCookie
+        if (!cookieHeaderSet && jarOnly != null &&
+            isSafeCustomHeader("Cookie", jarOnly)
+        ) {
+            conn.setRequestProperty("Cookie", jarOnly)
         }
     }
 
@@ -5736,25 +5824,78 @@ class DownloadEngine(appContext: Context) {
      *  identitas scope-nya, dan pencatatan yang digerbang kebijakan
      *  membuat host asing tak bisa menimpa asal entri yang tak bisa
      *  ia tanam. Header dicari case-insensitive seperti put() bawaan;
-     *  baris malformed dilewati, bukan menggagalkan put(). */
-    private fun recordCookieOrigins(host: String?, responseHeaders: Map<String, List<String>>) {
+     *  baris malformed dilewati, bukan menggagalkan put().
+     *  Mengembalikan cookie yang lolos (issue #2028): domain
+     *  dinormalisasi (host-only -> host peminta, tanpa titik tepi)
+     *  dan path default "/" — dipakai panen literal-IP yang menulis
+     *  langsung ke store (put() platform menolak URI literal).
+     *  [scheme] dicatat per kunci ke cookieSetHttps untuk gerbang
+     *  turun-skema #1924 di sisi kirim. */
+    private fun recordCookieOrigins(
+        host: String?,
+        responseHeaders: Map<String, List<String>>,
+        scheme: String? = null
+    ): List<HttpCookie> {
         val origin = host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
-        if (origin.isEmpty()) return
-        for ((key, values) in responseHeaders) {
-            if (key == null) continue
-            if (!key.equals("Set-Cookie", ignoreCase = true) &&
-                !key.equals("Set-Cookie2", ignoreCase = true)
-            ) continue
-            for (raw in values) {
-                runCatching { HttpCookie.parse(raw) }.getOrNull()?.forEach { cookie ->
-                    // Tanpa Domain: put() bawaan mengisi default host
-                    // peminta — asal itulah domain efektifnya.
-                    val domain = cookie.domain?.trim().orEmpty().ifEmpty { origin }
-                    if (!SocialMediaExtractor.isDownloadCookieDomainAcceptable(origin, cookie.domain)) return@forEach
-                    cookieOrigins[cookieOriginKey(cookie.name, domain)] = origin
-                }
+        if (origin.isEmpty()) return emptyList()
+        val accepted = acceptedResponseCookies(origin, responseHeaders)
+        for (cookie in accepted) {
+            val key = cookieOriginKey(cookie.name, cookie.domain.orEmpty())
+            cookieOrigins[key] = origin
+            if (scheme != null) {
+                cookieSetHttps[key] = scheme.equals("https", ignoreCase = true)
             }
         }
+        return accepted
+    }
+
+    /** Panen `Set-Cookie` jawaban di bawah hostname asal (issue
+     *  #2028): satu-satunya tempat yang mengenal BERSAMAAN hostname
+     *  asal hop ini dan header jawabannya — handler global hanya
+     *  menerima URI literal hasil pinning. Tanpa ini cookie `Domain=`
+     *  sah dinilai terhadap IP literal lalu dibuang diam-diam, dan
+     *  cookie host-only tersimpan di bawah IP lalu bocor ke host lain
+     *  berbagi IP. Hostname asal: put() platform seperti biasa
+     *  (kebijakan scope + simpan di bawah hostname). Literal IP
+     *  adalah identitas asal itu sendiri (bukan pin — URL yang
+     *  diketik pengguna memang ber-host IP), jadi cookie yang lolos
+     *  ditulis langsung ke store; put() platform tetap menolak URI
+     *  literal karena tak bisa membedakan keduanya. Best-effort:
+     *  gagal panen tak boleh menggagalkan unduhan (pemanggil
+     *  membungkus runCatching). */
+    private fun storeResponseCookies(requestUrl: String, responseHeaders: Map<String, List<String>>) {
+        val uri = runCatching { URI(requestUrl) }.getOrNull() ?: return
+        val host = uri.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+        if (host.isEmpty()) return
+        if (isIpLiteral(host)) {
+            val accepted = recordCookieOrigins(host, responseHeaders, uri.scheme)
+            for (cookie in accepted) {
+                runCatching { cookieManager.cookieStore.add(uri, cookie) }
+            }
+            return
+        }
+        runCatching { cookieManager.put(uri, responseHeaders) }
+    }
+
+    /** Nilai `Cookie` jar untuk URL asal [requestUrl] (issue #2028):
+     *  dibaca langsung dari store lalu disaring kebijakan kirim
+     *  milik sendiri (domain + path + kedaluwarsa + turun-skema) —
+     *  BUKAN lewat `cookieManager.get(conn.url)` yang ber-URI
+     *  literal IP dan (sejak perbaikan ini) selalu kosong di sana.
+     *  Hostname asal + skema + path diambil dari URL asal, bukan
+     *  dari koneksi ter-pin. */
+    private fun jarCookieValuesFor(requestUrl: String): List<String> {
+        val uri = runCatching { URI(requestUrl) }.getOrNull() ?: return emptyList()
+        val host = uri.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
+        if (host.isEmpty()) return emptyList()
+        val header = jarCookieHeaderFor(
+            cookieManager.cookieStore.cookies,
+            host,
+            uri.scheme.orEmpty(),
+            uri.path.orEmpty().ifEmpty { "/" },
+            cookieSetHttps
+        )
+        return if (header.isEmpty()) emptyList() else listOf(header)
     }
 
     /** Simpan cookie ke SharedPreferences agar persist antar restart. */
@@ -6403,6 +6544,117 @@ internal fun isStoredSessionCookie(hasMaxAge: Boolean, storedMaxAge: Long): Bool
 internal fun cookieOriginKey(name: String, domain: String): String =
     name + "\u0000" + domain.trim().lowercase(Locale.ROOT).trimStart('.').trimEnd('.')
 
+/** Parse + vonis `Set-Cookie`/`Set-Cookie2` atas host peminta
+ *  (issue #2028): hanya cookie yang lolos kebijakan ber-scope #1956
+ *  yang dikembalikan, dengan domain dinormalisasi (host-only ->
+ *  host peminta; tanpa titik tepi — bentuk yang sama dengan
+ *  [cookieOriginKey]) dan path default "/" bila tak disebut.
+ *  Baris malformed dilewati, bukan menggagalkan panen. Murni agar
+ *  bisa di-unit-test. */
+internal fun acceptedResponseCookies(
+    requestHost: String,
+    responseHeaders: Map<String, List<String>>
+): List<HttpCookie> {
+    val origin = requestHost.trim().lowercase(Locale.ROOT).trimEnd('.')
+    if (origin.isEmpty()) return emptyList()
+    val accepted = ArrayList<HttpCookie>()
+    for ((key, values) in responseHeaders) {
+        if (key == null) continue
+        if (!key.equals("Set-Cookie", ignoreCase = true) &&
+            !key.equals("Set-Cookie2", ignoreCase = true)
+        ) continue
+        for (raw in values) {
+            runCatching { HttpCookie.parse(raw) }.getOrNull()?.forEach { cookie ->
+                // Tanpa Domain: domain efektif adalah host peminta.
+                val domain = cookie.domain?.trim().orEmpty().ifEmpty { origin }
+                    .trimStart('.').trimEnd('.')
+                if (!SocialMediaExtractor.isDownloadCookieDomainAcceptable(origin, cookie.domain)) return@forEach
+                cookie.domain = domain
+                if (cookie.path.isNullOrEmpty()) cookie.path = "/"
+                accepted += cookie
+            }
+        }
+    }
+    return accepted
+}
+
+/** Nilai header `Cookie` dari store untuk target [targetHost]
+ *  (issue #2028): saringan kirim milik sendiri, bukan perilaku
+ *  `CookieManager.get` platform atas URI literal — domain dinilai
+ *  kebijakan scope #1956 terhadap host ASAL (bukan IP pin), path
+ *  harus prefiks path target, kedaluwarsa dibuang, dan cookie yang
+ *  dipasang lewat https tak boleh turun ke http (aturan #1924,
+ *  lewat peta [httpsSet] berkunci [cookieOriginKey]). Cookie
+ *  ber-domain IP literal hanya cocok dengan target IP yang sama
+ *  persis — tak pernah dengan hostname lain, walau berbagi IP.
+ *  Murni agar bisa di-unit-test. */
+internal fun jarCookieHeaderFor(
+    cookies: List<HttpCookie>,
+    targetHost: String,
+    targetScheme: String,
+    targetPath: String,
+    httpsSet: Map<String, Boolean>
+): String {
+    val host = targetHost.trim().lowercase(Locale.ROOT).trimEnd('.')
+    if (host.isEmpty()) return ""
+    val path = targetPath.ifEmpty { "/" }
+    val downgrade = targetScheme.equals("http", ignoreCase = true)
+    val parts = ArrayList<String>()
+    for (cookie in cookies) {
+        if (cookie.hasExpired()) continue
+        val domain = cookie.domain?.trim().orEmpty().trimStart('.').trimEnd('.')
+        if (domain.isEmpty()) continue
+        if (!SocialMediaExtractor.isDownloadCookieDomainAcceptable(host, domain)) continue
+        val cookiePath = cookie.path.orEmpty().ifEmpty { "/" }
+        if (!path.startsWith(cookiePath)) continue
+        if (downgrade && httpsSet[cookieOriginKey(cookie.name, domain)] == true) continue
+        parts += cookie.name + "=" + cookie.value
+    }
+    return parts.joinToString("; ")
+}
+
+/** Buang pasangan cookie yang namanya ada di [httpsSetNames] dari
+ *  satu nilai header `Cookie` ("nama=nilai; nama2=nilai2", issue
+ *  #2028 — saringan turun-skema #1924 untuk `get()`). Pasangan
+ *  malformed (tanpa '=') dipertahankan apa adanya, bukan dibuang.
+ *  Murni agar bisa di-unit-test. */
+internal fun stripHttpsSetCookies(headerValue: String, httpsSetNames: Set<String>): String {
+    if (httpsSetNames.isEmpty()) return headerValue
+    val kept = ArrayList<String>()
+    for (pair in headerValue.split(';')) {
+        val trimmed = pair.trim()
+        if (trimmed.isEmpty()) continue
+        val name = trimmed.substringBefore('=').trim()
+        if (name.isNotEmpty() && name in httpsSetNames) continue
+        kept += trimmed
+    }
+    return kept.joinToString("; ")
+}
+
+/** Nama cookie yang tercatat dipasang lewat https dan scope-nya
+ *  mencakup [host] (issue #2028): kunci peta [httpsSet] adalah
+ *  `nama + \u0000 + domain`, jadi nama hanya diambil bila
+ *  domain-nya lolos kebijakan scope terhadap host ini — nama yang
+ *  sama di domain lain tak boleh menular. Murni agar bisa
+ *  di-unit-test. */
+internal fun httpsSetCookieNamesFor(host: String, httpsSet: Map<String, Boolean>): Set<String> {
+    val target = host.trim().lowercase(Locale.ROOT).trimEnd('.')
+    if (target.isEmpty()) return emptySet()
+    val names = HashSet<String>()
+    for ((key, isHttps) in httpsSet) {
+        if (!isHttps) continue
+        val sep = key.indexOf('\u0000')
+        if (sep < 0) continue
+        val name = key.substring(0, sep)
+        val domain = key.substring(sep + 1)
+        if (name.isEmpty() || domain.isEmpty()) continue
+        if (SocialMediaExtractor.isDownloadCookieDomainAcceptable(target, domain)) {
+            names += name
+        }
+    }
+    return names
+}
+
 /** Entri cookie tersimpan boleh dimuat (issue #2026): asal pemasang
  *  harus ada DAN domain-nya lolos kebijakan ber-scope #1956 terhadap
  *  asal itu — aturan yang sama seperti put(). Entri warisan tanpa asal
@@ -6413,6 +6665,15 @@ internal fun cookieOriginKey(name: String, domain: String): String =
 internal fun isStoredCookieOriginAcceptable(origin: String?, domain: String): Boolean {
     val host = origin?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
     if (host.isEmpty()) return false
+    // Asal IP literal tak bisa dibuktikan (issue #2028): blob
+    // pra-perbaikan menyimpan cookie host-only di bawah IP pin
+    // (a-contoh.com tercatat ber-asal 1.2.3.4), tak bisa dibedakan
+    // dari cookie sah host yang memang ber-IP itu — gagal-tertutup
+    // (dibuang). Cookie host literal-IP tetap hidup di memori selama
+    // proses berjalan (panen menyimpannya di bawah IP itu sebagai
+    // identitas asal); hanya ketahanan lintas-restart yang hilang
+    // dan sesi perlu login ulang sekali.
+    if (isIpLiteral(host)) return false
     return SocialMediaExtractor.isDownloadCookieDomainAcceptable(host, domain)
 }
 
