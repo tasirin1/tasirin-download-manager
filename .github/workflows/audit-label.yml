@@ -49,13 +49,24 @@ jobs:
             fi
             DAFTAR="[${DAFTAR}]"
           else
-            # Sapuan harian: batas 200 sejajar operations-per-run stale —
-            # antrean terbuka repo ini puluhan issue, jadi tak ada yang
-            # terlewat diam-diam; bila antrean tumbuh melewati batas,
-            # sapuan berikutnya tetap memproses sisanya sesudah yang
-            # terlama tertutup/dilabeli.
-            if ! DAFTAR=$(gh issue list --state open --limit 200 -R "$REPO" --json number,title,body,labels); then
+            # Sapuan harian: paginasi penuh (issue #2023) — `gh issue
+            # list` tak punya --paginate/--page (gh 2.102.0), dan batas
+            # 200 lama hanya melihat 200 issue TERBARU (sort default API:
+            # created desc), jadi issue audit tertua tak pernah tersapu
+            # bila antrean >200; klaim lama "sapuan berikutnya memproses
+            # sisanya" salah arah karena potongannya selalu dari ujung
+            # yang sama. Kini `gh api --paginate` membaca SEMUA halaman
+            # (100 per halaman) sampai habis; endpoint issues juga
+            # mengembalikan pull request, jadi disaring
+            # (.pull_request == null) dan diproyeksikan ke bentuk yang
+            # sama dengan `gh issue list --json` agar filter jq di bawah
+            # tak berubah.
+            if ! MENTAH=$(gh api --paginate "repos/$REPO/issues?state=open&per_page=100"); then
               echo "::error::Gagal membaca daftar issue terbuka - pelabelan audit dibatalkan."
+              exit 1
+            fi
+            if ! DAFTAR=$(printf '%s' "$MENTAH" | jq -s '[.[][] | select(.pull_request == null) | {number, title, body, labels}]'); then
+              echo "::error::Gagal menggabung daftar issue terbuka - pelabelan audit dibatalkan."
               exit 1
             fi
           fi
