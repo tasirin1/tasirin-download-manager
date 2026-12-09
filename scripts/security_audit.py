@@ -170,17 +170,25 @@ RULES = [
     # tak ada awalan + isi yang bersambung. Aturan ini menangkap
     # bentuk itu: literal berawalan rahasia yang dikenal,
     # disambung `+` ke literal lanjutan berisi >=10 karakter.
-    # Batas 10 menjaga idiom sah tetap bersih: `"npm_" + name`
-    # (sambung ke pengenal, bukan literal) dan belahan pendek
-    # (`"ghp_" + "abc"`). Residu yang diakui: belahan ke literal
-    # pendek berantai dan bentuk ulang (`"B" * 36` — idiom yang
-    # dipakai self-test ini sendiri agar lolos Push Protection)
-    # tetap buta; backstop-nya gitleaks.
+    # Bentuk bersebelahan tanpa `+` (issue #2049) — `"ghp_"
+    # "AAA…"` — adalah konkatenasi implisit yang sah di Python
+    # (dan C), jadi pemisah `+` kini opsional: dua literal yang
+    # berdampingan (spasi saja, bahkan tanpa spasi) ikut
+    # tertangkap. Batas 10 menjaga idiom sah tetap bersih:
+    # `"npm_" + name` (sambung ke pengenal, bukan literal) dan
+    # belahan pendek (`"ghp_" + "abc"`, `"ghp_" "abc"`); pemisah
+    # koma (dua argumen fungsi) tetap bersih karena koma bukan
+    # pemisah yang diizinkan. Residu yang diakui: belahan ke
+    # literal pendek berantai, bentuk ulang (`"B" * 36` — idiom
+    # yang dipakai self-test ini sendiri agar lolos Push
+    # Protection), dan belahan yang terbungkus ke baris berikut
+    # (aturan ini dicocokkan per baris) tetap buta;
+    # backstop-nya gitleaks.
     Rule(
         "secret_split_literal",
         "error",
         "Possible secret committed as split string literals",
-        r"""["'][^"'\n]{0,16}(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_)[^"'\n]*["']\s*\+\s*["'][^"'\n]{10,}["']""",
+        r"""["'][^"'\n]{0,16}(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_)[^"'\n]*["']\s*\+?\s*["'][^"'\n]{10,}["']""",
         frozenset({"text"}),
     ),
     Rule(
@@ -2635,6 +2643,10 @@ def run_self_test() -> int:
                 "whsec_" + "A" * 32,  # audit-ignore: secret_stripe_webhook
                 "xoxe-" + "1" * 20,  # audit-ignore: secret_slack_token
                 '"ghp_" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"',  # audit-ignore: secret_split_literal
+                # Literal terbelah bersebelahan tanpa `+`
+                # (issue #2049): konkatenasi implisit Python yang
+                # sah — dulu lolos total (probe audit 0 temuan).
+                '"ghp_" "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"',  # audit-ignore: secret_split_literal
             ],
             # Cakupan ekstensi baru (#847): token di berkas .env dan di
             # berkas tanpa ekstensi wajib tertangkap aturan secret.
@@ -2665,6 +2677,11 @@ def run_self_test() -> int:
                 "xoxe-abc",
                 '"ghp_" + "abc"',
                 '"TOKEN=ghp_" + "short"',
+                # Positif palsu belahan bersebelahan (issue
+                # #2049): lanjutan pendek (<10 karakter) wajib
+                # bersih, sama seperti bentuk `+` di atas.
+                '"ghp_" "abc"',
+                '"TOKEN=ghp_" "short"',
             ],
             "extra.kt": [
                 'webView.addJavascriptInterface(bridge, "x")',
@@ -3290,7 +3307,9 @@ def run_self_test() -> int:
     # token Telegram baris 10, whsec_ baris 11, xoxe- baris 12
     # (lewat secret_slack_token yang diperluas), literal terbelah
     # baris 13. Himpunan eksak: baris lama xoxb- (4) wajib tetap
-    # menembak aturan Slack yang sama.
+    # menembak aturan Slack yang sama. Perluasan (issue #2049):
+    # literal terbelah bersebelahan tanpa `+` baris 14 wajib
+    # menembak aturan belah yang sama.
     secret_1985_hit = (
         {int(item["line"]) for item in findings
          if item["rule_id"] == "secret_telegram_token" and item["path"] == "extra.txt"} == {10}
@@ -3299,7 +3318,7 @@ def run_self_test() -> int:
         and {int(item["line"]) for item in findings
          if item["rule_id"] == "secret_slack_token" and item["path"] == "extra.txt"} == {4, 12}
         and {int(item["line"]) for item in findings
-         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra.txt"} == {13}
+         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra.txt"} == {13, 14}
     )
     # Ke-13 aturan yang sebelumnya tanpa sampel (#427) wajib menembak,
     # ditambah 3 aturan rahasia baru (#847).
