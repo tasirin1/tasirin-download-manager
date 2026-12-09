@@ -148,9 +148,15 @@ class MoveRenameContentUriOwnershipTest {
     }
 
     @Test
-    fun `move tetap memakai penjaga filePath yang sama seperti sebelumnya`() {
+    fun `move membaca filePath tanpa mengikuti symlink di kedua situs baca`() {
         val body = bodyOf(fileSaverStripped(), "fun move(")
         assertTrue("move harus tetap menjaga sumber filePath", body.contains("isPublishedFileAllowed(File(it), knownDirs)"))
-        assertEquals("move harus membuka stream filePath yang terjaga di kedua situs baca", 2, countOccurrences(body, "File(srcFilePath).inputStream()"))
+        // (issue #1953): validasi meng-kanonikkan saat dicek, tetapi
+        // File(...).inputStream() mengikuti symlink yang ditanam
+        // sesudahnya — kedua situs baca kini memakai openNoFollowInput
+        // (O_RDONLY|O_NOFOLLOW atomik, #1945) sehingga tautan yang
+        // ditanam di jendela dalam-panggilan membuat open gagal (ELOOP).
+        assertEquals("move tak boleh lagi membaca filePath lewat inputStream polos", 0, countOccurrences(body, "File(srcFilePath).inputStream()"))
+        assertEquals("move harus membuka stream filePath yang terjaga di kedua situs baca", 2, countOccurrences(body, "openNoFollowInput(File(srcFilePath))"))
     }
 }

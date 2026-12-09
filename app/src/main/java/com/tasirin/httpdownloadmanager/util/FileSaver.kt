@@ -1940,6 +1940,10 @@ class FileSaver(context: Context) {
             // aplikasi ke folder SAF pilihan pengguna. filePath yang
             // ditolak menjadi null di sini, jadi kedua cabang baca di
             // bawah dan salinan sidecar tak pernah menyentuhnya.
+            // (issue #1953): bukaan di bawah memakai openNoFollowInput
+            // (O_RDONLY|O_NOFOLLOW atomik) — symlink yang ditanam
+            // sesudah validasi ini membuat open GAGAL (ELOOP) alih-alih
+            // menyalin isi berkas korban yang ditunjuk tautan itu.
             val srcFilePath = item.filePath?.takeIf {
                 it.isNotEmpty() && isPublishedFileAllowed(File(it), knownDirs)
             }
@@ -1964,7 +1968,7 @@ class FileSaver(context: Context) {
                     !srcContentUri.isNullOrEmpty() ->
                         appContext.contentResolver.openInputStream(srcContentUri.toUri())
                     !srcFilePath.isNullOrEmpty() ->
-                        runCatching { File(srcFilePath).inputStream() }.getOrNull()
+                        runCatching { openNoFollowInput(File(srcFilePath)) }.getOrNull()
                     else -> null
                 } ?: throw java.io.IOException("Failed to open move source")
                 input.use { src -> src.copyTo(out, IO_BUF) }
@@ -1984,7 +1988,10 @@ class FileSaver(context: Context) {
                         !srcContentUri.isNullOrEmpty() ->
                             appContext.contentResolver.openInputStream(srcContentUri.toUri())
                         !srcFilePath.isNullOrEmpty() ->
-                            runCatching { File(srcFilePath).inputStream() }.getOrNull()
+                            // (issue #1953): tanpa-follow-symlink seperti
+                            // situs staging di atas — symlink yang ditanam
+                            // sesudah validasi membuat open gagal (ELOOP).
+                            runCatching { openNoFollowInput(File(srcFilePath)) }.getOrNull()
                         else -> null
                     } ?: throw java.io.IOException("Failed to open move source")
                     input.use { src ->
