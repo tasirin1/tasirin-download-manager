@@ -1289,8 +1289,11 @@ class DownloadEngine(appContext: Context) {
         var current = url
         // Metode efektif per hop (issue #504): redirect 301/302/303 atas
         // POST berubah menjadi GET tanpa body di hop berikutnya
-        // (semantik RFC 9110 dan perilaku browser); hanya 307/308 yang
-        // mempertahankan metode+body. configure menerima metode efektif
+        // (semantik RFC 9110 dan perilaku browser); 307/308 hanya
+        // mempertahankan metode+body bila target tetap satu host dengan
+        // skema yang sama — lintas-host atau turun skema https -> http
+        // ikut menjadi GET tanpa body (issue #2029, pola yang sama
+        // dengan ekstraktor #1901). configure menerima metode efektif
         // hop ini agar penulis body bisa melewati hop yang sudah GET.
         var effectiveMethod = method
         repeat(MAX_REDIRECTS) {
@@ -1394,7 +1397,17 @@ class DownloadEngine(appContext: Context) {
             conn.disconnect()
             val next = redirectTarget(current, location)
                 ?: throw IOException("Invalid redirect")
-            if ((code == 301 || code == 302 || code == 303) && effectiveMethod == "POST") {
+            // Gerbang body POST (issue #2029): 307/308 yang pindah host
+            // atau menurunkan skema menulis ulang body yang sama ke
+            // pihak ketiga / plaintext — samakan dengan gerbang
+            // ekstraktor (issue #1901): buang POST-nya, lanjut GET.
+            if (effectiveMethod == "POST" &&
+                redirectDropsEnginePostPayload(
+                    code,
+                    crossHost = urlHostOf(current) != urlHostOf(next),
+                    schemeDowngrade = isSchemeDowngrade(current, next)
+                )
+            ) {
                 effectiveMethod = "GET"
             }
             current = next
@@ -7002,6 +7015,31 @@ internal fun urlHostOf(url: String): String =
     runCatching {
         java.net.URL(url).host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT) ?: ""
     }.getOrDefault("")
+
+/** Redirect yang menurunkan skema https -> http (issue #2029): body
+ *  POST yang aman di hop https menjadi plaintext di hop http — cermin
+ *  `isExtractSchemeDowngrade` ekstraktor (issue #1924). Murni agar bisa
+ *  di-unit-test. */
+internal fun isSchemeDowngrade(from: String, to: String): Boolean {
+    return try {
+        URL(from).protocol.equals("https", ignoreCase = true) &&
+            URL(to).protocol.equals("http", ignoreCase = true)
+    } catch (_: Exception) { false }
+}
+
+/** Redirect yang membuang method POST + body di jalur engine (issue
+ *  #2029): pola yang sama dengan `redirectDropsPostPayload` ekstraktor
+ *  (issue #1901). 301/302/303 selalu (semantiknya memang begitu),
+ *  307/308 hanya bila lintas-host — body POST (bisa berisi token/form/
+ *  kredensial) tak boleh ditulis ulang ke host yang dipilih server
+ *  redirect — atau bila skema turun https -> http walau host sama
+ *  (body itu akan terkirim plaintext). Redirect 307/308 ke host yang
+ *  SAMA dengan skema yang sama tetap POST (pengalihan internal sah).
+ *  Murni agar bisa di-unit-test. */
+internal fun redirectDropsEnginePostPayload(code: Int, crossHost: Boolean, schemeDowngrade: Boolean = false): Boolean {
+    return code == 301 || code == 302 || code == 303 ||
+        ((crossHost || schemeDowngrade) && (code == 307 || code == 308))
+}
 
 /** Host CDN Instagram sungguhan (issue #1854): `cdninstagram.com` dan
  *  subdomainnya, atau host `scontent.<...>.fbcdn.net` (label pertama

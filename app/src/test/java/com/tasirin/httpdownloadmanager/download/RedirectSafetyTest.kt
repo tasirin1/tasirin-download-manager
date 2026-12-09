@@ -665,6 +665,32 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `redirectDropsEnginePostPayload - 307-308 lintas-host atau downgrade buang payload, host sama tetap POST`() {
+        // Issue #2029: pola yang sama dengan redirectDropsPostPayload
+        // ekstraktor (issue #1901).
+        assertTrue(redirectDropsEnginePostPayload(301, false))
+        assertTrue(redirectDropsEnginePostPayload(302, true))
+        assertTrue(redirectDropsEnginePostPayload(303, false))
+        assertTrue(redirectDropsEnginePostPayload(307, true))
+        assertTrue(redirectDropsEnginePostPayload(308, true))
+        assertTrue(redirectDropsEnginePostPayload(307, false, schemeDowngrade = true))
+        assertTrue(redirectDropsEnginePostPayload(308, false, schemeDowngrade = true))
+        assertFalse(redirectDropsEnginePostPayload(307, false))
+        assertFalse(redirectDropsEnginePostPayload(308, false))
+        assertFalse(redirectDropsEnginePostPayload(200, true))
+    }
+
+    @Test
+    fun `isSchemeDowngrade - hanya https ke http yang turun skema`() {
+        // Issue #2029.
+        assertTrue(isSchemeDowngrade("https://example.com/a", "http://example.com/b"))
+        assertFalse(isSchemeDowngrade("http://example.com/a", "https://example.com/b"))
+        assertFalse(isSchemeDowngrade("https://example.com/a", "https://example.com/b"))
+        assertFalse(isSchemeDowngrade("http://example.com/a", "http://example.com/b"))
+        assertFalse(isSchemeDowngrade("bukan-url", "http://example.com/b"))
+    }
+
+    @Test
     fun `hostResolvesToLoopbackNow - localhost diblokir, literal dan kosong dilewati`() {
         // Issue #1870: gerbang titik-konek yang kini dipakai openTlsConn
         // ekstraktor. localhost me-resolve ke loopback lewat /etc/hosts
