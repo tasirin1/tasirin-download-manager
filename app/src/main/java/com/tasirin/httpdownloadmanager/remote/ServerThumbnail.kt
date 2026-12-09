@@ -504,6 +504,18 @@ internal const val THUMB_DECODE_QUEUE_MAX = 8
  *  dinyatakan menggantung dan diganti. */
 internal const val THUMB_DECODE_STUCK_MS = THUMB_DECODE_TIMEOUT_MS * 2
 
+/** Jumlah maksimum generasi pool pensiun yang dipertahankan (issue
+ *  #1952): tiap generasi yang diganti meninggalkan sampai 3 thread
+ *  daemon yang menggantung di MMR natif — tanpa batas, tiap batch
+ *  decode korup menambah 3 thread sampai batas thread proses/OOM.
+ *  Dengan batas ini jumlah thread decode thumbnail tak pernah melebihi
+ *  (MAX_RETIRED + 1) * THUMB_DECODE_THREADS = 9: begitu batas
+ *  tercapai dan semua generasi pensiun masih menggantung, penggantian
+ *  ditolak dan request mengembalikan null tanpa menambah thread baru
+ *  (langsung ditolak bila antrean penuh, atau sesudah deadline bila
+ *  masih antre) sampai satu generasi pensiun pulih dan dipakai lagi. */
+internal const val THUMB_DECODE_MAX_RETIRED_POOLS = 2
+
 /** Umur tugas berjalan tertua dalam milidetik (issue #1922): selisih
  *  terbesar antara sekarang dan cap mulai tugas; -1 bila tak ada tugas
  *  berjalan. Murni agar bisa di-unit-test. */
@@ -516,6 +528,13 @@ internal fun oldestThumbDecodeRunningMs(startedAtNanos: Collection<Long>, nowNan
  *  satu slot penuh sampai selesai. Murni agar bisa di-unit-test. */
 internal fun isThumbDecodePoolStuck(activeCount: Int, oldestRunningMs: Long, stuckAfterMs: Long): Boolean =
     activeCount >= THUMB_DECODE_THREADS && oldestRunningMs >= stuckAfterMs
+
+/** true bila pool decode thumbnail sudah pulih dan boleh dipakai lagi
+ *  (issue #1952): tak ada thread yang masih men-decode, tak ada tugas
+ *  antre, dan tak ada cap tugas berjalan yang tersisa. Murni agar bisa
+ *  di-unit-test. */
+internal fun isThumbDecodePoolRecovered(activeCount: Int, queuedCount: Int, runningTracked: Int): Boolean =
+    activeCount == 0 && queuedCount == 0 && runningTracked == 0
 
 /** Executor decode thumbnail dengan pelacak tugas berjalan (issue
  *  #1922): beforeExecute mencatat kapan satu tugas mulai di thread
@@ -539,6 +558,13 @@ internal class ThumbDecodeExecutor : ThreadPoolExecutor(
         startedAt.remove(Thread.currentThread())
         super.afterExecute(r, t)
     }
+
+    /** true bila pool ini sudah pulih dari gantung MMR (issue #1952):
+     *  semua thread bebas dan tak ada tugas antre/berjalan yang
+     *  tercatat — pool pensiun seperti ini dipakai lagi oleh
+     *  [ThumbDecodePool] sebelum pool baru dibuat. */
+    internal fun isRecovered(): Boolean =
+        isThumbDecodePoolRecovered(activeCount, queue.size, startedAt.size)
 }
 
 internal fun newThumbDecodeExecutor(): ThumbDecodeExecutor = ThumbDecodeExecutor()
@@ -546,19 +572,40 @@ internal fun newThumbDecodeExecutor(): ThumbDecodeExecutor = ThumbDecodeExecutor
 /** Pemegang pool decode thumbnail yang menyembuhkan diri (issue
  *  #1922): pola liveStatPool() di HttpControlServer — pool diganti
  *  bila terbukti menggantung, bukan di-shutdown lalu dibiarkan mati
- *  (cacat #91). Batas kejujuran: penggantian hanya membebaskan
- *  request BERIKUTNYA — thread yatim generasi lama tetap menggantung
- *  di MMR natif sampai MMR kembali (cancel(true) mengabaikannya, #1891)
- *  dan mati bersama proses; tiap batch 3 decode menggantung
- *  meninggalkan 3 thread daemon itu. Yang hilang permanen sejak
- *  #1891 adalah SELURUH thumbnail sampai restart — itu yang ditutup
- *  di sini, bukan kebocoran thread per batch-nya. */
+ *  (cacat #91). Sejak #1952 penggantian itu BERBATAS: generasi pensiun
+ *  ditahan paling banyak [THUMB_DECODE_MAX_RETIRED_POOLS] dan generasi
+ *  yang pulih (MMR natif akhirnya kembali, thread-nya bebas) dipakai
+ *  lagi sebelum pool baru dibuat — jadi jumlah thread decode tak
+ *  pernah melebihi (MAX_RETIRED + 1) * 3. Begitu batas tercapai dan
+ *  semua generasi pensiun masih menggantung, penggantian ditolak dan
+ *  request mengembalikan null tanpa menambah thread baru; itu harga
+ *  yang disengaja supaya satu galeri video korup tak bisa menaikkan
+ *  thread tanpa batas menuju OOM. Yang tetap
+ *  tak bisa dipaksa: thread yang menggantung di MMR natif mengabaikan
+ *  interupsi (cancel(true), #1891), jadi ia baru bebas bila MMR
+ *  kembali — pool pensiun sengaja TIDAK di-shutdown supaya tugasnya
+ *  yang akhirnya kembali itu menyelesaikan Future-nya sendiri dan
+ *  pool-nya bisa dipakai lagi. */
 internal class ThumbDecodePool(
     private val stuckAfterMs: Long = THUMB_DECODE_STUCK_MS,
+    private val maxRetiredPools: Int = THUMB_DECODE_MAX_RETIRED_POOLS,
     private val newExecutor: () -> ThumbDecodeExecutor = ::newThumbDecodeExecutor
 ) {
     @Volatile private var executor: ThumbDecodeExecutor = newExecutor()
     private val lock = Any()
+    /** Generasi pensiun yang masih menggantung di MMR natif (issue
+     *  #1952): dijaga di dalam [lock] dan dibatasi [maxRetiredPools] —
+     *  generasi yang pulih dipakai lagi sebelum pool baru dibuat, jadi
+     *  thread tak bertambah tanpa batas. Antrean generasi pensiun
+     *  mengosong sendiri: pemanggil yang menyerah lewat deadline sudah
+     *  membatalkan Future-nya (future.cancel(true) menghapus tugas
+     *  antre dari antrean), jadi tak perlu shutdownNow yang justru
+     *  membuat pool itu tak bisa dipakai lagi. */
+    private val retired = ArrayDeque<ThumbDecodeExecutor>()
+
+    /** Jumlah generasi pensiun yang masih ditahan (issue #1952):
+     *  dipakai tes untuk membuktikan batas penggantian. */
+    internal fun retiredCount(): Int = synchronized(lock) { retired.size }
 
     /** Pool yang sehat untuk submit berikutnya: pool lama dipakai
      *  selama masih ada thread luang atau tugas tertuanya belum
@@ -581,14 +628,26 @@ internal class ThumbDecodePool(
             val stuck = now.isShutdown || now.isTerminated ||
                 isThumbDecodePoolStuck(now.activeCount, oldestThumbDecodeRunningMs(now.startedAt.values, System.nanoTime()), stuckAfterMs)
             if (!stuck) return now
-            // Pool lama SENGAJA tidak di-shutdown: thread-nya sedang
-            // menggantung di MMR natif dan mengabaikan interupsi, jadi
-            // shutdownNow tak membebaskannya. Tugas yang masih berjalan
-            // di pool lama tetap menyelesaikan Future-nya sendiri bila
-            // MMR akhirnya kembali (pemanggilnya sudah mendapat null
-            // lewat deadline, jadi tak ada yang menunggu), dan tugas
-            // antre yang pemanggilnya sudah timeout sudah dibatalkan
-            // lewat future.cancel(true) di runThumbDecodeWithDeadline.
+            // Generasi pensiun yang sudah pulih dipakai lagi dulu
+            // (issue #1952): thread-nya sudah bebas dari MMR natif,
+            // jadi tak perlu thread baru. Generasi yang sedang
+            // menggantung ini ikut dipensiunkan menggantikannya.
+            val recovered = retired.firstOrNull { it.isRecovered() }
+            if (recovered != null) {
+                retired.remove(recovered)
+                retired.addLast(now)
+                executor = recovered
+                return executor
+            }
+            // Batas tercapai dan semua generasi pensiun masih
+            // menggantung (issue #1952): tolak penggantian — request
+            // mengembalikan null tanpa menambah 3 thread yatim lagi
+            // (langsung ditolak bila antrean penuh, atau sesudah
+            // deadline bila masih antre). Begitu satu generasi
+            // pensiun pulih, penggantian berikutnya memakainya lagi
+            // (cabang di atas) dan thumbnail pulih.
+            if (retired.size >= maxRetiredPools) return now
+            retired.addLast(now)
             executor = newExecutor()
             return executor
         }
@@ -601,7 +660,9 @@ internal class ThumbDecodePool(
  *  di-shutdown (preseden probeExecutor) agar ganti port tak
  *  membocorkan thread; bila menggantung, [ThumbDecodePool] mengganti
  *  generasinya (lihat liveExecutor) alih-alih membiarkan pool habis
- *  permanen. */
+ *  permanen — sejak #1952 penggantian itu berbatas
+ *  ([THUMB_DECODE_MAX_RETIRED_POOLS] generasi pensiun) dan generasi
+ *  yang pulih dipakai lagi, jadi thread tak tumbuh tanpa batas. */
 internal val thumbDecodePool = ThumbDecodePool()
 
 /** Jalankan [block] (satu decode MMR) dengan batas waktu (issue #1891).

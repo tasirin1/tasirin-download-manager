@@ -3,7 +3,9 @@ package com.tasirin.httpdownloadmanager.remote
 import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -168,6 +170,27 @@ class ServerThumbnailTest {
     }
 
     @Test
+    fun `pool pensiun pulih hanya bila tak ada tugas berjalan antre atau tercatat`() {
+        // Issue #1952: predikat murni di balik pemakaian-ulang generasi
+        // pensiun — satu tugas tersisa saja (berjalan, antre, atau cap
+        // startedAt yang belum dibersihkan) berarti pool belum pulih.
+        assertTrue(isThumbDecodePoolRecovered(0, 0, 0))
+        assertFalse(isThumbDecodePoolRecovered(1, 0, 0))
+        assertFalse(isThumbDecodePoolRecovered(0, 1, 0))
+        assertFalse(isThumbDecodePoolRecovered(0, 0, 1))
+        assertFalse(isThumbDecodePoolRecovered(3, 8, 3))
+        assertEquals(2, THUMB_DECODE_MAX_RETIRED_POOLS)
+        // isRecovered() pada executor menganggur: tak ada tugas berjalan,
+        // antre, maupun cap tercatat — benar-benar pulih.
+        val idle = newThumbDecodeExecutor()
+        try {
+            assertTrue(idle.isRecovered())
+        } finally {
+            idle.shutdownNow()
+        }
+    }
+
+    @Test
     fun `pool decode yang menggantung diganti - request berikut lolos`() {
         // Issue #1922: inti perbaikan — 3 decode yang menggantung di MMR
         // natif (di sini ditiru tugas yang mengabaikan interupsi, seperti
@@ -199,6 +222,113 @@ class ServerThumbnailTest {
         // Ketiga thread pool pertama kini menggantung melewati ambang 200ms;
         // request berikut harus lolos lewat pool pengganti, bukan 404 selamanya.
         assertEquals(7, runThumbDecodeWithDeadline(pool.liveExecutor(), timeoutMs = 2_000L) { 7 })
+    }
+
+    @Test
+    fun `penggantian pool dibatasi - generasi yatim tak tumbuh tanpa batas`() {
+        // Issue #1952: inti perbaikan — tiap batch 3 decode menggantung
+        // dulu menambah 3 thread daemon yatim tanpa batas (pool lama
+        // "SENGAJA tidak di-shutdown" dan tak pernah dihitung). Dengan
+        // maxRetiredPools = 1, penggantian kedua ditolak: liveExecutor
+        // mengembalikan pool yang sama dan request gagal cepat (null),
+        // bukan membuat pool ketiga.
+        val pool = ThumbDecodePool(stuckAfterMs = 200L, maxRetiredPools = 1)
+        repeat(THUMB_DECODE_THREADS) {
+            val result = runThumbDecodeWithDeadline(pool.liveExecutor(), timeoutMs = 100L) {
+                val end = System.nanoTime() + 30_000_000_000L
+                while (System.nanoTime() < end) {
+                    try {
+                        Thread.sleep(100L)
+                    } catch (_: InterruptedException) {
+                        // Abaikan, seperti MMR natif — lanjut menggantung.
+                    }
+                }
+                1
+            }
+            assertNull(result)
+        }
+        // Generasi pertama diganti sekali dan kini pensiun (1 = batas).
+        val gen1 = pool.liveExecutor()
+        assertEquals(1, pool.retiredCount())
+        // Gantung ketiga thread generasi pengganti juga.
+        repeat(THUMB_DECODE_THREADS) {
+            val result = runThumbDecodeWithDeadline(pool.liveExecutor(), timeoutMs = 100L) {
+                val end = System.nanoTime() + 30_000_000_000L
+                while (System.nanoTime() < end) {
+                    try {
+                        Thread.sleep(100L)
+                    } catch (_: InterruptedException) {
+                        // Abaikan, seperti MMR natif — lanjut menggantung.
+                    }
+                }
+                1
+            }
+            assertNull(result)
+        }
+        // Batas tercapai dan semua pensiun masih menggantung: penggantian
+        // ditolak — pool yang sama, bukan pool baru; pensiun tetap 1.
+        assertSame(gen1, pool.liveExecutor())
+        assertEquals(1, pool.retiredCount())
+        // Request berikut gagal cepat (null sesudah deadline), bukan
+        // menambah thread baru.
+        val start = System.nanoTime()
+        assertNull(runThumbDecodeWithDeadline(pool.liveExecutor(), timeoutMs = 2_000L) { 7 })
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000
+        assertTrue("gagal cepat sesudah deadline, bukan sesudah block: ${elapsedMs}ms", elapsedMs < 5_000L)
+    }
+
+    @Test
+    fun `pool pensiun yang pulih dipakai lagi bukan dibuatkan pengganti baru`() {
+        // Issue #1952: generasi pensiun bukan sampah sekali pakai — bila
+        // MMR natif akhirnya kembali, thread-nya bebas dan pool itu
+        // dipakai lagi sebagai pengganti, jadi batch gantung berikutnya
+        // tidak menambah thread baru. Identitas objek membuktikannya:
+        // executor sesudah penggantian kedua adalah generasi pertama.
+        val pool = ThumbDecodePool(stuckAfterMs = 200L, maxRetiredPools = 1)
+        val gen0 = pool.liveExecutor()
+        // Gantung gen0 sebentar saja (700ms, abaikan interupsi seperti
+        // MMR) — cukup melewati ambang 200ms untuk memicu penggantian,
+        // tetapi pulih sendiri tak lama sesudahnya.
+        repeat(THUMB_DECODE_THREADS) {
+            val result = runThumbDecodeWithDeadline(pool.liveExecutor(), timeoutMs = 100L) {
+                val end = System.nanoTime() + 700_000_000L
+                while (System.nanoTime() < end) {
+                    try {
+                        Thread.sleep(100L)
+                    } catch (_: InterruptedException) {
+                        // Abaikan, seperti MMR natif — lanjut menggantung.
+                    }
+                }
+                1
+            }
+            assertNull(result)
+        }
+        val gen1 = pool.liveExecutor()
+        assertNotSame(gen0, gen1)
+        assertEquals(1, pool.retiredCount())
+        // Tunggu gen0 pulih: tugas 700ms-nya selesai (terakhir mulai
+        // ~200ms sesudah yang pertama, jadi selesai ~900ms sesudah
+        // awal; tidur 900ms dari sini memberi margin lebar).
+        Thread.sleep(900L)
+        // Gantung ketiga thread generasi pengganti (30 detik, seperti MMR).
+        repeat(THUMB_DECODE_THREADS) {
+            val result = runThumbDecodeWithDeadline(pool.liveExecutor(), timeoutMs = 100L) {
+                val end = System.nanoTime() + 30_000_000_000L
+                while (System.nanoTime() < end) {
+                    try {
+                        Thread.sleep(100L)
+                    } catch (_: InterruptedException) {
+                        // Abaikan, seperti MMR natif — lanjut menggantung.
+                    }
+                }
+                1
+            }
+            assertNull(result)
+        }
+        // Penggantian berikut memakai lagi gen0 yang sudah pulih
+        // (bukan pool baru), dan gen1 kini yang pensiun (tetap 1).
+        assertSame(gen0, pool.liveExecutor())
+        assertEquals(1, pool.retiredCount())
     }
 
     @Test
