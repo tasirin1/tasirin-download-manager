@@ -6605,16 +6605,25 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
     // sana DNS gagal memang berarti konek gagal juga, jadi fail-closed
     // gratis. Tanpa cek engine itu, hostname yang menunjuk loopback bisa
     // lolos lewat jendela DNS-gagal-sesaat + rebinding ini.
-    if (!isIpLiteral(numeric) && HOSTNAME_RE.matches(h)) {
-        val addrs = runCatching { java.net.InetAddress.getAllByName(h) }.getOrNull()
-            ?: return false
-        if (addrs.any { isDangerousResolvedAddress(it) }) return true
+    if (!isIpLiteral(numeric)) {
+        // Audit #1925: hostname bergaris bawah/non-ASCII dulu gagal
+        // HOSTNAME_RE sehingga tak pernah di-resolve dan lolos semua
+        // lapis. Kini label `_` diterima regex (di bawah) dan label
+        // non-ASCII dinormalisasi ke punycode (toAsciiHostname) —
+        // resolve tetap jadi penentu, DNS gagal tetap fail-open di
+        // sini (#1638), penegakan fail-closed-nya di titik konek.
+        val ascii = toAsciiHostname(h) ?: return false
+        if (HOSTNAME_RE.matches(ascii)) {
+            val addrs = runCatching { java.net.InetAddress.getAllByName(ascii) }.getOrNull()
+                ?: return false
+            if (addrs.any { isDangerousResolvedAddress(it) }) return true
+        }
     }
     return false
 }
 
 /** True bila hostname [host] saat ini me-resolve ke loopback/unspecified/
- *  link-local IPv4 (#1638, #1923): vonis segar milidetik sebelum konek — TITIK PENEGAKAN
+ *  link-local IPv4 (#1638, #1923, #1925): vonis segar milidetik sebelum konek — TITIK PENEGAKAN
  *  guard SSRF. Guard admission (isBlockedRedirectHost) sengaja fail-open
  *  (lihat catatannya), jadi cek inilah yang menutup dua lubang itu:
  *  (1) DNS gagal sesaat di admission lalu pulih sebelum konek, dan
@@ -6630,8 +6639,14 @@ internal fun hostResolvesToLoopbackNow(host: String): Boolean {
     val h = host.trim().trimEnd('.').lowercase(Locale.ROOT)
     if (h.isEmpty()) return false
     if (isIpLiteral(h)) return false
-    if (!HOSTNAME_RE.matches(h)) return false
-    val addrs = runCatching { java.net.InetAddress.getAllByName(h) }.getOrNull()
+    // Audit #1925: seperti gerbang admission — garis bawah diterima
+    // HOSTNAME_RE dan non-ASCII dinormalisasi ke punycode sebelum
+    // match + resolve; nama yang gagal dinormalisasi tetap dilewati
+    // seperti dulu (tak pernah ter-resolve). DNS gagal tetap
+    // fail-closed di sini.
+    val ascii = toAsciiHostname(h) ?: return false
+    if (!HOSTNAME_RE.matches(ascii)) return false
+    val addrs = runCatching { java.net.InetAddress.getAllByName(ascii) }.getOrNull()
         ?: return true
     return addrs.any { isDangerousResolvedAddress(it) }
 }
@@ -6646,10 +6661,42 @@ internal fun isIpLiteral(host: String): Boolean {
     return parts.size in 2..4 && parts.all { parseIpv4Part(it) != null }
 }
 
-/** Hostname valid (label alfanumerik + strip, tanpa spasi/garis bawah):
- *  guard sebelum resolve agar sampah tak memicu lookup DNS. */
+/** Normalisasi hostname ke bentuk ASCII (IDNA/punycode) untuk
+ *  dicocokkan HOSTNAME_RE + di-resolve: label non-ASCII diubah per
+ *  label via IDN.toASCII, label ASCII murni dipertahankan apa adanya
+ *  (garis bawah utuh — perilaku IDN atas `_` tak diandalkan). Null
+ *  bila ada label kosong/lebih dari 63 karakter/tak valid: nama itu
+ *  tak pernah ter-resolve, jadi kedua gerbang memperlakukannya
+ *  seperti dulu (fail-open di admission, dilewati di titik konek).
+ *  Murni agar bisa di-unit-test. */
+internal fun toAsciiHostname(host: String): String? {
+    if (host.isEmpty()) return null
+    val labels = host.split('.')
+    val ascii = ArrayList<String>(labels.size)
+    for (label in labels) {
+        if (label.isEmpty() || label.length > 63) return null
+        if (label.all { it <= '\u007f' }) {
+            ascii.add(label)
+        } else {
+            val converted = runCatching {
+                java.net.IDN.toASCII(label, java.net.IDN.ALLOW_UNASSIGNED)
+            }.getOrNull() ?: return null
+            if (converted.isEmpty() || converted.length > 63) return null
+            ascii.add(converted)
+        }
+    }
+    return ascii.joinToString(".")
+}
+
+/** Hostname valid (label alfanumerik + strip + garis bawah, tanpa
+ *  spasi): guard sebelum resolve agar sampah tak memicu lookup DNS.
+ *  Garis bawah SENGAJA diterima (issue #1925): `a_b.evil.test` yang
+ *  dulu gagal regex — lalu lolos tanpa resolve — kini masuk jalur
+ *  resolve dan ditolak bila menunjuk loopback/link-local. Label
+ *  non-ASCII tidak dicocokkan langsung di sini; kedua gerbang
+ *  menormalisasikannya dulu ke punycode via toAsciiHostname. */
 internal val HOSTNAME_RE = Regex(
-    "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$",
+    "^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$",
     RegexOption.IGNORE_CASE
 )
 

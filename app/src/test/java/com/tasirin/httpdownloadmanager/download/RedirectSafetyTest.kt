@@ -254,12 +254,57 @@ class RedirectSafetyTest {
     }
 
     @Test
-    fun `hostname guard hanya menerima nama valid`() {
+    fun `hostname guard menerima garis bawah dan menolak sampah`() {
+        // Issue #1925: garis bawah sebelumnya membuat pra-filter gagal
+        // sehingga hostname tak pernah di-resolve di kedua gerbang.
         assertTrue(HOSTNAME_RE.matches("example.com"))
         assertTrue(HOSTNAME_RE.matches("cdn-01.example.co.id"))
+        assertTrue(HOSTNAME_RE.matches("a_b.com"))
+        assertTrue(HOSTNAME_RE.matches("x_y.attacker.test"))
+        assertTrue(HOSTNAME_RE.matches("_dmarc.example.com"))
         assertTrue(!HOSTNAME_RE.matches(""))
         assertTrue(!HOSTNAME_RE.matches("exa mple.com"))
-        assertTrue(!HOSTNAME_RE.matches("a_b.com"))
+        assertTrue(!HOSTNAME_RE.matches("bukan host!!"))
+    }
+
+    @Test
+    fun `toAsciiHostname menormalisasi idn dan mempertahankan garis bawah`() {
+        // Issue #1925: label non-ASCII jadi punycode agar lolos
+        // HOSTNAME_RE + ter-resolve; label ASCII (termasuk garis
+        // bawah) dipertahankan apa adanya.
+        assertEquals("xn--mnchen-3ya.de", toAsciiHostname("münchen.de"))
+        assertEquals("example.com", toAsciiHostname("example.com"))
+        assertEquals("a_b.com", toAsciiHostname("a_b.com"))
+        assertEquals("xn--mnchen-3ya.de", toAsciiHostname("xn--mnchen-3ya.de"))
+        assertNull(toAsciiHostname("a..b"))
+        assertNull(toAsciiHostname("a".repeat(64) + ".com"))
+        assertNull(toAsciiHostname(""))
+    }
+
+    @Test
+    fun `underscore dan idn hostname tidak lagi dilewati pra-filter kedua gerbang`() {
+        // Issue #1925: nama 263+ karakter tak pernah ter-resolve di
+        // resolver mana pun (batas 253 DNS) — vonisnya deterministik,
+        // bukan bergantung pada perilaku resolver (`.invalid` pun
+        // bisa dijawab wildcard). Label 63 karakter berisi garis
+        // bawah: dulu HOSTNAME_RE gagal sehingga kedua gerbang
+        // mengembalikan "tidak diblokir" tanpa resolve; kini nama itu
+        // masuk jalur resolve — admission tetap fail-open saat DNS
+        // gagal (#1638), tetapi titik konek fail-closed seperti
+        // hostname valid yang tak ter-resolve.
+        val underscoreUnresolvable = ("a_".repeat(31) + "a" + ".").repeat(4) + "invalid"
+        assertFalse(isBlockedRedirectHost(underscoreUnresolvable))
+        assertTrue(hostResolvesToLoopbackNow(underscoreUnresolvable))
+        // Label non-ASCII ikut ternormalisasi lalu masuk jalur resolve
+        // yang sama (bukan dilewati pra-filter): total >253 karakter
+        // sehingga gagal resolve deterministik -> fail-closed di titik
+        // konek, fail-open di admission.
+        val idnUnresolvable = ("a".repeat(63) + ".").repeat(4) + "münchen.invalid"
+        assertFalse(isBlockedRedirectHost(idnUnresolvable))
+        assertTrue(hostResolvesToLoopbackNow(idnUnresolvable))
+        // Hostname garis bawah biasa tetap lolos di admission bila tak
+        // ter-resolve (fail-open #1638 — penegakannya di titik konek).
+        assertFalse(isBlockedRedirectHost("a_b.tidak-ada.invalid"))
     }
 
     @Test
