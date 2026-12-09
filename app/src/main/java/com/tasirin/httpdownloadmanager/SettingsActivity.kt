@@ -1824,6 +1824,25 @@ class SettingsActivity : AppCompatActivity() {
             // jalan, dan show() pada activity yang sedang finishing
             // melempar BadTokenException.
             if (isFinishing || isDestroyed) return@launch
+            // Issue #2087 (residu #2056): Simpan bisa ditekan selama
+            // pemuatan volume di IO — tombol Simpan masih aktif sampai
+            // wireSave membekukan baris. Bila dialog tetap ditampilkan,
+            // pilihan volume + folder mendarat sesudah snapshot folder
+            // Simpan dibaca, jadi folder itu hilang diam-diam padahal
+            // toast berkata tersimpan. Tahan dialog selama Simpan
+            // berjalan: pengguna mengetuk Pilih lagi sesudah Simpan
+            // selesai. Cek di sini (main, sesudah hop IO, tepat sebelum
+            // show()) sudah menutup celah — tak ada suspensi di antara
+            // cek dan show(), jadi Simpan tak bisa menyela di tengahnya.
+            if (savingSettings) {
+                Toast.makeText(
+                    this@SettingsActivity,
+                    R.string.storage_picker_saving,
+                    Toast.LENGTH_LONG
+                ).show()
+                pendingExtraFolderInput = null
+                return@launch
+            }
             if (volumes.isEmpty()) {
                 Toast.makeText(
                     this@SettingsActivity,
@@ -2153,9 +2172,13 @@ class SettingsActivity : AppCompatActivity() {
                     // Dispatchers.IO dan setText-nya tetap bisa mendarat
                     // di main selama menunggu. Pemilih baru tak bisa
                     // mulai selama Simpan (baris sudah dibekukan di atas
-                    // + savingSettings menahan ketuk Simpan kedua),
-                    // jadi daftar job di sini sudah lengkap dan join
-                    // tak menunggu job yang belum ada. Menunggu di sini
+                    // + savingSettings menahan ketuk Simpan kedua; dan
+                    // pemilih yang sudah telanjur memuat volume di IO
+                    // saat Simpan ditekan ditahan gerbang #2087 di
+                    // showVolumeChooser, jadi dialognya tak muncul di
+                    // tengah Simpan), jadi daftar job di sini sudah
+                    // lengkap dan join tak menunggu job yang belum ada.
+                    // Menunggu di sini
                     // — sebelum withContext(NonCancellable) — juga
                     // menutup arah sebaliknya: hasil pilih yang kembali
                     // selama Simpan berjalan tak lagi bisa mendarat

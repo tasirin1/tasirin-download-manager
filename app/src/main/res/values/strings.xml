@@ -119,6 +119,7 @@
     <string name="status_failed">Failed</string>
 
     <string name="storage_picker_unavailable">No app available to pick a folder</string>
+    <string name="storage_picker_saving">Settings are being saved. Please pick the folder again after saving finishes.</string>
     <string name="storage_download_folder">Download folder</string>
     <string name="storage_extra_folders">Extra folders</string>
     <string name="storage_add_folder">+ Add folder</string>
