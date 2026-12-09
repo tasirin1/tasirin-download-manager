@@ -750,6 +750,24 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
     }
 
+    /** Cabut SEMUA tautan share + token ZIP (issue #1934, keputusan pemilik):
+     *  logout dan ganti PIN harus mematikan semua yang berbau sesi —
+     *  tautan `/share/<token>` adalah bearer tanpa PIN 24 jam, jadi
+     *  tanpa ini PIN yang diganti karena bocor tak menutup tautan yang
+     *  sempat dicetak penyerang. Token ZIP ikut dicabut (jendelanya
+     *  memang hanya ≤120 detik dan sekali pakai) beserta token
+     *  terbakarnya, supaya tak ada sisa jalur unduh tanpa PIN.
+     *  Tiap peta dikosongkan di bawah monitor yang sama dengan jalur
+     *  pencetakannya (shareLock / zipDlTokens / zipDlBurnedTokens),
+     *  sehingga pencetakan paralel tak bisa menyelinap di antara cek
+     *  dan pengosongan. stopServer memakai helper ini juga (dulu tiga
+     *  clear() tersebar di sana). */
+    internal fun revokeAllShareTokens() {
+        synchronized(shareLock) { shareTokens.clear() }
+        synchronized(zipDlTokens) { zipDlTokens.clear() }
+        synchronized(zipDlBurnedTokens) { zipDlBurnedTokens.clear() }
+    }
+
     fun stopServer() {
         synchronized(lifecycleLock) {
             stopGeneration++
@@ -774,9 +792,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         sseClients.forEach { it.pushUrgent(frame) }
         sseClients.forEach { it.closeStream() }
         sseClients.clear()
-        shareTokens.clear()
-        zipDlTokens.clear()
-        zipDlBurnedTokens.clear()
+        revokeAllShareTokens()
         // Server bisa dimatikan lalu dinyalakan ulang (ganti port / stop-start
         // di Settings) — pool statistik ikut dihentikan; liveStatPool()
         // membuat pool baru otomatis saat dibutuhkan lagi.
@@ -963,6 +979,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // mati di antaranya meninggalkan pasangan setengah-jadi. Pola
         // yang sama dengan setServerPin (issue #1677).
         StoragePrefs.rotateAllSessionSecrets(context)
+        // Cabut semua tautan share + token ZIP (issue #1934): tautan
+        // /share adalah bearer tanpa PIN — logout yang tak mencabutnya
+        // membiarkan tautan cetakan sesi lama mengunduh sampai TTL 24 jam.
+        // Lewat App agar berjalan di bawah kunci siklus hidup server yang
+        // sama (#260): restart ganti-port yang sedang mengambil snapshot
+        // lalu me-restore ke instance baru bisa menghidupkan kembali
+        // token yang baru dicabut bila pencabutan lolos di antaranya.
+        App.revokeAllShareTokens()
         synchronized(sessionSecretLock) { cachedSessionSecret = null }
         // Stream SSE yang sudah terbuka ikut ditutup segera (dulu hanya
         // jalur read-only, issue #1742): rotasi di atas juga mencabutnya

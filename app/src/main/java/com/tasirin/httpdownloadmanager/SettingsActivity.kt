@@ -1200,6 +1200,9 @@ class SettingsActivity : AppCompatActivity() {
      *  lain di berkas ini: pref dulu, efek berat belakangan. */
     private fun removeServerPin() {
         StoragePrefs.setServerPin(this, null)
+        // Cabut tautan share + token ZIP (issue #1934): hapus PIN adalah
+        // ganti PIN — tautan cetakan sesi lama tak boleh tetap hidup.
+        App.revokeAllShareTokens()
         App.logEvent("PIN REMOVED")
         // Kolom PIN dikosongkan: PIN yang sempat diketik (belum
         // disimpan) tak boleh tersimpan diam-diam lewat Simpan
@@ -2053,6 +2056,10 @@ class SettingsActivity : AppCompatActivity() {
                     // modern + merotasi secret).
                     if (!pinUnchanged) {
                         StoragePrefs.setServerPin(this@SettingsActivity, newPin)
+                        // Cabut tautan share + token ZIP (issue #1934):
+                        // PIN berubah (termasuk migrasi paksa hash warisan
+                        // #1678) — tautan cetakan PIN lama tak boleh hidup.
+                        App.revokeAllShareTokens()
                     }
                     event
                 }

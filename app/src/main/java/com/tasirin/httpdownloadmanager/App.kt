@@ -401,6 +401,21 @@ class App : Application() {
                 runCatching { httpServer.stopServer() }.isSuccess
             }
 
+        /** Cabut semua tautan share + token ZIP di instance server yang
+         *  sedang berjalan (issue #1934, keputusan pemilik): logout dan
+         *  ganti PIN harus mematikan semua yang berbau sesi. Dijalankan
+         *  di bawah kunci siklus hidup server yang sama (#260) agar tak
+         *  balapan dengan snapshot/restore restartHttpServer — snapshot
+         *  yang diambil sebelum pencabutan lalu di-restore sesudahnya
+         *  akan menghidupkan kembali token yang baru dicabut. */
+        fun revokeAllShareTokens() {
+            synchronized(restartServerLock) {
+                runCatching {
+                    if (::httpServer.isInitialized) httpServer.revokeAllShareTokens()
+                }
+            }
+        }
+
         fun appendCrash(context: android.content.Context, tag: String, t: Throwable) {
             CrashLog.append(context, tag, t)
             // Ringkasan satu baris masuk log server realtime + ekspor TXT,
