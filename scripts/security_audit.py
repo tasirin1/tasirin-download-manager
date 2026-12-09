@@ -298,13 +298,39 @@ RULES = [
         # `SQLiteQueryBuilder`/`ContentProviderClient` yang sama
         # berbahayanya). Deklarasi `fun query(` dikecualikan lewat
         # lookbehind negatif — itu definisi, bukan panggilan.
+        # Sink delete()/update() buta (issue #2020): kelas yang sama
+        # — `SQLiteDatabase.delete/update` dan
+        # `ContentResolver.delete/update` menerima whereClause /
+        # selection mentah sebagai argumen, jadi `"id=" + id` di
+        # sana sama berbahayanya dengan di `query()` — tetapi pola
+        # di atas tak mengenal nama itu dan probe audit 0 temuan.
+        # `delete`/`update` generik sengaja ditangkap seperti
+        # `query`: di Kotlin/Java Android, pemanggilan `delete`/
+        # `update` berargumen yang menerima klausa WHERE mentah
+        # adalah kedua API itu (plus `ContentProviderClient`);
+        # `File.delete()` tanpa argumen dan `MessageDigest.update`
+        # tak membawa `+`/`${` sehingga tetap bersih. Deklarasi
+        # `fun delete(`/`fun update(` dikecualikan seperti `query`.
+        # Dua penjaga agar kode sah tetap bersih: (1) `+` yang
+        # diikuti literal string (`"a" + "=1"`) TIDAK dituduh —
+        # gabungan dua konstanta tak bisa membawa input luar
+        # (bentuk hidup `FileSaver.kt:726`, `IS_PENDING + "=1"`);
+        # (2) `+` yang diikuti `=`/`+` (`+=`/`++`) TIDAK dituduh
+        # — itu penugasan/inkremen di pernyataan yang sama, bukan
+        # gabungan string (bentuk hidup `StorageCleanup.kt:87`,
+        # `if (f.delete()) freed += size`).
         # Bentuk sah tetap bersih: seleksi berparameter `?`, seleksi
         # `null`, dan seleksi variabel (mis. `LIKE ?` + `escapeLike`
         # di HttpControlServer.kt:2553/:2607) — `+` di luar panggilan
         # tak terlihat pola ini. Residu yang diakui: seleksi yang
         # dirakit di variabel di luar panggilan tetap tak terlihat
-        # regex, seperti batas yang sama pada aturan sink lain.
-        r"(?:\b(?:rawQuery|execSQL)|(?<!fun )\bquery)\s*\([^;\n]*(?:\+\s*|\$\{)",
+        # regex, seperti batas yang sama pada aturan sink lain; dan
+        # gabungan yang SATU-SATUNYA `+`-nya berbentuk `variabel +
+        # "literal"` (mis. `prefix + "=1"`) lolos karena penjaga (1)
+        # tak bisa membedakan pengenal konstanta dari variabel —
+        # bentuk dominan (`"literal" + variabel`, `${}`) tetap
+        # tertangkap.
+        r"(?:\b(?:rawQuery|execSQL)|(?<!fun )\b(?:query|delete|update))\s*\([^;\n]*(?:\+\s*[^\"'\s=+]|\$\{)",
         frozenset({"kotlin", "java"}),
         multiline=True,
     ),
@@ -1937,6 +1963,34 @@ def run_self_test() -> int:
             "    fun f(r: ContentResolver, uri: Uri, p: Array<String>) = r.query(uri, p, null, null, null)",
             "    fun g(db: SQLiteDatabase, u: String) = db.query(\"t\", null, \"u = ?\", arrayOf(u), null, null, null)",
             "    fun h(db: SQLiteDatabase, u: String) = db.rawQuery(\"SELECT * FROM t WHERE u = '\" + u, null)",
+            # Sink delete()/update() buta (issue #2020): whereClause
+            # gabungan di `SQLiteDatabase.delete` (baris 11),
+            # `SQLiteDatabase.update` (baris 12),
+            # `ContentResolver.delete` dengan interpolasi (baris 13),
+            # dan delete terbungkus formatter (baris 14-15, wajib
+            # menembak di baris awalnya lewat lintasan multi-baris)
+            # dulu lolos total — kini WAJIB menembak. Baris 16-18
+            # wajib bersih: whereClause `?` + args (16), whereClause
+            # `null` (17), dan gabungan dua literal (18, bentuk hidup
+            # FileSaver.kt:726 `IS_PENDING + "=1"` — konstanta, bukan
+            # input luar). Baris 19-22 wajib bersih: `File.delete()`
+            # tanpa argumen yang diikuti `+=` di pernyataan yang sama
+            # (bentuk hidup StorageCleanup.kt:87). Baris 24 wajib
+            # bersih: deklarasi `fun delete(` bukan panggilan.
+            "    fun i(db: SQLiteDatabase, id: String) = db.delete(\"t\", \"id=\" + id, null)",
+            "    fun j(db: SQLiteDatabase, id: String, v: ContentValues) = db.update(\"t\", v, \"id=\" + id, null)",
+            "    fun k(r: ContentResolver, uri: Uri, id: String) = r.delete(uri, \"id=${id}\", null)",
+            "    fun l(db: SQLiteDatabase, id: String) = db.delete(",
+            "        \"t\", \"id=\" + id, null)",
+            "    fun m(db: SQLiteDatabase, id: String) = db.delete(\"t\", \"id=?\", arrayOf(id))",
+            "    fun n(db: SQLiteDatabase, v: ContentValues) = db.update(\"t\", v, null, null)",
+            "    fun o(db: SQLiteDatabase) = db.delete(\"t\", \"a\" + \"=1\", null)",
+            "    fun p(f: File, size: Long): Long {",
+            "        var freed = 0L",
+            "        if (f.delete()) freed += size",
+            "        return freed",
+            "    }",
+            "    fun delete(t: String, w: String) = t + w",
             "}",
         ],
         Path("sample_strparen.kt"): [
@@ -2983,12 +3037,19 @@ def run_self_test() -> int:
     # variabel berparameter, seleksi null, seleksi `?`); baris 10
     # (rawQuery lama) wajib tetap menembak — asersi himpunan eksak
     # ini mengunci keduanya sekaligus.
+    # Sink delete()/update() buta (issue #2020): baris 11-14 wajib
+    # menembak (delete/update gabungan `+`, delete interpolasi
+    # `${}`, delete terbungkus formatter); baris 16-18 dan 19-22
+    # dan 24 wajib bersih (whereClause `?`, whereClause `null`,
+    # gabungan dua literal, `File.delete()` + `+=`, deklarasi
+    # `fun delete(`) — asersi himpunan eksak yang sama mengunci
+    # keduanya sekaligus.
     sql_query_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
-    } == {2, 3, 4, 5, 10}
+    } == {2, 3, 4, 5, 10, 11, 12, 13, 14}
     if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit:
         print(json.dumps(findings, indent=2))
         print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}")
