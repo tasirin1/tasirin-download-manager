@@ -302,8 +302,15 @@ object SocialMediaExtractor {
      *  Tanpa scoping ini jar fetchDrive mengirim cookie ke host redirect
      *  mana pun (#239). Murni. */
     internal fun cookieJarVisible(setHost: String, targetHost: String): Boolean {
-        val s = setHost.trim().lowercase(Locale.ROOT)
-        val t = targetHost.trim().lowercase(Locale.ROOT)
+        // Trailing dot (#1927): host FQDN root (mis. a.com.) dinormalisasi
+        // dulu — tanpa ini registrableDomainOf memetakan semua host
+        // *.com. ke "com." yang sama dan cookie tenant A terkirim ke
+        // tenant B; IP bertitik pun lolos dari gerbang isIpv4Literal
+        // (lima label) lalu dipetakan ke "7." yang sama. Satu sumber
+        // kebenaran di sini: kesetaraan, gerbang IP, dan pemetaan domain
+        // semuanya menerima host yang sudah ternormalisasi.
+        val s = setHost.trim().lowercase(Locale.ROOT).trimEnd('.')
+        val t = targetHost.trim().lowercase(Locale.ROOT).trimEnd('.')
         if (s.isEmpty() || t.isEmpty()) return false
         if (s == t) return true
         // Alamat IP tidak punya domain induk (#285): dua IP berbeda yang
@@ -409,9 +416,14 @@ object SocialMediaExtractor {
      *  teregistrasinya tiga label — tanpa itu a.uk.com vs b.uk.com
      *  dipetakan ke uk.com yang sama. Sharing sah tak kena: google.com
      *  bukan suffix publik, jadi drive.google.com ->
-     *  drive.usercontent.google.com tetap satu domain teregistrasi. */
+     *  drive.usercontent.google.com tetap satu domain teregistrasi.
+     *  Titik akhir dinormalisasi di pintu masuk (#1927): host FQDN
+     *  root (mis. `a.com.`) tanpa ini ter-split dengan label kosong
+     *  terakhir sehingga `last2` = `"com."` untuk semua host
+     *  `*.com.` — fungsi ini harus benar berdiri sendiri walau
+     *  pemanggilnya lupa menormalisasi. */
     private fun registrableDomainOf(host: String): String {
-        val labels = host.split('.')
+        val labels = host.trimEnd('.').split('.')
         val last4 = labels.takeLast(4).joinToString(".")
         if (last4 in FOUR_LEVEL_PUBLIC_SUFFIXES) {
             return labels.takeLast(5).joinToString(".")

@@ -1579,6 +1579,29 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `cookieJarVisible - trailing dot tidak meruntuhkan pemetaan domain`() {
+        // Issue #1927: host bertitik-akhir (FQDN root, mis. a.com.)
+        // sebelumnya di-split dengan label kosong terakhir sehingga
+        // last2 = "com." untuk semua host *.com. — tenant berbeda
+        // saling melihat cookie.
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.com.", "b.com."))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.foo.com.", "b.bar.com."))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.org.", "b.org."))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.com.", "b.com"))
+        // Host yang sama, bertitik atau tidak, tetap satu pemilik.
+        assertTrue(SocialMediaExtractor.cookieJarVisible("a.com.", "a.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("a.com.", "www.a.com."))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.com.", "a.com"))
+        // Suffix dua lapis multi-penyewa (#1926) tetap terpisah walau bertitik.
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.uk.com.", "b.uk.com."))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.uk.com.", "a.uk.com."))
+        // IP bertitik-akhir: tetap hanya terlihat oleh dirinya sendiri
+        // (tanpa normalisasi, gerbang IPv4 lolos lalu keduanya dipetakan ke "7.").
+        assertFalse(SocialMediaExtractor.cookieJarVisible("10.0.0.7.", "192.168.0.7."))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("10.0.0.7.", "10.0.0.7"))
+    }
+
+    @Test
     fun `scopedResultCookies - cookie halaman hanya ikut ke satu domain teregistrasi`() {
         // Issue #1871: cookie sesi YouTube tak boleh ikut ke googlevideo,
         // cookie Instagram tak boleh ikut ke cdninstagram; sesama domain
