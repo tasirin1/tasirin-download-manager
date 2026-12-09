@@ -3,6 +3,7 @@ package com.tasirin.httpdownloadmanager
 import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import com.tasirin.httpdownloadmanager.util.VolumePaths
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -95,6 +96,21 @@ class ExtraFolderAllFilesAccessTest {
         assertTrue(body.contains("Permissions.needsAllFilesAccess(this)"))
         assertTrue(body.contains("offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)"))
         assertTrue(body.contains("R.string.storage_text_folder_invalid"))
+    }
+
+    @Test
+    fun `Simpan menilai sebab gagal dari baris yang gagal, bukan sembarang baris`() {
+        val body = functionBody(settingsSource(), "private suspend fun saveSettings")
+        // #1902: daftar campuran path sekunder sah + path tak sah lain
+        // (mis. /storage/emulated/0/Android) dulu selalu jatuh ke
+        // penawaran izin karena penilai memakai any atas SELURUH baris
+        // mentah — baris yang benar-benar salah tak pernah ditunjuk.
+        // Kini penilai memakai baris pertama yang gagal
+        // (extraFailedRaw/galleryFailedRaw dari normalizeFolderPaths #1885).
+        assertTrue(body.contains("isSecondaryVolumePath(extraFailedRaw)"))
+        assertTrue(body.contains("isSecondaryVolumePath(galleryFailedRaw)"))
+        assertFalse(body.contains("extraRaws.any { isSecondaryVolumePath(it) }"))
+        assertFalse(body.contains("galleryRaws.any { isSecondaryVolumePath(it) }"))
     }
 
     @Test

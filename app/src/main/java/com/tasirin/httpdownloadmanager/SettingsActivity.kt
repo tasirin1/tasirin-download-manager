@@ -1813,9 +1813,14 @@ class SettingsActivity : AppCompatActivity() {
                 // "All files access" bukan path tak valid — tawarkan halaman
                 // izin sistem seperti di pemilih folder; toast generik hanya
                 // untuk sebab lain (salah ketik, folder Android, dan sejenisnya).
+                // #1902: nilai sebab gagal dari BARIS yang gagal
+                // (extraFailedRaw/galleryFailedRaw), bukan dari sembarang
+                // baris di daftar — campuran path sekunder sah + path tak
+                // sah lain dulu selalu jatuh ke penawaran izin, sehingga
+                // baris yang benar-benar salah tak pernah ditunjuk.
                 val secondaryFailed =
-                    (extraInvalid && extraRaws.any { isSecondaryVolumePath(it) }) ||
-                        (galleryInvalid && galleryRaws.any { isSecondaryVolumePath(it) })
+                    (extraInvalid && extraFailedRaw != null && isSecondaryVolumePath(extraFailedRaw)) ||
+                        (galleryInvalid && galleryFailedRaw != null && isSecondaryVolumePath(galleryFailedRaw))
                 if (secondaryFailed && Permissions.needsAllFilesAccess(this)) {
                     offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
                 } else {
