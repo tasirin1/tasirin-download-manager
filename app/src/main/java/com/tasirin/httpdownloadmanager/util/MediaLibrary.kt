@@ -580,11 +580,20 @@ object MediaLibrary {
     // folder pindai yang menunjuk ke luar folder ikut terindeks lalu
     // tersaji di galeri. Kanonikkan berkas lalu minta kanoniknya tetap
     // di dalam root kanonikal folder pindai; gagal kanonikkan = tolak
-    // (fail-closed, pola yang sama dengan filter walk #1866). Murni,
-    // bisa diuji.
-    internal fun staysInScanRoot(file: File, rootCanon: String): Boolean =
-        runCatching { file.canonicalPath }.getOrNull()
+    // (fail-closed, pola yang sama dengan filter walk #1866).
+    // "Gagal kanonikkan = tolak" saja TIDAK cukup: File.canonicalPath
+    // di JVM menyelesaikan symlink menggantung secara tekstual tanpa
+    // memeriksa keberadaan target, jadi kanonik tautan putus
+    // (/root/tak-ada.mp4) tetap di dalam root dan lolos. Karena itu
+    // berkas yang tak merujuk ke sesuatu yang ada ditolak dulu —
+    // exists() mengikuti symlink, jadi false untuk tautan menggantung
+    // dan true untuk berkas biasa maupun symlink ke target yang ada.
+    // Murni, bisa diuji.
+    internal fun staysInScanRoot(file: File, rootCanon: String): Boolean {
+        if (!file.exists()) return false
+        return runCatching { file.canonicalPath }.getOrNull()
             ?.let { isInsideRoot(it, rootCanon) } == true
+    }
 
     // internal (bukan private) agar uji galeri menyusun jalur produksi
     // yang sama persis, bukan wrapper khusus uji (issue #684).
