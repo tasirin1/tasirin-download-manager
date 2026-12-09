@@ -16,7 +16,7 @@ import org.junit.Test
  * jendela klaim→buka itu symlink bisa ditukar: byte media ditulis
  * mengikuti tautan ke luar folder tujuan, lalu sumber dihapus.
  * Kelas ancaman yang sama dengan staging #1892, yang sudah ditutup
- * dengan `openClaimedNoFollowOutput` (O_WRONLY|O_NOFOLLOW).
+ * dengan `openClaimedNoFollowOutput` (O_WRONLY|O_NOFOLLOW|O_TRUNC).
  *
  * Yang dikunci di sini adalah WIRING-nya: `moveMediaToFile` harus
  * membuka klaim lewat `openClaimedNoFollowOutput(claimed)`, dan

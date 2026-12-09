@@ -19,9 +19,11 @@ import org.junit.Test
  * ada (kosong), jadi `O_EXCL` selalu gagal `EEXIST`.
  *
  * Yang dikunci di sini adalah WIRING-nya: ketiga situs staging harus
- * membuka lewat `openClaimedNoFollowOutput` (`O_WRONLY|O_NOFOLLOW`,
+ * membuka lewat `openClaimedNoFollowOutput` (`O_WRONLY|O_NOFOLLOW|O_TRUNC`,
  * tanpa `O_CREAT|O_EXCL` — penolakan symlink atomik di `open`, klaim
- * tetap berlaku tanpa jendela hapus-buka-ulang). `Os.open` adalah stub
+ * tetap berlaku tanpa jendela hapus-buka-ulang; `O_TRUNC` memotong
+ * byte asing yang sempat ditanam aplikasi lain ke klaim kosong di
+ * folder bersama, issue #2038). `Os.open` adalah stub
  * di unit test JVM, jadi perilaku `open` itu sendiri tidak bisa
  * dieksekusi di sini — yang dijaga adalah posisi dan bentuk
  * pemakaiannya di sumber, mengikuti preseden
@@ -161,7 +163,7 @@ class StagingNoFollowTest {
     }
 
     @Test
-    fun `openClaimedNoFollowOutput memakai O_NOFOLLOW tanpa O_CREAT dan tanpa O_EXCL`() {
+    fun `openClaimedNoFollowOutput memakai O_NOFOLLOW dan O_TRUNC tanpa O_CREAT dan tanpa O_EXCL`() {
         val body = bodyOf(fileSaverStripped(), "fun openClaimedNoFollowOutput(")
         assertTrue(
             "openClaimedNoFollowOutput harus membuka lewat Os.open",
@@ -170,6 +172,10 @@ class StagingNoFollowTest {
         assertTrue(
             "openClaimedNoFollowOutput harus memakai O_NOFOLLOW",
             body.contains("O_NOFOLLOW")
+        )
+        assertTrue(
+            "openClaimedNoFollowOutput harus memakai O_TRUNC (issue #2038: ekor sampah di klaim bersama dipotong saat buka)",
+            body.contains("O_TRUNC")
         )
         assertEquals(
             "openClaimedNoFollowOutput tak boleh memakai O_EXCL (klaim staging sudah ada)",

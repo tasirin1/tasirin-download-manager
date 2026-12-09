@@ -2690,25 +2690,30 @@ internal fun openNoFollowOutput(target: File): OutputStream {
 
 /** Buka output stream ke berkas staging `.part` yang BARU SAJA diklaim
  *  via `uniqueTargetFile`, tanpa mengikuti symlink (#1892): `open`
- *  dengan `O_WRONLY|O_NOFOLLOW` — tanpa `O_CREAT|O_EXCL` karena klaim
- *  kosong itu SUDAH ADA (memakai `openNoFollowOutput` yang lama akan
- *  selalu gagal `EEXIST`). Symlink yang ditanam di antara klaim
- *  `createNewFile` dan bukaan ini membuat open GAGAL (`ELOOP`) secara
- *  atomik, alih-alih menulis mengikuti tautan ke luar direktori tujuan
- *  seperti `FileOutputStream`/`outputStream()` polos. Klaim TIDAK
- *  dihapus dulu: menghapus lalu membuka ulang membuka jendela di mana
- *  penerbit paralel lain bisa mengklaim nama staging yang sama
- *  (invarian `uniqueTargetFile`: klaim berlaku sampai tulis selesai).
- *  Klaim kosong menurut konstruksi, jadi tanpa `O_TRUNC`. Mode
- *  diabaikan tanpa `O_CREAT` (dioper 0). `android.system.Os`
- *  tersedia sejak API 21 (minSdk 23). Murni JVM agar bisa
- *  di-unit-test (tanpa Context). */
+ *  dengan `O_WRONLY|O_NOFOLLOW|O_TRUNC` — tanpa `O_CREAT|O_EXCL`
+ *  karena klaim kosong itu SUDAH ADA (memakai `openNoFollowOutput`
+ *  yang lama akan selalu gagal `EEXIST`). Symlink yang ditanam di
+ *  antara klaim `createNewFile` dan bukaan ini membuat open GAGAL
+ *  (`ELOOP`) secara atomik, alih-alih menulis mengikuti tautan ke
+ *  luar direktori tujuan seperti `FileOutputStream`/`outputStream()`
+ *  polos. Klaim TIDAK dihapus dulu: menghapus lalu membuka ulang
+ *  membuka jendela di mana penerbit paralel lain bisa mengklaim nama
+ *  staging yang sama (invarian `uniqueTargetFile`: klaim berlaku
+ *  sampai tulis selesai). `O_TRUNC` (#2038): klaim kosong menurut
+ *  konstruksi, tetapi folder tujuan bersama bisa ditulis aplikasi
+ *  lain — byte sampah yang sempat ditanam di klaim di antara
+ *  `createNewFile` dan bukaan ini dipotong di `open`, sehingga tulis
+ *  yang lebih pendek tak lagi menyisakan ekor asing di berkas
+ *  terbitan. Mode diabaikan tanpa `O_CREAT` (dioper 0).
+ *  `android.system.Os` tersedia sejak API 21 (minSdk 23). Murni JVM
+ *  agar bisa di-unit-test (tanpa Context). */
 internal fun openClaimedNoFollowOutput(target: File): OutputStream {
     val fd = try {
         android.system.Os.open(
             target.absolutePath,
             android.system.OsConstants.O_WRONLY or
-                android.system.OsConstants.O_NOFOLLOW,
+                android.system.OsConstants.O_NOFOLLOW or
+                android.system.OsConstants.O_TRUNC,
             0
         )
     } catch (e: Exception) {
