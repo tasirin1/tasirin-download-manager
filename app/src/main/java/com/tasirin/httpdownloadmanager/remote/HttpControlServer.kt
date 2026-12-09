@@ -3459,7 +3459,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 // aplikasi lain, tak seperti berkas unduhan COMPLETED.
                 // Open-nya sendiri terbungkus (issue #827): terhapus di
                 // antara cek isFile dan open = 404, bukan 500.
-                val stream = try { FileInputStream(file) } catch (_: Exception) { return notFound() }
+                // Bukaan atomik tanpa-follow (issue #2033, pola #2003/#1945):
+                // symlink yang ditanam pada komponen akhir di antara vonis
+                // kanonik (isFsPathAllowed meng-kanonikkan di dalam
+                // isPathAllowedFast) dan open membuat open gagal (ELOOP),
+                // bukan menyajikan isi target luar root ke remote seperti
+                // FileInputStream polos — menutup jendela cek-lalu-buka
+                // di serveMedia, saudara serveFile/serveShare #2003.
+                val stream = try { openNoFollowInput(file) } catch (_: Exception) { return notFound() }
                 total = try {
                     stream.channel.size()
                 } catch (_: Exception) {
@@ -4982,9 +4989,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // itu inline, jadi return polos keluar dari moveFileToMediaStore
         // dan melewati resolver.delete di bawah — entri MediaStore yang
         // baru dibuat tertinggal sebagai berkas 0-byte yatim bernama final.
+        // Salin sumber lewat bukaan atomik tanpa-follow (issue #2033,
+        // pola #2003/#1945): symlink yang ditanam pada komponen akhir
+        // di antara vonis isFsPathAllowed (yang meng-kanonikkan di dalam
+        // isPathAllowedFast) dan salin membuat open gagal (ELOOP) —
+        // runCatching di bawah mengubahnya jadi FAILED dan entri
+        // MediaStore yang baru dibuat ikut dihapus, bukan menyalin isi
+        // target luar root seperti file.inputStream() polos.
         val written = runCatching {
             val out = resolver.openOutputStream(uri) ?: return@runCatching false
-            out.use { dst -> file.inputStream().use { src -> src.copyTo(dst, SERVER_IO_BUF) } }
+            out.use { dst -> openNoFollowInput(file).use { src -> src.copyTo(dst, SERVER_IO_BUF) } }
             true
         }.getOrDefault(false)
         if (!written) {
