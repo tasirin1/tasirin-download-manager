@@ -217,6 +217,55 @@ class UpdaterTest {
     }
 
     @Test
+    fun `segmen dot pada url rilis tak bisa keluar dari prefix repo`() {
+        // Issue #1975: URL.getPath() mempertahankan ".." mentah,
+        // jadi .../releases/download/../../../repo-lain/... lolos
+        // startsWith prefix padahal browser menormalisasinya ke
+        // repo lain. Skenario harfiah issue:
+        assertEquals(
+            false,
+            Updater.isOfficialReleaseDownloadUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/download/../../../tasirin1/evil/releases/download/v9.9.9/evil.apk"
+            )
+        )
+        assertEquals(
+            false,
+            Updater.isOfficialReleasePageUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/tag/v1.0.9/../../../tasirin1/evil/releases/tag/v9.9.9"
+            )
+        )
+        // Bentuk terenkode "%2e%2e" dinormalisasi browser sama
+        // seperti "..", jadi ikut ditolak.
+        assertEquals(
+            false,
+            Updater.isOfficialReleaseDownloadUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/download/%2e%2e/%2e%2e/%2e%2e/tasirin1/evil/releases/download/v9.9.9/evil.apk"
+            )
+        )
+        // ".." yang tetap di dalam prefix dan "." tak mengubah vonis.
+        assertEquals(
+            true,
+            Updater.isOfficialReleaseDownloadUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/download/v1.0.9/../v1.0.9/app.apk"
+            )
+        )
+        assertEquals(
+            true,
+            Updater.isOfficialReleasePageUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/./tag/v1.0.9"
+            )
+        )
+        // Halaman indeks releases/ (berakhir persis di prefix)
+        // tetap lolos.
+        assertEquals(
+            true,
+            Updater.isOfficialReleasePageUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/"
+            )
+        )
+    }
+
+    @Test
     fun `rilis dengan url asing menghasilkan info tanpa halaman atau null`() {
         // Issue #1685: APK dari host asing dilewati (bukan dipilih),
         // halaman asing dikosongkan (bukan dibuka browser).

@@ -150,7 +150,36 @@ object Updater {
         val parsed = runCatching { URL(url) }.getOrNull() ?: return false
         if (!parsed.protocol.equals("https", ignoreCase = true)) return false
         if (!parsed.host.equals("github.com", ignoreCase = true)) return false
-        return parsed.path.startsWith(pathPrefix)
+        // Path dinormalisasi dulu (issue #1975): URL.getPath()
+        // mempertahankan segmen ".." mentah, jadi URL seperti
+        // .../releases/download/../../../repo-lain/... lolos cek
+        // startsWith prefix padahal browser menormalisasinya keluar
+        // dari prefix repo. Cek prefix memakai path hasil normalisasi.
+        return normalizeDotSegments(parsed.path).startsWith(pathPrefix)
+    }
+
+    /** Normalisasi leksikal segmen dot pada path URL (RFC 3986 §5.2.4):
+     *  "." dibuang, ".." memakan segmen sebelumnya dan tak bisa naik di
+     *  atas akar, segmen kosong dari "//" diruntuhkan. Bentuk terenkode
+     *  "%2e" diperlakukan sama dengan "." karena browser menormalisasi
+     *  keduanya. Garis miring akhir dipertahankan supaya URL yang
+     *  berakhir persis di prefix (mis. halaman indeks releases/)
+     *  tetap lolos. Murni agar bisa di-unit-test lewat
+     *  isOfficialRelease*Url. */
+    internal fun normalizeDotSegments(path: String): String {
+        val segments = ArrayDeque<String>()
+        for (seg in path.split('/')) {
+            // "%2e" (huruf apa pun) = "." bagi normalisasi browser.
+            val dot = seg.replace("%2e", ".", ignoreCase = true)
+            when {
+                dot == "." || seg.isEmpty() -> { /* buang */ }
+                dot == ".." -> if (segments.isNotEmpty()) segments.removeLast()
+                else -> segments.addLast(seg)
+            }
+        }
+        var out = "/" + segments.joinToString("/")
+        if (path.endsWith("/") && !out.endsWith("/")) out += "/"
+        return out
     }
 
     /** APK terbaik lintas daftar rilis (terbaru menang bila kode sama tak mungkin).
