@@ -293,6 +293,26 @@ def admin_consistency() -> Result:
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"stale.yml tak terbaca: {exc}")
     try:
+        # Labeler tak boleh mencabut label manual (issue #1988):
+        # sync-labels: true membuat actions/labeler menghapus label
+        # yang tak cocok konfigurasi path — termasuk `security` yang
+        # dipasang manual pada PR keamanan docs-only — dan label itu
+        # adalah satu-satunya pengecualian stale PR yang dijaga di
+        # atas. Fail-closed: baris yang hilang adalah masalah, bukan
+        # default aman yang diasumsikan.
+        labeler_wf = (ROOT / ".github/workflows/labeler.yml").read_text(encoding="utf-8")
+        sync = ""
+        for line in labeler_wf.splitlines():
+            s = line.strip()
+            if s.startswith("sync-labels:"):
+                sync = s.split(":", 1)[1].strip()
+        if not sync:
+            problems.append("labeler.yml: baris sync-labels hilang")
+        elif sync != "false":
+            problems.append("labeler.yml: sync-labels harus 'false' — nilai true mencabut label `security` manual dan membatalkan pengecualian stale PR (issue #1988)")
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"labeler.yml tak terbaca: {exc}")
+    try:
         owners = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
         if "assets/remote.html" in owners and "app/src/main/assets/remote.html" not in owners:
             problems.append("CODEOWNERS masih memakai path usang assets/remote.html")

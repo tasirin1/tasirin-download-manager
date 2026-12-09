@@ -16,4 +16,14 @@ jobs:
     steps:
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
         with:
-          sync-labels: true
+          # (issue #1988) sync-labels WAJIB false: nilai true membuat
+          # labeler MENCABUT label yang tak cocok konfigurasi path —
+          # termasuk label `security` yang dipasang manual pada PR
+          # yang relevan keamanan tapi hanya menyentuh berkas di luar
+          # daftar path (mis. docs-only). Label itu adalah pengecualian
+          # stale PR (stale.yml exempt-pr-labels), jadi pencabutannya
+          # membuat PR keamanan tertutup otomatis sesudah 35 hari diam.
+          # Labeler di sini hanya menambah label, tak pernah mencabut;
+          # label path yang kedaluwarsa dibiarkan dan dibersihkan manual
+          # saat triase — harga kecil dibanding kehilangan pengecualian.
+          sync-labels: false
