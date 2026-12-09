@@ -1,7 +1,9 @@
 package com.tasirin.httpdownloadmanager.remote
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -106,6 +108,81 @@ class ServerThumbnailTest {
         assertEquals("abc123", thumbKeyOfFile("abc123.jpg.tmp"))
         assertEquals("aneh", thumbKeyOfFile("aneh"))
         assertEquals("x.png", thumbKeyOfFile("x.png"))
+    }
+
+    @Test
+    fun `decode cepat di bawah deadline mengembalikan nilainya`() {
+        // Issue #1891: jalur cepat tidak berubah — nilai decode lolos.
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            assertEquals(42, runThumbDecodeWithDeadline(executor, timeoutMs = 2_000L) { 42 })
+            assertEquals(THUMB_DECODE_TIMEOUT_MS, 3_000L)
+            assertEquals(THUMB_DECODE_THREADS, 3)
+            assertEquals(THUMB_DECODE_QUEUE_MAX, 8)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `decode lambat melewati deadline mengembalikan null dengan cepat`() {
+        // Issue #1891: inti perbaikan — decode yang menggantung (video
+        // korup) tidak boleh menahan pemanggil tanpa batas; pemanggil
+        // kembali sesudah deadline, bukan sesudah block selesai.
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val start = System.nanoTime()
+            val result = runThumbDecodeWithDeadline(executor, timeoutMs = 200L) {
+                Thread.sleep(10_000L)
+                "tak pernah sampai"
+            }
+            val elapsedMs = (System.nanoTime() - start) / 1_000_000
+            assertNull(result)
+            assertTrue("kembali sesudah deadline, bukan sesudah block: ${elapsedMs}ms", elapsedMs < 5_000L)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `executor jenuh atau mati mengembalikan null bukan melempar`() {
+        // Issue #1891: pool jenuh (32 video korup bersamaan) harus gagal
+        // cepat per request, bukan menumpuk tugas yatim / melempar ke
+        // serveThumb.
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor().also { it.shutdown() }
+        assertNull(runThumbDecodeWithDeadline(executor, timeoutMs = 2_000L) { 1 })
+    }
+
+    @Test
+    fun `block yang melempar mengembalikan null`() {
+        // Issue #1891: generateThumb sendiri menelan exception, tapi
+        // bila block apa pun melempar, deadline-helper tidak boleh
+        // melemparkannya ke pemanggil — vonisnya "tak bisa disimpulkan".
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            assertNull(runThumbDecodeWithDeadline(executor, timeoutMs = 2_000L) { throw IllegalStateException("boom") })
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `generateThumb di withThumbFile berjalan lewat deadline executor`() {
+        // Issue #1891: penjaga struktural — decode MMR di withThumbFile
+        // (satu-satunya pemanggil generateThumb; dipakai serveThumb dan
+        // galeri native) harus lewat runThumbDecodeWithDeadline, bukan
+        // panggilan sinkron langsung. Komentar tak dihitung: cek bentuk
+        // pemanggilan dengan kurung kurawal pembuka.
+        val found = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/remote/ServerThumbnail.kt")
+        assertTrue("ServerThumbnail.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val start = src.indexOf("internal fun <T> withThumbFile(")
+        assertTrue("withThumbFile tidak ditemukan", start >= 0)
+        val end = src.indexOf("\ninternal fun ", start + 1)
+        val body = if (end >= 0) src.substring(start, end) else src.substring(start)
+        val wrapped = body.indexOf("runThumbDecodeWithDeadline {")
+        val direct = body.indexOf("generateThumb(ctx, raw")
+        assertTrue("generateThumb di withThumbFile harus lewat runThumbDecodeWithDeadline", wrapped >= 0 && direct > wrapped)
     }
 
     @Test

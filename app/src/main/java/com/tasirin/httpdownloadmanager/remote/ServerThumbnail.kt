@@ -14,6 +14,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -314,7 +318,20 @@ internal fun <T> withThumbFile(
             thumbFailures[key]?.let { at ->
                 if (isThumbFailureFresh(at, System.currentTimeMillis())) return@withThumbLock null
             }
-            val decode = generateThumb(ctx, raw, isFsPathAllowed, isMediaUriAllowed, mediaName)
+            // Decode MMR berbatas waktu (issue #1891): dulu generateThumb
+            // berjalan sinkron di thread pemanggil (worker HTTP serveThumb
+            // / galeri native) di dalam kunci per-thumbnail ini — satu
+            // video korup yang menggantung MMR menahan worker itu
+            // selamanya, dan kunci thumbnail itu ikut terkunci selamanya
+            // bagi request lain. Kini decode berjalan di pool khusus dan
+            // pemanggil hanya menunggu sampai deadline; habis deadline
+            // kunci dilepas (return null -> 404) dan decode yatim itu
+            // tidak dicatat sebagai kegagalan (lihat
+            // runThumbDecodeWithDeadline) — request berikutnya boleh
+            // mencoba lagi, dan pool yang jenuh gagal cepat.
+            val decode = runThumbDecodeWithDeadline {
+                generateThumb(ctx, raw, isFsPathAllowed, isMediaUriAllowed, mediaName)
+            } ?: return@withThumbLock null
             val bmp = when (decode) {
                 is ThumbDecode.Ok -> decode.bitmap
                 else -> {
@@ -466,6 +483,64 @@ internal sealed interface ThumbDecode {
  *  bertumbuh. Murni agar bisa di-unit-test. */
 internal fun shouldRecordThumbFailure(decode: ThumbDecode, growing: Boolean): Boolean =
     decode == ThumbDecode.Failed && !growing
+
+/** Batas waktu satu decode thumbnail MMR (issue #1891): setDataSource +
+ *  getScaledFrameAtTime/getFrameAtTime sinkron bisa menggantung tanpa
+ *  batas pada berkas rusak/storage lambat — premis yang sama dengan
+ *  probe durasi galeri (issue #783). 3 detik menyamai anggaran probe
+ *  galeri (GALLERY_PROBE_BUDGET_MS); decode video sehat umumnya jauh
+ *  di bawah satu detik. */
+internal const val THUMB_DECODE_TIMEOUT_MS = 3_000L
+/** Pool decode thumbnail (issue #1891): cerminan probeExecutor (#783) —
+ *  3 thread + antrean terbatas, jadi decode yang menggantung hanya
+ *  menghabiskan slot pool ini (request berikutnya gagal cepat), bukan
+ *  32 worker HTTP. */
+internal const val THUMB_DECODE_THREADS = 3
+internal const val THUMB_DECODE_QUEUE_MAX = 8
+
+/** Executor khusus decode thumbnail (issue #1891): MMR berjalan di sini,
+ *  pemanggil (worker HTTP / galeri native) hanya menunggu sampai
+ *  [THUMB_DECODE_TIMEOUT_MS]. Tak pernah di-shutdown (preseden
+ *  probeExecutor) agar ganti port tak membocorkan thread. */
+private val thumbDecodeExecutor: ExecutorService by lazy {
+    ThreadPoolExecutor(
+        THUMB_DECODE_THREADS, THUMB_DECODE_THREADS,
+        0L, TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue<Runnable>(THUMB_DECODE_QUEUE_MAX),
+        { r -> Thread(r, "thumb-decode").apply { isDaemon = true } }
+    )
+}
+
+/** Jalankan [block] (satu decode MMR) dengan batas waktu (issue #1891).
+ *  Hasil null = TAK BISA DISIMPULKAN — timeout, antrean pool jenuh,
+ *  interupsi, atau block melempar — pemanggil TIDAK mencatatnya sebagai
+ *  gagal permanen (doktrin yang sama dengan probeGalleryDuration #783:
+ *  menghukum berkas sehat yang hanya kehabisan giliran/anggaran dengan
+ *  kunci 30 menit adalah vonis yang salah). Batas kejujuran: cancel(true)
+ *  hanya menginterupsi — panggilan MMR natif yang menggantung umumnya
+ *  mengabaikan interupsi, jadi thread executor yatim itu tetap sibuk
+ *  sampai MMR kembali; yang dibebaskan adalah thread pemanggil dan
+ *  kunci per-thumbnail, bukan thread decode-nya. */
+internal fun <T> runThumbDecodeWithDeadline(
+    executor: ExecutorService = thumbDecodeExecutor,
+    timeoutMs: Long = THUMB_DECODE_TIMEOUT_MS,
+    block: () -> T
+): T? {
+    return try {
+        val future = executor.submit<T> { block() }
+        try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            future.cancel(true)
+            null
+        } catch (_: java.util.concurrent.ExecutionException) {
+            null
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        }
+    } catch (_: Exception) { null }
+}
 
 internal fun generateThumb(
     ctx: Context,
