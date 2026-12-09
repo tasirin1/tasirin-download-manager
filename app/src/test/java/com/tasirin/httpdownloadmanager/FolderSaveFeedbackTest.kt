@@ -28,6 +28,15 @@ import org.junit.Test
  * yang sudah menawar menahan tawaran cabang folder). Yang dijaga di
  * sini: keputusan murninya (tujuh kasus) + wiring struktural di
  * saveSettings/applyStoragePathRaw.
+ *
+ * Issue #1970 (dua celah sesudah #1931): (a) baris yang gagal KARENA
+ * izin ditahan selama dialog ditawarkan, lalu hilang tanpa jejak bila
+ * dialog dibatalkan — kini baris itu disimpan sebagai *PermissionRow
+ * dan ditandai (+ toast) lewat onCancel dialog; (b) subtree Android/
+ * di volume sekunder dikira soal izin padahal admission menolaknya
+ * walau akses penuh ada — kini sebab gagal dinilai lewat admission
+ * dengan akses penuh, jadi baris begitu ditandai, bukan ditawari
+ * dialog izin.
  */
 class FolderSaveFeedbackTest {
 
@@ -129,6 +138,77 @@ class FolderSaveFeedbackTest {
         assertFalse(feedback.offerPermission)
         assertNull(feedback.extraRowToMark)
         assertNull(feedback.galleryRowToMark)
+    }
+
+    @Test
+    fun `subtree Android sekunder bukan soal izin walau izin belum ada`() {
+        // Issue #1970 (b): /storage/<uuid>/Android/data/... ditolak
+        // admission walau akses penuh ada — izin takkan membuatnya
+        // lolos, jadi bukan soal izin: ditandai, tanpa dialog izin.
+        val feedback = VolumePaths.planFolderSaveFeedback(
+            "/storage/ABCD-1234/Android/data/com.contoh",
+            null,
+            true
+        )
+        assertFalse(feedback.offerPermission)
+        assertEquals("/storage/ABCD-1234/Android/data/com.contoh", feedback.extraRowToMark)
+        assertNull(feedback.extraPermissionRow)
+        assertNull(feedback.galleryRowToMark)
+    }
+
+    @Test
+    fun `baris Android sekunder ditandai walau kategori lain menawar izin`() {
+        val feedback = VolumePaths.planFolderSaveFeedback(
+            "/storage/ABCD-1234/Android/data/com.contoh",
+            "/storage/ABCD-1234/Movies",
+            true
+        )
+        assertTrue(feedback.offerPermission)
+        assertEquals("/storage/ABCD-1234/Android/data/com.contoh", feedback.extraRowToMark)
+        assertNull(feedback.galleryRowToMark)
+        assertEquals("/storage/ABCD-1234/Movies", feedback.galleryPermissionRow)
+    }
+
+    @Test
+    fun `baris soal izin ditahan sebagai permissionRow bukan rowToMark`() {
+        // Issue #1970 (a): baris yang ditahan selama dialog ditawarkan
+        // disimpan terpisah supaya pembatalan dialog bisa menandainya.
+        val feedback = VolumePaths.planFolderSaveFeedback(
+            "/storage/ABCD-1234/Movies",
+            "/storage/ABCD-1234/Photos",
+            true
+        )
+        assertTrue(feedback.offerPermission)
+        assertNull(feedback.extraRowToMark)
+        assertNull(feedback.galleryRowToMark)
+        assertEquals("/storage/ABCD-1234/Movies", feedback.extraPermissionRow)
+        assertEquals("/storage/ABCD-1234/Photos", feedback.galleryPermissionRow)
+    }
+
+    @Test
+    fun `akar volume sekunder tanpa izin adalah soal izin`() {
+        // Akar volume hanya lolos admission bila akses penuh ada
+        // (#1886): tanpa izin, kegagalannya memang soal izin.
+        val feedback = VolumePaths.planFolderSaveFeedback("/storage/ABCD-1234", null, true)
+        assertTrue(feedback.offerPermission)
+        assertNull(feedback.extraRowToMark)
+        assertEquals("/storage/ABCD-1234", feedback.extraPermissionRow)
+    }
+
+    @Test
+    fun `Simpan menandai baris izin saat dialog dibatalkan`() {
+        val body = functionBody(settingsSource(), "private suspend fun saveSettings")
+        assertTrue(body.contains("feedback.extraPermissionRow"))
+        assertTrue(body.contains("feedback.galleryPermissionRow"))
+        assertTrue(body.contains("markInvalidFolderRow(R.id.extra_folders_container, it)"))
+        assertTrue(body.contains("markInvalidFolderRow(R.id.gallery_folders_container, it)"))
+    }
+
+    @Test
+    fun `dialog izin meneruskan onCancel ke tombol batal dan cancel listener`() {
+        val body = functionBody(settingsSource(), "private fun offerSystemAllFilesAccess(")
+        assertTrue(body.contains("onCancel"))
+        assertTrue(body.contains("setOnCancelListener"))
     }
 
     @Test

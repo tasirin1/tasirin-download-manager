@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
+import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import java.io.File
 
 /**
@@ -264,11 +265,16 @@ object VolumePaths {
      *  Simpan); [extraRowToMark]/[galleryRowToMark] = baris gagal yang
      *  harus ditandai di kategorinya (null = tak ada yang ditandai —
      *  kategori itu sah, atau gagalnya memang soal izin dan ditangani
-     *  tawaran izin). */
+     *  tawaran izin); [extraPermissionRow]/[galleryPermissionRow] =
+     *  baris gagal yang DITAHAN selama tawaran izin (issue #1970) —
+     *  bila dialog izin dibatalkan, pemanggil menandai baris ini
+     *  supaya Simpan yang gagal tak hilang tanpa jejak. */
     data class FolderSaveFeedback(
         val offerPermission: Boolean,
         val extraRowToMark: String?,
-        val galleryRowToMark: String?
+        val galleryRowToMark: String?,
+        val extraPermissionRow: String?,
+        val galleryPermissionRow: String?
     )
 
     /**
@@ -283,17 +289,40 @@ object VolumePaths {
      * lintas kategori dulu membuat satu kegagalan sekunder menutupi
      * baris tak-sah di kategori lain: Simpan jatuh ke dialog izin dan
      * baris yang salah tak ditandai sama sekali.
+     *
+     * Sekunder saja BELUM tentu soal izin (issue #1970): path yang
+     * ditolak admission walau akses penuh ADA — mis. subtree
+     * `Android/` di volume sekunder (`/storage/6EC3-C749/Android/data/...`,
+     * ditolak `isUserFolderPathAllowed` apa pun izinnya) — takkan
+     * lolos dengan izin apa pun, jadi diklasifikasi BUKAN soal izin:
+     * ditandai di kategorinya dan tak memicu dialog izin. Soal izin
+     * hanyalah baris sekunder yang admission-nya LOLOS bila akses
+     * penuh ada (izinlah yang kurang, mis. akar volume tanpa izin
+     * atau folder yang tak terlihat tanpa izin).
      */
     fun planFolderSaveFeedback(
         extraFailedRaw: String?,
         galleryFailedRaw: String?,
         needsPermission: Boolean
     ): FolderSaveFeedback {
-        val extraSecondary = extraFailedRaw != null && isSecondaryVolumePath(extraFailedRaw)
-        val gallerySecondary = galleryFailedRaw != null && isSecondaryVolumePath(galleryFailedRaw)
-        val offerPermission = needsPermission && (extraSecondary || gallerySecondary)
-        val extraRowToMark = extraFailedRaw?.takeUnless { extraSecondary && needsPermission }
-        val galleryRowToMark = galleryFailedRaw?.takeUnless { gallerySecondary && needsPermission }
-        return FolderSaveFeedback(offerPermission, extraRowToMark, galleryRowToMark)
+        val extraPermissionCaused = extraFailedRaw != null &&
+            isSecondaryVolumePath(extraFailedRaw) &&
+            ServerSecurity.isUserFolderPathAllowed(
+                normalizeLexically(extraFailedRaw.trim()), fullAccess = true
+            )
+        val galleryPermissionCaused = galleryFailedRaw != null &&
+            isSecondaryVolumePath(galleryFailedRaw) &&
+            ServerSecurity.isUserFolderPathAllowed(
+                normalizeLexically(galleryFailedRaw.trim()), fullAccess = true
+            )
+        val offerPermission = needsPermission && (extraPermissionCaused || galleryPermissionCaused)
+        val extraRowToMark = extraFailedRaw?.takeUnless { extraPermissionCaused && needsPermission }
+        val galleryRowToMark = galleryFailedRaw?.takeUnless { galleryPermissionCaused && needsPermission }
+        val extraPermissionRow = extraFailedRaw?.takeIf { extraPermissionCaused && needsPermission }
+        val galleryPermissionRow = galleryFailedRaw?.takeIf { galleryPermissionCaused && needsPermission }
+        return FolderSaveFeedback(
+            offerPermission, extraRowToMark, galleryRowToMark,
+            extraPermissionRow, galleryPermissionRow
+        )
     }
 }

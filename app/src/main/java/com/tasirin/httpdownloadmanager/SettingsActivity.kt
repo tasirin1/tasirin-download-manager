@@ -260,7 +260,8 @@ class SettingsActivity : AppCompatActivity() {
      *  karena folder tak terlihat memakai pesan sebabnya (issue #1849), bukan
      *  pesan umum file manager. */
     private fun offerSystemAllFilesAccess(
-        messageRes: Int = R.string.storage_hint_all_files
+        messageRes: Int = R.string.storage_hint_all_files,
+        onCancel: (() -> Unit)? = null
     ) {
         AlertDialog.Builder(this)
             .setTitle(R.string.settings_fs_full_access)
@@ -270,7 +271,8 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.makeText(this, R.string.settings_open_system_failed, Toast.LENGTH_LONG).show()
                 }
             }
-            .setNegativeButton(R.string.cancel, null)
+            .setNegativeButton(R.string.cancel) { _, _ -> onCancel?.invoke() }
+            .setOnCancelListener { onCancel?.invoke() }
             .show()
     }
 
@@ -2018,6 +2020,17 @@ class SettingsActivity : AppCompatActivity() {
                 // hanya sekali per Simpan (path utama sudah menawar di
                 // applyStoragePathRaw → cabang ini diam, supaya dua
                 // dialog identik tak bertumpuk).
+                // #1970: dua celah di atas tetap ada sesudah #1931.
+                // (a) Baris yang gagal KARENA izin sengaja tak ditandai
+                // selama dialog ditawarkan — bila dialog dibatalkan,
+                // layar tetap tak menunjukkan baris mana pun yang gagal.
+                // Kini baris itu disimpan di feedback.*PermissionRow dan
+                // ditandai (+ toast) lewat onCancel dialog di bawah.
+                // (b) Sekunder belum tentu soal izin: subtree Android/
+                // di volume sekunder ditolak admission walau akses penuh
+                // ada, jadi planFolderSaveFeedback kini menilai
+                // admission-dengan-izin-penuh per baris gagal — baris
+                // begitu ditandai, bukan ditawari dialog izin.
                 val feedback = VolumePaths.planFolderSaveFeedback(
                     extraFailedRaw, galleryFailedRaw, Permissions.needsAllFilesAccess(this)
                 )
@@ -2030,7 +2043,33 @@ class SettingsActivity : AppCompatActivity() {
                 // `return` di sini dilarang: ia menggugurkan sisa Simpan.
                 if (!isFinishing && !isDestroyed) {
                     if (feedback.offerPermission && !mainOffered) {
-                        offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
+                        offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files) {
+                            // #1970: dialog dibatalkan — tandai baris
+                            // yang ditahan selama tawaran izin + sebutkan
+                            // barisnya, supaya Simpan yang gagal tak
+                            // hilang tanpa jejak (dulu: tanpa penanda,
+                            // tanpa toast — cabang else-if di bawah tak
+                            // jalan karena offerPermission==true).
+                            // Penjaga finishing diulang di sini: batal
+                            // bisa mendarat sesudah activity finishing.
+                            if (!isFinishing && !isDestroyed) {
+                                feedback.extraPermissionRow?.let {
+                                    markInvalidFolderRow(R.id.extra_folders_container, it)
+                                }
+                                feedback.galleryPermissionRow?.let {
+                                    markInvalidFolderRow(R.id.gallery_folders_container, it)
+                                }
+                                val firstPermissionRow = feedback.extraPermissionRow
+                                    ?: feedback.galleryPermissionRow
+                                if (firstPermissionRow != null) {
+                                    Toast.makeText(
+                                        this,
+                                        getString(R.string.storage_text_folder_invalid_row, firstPermissionRow),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
                     }
                     // #1885: sebutkan baris yang gagal + tandai barisnya —
                     // satu baris basi (mis. akar volume pra-#1655) dulu
