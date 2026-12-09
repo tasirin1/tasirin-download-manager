@@ -698,6 +698,49 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `redirectDropsPostPayload - 307-308 downgrade https ke http buang payload walau host sama`() {
+        // Issue #1924: body POST youtubei tak boleh turun ke http polos.
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(307, false, true))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(308, false, true))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(307, true, true))
+        assertFalse(SocialMediaExtractor.redirectDropsPostPayload(307, false, false))
+        assertFalse(SocialMediaExtractor.redirectDropsPostPayload(308, false, false))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(301, false, false))
+        assertFalse(SocialMediaExtractor.redirectDropsPostPayload(200, false, true))
+    }
+
+    @Test
+    fun `isExtractSchemeDowngrade - hanya https ke http`() {
+        // Issue #1924.
+        assertTrue(SocialMediaExtractor.isExtractSchemeDowngrade("https://a.com/x", "http://a.com/x"))
+        assertTrue(SocialMediaExtractor.isExtractSchemeDowngrade("https://a.com/x", "http://b.com/x"))
+        assertFalse(SocialMediaExtractor.isExtractSchemeDowngrade("https://a.com/x", "https://a.com/x"))
+        assertFalse(SocialMediaExtractor.isExtractSchemeDowngrade("http://a.com/x", "http://a.com/x"))
+        assertFalse(SocialMediaExtractor.isExtractSchemeDowngrade("http://a.com/x", "https://a.com/x"))
+        assertFalse(SocialMediaExtractor.isExtractSchemeDowngrade("bukan url", "http://a.com/x"))
+        assertFalse(SocialMediaExtractor.isExtractSchemeDowngrade("https://a.com/x", "bukan url"))
+    }
+
+    @Test
+    fun `redirectDropsExtractCredentials - downgrade https ke http satu host buang kredensial`() {
+        // Issue #1924: https->https satu host tetap membawa kredensial.
+        assertTrue(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com/x", "http://a.com/x"))
+        assertTrue(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com/x", "https://b.com/x"))
+        assertFalse(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com/x", "https://a.com/x"))
+        assertFalse(SocialMediaExtractor.redirectDropsExtractCredentials("http://a.com/x", "http://a.com/x"))
+    }
+
+    @Test
+    fun `isJarEntrySendable - cookie https tak boleh turun ke http`() {
+        // Issue #1924.
+        assertFalse(SocialMediaExtractor.isJarEntrySendable(true, "http"))
+        assertTrue(SocialMediaExtractor.isJarEntrySendable(true, "https"))
+        assertTrue(SocialMediaExtractor.isJarEntrySendable(false, "http"))
+        assertTrue(SocialMediaExtractor.isJarEntrySendable(false, "https"))
+        assertFalse(SocialMediaExtractor.isJarEntrySendable(true, "HTTP"))
+    }
+
+    @Test
     fun `isExtractRedirectAllowed - hanya http dan bukan loopback`() {
         assertTrue(SocialMediaExtractor.isExtractRedirectAllowed("https://cdn.example.com/v.mp4"))
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("http://127.0.0.1:8080/api/snapshot"))

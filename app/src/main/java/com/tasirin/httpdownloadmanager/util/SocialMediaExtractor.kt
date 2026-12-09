@@ -2583,6 +2583,9 @@ object SocialMediaExtractor {
         // kedua menimpa entri + tag host host pertama, sehingga saringan
         // visibilitas menilai dari host pemasang yang salah.
         val cookieJar = LinkedHashMap<Pair<String, String>, Pair<String, String>>()
+        // Kunci jar yang dipasang lewat https (issue #1924): cookie sesi
+        // dari hop https tak boleh dikirim ulang lewat http polos.
+        val secureJarKeys = mutableSetOf<Pair<String, String>>()
         // Deadline total rantai hop (#246): 6 hop x 20 dtk bisa 120 dtk,
         // melampaui anggaran ekstraksi 60 dtk dan membuat tahap ini
         // ditinggal withTimeoutOrNull tanpa hasil. Hop berhenti di 45 dtk
@@ -2599,6 +2602,8 @@ object SocialMediaExtractor {
                 conn.instanceFollowRedirects = false
                 val currentHost = runCatching { java.net.URI(current).host }
                     .getOrNull().orEmpty()
+                val currentScheme = runCatching { java.net.URI(current).scheme }
+                    .getOrNull().orEmpty()
                 // Pisahkan Cookie user (kunci huruf apa pun): cek
                 // containsKey("Cookie") yang peka huruf dulu membuat jar
                 // menimpa cookie: huruf kecil milik user.
@@ -2612,7 +2617,8 @@ object SocialMediaExtractor {
                     }
                 }
                 val jarVisible = cookieJar.entries
-                    .filter { cookieJarVisible(it.value.second, currentHost) }
+                    .filter { cookieJarVisible(it.value.second, currentHost) &&
+                        isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
                     .joinToString("; ") { "${it.key.first}=${it.value.first}" }
                 val effectiveCookie = mergeCookiePairs(userCookie, jarVisible)
                 if (effectiveCookie.isNotEmpty()) {
@@ -2639,8 +2645,14 @@ object SocialMediaExtractor {
                                 raw.contains("max-age=0", ignoreCase = true)
                             ) {
                                 cookieJar.remove(name to currentHost)
+                                secureJarKeys.remove(name to currentHost)
                             } else {
                                 cookieJar[name to currentHost] = value to currentHost
+                                if (currentScheme.equals("https", ignoreCase = true)) {
+                                    secureJarKeys.add(name to currentHost)
+                                } else {
+                                    secureJarKeys.remove(name to currentHost)
+                                }
                             }
                         }
                     }
@@ -2650,7 +2662,7 @@ object SocialMediaExtractor {
                         java.net.URI(current).resolve(loc).toString()
                     } catch (_: Exception) { return null }
                     if (!isExtractRedirectAllowed(next)) return null
-                    if (!isExtractSameHost(current, next)) {
+                    if (redirectDropsExtractCredentials(current, next)) {
                         activeHeaders = stripExtractCredentials(activeHeaders)
                     }
                     current = next
@@ -2662,7 +2674,8 @@ object SocialMediaExtractor {
                 // Cookie hasil untuk unduhan: hanya yang ter-scope ke host
                 // final (bukan seluruh jar lintas host).
                 val cookiesStr = cookieJar.entries
-                    .filter { cookieJarVisible(it.value.second, currentHost) }
+                    .filter { cookieJarVisible(it.value.second, currentHost) &&
+                        isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
                     .joinToString("; ") { "${it.key.first}=${it.value.first}" }
                 val html = if (type.contains("text/html", ignoreCase = true)) {
                     readBodyLimited(conn.inputStream)
@@ -3111,16 +3124,44 @@ object SocialMediaExtractor {
         } catch (_: Exception) { false }
     }
 
+    /** Redirect yang menurunkan skema https -> http (issue #1924):
+     *  kredensial + body POST yang aman di hop https menjadi plaintext
+     *  di hop http — selaras `isSameOrigin` engine yang membandingkan
+     *  `protocol` juga. Murni agar bisa di-unit-test. */
+    internal fun isExtractSchemeDowngrade(from: String, to: String): Boolean {
+        return try {
+            URL(from).protocol.equals("https", ignoreCase = true) &&
+                URL(to).protocol.equals("http", ignoreCase = true)
+        } catch (_: Exception) { false }
+    }
+
+    /** Kredensial ekstraktor wajib dibuang saat redirect pindah host ATAU
+     *  menurunkan skema https -> http (issue #1924). Murni agar bisa
+     *  di-unit-test. */
+    internal fun redirectDropsExtractCredentials(from: String, to: String): Boolean {
+        return !isExtractSameHost(from, to) || isExtractSchemeDowngrade(from, to)
+    }
+
     /** Redirect yang membuang method POST + payload (issue #1901): 301/302/
      *  303 selalu (semantiknya memang begitu), 307/308 hanya bila lintas-host
      *  — body POST youtubei berisi `visitorData` + `videoId` dan header
      *  `X-Goog-Visitor-Id` tak boleh ditulis ulang ke host yang dipilih
      *  server redirect. Redirect 307/308 ke host yang SAMA tetap POST
-     *  (pengalihan internal sah, mis. di dalam youtube.com). Murni agar bisa
+     *  (pengalihan internal sah, mis. di dalam youtube.com). Issue #1924:
+     *  307/308 juga membuang payload bila skema turun https -> http walau
+     *  host sama — body itu akan terkirim plaintext. Murni agar bisa
      *  di-unit-test. */
-    internal fun redirectDropsPostPayload(code: Int, crossHost: Boolean): Boolean {
+    internal fun redirectDropsPostPayload(code: Int, crossHost: Boolean, schemeDowngrade: Boolean = false): Boolean {
         return code == 301 || code == 302 || code == 303 ||
-            (crossHost && (code == 307 || code == 308))
+            ((crossHost || schemeDowngrade) && (code == 307 || code == 308))
+    }
+
+    /** Entri jar boleh dikirim ke hop berskema [targetScheme] (issue #1924):
+     *  cookie yang dipasang lewat https tak boleh turun ke http polos —
+     *  `cookieJarVisible` hanya membandingkan host, tanpa skema. Murni agar
+     *  bisa di-unit-test. */
+    internal fun isJarEntrySendable(secure: Boolean, targetScheme: String): Boolean {
+        return !secure || !targetScheme.equals("http", ignoreCase = true)
     }
 
     /** Kredensial tontonan WebExtract (Cookie + Referer) hanya boleh
@@ -3192,6 +3233,9 @@ object SocialMediaExtractor {
         // (mis. session) dari host kedua tidak boleh menimpa milik
         // host pertama beserta tag hostnya.
         val cookieJar = LinkedHashMap<Pair<String, String>, Pair<String, String>>()
+        // Kunci jar yang dipasang lewat https (issue #1924): cookie sesi
+        // dari hop https tak boleh dikirim ulang lewat http polos.
+        val secureJarKeys = mutableSetOf<Pair<String, String>>()
         // Deadline total rantai (#307, pola fetchDrive #246): timeout
         // per hop yang dipasang ulang PENUH membuat satu rantai 6 hop
         // bisa 90-120 dtk — jauh melampaui cap tahap pemanggil — dan
@@ -3219,6 +3263,8 @@ object SocialMediaExtractor {
                 conn.instanceFollowRedirects = false
                 val currentHost = runCatching { java.net.URI(current).host }
                     .getOrNull().orEmpty()
+                val currentScheme = runCatching { java.net.URI(current).scheme }
+                    .getOrNull().orEmpty()
                 // Cookie jar WAJIB ikut dikirim ke hop berikutnya
                 // (pola fetchDrive): versi lama hanya MENGUMPULKAN
                 // Set-Cookie tiap hop untuk hasil akhir, tetapi tidak
@@ -3237,7 +3283,8 @@ object SocialMediaExtractor {
                     }
                 }
                 val jarVisible = cookieJar.entries
-                    .filter { cookieJarVisible(it.value.second, currentHost) }
+                    .filter { cookieJarVisible(it.value.second, currentHost) &&
+                        isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
                     .joinToString("; ") { "${it.key.first}=${it.value.first}" }
                 val effectiveCookie = mergeCookiePairs(userCookie, jarVisible)
                 if (effectiveCookie.isNotEmpty()) {
@@ -3265,9 +3312,15 @@ object SocialMediaExtractor {
                                 raw.contains("max-age=0", ignoreCase = true)
                             ) {
                                 cookieJar.remove(name to currentHost)
+                                secureJarKeys.remove(name to currentHost)
                             } else {
                                 cookieJar[name to currentHost] =
                                     value to currentHost
+                                if (currentScheme.equals("https", ignoreCase = true)) {
+                                    secureJarKeys.add(name to currentHost)
+                                } else {
+                                    secureJarKeys.remove(name to currentHost)
+                                }
                             }
                         }
                     }
@@ -3277,7 +3330,7 @@ object SocialMediaExtractor {
                         java.net.URI(current).resolve(loc).toString()
                     } catch (_: Exception) { return null }
                     if (!isExtractRedirectAllowed(next)) return null
-                    if (!isExtractSameHost(current, next)) {
+                    if (redirectDropsExtractCredentials(current, next)) {
                         activeHeaders = stripExtractCredentials(activeHeaders)
                     }
                     current = next
@@ -3288,7 +3341,8 @@ object SocialMediaExtractor {
                 // — cookie hop awal yang seinduk ikut terbawa; cookie
                 // lintas induk tidak (scoping cookieJarVisible #239).
                 val cookies = cookieJar.entries
-                    .filter { cookieJarVisible(it.value.second, currentHost) }
+                    .filter { cookieJarVisible(it.value.second, currentHost) &&
+                        isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
                     .joinToString("; ") { "${it.key.first}=${it.value.first}" }
                 // Baca terbatas: hindari OOM dari body redirect/HTML raksasa.
                 val body = readBodyLimited(conn.inputStream)
@@ -3353,11 +3407,12 @@ object SocialMediaExtractor {
                     } catch (_: Exception) { return null }
                     if (!isExtractRedirectAllowed(next)) return null
                     val crossHost = !isExtractSameHost(current, next)
-                    if (crossHost) {
+                    val downgrade = isExtractSchemeDowngrade(current, next)
+                    if (redirectDropsExtractCredentials(current, next)) {
                         activeHeaders = stripExtractCredentials(activeHeaders)
                     }
                     current = next
-                    if (redirectDropsPostPayload(code, crossHost)) {
+                    if (redirectDropsPostPayload(code, crossHost, downgrade)) {
                         method = "GET"
                         payload = null
                     }
