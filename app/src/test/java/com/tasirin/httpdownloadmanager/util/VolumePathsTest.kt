@@ -187,6 +187,34 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `documentIdOfMediaVolume - primer, sekunder, dan gagal baca (issue #1919)`() {
+        // Primer: "external_primary" (dan "external" lama) -> "primary".
+        assertEquals("primary:Download", VolumePaths.documentIdOfMediaVolume("external_primary", "Download"))
+        assertEquals("primary:Download", VolumePaths.documentIdOfMediaVolume("external", "Download"))
+        assertEquals("primary:Download/Video", VolumePaths.documentIdOfMediaVolume("external_primary", "Download/Video/"))
+        // Sekunder: UUID dipakai apa adanya — inilah yang dulu hardcode "primary:".
+        assertEquals("6EC3-C749:Download", VolumePaths.documentIdOfMediaVolume("6EC3-C749", "Download"))
+        assertEquals("6EC3-C749:Movies/Action", VolumePaths.documentIdOfMediaVolume("6EC3-C749", "Movies/Action"))
+        // Gagal baca (null/kosong) -> "primary" (perilaku lama dipertahankan).
+        assertEquals("primary:Download", VolumePaths.documentIdOfMediaVolume(null, "Download"))
+        assertEquals("primary:Download", VolumePaths.documentIdOfMediaVolume("", "Download"))
+        assertEquals("primary:Download", VolumePaths.documentIdOfMediaVolume("  ", "Download"))
+        // Akar volume (relatif kosong) -> ID berujung ':'.
+        assertEquals("primary:", VolumePaths.documentIdOfMediaVolume("external_primary", ""))
+        assertEquals("6EC3-C749:", VolumePaths.documentIdOfMediaVolume("6EC3-C749", ""))
+        // Bolak-balik dengan treeDocumentIdToPath: ID yang dihasilkan
+        // kembali ke path asal.
+        assertEquals(
+            "/storage/6EC3-C749/Download",
+            VolumePaths.treeDocumentIdToPath(VolumePaths.documentIdOfMediaVolume("6EC3-C749", "Download/"))
+        )
+        assertEquals(
+            "/storage/emulated/0/Download",
+            VolumePaths.treeDocumentIdToPath(VolumePaths.documentIdOfMediaVolume("external_primary", "Download"))
+        )
+    }
+
+    @Test
     fun `classifyUnseenFolder - tiga sebab dibedakan (issue #1850 tahap 2)`() {
         // Volume tak ter-mount -> cabut-pasang, apa pun visibilitas mount.
         assertEquals(

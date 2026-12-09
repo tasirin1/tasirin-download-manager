@@ -52,6 +52,7 @@ import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import com.tasirin.httpdownloadmanager.databinding.ActivityMainBinding
 import com.tasirin.httpdownloadmanager.ui.DownloadAdapter
 import com.tasirin.httpdownloadmanager.ui.DownloadRow
+import com.tasirin.httpdownloadmanager.util.MediaLibrary
 import com.tasirin.httpdownloadmanager.util.MimeTypes
 import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
@@ -2201,22 +2202,41 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         }
         if (!item.contentUri.isNullOrEmpty() && Build.VERSION.SDK_INT >= 29) {
             val uri = item.contentUri.toUri()
-            val rel = runCatching {
-                contentResolver.query(
-                    uri,
-                    arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
-                    null, null, null
-                )?.use { c ->
-                    if (c.moveToFirst()) {
-                        c.getString(c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH))
-                    } else null
-                }
-            }.getOrNull()?.trim('/')
-            val targetRel = rel?.takeIf { it.isNotBlank() } ?: "Download"
+            // (issue #1919): RELATIVE_PATH tak memuat info volume, dan
+            // "primary:" hardcode membuka folder primer walau berkas di
+            // volume sekunder (USB 6EC3-C749). Volume diturunkan dari
+            // sumber yang sudah ada: URI dokumen SAF externalstorage
+            // sudah memuat volume + jalur di ID dokumennya (tanpa
+            // query — provider dokumen tak menjawab kolom MediaStore),
+            // URI MediaStore dibaca lewat kolom VOLUME_NAME.
+            // Gagal baca = "primary" (perilaku lama).
+            val docId = MediaLibrary.safExternalRelative(item.contentUri)?.let { (rel, vol) ->
+                VolumePaths.documentIdOfMediaVolume(vol, rel)
+            } ?: run {
+                val row = runCatching {
+                    contentResolver.query(
+                        uri,
+                        arrayOf(
+                            MediaStore.MediaColumns.RELATIVE_PATH,
+                            MediaStore.MediaColumns.VOLUME_NAME
+                        ),
+                        null, null, null
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            val iRel = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                            val iVol = c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+                            (if (iRel >= 0) c.getString(iRel) else null) to
+                                (if (iVol >= 0) c.getString(iVol) else null)
+                        } else null
+                    }
+                }.getOrNull()
+                val targetRel = row?.first?.trim('/')?.takeIf { it.isNotBlank() } ?: "Download"
+                VolumePaths.documentIdOfMediaVolume(row?.second, targetRel)
+            }
             list.add(
                 Intent(Intent.ACTION_VIEW).setDataAndType(
                     DocumentsContract.buildDocumentUri(
-                        "com.android.externalstorage.documents", "primary:$targetRel"
+                        "com.android.externalstorage.documents", docId
                     ),
                     "vnd.android.document/directory"
                 )

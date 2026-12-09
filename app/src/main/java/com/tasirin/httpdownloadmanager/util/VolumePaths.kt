@@ -152,6 +152,28 @@ object VolumePaths {
         return if (rel == null) "$seg:" else "$seg:$rel"
     }
 
+    /**
+     * ID dokumen SAF ("primary:Download" / "6EC3-C749:Download") dari nama
+     * volume MediaStore (kolom VOLUME_NAME, API 29+) + jalur relatif
+     * (kolom RELATIVE_PATH, atau turunan URI dokumen SAF lewat
+     * MediaLibrary.safExternalRelative). Nama volume primer MediaStore
+     * adalah "external_primary" ("external" di perangkat lama) —
+     * keduanya dipetakan ke segmen "primary"; volume sekunder memakai
+     * UUID-nya apa adanya (mis. "6EC3-C749"). null/kosong = tak terbaca
+     * → "primary" (perilaku lama, issue #1919). Jalur relatif kosong =
+     * akar volume ("primary:" / "6EC3-C749:"). Murni agar bisa
+     * di-unit-test JVM. Dipakai "Open folder" di MainActivity.
+     */
+    fun documentIdOfMediaVolume(volumeName: String?, relativePath: String): String {
+        val vol = volumeName?.trim()
+        val segment = when (vol) {
+            null, "", "external", "external_primary" -> "primary"
+            else -> vol
+        }
+        val rel = relativePath.trim('/')
+        return if (rel.isEmpty()) "$segment:" else "$segment:$rel"
+    }
+
     /** Sebab folder tak terlihat java.io.File padahal pemilih SAF membuktikan foldernya ada (issue #1850, tahap 2). */
     enum class UnseenFolderCause { NOT_MOUNTED, MOUNT_NOT_VISIBLE, FOLDER_NOT_VISIBLE }
 
