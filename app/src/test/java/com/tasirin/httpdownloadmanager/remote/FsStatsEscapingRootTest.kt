@@ -32,6 +32,16 @@ import java.nio.file.Files
  * "tak diketahui" yang sudah dipakai klien: tanggal hanya tampil bila
  * `modified > 0`), dan tanpa token media — nama/path/kind tetap tampil.
  *
+ * Susulan (issue #2077): cabang BERKAS `fsStats` dulu menjumlah
+ * `length()` target luar-root ke `totalSize` induk — celah yang sama
+ * dengan yang ditutup #2058 untuk ukuran per-entri listing, sementara
+ * cabang direktori sudah dijaga #1587. Kini cabang berkas mengkanonikkan
+ * target dan menilainya dengan `isFsEntryMetadataAllowed` yang sama:
+ * symlink pelarian tetap terhitung 1 item, ukurannya 0, dan frame
+ * ditandai skip (`hadSkip`) agar statistik lokalnya tak ter-memo sebagai
+ * angka pasti bila root yang diizinkan berubah; symlink ke dalam root
+ * tetap dihitung normal.
+ *
  * `HttpControlServer` butuh Context/server hidup sehingga jalur ini
  * tak bisa diuji unit tanpa Robolectric (yang tidak dipakai repo ini).
  * Yang dikunci di sini: (1) vonis murni `isFsEntryMetadataAllowed`
@@ -151,6 +161,22 @@ class FsStatsEscapingRootTest {
         val kembali = body.indexOf("return Triple(0, 0L, true)")
         assertTrue("akar luar-root harus kembali tak diketahui", kembali >= 0)
         assertTrue("pengembalian tak diketahui harus SEBELUM lookup cache", kembali < lookup)
+    }
+
+    @Test
+    fun `struktural - cabang berkas fsStats menggerbangi ukuran symlink pelarian`() {
+        val body = functionBody(readHttpServerSource(), "private fun fsStats(path: String)")
+        val cabangBerkas = body.indexOf("else if (c.isFile)")
+        assertTrue("cabang berkas fsStats tak ditemukan", cabangBerkas >= 0)
+        val gerbang = body.indexOf("isFsEntryMetadataAllowed", cabangBerkas)
+        assertTrue("cabang berkas harus menilai target kanoniknya", gerbang >= 0)
+        val lenTambah = body.indexOf("totalSize += len", cabangBerkas)
+        assertTrue("cabang berkas harus tetap menjumlah berkas biasa", lenTambah >= 0)
+        assertTrue("gerbang pelarian harus SEBELUM penambahan ukuran", gerbang < lenTambah)
+        assertTrue(
+            "symlink pelarian harus ditandai skip agar statistik lokal tak ter-memo sebagai angka pasti",
+            body.indexOf("frame.hadSkip = true", cabangBerkas) >= 0
+        )
     }
 
     @Test

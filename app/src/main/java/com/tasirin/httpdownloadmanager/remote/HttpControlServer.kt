@@ -4599,9 +4599,28 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             frame.hadSkip = true
                         }
                     } else if (c.isFile) {
-                        val len = c.length()
-                        totalSize += len
-                        frame.ownSize += len
+                        // Symlink berkas ke luar root (issue #2077): cabang
+                        // ini dulu menjumlah length() target luar-root ke
+                        // totalSize induk — celah yang sama dengan yang
+                        // ditutup #2058 untuk ukuran per-entri listing.
+                        // Kanonikkan dan nilai seperti cabang direktori
+                        // #1587: entri tetap terhitung 1 item, ukurannya 0.
+                        // Symlink ke DALAM root tetap dihitung normal.
+                        // Kanonik yang gagal (entri lenyap di tengah pindai)
+                        // jatuh ke bukan pelarian: length() atas entri
+                        // hilang sudah 0. Tandai skip seperti #1587:
+                        // statistik lokal frame ini tak lagi setara pindai
+                        // segar bila root yang diizinkan berubah.
+                        val escapesRoot = runCatching { c.canonicalFile }.getOrNull()?.let {
+                            !ServerSecurity.isFsEntryMetadataAllowed(it.path, canonicalFsRoots())
+                        } ?: false
+                        if (escapesRoot) {
+                            frame.hadSkip = true
+                        } else {
+                            val len = c.length()
+                            totalSize += len
+                            frame.ownSize += len
+                        }
                     }
                 }
             } else {
