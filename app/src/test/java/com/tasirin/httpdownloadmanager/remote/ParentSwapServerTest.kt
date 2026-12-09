@@ -1,0 +1,257 @@
+package com.tasirin.httpdownloadmanager.remote
+
+import com.tasirin.httpdownloadmanager.SourceLocator
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * Pengunci call-site jendela penukaran induk (issue #2078).
+ *
+ * `O_NOFOLLOW` di `openNoFollowInput` hanya menolak symlink pada komponen
+ * AKHIR path — induk yang ditukar symlink di antara vonis kanonik dan
+ * pemakaian path tetap diikuti kernel ke folder korban. Pola penjaga yang
+ * benar sudah ada di repo (`FileSaver.uniqueTargetFile`, #2006):
+ * tangkap kanonikal induk tepercaya sebelum jendela, verifikasi ulang
+ * dengan `dirStillCanonical` tepat sebelum/sesudah operasi yang memakai
+ * path — dan kini dipakai di semua situs server yang disebut issue:
+ * `claimFileTarget`/`moveMediaToFile`, `fsActionFiles` (delete/rename/
+ * move), serta `serveFile`/`serveMedia`/`serveShare`/`openAllowedPartial`.
+ *
+ * Yang dikunci di sini adalah WIRING-nya (posisi dan urutan pemakaian di
+ * sumber), mengikuti preseden `MoveMediaNoFollowTest` (#1942): balapan
+ * itu sendiri butuh probe di perangkat, bukan unit test JVM.
+ */
+class ParentSwapServerTest {
+
+    private fun source(rel: String): String {
+        val found = SourceLocator.findSource(rel)
+        assertTrue(
+            "$rel tidak ditemukan (user.dir=" + System.getProperty("user.dir") + ")",
+            found != null
+        )
+        return found!!.readText()
+    }
+
+    /** Buang komentar + literal string/char: komentar di call-site
+     *  menyebut nama helper sehingga hitungan mentah bohong.
+     *  (Salinan penstrip `StagingNoFollowTest`.) */
+    private fun stripNonCode(src: String): String {
+        val out = StringBuilder(src.length)
+        var i = 0
+        val n = src.length
+        while (i < n) {
+            val c = src[i]
+            when {
+                c == '/' && i + 1 < n && src[i + 1] == '/' -> {
+                    while (i < n && src[i] != '\n') i++
+                }
+                c == '/' && i + 1 < n && src[i + 1] == '*' -> {
+                    i += 2
+                    var depth = 1
+                    while (i < n && depth > 0) {
+                        if (src[i] == '/' && i + 1 < n && src[i + 1] == '*') {
+                            depth++; i += 2
+                        } else if (src[i] == '*' && i + 1 < n && src[i + 1] == '/') {
+                            depth--; i += 2
+                        } else {
+                            i++
+                        }
+                    }
+                    out.append(' ')
+                }
+                c == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"' -> {
+                    i += 3
+                    while (i < n && !(src[i] == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"')) i++
+                    i = minOf(n, i + 3)
+                    out.append("\"\"")
+                }
+                c == '"' -> {
+                    i++
+                    while (i < n && src[i] != '"') {
+                        if (src[i] == '\\') i++
+                        i++
+                    }
+                    i = minOf(n, i + 1)
+                    out.append("\"\"")
+                }
+                c == '\'' -> {
+                    i++
+                    while (i < n && src[i] != '\'') {
+                        if (src[i] == '\\') i++
+                        i++
+                    }
+                    i = minOf(n, i + 1)
+                    out.append("''")
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun bodyOf(src: String, funAnchor: String): String {
+        val decl = src.indexOf(funAnchor)
+        assertTrue("deklarasi $funAnchor tidak ditemukan", decl >= 0)
+        val open = src.indexOf('{', decl)
+        assertTrue("badan $funAnchor tidak ditemukan", open >= 0)
+        var depth = 0
+        var i = open
+        while (i < src.length) {
+            when (src[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return src.substring(open, i + 1)
+                }
+            }
+            i++
+        }
+        fail("kurung kurawal $funAnchor tak seimbang")
+        error("unreachable")
+    }
+
+    private fun countOccurrences(src: String, needle: String): Int {
+        var count = 0
+        var i = src.indexOf(needle)
+        while (i >= 0) {
+            count++
+            i = src.indexOf(needle, i + needle.length)
+        }
+        return count
+    }
+
+    private fun serverStripped(): String {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        return stripNonCode(source(rel))
+    }
+
+    /** Verifikasi sesudah open harus ada di tiap jalur serve: kanonikal
+     *  induk ditangkap sebelum open, dicek ulang sesudah open, dan
+     *  stream ditutup bila induk berubah. */
+    private fun assertServeRechecksParent(funAnchor: String) {
+        val body = bodyOf(serverStripped(), funAnchor)
+        val openAt = body.indexOf("openNoFollowInput(")
+        assertTrue("$funAnchor harus membuka lewat openNoFollowInput", openAt >= 0)
+        val checkAt = body.indexOf("dirStillCanonical(parent, parentCanon)")
+        assertTrue("$funAnchor harus memeriksa ulang kanonikal induk sesudah open", checkAt >= 0)
+        assertTrue(
+            "$funAnchor harus memeriksa ulang sesudah open, bukan sebelumnya",
+            checkAt > openAt
+        )
+        assertTrue(
+            "$funAnchor harus menutup stream bila induk berubah",
+            body.indexOf("close()", checkAt) >= 0
+        )
+    }
+
+    @Test
+    fun `claimFileTarget memverifikasi kanonikal induk sebelum dan sesudah klaim`() {
+        assertTrue(
+            "claimFileTarget harus menerima patokan kanonikal tepercaya dari pemanggil",
+            serverStripped().contains(
+                "fun claimFileTarget(dir: File, fileName: String, trustedParentCanon: String? = null)"
+            )
+        )
+        val body = bodyOf(serverStripped(), "fun claimFileTarget(")
+        assertTrue(
+            "claimFileTarget harus gagal cepat bila induk sudah tertukar sebelum klaim",
+            body.contains("dirStillCanonical(dir, expectedParent)")
+        )
+        assertTrue(
+            "klaim yang mendarat di folder korban harus dibuang sebelum dipakai",
+            body.contains("candidate.delete()")
+        )
+        val verifyAt = body.indexOf("dirStillCanonical(dir, expectedParent)")
+        val createAt = body.indexOf("createNewFile()")
+        assertTrue(
+            "verifikasi pasca-klaim harus berdiri sesudah createNewFile",
+            verifyAt >= 0 && createAt >= 0 && verifyAt > createAt
+        )
+    }
+
+    @Test
+    fun `moveMediaToFile menangkap kanonikal tujuan sebelum query IPC dan memeriksanya sebelum tulis`() {
+        val body = bodyOf(serverStripped(), "fun moveMediaToFile(")
+        val captureAt = body.indexOf("trustedDirCanon")
+        val ipcAt = body.indexOf("mediaStoreName(uri)")
+        assertTrue("moveMediaToFile harus menangkap kanonikal tujuan", captureAt >= 0)
+        assertTrue("moveMediaToFile harus memakai query IPC mediaStoreName", ipcAt >= 0)
+        assertTrue(
+            "kanonikal tujuan harus ditangkap SEBELUM query IPC, bukan sesudahnya",
+            captureAt < ipcAt
+        )
+        assertTrue(
+            "kanonikal tepercaya harus diteruskan ke claimFileTarget",
+            body.contains("claimFileTarget(dir, FileNames.safe(sourceName), trustedDirCanon)")
+        )
+        val recheckAt = body.indexOf("dirStillCanonical(dir, trustedDirCanon)")
+        val openAt = body.indexOf("openClaimedNoFollowOutput(claimed)")
+        assertTrue("moveMediaToFile harus memeriksa ulang induk sebelum bukaan tulis", recheckAt >= 0)
+        assertTrue(
+            "pemeriksaan ulang harus berdiri sebelum openClaimedNoFollowOutput",
+            openAt >= 0 && recheckAt < openAt
+        )
+    }
+
+    @Test
+    fun `serveFile memeriksa ulang kanonikal induk sesudah open`() {
+        assertServeRechecksParent("fun serveFile(")
+    }
+
+    @Test
+    fun `serveMedia memeriksa ulang kanonikal induk sesudah open`() {
+        assertServeRechecksParent("fun serveMedia(")
+    }
+
+    @Test
+    fun `serveShare memeriksa ulang kanonikal induk sesudah open`() {
+        assertServeRechecksParent("fun serveShare(")
+    }
+
+    @Test
+    fun `openAllowedPartial memeriksa ulang kanonikal induk sesudah open`() {
+        assertServeRechecksParent("fun openAllowedPartial(")
+    }
+
+    @Test
+    fun `fsActionFiles memeriksa ulang kanonikal sebelum hapus pindah dan rename`() {
+        val body = bodyOf(serverStripped(), "fun fsActionFiles(")
+        assertTrue(
+            "fsActionFiles harus memakai dirStillCanonical di tiap cabang",
+            countOccurrences(body, "dirStillCanonical(") >= 6
+        )
+        val firstCheck = body.indexOf("dirStillCanonical(")
+        val deleteAt = body.indexOf("deleteRecursively()")
+        assertTrue(
+            "verifikasi ulang harus berdiri sebelum deleteRecursively",
+            firstCheck >= 0 && deleteAt >= 0 && firstCheck < deleteAt
+        )
+        assertTrue(
+            "cabang move harus memeriksa ulang induk sumber dan tujuan",
+            body.contains("dirStillCanonical(destDir, destCanon)")
+        )
+        assertTrue(
+            "cabang move dan rename harus memeriksa ulang induk sumber",
+            body.contains("dirStillCanonical(parent, parentCanon)")
+        )
+        val renameAt = body.indexOf("file.renameTo(target)")
+        assertTrue(
+            "verifikasi ulang harus berdiri sebelum renameTo",
+            renameAt >= 0 && firstCheck < renameAt
+        )
+    }
+
+    @Test
+    fun `HttpControlServer mengimpor dirStillCanonical dari util`() {
+        assertTrue(
+            "HttpControlServer harus mengimpor dirStillCanonical",
+            serverStripped().contains(
+                "import com.tasirin.httpdownloadmanager.util.dirStillCanonical"
+            )
+        )
+    }
+}
