@@ -313,6 +313,35 @@ def admin_consistency() -> Result:
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"labeler.yml tak terbaca: {exc}")
     try:
+        # Pelabel audit otomatis (issue #1989): pengecualian stale di
+        # atas hanya melindungi issue audit yang BERLABEL security/
+        # audit — satu issue yang luput dilabeli saat dibuat tertutup
+        # otomatis sesudah 59 hari diam. Workflow audit-label.yml
+        # menutup celah disiplin itu dengan melabeli sendiri setiap
+        # issue audit dari sidik judul/isi, saat dibuat (issues.opened)
+        # maupun lewat sapuan harian (schedule). Fail-closed: pemicu
+        # atau sidik yang hilang adalah masalah, bukan default aman.
+        audit_wf = (ROOT / ".github/workflows/audit-label.yml").read_text(encoding="utf-8")
+        # Pemicu dibaca dari baris konfigurasinya, bukan sekadar kata
+        # "opened" di komentar — kata itu juga muncul di penjelasan
+        # header, jadi cek substring lolos walau pemicunya dicabut.
+        types_opened = any(
+            line.strip().startswith("types:") and "opened" in line
+            for line in audit_wf.splitlines()
+        )
+        if "issues:" not in audit_wf or not types_opened:
+            problems.append("audit-label.yml: pemicu issues.opened hilang — issue audit baru tak terlabeli otomatis (issue #1989)")
+        if "schedule:" not in audit_wf:
+            problems.append("audit-label.yml: pemicu schedule hilang — issue audit lama tanpa label tak tersapu susulan (issue #1989)")
+        # Sidik dibaca dari filter jq-nya, bukan dari komentar: sidik
+        # yang hanya tinggal di penjelasan tak lagi melabeli apa pun.
+        if 'startswith("Audit Putaran ")' not in audit_wf or 'startswith("[audit] ")' not in audit_wf:
+            problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit] ' atau isi 'Audit Putaran ' wajib dikenali (issue #1989)")
+        if '--add-label "audit,security"' not in audit_wf:
+            problems.append("audit-label.yml: penambah label 'audit,security' hilang — issue audit tak terlindung dari stale (issue #1989)")
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"audit-label.yml tak terbaca: {exc}")
+    try:
         owners = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
         if "assets/remote.html" in owners and "app/src/main/assets/remote.html" not in owners:
             problems.append("CODEOWNERS masih memakai path usang assets/remote.html")

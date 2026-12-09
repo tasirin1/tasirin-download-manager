@@ -1,0 +1,86 @@
+name: Label audit otomatis
+
+# (issue #1989) Perlindungan stale issue audit bergantung pada label
+# `security`/`audit` di exempt-issue-labels stale.yml — tetapi label itu
+# hanya menempel bila koordinator mengingatnya saat membuat issue. Satu
+# issue audit yang luput dilabeli tertutup otomatis sesudah 59 hari diam
+# (45 stale + 14 tutup) tanpa ada yang sadar. Workflow ini menutup celah
+# disiplin itu: setiap issue audit dikenali dari sidiknya sendiri —
+# judul diawali "[audit] " (tracking audit) atau isi diawali
+# "Audit Putaran " (temuan audit) — lalu diberi label `audit` +
+# `security` yang hilang, otomatis, tanpa menunggu manusia.
+#
+# Dua pemicu, keduanya perlu:
+# - issues.opened: melabeli saat issue dibuat, jauh sebelum stale
+#   sempat menandainya (stale baru jalan tiap Senin 04:00).
+# - schedule harian: sapuan susulan untuk issue yang sudah telanjur
+#   terbuka tanpa label (dibuat sebelum workflow ini ada, atau labelnya
+#   dicabut manual sesudahnya). Sapuan jalan tiap hari 03:00 — sebelum
+#   stale Senin 04:00 — jadi tak ada jendela issue audit tanpa label
+#   saat stale berjalan.
+on:
+  issues:
+    types: [opened]
+  schedule:
+    - cron: "0 3 * * *"
+
+permissions:
+  issues: write
+
+jobs:
+  label-audit:
+    name: Labeli issue audit yang luput
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Murni API (tanpa checkout): semua perintah gh memakai -R eksplisit.
+      - name: Tambah label audit/security yang hilang
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Gagal-TERTUTUP: kegagalan API tidak boleh jatuh ke "tidak ada
+          # yang perlu dilabeli" — issue audit yang luput tetap tak
+          # terlindung dan hilang diam-diam 59 hari kemudian.
+          REPO="${{ github.repository }}"
+          if [ "${{ github.event_name }}" = "issues" ]; then
+            if ! DAFTAR=$(gh issue view "${{ github.event.issue.number }}" -R "$REPO" --json number,title,body,labels); then
+              echo "::error::Gagal membaca issue #${{ github.event.issue.number }} - pelabelan audit dibatalkan."
+              exit 1
+            fi
+            DAFTAR="[${DAFTAR}]"
+          else
+            # Sapuan harian: batas 200 sejajar operations-per-run stale —
+            # antrean terbuka repo ini puluhan issue, jadi tak ada yang
+            # terlewat diam-diam; bila antrean tumbuh melewati batas,
+            # sapuan berikutnya tetap memproses sisanya sesudah yang
+            # terlama tertutup/dilabeli.
+            if ! DAFTAR=$(gh issue list --state open --limit 200 -R "$REPO" --json number,title,body,labels); then
+              echo "::error::Gagal membaca daftar issue terbuka - pelabelan audit dibatalkan."
+              exit 1
+            fi
+          fi
+          # Sidik issue audit (terbukti atas 55 issue Putaran 5: 54
+          # temuan ber-isi "Audit Putaran ..." + 1 tracking berjudul
+          # "[audit] ...", tak satu pun tanpa keduanya): judul tracking
+          # atau isi temuan. Laporan pengguna lewat template bug
+          # ("[bug] " + "Deskripsi masalah") tak cocok keduanya, jadi
+          # tak pernah ikut terlabeli audit.
+          if ! PERLU=$(printf '%s' "$DAFTAR" | jq -r '.[] | select((.title | startswith("[audit] ")) or ((.body // "") | startswith("Audit Putaran "))) | select((.labels | map(.name) | index("audit") == null) or (.labels | map(.name) | index("security") == null)) | .number'); then
+            echo "::error::Gagal menyaring issue audit - pelabelan audit dibatalkan."
+            exit 1
+          fi
+          if [ -z "$PERLU" ]; then
+            echo "Tidak ada issue audit yang kekurangan label."
+            exit 0
+          fi
+          echo "Issue audit yang kekurangan label:"
+          echo "$PERLU"
+          for NOMOR in $PERLU; do
+            # --add-label hanya MENAMBAH, tak pernah mencabut label lain
+            # (sejajar labeler sync-labels: false, issue #1988).
+            if ! gh issue edit "$NOMOR" -R "$REPO" --add-label "audit,security"; then
+              echo "::error::Gagal melabeli issue #$NOMOR."
+              exit 1
+            fi
+          done
+          echo "Selesai melabeli issue audit."
