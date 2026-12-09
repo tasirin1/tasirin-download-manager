@@ -3755,8 +3755,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 any = true
             }
         }
-        StoragePrefs.getExtraFolders(context).forEach { path ->
-            val f = File(path)
+        // Validasi ulang saat dipakai (issue #1918, sama seperti #1887):
+        // Extra folder dinilai ulang lewat serveExtraFolders terhadap
+        // akses penuh yang berlaku — akar volume yang tersimpan saat
+        // akses penuh aktif hilang dari kartu root begitu akses itu
+        // mati, tanpa menghapus baris tersimpan.
+        ServerSecurity.serveExtraFolders(
+            StoragePrefs.getExtraFolders(context),
+            Permissions.hasFullAccess(context)
+        ).forEach { f ->
             if (f.isDirectory) {
                 add(f.name, FS_PREFIX + f.absolutePath)
                 any = true

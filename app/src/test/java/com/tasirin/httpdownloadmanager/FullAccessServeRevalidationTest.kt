@@ -62,6 +62,22 @@ class FullAccessServeRevalidationTest {
     }
 
     @Test
+    fun `fsRoots menampilkan Extra folder hanya yang lolos validasi ulang`() {
+        // Pengunci issue #1918: fsRoots() menelan Extra folder mentah
+        // (hanya isDirectory), sehingga akar volume tersimpan saat
+        // akses penuh aktif tetap tampil sebagai kartu root beserta
+        // total/free bytes sesudah akses penuh mati — padahal
+        // allowedFsRoots() sudah menilainya ulang sejak #1887.
+        // Perbaikan: fsRoots() memakai sumber kebenaran yang sama,
+        // serveExtraFolders terhadap akses penuh yang berlaku.
+        val server = httpServerSource()
+        val body = functionBody(server, "private fun fsRoots(): Response")
+        assertTrue(body.contains("serveExtraFolders("))
+        assertTrue(body.contains("Permissions.hasFullAccess(context)"))
+        assertFalse(body.contains("getExtraFolders(context).forEach"))
+    }
+
+    @Test
     fun `jalur serve media memakai akses penuh yang berlaku bukan pref mentah`() {
         val src = httpServerSource()
         assertFalse(src.contains("isFsFullAccessEnabled"))
