@@ -240,6 +240,31 @@ class RedirectSafetyTest {
         assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("8.8.8.8")))
     }
 
+    // Alamat IPv6 16-byte ASLI untuk tes jalur mapped/compatible
+    // (issue #1962): InetAddress.getByName("::ffff:127.0.0.1") di
+    // JVM/Android DINORMALISASI menjadi Inet4Address 4-byte
+    // [127,0,0,1], bukan 16-byte — jadi ia tak pernah menguji jalur
+    // 16-byte di isDangerousResolvedAddress/embeddedIpv4OfAddressBytes
+    // (cabang 4-byte yang menguji, bukan cabang mapped). getByAddress
+    // dengan byte mentah 16-byte TIDAK menormalisasi: mapped = 10 byte
+    // nol + FF FF + 4 byte IPv4, compatible = 12 byte nol + 4 byte IPv4.
+    private fun mappedAddress(a: Int, b: Int, c: Int, d: Int): java.net.InetAddress =
+        java.net.InetAddress.getByAddress(
+            byteArrayOf(
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0xFF.toByte(), 0xFF.toByte(),
+                a.toByte(), b.toByte(), c.toByte(), d.toByte()
+            )
+        )
+
+    private fun compatibleAddress(a: Int, b: Int, c: Int, d: Int): java.net.InetAddress =
+        java.net.InetAddress.getByAddress(
+            byteArrayOf(
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                a.toByte(), b.toByte(), c.toByte(), d.toByte()
+            )
+        )
+
     @Test
     fun `dangerous resolved address covers ipv4-mapped and zero slash 8`() {
         // Issue #1962: hostname yang AAAA-nya ::ffff:127.0.0.1 atau
@@ -248,35 +273,40 @@ class RedirectSafetyTest {
         // 169.254. Predikat murni diuji langsung dengan alamat hasil
         // parse lokal (tanpa DNS).
         // IPv4-mapped berbahaya: loopback, 0/8, metadata/link-local.
-        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:127.0.0.1")))
-        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:0.1.2.3")))
-        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:0.0.0.0")))
-        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:169.254.169.254")))
-        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:7f00:1")))
+        // Alamat dirakit 16-byte eksplisit (helper di atas) — getByName
+        // atas bentuk "::ffff:..." menormalisasi ke Inet4Address dan
+        // tak pernah menyentuh jalur mapped 16-byte.
+        assertTrue(isDangerousResolvedAddress(mappedAddress(127, 0, 0, 1)))
+        assertTrue(isDangerousResolvedAddress(mappedAddress(0, 1, 2, 3)))
+        assertTrue(isDangerousResolvedAddress(mappedAddress(0, 0, 0, 0)))
+        assertTrue(isDangerousResolvedAddress(mappedAddress(169, 254, 169, 254)))
+        // ::ffff:7f00:1 = byte yang sama dengan ::ffff:127.0.0.1.
+        assertTrue(isDangerousResolvedAddress(mappedAddress(127, 0, 0, 1)))
         // IPv4-compatible berbahaya (::a.b.c.d).
-        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::127.0.0.1")))
-        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::0.1.2.3")))
+        assertTrue(isDangerousResolvedAddress(compatibleAddress(127, 0, 0, 1)))
+        assertTrue(isDangerousResolvedAddress(compatibleAddress(0, 1, 2, 3)))
         // 0.0.0.0/8 hasil resolve A: this-host di kernel Linux.
+        // (Cabang 4-byte asli — getByName memang mengembalikan 4 byte.)
         assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("0.1.2.3")))
         assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("0.255.255.255")))
         // Bukan berbahaya: mapped/compatible publik dan LAN tetap lolos
         // (konsisten dengan gerbang literal: ::ffff:192.168.1.1 lolos).
-        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:8.8.8.8")))
-        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:192.168.1.1")))
-        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("::8.8.8.8")))
+        assertFalse(isDangerousResolvedAddress(mappedAddress(8, 8, 8, 8)))
+        assertFalse(isDangerousResolvedAddress(mappedAddress(192, 168, 1, 1)))
+        assertFalse(isDangerousResolvedAddress(compatibleAddress(8, 8, 8, 8)))
         assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("2001:db8::1")))
         // Helper murni: IPv4 tertanam dari byte alamat.
         assertEquals(
             0x7f000001,
-            embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("::ffff:127.0.0.1").address)
+            embeddedIpv4OfAddressBytes(mappedAddress(127, 0, 0, 1).address)
         )
         assertEquals(
             0x00010203,
-            embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("::ffff:0.1.2.3").address)
+            embeddedIpv4OfAddressBytes(mappedAddress(0, 1, 2, 3).address)
         )
         assertEquals(
             0x7f000001,
-            embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("::127.0.0.1").address)
+            embeddedIpv4OfAddressBytes(compatibleAddress(127, 0, 0, 1).address)
         )
         assertNull(
             embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("2001:db8::1").address)
