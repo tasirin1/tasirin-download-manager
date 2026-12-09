@@ -196,6 +196,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                         else -> R.string.move_failed
                     }
                 }
+                // Penjaga umur activity (pola #1907, issue #2067):
+                // salin SAF bisa ratusan MB — pengguna bisa menekan
+                // Back di tengah hop IO, dan Toast pada activity
+                // yang sedang finishing melempar BadTokenException.
+                if (isFinishing || isDestroyed) return@launch
                 Toast.makeText(this@MainActivity, messageRes, Toast.LENGTH_LONG).show()
             }
         }
@@ -1774,6 +1779,12 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                         val ok = App.engine.rename(item.id, newName)
                         if (!ok) {
                             withContext(Dispatchers.Main) {
+                                // Penjaga umur activity (pola #1907, issue #2067):
+                                // rename jalan di IO — pengguna bisa menekan
+                                // Back di tengah jalan, dan Toast pada
+                                // activity yang sedang finishing melempar
+                                // BadTokenException.
+                                if (isFinishing || isDestroyed) return@withContext
                                 Toast.makeText(this@MainActivity, R.string.rename_failed, Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -2231,6 +2242,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             val downloads = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (runCatching { startActivity(downloads) }.isSuccess) return@launch
+            // Penjaga umur activity (pola #1907, issue #2067):
+            // query MediaStore jalan di IO — pengguna bisa menekan
+            // Back di tengah jalan, dan Toast pada activity yang
+            // sedang finishing melempar BadTokenException.
+            if (isFinishing || isDestroyed) return@launch
             Toast.makeText(this@MainActivity, R.string.open_folder_unavailable, Toast.LENGTH_LONG)
                 .show()
         }

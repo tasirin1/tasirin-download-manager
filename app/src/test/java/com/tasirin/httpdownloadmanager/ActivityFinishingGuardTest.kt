@@ -16,6 +16,11 @@ import org.junit.Test
  * (#1868); yang dijaga di sini: keempat situs Toast/startActivity
  * itu memakai penjaga yang sama, segera sesudah hop IO dan sebelum
  * sentuhan UI pertama di jalurnya.
+ *
+ * Susulan #2067: tiga Toast pasca-hop IO di MainActivity yang sama
+ * kelasnya — hasil move (`movePicker`), rename gagal
+ * (`showRenameDialog`), dan open folder gagal (`openFolder`) —
+ * kini dijaga dengan pola yang sama.
  */
 class ActivityFinishingGuardTest {
 
@@ -157,5 +162,36 @@ class ActivityFinishingGuardTest {
         assertTrue("toast path tak valid butuh penjaga sendiri, bukan hanya penjaga dialog", countOccurrences(failSegment, "!isFinishing && !isDestroyed") >= 2)
         val tail = body.substring(body.indexOf("refreshActiveStorageUi()"))
         assertSaveUiGuarded(tail, "R.string.storage_text_folder_saved")
+    }
+
+    @Test
+    fun `toast hasil move dijaga sesudah hop IO sebelum Toast`() {
+        val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"))
+        val body = functionBody(src, "private val movePicker = registerForActivityResult(")
+        assertGuardedAfterHop(body, "Toast.makeText")
+    }
+
+    @Test
+    fun `toast rename gagal dijaga sesudah hop ke Main sebelum Toast`() {
+        val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"))
+        val body = functionBody(src, "private fun showRenameDialog(item: DownloadItem)")
+        // Jalur ini launch di Dispatchers.IO lalu hop balik ke Main
+        // untuk Toast — penjaganya `return@withContext`, bukan
+        // `return@launch` seperti jalur launch #1907.
+        val hop = body.indexOf("withContext(Dispatchers.Main)")
+        assertTrue("hop ke Main tidak ditemukan", hop >= 0)
+        val afterHop = body.substring(hop)
+        val guard = afterHop.indexOf("if (isFinishing || isDestroyed) return@withContext")
+        assertTrue("penjaga isFinishing/isDestroyed tidak ditemukan sesudah hop ke Main", guard >= 0)
+        val ui = afterHop.indexOf("Toast.makeText")
+        assertTrue("Toast.makeText tidak ditemukan sesudah hop ke Main", ui >= 0)
+        assertTrue("penjaga harus sebelum Toast.makeText", guard < ui)
+    }
+
+    @Test
+    fun `toast open folder gagal dijaga sesudah hop IO sebelum Toast`() {
+        val src = stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"))
+        val body = functionBody(src, "private fun openFolder(item: DownloadItem)")
+        assertGuardedAfterHop(body, "Toast.makeText")
     }
 }
