@@ -741,6 +741,42 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `initialExtractHeaders - URL awal http membuang kredensial, https mempertahankannya`() {
+        // Issue #1964: hop pertama http polos tak boleh membawa
+        // Cookie/Authorization user; header standar tetap jalan.
+        val http = SocialMediaExtractor.initialExtractHeaders(
+            "http://www.facebook.com/watch?v=1",
+            mapOf(
+                "Cookie" to "s=1", "Authorization" to "Bearer x",
+                "X-Api-Key" to "k", "User-Agent" to "UA"
+            )
+        )
+        assertFalse(http.containsKey("Cookie"))
+        assertFalse(http.containsKey("Authorization"))
+        assertFalse(http.containsKey("X-Api-Key"))
+        assertEquals("UA", http["User-Agent"])
+        // https: kredensial tetap terkirim.
+        val https = SocialMediaExtractor.initialExtractHeaders(
+            "https://www.facebook.com/watch?v=1",
+            mapOf("Cookie" to "s=1", "User-Agent" to "UA")
+        )
+        assertEquals("s=1", https["Cookie"])
+        assertEquals("UA", https["User-Agent"])
+        // Skema huruf besar tetap dikenali; URL rusak tak diubah
+        // (koneksi gagal sendiri sebelum header apa pun terkirim).
+        val upper = SocialMediaExtractor.initialExtractHeaders(
+            "HTTP://a.com/x",
+            mapOf("Cookie" to "s=1")
+        )
+        assertTrue(upper.isEmpty())
+        val broken = SocialMediaExtractor.initialExtractHeaders(
+            "bukan url",
+            mapOf("Cookie" to "s=1")
+        )
+        assertEquals("s=1", broken["Cookie"])
+    }
+
+    @Test
     fun `isJarEntrySendable - cookie https tak boleh turun ke http`() {
         // Issue #1924.
         assertFalse(SocialMediaExtractor.isJarEntrySendable(true, "http"))

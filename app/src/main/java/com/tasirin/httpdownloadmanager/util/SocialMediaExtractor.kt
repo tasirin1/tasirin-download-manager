@@ -3420,6 +3420,22 @@ object SocialMediaExtractor {
         return !isExtractSameHost(from, to) || isExtractSchemeDowngrade(from, to)
     }
 
+    /** Header hop PERTAMA tak boleh membawa kredensial bila URL awal
+     *  berskema http (issue #1964): #1924 hanya menutup redirect
+     *  https -> http, tetapi URL awal yang ditempel user sudah http
+     *  membuat Cookie/Authorization user terkirim plaintext pada GET
+     *  pertama — pengamat jaringan bisa menyadap sesi itu. URL https
+     *  (atau yang tak terbaca skemanya) memakai header apa adanya.
+     *  Murni agar bisa di-unit-test. */
+    internal fun initialExtractHeaders(urlStr: String, headers: Map<String, String>): Map<String, String> {
+        val scheme = runCatching { URL(urlStr).protocol }.getOrNull().orEmpty()
+        return if (scheme.equals("http", ignoreCase = true)) {
+            stripExtractCredentials(headers)
+        } else {
+            headers
+        }
+    }
+
     /** Redirect yang membuang method POST + payload (issue #1901): 301/302/
      *  303 selalu (semantiknya memang begitu), 307/308 hanya bila lintas-host
      *  — body POST youtubei berisi `visitorData` + `videoId` dan header
@@ -3502,7 +3518,11 @@ object SocialMediaExtractor {
 
     private fun httpGetWithCookies(urlStr: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 15000, race: FallbackRaceControl? = null, chainBudgetMs: Long? = null): HttpResult? {
         var current = urlStr
-        var activeHeaders = headers
+        // Hop pertama http polos tak boleh membawa kredensial user
+        // (issue #1964): URL awal http yang ditempel user membuat
+        // Cookie/Authorization terkirim plaintext sebelum redirect
+        // mana pun sempat membuangnya.
+        var activeHeaders = initialExtractHeaders(urlStr, headers)
         // Jar per (nama, host pemasang) -> (nilai, host pemasang),
         // diakumulasi TIAP hop (#280, pola fetchDrive #239): versi
         // lama hanya membaca Set-Cookie respons akhir, jadi cookie
