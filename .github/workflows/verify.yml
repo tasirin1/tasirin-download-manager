@@ -100,10 +100,19 @@ jobs:
           rm -rf guard-base
 
       - name: Pastikan CHANGELOG diperbarui untuk perubahan kode
-        # PR Dependabot (bump dependensi) dikecualikan — changelog dirangkum di
-        # rilis maintenance; perubahan dependensi wajib regenerasi
-        # verification-metadata (lihat AGENTS.md).
-        if: github.actor != 'dependabot[bot]'
+        # TANPA pengecualian di level workflow (issue #2022): `if:
+        # github.actor != 'dependabot[bot]'` melewati langkah ini
+        # TOTAL begitu pemicu terakhir adalah bot — padahal actor
+        # hanya menandai SIAPA yang memicu, bukan isi rentang:
+        # commit manusia yang didorong ke branch PR dependabot ikut
+        # lolos tanpa CHANGELOG. Pengecualian yang sah diputuskan
+        # skrip di bawah (check_changelog.py: all_dependabot):
+        # nama+email bot DAN verifikasi API GitHub (author.login +
+        # verification.verified) untuk SETIAP commit non-merge,
+        # plus merges_clean — rentang campuran gagal-tertutup.
+        # PR dependabot murni tetap dikecualikan oleh skrip itu
+        # (changelog dirangkum di rilis maintenance; perubahan
+        # dependensi wajib regenerasi verification-metadata).
         env:
           # Verifikasi API untuk pengecualian bot (#290) butuh token.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
