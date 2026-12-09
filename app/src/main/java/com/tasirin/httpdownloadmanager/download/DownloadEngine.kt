@@ -6796,6 +6796,15 @@ internal fun sanitizeLoadedQueue(items: List<DownloadItem>): SanitizedLoadedQueu
  *  loopback, unspecified, atau link-local IPv4 169.254.0.0/16 (issue
  *  #1923 — hostname yang me-resolve ke 169.254.169.254 lolos kedua gerbang
  *  karena keduanya hanya memeriksa isLoopbackAddress/isAnyLocalAddress).
+ *  Ditambah (issue #1962): IPv4-mapped/compatible (::ffff:a.b.c.d,
+ *  ::a.b.c.d) yang IPv4 tertanamnya berbahaya, dan 0.0.0.0/8 ("this
+ *  host" di kernel Linux — konek ke 0.1.2.3 berperilaku seperti
+ *  loopback). isLoopbackAddress tak dijamin mengenali bentuk mapped
+ *  sebagai loopback di semua JVM/Android, dan isAnyLocalAddress hanya
+ *  mengenal 0.0.0.0 persis — jadi keduanya diurai deterministik dari
+ *  byte alamat, pola yang sama dengan gerbang literal #1636 (yang
+ *  mengurai tertanamnya eksplisit via ipv4MappedOf). Asimetri literal
+ *  vs hasil-resolve itu yang ditutup di sini.
  *  Link-local IPv6 (fe80::/10) SENGAJA lolos seperti LAN IPv4 — gerbang
  *  literal (isBlockedLiteralHost) juga membiarkannya — jadi
  *  isLinkLocalAddress bawaan (yang mencakup fe80::/10) tidak dipakai di
@@ -6803,9 +6812,24 @@ internal fun sanitizeLoadedQueue(items: List<DownloadItem>): SanitizedLoadedQueu
 internal fun isDangerousResolvedAddress(addr: java.net.InetAddress): Boolean {
     if (addr.isLoopbackAddress || addr.isAnyLocalAddress) return true
     val bytes = addr.address
-    return bytes.size == 4 &&
-        (bytes[0].toInt() and 0xFF) == 169 &&
-        (bytes[1].toInt() and 0xFF) == 254
+    if (bytes.size == 4) {
+        val first = bytes[0].toInt() and 0xFF
+        // 0.0.0.0/8: hanya 0.0.0.0 persis yang tertangkap
+        // isAnyLocalAddress di atas; 0.1.2.3 dan kawan-kawan lolos
+        // padahal kernel memperlakukannya sebagai this-host.
+        if (first == 0) return true
+        return first == 169 && (bytes[1].toInt() and 0xFF) == 254
+    }
+    if (bytes.size == 16) {
+        // IPv4 tertanam (mapped/compatible): vonis dengan aturan IPv4
+        // yang sama, ditambah 0/8 yang tak dikenal
+        // isDangerousEmbeddedIpv4 (ia hanya mengenal 127/0 persis/
+        // 169.254 — 0.1.2.3 tertanam lolos darinya).
+        val embedded = embeddedIpv4OfAddressBytes(bytes) ?: return false
+        if (isDangerousEmbeddedIpv4(embedded)) return true
+        return ((embedded ushr 24) and 0xFF) == 0
+    }
+    return false
 }
 
 /** Host yang tidak boleh dituju redirect/admission: gerbang literal
@@ -7015,6 +7039,29 @@ internal fun ipv4CompatibleOf(ipv6: String): Int? {
     val groups = expandIpv6Groups(ipv6) ?: return null
     if (!groups.subList(0, 6).all { it == 0 }) return null
     return (groups[6] shl 16) or groups[7]
+}
+
+/** IPv4 tertanam dalam alamat IPv6 16-byte bentuk mapped
+ *  (::ffff:a.b.c.d) atau compatible (::a.b.c.d), sebagai Int 32-bit
+ *  (network order); null bila bukan keduanya. Varian berbasis byte
+ *  dari ipv4MappedOf/ipv4CompatibleOf untuk alamat HASIL resolve
+ *  (issue #1962): byte InetAddress sudah kanonik, jadi tak perlu
+ *  mengurai ulang teks hostAddress yang bentuk ringkasnya bisa
+ *  beragam. Mapped = 80 bit nol + 0xFFFF; compatible = 96 bit nol
+ *  (::1/:: sudah ditangkap isLoopbackAddress/isAnyLocalAddress
+ *  sebelum pemanggil sampai ke sini). Murni. */
+internal fun embeddedIpv4OfAddressBytes(bytes: ByteArray): Int? {
+    if (bytes.size != 16) return null
+    for (i in 0 until 10) {
+        if (bytes[i] != 0.toByte()) return null
+    }
+    val isMapped = bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()
+    val isCompatible = bytes[10] == 0.toByte() && bytes[11] == 0.toByte()
+    if (!isMapped && !isCompatible) return null
+    return ((bytes[12].toInt() and 0xFF) shl 24) or
+        ((bytes[13].toInt() and 0xFF) shl 16) or
+        ((bytes[14].toInt() and 0xFF) shl 8) or
+        (bytes[15].toInt() and 0xFF)
 }
 
 /** True bila IPv4 32-bit adalah loopback/unspecified/link-local yang

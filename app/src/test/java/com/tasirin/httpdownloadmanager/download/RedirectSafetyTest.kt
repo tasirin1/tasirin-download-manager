@@ -241,6 +241,55 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `dangerous resolved address covers ipv4-mapped and zero slash 8`() {
+        // Issue #1962: hostname yang AAAA-nya ::ffff:127.0.0.1 atau
+        // A-nya 0.1.2.3 lolos kedua gerbang SSRF karena predikatnya
+        // hanya memeriksa isLoopbackAddress/isAnyLocalAddress +
+        // 169.254. Predikat murni diuji langsung dengan alamat hasil
+        // parse lokal (tanpa DNS).
+        // IPv4-mapped berbahaya: loopback, 0/8, metadata/link-local.
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:127.0.0.1")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:0.1.2.3")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:0.0.0.0")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:169.254.169.254")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:7f00:1")))
+        // IPv4-compatible berbahaya (::a.b.c.d).
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::127.0.0.1")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("::0.1.2.3")))
+        // 0.0.0.0/8 hasil resolve A: this-host di kernel Linux.
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("0.1.2.3")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("0.255.255.255")))
+        // Bukan berbahaya: mapped/compatible publik dan LAN tetap lolos
+        // (konsisten dengan gerbang literal: ::ffff:192.168.1.1 lolos).
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:8.8.8.8")))
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("::ffff:192.168.1.1")))
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("::8.8.8.8")))
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("2001:db8::1")))
+        // Helper murni: IPv4 tertanam dari byte alamat.
+        assertEquals(
+            0x7f000001,
+            embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("::ffff:127.0.0.1").address)
+        )
+        assertEquals(
+            0x00010203,
+            embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("::ffff:0.1.2.3").address)
+        )
+        assertEquals(
+            0x7f000001,
+            embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("::127.0.0.1").address)
+        )
+        assertNull(
+            embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("2001:db8::1").address)
+        )
+        assertNull(
+            embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("fe80::1").address)
+        )
+        assertNull(
+            embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("8.8.8.8").address)
+        )
+    }
+
+    @Test
     fun `ip literal helper membedakan nama vs literal`() {
         assertTrue(isIpLiteral("127.0.0.1"))
         assertTrue(isIpLiteral("127.1"))
