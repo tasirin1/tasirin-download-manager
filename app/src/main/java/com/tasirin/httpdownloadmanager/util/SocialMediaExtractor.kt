@@ -3111,6 +3111,18 @@ object SocialMediaExtractor {
         } catch (_: Exception) { false }
     }
 
+    /** Redirect yang membuang method POST + payload (issue #1901): 301/302/
+     *  303 selalu (semantiknya memang begitu), 307/308 hanya bila lintas-host
+     *  — body POST youtubei berisi `visitorData` + `videoId` dan header
+     *  `X-Goog-Visitor-Id` tak boleh ditulis ulang ke host yang dipilih
+     *  server redirect. Redirect 307/308 ke host yang SAMA tetap POST
+     *  (pengalihan internal sah, mis. di dalam youtube.com). Murni agar bisa
+     *  di-unit-test. */
+    internal fun redirectDropsPostPayload(code: Int, crossHost: Boolean): Boolean {
+        return code == 301 || code == 302 || code == 303 ||
+            (crossHost && (code == 307 || code == 308))
+    }
+
     /** Kredensial tontonan WebExtract (Cookie + Referer) hanya boleh
      *  dikirim bila host video SAMA PERSIS dengan host situs tontonan
      *  (issue #1651): cookie WebView (termasuk HttpOnly seperti
@@ -3142,7 +3154,7 @@ object SocialMediaExtractor {
         "user-agent", "accept", "accept-language", "accept-encoding", "range", "referer"
     )
     private val EXTRACT_CREDENTIAL_HEADER_PARTS = listOf(
-        "key", "token", "auth", "secret", "session", "password"
+        "key", "token", "auth", "secret", "session", "password", "visitor"
     )
 
     // internal agar bisa di-unit-test (issue #1564).
@@ -3340,11 +3352,12 @@ object SocialMediaExtractor {
                         java.net.URI(current).resolve(loc).toString()
                     } catch (_: Exception) { return null }
                     if (!isExtractRedirectAllowed(next)) return null
-                    if (!isExtractSameHost(current, next)) {
+                    val crossHost = !isExtractSameHost(current, next)
+                    if (crossHost) {
                         activeHeaders = stripExtractCredentials(activeHeaders)
                     }
                     current = next
-                    if (code == 301 || code == 302 || code == 303) {
+                    if (redirectDropsPostPayload(code, crossHost)) {
                         method = "GET"
                         payload = null
                     }

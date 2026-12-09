@@ -655,13 +655,15 @@ class SocialMediaExtractorTest {
     @Test
     fun `stripExtractCredentials - header kredensial nonstandar ikut dibuang`() {
         // Issue #1564; nilai harapan dibuktikan port Python 1:1
-        // (audit-dm-20261204/port-1564.py).
+        // (audit-dm-20261204/port-1564.py). Issue #1901 menambahkan
+        // X-Goog-Visitor-Id ke daftar yang dibuang (identifier pseudonim).
         val stripped = SocialMediaExtractor.stripExtractCredentials(
             mapOf(
                 "Cookie" to "a", "Authorization" to "b", "Proxy-Authorization" to "c",
                 "X-Api-Key" to "k", "X-Auth-Token" to "t", "X-Session-Id" to "s",
                 "X-Secret" to "x", "Api-Token" to "y", "X-Password" to "z",
-                "x-api-KEY" to "k2", "AUTHORIZATION" to "b2"
+                "x-api-KEY" to "k2", "AUTHORIZATION" to "b2",
+                "X-Goog-Visitor-Id" to "v"
             )
         )
         assertTrue(stripped.isEmpty())
@@ -669,18 +671,30 @@ class SocialMediaExtractorTest {
         val kept = SocialMediaExtractor.stripExtractCredentials(
             mapOf(
                 "User-Agent" to "UA", "Accept" to "*/*", "Accept-Language" to "en",
-                "Accept-Encoding" to "gzip", "Range" to "bytes=0-", "X-Custom" to "1",
-                "X-Goog-Visitor-Id" to "v"
+                "Accept-Encoding" to "gzip", "Range" to "bytes=0-", "X-Custom" to "1"
             )
         )
-        assertEquals(7, kept.size)
+        assertEquals(6, kept.size)
         assertEquals("UA", kept["User-Agent"])
-        assertEquals("v", kept["X-Goog-Visitor-Id"])
         // Referer tetap diturunkan ke origin, bukan dibuang.
         val ref = SocialMediaExtractor.stripExtractCredentials(
             mapOf("Referer" to "https://a.com:8443/watch")
         )
         assertEquals("https://a.com:8443/", ref["Referer"])
+    }
+
+    @Test
+    fun `redirectDropsPostPayload - 307-308 lintas-host buang payload, host sama tetap POST`() {
+        // Issue #1901: body POST youtubei (visitorData + videoId) tak boleh
+        // ditulis ulang ke host yang dipilih server redirect.
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(301, false))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(302, true))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(303, false))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(307, true))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(308, true))
+        assertFalse(SocialMediaExtractor.redirectDropsPostPayload(307, false))
+        assertFalse(SocialMediaExtractor.redirectDropsPostPayload(308, false))
+        assertFalse(SocialMediaExtractor.redirectDropsPostPayload(200, true))
     }
 
     @Test
