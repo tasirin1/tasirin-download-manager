@@ -4764,6 +4764,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 // copyRecursively ke dalam sumber itu sendiri.
                 val parentCanon = runCatching { file.parentFile?.canonicalPath }.getOrNull()
                 val destCanon = runCatching { destDir.canonicalPath }.getOrNull()
+                // Sumber yang sudah hilang tak boleh dilaporkan berhasil:
+                // canonicalPath tidak gagal untuk path yang hilang, jadi
+                // parentCanon == destCanon tetap terhitung dan sama
+                // (issue #2035).
+                if (!file.exists()) return false
                 if (parentCanon != null && parentCanon == destCanon) return true
                 // Folder tak boleh dipindah ke dalam dirinya sendiri:
                 // copyRecursively rekursi tanpa akhir + sampah dalam.
