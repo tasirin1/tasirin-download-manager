@@ -4588,8 +4588,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Alasan gagal fsAction untuk klien (issue #1965): dulu respons hanya
      *  {"ok": false} sehingga klien mengarang "HTTP 200" — alasan sebenarnya
      *  (mis. tujuan browse-only) hilang. Vonis memakai predikat yang sama
-     *  dengan penegakan (isFsPathAllowed), jadi alasan dan penolakan tak
-     *  pernah berbeda; teksnya Inggris karena tampil di UI. */
+     *  dengan penegakan (isFsPathAllowed untuk f:, isMediaStorePathAllowed
+     *  untuk m:), jadi alasan dan penolakan tak pernah berbeda; teksnya
+     *  Inggris karena tampil di UI. */
     private fun fsActionError(action: String, path: String, dest: String): String {
         if (path.isEmpty()) return "No file selected"
         if (action == "move") {
@@ -4600,6 +4601,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 if (!isFsPathAllowed(destDir.absolutePath)) {
                     return "Destination is read-only (browse-only folder)"
                 }
+            } else if (!isMediaStorePathAllowed(dest.removePrefix(MS_PREFIX))) {
+                // Tujuan m: di luar root yang diizinkan (issue #2005): tanpa
+                // cabang ini penolakan yang benar di fsActionMedia /
+                // moveFileToMediaStore hanya sampai ke klien sebagai
+                // "Could not move the file" generik.
+                return "Destination is not in an allowed folder"
             }
         }
         if (!path.startsWith(MS_PREFIX) &&
