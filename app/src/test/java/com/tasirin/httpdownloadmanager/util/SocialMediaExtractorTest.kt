@@ -628,13 +628,23 @@ class SocialMediaExtractorTest {
     }
 
     @Test
-    fun `parsePornhubPage - cookie diteruskan ke hasil`() {
+    fun `parsePornhubPage - cookie hanya ke host satu domain teregistrasi`() {
+        // #1928 (pola #1871): cookie sesi hanya menempel ke hasil yang
+        // host-nya satu domain teregistrasi dengan halaman; CDN/host
+        // asing yang dinominasikan halaman tidak menerimanya.
         val html = "<html><head><title>Clip - Pornhub.com</title></head><body><script>" +
             "{\"mediaDefinitions\":[{\"videoUrl\":\"https://cdn.ph.com/a.mp4\",\"quality\":\"480\"}]}" +
             "</script></body></html>"
         val opts = SocialMediaExtractor.parsePornhubPage(html, "ph=abc123")
         assertEquals(1, opts.size)
-        assertEquals("ph=abc123", opts[0].cookies)
+        assertEquals("", opts[0].cookies)
+        // Host satu domain teregistrasi (subdomain pornhub.com) tetap ber-cookie.
+        val sameDomain = "<html><head><title>Clip - Pornhub.com</title></head><body><script>" +
+            "{\"mediaDefinitions\":[{\"videoUrl\":\"https://cdn.pornhub.com/a.mp4\",\"quality\":\"480\"}]}" +
+            "</script></body></html>"
+        val sdOpts = SocialMediaExtractor.parsePornhubPage(sameDomain, "ph=abc123")
+        assertEquals(1, sdOpts.size)
+        assertEquals("ph=abc123", sdOpts[0].cookies)
         assertEquals("", SocialMediaExtractor.parsePornhubPage(html)[0].cookies)
     }
 
@@ -1217,7 +1227,9 @@ class SocialMediaExtractorTest {
         assertEquals("HD", options[0].quality)
         // Nama memuat label kualitas sejak issue #1523.
         assertEquals("Facebook_1020806507787076_HD.mp4", options[0].fileName)
-        assertEquals("c_user=1", options[0].cookies)
+        // #1928 (pola #1871): hasil ke fbcdn.net (host asing) tidak
+        // lagi membawa cookie sesi.
+        assertEquals("", options[0].cookies)
         // Unescape SD tetap terverifikasi lewat halaman SD-saja.
         // Pad dibuat cukup panjang agar halaman lolos penjaga produksi
         // html.length < 200 (halaman pendek ditolak): dengan pad 64
@@ -1245,7 +1257,7 @@ class SocialMediaExtractorTest {
         // generik (iklan/pihak ketiga di HTML mentah) tidak.
         val cookies = "session=abc123"
         val structured = "<html><head><title>Clip - Pornhub.com</title></head><body><script>" +
-            "{\"mediaDefinitions\":[{\"videoUrl\":\"https://cdn.ph.com/a.mp4\",\"quality\":\"720\"}]}" +
+            "{\"mediaDefinitions\":[{\"videoUrl\":\"https://cdn.pornhub.com/a.mp4\",\"quality\":\"720\"}]}" +
             "</script></body></html>"
         val opts = SocialMediaExtractor.parsePornhubPage(structured, cookies)
         assertEquals(1, opts.size)
@@ -1274,9 +1286,27 @@ class SocialMediaExtractorTest {
         assertEquals(1, opts.size)
         assertTrue(opts[0].directUrl.startsWith("https://cdn.example.com/ad.mp4"))
         assertEquals("", opts[0].cookies)
-        // Hasil terstruktur tetap ber-cookie (kunci perilaku lama).
+        // Hasil terstruktur ke host asing (fbcdn.net) sejak #1928 tak
+        // lagi ber-cookie — pola #1871; yang satu domain teregistrasi
+        // dengan halaman tetap ber-cookie (lihat tes scoping di bawah).
         val structured = """{"video":{"browser_native_hd_url":"https:\/\/video-jkt-1.xx.fbcdn.net\/o1\/v\/t2\/hd.mp4"},"pad":"${"x".repeat(200)}"}"""
         val sOpts = SocialMediaExtractor.parseFacebookPage(structured, "123", cookies)
+        assertEquals(1, sOpts.size)
+        assertEquals("", sOpts[0].cookies)
+    }
+
+    @Test
+    fun `parseFacebookPage - cookie hanya ke host satu domain teregistrasi`() {
+        // #1928 (pola #1871): cookie sesi hanya menempel ke hasil yang
+        // host-nya satu domain teregistrasi dengan halaman; CDN/host
+        // asing yang dinominasikan halaman tidak menerimanya.
+        val cookies = "c_user=1"
+        val foreign = """{"video":{"browser_native_hd_url":"https:\/\/video-jkt-1.xx.fbcdn.net\/o1\/v\/t2\/hd.mp4"},"pad":"${"x".repeat(200)}"}"""
+        val fOpts = SocialMediaExtractor.parseFacebookPage(foreign, "123", cookies)
+        assertEquals(1, fOpts.size)
+        assertEquals("", fOpts[0].cookies)
+        val sameDomain = """{"video":{"browser_native_hd_url":"https:\/\/www.facebook.com\/v\/t2\/hd.mp4"},"pad":"${"x".repeat(200)}"}"""
+        val sOpts = SocialMediaExtractor.parseFacebookPage(sameDomain, "123", cookies)
         assertEquals(1, sOpts.size)
         assertEquals(cookies, sOpts[0].cookies)
     }

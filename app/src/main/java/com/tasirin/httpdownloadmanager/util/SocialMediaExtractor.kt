@@ -2228,10 +2228,12 @@ object SocialMediaExtractor {
                 val n = (usedLabels[baseLabel] ?: 0) + 1
                 usedLabels[baseLabel] = n
                 val label = if (n > 1) "$baseLabel-$n" else baseLabel
-                // Cookie sesi hanya untuk hasil terstruktur (#1635):
-                // kandidat fallback generik (iklan/pihak ketiga di HTML
-                // mentah) tak boleh menerima cookie sesi pengguna.
-                Result(url, "Pornhub_${safeName}_${label}.mp4", title, label, MIME_MP4, cookies = if (fromGenericFallback) "" else cookies)
+                // Cookie sesi hanya untuk hasil terstruktur (#1635)
+                // dan hanya bila host hasil satu domain teregistrasi
+                // dengan halaman (#1928, pola #1871): CDN/host asing
+                // yang dinominasikan halaman tak boleh menerima cookie
+                // sesi pengguna.
+                Result(url, "Pornhub_${safeName}_${label}.mp4", title, label, MIME_MP4, cookies = if (fromGenericFallback) "" else scopedResultCookies("www.pornhub.com", url, cookies))
             }
     }
 
@@ -2990,8 +2992,10 @@ object SocialMediaExtractor {
         }
         val names = numberFileNameCollisions(baseNames)
         return found.entries.mapIndexed { i, (mediaUrl, quality) ->
-            // Cookie sesi hanya untuk hasil terstruktur (#1635).
-            Result(mediaUrl, names[i], "Facebook $videoId", quality, MIME_MP4, if (mediaUrl in genericUrls) "" else cookies)
+            // Cookie sesi hanya untuk hasil terstruktur (#1635) dan
+            // hanya bila host hasil satu domain teregistrasi dengan
+            // halaman (#1928, pola #1871).
+            Result(mediaUrl, names[i], "Facebook $videoId", quality, MIME_MP4, if (mediaUrl in genericUrls) "" else scopedResultCookies("www.facebook.com", mediaUrl, cookies))
         }
     }
 
