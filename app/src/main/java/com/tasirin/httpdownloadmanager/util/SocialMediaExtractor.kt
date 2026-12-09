@@ -367,6 +367,26 @@ object SocialMediaExtractor {
         return if (cookieJarVisible(pageHost, resultHost)) cookies else ""
     }
 
+    /** Layanan AWS yang akhirannya multi-penyewa (#1961): tiap tenant
+     *  adalah subdomain langsung di bawah akhiran regional layanan itu
+     *  (`<bucket>.s3.<region>.amazonaws.com`,
+     *  `<api>.execute-api.<region>.amazonaws.com`,
+     *  `<nama>.<region>.elb/compute/rds.amazonaws.com`), jadi domain
+     *  teregistrasinya mencakup akhiran regional itu. `s3-website`
+     *  punya dua bentuk: `s3-website.<region>` (label layanan polos)
+     *  dan `s3-website-<region>` (region menempel di label layanan).
+     *  Murni. */
+    private fun isAwsMultiTenantService(service: String): Boolean {
+        return service == "s3" || service == "execute-api" ||
+            service == "elb" || service == "compute" || service == "rds" ||
+            service == "s3-website" || service.startsWith("s3-website-")
+    }
+
+    /** Region ngrok.io yang dientri PSL (#1961): tunnel regional
+     *  `<id>.<region>.ngrok.io` memakai akhiran tiga lapis; tunnel
+     *  global `<id>.ngrok.io` tetap domain teregistrasi tiga label. */
+    private val NGROK_REGIONS = setOf("ap", "au", "eu", "in", "jp", "sa", "us")
+
     /** Domain [domain] adalah akhiran publik (public suffix): cookie
      *  yang Domain-nya akhiran publik tak boleh diterima (issue #1956).
      *  Satu sumber kebenaran dengan [registrableDomainOf]: daftar kurasi
@@ -388,9 +408,37 @@ object SocialMediaExtractor {
         // Akhiran regional AWS: `s3.<region>.amazonaws.com` dan
         // `<api>.execute-api.<region>.amazonaws.com` (4 label) adalah
         // akhiran; label kelima (bucket / id API) sudah domain
-        // teregistrasi, bukan akhiran.
+        // teregistrasi, bukan akhiran. Bentuk kedua (#1961):
+        // `<region>.elb/compute/rds.amazonaws.com` — layanan adalah
+        // label kedua, region label pertama — juga akhiran (semua tenant
+        // layanan itu di region tersebut berbagi akhiran ini); kecuali
+        // `s3` di posisi kedua, karena `foo.s3.amazonaws.com` adalah
+        // bucket (domain teregistrasi), bukan akhiran.
         if (labels.size == 4 && labels[2] == "amazonaws" && labels[3] == "com" &&
-            (labels[0] == "s3" || labels[0] == "execute-api")
+            (isAwsMultiTenantService(labels[0]) ||
+                labels[1] == "elb" || labels[1] == "compute" || labels[1] == "rds")
+        ) return true
+        // Akhiran S3 website regional (#1961): region menempel di label
+        // layanan (`s3-website-us-east-1.amazonaws.com`, 3 label) adalah
+        // akhiran; bucket di bawahnya domain teregistrasi. Bentuk
+        // titiknya (`s3-website.<region>.amazonaws.com`, 4 label)
+        // sudah tertutup cabang di atas (`s3-website` di posisi pertama).
+        if (labels.size == 3 && labels[1] == "amazonaws" && labels[2] == "com" &&
+            (labels[0] == "s3-website" || labels[0].startsWith("s3-website-"))
+        ) return true
+        // Akhiran tiga lapis berpola (#1961): `<region>.elasticbeanstalk.com`
+        // adalah akhiran publik (PSL memuat tiap region satu-per-satu),
+        // begitu pula `<region>.ngrok.io` untuk region ngrok. Di bawah
+        // Elastic Beanstalk hanya ada region di lapis ketiga, jadi host
+        // tiga label apa pun di bawahnya adalah akhiran; di bawah
+        // ngrok.io lapis ketiga bisa juga tunnel global (`<id>.ngrok.io`
+        // — domain teregistrasi, bukan akhiran), jadi dicek ke daftar
+        // region. Dasar `elasticbeanstalk.com` sendiri juga akhiran
+        // (PSL); `ngrok.io` sudah tertutup daftar dua lapis.
+        if (d == "elasticbeanstalk.com") return true
+        if (labels.size == 3 && labels[1] == "elasticbeanstalk" && labels[2] == "com") return true
+        if (labels.size == 3 && labels[1] == "ngrok" && labels[2] == "io" &&
+            labels[0] in NGROK_REGIONS
         ) return true
         // Fail-closed (#1900): dua label di bawah ccTLD yang tak dikenal
         // (co.th, com.sg, ...) diperlakukan sebagai akhiran publik.
@@ -492,7 +540,22 @@ object SocialMediaExtractor {
         "gr.com", "hu.com", "hu.net", "in.net", "jp.net", "jpn.com",
         "kr.com", "mex.com", "no.com", "qc.com", "ru.com", "sa.com",
         "se.net", "uk.com", "uk.net", "us.com", "us.org", "uy.com",
-        "za.com"
+        "za.com",
+        // Akhiran multi-penyewa di bawah gTLD (#1961, residu #1926):
+        // Cloudflare Workers, DuckDNS, ngrok, dan Replit — tiap
+        // subdomain langsung adalah tenant berbeda, jadi domain
+        // teregistrasinya tiga label (diambil dari Mozilla Public
+        // Suffix List, diverifikasi terhadap daftar resmi 2026-12-08:
+        // keempatnya entri persis). Elastic Beanstalk SENGAJA tak
+        // dientri di sini: nama environment-nya `<nama>.<region>.`
+        // (empat label), jadi akhirannya tiga label
+        // (`<region>.elasticbeanstalk.com`) dan ditangani pola khusus
+        // di `registrableDomainOf`/`isPublicSuffix` — entri dua lapis
+        // akan memetakan semua environment satu region ke satu domain
+        // teregistrasi yang sama. Tunnel ngrok regional
+        // (`<id>.<region>.ngrok.io`) juga tiga lapis dan ditangani
+        // pola yang sama (`THREE_LEVEL_SUFFIX_BASES`).
+        "workers.dev", "duckdns.org", "ngrok.io", "repl.co"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
@@ -502,6 +565,18 @@ object SocialMediaExtractor {
      *  `registrableDomainOf` menghitung dari dua label terakhir. */
     private val THREE_LEVEL_PUBLIC_SUFFIXES = setOf(
         "s3.amazonaws.com"
+    )
+
+    /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):
+     *  `<region>.elasticbeanstalk.com` dan `<region>.ngrok.io` (PSL
+     *  memuat tiap region satu-per-satu); region baru yang belum
+     *  dientri PSL tetap tertutup karena polanya yang dicek, bukan
+     *  daftar regionnya. Domain teregistrasi di bawah dasar ini
+     *  empat label — kecuali tunnel ngrok global, yang lapis
+     *  ketiganya nama tunnel sehingga domain teregistrasinya tiga
+     *  label (lihat `registrableDomainOf`). */
+    private val THREE_LEVEL_SUFFIX_BASES = setOf(
+        "elasticbeanstalk.com", "ngrok.io"
     )
 
     /** Akhiran publik EMPAT lapis yang multi-penyewa (#1872):
@@ -520,7 +595,13 @@ object SocialMediaExtractor {
      *  (`s3.<region>.amazonaws.com`,
      *  `<api-id>.execute-api.<region>.amazonaws.com` — region
      *  bervariasi sehingga tak dientri satu-per-satu; pola labelnya
-     *  yang dicek). Fail-closed (#1900): di bawah ccTLD (label terakhir
+     *  yang dicek; #1961 menambah `elb`/`compute`/`rds`/`s3-website`
+     *  — layanan bisa di label ketiga dari belakang, bukan hanya
+     *  keempat — dan RDS enam label), atau empat bila dua label
+     *  terakhirnya dasar akhiran tiga lapis berpola
+     *  (`<region>.elasticbeanstalk.com`, `<region>.ngrok.io` — #1961;
+     *  tunnel ngrok global tiga label, lihat badan fungsi).
+     *  Fail-closed (#1900): di bawah ccTLD (label terakhir
      *  dua huruf), dua label terakhir yang TAK dikenal diperlakukan
      *  sebagai akhiran publik sehingga domain teregistrasinya tiga
      *  label — daftar kurasi tak pernah lengkap, jadi yang tak dikenal
@@ -546,21 +627,61 @@ object SocialMediaExtractor {
         if (last4 in FOUR_LEVEL_PUBLIC_SUFFIXES) {
             return labels.takeLast(5).joinToString(".")
         }
-        // Akhiran regional AWS (#1872): layanan adalah label keempat
-        // dari belakang (`s3` / `execute-api`), region label ketiga.
-        // Host akhiran telanjang (4 label) memetakan ke dirinya sendiri,
-        // sejajar perlakuan `s3.amazonaws.com` di daftar tiga lapis.
-        if (labels.size >= 4 && labels[labels.size - 2] == "amazonaws" && labels.last() == "com") {
-            val service = labels[labels.size - 4]
-            if (service == "s3" || service == "execute-api") {
-                return labels.takeLast(5).joinToString(".")
-            }
-        }
+        // Akhiran tiga lapis (#1637) dicek SEBELUM cabang regional AWS
+        // (#1961): `x.y.s3.amazonaws.com` berakhiran `s3.amazonaws.com`
+        // tetapi label ketiganya (`s3`) juga layanan AWS — tanpa urutan
+        // ini cabang regional akan memotongnya jadi lima label.
         val last3 = labels.takeLast(3).joinToString(".")
         if (last3 in THREE_LEVEL_PUBLIC_SUFFIXES) {
             return labels.takeLast(4).joinToString(".")
         }
+        // Akhiran regional AWS (#1872, diperluas #1961): layanan bisa
+        // di label keempat dari belakang (`s3` / `execute-api`:
+        // `<bucket>.s3.<region>.amazonaws.com`) atau label ketiga
+        // (`elb` / `compute` / `rds` / `s3-website`:
+        // `<nama>.<region>.<layanan>.amazonaws.com`). Host akhiran
+        // telanjang (4 label) memetakan ke dirinya sendiri, sejajar
+        // perlakuan `s3.amazonaws.com` di daftar tiga lapis. RDS
+        // enam label (`<instance>.<hash>.<region>.rds.amazonaws.com` —
+        // akhiran publiknya lima label) sehingga domain
+        // teregistrasinya enam label, bukan lima seperti layanan lain.
+        if (labels.size >= 4 && labels[labels.size - 2] == "amazonaws" && labels.last() == "com") {
+            val service4 = labels[labels.size - 4]
+            val service3 = labels[labels.size - 3]
+            if (service3 == "rds" || service4 == "rds") {
+                return labels.takeLast(6).joinToString(".")
+            }
+            // Bentuk hyphen s3-website (#1961): region menempel di
+            // label layanan (`s3-website-us-east-1`), jadi akhirannya
+            // tiga label dan domain teregistrasinya empat — bukan lima
+            // seperti bentuk titiknya (`s3-website.<region>.`).
+            if (service3.startsWith("s3-website-")) {
+                return labels.takeLast(4).joinToString(".")
+            }
+            if (isAwsMultiTenantService(service4) || isAwsMultiTenantService(service3)) {
+                return labels.takeLast(5).joinToString(".")
+            }
+        }
+        // Akhiran tiga lapis berpola (#1961): di bawah dasar ini
+        // (`<region>.` elasticbeanstalk.com / ngrok.io) tiap region
+        // adalah akhiran publik, jadi domain teregistrasinya empat
+        // label — bukan tiga seperti entri dua lapis biasa. Aturan ini
+        // benar untuk kedua bentuk ngrok.io regional; tunnel global
+        // ditangani pengecualian di dalam (lapis ketiganya nama tunnel,
+        // bukan region).
         val last2 = labels.takeLast(2).joinToString(".")
+        if (last2 in THREE_LEVEL_SUFFIX_BASES) {
+            // ngrok.io: hanya tunnel regional yang empat label —
+            // label ketiganya harus region ngrok; tunnel global
+            // (`www.a.ngrok.io`) lapis ketiganya nama tunnel sehingga
+            // domain teregistrasinya tiga label.
+            if (last2 == "ngrok.io" && labels.size >= 3 &&
+                labels[labels.size - 3] !in NGROK_REGIONS
+            ) {
+                return labels.takeLast(3).joinToString(".")
+            }
+            return labels.takeLast(4).joinToString(".")
+        }
         return if (last2 in TWO_LEVEL_PUBLIC_SUFFIXES) {
             labels.takeLast(3).joinToString(".")
         } else if (labels.last().length == 2 && labels.last().all { it.isLetter() }) {

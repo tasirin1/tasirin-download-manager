@@ -1643,6 +1643,56 @@ class SocialMediaExtractorTest {
         assertFalse(SocialMediaExtractor.cookieJarVisible("a.africa.com", "b.africa.com"))
         assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.uk.com", "a.uk.com"))
         assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.eu.org", "a.eu.org"))
+        // Suffix multi-penyewa di bawah gTLD (#1961, residu #1926):
+        // Workers, DuckDNS, ngrok, dan Replit — tenant berbeda di
+        // bawah suffix yang sama adalah pemilik berbeda; subdomain
+        // satu tenant tetap berbagi cookie.
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.workers.dev", "b.workers.dev"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.workers.dev", "a.workers.dev"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.duckdns.org", "b.duckdns.org"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.duckdns.org", "a.duckdns.org"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.ngrok.io", "b.ngrok.io"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.ngrok.io", "a.ngrok.io"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a.repl.co", "b.repl.co"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("www.a.repl.co", "a.repl.co"))
+        // Elastic Beanstalk (#1961): nama environment empat label —
+        // environment berbeda di region yang sama adalah pemilik
+        // berbeda; subdomain satu environment tetap berbagi cookie.
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "myapp.us-east-1.elasticbeanstalk.com", "other.us-east-1.elasticbeanstalk.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.myapp.us-east-1.elasticbeanstalk.com", "myapp.us-east-1.elasticbeanstalk.com"))
+        // Tunnel ngrok regional (#1961): akhiran tiga lapis
+        // (`<region>.ngrok.io`) — tunnel berbeda di region yang sama
+        // adalah pemilik berbeda.
+        assertFalse(SocialMediaExtractor.cookieJarVisible("aaa.us.ngrok.io", "bbb.us.ngrok.io"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("www.aaa.us.ngrok.io", "aaa.us.ngrok.io"))
+        // AWS non-s3/execute-api (#1961, residu #1926): ELB, EC2
+        // (compute), RDS, dan S3 website — tenant berbeda di bawah
+        // akhiran regional yang sama adalah pemilik berbeda; subdomain
+        // satu tenant tetap berbagi cookie.
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.eu-west-1.elb.amazonaws.com", "b.eu-west-1.elb.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.eu-west-1.elb.amazonaws.com", "a.eu-west-1.elb.amazonaws.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "ec2-1-2-3-4.eu-west-1.compute.amazonaws.com", "ec2-5-6-7-8.eu-west-1.compute.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.ec2-1-2-3-4.eu-west-1.compute.amazonaws.com", "ec2-1-2-3-4.eu-west-1.compute.amazonaws.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "mydb.aaa.us-east-1.rds.amazonaws.com", "other.aaa.us-east-1.rds.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.mydb.aaa.us-east-1.rds.amazonaws.com", "mydb.aaa.us-east-1.rds.amazonaws.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "aaa.us-east-1.rds.amazonaws.com", "mydb.aaa.us-east-1.rds.amazonaws.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "bucket-a.s3-website-us-east-1.amazonaws.com", "bucket-b.s3-website-us-east-1.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.bucket.s3-website-us-east-1.amazonaws.com", "bucket.s3-website-us-east-1.amazonaws.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "bucket-a.s3-website.us-east-1.amazonaws.com", "bucket-b.s3-website.us-east-1.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.bucket.s3-website.us-east-1.amazonaws.com", "bucket.s3-website.us-east-1.amazonaws.com"))
         // Biaya fail-closed yang disengaja: cookie host telanjang di
         // bawah ccTLD yang akhirannya tak dikenal tidak mengalir ke
         // subdomainnya (akhiran itu bisa saja akhiran publik).
@@ -1665,6 +1715,19 @@ class SocialMediaExtractorTest {
         // (bucket / id API) sudah domain teregistrasi.
         assertTrue(SocialMediaExtractor.isPublicSuffix("s3.us-east-1.amazonaws.com"))
         assertTrue(SocialMediaExtractor.isPublicSuffix("execute-api.eu-west-1.amazonaws.com"))
+        // Suffix baru (#1961): akhiran dua lapis + akhiran regional.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("workers.dev"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("duckdns.org"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("ngrok.io"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("repl.co"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("elasticbeanstalk.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("us-east-1.elasticbeanstalk.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("eu-west-1.elb.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("eu-west-1.compute.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("us-east-1.rds.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("s3-website-us-east-1.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("s3-website.us-east-1.amazonaws.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("us.ngrok.io"))
         // Fail-closed ccTLD (#1900): dua label tak dikenal di bawah ccTLD.
         assertTrue(SocialMediaExtractor.isPublicSuffix("co.th"))
         // Normalisasi: titik depan/belakang + huruf besar tak mengubah vonis.
@@ -1677,6 +1740,12 @@ class SocialMediaExtractorTest {
         assertFalse(SocialMediaExtractor.isPublicSuffix("evil.co.uk"))
         assertFalse(SocialMediaExtractor.isPublicSuffix("a.github.io"))
         assertFalse(SocialMediaExtractor.isPublicSuffix("mybucket.s3.us-east-1.amazonaws.com"))
+        // BUKAN akhiran (#1961): tenant di bawah suffix baru + RDS.
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.workers.dev"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.ngrok.io"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.repl.co"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("myapp.us-east-1.elasticbeanstalk.com"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.eu-west-1.elb.amazonaws.com"))
     }
 
     @Test
