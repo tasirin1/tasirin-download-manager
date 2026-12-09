@@ -109,9 +109,16 @@ class ProbePoolTest {
             assertNull(result)
             assertTrue("pemanggil kembali sesudah deadline, bukan sesudah block: ${elapsedMs}ms", elapsedMs < 5_000L)
         }
-        // Ketiga thread pool pertama kini menggantung melewati ambang 200ms;
-        // probe berikut harus lolos lewat pool pengganti, bukan null selamanya.
+        // Ketiga thread pool pertama kini menggantung melewati ambang 200ms,
+        // tetapi penggantian baru terpicu saat liveExecutor() dipanggil
+        // (kontrak lazy, pola #1922): saat submit probe ke-3 baru 2 thread
+        // aktif, jadi vonis gantung belum terpenuhi, dan sesudah loop tak
+        // ada lagi pemanggilan liveExecutor() sebelum asersi — panggil
+        // eksplisit di sini supaya generasi lama dipensiunkan dulu.
+        // (Pola yang sama dipakai tes penggantian-dibatasi di bawah.)
+        pool.liveExecutor()
         assertEquals(1, pool.retiredCount())
+        // Probe berikut harus lolos lewat pool pengganti, bukan null selamanya.
         assertEquals(7, runProbeWithDeadline(pool, timeoutMs = 2_000L) { 7 })
     }
 
