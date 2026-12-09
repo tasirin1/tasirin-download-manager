@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.remote
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
@@ -21,6 +22,12 @@ class ZipCreatorTest {
     @get:Rule
     val temp = TemporaryFolder()
 
+    // Pembuka berkas untuk uji JVM (issue #2034): Os di JVM hanya stub
+    // yang melempar, jadi pembuka bawaan zipFile (openNoFollowInput)
+    // selalu gagal di sini — uji menyuntik inputStream() polos; wiring
+    // produksi (bawaan = openNoFollowInput) dikunci ZipNoFollowTest.
+    private val jvmOpenInput: (java.io.File) -> java.io.InputStream = { it.inputStream() }
+
     @Test
     fun `recursive zip skips symlink outside allowed root`() {
         val allowedRoot = temp.newFolder("allowed").toPath()
@@ -33,7 +40,7 @@ class ZipCreatorTest {
 
         val bytes = ByteArrayOutputStream().use { raw ->
             ZipOutputStream(raw).use { zip ->
-                ZipCreator.zipFile(zip, allowedRoot.toFile(), "") { path ->
+                ZipCreator.zipFile(zip, allowedRoot.toFile(), "", openInput = jvmOpenInput) { path ->
                     path == allowedPath || path.startsWith("$allowedPath/")
                 }
             }
@@ -67,7 +74,7 @@ class ZipCreatorTest {
         val allowedPath = root.absolutePath
         val bytes = ByteArrayOutputStream().use { raw ->
             ZipOutputStream(raw).use { zip ->
-                ZipCreator.zipFile(zip, root, "") { path ->
+                ZipCreator.zipFile(zip, root, "", openInput = jvmOpenInput) { path ->
                     path == allowedPath || path.startsWith("$allowedPath/")
                 }
             }
@@ -122,7 +129,7 @@ class ZipCreatorTest {
         val allowedPath = root.absolutePath
         val bytes = ByteArrayOutputStream().use { raw ->
             ZipOutputStream(raw).use { zip ->
-                ZipCreator.zipFile(zip, root, "") { path ->
+                ZipCreator.zipFile(zip, root, "", openInput = jvmOpenInput) { path ->
                     path == allowedPath || path.startsWith("$allowedPath/")
                 }
             }
@@ -191,7 +198,7 @@ class ZipCreatorTest {
         var reported: Pair<Int, Int>? = null
         val bytes = ByteArrayOutputStream().use { raw ->
             ZipOutputStream(raw).use { zip ->
-                reported = ZipCreator.zipFile(zip, root, "") { path ->
+                reported = ZipCreator.zipFile(zip, root, "", openInput = jvmOpenInput) { path ->
                     path == allowedPath || path.startsWith("$allowedPath/")
                 }
             }
@@ -209,6 +216,48 @@ class ZipCreatorTest {
             }
         }
         assertEquals(listOf("dup/tautan1.mp4"), names)
+    }
+
+    @Test
+    fun `zipFile dengan pembuka tanpa-follow tetap menulis berkas asli yang dibayangi symlink`() {
+        // Issue #2034: pembuka menolak symlink (ELOOP) — reservasi dedup
+        // yang sudah ditanam sebelum buka wajib dilepas, kalau tidak
+        // symlink yang terurut sebelum target aslinya membayangi berkas
+        // itu dan arsip kehilangan berkas yang sah. Pembuka di sini
+        // meniru O_NOFOLLOW di JVM (Os hanya stub): symlink -> lempar,
+        // berkas biasa -> inputStream(). Tanpa pelepas reservasi,
+        // tes ini menghasilkan 0 tertulis / 2 terlewat.
+        val root = temp.newFolder("shadow")
+        val target = java.io.File(root, "video.mp4").apply { writeText("isi-video") }
+        Files.createSymbolicLink(root.toPath().resolve("a-tautan.mp4"), target.toPath())
+        val allowedPath = root.absolutePath
+        var reported: Pair<Int, Int>? = null
+        val bytes = ByteArrayOutputStream().use { raw ->
+            ZipOutputStream(raw).use { zip ->
+                reported = ZipCreator.zipFile(zip, root, "", openInput = { f ->
+                    if (Files.isSymbolicLink(f.toPath())) throw IOException("symlink ditolak")
+                    f.inputStream()
+                }) { path ->
+                    path == allowedPath || path.startsWith("$allowedPath/")
+                }
+            }
+            raw.toByteArray()
+        }
+        assertEquals(1 to 1, reported)
+        val names = mutableListOf<String>()
+        val contents = mutableMapOf<String, String>()
+        ByteArrayInputStream(bytes).use { input ->
+            ZipInputStream(input).use { zip ->
+                while (true) {
+                    val entry: ZipEntry = zip.nextEntry ?: break
+                    names.add(entry.name)
+                    contents[entry.name] = zip.readBytes().toString(StandardCharsets.UTF_8)
+                    zip.closeEntry()
+                }
+            }
+        }
+        assertEquals(listOf("shadow/video.mp4"), names)
+        assertEquals("isi-video", contents["shadow/video.mp4"])
     }
 
     @Test
@@ -233,7 +282,7 @@ class ZipCreatorTest {
                     runCatching {
                         Files.readAttributes(f.toPath(), BasicFileAttributes::class.java).fileKey()?.toString()
                     }.getOrNull()
-                }) { path ->
+                }, openInput = jvmOpenInput) { path ->
                     path == allowedPath || path.startsWith("$allowedPath/")
                 }
             }
@@ -278,7 +327,7 @@ class ZipCreatorTest {
         var reported: Pair<Int, Int>? = null
         val bytes = ByteArrayOutputStream().use { raw ->
             ZipOutputStream(raw).use { zip ->
-                reported = ZipCreator.zipFile(zip, root, "", budget = budget) { true }
+                reported = ZipCreator.zipFile(zip, root, "", budget = budget, openInput = jvmOpenInput) { true }
             }
             raw.toByteArray()
         }
@@ -615,7 +664,7 @@ class ZipCreatorTest {
 
         val bytes = ByteArrayOutputStream().use { raw ->
             ZipOutputStream(raw).use { zip ->
-                ZipCreator.zipFile(zip, dir, "") { true }
+                ZipCreator.zipFile(zip, dir, "", openInput = jvmOpenInput) { true }
             }
             raw.toByteArray()
         }

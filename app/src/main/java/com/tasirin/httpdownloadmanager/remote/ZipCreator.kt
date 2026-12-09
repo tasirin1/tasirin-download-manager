@@ -7,8 +7,10 @@ import android.os.Build
 import android.provider.MediaStore
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
+import com.tasirin.httpdownloadmanager.util.openNoFollowInput
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -188,6 +190,16 @@ object ZipCreator {
         // SEBELUM isFileAllowed agar pemanggil trailing-lambda yang ada
         // tetap mengikat ke isFileAllowed (parameter terakhir).
         fileIdentity: (File) -> String? = { f -> zipFileIdentity(f) },
+        // Pembuka berkas disuntik (issue #2034): bawaan membuka atomik
+        // O_RDONLY|O_NOFOLLOW lewat openNoFollowInput (pola #1945/#2003/
+        // #2033) — symlink yang ditanam pada komponen akhir di antara
+        // vonis kanonik dan buka membuat open gagal (ELOOP), bukan
+        // menyajikan isi target luar root seperti File.inputStream()
+        // polos. Uji JVM menyuntik { it.inputStream() } karena Os di
+        // JVM hanya stub yang melempar (seperti fileIdentity di atas).
+        // Diletakkan SEBELUM isFileAllowed agar pemanggil trailing-lambda
+        // yang ada tetap mengikat ke isFileAllowed (parameter terakhir).
+        openInput: (File) -> InputStream = { f -> openNoFollowInput(f) },
         isFileAllowed: (String) -> Boolean
     ): Pair<Int, Int> {
         // Izin dicek terhadap canonical path: symlink file di dalam root
@@ -254,7 +266,7 @@ object ZipCreator {
                     skipped++
                     return@forEach
                 }
-                val (w, s) = zipFile(zos, child, entryPath, depth + 1, seen, budget, usedNames, fileIdentity = fileIdentity, isFileAllowed = isFileAllowed)
+                val (w, s) = zipFile(zos, child, entryPath, depth + 1, seen, budget, usedNames, fileIdentity = fileIdentity, openInput = openInput, isFileAllowed = isFileAllowed)
                 written += w
                 skipped += s
             }
@@ -283,8 +295,24 @@ object ZipCreator {
             // Gagal MEMBUKA sumber = berkas terlewat (issue #866, selaras
             // #857 untuk token flat): berkas yang hilang di antara
             // listing dan buka tak boleh membunuh seluruh ZIP folder.
+            // Bukaan lewat openInput (issue #2034): bawaan
+            // openNoFollowInput (O_RDONLY|O_NOFOLLOW atomik, pola
+            // #1945/#2003/#2033) — symlink yang ditukar di antara cek
+            // kanonik di atas dan buka ini membuat open gagal (ELOOP)
+            // dan berkas terlewat, bukan isi target luar root yang
+            // ter-zip seperti File.inputStream() polos.
             val expected = file.length()
-            val input = runCatching { file.inputStream() }.getOrNull() ?: return 0 to 1
+            val input = runCatching { openInput(file) }.getOrNull()
+            if (input == null) {
+                // Lepas reservasi dedup yang sudah ditanam sebelum buka
+                // (issue #2034): tanpa ini symlink yang terurut sebelum
+                // berkas aslinya membayangi berkas itu — kanonik sudah
+                // di `seen` tapi tak ada entri yang tertulis, sehingga
+                // berkas yang sah ikut hilang dari arsip.
+                seen.remove(canonicalForAllow)
+                if (identity != null) seen.remove("ino:$identity")
+                return 0 to 1
+            }
             // Budget diambil sesudah sumber terbukti bisa dibuka:
             // berkas yang gagal buka (terlewat) tak menulis entri dan
             // tak boleh memakan jatah (issue #1062). Penolakan budget
@@ -328,7 +356,14 @@ object ZipCreator {
         tokens: List<String>,
         context: Context,
         isFileAllowed: (String) -> Boolean,
-        isUriAllowed: (android.net.Uri) -> Boolean = { false }
+        isUriAllowed: (android.net.Uri) -> Boolean = { false },
+        // Pembuka berkas disuntik (issue #2034): sama seperti openInput
+        // di zipFile — bawaan openNoFollowInput (O_RDONLY|O_NOFOLLOW
+        // atomik). Diletakkan TERAKHIR karena pemanggil produksi
+        // (HttpControlServer.mediaZip) mengoper lima argumen pertama
+        // secara posisional; uji JVM menyuntik { it.inputStream() }
+        // karena Os di JVM hanya stub yang melempar.
+        openInput: (File) -> InputStream = { f -> openNoFollowInput(f) }
     ): ZipTokensResult {
         val used = mutableMapOf<String, Int>()
         val budget = ZipBudget()
@@ -413,7 +448,7 @@ object ZipCreator {
                                 skippedItems++
                                 return@forEach
                             }
-                            val (w, s) = zipFile(zos, child, root, depth = 1, seen = dirSeen, isFileAllowed = isFileAllowed, budget = budget, usedNames = dirUsed)
+                            val (w, s) = zipFile(zos, child, root, depth = 1, seen = dirSeen, isFileAllowed = isFileAllowed, budget = budget, usedNames = dirUsed, openInput = openInput)
                             dirWritten += w
                             skippedItems += s
                         }
@@ -436,7 +471,13 @@ object ZipCreator {
                         expectedStrictZero = true
                     }
                     input = if (f.isFile) {
-                        runCatching { f.inputStream() }.getOrNull()
+                        // Bukaan lewat openInput (issue #2034): bawaan
+                        // openNoFollowInput (O_RDONLY|O_NOFOLLOW atomik,
+                        // pola #1945/#2003/#2033) — symlink yang ditukar
+                        // di antara cek kanonik di atas dan buka ini
+                        // membuat open gagal (ELOOP) dan token terlewat
+                        // (#857), bukan isi target luar root yang ter-zip.
+                        runCatching { openInput(f) }.getOrNull()
                     } else null
                 } else {
                     if (!raw.startsWith("u:")) {
