@@ -28,7 +28,11 @@ Pengupas ini SADAR KONTEKS, bukan regex atas teks mentah:
 - Literal regex `/.../` dikupas (issue #2047, residu #1994): `/`
   tunggal dibedakan dari pembagian lewat token sebelumnya — sesudah
   operator/kata kunci/pembuka (`=`, `(`, `return`, ...) ia membuka
-  regex, sesudah nilai (nama, angka, string, `)`, `]`) ia pembagian.
+  regex, sesudah nilai (nama, angka, string, `]`, atau `)` penutup
+  pemanggilan/grup) ia pembagian. Pengecualian (issue #2074): `)`
+  yang menutup kondisi `if`/`for`/`while`/`switch`/`catch` membuka
+  regex, karena sesudahnya pernyataan baru dimulai — dilacak lewat
+  tumpukan kurung, bukan vonis buta atas `)`.
   Isi regex dikupas sampai `/` penutup: `/` di dalam kelas karakter
   `[...]` (termasuk `]` pertama sebagai anggota) tak menutup, `\\/`
   lolos, flag (`g`/`i`/...) ikut dikupas, dan regex tak tertutup
@@ -62,6 +66,15 @@ KATA_KUNCI_AWAL_EKSPRESI = frozenset((
     "yield",
 ))
 
+# Kata kunci pernyataan yang kurungnya menutup KONDISI (issue #2074,
+# residu #1994): sesudah `)` penutupnya pernyataan baru dimulai,
+# jadi '/' membuka literal regex — bukan pembagian. `while` di sini
+# mencakup kondisi loop maupun kondisi do-while; keduanya menutup
+# pernyataan, jadi vonisnya sama.
+KATA_KUNCI_KONDISI_PERNYATAAN = frozenset((
+    "catch", "for", "if", "switch", "while",
+))
+
 import re
 import sys
 
@@ -83,9 +96,14 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
     dari pembagian — sesudah operator/kata kunci/pembuka ia membuka
     literal regex yang isinya dikupas, sesudah nilai ia pembagian
     yang dibiarkan. `}` dibaca sebagai penutup blok (lihat residu
-    di docstring modul)."""
+    di docstring modul). Pelacakan kurung (issue #2074): tiap `(`
+    mengingat apakah pembukanya kata kunci kondisi pernyataan
+    (`if`/`for`/`while`/`switch`/`catch`); `)` penutup kondisi
+    memperbolehkan regex sesudahnya, `)` lain tetap pembagian."""
     dalam = 0  # kedalaman {} di dalam ekspresi template
     boleh_regex = True  # awal wilayah = awal ekspresi: '/' membuka regex
+    tumpukan_kurung = []  # True bila '(' membuka kondisi pernyataan
+    kata_terakhir = None  # identifier terakhir (None bila token lain)
     while i < n:
         if tutup == "}" and dalam == 0 and teks[i] == "}":
             return i
@@ -137,6 +155,7 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                 keluar.append(" ")
                 i += 1
             boleh_regex = False  # string adalah nilai
+            kata_terakhir = None
         elif teks[i] == "`":
             keluar.append(" ")
             i += 1
@@ -162,6 +181,7 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                 keluar.append("\n" if c == "\n" else " ")
                 i += 1
             boleh_regex = False  # template adalah nilai
+            kata_terakhir = None
         elif teks[i] == "/":
             # '/' tunggal (komentar '//'/'/*' sudah ditangani di atas):
             # regex bila token sebelumnya tak mengakhiri ekspresi,
@@ -202,10 +222,12 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                     keluar.append(" ")
                     i += 1
                 boleh_regex = False  # regex adalah nilai
+                kata_terakhir = None
             else:
                 keluar.append("/")
                 i += 1
                 boleh_regex = True  # pembagian: operan diharapkan
+                kata_terakhir = None
         elif teks[i].isalpha() or teks[i] in "_$":
             awal = i
             i += 1
@@ -214,6 +236,10 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
             kata = teks[awal:i]
             keluar.append(kata)
             boleh_regex = kata in KATA_KUNCI_AWAL_EKSPRESI
+            # Kata terakhir diingat apa adanya (termasuk komentar/
+            # spasi sesudahnya yang tak meresetnya): '(' berikut
+            # memakainya untuk vonis kondisi pernyataan (#2074).
+            kata_terakhir = kata
         elif teks[i].isdigit() or (teks[i] == "."
                                    and i + 1 < n
                                    and teks[i + 1].isdigit()):
@@ -250,12 +276,14 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                             keluar.append(teks[i])
                             i += 1
             boleh_regex = False  # angka adalah nilai
+            kata_terakhir = None
         elif teks[i] == "{":
             keluar.append("{")
             i += 1
             if tutup == "}":
                 dalam += 1
             boleh_regex = True  # pembuka: operan diharapkan
+            kata_terakhir = None
         elif teks[i] == "}":
             # Penutup blok (atau literal objek — heuristik, lihat
             # residu di docstring modul).
@@ -264,23 +292,50 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
             if tutup == "}" and dalam > 0:
                 dalam -= 1
             boleh_regex = True
+            kata_terakhir = None
         elif teks[i] in "+-" and i + 1 < n and teks[i + 1] == teks[i]:
             # '++'/'--': pascafik bila sesudah nilai (boleh_regex
             # tetap False), prefik bila sesudah operator (tetap True).
             keluar.append(teks[i])
             keluar.append(teks[i + 1])
             i += 2
+            kata_terakhir = None
         else:
             c = teks[i]
             keluar.append(c)
             i += 1
-            if c in ")]":
+            if c == "(":
+                # Ingat apakah kurung ini membuka kondisi pernyataan:
+                # hanya kata kunci if/for/while/switch/catch tepat
+                # sebelumnya yang menandainya (komentar/spasi di
+                # antaranya tak mereset kata terakhir). '(' lain —
+                # pemanggilan, grup, parameter fungsi — bukan kondisi.
+                tumpukan_kurung.append(
+                    kata_terakhir in KATA_KUNCI_KONDISI_PERNYATAAN)
+                boleh_regex = True  # pembuka: operan diharapkan
+                kata_terakhir = None
+            elif c == ")":
+                # Penutup kondisi pernyataan -> pernyataan baru boleh
+                # diawali regex; penutup lain (pemanggilan/grup, atau
+                # ')' yatim tanpa pasangan) -> nilai selesai, '/'
+                # sesudahnya pembagian. Tumpukan menjamin kurung
+                # bersarang dinilai per pasangannya sendiri:
+                # `if (f(x)) /re/` memakai pasangan luar (if), bukan
+                # pasangan dalam (pemanggilan f).
+                if tumpukan_kurung:
+                    boleh_regex = tumpukan_kurung.pop()
+                else:
+                    boleh_regex = False
+                kata_terakhir = None
+            elif c == "]":
                 boleh_regex = False  # penutup: nilai selesai
+                kata_terakhir = None
             elif c in " \t\r\n":
                 pass  # spasi tak mengubah token sebelumnya
             else:
                 # Operator/pembuka lain: operan diharapkan sesudahnya.
                 boleh_regex = True
+                kata_terakhir = None
     return i
 
 
@@ -383,6 +438,18 @@ KASUS_SELF_TEST = (
      "<script>\nconst s = `${/fmtDate = 5/.test(x)}`;\n</script>\n", 0),
     ("regex sesudah blok }",
      "<script>\nif (x) { y(); } /fmtDate = 5/.test(z);\n</script>\n", 0),
+    ("regex sesudah ) kondisi if (issue #2074)",
+     "<script>\nif ('x' in y) /fmtDate = 5/.test(z);\n</script>\n", 0),
+    ("regex sesudah ) kondisi for (issue #2074)",
+     "<script>\nfor (let i = 0; i < 3; i++) /fmtDate = 5/.test(z);\n"
+     "</script>\n", 0),
+    ("regex sesudah ) kondisi while (issue #2074)",
+     "<script>\nwhile (x) /fmtDate = 5/.test(z);\n</script>\n", 0),
+    ("regex sesudah ) kondisi if bersarang pemanggilan (issue #2074)",
+     "<script>\nif (f(x)) /fmtDate = 5/.test(z);\n</script>\n", 0),
+    ("pembagian sesudah ) pemanggilan tetap benar (issue #2074)",
+     "<script>\nconst q = f(x) / c;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
     ("regex kelas ] pertama anggota, definisi sesudahnya",
      "<script>\nconst re = /[]/fmtDate = 5/;\n"
      "function fmtDate(ms) { return ms; }\n</script>\n", 1),
