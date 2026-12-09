@@ -322,6 +322,96 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_namaKredensialMajemukDanCamelCaseDisamarkan_jinakTampil() {
+        // Issue #1974: nama majemuk (pemisah _/-) dan camelCase dulu
+        // lolos karena pola hanya mengenal nama persis; kini kata kunci
+        // rahasia sebagai segmen utuh ikut disamarkan. Nilai harapan
+        // dibuktikan port Python 1:1 dari kedua regex (41 asersi lolos,
+        // termasuk semua ekspektasi lama di atas).
+        assertEquals(
+            "?auth_token=<redacted>&y=1",
+            ServerSecurity.redactQueryForLog("?auth_token=XYZ&y=1")
+        )
+        assertEquals(
+            "?authorization=<redacted>",
+            ServerSecurity.redactQueryForLog("?authorization=BearerXYZ")
+        )
+        assertEquals(
+            "?sessionid=<redacted>&a=1",
+            ServerSecurity.redactQueryForLog("?sessionid=abc&a=1")
+        )
+        assertEquals(
+            "?session_id=<redacted>",
+            ServerSecurity.redactQueryForLog("?session_id=abc")
+        )
+        assertEquals(
+            "?refresh_token=<redacted>",
+            ServerSecurity.redactQueryForLog("?refresh_token=abc")
+        )
+        assertEquals(
+            "?accessToken=<redacted>",
+            ServerSecurity.redactQueryForLog("?accessToken=abc")
+        )
+        assertEquals(
+            "?apiKey=<redacted>",
+            ServerSecurity.redactQueryForLog("?apiKey=abc")
+        )
+        assertEquals(
+            "?client_secret=<redacted>",
+            ServerSecurity.redactQueryForLog("?client_secret=abc")
+        )
+        assertEquals(
+            "?x-token=<redacted>",
+            ServerSecurity.redactQueryForLog("?x-token=abc")
+        )
+        assertEquals(
+            "?sessionId=<redacted>",
+            ServerSecurity.redactQueryForLog("?sessionId=abc")
+        )
+        assertEquals(
+            "?myToken=<redacted>",
+            ServerSecurity.redactQueryForLog("?myToken=abc")
+        )
+        // Tanda tangan CDN di dalam nilai url= maupun URL lengkap
+        // (jalur DownloadEngine.redactUrlForLog saat unduhan gagal).
+        assertEquals(
+            "?url=https://cdn.example/v.mp4?accessToken=<redacted>&hd=1",
+            ServerSecurity.redactQueryForLog(
+                "?url=https://cdn.example/v.mp4?accessToken=ABC&hd=1"
+            )
+        )
+        assertEquals(
+            "https://cdn.example.com/f.mp4?auth_token=<redacted>",
+            ServerSecurity.redactUrlForLog(
+                "https://cdn.example.com/f.mp4?auth_token=SECRET"
+            )
+        )
+        // Penjaga: kata kunci sebagai substring BUKAN segmen
+        // (`mytoken`, `author`, `keyboard`, `signal`, `design`)
+        // tetap tampil — redaksi substring akan menyensornya.
+        assertEquals(
+            "?mytoken=abc",
+            ServerSecurity.redactQueryForLog("?mytoken=abc")
+        )
+        assertEquals(
+            "?author=John&a=1",
+            ServerSecurity.redactQueryForLog("?author=John&a=1")
+        )
+        assertEquals(
+            "?keyboard=abc",
+            ServerSecurity.redactQueryForLog("?keyboard=abc")
+        )
+        assertEquals(
+            "?signal=abc",
+            ServerSecurity.redactQueryForLog("?signal=abc")
+        )
+        assertEquals(
+            "?design=abc",
+            ServerSecurity.redactQueryForLog("?design=abc")
+        )
+    }
+
+    @Test
     fun isStateChangeAllowed_postWajibHeaderKhusus() {
         assertTrue(ServerSecurity.isStateChangeAllowed("GET", "/api/downloads", null))
         assertTrue(ServerSecurity.isStateChangeAllowed("POST", "/api/login", null))

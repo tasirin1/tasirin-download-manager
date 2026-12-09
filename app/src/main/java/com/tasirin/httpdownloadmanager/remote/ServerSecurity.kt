@@ -60,7 +60,18 @@ object ServerSecurity {
      *  ikut disamarkan walau bersarang DI DALAM nilai parameter lain
      *  (#289: URL bertanda tangan yang ditempel ke `url=` di
      *  /api/social_options) — termasuk bentuk terenkode penuhnya
-     *  (%3F/%26/%3D), dengan nilai berhenti di pemisah terenkode. */
+     *  (%3F/%26/%3D), dengan nilai berhenti di pemisah terenkode.
+     *  Nama rahasia dikenali per KOMPONEN (issue #1974): satu kata
+     *  kunci rahasia utuh sebagai segmen yang dipisah `_`/`-`/`.`
+     *  (`refresh_token`, `client_secret`, `x-token`, `access_token`,
+     *  `api_key` — dulu lolos karena pola hanya mengenal nama persis),
+     *  ditambah segmen fused yang dikenal (`authorization`,
+     *  `sessionid`, `authtoken`, `accesstoken`, `refreshtoken`,
+     *  `apikey`). Fused lain tanpa pemisah tak bisa digeneralisasi
+     *  tanpa ikut menyensor `mytoken`, jadi hanya yang eksplisit ini.
+     *  Bentuk camelCase (`accessToken`, `apiKey`) ditangani pola kedua
+     *  yang case-sensitive — dengan IGNORE_CASE huruf kapital pembatas
+     *  tak bisa dibedakan dari `mytoken`. */
     private val LOG_SECRET_RE =
         Regex(
             // Nilai berhenti hanya di & MENTAH atau akhir string:
@@ -73,8 +84,32 @@ object ServerSecurity {
             // Nama diperluas (issue #1589): tokens (token media jamak di
             // /api/media_zip — "token" saja tak cocok karena diikuti 's')
             // dan nonce (nonce login).
-            "(^|[?&]|%3F|%26)((?:tokens|token|pin|verify|zt|password|secret|auth|sig|signature|hmac|x-amz-signature|x-goog-signature|lsig|oh|x-amz-credential|access_token|api_key|session|nonce)(?:=|%3D))[^&]*",
+            // Nama diperluas (issue #1974): kata kunci `key` (api_key /
+            // `?key=`) dan bentuk majemuk/camelCase — x-amz-signature,
+            // x-goog-signature, x-amz-credential, access_token, api_key
+            // kini tertutup bentuk komponen, bukan daftar nama persis.
+            "(^|[?&]|%3F|%26)((?:(?:[A-Za-z0-9]+[_.-])*(?:tokens|token|pin|verify|zt|password|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:[_.-][A-Za-z0-9]+)*|authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey)(?:=|%3D))[^&]*",
             RegexOption.IGNORE_CASE
+        )
+
+    /** Pasangan LOG_SECRET_RE untuk nama camelCase (issue #1974):
+     *  kata kunci rahasia sebagai komponen berhuruf kapital sesudah
+     *  awalan huruf kecil (`accessToken`, `apiKey`, `myToken`), atau
+     *  kata kunci huruf kecil di awal yang diikuti huruf kapital
+     *  (`sessionId`, `tokenValue`). SENGAJA tanpa IGNORE_CASE: batas
+     *  komponennya adalah huruf kapital itu sendiri — dengan
+     *  IGNORE_CASE `Token` juga cocok dengan `token` di `mytoken`.
+     *  Delimiter/`=` ditulis `%3[Ff]`/`%3[Dd]` supaya heksadesimal
+     *  huruf kecil tetap cocok tanpa IGNORE_CASE. Pola ini hanya
+     *  berjalan sesudah LOG_SECRET_RE: nama yang tak cocok di sini
+     *  tak menelan nilai (mesin regex maju ke `?`/`&` berikut di
+     *  dalam nilai `url=`, seperti #289), jadi keduanya aman berurutan.
+     *  Residu: fused huruf kecil lain di luar daftar eksplisit
+     *  (mis. `clientsecret`) dan pemisah terenkode di dalam nama
+     *  (`auth%5Ftoken`) tetap lolos. */
+    private val LOG_SECRET_CAMEL_RE =
+        Regex(
+            "(^|[?&]|%3[Ff]|%26)((?:(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key)[A-Za-z0-9]*|(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*)(?:=|%3[Dd]))[^&]*"
         )
 
     // Segmen URL sesudah pemisah skema di dalam nilai query, untuk
@@ -89,7 +124,12 @@ object ServerSecurity {
         val named = LOG_SECRET_RE.replace(query.trimStart('?')) { m ->
             m.groupValues[1] + m.groupValues[2] + "<redacted>"
         }
-        return "?" + LOG_URL_RUN_RE.replace(named) { m ->
+        // Bentuk camelCase (issue #1974): pola terpisah yang
+        // case-sensitive — lihat LOG_SECRET_CAMEL_RE.
+        val camelRedacted = LOG_SECRET_CAMEL_RE.replace(named) { m ->
+            m.groupValues[1] + m.groupValues[2] + "<redacted>"
+        }
+        return "?" + LOG_URL_RUN_RE.replace(camelRedacted) { m ->
             maskUserinfo(m.groupValues[1], m.groupValues[2], m.value)
         }
     }
