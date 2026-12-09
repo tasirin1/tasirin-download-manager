@@ -2636,6 +2636,10 @@ internal fun statFsDirForFolderPath(folderPath: String): java.io.File? {
  *  stabil: fail-closed. Murni JVM agar bisa di-unit-test
  *  (tanpa Context). */
 internal fun dirStillCanonical(dir: File, trustedCanonicalPath: String): Boolean {
+    // Direktori hilang bukan kanonikal: canonicalFile JVM tetap
+    // me-resolve path yang sudah tak ada, jadi tanpa penjaga ini
+    // direktori yang dihapus lolos sebagai "masih kanonikal".
+    if (!dir.isDirectory) return false
     val fresh = runCatching { dir.canonicalFile.absolutePath }.getOrNull() ?: return false
     return fresh == trustedCanonicalPath
 }
