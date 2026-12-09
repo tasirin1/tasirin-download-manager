@@ -430,6 +430,42 @@ class ServerThumbnailTest {
     }
 
     @Test
+    fun `placeholder ditulis lewat staging lalu rename bukan langsung ke berkas final`() {
+        // Issue #2090: placeholder dulu ditulis langsung ke
+        // placeholder.jpg lewat FileOutputStream(file) — proses yang
+        // mati di tengah compress meninggalkan JPEG setengah-tulis yang
+        // lolos cek panjang > 0 dan dianggap valid selamanya, dan
+        // pembaca bersamaan bisa membuka berkas yang masih ditulis.
+        // Kini tulis lewat staging placeholder.jpg.tmp lalu rename
+        // atomik (pola yang sama dengan thumbnail biasa): yang terlihat
+        // pembaca selalu berkas utuh, dan tulis yang gagal tak pernah
+        // menyentuh (apalagi menghapus) berkas final lama yang valid.
+        val found = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/remote/ServerThumbnail.kt")
+        assertTrue("ServerThumbnail.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val phStart = src.indexOf("internal fun thumbPlaceholderFile(")
+        assertTrue("thumbPlaceholderFile tidak ditemukan", phStart >= 0)
+        val phEnd = src.indexOf("\ninternal fun ", phStart + 1)
+        val phBody = if (phEnd >= 0) src.substring(phStart, phEnd) else src.substring(phStart)
+        assertTrue(
+            "placeholder harus ditulis ke berkas staging .tmp",
+            phBody.contains("THUMB_PLACEHOLDER_NAME.tmp")
+        )
+        assertTrue(
+            "staging harus difinalisasi lewat rename ke berkas final",
+            phBody.contains("staging.renameTo(file)")
+        )
+        assertFalse(
+            "placeholder tak boleh lagi ditulis langsung ke berkas final",
+            phBody.contains("FileOutputStream(file)")
+        )
+        assertFalse(
+            "tulis gagal tak boleh menghapus berkas final lama yang valid",
+            phBody.contains("if (drawn.isFailure)")
+        )
+    }
+
+    @Test
     fun `galeri native tidak mengunci placeholder di cache memori`() {
         // Issue #2069: placeholder yang masuk thumbCache galeri native
         // di bawah kunci video akan tampil terus sampai eviksi/restart,

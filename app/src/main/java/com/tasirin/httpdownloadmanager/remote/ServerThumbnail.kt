@@ -267,7 +267,7 @@ internal fun thumbPlaceholderFile(ctx: Context): File? {
     if (file.isFile && file.length() > 0) return file
     synchronized(thumbPlaceholderLock) {
         if (file.isFile && file.length() > 0) return file
-        val drawn = runCatching {
+        runCatching {
             val bmp = Bitmap.createBitmap(
                 THUMB_PLACEHOLDER_WIDTH, THUMB_PLACEHOLDER_HEIGHT, Bitmap.Config.ARGB_8888
             )
@@ -295,16 +295,38 @@ internal fun thumbPlaceholderFile(ctx: Context): File? {
                     close()
                 }
                 canvas.drawPath(triangle, play)
-                FileOutputStream(file).use { out ->
-                    if (!bmp.compress(Bitmap.CompressFormat.JPEG, 72, out)) {
-                        throw IOException("Thumbnail placeholder compress failed")
+                // Tulis via staging lalu rename (issue #2090): pola yang
+                // sama dengan thumbnail biasa — proses yang mati di tengah
+                // compress hanya menyisakan placeholder.jpg.tmp, dan
+                // placeholder.jpg yang terlihat pembaca selalu utuh
+                // (rename atomik); berkas setengah-tulis tak pernah lagi
+                // lolos cek panjang > 0 lalu dianggap valid selamanya.
+                // Berkas staging yatim dari proses mati ditimpa ulang
+                // (FileOutputStream memotong isinya) saat placeholder
+                // dibuat lagi, dan disapu pembersih 7 hari seperti
+                // berkas thumbs lain. Berkas final lama yang masih valid
+                // tak lagi dihapus saat tulis gagal — tulis gagal tak
+                // pernah menyentuhnya.
+                val staging = File(dir, "$THUMB_PLACEHOLDER_NAME.tmp")
+                try {
+                    FileOutputStream(staging).use { out ->
+                        if (!bmp.compress(Bitmap.CompressFormat.JPEG, 72, out)) {
+                            throw IOException("Thumbnail placeholder compress failed")
+                        }
                     }
+                    if (!staging.renameTo(file)) {
+                        runCatching { file.delete() }
+                        if (!staging.renameTo(file) || file.length() <= 0) {
+                            throw IOException("Thumbnail placeholder finalize failed")
+                        }
+                    }
+                } finally {
+                    if (staging.exists()) runCatching { staging.delete() }
                 }
             } finally {
                 runCatching { bmp.recycle() }
             }
         }
-        if (drawn.isFailure) runCatching { file.delete() }
         return if (file.isFile && file.length() > 0) file else null
     }
 }
