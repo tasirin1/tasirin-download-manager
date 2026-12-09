@@ -216,11 +216,18 @@ object StoragePrefs {
             ?.filter { it.isNotEmpty() }
             .orEmpty()
 
+    /** Bersihkan daftar folder sebelum disimpan (issue #1933): trim +
+     *  buang baris kosong + de-duplikasi. Pola yang sama dipakai
+     *  setExtraFolders dan setGalleryFolders, supaya folder yang sama
+     *  (termasuk varian sesudah trim) tersimpan sekali, bukan ganda. */
+    internal fun cleanFolderList(folders: List<String>): List<String> =
+        folders.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
     fun setExtraFolders(context: Context, folders: List<String>) {
         prefs(context).edit {
             putString(
                 KEY_EXTRA_FOLDERS,
-                folders.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
+                cleanFolderList(folders).joinToString("\n")
             )
         }
     }
@@ -663,7 +670,7 @@ object StoragePrefs {
             ?: emptyList()
 
     fun setGalleryFolders(context: Context, folders: List<String>) {
-        prefs(context).edit { putString(KEY_GALLERY_FOLDERS, folders.joinToString("\n")) }
+        prefs(context).edit { putString(KEY_GALLERY_FOLDERS, cleanFolderList(folders).joinToString("\n")) }
     }
 
     /** Entri baris MediaStore yang sedang IS_PENDING=1 milik aplikasi ini,
