@@ -397,6 +397,15 @@ RULES = [
         # literal string argumen (mis. `run(["echo", "**"])`)
         # ikut tertuduh di lintasan per baris — batas yang sama
         # dengan cabang `shell=`.
+        # Gaya impor buta (issue #2019): `from subprocess import
+        # run` + `run(cmd, shell=True)` dan `import subprocess as
+        # sp` + `sp.run(cmd, shell=True)` dulu lolos total karena
+        # pola di atas menuntut awalan literal `subprocess.`.
+        # Regex saja tak bisa menutupnya — pola telanjang `run(`
+        # menuduh tiap fungsi lain bernama run — jadi penutupnya
+        # lintasan sadar-impor di scan_text (_temuan_shell_alias):
+        # ikatan impor dibaca dulu, hanya callee yang terikat yang
+        # dinilai (termasuk alias `as`, impor bintang, dan `**`).
         # Peluncur shell eksplisit + eksekusi dinamis (issue #1980,
         # residu #1938): konstruktor ProcessBuilder yang argumen
         # pertamanya "sh" atau "bash" — langsung maupun dibungkus
@@ -1258,6 +1267,163 @@ def _catat_suppressed(path_posix: str, line: int, rule: Rule, via: str, excerpt:
     )
 
 
+# Fungsi subprocess yang menerima argumen `shell` (issue #2019):
+# `run`/`Popen`/`call`/`check_call`/`check_output` semuanya
+# meneruskan shell=True ke eksekusi shell. `getoutput`/
+# `getstatusoutput` sengaja TAK masuk daftar: keduanya selalu
+# memakai shell di dalamnya tanpa argumen shell, jadi itu aturan
+# terpisah, bukan bentuk buta dari aturan ini.
+_SHELL_FUNCS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
+
+# Nilai truthy argumen `shell=` — fragmen yang sama dengan cabang
+# `shell=` aturan shell_true di atas (True, bilangan bukan-nol
+# berprefiks/bertanda/bergaris-bawah, string non-kosong,
+# pengenal/rantai atribut kecuali False/None). Dipakai lintasan
+# alias di bawah atas teks terblanko: isi string sudah jadi spasi,
+# jadi string non-kosong tetap cocok dan `''` tetap gagal cocok.
+_SHELL_TRUTHY = (
+    r"(?:True\b|[+-]?(?:0[xX][0-9a-fA-F_]*[1-9a-fA-F][0-9a-fA-F_]*"
+    r"|0[oO][0-7_]*[1-7][0-7_]*|0[bB][01_]*1[01_]*|[1-9][\d_]*)\b"
+    r"|\"(?:[^\"\\]|\\.)+\"|'(?:[^'\\]|\\.)+'"
+    r"|(?!(?:False|None)\b)[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\b)"
+)
+_SHELL_ARG_RE = re.compile(r"\bshell\s*=\s*" + _SHELL_TRUTHY)
+_SHELL_UNPACK_RE = re.compile(r"\*\*\s*(?:[A-Za-z_]|{)")
+
+
+def _callee_subprocess_terikat(teks_terblanko: str) -> list[str]:
+    """Nama callee subprocess yang terikat lewat impor di berkas ini.
+
+    Pola regex aturan shell_true menuntut awalan literal
+    `subprocess.` sehingga dua gaya impor sah ini buta total
+    (issue #2019): `from subprocess import run` (pemakaian
+    telanjang `run(...)`) dan `import subprocess as sp`
+    (`sp.run(...)`). Lintasan ini membaca ikatan impornya dulu —
+    `from ... import nama [as alias]` (termasuk bentuk kurung
+    multi-baris dan impor bintang) serta `import ... as alias` —
+    lalu mengembalikan nama callee yang pemakaiannya wajib dinilai
+    seperti `subprocess.<fungsi>`. Nama telanjang `run(` TANPA
+    impor pengikat sengaja TIDAK dikembalikan: fungsi lain bernama
+    `run` tak boleh tertuduh.
+    """
+    callee: set[str] = set()
+    for cocok in re.finditer(
+        r"(?m)^[ \t]*import\b[^\n]*?\bsubprocess\s+as\s+([A-Za-z_][A-Za-z0-9_]*)",
+        teks_terblanko,
+    ):
+        alias = cocok.group(1)
+        callee.update(alias + "." + fungsi for fungsi in _SHELL_FUNCS)
+    for cocok in re.finditer(
+        r"(?m)^[ \t]*from\s+subprocess\s+import\s+(?:\(([^)]*)\)|([^\n]*))",
+        teks_terblanko,
+    ):
+        badan = cocok.group(1) if cocok.group(1) is not None else cocok.group(2)
+        for bagian in badan.split(","):
+            bagian = bagian.strip()
+            if not bagian:
+                continue
+            ikat = re.fullmatch(
+                r"(\*|[A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?",
+                bagian,
+            )
+            if ikat is None:
+                continue
+            if ikat.group(1) == "*":
+                callee.update(_SHELL_FUNCS)
+            elif ikat.group(1) in _SHELL_FUNCS:
+                callee.add(ikat.group(2) or ikat.group(1))
+    return sorted(callee)
+
+
+def _temuan_shell_alias(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_terblanko: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+) -> list[dict[str, object]]:
+    r"""Temuan shell_true atas callee subprocess terikat impor.
+
+    Untuk tiap callee dari _callee_subprocess_terikat, panggilan
+    dicari di teks terblanko (isi string/komentar sudah jadi spasi,
+    jadi kurung di dalam string tak mengacaukan penyeimbang), lalu
+    argumennya dibaca sampai kurung tutup seimbang — bentuk
+    terbungkus formatter ikut tertangkap, dan baris yang dilaporkan
+    adalah baris awal panggilan. Argumen dinilai berbahaya bila
+    memuat `shell=` bernilai truthy (fragmen yang sama dengan
+    cabang `shell=` aturan shell_true: True, bilangan bukan-nol,
+    string non-kosong, pengenal/rantai atribut kecuali False/None)
+    atau dict-unpacking `**` (fail-closed seperti issue #1996:
+    isi dict tak bisa dipastikan regex). `**` menuntut pengenal
+    atau `{` sesudahnya agar `2 ** 3` (pangkat) tak tertuduh.
+    Lookbehind `(?<![.\w])` menjaga pemanggilan metode
+    (`obj.run(...)`) dan nama berawalan lain tak tertuduh, dan
+    definisi `def run(...)` dikecualikan — yang dinilai hanya
+    pemanggilan. Suppression dan dedupe mengikuti lintasan lain.
+    """
+    temuan: list[dict[str, object]] = []
+    for callee in _callee_subprocess_terikat(teks_terblanko):
+        pola = re.compile(r"(?<![.\w])" + re.escape(callee) + r"\s*\(")
+        for cocok in pola.finditer(teks_terblanko):
+            buka = cocok.end() - 1  # posisi '(' pembuka panggilan
+            kedalaman = 0
+            tutup = None
+            i = buka
+            while i < len(teks_terblanko) and i - buka <= 2000:
+                char = teks_terblanko[i]
+                if char == "(":
+                    kedalaman += 1
+                elif char == ")":
+                    kedalaman -= 1
+                    if kedalaman == 0:
+                        tutup = i
+                        break
+                i += 1
+            if tutup is None:
+                continue
+            argumen = teks_terblanko[buka + 1 : tutup]
+            if not _SHELL_UNPACK_RE.search(argumen) and not _SHELL_ARG_RE.search(argumen):
+                continue
+            baris_ke = teks_terblanko.count("\n", 0, cocok.start()) + 1
+            baris = lines[baris_ke - 1]
+            kolom = cocok.start() - (teks_terblanko.rfind("\n", 0, cocok.start()) + 1)
+            if baris[:kolom].rstrip().endswith("def"):
+                continue
+            kunci = (relative_path, baris_ke, rule.rule_id)
+            if kunci in seen:
+                continue
+            if ignored_on_line(baris, rule.rule_id):
+                _catat_suppressed(relative_posix, baris_ke, rule, "audit-ignore", baris)
+                continue
+            sebelumnya = lines[baris_ke - 2] if baris_ke > 1 else None
+            penanda_next = NEXT_IGNORE_RE.search(sebelumnya) if sebelumnya else None
+            if penanda_next and rule.rule_id in (
+                bagian.strip() for bagian in penanda_next.group(1).split(",")
+            ):
+                _catat_suppressed(relative_posix, baris_ke, rule, "audit-ignore-next", baris)
+                continue
+            if (rule.rule_id, relative_posix) in ACCEPTED_RISKS:
+                _catat_suppressed(relative_posix, baris_ke, rule, "accepted-risk", baris)
+                continue
+            seen.add(kunci)
+            kutipan = baris.strip()
+            if len(kutipan) > 180:
+                kutipan = kutipan[:177] + "..."
+            temuan.append(
+                {
+                    "path": relative_posix,
+                    "line": baris_ke,
+                    "column": kolom + 1,
+                    "rule_id": rule.rule_id,
+                    "severity": rule.severity,
+                    "title": rule.title,
+                    "excerpt": kutipan,
+                }
+            )
+    return temuan
+
+
 def scan_text(
     relative_path: Path,
     lines: list[str],
@@ -1414,6 +1580,23 @@ def scan_text(
                     "excerpt": excerpt,
                 }
             )
+    # Lintasan sadar-impor (issue #2019): pola regex shell_true
+    # menuntut awalan literal `subprocess.` sehingga gaya impor
+    # `from subprocess import run` dan `import subprocess as sp`
+    # buta total. Regex telanjang `run(` bukan jawabannya — ia
+    # menuduh tiap fungsi lain bernama run — jadi ikatan impor
+    # dibaca dulu dan hanya callee yang terikat yang dinilai.
+    if language == "python" and any(
+        rule.rule_id == "shell_true" for rule, _pattern in compiled
+    ):
+        rule_shell = next(
+            rule for rule, _pattern in compiled if rule.rule_id == "shell_true"
+        )
+        findings.extend(
+            _temuan_shell_alias(
+                relative_path, relative_posix, lines, full, rule_shell, seen
+            )
+        )
     findings.sort(key=lambda item: (int(item["line"]), int(item["column"])))
     return findings
 
@@ -2191,6 +2374,47 @@ def run_self_test() -> int:
                 "subprocess.run(cmd)",
                 "env = {**os.environ, 'A': '1'}",
             ],
+            "extra_shell_alias.py": [
+                # Gaya impor buta (issue #2019): `from subprocess
+                # import run` + `run(..., shell=True)` dan alias
+                # `import subprocess as sp` + `sp.run(...)` dulu
+                # lolos total (probe audit 0 temuan) — kini WAJIB
+                # menembak; begitu pula alias nama impor (as),
+                # dict-unpacking, impor bintang, dan panggilan yang
+                # dibungkus formatter (baris 11, shell=True di
+                # baris 12). Nilai falsy (13-14) dan panggilan tanpa
+                # shell (15-17) wajib bersih.
+                "from subprocess import run",
+                "run(cmd, shell=True)",  # audit-ignore: shell_true
+                "import subprocess as sp",
+                "sp.run(cmd, shell=True)",  # audit-ignore: shell_true
+                "from subprocess import Popen as BukaProses",
+                "BukaProses(cmd, shell=1)",  # audit-ignore: shell_true
+                "from subprocess import run as jalankan",
+                "jalankan(cmd, **opts)",  # audit-ignore: shell_true
+                "from subprocess import *",
+                "check_call(cmd, shell=True)",  # audit-ignore: shell_true
+                "run(",  # audit-ignore: shell_true
+                "    cmd, shell=True)",
+                "run(cmd, shell=False)",
+                "run(cmd, shell=0)",
+                "sp.run(cmd)",
+                "jalankan(cmd)",
+                "check_output(cmd, shell=None)",
+            ],
+            "extra_shell_fp.py": [
+                # Penjaga positif palsu (issue #2019): TANPA impor
+                # subprocess apa pun, `run(`/`sp.run(`/`Popen(`
+                # dengan shell=True adalah fungsi lain — wajib bersih
+                # semua. Tanpa penjaga ini, pola telanjang `run(`
+                # akan menuduh tiap fungsi bernama run di repo.
+                "run(cmd, shell=True)",
+                "sp.run(cmd, shell=True)",
+                "Popen(cmd, shell=True)",
+                "def run(cmd, shell=True):",
+                "    return None",
+                "run(cmd)",
+            ],
             "extra.js": ["window.open(url)"],
             "extra_trust.kt": [
                 # Trust-all (issue #1717): check kosong + verifier
@@ -2435,6 +2659,23 @@ def run_self_test() -> int:
             (item["path"] == "extra.py" and int(item["line"]) in (23, 24, 25, 29, 30))
             or (item["path"] == "extra.kt" and int(item["line"]) == 17)
         )
+        for item in findings
+    )
+    # Gaya impor buta (issue #2019): baris 2, 4, 6, 8, 10-11
+    # extra_shell_alias.py (from-import, alias modul, alias nama,
+    # unpacking, impor bintang, panggilan terbungkus) wajib
+    # menembak shell_true; baris 13-17 (falsy / tanpa shell)
+    # wajib bersih — asersi himpunan eksak mengunci keduanya.
+    shell_alias_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "shell_true" and item["path"] == "extra_shell_alias.py"
+    } == {2, 4, 6, 8, 10, 11}
+    # Penjaga positif palsu (issue #2019): TAK SATU PUN baris
+    # extra_shell_fp.py boleh menembak — tanpa impor subprocess,
+    # `run(`/`sp.run(`/`Popen(` adalah fungsi lain.
+    shell_alias_fp_clean = not any(
+        item["rule_id"] == "shell_true" and item["path"] == "extra_shell_fp.py"
         for item in findings
     )
     # Baca tak terbatas (issue #1717/#1782/#1984): baris 9-12 bentuk
@@ -2748,9 +2989,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
