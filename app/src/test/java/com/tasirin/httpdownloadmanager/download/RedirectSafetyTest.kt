@@ -245,16 +245,24 @@ class RedirectSafetyTest {
     // JVM/Android DINORMALISASI menjadi Inet4Address 4-byte
     // [127,0,0,1], bukan 16-byte — jadi ia tak pernah menguji jalur
     // 16-byte di isDangerousResolvedAddress/embeddedIpv4OfAddressBytes
-    // (cabang 4-byte yang menguji, bukan cabang mapped). getByAddress
-    // dengan byte mentah 16-byte TIDAK menormalisasi: mapped = 10 byte
-    // nol + FF FF + 4 byte IPv4, compatible = 12 byte nol + 4 byte IPv4.
+    // (cabang 4-byte yang menguji, bukan cabang mapped). Koreksi
+    // premis lama: InetAddress.getByAddress(byte[]) JUGA
+    // menormalisasi mapped → Inet4Address (cek isIPv4MappedAddress
+    // di dalamnya), jadi helper mapped memakai
+    // Inet6Address.getByAddress(null, byteArray, 0) yang membangun
+    // Inet6Address asli tanpa normalisasi. Compatible TIDAK
+    // dinormalisasi getByAddress, jadi helper itu tetap memakai
+    // factory lama. Bentuk byte: mapped = 10 byte nol + FF FF +
+    // 4 byte IPv4, compatible = 12 byte nol + 4 byte IPv4.
     private fun mappedAddress(a: Int, b: Int, c: Int, d: Int): java.net.InetAddress =
-        java.net.InetAddress.getByAddress(
+        java.net.Inet6Address.getByAddress(
+            null,
             byteArrayOf(
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 0xFF.toByte(), 0xFF.toByte(),
                 a.toByte(), b.toByte(), c.toByte(), d.toByte()
-            )
+            ),
+            0
         )
 
     private fun compatibleAddress(a: Int, b: Int, c: Int, d: Int): java.net.InetAddress =
@@ -295,18 +303,37 @@ class RedirectSafetyTest {
         assertFalse(isDangerousResolvedAddress(mappedAddress(192, 168, 1, 1)))
         assertFalse(isDangerousResolvedAddress(compatibleAddress(8, 8, 8, 8)))
         assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("2001:db8::1")))
-        // Helper murni: IPv4 tertanam dari byte alamat.
+        // Helper murni: IPv4 tertanam dari byte alamat. Diuji langsung
+        // dengan array byte mentah 16-byte — helper ini murni fungsi
+        // atas ByteArray, jadi array mentah kebal normalisasi
+        // InetAddress (mappedAddress(...).address dulu 4-byte karena
+        // getByAddress menormalisasi mapped → Inet4Address).
         assertEquals(
             0x7f000001,
-            embeddedIpv4OfAddressBytes(mappedAddress(127, 0, 0, 1).address)
+            embeddedIpv4OfAddressBytes(
+                byteArrayOf(
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0xFF.toByte(), 0xFF.toByte(), 127, 0, 0, 1
+                )
+            )
         )
         assertEquals(
             0x00010203,
-            embeddedIpv4OfAddressBytes(mappedAddress(0, 1, 2, 3).address)
+            embeddedIpv4OfAddressBytes(
+                byteArrayOf(
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0xFF.toByte(), 0xFF.toByte(), 0, 1, 2, 3
+                )
+            )
         )
         assertEquals(
             0x7f000001,
-            embeddedIpv4OfAddressBytes(compatibleAddress(127, 0, 0, 1).address)
+            embeddedIpv4OfAddressBytes(
+                byteArrayOf(
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    127, 0, 0, 1
+                )
+            )
         )
         assertNull(
             embeddedIpv4OfAddressBytes(java.net.InetAddress.getByName("2001:db8::1").address)
