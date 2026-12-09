@@ -145,6 +145,76 @@ class ServerThumbnailTest {
     }
 
     @Test
+    fun `vonis pool menggantung hanya bila semua thread sibuk melewati ambang`() {
+        // Issue #1922: predikat murni di balik penggantian pool — satu
+        // thread sibuk saja bukan bukti menggantung, decode sehat memang
+        // memakai satu slot penuh sampai selesai.
+        assertTrue(isThumbDecodePoolStuck(3, 6_000L, THUMB_DECODE_STUCK_MS))
+        assertTrue(isThumbDecodePoolStuck(3, 60_000L, THUMB_DECODE_STUCK_MS))
+        assertFalse(isThumbDecodePoolStuck(2, 60_000L, THUMB_DECODE_STUCK_MS))
+        assertFalse(isThumbDecodePoolStuck(3, 5_999L, THUMB_DECODE_STUCK_MS))
+        assertFalse(isThumbDecodePoolStuck(0, 0L, THUMB_DECODE_STUCK_MS))
+        assertEquals(THUMB_DECODE_TIMEOUT_MS * 2, THUMB_DECODE_STUCK_MS)
+    }
+
+    @Test
+    fun `umur tugas berjalan tertua dihitung dari cap mulai`() {
+        // Issue #1922: -1 bila tak ada tugas berjalan, yang tertua menang.
+        val now = 10_000_000_000L
+        assertEquals(-1L, oldestThumbDecodeRunningMs(emptyList(), now))
+        assertEquals(500L, oldestThumbDecodeRunningMs(listOf(now - 500_000_000L), now))
+        val tiga = listOf(now - 500_000_000L, now - 2_000_000_000L, now - 100_000_000L)
+        assertEquals(2_000L, oldestThumbDecodeRunningMs(tiga, now))
+    }
+
+    @Test
+    fun `pool decode yang menggantung diganti - request berikut lolos`() {
+        // Issue #1922: inti perbaikan — 3 decode yang menggantung di MMR
+        // natif (di sini ditiru tugas yang mengabaikan interupsi, seperti
+        // MMR) tidak boleh menghabiskan thumbnail selamanya; submit
+        // berikut harus lolos lewat pool pengganti yang segar. Jalur yang
+        // dilalui tes ini: liveExecutor() -> replaceIfCurrent() (pool
+        // diganti), pool baru lewat newThumbDecodeExecutor(), dan
+        // beforeExecute()/afterExecute() tugas cepat di pool pengganti.
+        val pool = ThumbDecodePool(stuckAfterMs = 200L)
+        repeat(THUMB_DECODE_THREADS) {
+            val start = System.nanoTime()
+            val result = runThumbDecodeWithDeadline(pool.liveExecutor(), timeoutMs = 100L) {
+                // Tiru MMR natif yang menggantung: cancel(true) menginterupsi,
+                // tetapi tugas mengabaikannya dan terus menggantung.
+                val end = System.nanoTime() + 30_000_000_000L
+                while (System.nanoTime() < end) {
+                    try {
+                        Thread.sleep(100L)
+                    } catch (_: InterruptedException) {
+                        // Abaikan, seperti MMR natif — lanjut menggantung.
+                    }
+                }
+                1
+            }
+            val elapsedMs = (System.nanoTime() - start) / 1_000_000
+            assertNull(result)
+            assertTrue("pemanggil kembali sesudah deadline, bukan sesudah block: ${elapsedMs}ms", elapsedMs < 5_000L)
+        }
+        // Ketiga thread pool pertama kini menggantung melewati ambang 200ms;
+        // request berikut harus lolos lewat pool pengganti, bukan 404 selamanya.
+        assertEquals(7, runThumbDecodeWithDeadline(pool.liveExecutor(), timeoutMs = 2_000L) { 7 })
+    }
+
+    @Test
+    fun `decode bawaan memakai pool penyembuh-diri bukan executor tetap`() {
+        // Issue #1922: penjaga struktural — executor bawaan
+        // runThumbDecodeWithDeadline harus lewat thumbDecodePool.liveExecutor(),
+        // bukan val executor tetap yang tak pernah diganti.
+        val found = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/remote/ServerThumbnail.kt")
+        assertTrue("ServerThumbnail.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val wiring = "executor: ExecutorService = thumbDecodePool.liveExecutor(),"
+        assertTrue("executor bawaan harus liveExecutor() penyembuh-diri", src.contains(wiring))
+        assertFalse("executor tetap by lazy tidak boleh tersisa", src.contains("by lazy"))
+    }
+
+    @Test
     fun `executor jenuh atau mati mengembalikan null bukan melempar`() {
         // Issue #1891: pool jenuh (32 video korup bersamaan) harus gagal
         // cepat per request, bukan menumpuk tugas yatim / melempar ke
