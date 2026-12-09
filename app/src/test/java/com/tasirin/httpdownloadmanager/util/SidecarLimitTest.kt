@@ -45,4 +45,41 @@ class SidecarLimitTest {
             runCatching { tmp.deleteRecursively() }
         }
     }
+
+    @Test
+    fun `readBoundedInput - versi stream readBoundedBytes, kecil utuh dan lewat batas null`() {
+        // Kecil utuh.
+        assertEquals(
+            "abc123",
+            readBoundedInput(java.io.ByteArrayInputStream("abc123".toByteArray()), 8192)
+                ?.toString(Charsets.UTF_8)
+        )
+        // Tepat batas utuh.
+        assertEquals(
+            8192,
+            readBoundedInput(java.io.ByteArrayInputStream(ByteArray(8192) { 'x'.code.toByte() }), 8192)?.size
+        )
+        // Lewat batas satu byte -> null.
+        assertNull(
+            readBoundedInput(java.io.ByteArrayInputStream(ByteArray(8193) { 'y'.code.toByte() }), 8192)
+        )
+        // Jumbo: null tanpa membaca seluruhnya (berhenti di 8193 byte).
+        assertNull(
+            readBoundedInput(java.io.ByteArrayInputStream(ByteArray(1_000_000) { 'z'.code.toByte() }), 8192)
+        )
+    }
+
+    @Test
+    fun `readBoundedInput - stream satu byte per read tetap terbaca utuh`() {
+        val data = "token-sha256-64-heks".toByteArray(Charsets.UTF_8)
+        val satuPerSatu = object : java.io.InputStream() {
+            private var pos = 0
+            override fun read(): Int =
+                if (pos < data.size) data[pos++].toInt() and 0xFF else -1
+        }
+        assertEquals(
+            "token-sha256-64-heks",
+            readBoundedInput(satuPerSatu, 8192)?.toString(Charsets.UTF_8)
+        )
+    }
 }

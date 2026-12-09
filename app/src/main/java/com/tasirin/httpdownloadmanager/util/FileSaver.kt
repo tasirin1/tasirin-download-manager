@@ -2146,12 +2146,35 @@ class FileSaver(context: Context) {
                         // tak pernah dibaca — dan salin tanpa batas bisa
                         // mengisi disk tujuan dengan sidecar raksasa.
                         // Dilewati (bukan gagal): verifikasi memang
-                        // sudah tak tersedia di sumber.
+                        // sudah tak tersedia di sumber. Cek ini hanya
+                        // saringan murah (issue #2008): length()
+                        // mengikuti symlink dan berkas bisa tumbuh
+                        // sesudahnya — penegakan sesungguhnya adalah
+                        // baca berbatas tanpa-follow di bawah.
                         if (!isSidecarWithinLimit(side.length())) {
                             skippedSidecars.add(ext)
                             continue
                         }
                         val ok = runCatching {
+                            // (issue #2008): buka TANPA mengikuti
+                            // symlink (O_RDONLY|O_NOFOLLOW atomik,
+                            // seperti sumber utama #1953) — symlink
+                            // yang ditanam sesudah cek length() di
+                            // atas membuat open GAGAL (ELOOP)
+                            // alih-alih menyalin isi berkas korban.
+                            // Baca BERBATAS (#1642) SEBELUM dokumen
+                            // tujuan dibuat: copyTo tanpa batas
+                            // menyalin seluruh isi berkas yang tumbuh
+                            // di antara cek dan salinan. null =
+                            // melewati batas saat dibaca (TOCTOU) ->
+                            // dilewati seperti jumbo (bukan gagal),
+                            // dan tak ada dokumen tujuan yang dibuat.
+                            val bytes = openNoFollowInput(side).use { ins ->
+                                readBoundedInput(ins, SIDECAR_MAX_BYTES)
+                            } ?: run {
+                                skippedSidecars.add(ext)
+                                return@runCatching
+                            }
                             // Dokumen senama di tujuan pasti yatim
                             // (issue #1323): nama utamanya unik hasil
                             // klaim sehingga induk sidecar itu tak ada.
@@ -2165,9 +2188,7 @@ class FileSaver(context: Context) {
                             val out = appContext.contentResolver
                                 .openOutputStream(doc.uri, "wt")
                                 ?: error("openOutputStream returned null")
-                            out.use { dst ->
-                                side.inputStream().use { it.copyTo(dst) }
-                            }
+                            out.use { dst -> dst.write(bytes) }
                         }.isSuccess
                         if (!ok) failedSidecars.add(ext)
                     }
@@ -2911,6 +2932,26 @@ internal const val SIDECAR_MAX_BYTES = 8192L
 internal fun isSidecarWithinLimit(length: Long): Boolean =
     length <= SIDECAR_MAX_BYTES
 
+/** Baca paling banyak [maxBytes] byte pertama dari stream [input]
+ *  (#2008): versi stream dari [readBoundedBytes] — pemindah sidecar
+ *  di move() membuka sumber lewat openNoFollowInput (O_NOFOLLOW),
+ *  jadi baca berbatasnya wajib menerima stream yang sudah dibuka,
+ *  bukan membuka ulang lewat File.inputStream() yang mengikuti
+ *  symlink. Mengembalikan null bila stream melewati batas saat
+ *  dibaca (TOCTOU); stream TIDAK ditutup di sini — kepemilikan
+ *  tetap di pemanggil. Murni. */
+internal fun readBoundedInput(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+    val cap = maxBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val buf = ByteArray(cap + 1)
+    var read = 0
+    while (read < buf.size) {
+        val n = input.read(buf, read, buf.size - read)
+        if (n < 0) break
+        read += n
+    }
+    return if (read > cap) null else buf.copyOf(read)
+}
+
 /** Baca paling banyak [maxBytes] byte pertama dari [file] (#1642):
  *  cek `length()` lalu `readText()` punya jendela TOCTOU — berkas
  *  yang tumbuh/diganti di antaranya membuat readText mengalokasi
@@ -2920,17 +2961,7 @@ internal fun isSidecarWithinLimit(length: Long): Boolean =
  *  Mengembalikan null bila berkas melewati batas; melempar
  *  IOException bila tak bisa dibuka/dibaca. Murni. */
 internal fun readBoundedBytes(file: File, maxBytes: Long): ByteArray? {
-    val cap = maxBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    val buf = ByteArray(cap + 1)
-    var read = 0
-    file.inputStream().use { ins ->
-        while (read < buf.size) {
-            val n = ins.read(buf, read, buf.size - read)
-            if (n < 0) break
-            read += n
-        }
-    }
-    return if (read > cap) null else buf.copyOf(read)
+    file.inputStream().use { ins -> return readBoundedInput(ins, maxBytes) }
 }
 
 /** TTL memo ruang bebas penjaga berjalan (issue #1458). */
