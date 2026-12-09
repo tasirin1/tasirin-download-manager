@@ -5580,17 +5580,32 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         }
                         if (sseClients.isEmpty()) {
                             delay(1_000)
-                            if (sseClients.isEmpty()) {
-                                // Keluar di dalam lock dengan cek identitas: null
-                                // polos di luar lock bisa menghapus job pump BARU
-                                // yang baru ditugaskan thread lain (pump yatim
-                                // jalan tanpa terlacak + pump ganda saat
-                                // ensureSsePump dipanggil lagi).
-                                synchronized(ssePumpLock) {
-                                    if (sseJob === me) sseJob = null
+                            // Cek kosong kedua + null atomik dalam satu kunci
+                            // (issue #2059): cek di luar lock membiarkan klien
+                            // baru tiba di jendela cek-kunci — ia masuk
+                            // sseClients lalu ensureSsePump melihat sseJob
+                            // masih aktif dan tak memulai pump baru, lalu
+                            // pump lama me-null-kan sseJob dan keluar; klien
+                            // itu tertinggal tanpa update live sampai ada
+                            // klien lain atau muat ulang. Di dalam kunci
+                            // yang sama dengan ensureSsePump, klien yang
+                            // tiba sebelum kunci dipegang terlihat tidak
+                            // kosong (pump bertahan), dan yang tiba sesudah
+                            // kunci dilepas melihat sseJob sudah null lalu
+                            // memulai pump baru. Cek identitas tetap dijaga:
+                            // null polos di luar lock bisa menghapus job pump
+                            // BARU yang baru ditugaskan thread lain (pump
+                            // yatim jalan tanpa terlacak + pump ganda saat
+                            // ensureSsePump dipanggil lagi).
+                            val keluar = synchronized(ssePumpLock) {
+                                if (sseJob === me && sseClients.isEmpty()) {
+                                    sseJob = null
+                                    true
+                                } else {
+                                    false
                                 }
-                                return@launch
                             }
+                            if (keluar) return@launch
                         }
                         val nowThrottle = System.currentTimeMillis()
                         if (nowThrottle - sseLastPushAt < SSE_MIN_INTERVAL_MS) continue
