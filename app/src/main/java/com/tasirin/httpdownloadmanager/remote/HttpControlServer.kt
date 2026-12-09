@@ -956,12 +956,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // lagi dan kunci idle menjadi no-op.
         val readOnly = StoragePrefs.isServerReadOnly(context)
         appendLog(if (readOnly) "LOGOUT (read-only)" else "LOGOUT")
-        StoragePrefs.rotateServerSessionSecret(context)
-        // Secret stream parsial ikut dirotasi (issue #1889): token
-        // stream parsial (TTL 10 menit) dan token verifikasi upload
-        // 24 jam memakai secret ini, jadi tanpa rotasi keduanya tetap
-        // valid kriptografis sesudah logout — konsisten dengan #1860.
-        StoragePrefs.rotatePartialStreamSecret(context)
+        // Kedua secret dirotasi dalam SATU commit (issue #1920):
+        // secret sesi bersama (#1860) + secret stream parsial (#1889,
+        // token stream parsial TTL 10 menit dan token verifikasi upload
+        // 24 jam). Dulu dua pemanggilan rotasi terpisah — proses yang
+        // mati di antaranya meninggalkan pasangan setengah-jadi. Pola
+        // yang sama dengan setServerPin (issue #1677).
+        StoragePrefs.rotateAllSessionSecrets(context)
         synchronized(sessionSecretLock) { cachedSessionSecret = null }
         // Stream SSE yang sudah terbuka ikut ditutup segera (dulu hanya
         // jalur read-only, issue #1742): rotasi di atas juga mencabutnya

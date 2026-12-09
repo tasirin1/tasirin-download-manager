@@ -22,7 +22,9 @@ import org.junit.Test
  * tulisnya di sumber: bila seseorang mengembalikan `apply()` di keempat
  * fungsi keamanan ini, tes ini merah. Issue #1889 menambah
  * `rotatePartialStreamSecret` (rotasi secret parsial saat logout/ganti
- * PIN) dan mengunci kabelnya di `logout()` + `setServerPin`.
+ * PIN) dan mengunci kabelnya di `logout()` + `setServerPin`. Issue #1920
+ * menyatukan kedua rotasi saat logout ke `rotateAllSessionSecrets` —
+ * satu commit, bukan dua — dan mengunci kabelnya di `logout()` di sini.
  */
 class StoragePrefsCommitTest {
 
@@ -246,10 +248,68 @@ class StoragePrefsCommitTest {
     }
 
     @Test
-    fun `logout - logout merotasi secret parsial`() {
+    fun `rotateAllSessionSecrets - kedua secret satu commit sinkron`() {
+        val src = stripNonCode(prefsSource())
+        val body = bodyOf(src, "fun rotateAllSessionSecrets(")
+        // Editor eksplisit (pola setServerPin, issue #1677/#1762):
+        // tepat satu editor dan tepat satu commit() sinkron, tanpa
+        // apply() dalam bentuk apa pun.
+        assertEquals(
+            "rotateAllSessionSecrets harus membuat tepat satu editor (.edit())",
+            1, countOccurrences(body, ".edit()")
+        )
+        assertEquals(
+            "rotateAllSessionSecrets harus punya tepat satu .commit()",
+            1, countOccurrences(body, ".commit()")
+        )
+        assertEquals(
+            "rotateAllSessionSecrets tak boleh memakai apply() (.edit {)",
+            0, countOccurrences(body, ".edit {")
+        )
+        assertEquals(
+            "rotateAllSessionSecrets tak boleh memakai edit(commit = true) terpisah",
+            0, countOccurrences(body, "edit(commit = true)")
+        )
+        // Kedua tulis berada di DALAM transaksi commit yang sama: secret
+        // sesi dan secret parsial mendarat bersama atau tak satu pun.
+        val commitAt = body.indexOf(".commit()")
+        val sessionAt = body.indexOf("putString(KEY_SERVER_SESSION_SECRET")
+        val partialAt = body.indexOf("putString(KEY_PARTIAL_STREAM_SECRET")
+        assertTrue("putString secret sesi harus sebelum commit", sessionAt in 0 until commitAt)
+        assertTrue("putString secret parsial harus sebelum commit", partialAt in 0 until commitAt)
+        assertEquals(
+            "kedua secret harus dibangkitkan di fungsi ini (satu transaksi)",
+            2, countOccurrences(body, "newRandomSecret()")
+        )
+        // Cache hanya diperbarui bila commit() berhasil (issue #1762).
+        assertTrue(
+            "commit harus digerbangi if agar kegagalan tulis tak menyentuh cache",
+            body.contains("if (editor.commit())")
+        )
+        assertTrue(
+            "penugasan sessionSecretCache harus sesudah commit",
+            body.indexOf("sessionSecretCache = newSecret") > commitAt
+        )
+        assertTrue(
+            "penugasan partialSecretCache harus sesudah commit",
+            body.indexOf("partialSecretCache = newPartialSecret") > commitAt
+        )
+        // Kunci yang sama dengan rotasi (issue #1762): fungsi ini wajib
+        // @Synchronized agar tak balapan dengan setServerPin / rotasi
+        // tunggal yang memegang monitor yang sama.
+        val declAt = src.indexOf("fun rotateAllSessionSecrets(")
+        assertTrue(
+            "rotateAllSessionSecrets harus @Synchronized (monitor sama dengan rotasi)",
+            src.substring(maxOf(0, declAt - 40), declAt).contains("@Synchronized")
+        )
+    }
+
+    @Test
+    fun `logout - logout merotasi kedua secret dalam satu commit`() {
         val src = stripNonCode(httpServerSource())
         val body = bodyOf(src, "fun logout(")
-        assertTrue("logout harus merotasi secret sesi", body.contains("rotateServerSessionSecret(context)"))
-        assertTrue("logout harus merotasi secret parsial (issue #1889)", body.contains("rotatePartialStreamSecret(context)"))
+        assertTrue("logout harus merotasi kedua secret sekaligus (issue #1920)", body.contains("rotateAllSessionSecrets(context)"))
+        assertTrue("logout tak boleh lagi merotasi secret sesi terpisah (issue #1920)", !body.contains("rotateServerSessionSecret(context)"))
+        assertTrue("logout tak boleh lagi merotasi secret parsial terpisah (issue #1920)", !body.contains("rotatePartialStreamSecret(context)"))
     }
 }
