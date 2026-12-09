@@ -262,7 +262,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     }
 
     /** Pool pekerja HTTP global (issue #1563): thread tetap + antrean
-     *  terbatas. Tak pernah di-shutdown (preseden probeExecutor) agar
+     *  terbatas. Tak pernah di-shutdown (preseden ProbePool) agar
      *  stop/start pada instance yang sama tetap aman — closeAll pada
      *  runner hanya menutup handler yang sedang berjalan. */
     private val httpWorkerPool = ThreadPoolExecutor(
@@ -1504,7 +1504,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Probe opsi sosmed dari thread worker HTTP (runBlocking terisolasi di satu tempat). */
     private fun probeSocialOptionsBlocking(url: String): List<SocialMediaExtractor.Result> {
         return try {
-            val future = probeExecutor.submit<List<SocialMediaExtractor.Result>> {
+            val future = probePool.liveExecutor().submit<List<SocialMediaExtractor.Result>> {
                 kotlinx.coroutines.runBlocking {
                     SocialMediaExtractor.extractAll(url)
                 }
@@ -1521,7 +1521,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Probe durasi galeri dengan batas waktu (issue #783): probe MMR
      *  sinkron di thread HTTP bisa menggantung tanpa batas pada berkas
      *  rusak/storage lambat. Pola probeSocialOptionsBlocking: jalankan di
-     *  probeExecutor bersama dan tunggu hanya sisa anggaran request.
+     *  pool probe bersama (ProbePool, penyembuhan-diri issue #2071) dan
+     *  tunggu hanya sisa anggaran request.
      *  Hasil bertiga makna (issue #809): nilai > 0 = durasi; 0 = probe
      *  BENAR-BENAR berjalan dan tak menemukan durasi/gagal (pemanggil
      *  mencatatnya, shouldProbe menahan probe ulang dekat); null = TAK
@@ -1533,7 +1534,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000
         if (remainingMs <= 0) return null
         return try {
-            val future = probeExecutor.submit<Long> { videoDurations.probeDurationMs(token) }
+            val future = probePool.liveExecutor().submit<Long> { videoDurations.probeDurationMs(token) }
             try {
                 future.get(remainingMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             } catch (_: java.util.concurrent.TimeoutException) {
@@ -6186,30 +6187,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         private const val FS_PAGE_SIZE = 300
         private const val FS_PAGE_MAX = 5000
         private const val FS_MEDIA_CACHE_TTL_MS = 15_000L
-        /** Executor khusus probe sosmed (statis per proses): ekstraksi di
-         *  worker HTTP dibatasi 20 dtk (lihat future.get di bawah) agar request
-         *  paralel tak menghabiskan pool NanoHTTPD. Statis agar ganti port
-         *  (instance baru) tak membocorkan thread per ganti port.
-         *  Pool 3 thread + antrean TERBATAS (issue #631): dulu satu thread +
-         *  antrean tak terbatas — satu ekstraksi menggantung (anggaran
-         *  ekstraktor 60 dtk) membuat semua probe berikutnya timeout 20 dtk
-         *  SEBELUM mulai (jam tunggunya berjalan sejak submit) dan tugas
-         *  yatim menumpuk tanpa batas. Kini probe berjalan paralel, dan
-         *  saat jenuh submit melempar RejectedExecutionException yang
-         *  ditangkap pemanggil sebagai hasil kosong untuk request itu
-         *  saja — gagal cepat, tanpa menumpuk tugas yatim. */
-        private const val PROBE_THREADS = 3
-        private const val PROBE_QUEUE_MAX = 8
+        // Pool probe durasi + sosmed kini ProbePool (remote/ProbePool.kt,
+        //  issue #2071): 3 thread + antrean terbatas seperti dulu (issue
+        //  #631), tetapi generasi yang menggantung di MMR natif diganti
+        //  pool segar berbatas, bukan dibiarkan habis selamanya.
         // Anggaran total probe durasi MMR per request galeri (issue #783).
         private const val GALLERY_PROBE_BUDGET_MS = 3_000L
-        private val probeExecutor: java.util.concurrent.ExecutorService by lazy {
-            java.util.concurrent.ThreadPoolExecutor(
-                PROBE_THREADS, PROBE_THREADS,
-                0L, java.util.concurrent.TimeUnit.MILLISECONDS,
-                java.util.concurrent.ArrayBlockingQueue(PROBE_QUEUE_MAX),
-                { r -> Thread(r, "probe-social").apply { isDaemon = true } }
-            )
-        }
 
         private const val FS_MEDIA_CACHE_MAX_ENTRIES = 50
         // Ukuran chunk protokol upload klien (remote.src.html UPLOAD_CHUNK = 2MB).

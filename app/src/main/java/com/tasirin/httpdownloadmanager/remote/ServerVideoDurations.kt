@@ -144,7 +144,7 @@ class ServerVideoDurations(
         // Mesin simpan milik PROSES, bukan instance (issue #826):
         // berkas video_durations.json + staging-nya dipakai semua
         // instance server (restart membuat instance baru), jadi
-        // executor bersama meniru pola probeExecutor (satu thread per
+        // executor bersama meniru pola ProbePool (satu thread per
         // proses, bukan satu per instance yang bocor seumur proses)
         // dan FILE_LOCK menserialkan tulis berkas lintas instance —
         // lock instance saja tak menolong dua instance yang menulis

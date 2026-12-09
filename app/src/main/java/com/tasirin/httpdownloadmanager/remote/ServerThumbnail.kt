@@ -591,7 +591,7 @@ internal fun shouldRecordThumbFailure(decode: ThumbDecode, growing: Boolean): Bo
  *  galeri (GALLERY_PROBE_BUDGET_MS); decode video sehat umumnya jauh
  *  di bawah satu detik. */
 internal const val THUMB_DECODE_TIMEOUT_MS = 3_000L
-/** Pool decode thumbnail (issue #1891): cerminan probeExecutor (#783) —
+/** Pool decode thumbnail (issue #1891): cerminan ProbePool (#783) —
  *  3 thread + antrean terbatas, jadi decode yang menggantung hanya
  *  menghabiskan slot pool ini (request berikutnya gagal cepat), bukan
  *  32 worker HTTP. */
@@ -757,7 +757,7 @@ internal class ThumbDecodePool(
 /** Pool decode thumbnail (issue #1891, penyembuhan-diri #1922): MMR
  *  berjalan di pool ini, pemanggil (worker HTTP / galeri native)
  *  hanya menunggu sampai [THUMB_DECODE_TIMEOUT_MS]. Tak pernah
- *  di-shutdown (preseden probeExecutor) agar ganti port tak
+ *  di-shutdown (preseden ProbePool) agar ganti port tak
  *  membocorkan thread; bila menggantung, [ThumbDecodePool] mengganti
  *  generasinya (lihat liveExecutor) alih-alih membiarkan pool habis
  *  permanen — sejak #1952 penggantian itu berbatas
