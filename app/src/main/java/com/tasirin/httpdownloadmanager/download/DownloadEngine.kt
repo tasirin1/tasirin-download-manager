@@ -6752,11 +6752,10 @@ internal fun isBlockedLiteralHost(host: String): Boolean {
         val second = parseIpv4Part(parts[1])
         if (first == 127) return true
         if (first == 169 && second == 254) return true
-        // 0.0.0.0 tersamar (0x0.0.0.0, 00.0.0.0): wildcard = localhost,
-        // tanpa ini hanya string persis "0.0.0.0" yang tertolak.
-        if (first == 0 && second == 0 &&
-            parseIpv4Part(parts[2]) == 0 && parseIpv4Part(parts[3]) == 0
-        ) return true
+        // 0.0.0.0/8 ("this host" di kernel Linux — konek ke 0.1.2.3
+        // berperilaku seperti loopback, issue #1962/#2011): tolak bila
+        // oktet pertama 0, bukan hanya 0.0.0.0 persis/tersamar.
+        if (first == 0) return true
     } else if (parts.size == 3) {
         // Bentuk ringkas a.b.c (c 16-bit, mis. 127.0.1 = 127.0.0.1):
         // tanpa ini, redirect ke 127.0.0.1 lolos sebagai "127.0.1".
@@ -6764,12 +6763,14 @@ internal fun isBlockedLiteralHost(host: String): Boolean {
         val second = parseIpv4Part(parts[1])
         if (first == 127) return true
         if (first == 169 && second == 254) return true
-        if (first == 0 && second == 0 && parseIpv4Part(parts[2]) == 0) return true
+        // 0/8: oktet pertama 0 sudah cukup (0.0.1 = 0.0.0.1).
+        if (first == 0) return true
     } else if (parts.size == 2) {
         // Bentuk ringkas a.b (b 24-bit, mis. 127.1 = 127.0.0.1).
         val first = parseIpv4Part(parts[0])
         if (first == 127) return true
-        if (first == 0 && parseIpv4Part(parts[1]) == 0) return true
+        // 0/8: oktet pertama 0 sudah cukup (0.1 = 0.0.0.1).
+        if (first == 0) return true
         if (first == 169) {
             // 169.254.0.0/16 sebagai satu angka 24-bit di bagian kedua.
             val second = parseIpv4Part(parts[1])
@@ -6778,8 +6779,10 @@ internal fun isBlockedLiteralHost(host: String): Boolean {
     } else if (parts.size == 1) {
         val long = parseIpv4Part(numeric)
         if (long != null) {
-            // Angka tunggal 0 ("http://0/") = 0.0.0.0.
-            if (long == 0) return true
+            // Angka tunggal 0 ("http://0/") = 0.0.0.0; angka tunggal
+            // lain beroktet-pertama 0 (mis. 1 = 0.0.0.1, 66051 =
+            // 0.1.2.3) sama berbahayanya — 0/8, bukan hanya 0 persis.
+            if ((long ushr 24) == 0) return true
             if ((long ushr 24) == 127) return true
             if ((long ushr 16) == ((169 shl 8) or 254)) return true
         }
@@ -6856,9 +6859,8 @@ internal fun isDangerousResolvedAddress(addr: java.net.InetAddress): Boolean {
     }
     if (bytes.size == 16) {
         // IPv4 tertanam (mapped/compatible): vonis dengan aturan IPv4
-        // yang sama, ditambah 0/8 yang tak dikenal
-        // isDangerousEmbeddedIpv4 (ia hanya mengenal 127/0 persis/
-        // 169.254 — 0.1.2.3 tertanam lolos darinya).
+        // yang sama — isDangerousEmbeddedIpv4 kini mengenal 0/8
+        // (issue #2011), jadi baris berikut hanya penahan ganda.
         val embedded = embeddedIpv4OfAddressBytes(bytes) ?: return false
         if (isDangerousEmbeddedIpv4(embedded)) return true
         return ((embedded ushr 24) and 0xFF) == 0
@@ -7284,13 +7286,16 @@ internal fun embeddedIpv4OfAddressBytes(bytes: ByteArray): Int? {
         (bytes[15].toInt() and 0xFF)
 }
 
-/** True bila IPv4 32-bit adalah loopback/unspecified/link-local yang
+/** True bila IPv4 32-bit adalah loopback/0.0.0.0/8/link-local yang
  *  wajib ditolak (aturan yang sama dengan cabang IPv4 dotted).
  *  Murni. */
 internal fun isDangerousEmbeddedIpv4(v: Int): Boolean {
     val first = (v ushr 24) and 0xFF
     if (first == 127) return true
-    if (v == 0) return true
+    // 0.0.0.0/8 (issue #2011): oktet pertama 0 — v == 0 hanya kasus
+    // khususnya; 0.0.0.1 / 0.1.2.3 tertanam sama berbahayanya dengan
+    // 0.0.0.0 persis.
+    if (first == 0) return true
     if (first == 169 && ((v ushr 16) and 0xFF) == 254) return true
     return false
 }

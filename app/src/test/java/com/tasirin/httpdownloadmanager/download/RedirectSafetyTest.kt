@@ -116,9 +116,58 @@ class RedirectSafetyTest {
         assertTrue(isBlockedRedirectHost("[0:0:0:0:0:0:0:0]"))
         assertTrue(isBlockedRedirectHost("[::ffff:0.0.0.0]"))
         assertTrue(isBlockedRedirectHost("::ffff:127.0.0.1"))
-        // Bukan wildcard: tetap lolos.
-        assertFalse(isBlockedRedirectHost("0.0.0.1"))
+        // 0.0.0.0/8 bukan wildcard semata (issue #2011): 0.0.0.1
+        // berperilaku seperti loopback di kernel Linux, jadi ditolak.
+        assertTrue(isBlockedRedirectHost("0.0.0.1"))
+        assertNull(redirectTarget("https://example.com/a", "http://0.0.0.1:8080/api/x"))
+        // Bukan 0/8: tetap lolos.
         assertFalse(isBlockedRedirectHost("10.0.0.1"))
+    }
+
+    @Test
+    fun `blocked literal host covers zero slash eight in all forms`() {
+        // Issue #2011 (residu #1962): jalur hasil-resolve sudah menolak
+        // 0.0.0.0/8, tetapi jalur literal hanya menolak 0.0.0.0 persis
+        // — 0.0.0.1, 0.1.2.3, dan samaran numeriknya lolos semua gerbang
+        // (admission, redirect, mirror, antrean tersimpan) karena
+        // semuanya bermuara di isBlockedLiteralHost. Kini oktet pertama
+        // 0 sudah cukup, di semua bentuk penulisan.
+        for (blocked in listOf(
+            "0.0.0.1",
+            "0.1.2.3",
+            "0.255.255.255",
+            "0x0.0.0.1",
+            "00.0.0.1",
+            "0.0.1",
+            "0.1",
+            "1",
+            "0x1",
+            "66051",
+            "[::ffff:0.0.0.1]",
+            "::ffff:0.0.0.1",
+            "[::ffff:0.1.2.3]",
+            "[::0.0.0.1]",
+            "::0.1.2.3",
+            "::ffff:0:1",
+            "0:0:0:0:0:ffff:0.1.2.3"
+        )) {
+            assertTrue(blocked, isBlockedLiteralHost(blocked))
+            assertTrue(blocked, isBlockedRedirectHost(blocked))
+        }
+        // Redirect ke layanan lokal lewat 0/8 ditolak (skenario issue).
+        assertNull(redirectTarget("https://example.com/a", "http://0.0.0.1:8080/api/x"))
+        assertNull(redirectTarget("https://example.com/a", "http://0.1.2.3:8080/api/x"))
+        assertNull(redirectTarget("https://example.com/a", "http://1:8080/api/x"))
+        assertNull(redirectTarget("https://example.com/a", "http://[::ffff:0.0.0.1]:8080/api/x"))
+        // Helper tertanam: 0/8 kini berbahaya, bukan hanya 0 persis.
+        assertTrue(isDangerousEmbeddedIpv4(1))
+        assertTrue(isDangerousEmbeddedIpv4(0x00010203))
+        assertTrue(isDangerousEmbeddedIpv4(0x00FFFFFF))
+        // Bukan 0/8: oktet pertama 1 ke atas tetap lolos.
+        assertFalse(isBlockedLiteralHost("1.0.0.1"))
+        assertFalse(isBlockedLiteralHost("10.0.0.1"))
+        assertFalse(isBlockedRedirectHost("1.0.0.1"))
+        assertFalse(isDangerousEmbeddedIpv4(0x01000001))
     }
 
     @Test
