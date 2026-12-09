@@ -106,6 +106,7 @@ class SettingsActivity : AppCompatActivity() {
     // #2031: penanda path utama gagal tersimpan — applyStoragePathRaw
     // menaikkannya bila normalisasi path utama gagal (tak sah, atau
     // ditawari izin karena volume sekunder tanpa "All files access"),
+    // dan #2066 bila kolomnya dikosongkan (path kosong tak disimpan),
     // supaya toast akhir saveSettings tak menutupinya dengan
     // "Settings saved". Direset tiap Simpan seperti dua penanda di
     // atas; hanya applyStoragePathRaw yang menaikkannya.
@@ -2742,7 +2743,25 @@ class SettingsActivity : AppCompatActivity() {
      *  cabang folder tak menawar kedua kalinya dalam satu Simpan. */
     private suspend fun applyStoragePathRaw(raw: String): Boolean {
         if (!storagePathEdited) return false
-        if (raw.isEmpty()) return false
+        if (raw.isEmpty()) {
+            // #2066: kolom path utama dikosongkan lalu Simpan — dulu
+            // cabang ini diam-diam no-op: prefs tetap memegang path
+            // lama, toast akhir tetap "Settings saved", dan
+            // storagePathEdited macet true sehingga onResume tak
+            // pernah lagi menyegarkan kolom dari prefs. Kini
+            // kegagalan ini dilaporkan seperti path tak-sah (#2031):
+            // naikkan mainPathSaveFailed supaya toast akhir jadi
+            // "folders not saved", kembalikan kolom ke nilai
+            // tersimpan lewat refreshActiveStorageUi (sekaligus
+            // mereset storagePathEdited), dan beri tahu pengguna
+            // bahwa path kosong tak disimpan.
+            mainPathSaveFailed = true
+            refreshActiveStorageUi()
+            if (!isFinishing && !isDestroyed) {
+                Toast.makeText(this, R.string.storage_text_folder_empty_not_saved, Toast.LENGTH_LONG).show()
+            }
+            return false
+        }
         val fullAccess = hasFullStorageAccess()
         val normalized = withContext(Dispatchers.IO) {
             normalizeFolderPaths(listOf(raw), createMissing = true, fullAccess = fullAccess).paths?.firstOrNull()

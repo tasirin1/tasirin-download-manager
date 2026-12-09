@@ -341,6 +341,39 @@ class FolderSaveFeedbackTest {
     }
 
     @Test
+    fun `path utama kosong dipulihkan ke nilai tersimpan bukan diam diam`() {
+        // Issue #2066: kolom path utama dikosongkan lalu Simpan dulu
+        // no-op diam-diam — prefs tetap memegang path lama, toast
+        // akhir tetap "Settings saved", dan storagePathEdited macet
+        // true sehingga onResume tak pernah lagi menyegarkan kolom.
+        // Kini cabang kosongnya menaikkan mainPathSaveFailed (toast
+        // akhir jadi "folders not saved"), memulihkan kolom dari
+        // prefs, dan memberi toast khusus — semuanya di dalam cabang
+        // kosong itu sendiri, sebelum normalisasi.
+        val mainBody = functionBody(settingsSource(), "private suspend fun applyStoragePathRaw")
+        val emptyIdx = mainBody.indexOf("if (raw.isEmpty())")
+        assertTrue(emptyIdx >= 0)
+        val nextIdx = mainBody.indexOf("val fullAccess", emptyIdx)
+        assertTrue(nextIdx > emptyIdx)
+        val emptyBranch = mainBody.substring(emptyIdx, nextIdx)
+        assertTrue(emptyBranch.contains("mainPathSaveFailed = true"))
+        assertTrue(emptyBranch.contains("refreshActiveStorageUi()"))
+        assertTrue(emptyBranch.contains("storage_text_folder_empty_not_saved"))
+        assertTrue(emptyBranch.contains("!isFinishing && !isDestroyed"))
+        // refreshActiveStorageUi mereset penanda kotor — itulah yang
+        // membuka lagi penyegaran onResume sesudah Simpan ini.
+        val refreshBody = functionBody(settingsSource(), "private fun refreshActiveStorageUi()")
+        assertTrue(refreshBody.contains("storagePathEdited = false"))
+    }
+
+    @Test
+    fun `string path kosong tak tersimpan ada dan berbahasa Inggris`() {
+        val strings = source("src/main/res/values/strings.xml")
+        assertTrue(strings.contains("storage_text_folder_empty_not_saved"))
+        assertTrue(strings.contains("restored to the previous path"))
+    }
+
+    @Test
     fun `path utama yang gagal menaikkan penanda gagal simpan folder`() {
         // Issue #2031: applyStoragePathRaw mengembalikan false untuk
         // path tak-sah non-izin maupun yang tersimpan — tanpa penanda,
