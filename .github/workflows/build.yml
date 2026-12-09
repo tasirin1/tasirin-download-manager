@@ -326,6 +326,13 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
+      actions: write
+      # (issue #2021) actions:write hanya untuk memicu workflow
+      # pendamping (codeql/gitleaks/verify) saat build dipicu manual
+      # — dispatch build.yml tak memicu ketiganya, jadi gerbang rilis
+      # menunggu 50 menit lalu gagal. Izin ini TIDAK ditaruh di job
+      # build: build juga jalan di PR, dan token actions:write di sana
+      # bisa dipakai PR untuk memicu workflow.
     runs-on: ubuntu-24.04
     # 60 menit (issue #1722): gerbang CodeQL/gitleaks di bawah menunggu
     # hasil scan (poll 50 menit) — analisis CodeQL bisa makan waktu lama;
@@ -367,6 +374,19 @@ jobs:
           # #1723 dan check verify dari verify.yml #1768) — bila sebuah
           # job diganti namanya, perbarui di sini juga.
           BATAS=$(( $(date +%s) + 50 * 60 )) # 50 mnt, di bawah timeout job 60
+          DIPICU_PENDAMPING=0 # penanda dispatch sekali (issue #2021)
+          # (issue #2021) Pemicu workflow pendamping untuk event
+          # dispatch: dipanggil sekali dengan nama berkas workflow-nya.
+          # Kegagalan dispatch hanya peringatan — gerbang di bawah tetap
+          # menggagalkan rilis sesudah batas bila check tak kunjung
+          # muncul, jadi kegagalan API tak pernah meloloskan rilis.
+          picu() {
+            if gh api -X POST "repos/$REPO/actions/workflows/$1/dispatches" -f ref="${{ github.ref_name }}" >/dev/null 2>&1; then
+              echo "Workflow pendamping $1 dipicu untuk ${{ github.ref_name }}."
+            else
+              echo "::warning::Gagal memicu workflow pendamping $1 - gerbang tetap menunggu check-nya sampai batas."
+            fi
+          }
           while :; do
             # Saringan asal-usul suite (issue #1844): check-run untuk
             # SHA ini bisa lahir dari suite era PR (kepala PR yang
@@ -419,6 +439,23 @@ jobs:
             ADA_SCAN=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Scan secret")] | length')
             ADA_VERIFY=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Verifikasi cepat (tanpa SDK)")] | length')
             BELUM=$(echo "$HASIL" | jq -r '[.[] | select(.status != "completed")] | length')
+            # (issue #2021) Dispatch manual build.yml TIDAK memicu
+            # workflow pendamping — codeql/gitleaks/verify punya
+            # workflow_dispatch sendiri yang tak terpanggil — sehingga
+            # keempat check tak pernah muncul dan gerbang di bawah
+            # menunggu 50 menit lalu gagal. Pada event dispatch, picu
+            # sekali workflow yang check-nya belum ada untuk SHA ini,
+            # lalu polling seperti biasa; gerbang tetap menuntut
+            # keempat check hijau (fail-closed dipertahankan, bukan
+            # dilewati). Hanya yang belum ada yang dipicu, agar run
+            # pendamping yang sudah dipicu manual tak digandakan
+            # (dedupe #1827 tetap menangani duplikat bila ada).
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "$DIPICU_PENDAMPING" = "0" ]; then
+              DIPICU_PENDAMPING=1
+              if [ "$ADA_ANALYZE" = "0" ] || [ "$ADA_JS" = "0" ]; then picu codeql.yml; fi
+              if [ "$ADA_SCAN" = "0" ]; then picu gitleaks.yml; fi
+              if [ "$ADA_VERIFY" = "0" ]; then picu verify.yml; fi
+            fi
             if [ "$ADA_ANALYZE" = "0" ] || [ "$ADA_JS" = "0" ] || [ "$ADA_SCAN" = "0" ] || [ "$ADA_VERIFY" = "0" ] || [ "$BELUM" != "0" ]; then
               if [ "$(date +%s)" -ge "$BATAS" ]; then
                 echo "::error::CodeQL/gitleaks/verify belum selesai sesudah 50 menit - rilis dibatalkan (tanpa publish)."

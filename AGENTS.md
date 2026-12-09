@@ -427,6 +427,9 @@ kuat dan tanpa diskusi:
   yang lebih rendah itu dengan sah.
 - **Manual**: GitHub → Actions → *Build APK* → *Run workflow*
   (atau `gh workflow run build.yml -R tasirin1/tasirin-download-manager`).
+  Dispatch manual kini ikut memicu codeql/gitleaks/verify dari gerbang
+  rilis (issue #2021) — dulu keempat check tak pernah muncul sehingga
+  gerbang menunggu 50 menit lalu gagal tanpa rilis.
 - **Jangan edit release manual** — selalu lewat workflow.
 
 Workflow `verify.yml` menjalankan job **`verify`** (cepat, tanpa SDK)
