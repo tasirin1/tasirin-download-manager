@@ -19,6 +19,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
+import com.tasirin.httpdownloadmanager.util.SocialMediaExtractor
 import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.readBounded
 import org.json.JSONArray
@@ -371,7 +372,13 @@ class WebExtractActivity : AppCompatActivity() {
             val episodesJson = trimEpisodes(obj.optJSONArray("episodes"))
             if (episodesJson.isNotBlank() && episodesJson != "[]") lastEpisodesJson = episodesJson
             val src = obj.optString("src").replace("\\/", "/")
-            if (src.startsWith("http")) {
+            // Gerbang host hasil grab (issue #1899): URL video dari DOM
+            // wajib lolos gerbang yang sama dengan semua jalur ekstraktor
+            // lain (#1559) — loopback/metadata ditolak di sini, bukan
+            // hanya di engine hilir. LAN privat sengaja tetap lolos
+            // (unduhan NAS); kredensial tontonan tetap dibatasi host
+            // sama persis (#1651) di pemanggil.
+            if (src.startsWith("http") && SocialMediaExtractor.isExtractRedirectAllowed(src)) {
                 // Akumulasi yang diteruskan, bukan tangkapan tick ini
                 // saja (issue #1512): daftar episode bisa terlihat di
                 // tick awal lalu hilang dari DOM saat player termuat —

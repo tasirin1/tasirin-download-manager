@@ -1,0 +1,80 @@
+package com.tasirin.httpdownloadmanager
+
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Penjaga struktural gerbang host hasil grab WebExtract (issue #1899).
+ *
+ * Latar: `runGrabScript` menerima `src` dari skrip JS hanya dengan cek
+ * skema `src.startsWith("http")` — URL video ke loopback/metadata yang
+ * ditanam DOM halaman tontonan (atau iklan di dalamnya) diteruskan ke
+ * `onVideoFound` tanpa gerbang host apa pun; satu-satunya penahan adalah
+ * engine di hilir (`addDownload`). Yang dijaga di sini: penerimaan hasil
+ * grab melewati `isExtractRedirectAllowed` — gerbang yang sama dengan
+ * semua jalur ekstraktor lain (#1559) — sebelum `onVideoFound`, dan
+ * `src` yang ditolak gerbang tetap jatuh ke jalur gagal grab manual
+ * (bukan ditelan diam-diam). Logika Activity tak bisa jalan di unit
+ * test JVM tanpa Robolectric, jadi wiring-nya dikunci struktural
+ * (pola DialogListItemTest / PickedFolderDiagTest); semantik gerbangnya
+ * sendiri sudah dikunci `SocialMediaExtractorTest`.
+ */
+class WebExtractGrabGateTest {
+
+    private fun source(rel: String): String {
+        val found = SourceLocator.findSource(rel)
+        assertTrue("$rel tidak ditemukan", found != null)
+        return found!!.readText()
+    }
+
+    // Buang komentar blok (/** ... */) dan baris (// ...): komentar di
+    // atas kondisi penerimaan menyebut gerbang #1559 — itu bukan
+    // pemakaian kode. (Definisi helper satu baris, pola
+    // DialogListItemTest: gerbang verifikasi-path membaca perubahan
+    // baris definisi di berkas tes sebagai "fungsi dihapus tapi masih
+    // dipanggil".)
+    private fun stripComments(src: String): String {
+        val noBlock = src.replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), "")
+        return noBlock.lines().joinToString("\n") { line ->
+            val idx = line.indexOf("//")
+            if (idx >= 0) line.substring(0, idx) else line
+        }
+    }
+
+    // Badan satu fungsi: dari tanda tangannya sampai "private " berikutnya
+    // di indentasi yang sama (pola PickedFolderDiagTest).
+    private fun functionBody(src: String, signature: String): String {
+        val start = src.indexOf(signature)
+        assertTrue("fungsi $signature tidak ditemukan", start >= 0)
+        val end = src.indexOf("\n    private ", start + signature.length)
+        return if (end >= 0) src.substring(start, end) else src.substring(start)
+    }
+
+    private fun grabSource(): String =
+        stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/WebExtractActivity.kt"))
+
+    @Test
+    fun `hasil grab melewati gerbang host sebelum onVideoFound`() {
+        val body = functionBody(grabSource(), "private fun runGrabScript")
+        val gate = body.indexOf("isExtractRedirectAllowed(src)")
+        assertTrue("runGrabScript tidak memanggil isExtractRedirectAllowed(src)", gate >= 0)
+        val found = body.indexOf("onVideoFound(src")
+        assertTrue("runGrabScript tidak memanggil onVideoFound(src)", found >= 0)
+        assertTrue("gerbang host harus mendahului onVideoFound", gate < found)
+    }
+
+    @Test
+    fun `kondisi terima src menggabungkan cek skema dengan gerbang host`() {
+        val body = functionBody(grabSource(), "private fun runGrabScript")
+        assertTrue(body.contains("src.startsWith(\"http\") && SocialMediaExtractor.isExtractRedirectAllowed(src)"))
+    }
+
+    @Test
+    fun `src yang ditolak gerbang tetap jatuh ke jalur gagal grab manual`() {
+        val body = functionBody(grabSource(), "private fun runGrabScript")
+        val gate = body.indexOf("isExtractRedirectAllowed(src)")
+        val manual = body.indexOf("else if (manualGrab)")
+        assertTrue("jalur manualGrab hilang dari runGrabScript", manual >= 0)
+        assertTrue("jalur manualGrab harus sesudah kondisi gerbang", manual > gate)
+    }
+}
