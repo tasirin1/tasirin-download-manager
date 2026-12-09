@@ -2265,8 +2265,10 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             // sudah memuat volume + jalur di ID dokumennya (tanpa
             // query — provider dokumen tak menjawab kolom MediaStore),
             // URI MediaStore dibaca lewat kolom VOLUME_NAME.
-            // Gagal baca = "primary" (perilaku lama).
-            val docId = MediaLibrary.safExternalRelative(item.contentUri)?.let { (rel, vol) ->
+            // Baris tak terbaca = tanpa intent (issue #1969); volume
+            // tak terbaca pada baris yang ADA tetap "primary"
+            // (perilaku lama, issue #1919).
+            val docId: String? = MediaLibrary.safExternalRelative(item.contentUri)?.let { (rel, vol) ->
                 VolumePaths.documentIdOfMediaVolume(vol, rel)
             } ?: run {
                 val row = runCatching {
@@ -2286,17 +2288,30 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                         } else null
                     }
                 }.getOrNull()
-                val targetRel = row?.first?.trim('/')?.takeIf { it.isNotBlank() } ?: "Download"
-                VolumePaths.documentIdOfMediaVolume(row?.second, targetRel)
+                // (issue #1969): baris tak terbaca (query kosong/gagal)
+                // berarti foldernya TAK DIKETAHUI — jangan tebak
+                // "Download": dulu ketukan diam-diam membuka folder
+                // Download (primer/USB) padahal berkas ada di
+                // folder/volume lain. Tanpa intent di sini, ketukan
+                // jatuh ke aplikasi Downloads lewat fallback
+                // openFolder(). RELATIVE_PATH kosong pada baris yang
+                // ADA berarti berkas di akar volume, dan
+                // documentIdOfMediaVolume("") memang memberi "<vol>:" —
+                // itu folder yang benar, bukan tebakan.
+                row?.let { (relPath, vol) ->
+                    VolumePaths.documentIdOfMediaVolume(vol, relPath?.trim('/') ?: "")
+                }
             }
-            list.add(
-                Intent(Intent.ACTION_VIEW).setDataAndType(
-                    DocumentsContract.buildDocumentUri(
-                        "com.android.externalstorage.documents", docId
-                    ),
-                    "vnd.android.document/directory"
+            if (docId != null) {
+                list.add(
+                    Intent(Intent.ACTION_VIEW).setDataAndType(
+                        DocumentsContract.buildDocumentUri(
+                            "com.android.externalstorage.documents", docId
+                        ),
+                        "vnd.android.document/directory"
+                    )
                 )
-            )
+            }
         }
         return list
     }
