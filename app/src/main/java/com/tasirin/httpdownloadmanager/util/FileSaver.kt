@@ -1134,8 +1134,14 @@ class FileSaver(context: Context) {
                 // dan readText() tak terbatas akan mengalokasi string
                 // jauh lebih besar dari 8192 byte. null = melewati
                 // batas saat dibaca (TOCTOU) -> lewati seperti jumbo.
+                // Buka TANPA mengikuti symlink (issue #2061, seperti
+                // salinan sidecar move() #2008): symlink sidecar yang
+                // ditanam ke berkas korban membuat open GAGAL (ELOOP)
+                // alih-alih isi korban terbaca sebagai ekspektasi.
                 val bytes = runCatching {
-                    readBoundedBytes(side, SIDECAR_MAX_BYTES)
+                    openNoFollowInput(side).use { ins ->
+                        readBoundedInput(ins, SIDECAR_MAX_BYTES)
+                    }
                 }.getOrNull() ?: continue
                 val first = String(bytes, Charsets.UTF_8).trim().split(WHITESPACE_RE).firstOrNull().orEmpty()
                 // Validasi eksak per algoritma (issue #347): token
@@ -1642,7 +1648,13 @@ class FileSaver(context: Context) {
      *  nama lama itu (pembaca: sidecarChecksum). Bila nama tujuan
      *  sudah punya sidecar sendiri, sidecar kita dihapus — menimpa
      *  milik berkas lain lebih buruk daripada kehilangan milik
-     *  sendiri. */
+     *  sendiri. Sidecar yang ternyata symlink DILEWATI (issue
+     *  #2061, tindak lanjut #2036 sisi sidecar): menanam symlink
+     *  `Film.mp4.sha256` ke berkas korban lalu me-rename berkasnya
+     *  akan memindahkan tautan itu ke nama baru dan sidecarChecksum
+     *  membacanya sebagai ekspektasi — seperti berkas utama
+     *  (renameRegularFile), tautan tak dipindah dan tak dihapus,
+     *  tetap tertinggal di nama lama. */
     private fun renameSidecars(from: File, to: File) {
         val parent = from.parentFile ?: return
         // Tujuan boleh beda folder (organizeByType, issue #1268):
@@ -1651,9 +1663,24 @@ class FileSaver(context: Context) {
         for (ext in listOf(".sha256", ".sha1", ".md5")) {
             val src = File(parent, from.name + ext)
             if (!src.exists()) continue
+            // (issue #2061): lstat — sidecar symlink dilewati,
+            // ditinggalkan di nama lama (bukan dipindah, bukan
+            // dihapus); berkas utama sudah diperlakukan sama
+            // (renameRegularFile, #2036).
+            if (isPlantedSymlink(src)) {
+                App.logEvent("RENAME SKIPPED: sidecar is a symlink: ${src.absolutePath}")
+                continue
+            }
             val dst = File(dstParent, to.name + ext)
             runCatching {
-                if (dst.exists()) src.delete() else src.renameTo(dst)
+                if (dst.exists()) src.delete()
+                else if (src.renameTo(dst) && isPlantedSymlink(dst)) {
+                    // Yang dipindah ternyata tautan (ditanam di antara
+                    // cek dan rename): batalkan pindahan dan tolak,
+                    // seperti renameRegularFile.
+                    val movedBack = runCatching { dst.renameTo(src) }.getOrDefault(false)
+                    App.logEvent("RENAME SKIPPED: renamed sidecar is a symlink, moved back=$movedBack: ${src.absolutePath}")
+                }
             }
         }
     }
