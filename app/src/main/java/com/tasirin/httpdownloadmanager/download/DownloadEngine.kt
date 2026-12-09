@@ -334,8 +334,19 @@ class DownloadEngine(appContext: Context) {
         // muatan pertama terpasang.
         scope.launch {
             try {
-                val loaded = runCatching { repository.load() }
+                val loadedRaw = runCatching { repository.load() }
                     .getOrDefault(emptyList())
+                // Gerbang literal #1862 hanya ada di addDownload (issue
+                // #1896): item loopback/metadata pra-#1862 di blob tetap
+                // dimuat lalu di-resume/di-probe tiap start. Terapkan
+                // gerbang yang sama di sini, sebelum daftar dipasang —
+                // resumeInterrupted dan checkForUpdates hanya melihat
+                // _items, jadi sesudah ini tak ada lagi item loopback
+                // yang bisa diunduh/diprobe dari antrean tersimpan.
+                val (loaded, droppedLoopback) = sanitizeLoadedQueue(loadedRaw)
+                if (droppedLoopback > 0) {
+                    App.logEvent("LOAD: dropped $droppedLoopback loopback/metadata item(s) from stored queue (#1896)")
+                }
                 runCatching { loadPersistedCookies() }
                 // Item yang ditambahkan selama jendela muat tidak hilang:
                 // gabungkan yang belum ada di hasil muatan.
@@ -412,10 +423,13 @@ class DownloadEngine(appContext: Context) {
                             .onFailure { App.logEvent("STORAGE: re-encrypt cookies failed: ${it.message}") }
                     }
                     refreshWeakCredentialStorage()
-                } else if (extras.isNotEmpty() || reconciled || saveDeferredPreGate) {
+                } else if (extras.isNotEmpty() || reconciled || saveDeferredPreGate || loaded != loadedRaw) {
                     // Simpan yang teredam gerbang selama jendela muat
                     // (termasuk hasil rekonsiliasi: flushSave internalnya
-                    // ikut teredam selama gerbang masih tertutup).
+                    // ikut teredam selama gerbang masih tertutup). Bila
+                    // sanitasi #1896 membuang/mengubah item, blob lama
+                    // ikut ditulis ulang supaya item loopback itu tak
+                    // muncul lagi di muatan berikut.
                     runCatching { flushSave() }
                         .onFailure { App.logEvent("STORAGE: deferred flush failed: ${it.message}") }
                 }
@@ -6459,6 +6473,43 @@ internal fun isBlockedLiteralHost(host: String): Boolean {
         }
     }
     return false
+}
+
+/** Hasil sanitasi antrean tersimpan saat muat (issue #1896): daftar yang
+ *  bertahan + jumlah item loopback/metadata yang dibuang. */
+internal data class SanitizedLoadedQueue(
+    val items: List<DownloadItem>,
+    val dropped: Int
+)
+
+/** Terapkan gerbang literal #1862 pada antrean TERSIMPAN (issue #1896):
+ *  gerbang itu hanya hidup di addDownload, sehingga item loopback/metadata
+ *  (127.x, 0.0.0.0, 169.254.169.254, bentuk numerik, [::1]) yang terlanjur
+ *  ada di blob sebelum #1862 tetap dimuat lalu di-resume tiap start
+ *  (resumeInterrupted) dan diprobe monitor tiap 30 menit (checkForUpdates)
+ *  — lengkap dengan kredensial Basic Auth/header tersimpan yang jangkarnya
+ *  URL itu sendiri. Item ber-URL literal-berbahaya dibuang; item yang
+ *  bertahan kehilangan mirror literal-berbahayanya (seperti safeMirrors
+ *  di addDownload). URL non-http(s) dibiarkan: importStream menyimpan
+ *  item COMPLETED ber-URL `upload://` yang sah, dan addDownload hanya
+ *  pernah menerima http(s) — jadi skema lain di blob bukan URL unduhan.
+ *  Murni agar bisa di-unit-test. */
+internal fun sanitizeLoadedQueue(items: List<DownloadItem>): SanitizedLoadedQueue {
+    var dropped = 0
+    val kept = ArrayList<DownloadItem>(items.size)
+    for (item in items) {
+        val url = item.url.trim()
+        if ((url.startsWith("http://", ignoreCase = true) ||
+                url.startsWith("https://", ignoreCase = true)) &&
+            isBlockedLiteralHost(urlHostOf(url))
+        ) {
+            dropped++
+            continue
+        }
+        val safeMirrors = item.mirrors.filterNot { isBlockedLiteralHost(urlHostOf(it)) }
+        kept.add(if (safeMirrors.size == item.mirrors.size) item else item.copy(mirrors = safeMirrors))
+    }
+    return SanitizedLoadedQueue(kept, dropped)
 }
 
 /** Host yang tidak boleh dituju redirect/admission: gerbang literal
