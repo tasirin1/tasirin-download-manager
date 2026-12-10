@@ -437,7 +437,27 @@ RULES = [
         # sumber ini. Tak ada produsen hidup: tidak ada
         # `FileReader`/`FileWriter`/`uri.path` sebagai sumber path
         # di kode produksi (DUGAAN issue).
-        r"\b(?:FileInputStream|FileOutputStream|RandomAccessFile|FileReader|FileWriter|File|Paths\.get|Path\.of|Files\.(?:readAllBytes|readString|readAllLines|newInputStream|newOutputStream|newBufferedReader|newBufferedWriter|write|writeString|copy|lines|delete|deleteIfExists))\s*\([^;\n]*(?:parms\[|getParameter|getParameters\s*\(|getQueryParameter|queryParameters|queryParameterString|request\.query|session\.uri|uri\.path\b)",
+        # Oracle lewat Path.of/Paths.get (issue #2100): komentar
+        # #1941 di atas SUDAH benar untuk `Files.*` langsung,
+        # tetapi `Files.exists(Path.of(parms["f"]))` tetap
+        # menembak — `Path.of`/`Paths.get` sendiri tercantum
+        # sebagai sink, jadi pembungkus oracle-nya tak
+        # menyelamatkan. Penjaga lookbehind negatif di depan
+        # alternasi sink membebaskan sink yang LANGSUNG dibungkus
+        # oracle boolean `Files.*` (satu Path, hanya jawab
+        # ya/tidak, tak pernah membuka/membaca/menulis isi
+        # berkas): `exists`, `notExists`, `isDirectory`,
+        # `isRegularFile`, `isSymbolicLink`, `isReadable`,
+        # `isWritable`, `isExecutable`. Batas yang disengaja:
+        # metadata bernilai (`size`, `getLastModifiedTime`,
+        # dst.) TIDAK dibebaskan — bukan oracle boolean dan tak
+        # disebut issue, jadi tetap fail-closed. Residu yang
+        # diakui: spasi/baris baru antara nama oracle dan `(`
+        # (`Files.exists (Path.of...` atau terbungkus formatter)
+        # masih menembak karena lookbehind Python wajib
+        # lebar-tetap — gaya repo tak memakai spasi itu dan tak
+        # ada produsennya di app code.
+        r"(?<!Files\.exists\()(?<!Files\.notExists\()(?<!Files\.isDirectory\()(?<!Files\.isRegularFile\()(?<!Files\.isSymbolicLink\()(?<!Files\.isReadable\()(?<!Files\.isWritable\()(?<!Files\.isExecutable\()\b(?:FileInputStream|FileOutputStream|RandomAccessFile|FileReader|FileWriter|File|Paths\.get|Path\.of|Files\.(?:readAllBytes|readString|readAllLines|newInputStream|newOutputStream|newBufferedReader|newBufferedWriter|write|writeString|copy|lines|delete|deleteIfExists))\s*\([^;\n]*(?:parms\[|getParameter|getParameters\s*\(|getQueryParameter|queryParameters|queryParameterString|request\.query|session\.uri|uri\.path\b)",
         frozenset({"kotlin", "java"}),
         multiline=True,
     ),
@@ -2701,6 +2721,14 @@ def run_self_test() -> int:
             # total — kini WAJIB menembak. Baris 20-21 wajib bersih:
             # `FileReader` atas berkas tervalidasi (20) dan
             # `FileWriter` atas `File(cacheDir, ...)` (21).
+            # Oracle lewat Path.of/Paths.get (issue #2100): baris
+            # 22-25 wajib bersih — `Files.exists`/`isDirectory`/
+            # `notExists`/`isRegularFile` atas `Path.of`/`Paths.get`
+            # dari `parms[` adalah cek oracle, bukan buka berkas
+            # (dulu menembak lewat `Path.of`). Baris 26 wajib
+            # menembak: oracle + sink baca nyata di baris yang
+            # sama — penjaga hanya membebaskan sink di dalam
+            # oracle, bukan satu baris penuh.
             "class ExtPath {",
             "    fun a() = FileInputStream(parms[\"f\"])",
             "    fun b(session: IHTTPSession) = File(session.uri)",
@@ -2722,6 +2750,11 @@ def run_self_test() -> int:
             "    fun q(uri: Uri, url: String) = File(uri.path + url)",
             "    fun r(validated: File) = FileReader(validated)",
             "    fun s(cacheDir: File) = FileWriter(File(cacheDir, \"x\"))",
+            "    fun t() = Files.exists(Path.of(parms[\"f\"]))",
+            "    fun u() = Files.isDirectory(Paths.get(parms[\"f\"]))",
+            "    fun v() = Files.notExists(Path.of(parms[\"f\"]))",
+            "    fun w() = Files.isRegularFile(Path.of(parms[\"f\"]))",
+            "    fun x() = if (Files.exists(Path.of(parms[\"f\"]))) Files.readAllBytes(Path.of(parms[\"f\"])) else byteArrayOf()",
             "}",
         ],
         Path("sample_sql_query.kt"): [
@@ -4118,12 +4151,15 @@ def run_self_test() -> int:
     # (issue #1982): baris 17-19 wajib menembak (FileReader/
     # FileWriter dari parms[, File atas uri.path); baris 20-21
     # wajib bersih (FileReader/FileWriter atas path sah).
+    # Oracle lewat Path.of/Paths.get (issue #2100): baris 22-25
+    # wajib bersih (oracle atas Path.of/Paths.get dari parms[);
+    # baris 26 wajib menembak (sink baca nyata sebaris oracle).
     extpath_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "external_path_sink"
         and item["path"] == "sample_extpath.kt"
-    } == {2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 17, 18, 19}
+    } == {2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 17, 18, 19, 26}
     # Penanda maintenance (issue #1978): baris 1-5 sampel wajib
     # menembak (empat penanda + `//TODO` tanpa spasi); baris 6-8  # audit-ignore: maintenance_marker
     # wajib bersih (TLD `.xxx`, notasi escape `\xXX`, ekstensi
