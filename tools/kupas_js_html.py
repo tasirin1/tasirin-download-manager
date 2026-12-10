@@ -89,6 +89,30 @@ POLA_DEFINISI_FMTDATE = (
     r"|(?:const|let|var)\s+fmtDate\s*=|fmtDate\s*=[^=]"
 )
 
+# Definisi lewat subskrip kurung / defineProperty (issue #2153):
+# `window["fmtDate"] = …` dan
+# `Object.defineProperty(window, "fmtDate", …)` adalah definisi
+# yang sama berbahayanya dengan `window.fmtDate = …`, tetapi
+# kupasan membuang isi string — `"fmtDate"` di dalam kurung jadi
+# spasi — sehingga POLA_DEFINISI_FMTDATE di atas buta total
+# (probe: function + salah satu bentuk ini tetap hitung 1).
+# Pola ini dicari di teks MENTAH (bukan kupasan) lalu posisi
+# awal tiap kandidat diperiksa di teks kupasan: awal yang jatuh
+# di dalam string/komentar sudah jadi spasi di sana, jadi hanya
+# kandidat yang benar-benar di kode yang dihitung (lihat
+# hitung_definisi_fmt_date). `globalThis` sama dengan `window`
+# di browser, `Reflect.defineProperty` sama dengan
+# `Object.defineProperty` — keduanya ikut ditutup. Penjaga
+# `=(?!=)`: `window["fmtDate"] == x` adalah baca, bukan definisi.
+# Residu yang diakui: kunci lewat variabel (`window[k]` dengan
+# `k` memegang "fmtDate") dan escape unicode di dalam kunci
+# (`"fmt\u0044ate"`) tak terbaca — backstop CodeQL.
+_POLA_FMTDATE_SUBSKRIP_RE = re.compile(
+    r"(?:window|globalThis)\s*\[\s*['\"`]fmtDate['\"`]\s*\]\s*=(?!=)"
+    r"|(?:Object|Reflect)\.defineProperty\s*\(\s*"
+    r"(?:window|globalThis)\s*,\s*['\"`]fmtDate['\"`]"
+)
+
 
 def _kupas_js(teks, i, n, keluar, tutup=None):
     """Kupas satu wilayah kode JS mulai indeks i sampai akhir wilayah.
@@ -511,9 +535,20 @@ def hitung_definisi_fmt_date(teks):
     """Jumlah definisi fmtDate di kode asli saja (bukan string/komentar).
 
     Urutan penting: kupas dulu, baru normalkan escape, baru hitung —
-    escape di dalam string yang dikupas tak boleh jadi definisi."""
-    bersih = _normalkan_escape_unicode(kupas_js_html(teks))
-    return len(re.findall(POLA_DEFINISI_FMTDATE, bersih))
+    escape di dalam string yang dikupas tak boleh jadi definisi.
+    Bentuk kurung/defineProperty (issue #2153) dihitung terpisah
+    dari teks mentah dengan penjaga posisi-di-kode atas kupasan
+    (lihat _POLA_FMTDATE_SUBSKRIP_RE): kupasan mempertahankan
+    posisi 1:1, jadi awal kandidat yang jatuh di string/komentar
+    sudah berupa spasi dan dilewati."""
+    kupas = kupas_js_html(teks)
+    bersih = _normalkan_escape_unicode(kupas)
+    jumlah = len(re.findall(POLA_DEFINISI_FMTDATE, bersih))
+    for cocok in _POLA_FMTDATE_SUBSKRIP_RE.finditer(teks):
+        awal = cocok.start()
+        if awal < len(kupas) and kupas[awal] != " ":
+            jumlah += 1
+    return jumlah
 
 
 # Kasus self-test (issue #2047): (nama, cuplikan, hitungan harap).
@@ -619,6 +654,40 @@ KASUS_SELF_TEST = (
     ("pembagian sesudah akses anggota literal objek (issue #2096)",
      "<script>\nconst q = {a: 1}.a / 2;\n"
      "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    # Definisi kurung / defineProperty (issue #2153): bentuk-bentuk
+    # ini dulu buta total (function + salah satunya tetap hitung 1).
+    ("definisi kurung ganda + function (issue #2153)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "window[\"fmtDate\"] = ms => ms;\n</script>\n", 2),
+    ("definisi kurung tunggal + function (issue #2153)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "window['fmtDate'] = ms => ms;\n</script>\n", 2),
+    ("defineProperty + function (issue #2153)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.defineProperty(window, \"fmtDate\", {value: ms => ms});\n"
+     "</script>\n", 2),
+    ("globalThis kurung + function (issue #2153)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "globalThis[\"fmtDate\"] = ms => ms;\n</script>\n", 2),
+    ("definisi kurung saja (issue #2153)",
+     "<script>\nwindow[\"fmtDate\"] = ms => ms;\n</script>\n", 1),
+    ("banding kurung bukan definisi (issue #2153)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "if (window[\"fmtDate\"] == f) { x(); }\n</script>\n", 1),
+    ("kurung di dalam string tetap dikupas (issue #2153)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "const s = 'window[\"fmtDate\"] = 5';\n</script>\n", 1),
+    ("kurung di dalam komentar tetap dikupas (issue #2153)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "// window[\"fmtDate\"] = 5\n</script>\n", 1),
+    ("defineProperty nama lain bukan definisi (issue #2153)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.defineProperty(window, \"other\", {value: 1});\n"
+     "</script>\n", 1),
+    ("defineProperty di dalam string tetap dikupas (issue #2153)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "const s = 'Object.defineProperty(window, \"fmtDate\", {})';\n"
+     "</script>\n", 1),
 )
 
 
