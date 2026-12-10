@@ -137,6 +137,11 @@ class PredecessorRenameNoFollowTest {
         return stripNonCode(source(rel))
     }
 
+    private fun engineRaw(): String {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        return source(rel)
+    }
+
     private fun fileSaverStripped(): String {
         val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/FileSaver.kt"
         return stripNonCode(source(rel))
@@ -178,6 +183,34 @@ class PredecessorRenameNoFollowTest {
         assertEquals(
             "rollbackReplacement harus memulihkan cadangan lewat renameRegularFile (#2111)",
             1, countOccurrences(body, "fileSaver.renameRegularFile(pending.backup, target)")
+        )
+    }
+
+    @Test
+    fun `rollbackReplacement menjangkarkan hapus target ke shouldRestorePredecessor`() {
+        val body = bodyOf(engineStripped(), "fun rollbackReplacement(successorId:")
+        assertTrue(
+            "rollbackReplacement harus mencari penerus untuk jangkar ukuran (issue #2250)",
+            body.contains("_items.value.find { it.id == successorId }")
+        )
+        assertTrue(
+            "rollbackReplacement harus memeriksa kepemilikan path oleh item hidup lain (issue #2250)",
+            body.contains("it.id != pending.predecessor.id && it.id != successorId")
+        )
+        assertEquals(
+            "rollbackReplacement harus memakai shouldRestorePredecessor yang sama dengan rekonsiliasi #1620",
+            1, countOccurrences(body, "shouldRestorePredecessor(")
+        )
+        val anchorAt = body.indexOf("shouldRestorePredecessor(")
+        val deleteAt = body.indexOf("target.delete()")
+        assertTrue(
+            "jangkar harus berdiri sebelum target.delete()",
+            anchorAt >= 0 && deleteAt >= 0 && anchorAt < deleteAt
+        )
+        assertTrue(
+            "rollbackReplacement harus mencatat hapus yang dilewati karena target tampak berkas baru",
+            bodyOf(engineRaw(), "fun rollbackReplacement(successorId:")
+                .contains("REPLACE ROLLBACK: skip delete")
         )
     }
 

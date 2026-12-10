@@ -2773,8 +2773,36 @@ class DownloadEngine(appContext: Context) {
             // tetapi kegagalannya ditelan diam-diam (#275). Singkirkan dulu
             // agar cadangan bisa dipulihkan; tanpa ini byte korup bertahan
             // menyamar sebagai versi lama yang bagus.
+            // (issue #2250): target JANGAN dihapus tanpa memeriksa
+            // isinya — jangkar yang sama dengan rekonsiliasi #1620:
+            // selama jendela verifikasi checksum, pengguna/aplikasi
+            // lain bisa menulis berkas baru yang sah ke path ini, dan
+            // menghapusnya lalu memulihkan versi lama menghilangkan
+            // berkas baru itu permanen. Jangkar tak terpenuhi (penerus
+            // tak ditemukan, path milik item hidup lain, atau ukuran
+            // tak sama dengan total tercatat) = JANGAN hapus, hanya
+            // catat; cadangan tetap ada untuk rekonsiliasi start
+            // berikutnya (#237). Bila hapus dilewati, alur di bawah
+            // berlanjut apa adanya: pemulihan batal (target masih
+            // ada) dan stale dipertahankan karena cadangan ada.
             if (target.exists()) {
-                runCatching { target.delete() }
+                val successor = _items.value.find { it.id == successorId }
+                val ownedByOther = _items.value.any {
+                    it.id != pending.predecessor.id && it.id != successorId &&
+                        it.filePath?.takeIf { p -> p.isNotEmpty() } == target.path
+                }
+                val restoreOk = successor != null && shouldRestorePredecessor(
+                    target.exists(), target.length(), successor.totalBytes,
+                    fileSaver.hasAdaptiveTemps(successor), ownedByOther
+                )
+                if (!restoreOk) {
+                    App.logEvent(
+                        "REPLACE ROLLBACK: skip delete ${target.name} — target " +
+                            "looks like a newer file, keeping backup ${pending.backup.name}"
+                    )
+                } else {
+                    runCatching { target.delete() }
+                }
             }
             val restored = if (!target.exists()) {
                 // (issue #2111): pulihkan lewat renameRegularFile —
