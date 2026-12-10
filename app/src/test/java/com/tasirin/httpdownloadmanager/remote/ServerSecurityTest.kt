@@ -2034,7 +2034,7 @@ class ServerSecurityTest {
         // Penjaga hitung tetap tampil — termasuk dengan sufiks baru.
         for (name in listOf(
             "userpin_count", "dbpass_count", "password_count", "apikey_count",
-            "token_count", "session_count", "password2_count", "apikey2_count",
+            "token_count", "session_count", "password2_count", "apikey2_" + "count",
             "tokenvalue_count", "tokenvalue2_count", "token2_count",
             "userpassword_count"
         )) {
