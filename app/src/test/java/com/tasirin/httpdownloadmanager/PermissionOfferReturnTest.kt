@@ -1,0 +1,190 @@
+package com.tasirin.httpdownloadmanager
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Penjaga struktural tindak lanjut tombol OK pada dialog tawaran izin
+ * "All files access" saat Simpan (issue #2118).
+ *
+ * Latar: kedua dialog Simpan (cabang folder #1970, path utama #2013)
+ * hanya menandai baris Extra yang gagal karena izin lewat onCancel —
+ * tombol OK hanya membuka halaman sistem tanpa penandaan apa pun, dan
+ * onResume tak menandai ulang. Sesudah memberi izin lewat dialog
+ * Simpan, baris Extra itu tetap tak bertanda merah dan tetap tak
+ * tersimpan; satu-satunya sinyal adalah toast sementara "Some folders
+ * were not saved" yang tak menyebut baris mana. Perbaikan: OK pada
+ * kedua dialog menaikkan permissionOfferAccepted; onResume lalu
+ * menindaklanjutinya sekali jalan — izin kini ada berarti baris yang
+ * dulu gagal karena izin kini sah dan disimpan ulang otomatis (path
+ * utama + Extra + Galeri), izin tetap tak ada berarti baris ditandai
+ * + disebut seperti saat dialog dibatalkan. Pengecualian Galeri
+ * #2014 tetap berlaku karena penandaan ulang memakai
+ * planFolderSaveFeedback yang sama dengan Simpan.
+ *
+ * Activity tak bisa diuji JVM tanpa Robolectric, jadi wiring-nya
+ * dikunci di sini secara struktural (pola ExtraFolderAllFilesAccessTest).
+ */
+class PermissionOfferReturnTest {
+
+    private fun source(rel: String): String {
+        val found = SourceLocator.findSource(rel)
+        assertTrue("$rel tidak ditemukan", found != null)
+        return found!!.readText()
+    }
+
+    // Buang komentar blok (/** ... */) dan baris (// ...): KDoc di atas
+    // handler menyebut nama fungsi — itu bukan pemakaian kode.
+    private fun stripComments(src: String): String {
+        val noBlock = src.replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), "")
+        return noBlock.lines().joinToString("\n") { line ->
+            val idx = line.indexOf("//")
+            if (idx >= 0) line.substring(0, idx) else line
+        }
+    }
+
+    // Badan satu anggota: dari tanda tangannya sampai anggota
+    // berikutnya di indentasi yang sama (pola DialogListItemTest:
+    // contains di seluruh berkas terlalu longgar — mis.
+    // markCancelledPermissionRows sudah dipakai jalur batal).
+    private fun memberBody(src: String, signature: String): String {
+        val start = src.indexOf(signature)
+        assertTrue("anggota $signature tidak ditemukan", start >= 0)
+        val from = start + signature.length
+        val ends = listOf("\n    private ", "\n    override ", "\n    internal ", "\n    public ")
+            .map { src.indexOf(it, from) }
+            .filter { it >= 0 }
+        val end = ends.minOrNull()
+        return if (end != null) src.substring(start, end) else src.substring(start)
+    }
+
+    private fun settingsSource(): String =
+        stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"))
+
+    private fun countOccurrences(haystack: String, needle: String): Int =
+        haystack.split(needle).size - 1
+
+    @Test
+    fun `onResume menindaklanjuti tawaran izin Simpan`() {
+        val body = memberBody(settingsSource(), "override fun onResume()")
+        assertTrue(body.contains("handlePermissionOfferReturn()"))
+    }
+
+    @Test
+    fun `tombol OK dialog tawaran memanggil onConfirm hanya bila halaman sistem terbuka`() {
+        val src = settingsSource()
+        val body = memberBody(src, "private fun offerSystemAllFilesAccess(")
+        assertTrue(body.contains("Permissions.requestAllFilesAccess(this)"))
+        assertTrue(body.contains("onConfirm?.invoke()"))
+        // onConfirm hanya jalan bila halaman terbuka (bukan di cabang
+        // gagal-buka yang menampilkan toast): pemanggilan wajib berada
+        // di dalam cabang if yang sama dengan requestAllFilesAccess.
+        val requestIdx = body.indexOf("if (Permissions.requestAllFilesAccess(this))")
+        assertTrue(requestIdx >= 0)
+        val confirmIdx = body.indexOf("onConfirm?.invoke()")
+        assertTrue(confirmIdx > requestIdx)
+        // Urutan parameter dijaga (onConfirm sebelum onCancel) supaya
+        // trailing lambda di pemanggil lama tetap terikat ke onCancel.
+        val signature = src.substring(
+            src.indexOf("private fun offerSystemAllFilesAccess("),
+            src.indexOf(") {", src.indexOf("private fun offerSystemAllFilesAccess("))
+        )
+        assertTrue(signature.indexOf("onConfirm") >= 0)
+        assertTrue(signature.indexOf("onCancel") >= 0)
+        assertTrue(signature.indexOf("onConfirm") < signature.indexOf("onCancel"))
+    }
+
+    @Test
+    fun `kedua dialog Simpan menandai OK ditekan`() {
+        val src = settingsSource()
+        // Cabang folder (di saveSettings) dan path utama (di
+        // applyStoragePathRaw) masing-masing satu — tidak boleh ada
+        // dialog lain yang menaikkan bendera ini.
+        assertEquals(
+            1,
+            countOccurrences(
+                memberBody(src, "private suspend fun saveSettings"),
+                "onConfirm = { permissionOfferAccepted = true }"
+            )
+        )
+        assertEquals(
+            1,
+            countOccurrences(
+                memberBody(src, "private suspend fun applyStoragePathRaw"),
+                "onConfirm = { permissionOfferAccepted = true }"
+            )
+        )
+        assertEquals(
+            2,
+            countOccurrences(src, "permissionOfferAccepted = true")
+        )
+    }
+
+    @Test
+    fun `feedback tawaran izin disimpan untuk kedua dialog`() {
+        val body = memberBody(settingsSource(), "private suspend fun saveSettings")
+        // Dulu hanya bila path utama sudah menawar (mainOffered) —
+        // jalur OK cabang folder jadi tak punya apa pun untuk diolah
+        // di onResume. Kini disimpan bila ada tawaran izin, dari
+        // dialog mana pun tawaran itu datang.
+        assertTrue(body.contains("if (feedback.offerPermission) mainOfferFeedback = feedback"))
+        assertFalse(body.contains("if (mainOffered) mainOfferFeedback = feedback"))
+    }
+
+    @Test
+    fun `bendera OK direset di awal tiap Simpan`() {
+        val body = memberBody(settingsSource(), "private suspend fun saveSettings")
+        assertTrue(body.contains("permissionOfferAccepted = false"))
+    }
+
+    @Test
+    fun `kembali dengan izin menyimpan ulang, kembali tanpa izin menandai seperti batal`() {
+        val body = memberBody(settingsSource(), "private fun handlePermissionOfferReturn()")
+        assertTrue(body.contains("if (!permissionOfferAccepted) return"))
+        assertTrue(body.contains("val feedback = mainOfferFeedback ?: return"))
+        assertTrue(body.contains("hasFullStorageAccess()"))
+        assertTrue(body.contains("retryPendingFolderSaveAfterGrant()"))
+        assertTrue(body.contains("markCancelledPermissionRows(feedback)"))
+    }
+
+    @Test
+    fun `penanda tawaran dikonsumsi sekali jalan di onResume`() {
+        val body = memberBody(settingsSource(), "private fun handlePermissionOfferReturn()")
+        // Dua kali masing-masing (cabang feedback tak-berizin + jalur
+        // utama): bila dibiarkan, onResume berikut bisa menyimpan-ulang
+        // nilai kolom yang sudah diedit pengguna tanpa Simpan.
+        assertEquals(2, countOccurrences(body, "permissionOfferAccepted = false"))
+        assertEquals(2, countOccurrences(body, "mainOfferFeedback = null"))
+    }
+
+    @Test
+    fun `simpan ulang membaca nilai kolom kini dan memakai izin penuh`() {
+        val body = memberBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant()")
+        assertTrue(body.contains("folderInputValues(R.id.extra_folders_container)"))
+        assertTrue(body.contains("folderInputValues(R.id.gallery_folders_container)"))
+        assertTrue(body.contains("normalizeFolderPaths("))
+        assertTrue(body.contains("hasFullStorageAccess()"))
+        assertTrue(body.contains("StoragePrefs.setExtraFolders("))
+        assertTrue(body.contains("StoragePrefs.setGalleryFolders("))
+    }
+
+    @Test
+    fun `simpan ulang ikut mencoba path utama dan menegakkan sukses penuh`() {
+        val body = memberBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant()")
+        assertTrue(body.contains("applyStoragePathRaw("))
+        assertTrue(body.contains("R.string.settings_saved"))
+    }
+
+    @Test
+    fun `simpan ulang menandai baris yang tetap gagal lewat penilai yang sama`() {
+        val body = memberBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant()")
+        // Penilai yang sama dengan Simpan (planFolderSaveFeedback) —
+        // inilah yang menjaga pengecualian Galeri #2014: Galeri selalu
+        // ditandai langsung, bukan ditahan menunggu izin.
+        assertTrue(body.contains("planFolderSaveFeedback("))
+        assertTrue(body.contains("markInvalidFolderRow("))
+        assertTrue(body.contains("clearInvalidFolderRowErrors("))
+    }
+}
