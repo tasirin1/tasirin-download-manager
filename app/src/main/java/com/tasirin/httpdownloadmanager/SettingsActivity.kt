@@ -188,6 +188,13 @@ class SettingsActivity : AppCompatActivity() {
     private var restoredExtraFolders: List<String>? = null
     private var restoredGalleryFolders: List<String>? = null
 
+    // Jumlah baris folder saat onSaveInstanceState (issue #2179):
+    // folderInputValues membuang baris kosong, jadi hitungan inilah
+    // yang membuat baris kosong bisa dibuat ulang saat pulih. -1 =
+    // tak ada bundle / bundle lama tanpa kunci ini (jangan tambah).
+    private var restoredExtraFolderCount: Int = -1
+    private var restoredGalleryFolderCount: Int = -1
+
     // Posisi baris Extra yang sedang menunggu hasil pemilih folder,
     // dipulihkan dari bundle keadaan (issue #1932): EditText tak bisa
     // disimpan ke bundle, jadi yang disimpan adalah peringkatnya di
@@ -268,6 +275,10 @@ class SettingsActivity : AppCompatActivity() {
             savedInstanceState?.getStringArrayList(STATE_EXTRA_FOLDERS)
         restoredGalleryFolders =
             savedInstanceState?.getStringArrayList(STATE_GALLERY_FOLDERS)
+        restoredExtraFolderCount =
+            savedInstanceState?.getInt(STATE_EXTRA_FOLDER_COUNT, -1) ?: -1
+        restoredGalleryFolderCount =
+            savedInstanceState?.getInt(STATE_GALLERY_FOLDER_COUNT, -1) ?: -1
         restoredPendingExtraFolderIndex =
             savedInstanceState?.getInt(STATE_PENDING_EXTRA_FOLDER_INDEX, -1) ?: -1
         restoredPendingExtraFolderEmpty =
@@ -313,6 +324,13 @@ class SettingsActivity : AppCompatActivity() {
         val galleryBox = findViewById<LinearLayout>(R.id.gallery_folders_container)
         (restoredGalleryFolders ?: StoragePrefs.getGalleryFolders(this))
             .forEach { addGalleryFolderRow(galleryBox, it) }
+        // #2179: buat ulang baris Galeri kosong yang hilang dari
+        // STATE_GALLERY_FOLDERS (folderInputValues membuang yang
+        // kosong) — jumlahnya dari STATE_GALLERY_FOLDER_COUNT.
+        repeat(emptyRowsToRestore(restoredGalleryFolderCount, galleryBox.childCount)) {
+            addGalleryFolderRow(galleryBox, "")
+        }
+        restoredGalleryFolderCount = -1
         findViewById<Button>(R.id.btn_add_gallery_folder).setOnClickListener {
             addGalleryFolderRow(galleryBox, "")
         }
@@ -1359,6 +1377,17 @@ class SettingsActivity : AppCompatActivity() {
             STATE_GALLERY_FOLDERS,
             ArrayList(folderInputValues(R.id.gallery_folders_container))
         )
+        // #2179: simpan JUMLAH baris, bukan hanya nilai tak-kosong —
+        // folderInputValues membuang baris kosong, jadi tanpa hitungan
+        // ini baris kosong (belum diisi) lenyap saat rotasi.
+        outState.putInt(
+            STATE_EXTRA_FOLDER_COUNT,
+            findViewById<LinearLayout>(R.id.extra_folders_container).childCount
+        )
+        outState.putInt(
+            STATE_GALLERY_FOLDER_COUNT,
+            findViewById<LinearLayout>(R.id.gallery_folders_container).childCount
+        )
         // Baris yang sedang menunggu pemilih folder (issue #1932):
         // simpan peringkatnya di antara nilai tersimpan, bukan
         // EditText-nya — EditText mati bersama activity lama. Baris
@@ -2120,6 +2149,16 @@ class SettingsActivity : AppCompatActivity() {
             restoredPendingExtraFolderIndex = -1
             restoredPendingExtraFolderEmpty = false
         }
+        // #2179: buat ulang baris Extra kosong yang hilang dari
+        // STATE_EXTRA_FOLDERS (folderInputValues membuang yang kosong)
+        // — jumlahnya dari STATE_EXTRA_FOLDER_COUNT. Baris penunggu
+        // kosong #1932 di atas sudah masuk childCount, jadi hanya
+        // kekurangannya yang ditambah, di akhir (baris kosong tak
+        // punya nilai yang urutannya perlu dijaga).
+        repeat(emptyRowsToRestore(restoredExtraFolderCount, box.childCount)) {
+            addExtraFolderRow(box, "")
+        }
+        restoredExtraFolderCount = -1
         findViewById<Button>(R.id.btn_add_folder).setOnClickListener {
             addExtraFolderRow(box, "")
         }
@@ -3511,6 +3550,8 @@ class SettingsActivity : AppCompatActivity() {
     companion object {
         private const val STATE_EXTRA_FOLDERS = "state_extra_folders"
         private const val STATE_GALLERY_FOLDERS = "state_gallery_folders"
+        private const val STATE_EXTRA_FOLDER_COUNT = "state_extra_folder_count"
+        private const val STATE_GALLERY_FOLDER_COUNT = "state_gallery_folder_count"
         private const val STATE_PENDING_EXTRA_FOLDER_INDEX = "state_pending_extra_folder_index"
         private const val STATE_PENDING_EXTRA_FOLDER_EMPTY = "state_pending_extra_folder_empty"
         // Panjang minimum PIN: satu sumber kebenaran di StoragePrefs
@@ -3534,3 +3575,14 @@ internal fun pendingExtraFolderRank(values: List<String>, pendingIndex: Int): In
     for (i in 0 until pendingIndex) if (values[i].isNotEmpty()) rank++
     return rank
 }
+
+/**
+ * Jumlah baris kosong yang harus dibuat ulang saat pemulihan keadaan
+ * (issue #2179): jumlah tersimpan dikurangi baris yang sudah ada
+ * (nilai tak-kosong yang dipulihkan + baris penunggu kosong #1932
+ * bila ada). Tak pernah negatif: hitungan tersimpan yang lebih kecil
+ * dari baris yang sudah ada (bundle lama / hitungan basi) berarti
+ * tak ada yang perlu ditambah, bukan baris dihapus.
+ */
+internal fun emptyRowsToRestore(savedCount: Int, currentRows: Int): Int =
+    (savedCount - currentRows).coerceAtLeast(0)
