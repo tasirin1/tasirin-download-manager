@@ -241,10 +241,10 @@ RULES = [
     # bersufiks tak-dikenal (`c = a + suffix` — barisnya sendiri
     # sudah tertuduh fail-closed #2123, tetapi `c` tak tercatat
     # sebagai pemegang awalan) dan turunan bersumber
-    # tak-dikenal; begitu pula `StringBuffer`, `buildString`
-    # Kotlin, dan format `{}` / `%d` Python; gabungan
-    # label/pesan biasa atas awalan yang sama ikut tertuduh
-    # (harga fail-closed — tekan dengan
+    # tak-dikenal; begitu pula `StringBuffer`,
+    # `StringBuilder().apply { append(…) }`, dan format `{}` /
+    # `%d` Python; gabungan label/pesan biasa atas awalan yang
+    # sama ikut tertuduh (harga fail-closed — tekan dengan
     # `audit-ignore: secret_split_literal` bila terbukti aman).
     Rule(
         "secret_split_literal",
@@ -3331,6 +3331,21 @@ _BUILDER_APA_SAJA_RE = re.compile(r"(?:new[ \t]+)?(StringBuilder)[ \t]*\(")
 # Pemanggilan `.append(` / `.format(` (spasi/tab diizinkan).
 _APPEND_RE = re.compile(r"\.[ \t]*append[ \t]*\(")
 _FORMAT_RE = re.compile(r"\.[ \t]*format[ \t]*\(")
+# `buildString` Kotlin (issue #2183): `val x = buildString {
+# append("ghp_"); append("AAA…") }` merakit secret yang sama
+# dengan StringBuilder, tetapi lintasan lama hanya mengenal
+# konstruksi StringBuilder — idiom ini hidup di 6 situs
+# produksi repo ini (LogActivity, MediaStream, CrashLog,
+# SocialMediaExtractor, MainActivity x2) yang merakit header
+# log/nama berkas/body JSON, bukan secret.
+_BUILDSTRING_RE = re.compile(r"(?<![A-Za-z0-9_])buildString\b")
+# Pemanggilan `.append(`/`.appendLine(` (spasi/tab diizinkan).
+_APPEND_APA_SAJA_RE = re.compile(r"\.[ \t]*append(?:Line)?[ \t]*\(")
+# Pemanggilan telanjang `append(`/`appendLine(` di dalam lambda
+# buildString (penerimanya StringBuilder implisit): bukan
+# didahului `.`/huruf/angka/`_` — `xappend(`/`.append(` tak
+# termasuk.
+_BARE_APPEND_RE = re.compile(r"(?<![A-Za-z0-9_.])append(?:Line)?[ \t]*\(")
 # Bentuk statis `String.format(` / `java.lang.String.format(`.
 _STRING_FORMAT_RE = re.compile(
     r"(?<![A-Za-z0-9_.])(?:java\.lang\.)?String[ \t]*\.[ \t]*format[ \t]*\("
@@ -4312,6 +4327,215 @@ def _temuan_split_builder(
     return temuan
 
 
+def _akhir_blok_buildstring(teks_terblanko: str, pos_buka: int) -> int | None:
+    """Indeks sesudah `}` penyeimbang `{` di [pos_buka], atau
+    None bila tak berimbang dalam 20000 karakter. Berjalan atas
+    teks terblanko agar `{`/`}` di dalam string/komentar tak
+    mengacaukan pasangan kurawal."""
+    dalam = 0
+    i = pos_buka
+    batas = min(len(teks_terblanko), pos_buka + 20000)
+    while i < batas:
+        c = teks_terblanko[i]
+        if c == "{":
+            dalam += 1
+        elif c == "}":
+            dalam -= 1
+            if dalam == 0:
+                return i + 1
+        i += 1
+    return None
+
+
+def _append_milik_builder(
+    teks_terblanko: str, titik: int, paren_diterima: set[int]
+) -> bool:
+    """Apakah `.append(`/`.appendLine(` yang titiknya di [titik]
+    milik penerima buildString: `this.` atau berantai atas
+    pemanggilan append yang sudah diterima (kurung tutupnya
+    menutup pemanggilan itu). Penerima lain (`sb.append`,
+    `foo().append`) bukan milik builder dan mengembalikan False."""
+    j = titik
+    while j > 0 and teks_terblanko[j - 1] in " \t\r\n":
+        j -= 1
+    if j <= 0:
+        return False
+    if teks_terblanko[j - 1] == ")":
+        dalam = 0
+        k = j - 1
+        batas = max(0, k - 2000)
+        while k >= batas:
+            c = teks_terblanko[k]
+            if c == ")":
+                dalam += 1
+            elif c == "(":
+                dalam -= 1
+                if dalam == 0:
+                    return k in paren_diterima
+            k -= 1
+        return False
+    if teks_terblanko[j - 1].isalnum() or teks_terblanko[j - 1] == "_":
+        m = j
+        while m > 0 and (
+            teks_terblanko[m - 1].isalnum() or teks_terblanko[m - 1] == "_"
+        ):
+            m -= 1
+        return teks_terblanko[m:j] == "this"
+    return False
+
+
+def _temuan_split_buildstring(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_utuh: str,
+    teks_terblanko: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+) -> list[dict[str, object]]:
+    """Temuan secret_split_literal atas rakit lewat `buildString`
+    (issue #2183, residu #2147).
+
+    `buildString { append("ghp_"); append("AAA…") }` merakit
+    secret yang sama dengan StringBuilder, tetapi lintasan lama
+    hanya mengenal konstruksi StringBuilder. Lintasan ini
+    mencatat tiap blok `buildString { ... }` (argumen kapasitas
+    `buildString(64)` ikut dilewati), lalu mengikuti
+    `append(`/`appendLine(`-nya dalam urutan tekstual —
+    telanjang (penerima implisit), `this.`, atau berantai atas
+    append yang diterima (`append("a").append("b")`); append
+    atas penerima lain (`sb.append`, `foo().append`) bukan
+    milik builder. Penilaian argumen memakai _nilai_sufiks /
+    _argumen_membawa_awalan (ambang 10 dan fail-closed yang
+    sama dengan jalur `+`); append pertama yang membawa awalan
+    mengubah blok jadi pemegang awalan. `appendLine` menutup
+    baris dengan `\\n`, jadi ia memutus rantai sesudah
+    menyumbang argumennya: prefix dari `appendLine` tak
+    tersambung ke lanjutan, dan lanjutan sesudah `appendLine`
+    memulai run baru tanpa awalan. Satu temuan per blok,
+    dipetakan ke baris append/appendLine yang melengkapi
+    ambang, dengan suppression dan dedupe yang sama. Residu:
+    `StringBuilder().apply { append(…) }` tak dilacak
+    (konstruksinya bukan `buildString`, walau penerimanya
+    sama).
+    """
+    temuan: list[dict[str, object]] = []
+    tetapan = _peta_tetapan(teks_utuh, teks_terblanko)
+    blok: list[tuple[int, int]] = []
+    for bangun in _BUILDSTRING_RE.finditer(teks_utuh):
+        awal = bangun.start()
+        if teks_terblanko[awal] == " " and teks_utuh[awal] != " ":
+            continue
+        pos = bangun.end()
+        while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+            pos += 1
+        if pos < len(teks_utuh) and teks_utuh[pos] == "(":
+            rentang = _pisah_argumen(teks_terblanko, pos)
+            if not rentang:
+                continue
+            pos = rentang[-1][1] + 1
+            while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+                pos += 1
+        if pos >= len(teks_utuh) or teks_utuh[pos] != "{":
+            continue
+        akhir = _akhir_blok_buildstring(teks_terblanko, pos)
+        if akhir is None:
+            continue
+        blok.append((pos, akhir))
+    if not blok:
+        return temuan
+    # (offset, pos_arg, is_line, terbuka, jenis) — terbuka =
+    # posisi `(` pemanggilan, dipakai penelusuran rantai.
+    mentah: list[tuple[int, int, bool, int, str]] = []
+    for cocok in _BARE_APPEND_RE.finditer(teks_utuh):
+        if teks_terblanko[cocok.start()] == " " and teks_utuh[cocok.start()] != " ":
+            continue
+        mentah.append(
+            (
+                cocok.start(),
+                cocok.end(),
+                "Line" in cocok.group(0),
+                cocok.end() - 1,
+                "bare",
+            )
+        )
+    for cocok in _APPEND_APA_SAJA_RE.finditer(teks_utuh):
+        if teks_terblanko[cocok.start()] == " " and teks_utuh[cocok.start()] != " ":
+            continue
+        mentah.append(
+            (
+                cocok.start(),
+                cocok.end(),
+                "Line" in cocok.group(0),
+                cocok.end() - 1,
+                "dotted",
+            )
+        )
+    mentah.sort(key=lambda kejadian: kejadian[0])
+    for awal_blok, akhir_blok in blok:
+        paren_diterima: set[int] = set()
+        punya_awalan = False
+        total = 0
+        sudah_tembak = False
+        for offset, pos_arg, is_line, terbuka, jenis in mentah:
+            if offset <= awal_blok or offset >= akhir_blok:
+                continue
+            # Hanya blok terdalam yang memuat kejadian ini yang
+            # menilainya (buildString bersarang: tiap blok
+            # pembangunnya sendiri).
+            terdalam = True
+            for awal_lain, akhir_lain in blok:
+                if awal_lain > awal_blok and awal_lain < offset < akhir_lain:
+                    terdalam = False
+                    break
+            if not terdalam:
+                continue
+            if jenis == "dotted" and not _append_milik_builder(
+                teks_terblanko, offset, paren_diterima
+            ):
+                continue
+            paren_diterima.add(terbuka)
+            if sudah_tembak:
+                continue
+            if not punya_awalan:
+                membawa, lanjutan = _argumen_membawa_awalan(
+                    teks_utuh, teks_terblanko, pos_arg, tetapan
+                )
+                if membawa:
+                    punya_awalan = True
+                    total = lanjutan
+                    if total >= 10:
+                        _tambah_temuan_split(
+                            relative_path, relative_posix, lines, teks_utuh, rule, seen,
+                            temuan, offset,
+                        )
+                        sudah_tembak = True
+            else:
+                total_arg, tak_dikenal = _nilai_sufiks(
+                    teks_utuh, teks_terblanko, pos_arg, tetapan, offset
+                )
+                if tak_dikenal:
+                    _tambah_temuan_split(
+                        relative_path, relative_posix, lines, teks_utuh, rule, seen,
+                        temuan, offset,
+                    )
+                    sudah_tembak = True
+                else:
+                    total += total_arg
+                    if total >= 10:
+                        _tambah_temuan_split(
+                            relative_path, relative_posix, lines, teks_utuh, rule, seen,
+                            temuan, offset,
+                        )
+                        sudah_tembak = True
+            if is_line and not sudah_tembak:
+                # `appendLine` menutup baris dengan `\n`: rakitan
+                # sesudahnya tak lagi bersambung dengan awalan.
+                punya_awalan = False
+                total = 0
+    return temuan
+
+
 def _hitung_placeholder_format(isi: str) -> int:
     """Jumlah placeholder `%s` / `%1$s` di [isi] — `%%` adalah
     persen literal dan dilewati berpasangan, jadi `"%%s"` bukan
@@ -4533,11 +4757,14 @@ def _temuan_split_literal(
     "AAA…"` dan `x = a + b` dengan `b` memegang literal >=10
     ikut menembak; `x = a + suffix` (pengenal tak-dikenal,
     issue #2123) kini ikut dicurigai fail-closed — lihat dok
-    fungsi itu. Rakit di luar rantai `+` ditutup tiga lintasan
-    berikutnya (issue #2147): `+=` (_temuan_split_plus_assign),
-    StringBuilder (_temuan_split_builder — termasuk append
-    berantai lintas baris), dan `.format` / `String.format`
-    (_temuan_split_format) — ketiganya memakai ambang 10 dan
+    fungsi itu. Rakit di luar rantai `+` ditutup empat lintasan
+    berikutnya (issue #2147, #2183): `+=`
+    (_temuan_split_plus_assign), StringBuilder
+    (_temuan_split_builder — termasuk append berantai lintas
+    baris), `.format` / `String.format`
+    (_temuan_split_format), dan `buildString` Kotlin
+    (_temuan_split_buildstring — termasuk `appendLine` dengan
+    model putus-baris `\n`) — keempatnya memakai ambang 10 dan
     fail-closed yang sama lewat _nilai_sufiks. Suppression dan
     dedupe mengikuti lintasan lain (temuan dipetakan ke baris
     literal pertama / baris pemakaian variabel / baris `+=` /
@@ -4583,6 +4810,12 @@ def _temuan_split_literal(
     )
     temuan.extend(
         _temuan_split_format(
+            relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
+            rule, seen,
+        )
+    )
+    temuan.extend(
+        _temuan_split_buildstring(
             relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
             rule, seen,
         )
@@ -7634,6 +7867,106 @@ def run_self_test() -> int:
                 'val c12 = a12 + b12',
                 'val x12 = c12 + "' + "A" * 36 + '"',
             ],
+            "extra_split_2183.txt": [
+                # Rakit lewat buildString (issue #2183): baris 1
+                # (pemicu issue 2147g, sebaris), 4 (multi-baris,
+                # di baris append yang melengkapi ambang), 16
+                # (sufiks tak-dikenal, fail-closed #2123), dan 20
+                # (lanjutan appendLine sesudah prefix append)
+                # wajib menembak secret_split_literal; baris 8
+                # (lanjutan pendek), 12 (tanpa awalan), 24
+                # (prefix appendLine diputus `\\n`), dan 29
+                # (5, putus, 5 — tak ada run 10) wajib bersih.
+                'x1 = buildString { append("ghp_"); append("' + "A" * 36 + '") }',
+                'x2 = buildString {',
+                '    append("ghp_")',
+                '    append("AAAAAAAAAAAAAAAAAAAA")',
+                '}',
+                'x3 = buildString {',
+                '    append("ghp_")',
+                '    append("abc")',
+                '}',
+                'x4 = buildString {',
+                '    append("label-")',
+                '    append("' + "A" * 36 + '")',
+                '}',
+                'x5 = buildString {',
+                '    append("ghp_")',
+                '    append(suffix)',
+                '}',
+                'x6 = buildString {',
+                '    append("ghp_")',
+                '    appendLine("' + "A" * 36 + '")',
+                '}',
+                'x7 = buildString {',
+                '    appendLine("ghp_")',
+                '    append("' + "A" * 36 + '")',
+                '}',
+                'x8 = buildString {',
+                '    append("ghp_")',
+                '    appendLine("AAAAA")',
+                '    append("AAAAA")',
+                '}',
+            ],
+            "extra_split_2183.kt": [
+                # Bentuk yang sama di Kotlin (issue #2183):
+                # baris 1, 4, 16, 21, 27 wajib menembak
+                # secret_split_literal; baris 23-24 (komentar /
+                # string mentah), 38-45 (situs hidup gaya
+                # MainActivity/LogActivity), dan 46-50 (append
+                # atas StringBuilder lain di dalam blok) wajib
+                # bersih; semua baris lain wajib bersih.
+                'val x1 = buildString { append("ghp_"); append("' + "A" * 36 + '") }',
+                'val x2 = buildString {',
+                '    append("ghp_")',
+                '    append("AAAAAAAAAAAAAAAAAAAA")',
+                '}',
+                'val x3 = buildString {',
+                '    append("ghp_")',
+                '    append("abc")',
+                '}',
+                'val x4 = buildString {',
+                '    append("label-")',
+                '    append("' + "A" * 36 + '")',
+                '}',
+                'val x5 = buildString {',
+                '    append("ghp_")',
+                '    append(suffix)',
+                '}',
+                'val x6 = buildString {',
+                '    append("ghp_")',
+                '    append("AAAAA")',
+                '    append("AAAAA")',
+                '}',
+                '// val x7 = buildString { append("ghp_"); append("' + "A" * 36 + '") }',
+                'val s = """buildString { append("ghp_"); append("' + "A" * 36 + '") }"""',
+                'val x8 = buildString {',
+                '    append("ghp_")',
+                '    appendLine("' + "A" * 36 + '")',
+                '}',
+                'val x9 = buildString {',
+                '    appendLine("ghp_")',
+                '    append("' + "A" * 36 + '")',
+                '}',
+                'val x10 = buildString {',
+                '    append("ghp_")',
+                '    appendLine("AAAAA")',
+                '    append("AAAAA")',
+                '}',
+                'val x11 = buildString {',
+                '    if (cookies.isNotBlank()) append("Cookie: ").append(cookies)',
+                '    append("Referer: ").append(watch)',
+                '}',
+                'val x12 = buildString {',
+                '    appendLine("=== Tasirin Download Manager - Log Server ===")',
+                '    appendLine("Time: $now")',
+                '}',
+                'val x13 = buildString {',
+                '    val sb = StringBuilder()',
+                '    sb.append("ghp_")',
+                '    append("' + "A" * 36 + '")',
+                '}',
+            ],
             "extra.xml": [
                 '<application android:allowBackup="true">',
                 '<base-config cleartextTrafficPermitted="true"/>',
@@ -8471,6 +8804,21 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2182.kt"
     } == {3, 6, 7, 11, 20, 26, 30, 36, 41}
+    # Rakit lewat buildString (issue #2183): baris 1, 4, 16, 20
+    # extra_split_2183.txt wajib menembak secret_split_literal;
+    # baris lain wajib bersih. Bentuk yang sama di Kotlin
+    # (extra_split_2183.kt): baris 1, 4, 16, 21, 27 wajib
+    # menembak; semua baris lain wajib bersih.
+    split_2183_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2183.txt"
+    } == {1, 4, 16, 20}
+    split_2183_kt_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2183.kt"
+    } == {1, 4, 16, 21, 27}
     # Ke-13 aturan yang sebelumnya tanpa sampel (#427) wajib menembak,
     # ditambah 3 aturan rahasia baru (#847).
     extra_rules_hit = {
@@ -8699,9 +9047,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not split_2182_hit or not split_2182_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
