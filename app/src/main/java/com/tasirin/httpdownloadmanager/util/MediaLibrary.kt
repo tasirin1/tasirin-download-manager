@@ -616,6 +616,59 @@ object MediaLibrary {
         return false
     }
 
+    // Root pindai untuk cek `.nomedia` satu baris MediaStore (issue
+    // #2251): `hasNomediaAncestor` butuh root tempat pendakian
+    // berhenti. Jalur primer (termasuk alias /sdcard, /mnt/sdcard,
+    // /storage/emulated/legacy) kanoniknya jatuh di bawah root galeri,
+    // jadi rootnya = root galeri; jalur volume lain
+    // (/storage/<id-volume>/..., /mnt/media_rw/<id>/...) rootnya =
+    // dua segmen pertama path itu. Murni, bisa diuji.
+    internal fun scanRootCanonFor(
+        filePath: String,
+        galleryRoot: String,
+        galleryRootCanon: String
+    ): String {
+        if (filePath.equals(galleryRoot, ignoreCase = true)) return galleryRootCanon
+        for (alias in PRIMARY_STORAGE_ALIASES) {
+            if (filePath.length > alias.length &&
+                filePath.regionMatches(0, alias, 0, alias.length, ignoreCase = true) &&
+                filePath[alias.length] == '/'
+            ) return galleryRootCanon
+        }
+        val parts = filePath.trim('/').split('/')
+        if (parts.size >= 2) return "/" + parts[0] + "/" + parts[1]
+        return galleryRootCanon
+    }
+
+    // Vonis `.nomedia` untuk satu baris MediaStore (issue #2251):
+    // blok 4 — sumber utama galeri — dulu satu-satunya blok pindai
+    // yang tak memeriksa `.nomedia` (#2237), sehingga baris basi di
+    // bawah folder ber-.nomedia tetap tampil sampai MediaStore
+    // me-rescan (umum di Android 6 saat berkas dicolok via USB/PC).
+    // Kasus DATA absolut: folder induk berkas, root pindai = root
+    // volume path itu (primer atau volume lain). Kasus DATA null
+    // (Android 11+): folder = root primer + RELATIVE_PATH — hanya
+    // bila volumenya primer; baris volume non-primer tanpa DATA tak
+    // bisa dipetakan ke path filesystem, jadi tak divonis (residu).
+    // Murni kecuali stat filesystem lewat `hasNomediaAncestor`.
+    internal fun isMediaStoreRowNomediaHidden(
+        filePath: String?,
+        relativePath: String?,
+        volumeName: String?,
+        galleryRoot: String,
+        galleryRootCanon: String
+    ): Boolean {
+        if (!filePath.isNullOrBlank()) {
+            val dir = File(filePath).parentFile ?: File(filePath)
+            return hasNomediaAncestor(
+                dir, scanRootCanonFor(filePath, galleryRoot, galleryRootCanon)
+            )
+        }
+        if (volumeName != null && volumeName != "external_primary") return false
+        val rel = relativePath?.trim('/')?.trimEnd('/').orEmpty()
+        return hasNomediaAncestor(File(galleryRoot, rel), galleryRootCanon)
+    }
+
     // internal (bukan private) agar uji galeri menyusun jalur produksi
     // yang sama persis, bukan wrapper khusus uji (issue #684).
     internal fun allowedFoldersFor(selectedFolders: List<String>, externalRoot: String): List<AllowedFolder> =
@@ -1004,6 +1057,10 @@ object MediaLibrary {
         //    (query loop & retainAll memanggil filter per-entry; galeri bisa
         //    berisi ribuan video, jadi hindari alokasi string berulang).
         val galleryRoot = externalRootPath()
+        // Kanonik root galeri (issue #2251): `hasNomediaAncestor`
+        // butuh root kanonikal — pola yang sama dengan blok 4b/5/6.
+        val galleryRootCanon = runCatching { File(galleryRoot).canonicalPath }.getOrNull()
+            ?: galleryRoot
         val folderFilterActive = selectedFolders.isNotEmpty()
         val allowedFolders = if (folderFilterActive) {
             allowedFoldersFor(selectedFolders, galleryRoot)
@@ -1018,6 +1075,12 @@ object MediaLibrary {
         // galeri kosong padahal walk filesystem bisa menemukan
         // berkasnya.
         var mediaStoreAccepted = 0
+        // Cache vonis `.nomedia` per folder induk (issue #2251): satu
+        // folder bisa memuat ratusan baris MediaStore — tanpa cache,
+        // tiap baris membayar stat `.nomedia` di tiap leluhur sampai
+        // root. Kunci = path induk mentah (alias boleh dobel entri;
+        // hanya boros stat, bukan salah vonis).
+        val nomediaDirVerdicts = mutableMapOf<String, Boolean>()
         // Penanda kegagalan scan (issue #1400): kueri MediaStore yang
         // melempar atau walk fallback yang gagal membuat hasil bisa
         // "kosong karena gagal", bukan kosong beneran — hasil seperti
@@ -1128,6 +1191,23 @@ object MediaLibrary {
                     // keterbacaan di bawah.
                     if (++mediaStoreExamined > MAX_SCAN_EXAMINED_ROWS) break
                     if (!isMediaEntryReadable(filePath, uri)) continue
+                    // (issue #2251): baris MediaStore basi di bawah
+                    // folder ber-.nomedia — MediaStore baru memfilter
+                    // .nomedia saat rescan, jadi barisnya bertahan
+                    // sampai rescan. Cek di sini, sesudah keterbacaan
+                    // (stat termurah dulu) dan sebelum baris diterima:
+                    // baris tersembunyi tak menaikkan mediaStoreAccepted,
+                    // jadi fallback 4b (yang juga menghormati .nomedia)
+                    // tetap bisa jalan bila semua baris tersembunyi.
+                    val nomediaKey = filePath?.let {
+                        File(it).parentFile?.path ?: it
+                    } ?: "rel:${volumeName ?: "external_primary"}:${relativePath?.trim('/') ?: ""}"
+                    val nomediaHidden = nomediaDirVerdicts.getOrPut(nomediaKey) {
+                        isMediaStoreRowNomediaHidden(
+                            filePath, relativePath, volumeName, galleryRoot, galleryRootCanon
+                        )
+                    }
+                    if (nomediaHidden) continue
                     mediaStoreAccepted++
                     list.add(
                         MediaEntry(

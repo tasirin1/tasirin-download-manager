@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.util
 
 import com.tasirin.httpdownloadmanager.SourceLocator
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -88,6 +89,96 @@ class MediaLibraryNomediaTest {
         assertTrue(src.contains("if (!hasNomediaAncestor(dir, rootCanon))"))
         // Blok 2 (SAF tree): pangkas dari daftar anak yang dibaca.
         assertTrue(src.contains("it.name == \".nomedia\""))
+    }
+
+    @Test
+    fun `baris MediaStore di bawah nomedia tersembunyi (issue 2251)`() {
+        val root = temp.newFolder("root")
+        val hidden = File(root, "hidden").apply { mkdir() }
+        File(hidden, ".nomedia").createNewFile()
+        val video = File(hidden, "v.mp4").apply { createNewFile() }
+        assertTrue(
+            MediaLibrary.isMediaStoreRowNomediaHidden(
+                video.absolutePath, null, null, root.absolutePath, rootCanon(root)
+            )
+        )
+        // .nomedia di leluhur, bukan hanya folder langsung.
+        val deep = File(hidden, "sub").apply { mkdir() }
+        val deepVideo = File(deep, "v.mp4").apply { createNewFile() }
+        assertTrue(
+            MediaLibrary.isMediaStoreRowNomediaHidden(
+                deepVideo.absolutePath, null, null, root.absolutePath, rootCanon(root)
+            )
+        )
+        // Folder saudara tanpa .nomedia tetap tampil.
+        val visible = File(root, "visible").apply { mkdir() }
+        val visibleVideo = File(visible, "v.mp4").apply { createNewFile() }
+        assertFalse(
+            MediaLibrary.isMediaStoreRowNomediaHidden(
+                visibleVideo.absolutePath, null, null, root.absolutePath, rootCanon(root)
+            )
+        )
+    }
+
+    @Test
+    fun `baris tanpa DATA memakai relativePath terhadap root primer (issue 2251)`() {
+        val root = temp.newFolder("root")
+        val hidden = File(root, "hidden").apply { mkdir() }
+        File(hidden, ".nomedia").createNewFile()
+        assertTrue(
+            MediaLibrary.isMediaStoreRowNomediaHidden(
+                null, "hidden/", "external_primary", root.absolutePath, rootCanon(root)
+            )
+        )
+        assertFalse(
+            MediaLibrary.isMediaStoreRowNomediaHidden(
+                null, "visible/", "external_primary", root.absolutePath, rootCanon(root)
+            )
+        )
+        // Volume non-primer tanpa DATA tak bisa dipetakan ke path
+        // filesystem, jadi tak divonis (residu yang didokumentasikan).
+        assertFalse(
+            MediaLibrary.isMediaStoreRowNomediaHidden(
+                null, "hidden/", "6EC3-C749", root.absolutePath, rootCanon(root)
+            )
+        )
+    }
+
+    @Test
+    fun `root pindai baris volume lain adalah root volumenya (issue 2251)`() {
+        assertEquals(
+            "/storage/6EC3-C749",
+            MediaLibrary.scanRootCanonFor(
+                "/storage/6EC3-C749/Movies/v.mp4",
+                "/storage/emulated/0", "/storage/emulated/0"
+            )
+        )
+        // Jalur primer (termasuk alias) jatuh ke root galeri.
+        assertEquals(
+            "/storage/emulated/0",
+            MediaLibrary.scanRootCanonFor(
+                "/sdcard/Movies/v.mp4",
+                "/storage/emulated/0", "/storage/emulated/0"
+            )
+        )
+        assertEquals(
+            "/storage/emulated/0",
+            MediaLibrary.scanRootCanonFor(
+                "/storage/emulated/0/Movies/v.mp4",
+                "/storage/emulated/0", "/storage/emulated/0"
+            )
+        )
+    }
+
+    @Test
+    fun `wiring 2251 - blok 4 MediaStore memakai vonis nomedia sebelum baris diterima`() {
+        val src = source(
+            "src/main/java/com/tasirin/httpdownloadmanager/util/MediaLibrary.kt"
+        )
+        // Vonis dipanggil di loop kursor blok 4 dan baris tersembunyi
+        // dibuang sebelum mediaStoreAccepted naik.
+        assertTrue(src.contains("isMediaStoreRowNomediaHidden("))
+        assertTrue(src.contains("if (nomediaHidden) continue"))
     }
 
     private fun source(rel: String): String {
