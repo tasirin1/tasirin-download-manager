@@ -654,6 +654,91 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_tokenBaru2173DiQueryPathDanTeksDisamarkan_jinakTampil() {
+        // Issue #2173: 12 keluarga token modern yang dibuktikan
+        // lolos oleh port Python 1:1 kini tersamar di ketiga
+        // permukaan — query generik, segmen path, dan teks bebas —
+        // termasuk bentuk terenkode-persennya. Token contoh dirakit
+        // runtime supaya sumber tes tak memuat literal token utuh
+        // yang memicu security_audit.
+        val digitalOcean = "dop_v1_" + "a".repeat(64)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val shopify = "shpat_" + "b".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val square = "sq0atp-" + "c".repeat(22)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val huggingFace = "hf_" + "d".repeat(34)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val groq = "gsk_" + "e".repeat(52)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val sendGrid = "SG." + "f".repeat(22) + "." + "g".repeat(43)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val xai = "xai-" + "h".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val perplexity = "pplx-" + "i".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val googleOauth = "ya29." + "j".repeat(40)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val googleSecret = "GOCSPX-" + "k".repeat(28)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val googleRefresh = "1//" + "l".repeat(40)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val jwt = "eyJ" + "m".repeat(20) + "." + "n".repeat(20) + "." + "o".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val tokens = listOf(
+            digitalOcean, shopify, square, huggingFace, groq, sendGrid,
+            xai, perplexity, googleOauth, googleSecret, googleRefresh, jwt
+        )
+        assertEquals(12, tokens.size)
+        for (token in tokens) {
+            assertEquals(
+                "?q=<redacted>",
+                ServerSecurity.redactQueryForLog("?q=$token")
+            )
+            assertEquals(
+                "https://host/files/<redacted>/f.mp4",
+                ServerSecurity.redactUrlForLog("https://host/files/$token/f.mp4")
+            )
+            assertEquals(
+                "ERROR token lepas <redacted> di pesan",
+                ServerSecurity.redactLogTextForExport("ERROR token lepas $token di pesan")
+            )
+        }
+        // Bentuk terenkode-persen: awalan terenkode penuh (shpat_,
+        // SG., ya29., 1//) dan campuran (dop_v1_, JWT) ikut tersamar.
+        val shopifyTerenkode = "shpat%5F" + "%62".repeat(32)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val sendGridTerenkode = "SG%2E" + "%66".repeat(22) + "%2E" + "%67".repeat(43)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val oauthTerenkode = "ya29%2E" + "%6A".repeat(40)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val refreshTerenkode = "1%2F%2F" + "%6C".repeat(40)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val dopCampur = "dop%5Fv1%5F" + "a".repeat(32) + "%61".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val jwtCampur = "%65%79%4A" + "m".repeat(10) + "%2E" + "n".repeat(10) + "%2E" + "o".repeat(10)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        for (token in listOf(
+            shopifyTerenkode, sendGridTerenkode, oauthTerenkode,
+            refreshTerenkode, dopCampur, jwtCampur
+        )) {
+            assertEquals(
+                "?q=<redacted>",
+                ServerSecurity.redactQueryForLog("?q=$token")
+            )
+        }
+        // Bentuk pendek / teks biasa bukan token: tetap tampil.
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=dop_v1_abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=dop_v1_abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=hf_abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=hf_abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=ya29.abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=ya29.abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=eyJabc.def",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=eyJabc.def")
+        )
+        assertEquals(
+            "ERROR unduhan selesai",
+            ServerSecurity.redactLogTextForExport("ERROR unduhan selesai")
+        )
+        // Kontrol regresi: keluarga lama tetap tersamar.
+        val githubClassic = "ghp_" + "A".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "?q=<redacted>",
+            ServerSecurity.redactQueryForLog("?q=$githubClassic")
+        )
+    }
+
+    @Test
     fun redactLogTextForExport_urlDanTokenPathDisamarkan_jinakTampil() {
         // URL bertanda tangan di dalam baris log: query rahasia
         // disamarkan, host + path + param jinak tetap tampil.
