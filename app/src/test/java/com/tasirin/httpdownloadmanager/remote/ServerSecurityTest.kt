@@ -850,6 +850,81 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_matrixParam2207Disamarkan_jinakTampil() {
+        // Issue #2207: bentuk `;nama=nilai` (matrix param di path,
+        // pemisah `;` di query) lolos karena redactUrlForLog tak
+        // pernah memindai nama di segmen path dan LOG_SECRET_RE
+        // hanya mengenal delimiter `^|[?&]|%3F|%26` — termasuk
+        // untuk nama yang SUDAH ada di allowlist.
+        assertEquals(
+            "https://x.com/app;jsessionid=<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://x.com/app;jsessionid=AbC123xYzQ9/f.mp4")
+        )
+        assertEquals(
+            "https://x.com/app;sessionid=<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://x.com/app;sessionid=AbC123xYzQ9/f.mp4")
+        )
+        assertEquals(
+            "https://x.com/app;token=<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://x.com/app;token=AbC123xYzQ9/f.mp4")
+        )
+        assertEquals(
+            "https://x.com/app;api_key=<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://x.com/app;api_key=AbC123xYzQ9/f.mp4")
+        )
+        assertEquals(
+            "https://x.com/app;userApikey=<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://x.com/app;userApikey=AbC123xYzQ9/f.mp4")
+        )
+        // Matrix param di akhir path (tanpa segmen sesudahnya).
+        assertEquals(
+            "https://x.com/app;jsessionid=<redacted>",
+            ServerSecurity.redactUrlForLog("https://x.com/app;jsessionid=AbC123xYzQ9")
+        )
+        // Pemisah `;` di query — termasuk rantai beberapa nama.
+        assertEquals(
+            "https://x.com/f.mp4?a=1;token=<redacted>",
+            ServerSecurity.redactUrlForLog("https://x.com/f.mp4?a=1;token=AbC123xYzQ9")
+        )
+        assertEquals(
+            "https://x.com/f.mp4?a=1;token=<redacted>",
+            ServerSecurity.redactUrlForLog("https://x.com/f.mp4?a=1;token=AAA;api_key=BBB;sessionid=CCC")
+        )
+        assertEquals(
+            "?a=1;token=<redacted>",
+            ServerSecurity.redactQueryForLog("?a=1;token=AbC123xYzQ9")
+        )
+        assertEquals(
+            "?a=1;api_key=<redacted>&b=2",
+            ServerSecurity.redactQueryForLog("?a=1;api_key=BBB&b=2")
+        )
+        // Bentuk terenkode `%3B` ikut tersamar (delimiter dipertahankan).
+        assertEquals(
+            "https://x.com/app%3Bjsessionid=<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://x.com/app%3Bjsessionid=AbC123xYzQ9/f.mp4")
+        )
+        // Jalur ekspor TXT ikut tertutup (melewati redactUrlForLog).
+        assertEquals(
+            "GET https://x.com/app;token=<redacted>/f.mp4",
+            ServerSecurity.redactLogTextForExport("GET https://x.com/app;token=AbC123xYzQ9/f.mp4")
+        )
+        // Nama berkas sesudah matrix param tetap tampil; nama jinak
+        // sesudah `;` tetap tampil; pemisah `&` tetap bekerja.
+        assertEquals(
+            "https://x.com/app;page=2/f.mp4",
+            ServerSecurity.redactUrlForLog("https://x.com/app;page=2/f.mp4")
+        )
+        assertEquals(
+            "?a=1;page=2",
+            ServerSecurity.redactQueryForLog("?a=1;page=2")
+        )
+        assertEquals(
+            "https://x.com/f.mp4?a=1&token=<redacted>",
+            ServerSecurity.redactUrlForLog("https://x.com/f.mp4?a=1&token=AbC123xYzQ9")
+        )
+    }
+
+    @Test
     fun redactLogTextForExport_urlDanTokenPathDisamarkan_jinakTampil() {
         // URL bertanda tangan di dalam baris log: query rahasia
         // disamarkan, host + path + param jinak tetap tampil.
