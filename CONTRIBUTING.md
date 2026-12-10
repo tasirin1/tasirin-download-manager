@@ -8,7 +8,9 @@ rapi, APK kecil, dan rilis selalu hijau. **Untuk AI yang mengelola repo: baca
 
 1. **Normal flow lewat Pull Request** — branch `main` dilindungi dan wajib
    lolos `Build APK`. Owner boleh push hotfix/docs langsung saat darurat,
-   tetapi workflow rilis tetap wajib dipantau sampai sukses.
+   tetapi JANGAN memantau workflow sampai selesai — push = build, hasil
+   ditentukan CI (AGENTS.md aturan 19). Bila perlu, cek sekali jalan dengan
+   `gh run view` (bukan `gh run watch`, bukan polling status).
 2. **Satu PR, satu tujuan.** PR besar yang mencampur banyak hal sulit
    di-review dan sulit di-rollback.
 3. **Wajib update `CHANGELOG.md`** pada commit/PR yang menyentuh kode aplikasi
