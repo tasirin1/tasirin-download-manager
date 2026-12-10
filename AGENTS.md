@@ -33,6 +33,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── .github/workflows/gitleaks.yml     # Deteksi secret ter-commit (push & PR)
 ├── .github/workflows/stale.yml       # Tutup PR/issue tidak aktif (mingguan)
 ├── .github/workflows/labeler.yml     # Label otomatis per path (config: .github/labeler.yml)
+├── .github/workflows/audit-label.yml  # Label otomatis issue audit: sidik judul "[audit] " / isi "Audit Putaran " → label audit+security (pemicu issues.opened + sapuan harian 03:00, issue #1989)
 ├── .github/dependabot.yml            # Update dependensi terjadwal (grouped; merge manual via panduan auto-merge.yml)
 ├── .github/labeler.yml               # Mapping path → label untuk labeler.yml
 ├── .github/CODEOWNERS               # Pemilik review default repository
@@ -58,8 +59,10 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── scripts/security_audit.py        # Audit statis bug/error/keamanan + self-test
 ├── scripts/upload_smoke_test.js      # Smoke test alur upload (stub DOM/XHR, tanpa dependensi)
 ├── scripts/check_repo.py             # Satu pintu guard cepat repo (tanpa --android untuk AI)
+├── scripts/check_verification_keys.py # Gerbang kunci PGP verification-metadata.xml (daftar dikenal: gradle/verification-known-keys.txt, issue #1990)
 ├── scripts/cek-cepat.sh              # Cek cepat pra-push tanpa SDK (vektor 0.x, README, secret, remote)
 ├── tools/verifikasi-path.py          # Verifikasi path tanpa SDK (acuan yatim, manifest, import mati, hapusan)
+├── tools/kupas_js_html.py            # Kupas string/komentar JS+HTML untuk gerbang hitung definisi fmtDate (dipakai verifikasi-path.py + cek-cepat.sh, issue #1994)
 ├── tools/bekas-hapusan.txt           # Daftar fun yang sengaja dihapus (regresi hapusan = GAGAL)
 ├── tools/pasang-hook.sh              # Pasang hook lokal .githooks (pre-commit check_repo + pre-push verifikasi, gagal = batal)
 ├── app/src/main/
