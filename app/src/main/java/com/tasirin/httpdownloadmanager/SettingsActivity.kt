@@ -1530,7 +1530,8 @@ class SettingsActivity : AppCompatActivity() {
         )
         // #2179: simpan JUMLAH baris, bukan hanya nilai tak-kosong —
         // folderInputValues membuang baris kosong, jadi tanpa hitungan
-        // ini baris kosong (belum diisi) lenyap saat rotasi.
+        // ini baris kosong (belum diisi) lenyap saat activity dibuat
+        // ulang (kematian proses; rotasi tak me-recreate — #2209).
         outState.putInt(
             STATE_EXTRA_FOLDER_COUNT,
             findViewById<LinearLayout>(R.id.extra_folders_container).childCount
@@ -2948,9 +2949,11 @@ class SettingsActivity : AppCompatActivity() {
                     // diam-diam dan sebagian hilang tanpa sinyal.
                     // #2178: join() pemilih ikut DI DALAM perlindungan
                     // ini — dulu ia berada sebelum withContext, jadi
-                    // rotasi tepat selama join membatalkan seluruh
-                    // Simpan diam-diam (editan tetap tampil di kolom
-                    // sesudah rotasi, settingsSaveEpoch tak naik).
+                    // Back tepat selama join membatalkan seluruh
+                    // Simpan diam-diam (lifecycleScope dibatalkan saat
+                    // destroy; editan tetap tampil di kolom,
+                    // settingsSaveEpoch tak naik). Rotasi tak memicu
+                    // ini — configChanges di manifest (#2209).
                     withContext(NonCancellable) {
                         // Issue #2056 (residu #2041): tunggu semua hasil
                         // pemilih folder Extra yang masih resolving
@@ -3001,8 +3004,9 @@ class SettingsActivity : AppCompatActivity() {
                     // pilih yang kembali selama Simpan berjalan masih
                     // ditunggu join #2056 dan mendarat sebelum snapshot,
                     // jadi ia sah dan tak boleh ditolak; Simpan yang
-                    // gagal pun tak menaikkan generasi (#2178: rotasi
-                    // selama join tak lagi membatalkannya), supaya hasil
+                    // gagal pun tak menaikkan generasi (#2178: Back
+                    // selama join tak lagi membatalkannya — rotasi
+                    // tak me-recreate, #2209), supaya hasil
                     // pilih yang lalu mendarat tetap diterima dan cukup
                     // disimpan ulang oleh Simpan berikutnya.
                     settingsSaveEpoch++
