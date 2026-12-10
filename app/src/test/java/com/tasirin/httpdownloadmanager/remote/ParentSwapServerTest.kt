@@ -165,8 +165,12 @@ class ParentSwapServerTest {
             "klaim yang mendarat di folder korban harus dibuang sebelum dipakai",
             body.contains("candidate.delete()")
         )
-        val verifyAt = body.indexOf("dirStillCanonical(dir, expectedParent)")
         val createAt = body.indexOf("createNewFile()")
+        // claimFileTarget memakai teks yang sama dua kali: gagal-cepat
+        // pra-klaim SEBELUM createNewFile dan verifikasi pasca-klaim
+        // SESUDAHNYA — indexOf polos menemukan yang pertama (pra-klaim),
+        // jadi pencarian verifikasi pasca-klaim wajib mulai dari createAt.
+        val verifyAt = body.indexOf("dirStillCanonical(dir, expectedParent)", createAt)
         assertTrue(
             "verifikasi pasca-klaim harus berdiri sesudah createNewFile",
             verifyAt >= 0 && createAt >= 0 && verifyAt > createAt
