@@ -4913,7 +4913,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         if (parent == null || trustedParentCanon == null ||
                             !dirStillCanonical(parent, trustedParentCanon)
                         ) return@runCatching false
-                        val ok = file.renameTo(target)
+                        // Symlink berkas tunggal (issue #2161): jalur
+                        // cepat ini tak pernah memeriksa symlink —
+                        // renameTo memindahkan tautannya sendiri ke
+                        // nama baru di dalam root. renameRegularFile
+                        // mencegat symlink sumber (lstat) dan
+                        // memverifikasi target sesudah rename, seperti
+                        // jalur pendahulu engine.
+                        val ok = FileSaver(context).renameRegularFile(file, target)
                         if (ok) {
                             invalidateFsMediaCache()
                             invalidateGalleryCache()
@@ -5004,7 +5011,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // menolak juga, jadi tak perlu jatuh ke sana).
                         return false
                     } else {
-                        file.renameTo(target)
+                        // Symlink berkas tunggal (issue #2161): sama
+                        // seperti cabang rename — jalur cepat ini tak
+                        // memeriksa symlink, padahal cek symlink
+                        // berkas tunggal hanya ada di fallback salin.
+                        // renameRegularFile mencegat symlink sumber
+                        // dan memverifikasi target sesudah rename.
+                        FileSaver(context).renameRegularFile(file, target)
                     }
                 }
                 if (targetSudahAda) return false
