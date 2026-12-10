@@ -595,6 +595,27 @@ object MediaLibrary {
             ?.let { isInsideRoot(it, rootCanon) } == true
     }
 
+    // True bila [dir] — atau leluhur mana pun sampai [rootCanon]
+    // (inklusif) — memuat berkas `.nomedia` (issue #2237, semantik
+    // Android: `.nomedia` di suatu folder menyembunyikan folder itu
+    // dan seluruh subfoldernya, jadi pengecekan naik sampai root
+    // pindai; `.nomedia` di ATAS root pindai tak dihitung — root lain
+    // bukan urusan pindai ini). Dipakai onEnter walk blok 4b/6
+    // (pangkas subtree) dan penjaga listFiles datar blok 1/5.
+    // Hanya berkas bernama `.nomedia` yang dihitung (isFile) — direktori
+    // bernama sama tak menyembunyikan apa pun. Murni, bisa diuji.
+    internal fun hasNomediaAncestor(dir: File, rootCanon: String): Boolean {
+        var cur: File? = runCatching { dir.canonicalFile }.getOrNull() ?: dir.absoluteFile
+        while (cur != null) {
+            if (File(cur, ".nomedia").isFile) return true
+            if (cur.path == rootCanon) return false
+            val parent = cur.parentFile ?: return false
+            if (parent.path != rootCanon && !isInsideRoot(parent.path, rootCanon)) return false
+            cur = parent
+        }
+        return false
+    }
+
     // internal (bukan private) agar uji galeri menyusun jalur produksi
     // yang sama persis, bukan wrapper khusus uji (issue #684).
     internal fun allowedFoldersFor(selectedFolders: List<String>, externalRoot: String): List<AllowedFolder> =
@@ -935,7 +956,11 @@ object MediaLibrary {
             // sama dengan walk blok 4b/6 — symlink video di folder ini
             // yang menunjuk ke luar folder ditolak addFile.
             val rootCanon = f.absolutePath
-            runCatching { f.listFiles(videoFilter)?.forEach { addFile(it, rootCanon = rootCanon) } }
+            // (issue #2237): folder teks berisi .nomedia (atau di bawah
+            // leluhur ber-.nomedia) disembunyikan Android — jangan pindai.
+            if (!hasNomediaAncestor(f, rootCanon)) {
+                runCatching { f.listFiles(videoFilter)?.forEach { addFile(it, rootCanon = rootCanon) } }
+            }
         }
 
         // 2) Folder kustom (SAF tree)
@@ -945,6 +970,10 @@ object MediaLibrary {
                 fun addDocTree(doc: DocumentFile, depth: Int) {
                     if (list.size >= GALLERY_MAX_ENTRIES || depth > 16) return
                     val children = runCatching { doc.listFiles() }.getOrNull() ?: return
+                    // (issue #2237): folder berisi .nomedia disembunyikan
+                    // Android — jangan turun ke subtree-nya. Cek dari
+                    // daftar anak yang sudah dibaca (tanpa query tambahan).
+                    if (children.any { it.isFile && it.name == ".nomedia" }) return
                     for (child in children) {
                         if (list.size >= GALLERY_MAX_ENTRIES) return
                         if (child.isDirectory) addDocTree(child, depth + 1)
@@ -1137,6 +1166,10 @@ object MediaLibrary {
                         // Direktori kanonis yang sudah dikunjungi = siklus
                         // symlink: pangkas subtree agar tidak fan-out eksponensial.
                         if (!seenDirs.add(canonical)) return@onEnter false
+                        // (issue #2237): folder berisi .nomedia — atau di
+                        // bawah leluhur ber-.nomedia — disembunyikan
+                        // Android; jangan ikuti subtree-nya.
+                        if (hasNomediaAncestor(dir, rootCanon)) return@onEnter false
                         true
                     }
                         // asSequence WAJIB (issue #718): tanpa ini filter
@@ -1175,7 +1208,11 @@ object MediaLibrary {
                 if (dir.isDirectory) {
                     val rootCanon = runCatching { dir.canonicalPath }.getOrNull()
                         ?: dir.absolutePath
-                    dir.listFiles()?.forEach { addFile(it, rootCanon = rootCanon) }
+                    // (issue #2237, pola yang sama dengan blok 1):
+                    // folder Download berisi .nomedia disembunyikan.
+                    if (!hasNomediaAncestor(dir, rootCanon)) {
+                        dir.listFiles()?.forEach { addFile(it, rootCanon = rootCanon) }
+                    }
                 }
             }
         }
@@ -1210,6 +1247,10 @@ object MediaLibrary {
                         // terpilih = symlink yang keluar — jangan ikuti.
                         if (!isInsideRoot(canonical, rootCanon)) return@onEnter false
                         if (!seenDirs.add(canonical)) return@onEnter false
+                        // (issue #2237): folder berisi .nomedia — atau di
+                        // bawah leluhur ber-.nomedia — disembunyikan
+                        // Android; jangan ikuti subtree-nya.
+                        if (hasNomediaAncestor(d, rootCanon)) return@onEnter false
                         true
                     }
                         .asSequence()
