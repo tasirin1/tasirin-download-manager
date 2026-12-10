@@ -202,6 +202,39 @@ class ParentSwapServerTest {
     }
 
     @Test
+    fun `moveFileToMediaStore menangkap kanonikal induk sebelum klaim IPC dan memeriksanya sebelum salin dan hapus`() {
+        val body = bodyOf(serverStripped(), "fun moveFileToMediaStore(")
+        val captureAt = body.indexOf("parentCanon")
+        val claimAt = body.indexOf("withMediaStoreClaimLock(file.name)")
+        assertTrue("moveFileToMediaStore harus menangkap kanonikal induk", captureAt >= 0)
+        assertTrue("moveFileToMediaStore harus memakai kunci klaim MediaStore", claimAt >= 0)
+        assertTrue(
+            "kanonikal induk harus ditangkap SEBELUM klaim-nama + insert (issue #2126)",
+            captureAt < claimAt
+        )
+        assertTrue(
+            "induk harus diperiksa ulang sebelum salin dan sebelum hapus sumber (issue #2126)",
+            countOccurrences(body, "dirStillCanonical(parent, parentCanon)") >= 2
+        )
+        val copyAt = body.indexOf("openNoFollowInput(file)")
+        val firstRecheckAt = body.indexOf("dirStillCanonical(parent, parentCanon)")
+        assertTrue(
+            "pemeriksaan ulang pertama harus berdiri sebelum salin",
+            firstRecheckAt >= 0 && copyAt >= 0 && firstRecheckAt < copyAt
+        )
+        val deleteAt = body.indexOf("file.delete()")
+        val secondRecheckAt = body.indexOf("dirStillCanonical(parent, parentCanon)", copyAt)
+        assertTrue(
+            "pemeriksaan ulang kedua harus berdiri sesudah salin dan sebelum file.delete()",
+            secondRecheckAt >= 0 && deleteAt >= 0 && secondRecheckAt < deleteAt
+        )
+        assertTrue(
+            "salin + hapus sumber harus berada di dalam gerbang aksi FS server (issue #2126)",
+            body.contains("synchronized(fsModifyGate)")
+        )
+    }
+
+    @Test
     fun `serveFile memeriksa ulang kanonikal induk sesudah open`() {
         assertServeRechecksParent("fun serveFile(")
     }

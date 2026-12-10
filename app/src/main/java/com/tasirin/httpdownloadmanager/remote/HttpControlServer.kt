@@ -5290,6 +5290,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (Build.VERSION.SDK_INT < 29) return MsMoveOutcome.FAILED
         if (!isFsPathAllowed(file.absolutePath)) return MsMoveOutcome.FAILED
         if (!isMediaStorePathAllowed(relative)) return MsMoveOutcome.FAILED
+        // Kanonikal induk tepercaya (issue #2126, pola #2078): ditangkap
+        // SEBELUM jendela klaim-nama + insert MediaStore (IPC) di bawah —
+        // tanpa patokan ini, induk yang ditukar symlink selama IPC membuat
+        // salin membaca berkas korban senama dan hapus sumber di akhir
+        // menghapus berkas korban itu. Tangkap di sini, bukan sesudah
+        // insert: vonis isFsPathAllowed di atas sudah meng-kanonikkan,
+        // tetapi tidak menyimpan patokan induk untuk diverifikasi ulang.
+        val parent = file.parentFile
+        val parentCanon = parent?.let {
+            runCatching { it.canonicalFile.absolutePath }.getOrNull()
+        } ?: return MsMoveOutcome.FAILED
         val rel = relative.trim('/')
         val resolver = context.contentResolver
         val mime = MimeTypes.forFile(file.name)
@@ -5312,6 +5323,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // itu inline, jadi return polos keluar dari moveFileToMediaStore
         // dan melewati resolver.delete di bawah — entri MediaStore yang
         // baru dibuat tertinggal sebagai berkas 0-byte yatim bernama final.
+        // Wajib return@runCatching, BUKAN return fungsi (#268): runCatching
+        // itu inline, jadi return polos keluar dari moveFileToMediaStore
+        // dan melewati resolver.delete di bawah — entri MediaStore yang
+        // baru dibuat tertinggal sebagai berkas 0-byte yatim bernama final.
         // Salin sumber lewat bukaan atomik tanpa-follow (issue #2033,
         // pola #2003/#1945): symlink yang ditanam pada komponen akhir
         // di antara vonis isFsPathAllowed (yang meng-kanonikkan di dalam
@@ -5319,25 +5334,50 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // runCatching di bawah mengubahnya jadi FAILED dan entri
         // MediaStore yang baru dibuat ikut dihapus, bukan menyalin isi
         // target luar root seperti file.inputStream() polos.
-        val written = runCatching {
-            val out = resolver.openOutputStream(uri) ?: return@runCatching false
-            out.use { dst -> openNoFollowInput(file).use { src -> src.copyTo(dst, SERVER_IO_BUF) } }
-            true
-        }.getOrDefault(false)
-        if (!written) {
+        // Verifikasi ulang SEBELUM salin (issue #2126, pola #2078):
+        // penukaran induk selama klaim-nama + insert di atas tertangkap
+        // di sini — entri MediaStore yang baru dibuat ikut dihapus dan
+        // operasi gagal-tertutup sebelum satu byte korban tersalin.
+        if (!dirStillCanonical(parent, parentCanon)) {
             resolver.delete(uri, null, null)
             return MsMoveOutcome.FAILED
         }
-        // Invalidasi cache setelah copy ke MediaStore berhasil, supaya
-        // listing media langsung mendeteksi file baru walau delete asli gagal.
-        invalidateFsMediaCache()
-        invalidateGalleryCache()
-        val gone = runCatching { file.delete() }.getOrDefault(false)
-        if (!gone) {
-            // Copy sukses tapi file asli gagal dihapus: data duplikasi
-            // tidak bisa dihindari (file sudah ada di MediaStore), tapi
-            // setidaknya cache sudah di-refresh dan file asli masih ada.
-            MediaLibrary.notifyMediaChanged(context, file.absolutePath)
+        // Salin + hapus sumber di dalam gerbang yang sama dengan aksi FS
+        // server lain (pola #2109/#2110): gerbang saja tidak menutup
+        // penukaran oleh aplikasi lain — verifikasi ulang di bawah yang
+        // menangkapnya — tetapi tanpa gerbang, dua aksi server paralel
+        // atas induk yang sama bisa saling menyalip vonis dan hapus.
+        val outcome = synchronized(fsModifyGate) {
+            val written = runCatching {
+                val out = resolver.openOutputStream(uri) ?: return@runCatching false
+                out.use { dst -> openNoFollowInput(file).use { src -> src.copyTo(dst, SERVER_IO_BUF) } }
+                true
+            }.getOrDefault(false)
+            if (!written) {
+                resolver.delete(uri, null, null)
+                return@synchronized MsMoveOutcome.FAILED
+            }
+            // Invalidasi cache setelah copy ke MediaStore berhasil, supaya
+            // listing media langsung mendeteksi file baru walau delete asli gagal.
+            invalidateFsMediaCache()
+            invalidateGalleryCache()
+            // Verifikasi ulang SEBELUM hapus sumber (issue #2126):
+            // induk yang ditukar sesudah salin membuat file.delete()
+            // mendarat di berkas korban senama — sumber dibiarkan dan
+            // operasi dilaporkan MOVED_SOURCE_LEFT seperti kegagalan hapus
+            // biasa (#253), bukan menghapus berkas yang tak terverifikasi.
+            val gone = if (dirStillCanonical(parent, parentCanon)) {
+                runCatching { file.delete() }.getOrDefault(false)
+            } else {
+                false
+            }
+            if (!gone) {
+                // Copy sukses tapi file asli gagal dihapus: data duplikasi
+                // tidak bisa dihindari (file sudah ada di MediaStore), tapi
+                // setidaknya cache sudah di-refresh dan file asli masih ada.
+                MediaLibrary.notifyMediaChanged(context, file.absolutePath)
+            }
+            if (gone) MsMoveOutcome.MOVED else MsMoveOutcome.MOVED_SOURCE_LEFT
         }
         // Laporkan SUKSES begitu salinan terbit (#231): dulu kegagalan
         // menghapus sumber dilaporkan sebagai kegagalan operasi, padahal
@@ -5345,7 +5385,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // lagi, dan setiap percobaan menambah salinan bernama unik baru.
         // #253: suksesnya tetap sukses, tetapi sumber yang tertinggal kini
         // dibedakan (MOVED_SOURCE_LEFT) agar batch tidak melapor bersih.
-        return if (gone) MsMoveOutcome.MOVED else MsMoveOutcome.MOVED_SOURCE_LEFT
+        return outcome
     }
 
     /** Klaim berkas target secara atomik dengan createNewFile (pola yang
