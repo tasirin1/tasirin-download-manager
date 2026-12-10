@@ -626,7 +626,9 @@ jobs:
           # yang belum ada dibuat sebagai draft, yang sudah ada
           # (job rerun) dikembalikan ke draft lalu diunggahi ulang
           # asetnya (--clobber); judul/catatan/latest disegarkan
-          # saat menerbitkan, bukan sebelumnya.
+          # saat menerbitkan, bukan sebelumnya. Bila run gagal/batal
+          # sesudah penurunan itu, rilis yang sebelumnya live
+          # dipulihkan (issue #2155) — bukan tertinggal draft.
           # Tak ada operasi destruktif atas rilis itu sendiri. Koreksi
           # cakupan (issue #855): pembatalan di tengah langkah ini bisa
           # meninggalkan rilis versi run ITU sebagai draft (tanpa atau
@@ -644,13 +646,55 @@ jobs:
           # hapus rilis + tag-nya (rollback) agar tak ada rilis
           # setengah-sehat yang live; bila ia sudah ada sebelum run ini
           # (jalur re-run), JANGAN hapus — rilis itu milik run
-          # sebelumnya (#589) dan hanya butuh tindak manual.
+          # sebelumnya (#589).
+          # (issue #2155) Bila rilis yang sudah ada itu sebelumnya
+          # LIVE, kegagalan sesudah penurunan ke draft HARUS
+          # mengembalikannya ke live: tanpa itu re-run yang gagal
+          # audit / dibatalkan meninggalkan rilis live sebagai draft
+          # dan tautan unduhnya mati sampai diterbitkan manual.
+          # Pengembalian ini sadar menukar risiko: aset yang sudah
+          # ditimpa --clobber ikut terbit lagi — tetapi aset itu
+          # dibangun run ini dan SHA-nya sudah terverifikasi
+          # pra-upload, dan alasan gagal audit dicetak sebagai error
+          # di atas, jadi pemilik tahu untuk re-run ulang; yang
+          # dipulihkan adalah ketersediaan, bukan vonis sehat.
+          # Rilis yang sebelumnya sudah draft TIDAK dipulihkan (ia
+          # tak pernah live; menerbitkannya berarti meloloskan aset
+          # yang belum diaudit, persis yang dicegah #2107).
           # Penghapusan yang gagal pun hanya dicatat: vonis tetap
           # gagal (exit 1). Definisi ini HARUS di atas blok publish:
           # dulu fungsi baru didefinisikan sesudah perintah publish,
           # sehingga kegagalan upload/edit/create mematikan langkah
           # lewat bash -eo pipefail sebelum rollback terjangkau dan
           # rilis tertinggal tanpa APK.
+          BARU_DIBUAT="false"
+          RILIS_LIVE_SEBELUMNYA="false"
+          DITERBITKAN="false"
+          DIPULIHKAN="false"
+          pulihkan_rilis_live() {
+            if [ "${RILIS_LIVE_SEBELUMNYA:-false}" = "true" ] \
+              && [ "${DITERBITKAN:-false}" != "true" ] \
+              && [ "${DIPULIHKAN:-false}" != "true" ]; then
+              if gh release edit "v${VER}" --draft=false; then
+                DIPULIHKAN="true"
+                echo "Rilis v${VER} yang sebelumnya live dipulihkan (terbit lagi) — audit ulang lewat re-run."
+              else
+                echo "::warning::Gagal memulihkan rilis v${VER} ke live — terbitkan manual (saat ini draft)."
+              fi
+            fi
+          }
+          # (issue #2155) Jaring pengaman pembatalan: trap EXIT
+          # berjalan di semua jalan keluar langkah ini, trap TERM
+          # saat run dibatalkan (push baru / batal manual) — keduanya
+          # memulihkan rilis yang sebelumnya live bila langkah ini
+          # mati sesudah penurunan ke draft dan sebelum titik terbit.
+          # Penjaga di pulihkan_rilis_live membuatnya no-op di jalan
+          # sukses (DITERBITKAN) dan di rilis segar/draft. Batas yang
+          # disadari: pembunuhan paksa (SIGKILL / runner mati) tak
+          # memberi kesempatan trap berjalan — rilis itu tetap draft
+          # dan diteriaki cek yatim di bawah.
+          trap 'pulihkan_rilis_live' EXIT
+          trap 'pulihkan_rilis_live; exit 143' TERM
           gagal_audit() {
             echo "::error::$1"
             if [ "${BARU_DIBUAT:-false}" = "true" ]; then
@@ -658,6 +702,8 @@ jobs:
               gh release delete "v${VER}" --yes --cleanup-tag \
                 && echo "Rollback selesai: rilis v${VER} + tag dihapus." \
                 || echo "::warning::Rollback GAGAL: rilis v${VER} masih terbit - hapus manual."
+            elif [ "${RILIS_LIVE_SEBELUMNYA:-false}" = "true" ]; then
+              pulihkan_rilis_live
             else
               echo "::warning::Rilis v${VER} sudah ada sebelum run ini - tidak di-rollback otomatis, hapus/perbaiki manual."
             fi
@@ -675,10 +721,19 @@ jobs:
           # ke jalur create tanpa menunggu.
           RILIS_ADA="false"
           for PERCOBAAN in 1 2 3; do
-            if VIEW_ERR=$(gh release view "v${VER}" 2>&1 >/dev/null); then
+            if VIEW_OUT=$(gh release view "v${VER}" --json isDraft --jq '.isDraft' 2>&1); then
               RILIS_ADA="true"
+              # (issue #2155) Status live dicatat SEBELUM penurunan
+              # ke draft: `isDraft=false` berarti rilis ini sedang
+              # live dan wajib dipulihkan bila run ini gagal/batal
+              # sesudahnya. Bacaan yang gagal (VIEW_OUT bukan
+              # true/false) jatuh ke "bukan live" — fail-closed ke
+              # arah tak-menerbitkan: draft yang diterbitkan tanpa
+              # audit lebih buruk daripada live yang tertinggal draft.
+              [ "$VIEW_OUT" = "false" ] && RILIS_LIVE_SEBELUMNYA="true"
               break
             fi
+            VIEW_ERR="$VIEW_OUT"
             case "$VIEW_ERR" in
               *404*)
                 # Rilis memang belum ada — bukan gangguan transien.
@@ -699,10 +754,13 @@ jobs:
             # ditimpa: rilis yang sudah terbit bila di-upload ulang
             # --clobber selagi live lalu run dibatalkan sebelum audit
             # meninggalkan aset live yang belum diaudit ulang — jendela
-            # yang sama seperti jalur create. Sebagai draft, pembatalan
-            # di titik mana pun hanya meninggalkan draft yang sudah
-            # diteriaki cek yatim (#870); penerbitan ulang menunggu
-            # audit lolos di bawah. Untuk draft sisa run lama ini no-op.
+            # yang sama seperti jalur create. Sebagai draft, gagal
+            # audit di bawah / pembatalan (trap TERM/EXIT, issue
+            # #2155) memulihkan rilis yang sebelumnya live; hanya
+            # pembunuhan paksa (SIGKILL / runner mati) yang masih
+            # bisa meninggalkannya draft, dan itu diteriaki cek yatim
+            # (#870). Penerbitan ulang menunggu audit lolos di bawah.
+            # Untuk draft sisa run lama ini no-op.
             gh release edit "v${VER}" --draft \
               || gagal_audit "Kembalikan rilis v${VER} ke draft gagal."
             gh release upload "v${VER}" "$OUT" $MAPPING_ARGS --clobber \
@@ -726,7 +784,9 @@ jobs:
             # "sehat" dari jumlah aset saja. Kini pembatalan di titik
             # mana pun sebelum titik terbit hanya meninggalkan draft
             # (ditangkap cek yatim #870); --latest baru dipasang saat
-            # menerbitkan di bawah.
+            # menerbitkan di bawah. Rilis segar tak punya status live
+            # sebelumnya yang perlu dipulihkan (bandingkan jalur
+            # re-run di atas, issue #2155).
             gh release create "v${VER}" "$OUT" $MAPPING_ARGS \
               --title "Tasirin Download Manager v${VER} (build ${CODE})" \
               --notes "$NOTES" \
@@ -813,6 +873,11 @@ jobs:
             --notes "$NOTES" \
             --draft=false \
             $LATEST_ARGS || gagal_audit "Terbitkan rilis v${VER} gagal."
+          # (issue #2155) Titik ini tercapai berarti rilis sudah
+          # terbit lewat jalur resmi — trap EXIT di atas tak boleh
+          # lagi memulihkannya, dan gagal_audit sesudah ini (cek
+          # latest) tak boleh menurunkannya kembali jadi draft.
+          DITERBITKAN="true"
           # Cek latest ada di sini (dulu di blok audit): rilis yang
           # baru diterbitkan harus menjadi latest bila diminta.
           LATEST_TAG=""
