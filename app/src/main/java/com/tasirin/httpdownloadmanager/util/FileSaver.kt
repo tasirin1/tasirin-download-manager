@@ -2114,19 +2114,47 @@ class FileSaver(context: Context) {
                     // bukan berkas terbitan sendiri (penjaga yang sama
                     // dengan hapus); direktori juga ditolak — item
                     // unduhan selalu berkas.
-                    if (!file.isFile || isPublishedFileAllowed(file, knownPublishDirs(listOf(item))) == null) {
+                    // (issue #2167, pola mkdir #2110): kanonikal induk
+                    // tepercaya DISIMPAN sebagai patokan pasca-cek — bila
+                    // dibuang, uniqueTargetFile menangkap kanonikal induk
+                    // yang bisa sudah tertukar dan verifikasi sesudah klaim
+                    // lolos tautologis.
+                    val trustedParentCanon = isPublishedFileAllowed(file, knownPublishDirs(listOf(item)))
+                    if (!file.isFile || trustedParentCanon == null) {
                         App.logEvent("RENAME SKIPPED: filePath outside allowed roots: ${item.filePath}")
                         return null
                     }
                     // uniqueTargetFile: renameTo menimpa target yang ada tanpa
                     // peringatan — file item lain bisa hilang diam-diam.
                     val target = uniqueTargetFile(File(file.parentFile, clean))
+                    // Pasca-cek induk (issue #2167, pola mkdir #2110):
+                    // tangkapan kanonikal di uniqueTargetFile bisa sudah
+                    // tertukar sebelum ditangkap (jendela antara validasi
+                    // dan klaim) — nilai hasil klaim terhadap patokan
+                    // validasi awal, bukan terhadap tangkapan itu sendiri.
+                    // Gagal di sini = klaim kosong dibuang, rename batal.
+                    val renameParent = file.parentFile
+                    if (renameParent == null || !dirStillCanonical(renameParent, trustedParentCanon)) {
+                        App.logEvent("RENAME SKIPPED: parent directory changed for ${item.filePath}")
+                        runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        return null
+                    }
                     // (issue #2007): sumber bisa ditukar symlink di antara
                     // validasi root di atas dan rename — pindah lewat
                     // renameRegularFile yang mencegat symlink sebelum dan
                     // memverifikasi target sesudah rename.
                     if (file.exists() && renameRegularFile(file, target)) {
-                        renameSidecars(file, target)
+                        // Pasca-cek lagi sebelum sidecar (issue #2167):
+                        // sidecar adalah operasi path terpisah sesudah
+                        // rename utama — penukaran di antaranya membuat
+                        // renameSidecars memindah sidecar korban. Berkas
+                        // utama sudah pindah dan tetap dilaporkan sukses;
+                        // hanya sidecar yang ditahan.
+                        if (dirStillCanonical(renameParent, trustedParentCanon)) {
+                            renameSidecars(file, target)
+                        } else {
+                            App.logEvent("RENAME SKIPPED: parent directory changed before sidecars for ${item.filePath}")
+                        }
                         MediaLibrary.notifyMediaChanged(appContext, file.absolutePath, target.absolutePath)
                         PublishResult(filePath = target.absolutePath, fileName = target.name)
                     } else {
