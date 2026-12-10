@@ -8220,8 +8220,8 @@ internal fun assertLiteralHostAllowedAtConnect(host: String) {
  *  bila non-null dipakai tanpa resolve kedua; null = resolve di sini. */
 internal fun openPinnedConnection(
     urlStr: String,
-    applyTls: (HttpURLConnection) -> Unit = {},
-    pinnedAddrs: List<java.net.InetAddress>? = null
+    pinnedAddrs: List<java.net.InetAddress>? = null,
+    applyTls: (HttpURLConnection) -> Unit = {}
 ): HttpURLConnection {
     val url = URL(urlStr)
     val target = pinnedTarget(url, pinnedAddrs)
