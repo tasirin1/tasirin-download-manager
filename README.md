@@ -78,11 +78,7 @@ Rilis resmi hanya dibuat melalui GitHub Actions — push ke `main` menjalankan
 test, lint, build APK signed, dan membuat release baru `v<versi>` (riwayat lama dipertahankan). Jangan ubah
 `versionName`/`versionCode` manual (CI menaikkan keduanya otomatis).
 
-Untuk debug lokal:
-
-```bash
-./gradlew assembleDebug
-```
+Untuk debug lokal, JANGAN menjalankan `./gradlew` (perintah apa pun) — build, test, dan lint lokal dilarang keras (AGENTS.md Aturan No. 1); satu-satunya cara build, test, dan lint adalah push ke `main`/PR lalu GitHub Actions yang mengerjakannya. Debug lokal diganti guard tanpa-SDK pada daftar di bawah ini.
 
 Guard lokal sebelum commit:
 

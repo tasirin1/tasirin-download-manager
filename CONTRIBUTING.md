@@ -14,8 +14,11 @@ rapi, APK kecil, dan rilis selalu hijau. **Untuk AI yang mengelola repo: baca
 3. **Wajib update `CHANGELOG.md`** pada commit/PR yang menyentuh kode aplikasi
    (`app/src/main`, `remote.src.html`, `app/build.gradle.kts`, `scripts/`) —
    dijamin otomatis oleh CI (guard CHANGELOG).
-4. **Jangan build lokal untuk rilis.** Rilis resmi hanya lewat GitHub
-   Actions (workflow `Build APK`). Build lokal hanya untuk debugging cepat.
+4. **Jangan build lokal — untuk apa pun.** Rilis resmi hanya lewat GitHub
+   Actions (workflow `Build APK`), dan build/test/lint lokal dilarang keras
+   (AGENTS.md Aturan No. 1: `./gradlew` perintah apa pun, tanpa kecuali).
+   Debug lokal diganti guard tanpa-SDK (`python3 scripts/check_repo.py`,
+   `python3 tools/verifikasi-path.py`, `bash scripts/cek-cepat.sh`).
 5. **Jangan install Android SDK lokal** (sdkmanager/platform/build-tools) di
    mesin pengembangan — boros RAM/disk. Verifikasi cepat pakai
    `python3 scripts/check_repo.py`; compile/lint/test resmi tetap di CI.

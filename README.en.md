@@ -78,11 +78,7 @@ Official releases are built only through GitHub Actions — pushing to `main` ru
 tests, lint, a signed APK build, and creates a new `v<version>` release (older releases are kept). Do not change
 `versionName`/`versionCode` manually (CI bumps both automatically).
 
-For a local debug build:
-
-```bash
-./gradlew assembleDebug
-```
+For local debugging, do NOT run `./gradlew` (any command) — local builds, tests, and lint are strictly forbidden (AGENTS.md Rule No. 1); the only way to build, test, and lint is to push to `main`/a PR and let GitHub Actions do it. Use the SDK-free guards in the list below for local debugging instead.
 
 Local guards before committing:
 
