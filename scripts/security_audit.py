@@ -871,7 +871,19 @@ RULES = [
         # mengecualikan keduanya; penanda sungguhan selalu diawali
         # spasi/`/`/`#`/`*`/awal baris, bukan `.` atau `\` — jadi
         # `//TODO` tanpa spasi tetap menembak.  # audit-ignore: maintenance_marker
-        r"(?<![.\\])\b(?:TODO|FIXME|HACK|XXX)\b",  # audit-ignore: maintenance_marker
+        # Kata Inggris biasa (issue #2101): HACK juga kata kerja/
+        # benda biasa ("a hack", "a quick HACK") sehingga pola
+        # lama menuduh prosa di tengah kalimat — tiga penanda
+        # lain bukan kata Inggris biasa, jadi hanya HACK yang
+        # dipersempit: ia menembak hanya sebagai label, yaitu
+        # bentuk berkolon di mana saja, atau di awal baris
+        # sesudah spasi/pembuka komentar (`//`, `#`, `/*`).
+        # Batas yang disengaja: baris yang harfiah diawali kata
+        # kerja "hack" dan bentuk berkolon di tengah kalimat
+        # masih menembak — bentuk berkolon dibaca sebagai label,
+        # dan kata kerja di awal baris tak dibedakan dari label
+        # tanpa titik dua.
+        r"(?<![.\\])(?:\b(?:TODO|FIXME|XXX)\b|(?:^[\s/*#]*HACK\b|HACK:))",  # audit-ignore: maintenance_marker
         frozenset({"text"}),
     ),    Rule(
         "header_comparison_case_sensitive",
@@ -3125,6 +3137,11 @@ def run_self_test() -> int:
             # baris 7 (notasi escape `\xXX` di komentar) dan
             # baris 8 (ekstensi `.todo` di jalur dotted) WAJIB
             # bersih.
+            # Kata Inggris biasa (issue #2101): baris 9-10 WAJIB
+            # bersih (prosa "a hack"/"a quick HACK" di tengah
+            # kalimat); baris 11-13 WAJIB menembak (label HACK
+            # tanpa titik dua di awal baris, berkolon di tengah
+            # komentar, dan di dalam blok komentar).
             "TODO: perbaiki alur ini",  # audit-ignore: maintenance_marker
             "// FIXME: race di sini",  # audit-ignore: maintenance_marker
             "# HACK: jalan pintas sementara",  # audit-ignore: maintenance_marker
@@ -3133,6 +3150,11 @@ def run_self_test() -> int:
             "if (h === 'hentaihaven.xxx') return true;",
             "# Semua bentuk escape (\\uXXXX, \\xXX, kurung ES6)",
             "catatan.todo di jalur dotted",
+            "// This is a hack to work around it",
+            "// a quick HACK",
+            "// HACK jalan pintas tanpa titik dua",  # audit-ignore: maintenance_marker
+            "// note: HACK: di tengah komentar",  # audit-ignore: maintenance_marker
+            "/* HACK: di dalam blok */",  # audit-ignore: maintenance_marker
         ],
     }
     with tempfile.TemporaryDirectory() as directory:
@@ -4165,12 +4187,16 @@ def run_self_test() -> int:
     # wajib bersih (TLD `.xxx`, notasi escape `\xXX`, ekstensi
     # `.todo`) — asersi himpunan eksak ini mengunci keduanya
     # sekaligus.
+    # Kata Inggris biasa (issue #2101): baris 9-10 wajib bersih
+    # (prosa "hack" di tengah kalimat); baris 11-13 wajib
+    # menembak (tiga bentuk label HACK) — himpunan eksak yang
+    # sama mengunci ketiganya sekaligus.
     maint_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "maintenance_marker"
         and item["path"] == "sample_maint.txt"
-    } == {1, 2, 3, 4, 5}
+    } == {1, 2, 3, 4, 5, 11, 12, 13}
     # Sink query() buta (issue #1981): baris 2-5 sampel wajib
     # menembak (query gabungan `+`, gabungan `${}`, dan gabungan
     # terbungkus formatter); baris 7-9 wajib bersih (seleksi
