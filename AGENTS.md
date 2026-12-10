@@ -541,11 +541,15 @@ dipakai CI bukan yang resmi — perbaiki sebelum rilis.
   `tasirin-download-manager-v<versi>.apk` dengan `versi = 1.<run/1000>.<run%1000>`,
   `code = 100000 + run_number`.
 - Jangan ubah `versionName`/`versionCode` manual (keduanya dioper CI via `-P`).
+- Perintah di bawah ini adalah cek manual SEKALI JALAN oleh owner — BUKAN
+  untuk agen: agen DILARANG memantau workflow sampai selesai (aturan 19),
+  jadi jangan pernah menjalankan `gh run watch`, polling status, atau
+  menunggu release terbit. `gh run view` di sini hanya membaca status
+  sekali, bukan memantau.
 
 ```bash
 gh run list --branch main --limit 1            # build terakhir
-gh run watch <run-id> --exit-status
-gh run view <run-id> --json status,conclusion
+gh run view <run-id> --json status,conclusion  # cek sekali jalan (bukan memantau)
 gh release view $(gh release view --json tagName -q .tagName) --json assets -q '.assets[].name'
 ```
 
