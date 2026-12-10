@@ -7451,9 +7451,10 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
         }
         val addrs = runCatching { java.net.InetAddress.getAllByName(toResolve) }.getOrNull()
             ?: return false
-        // Prefiks NAT64 perangkat (issue #2064): discovery sekali per
-        // proses, hasilnya di-cache — di sini DNS sudah sukses, jadi
-        // satu lookup tambahan berbatas waktu tak menambah kelas biaya.
+        // Prefiks NAT64 perangkat (issue #2064, #2116): hanya hasil
+        // sukses yang di-cache; gagal dicoba lagi sesudah jeda minimum
+        // — di sini DNS sudah sukses, jadi satu lookup tambahan
+        // berbatas waktu tak menambah kelas biaya.
         val nat64Prefix = discoveredNat64Prefix()
         if (addrs.any { isDangerousResolvedAddress(it, nat64Prefix) }) return true
     }
@@ -7510,9 +7511,9 @@ internal fun resolvePinnedAddresses(host: String): List<java.net.InetAddress>? {
     if (addrs.isEmpty()) {
         throw IOException("DNS returned no address — refusing to connect")
     }
-    // Prefiks NAT64 perangkat (issue #2064): discovery sekali per
-    // proses, hasilnya di-cache; vonis embedding di bawah prefiks itu
-    // ikut menentukan penolakan di bawah.
+    // Prefiks NAT64 perangkat (issue #2064, #2116): hanya hasil sukses
+    // yang di-cache; gagal dicoba lagi sesudah jeda minimum. Vonis
+    // embedding di bawah prefiks itu ikut menentukan penolakan di bawah.
     val nat64Prefix = discoveredNat64Prefix()
     if (addrs.any { isDangerousResolvedAddress(it, nat64Prefix) }) {
         throw IOException("Host resolves to loopback or link-local address — refusing to connect")
@@ -7611,9 +7612,10 @@ internal fun pinnedHostHeader(url: URL): String {
  *  (tak perlu pinning) sehingga [pinnedTarget] null dan koneksi dibuka
  *  langsung tanpa vonis apa pun. Fungsi ini menutup celah itu di titik
  *  konek — satu-satunya tempat yang boleh memicu DNS:
- *  [discoveredNat64Prefix] dijalankan di sini (thread worker, sekali
- *  per proses, batas 3 detik — biaya yang sama dengan yang sudah
- *  dibayar jalur hostname di [resolvePinnedAddresses]) lalu gerbang
+ *  [discoveredNat64Prefix] dijalankan di sini (thread worker, batas 3
+ *  detik per percobaan — biaya yang sama dengan yang sudah dibayar
+ *  jalur hostname di [resolvePinnedAddresses]; hanya sukses yang
+ *  di-cache, gagal dicoba lagi sesudah jeda, lihat #2116) lalu gerbang
  *  literal dijalankan ulang dengan prefiks hasil discovery itu.
  *  Literal IPv4 ikut divonis ulang di sini (tanpa DNS — NAT64 hanya
  *  soal IPv6, jadi cukup prefiks yang sudah di-cache) sebagai penahan
@@ -7968,50 +7970,123 @@ internal fun ipv4UnderAmbiguousLocalNat64(bytes: ByteArray): Int? {
     return sebagai96
 }
 
-/** Hasil discovery prefiks NAT64 perangkat (RFC 7050), sekali per
- *  proses: null = tak ditemukan / tak ada DNS64 / lookup gagal.
- *  Discovery-nya satu query AAAA `ipv4only.arpa` — resolver di jaringan
- *  ber-DNS64 menjawab dengan AAAA sintesis yang mengandung 192.0.0.170
- *  / 192.0.2.1, lalu deriveNat64PrefixFromSynthesized menurunkan
- *  prefiks + panjangnya. Lookup jalan di thread daemon dengan batas 3
- *  detik: gagal atau lambat TAK PERNAH menggagalkan unduhan — pemanggil
- *  jatuh ke vonis well-known + konservatif 64:ff9b:1::/48. Sekali
- *  dicoba, hasilnya (termasuk gagal) di-cache dan tak diulang selama
- *  proses hidup. */
+/** Hasil discovery prefiks NAT64 perangkat (RFC 7050): null = tak
+ *  ditemukan / tak ada DNS64 / lookup gagal. Discovery-nya satu query
+ *  AAAA `ipv4only.arpa` — resolver di jaringan ber-DNS64 menjawab
+ *  dengan AAAA sintesis yang mengandung 192.0.0.170 / 192.0.2.1, lalu
+ *  deriveNat64PrefixFromSynthesized menurunkan prefiks + panjangnya.
+ *  Lookup jalan di thread daemon dengan batas 3 detik: gagal atau
+ *  lambat TAK PERNAH menggagalkan unduhan — pemanggil jatuh ke vonis
+ *  well-known + konservatif 64:ff9b:1::/48.
+ *  Hanya hasil SUKSES yang di-cache (issue #2116): kegagalan/timeout
+ *  dulu di-cache bersama null selama proses hidup, sehingga pindah
+ *  dari jaringan tanpa DNS64 ke seluler NAT64 tak pernah menemukan
+ *  PREF64 operator — literal/hostname di bawah prefiks itu yang
+ *  membungkus loopback/link-local lolos vonis titik konek. Kini gagal
+ *  dicoba lagi di panggilan berikut, dibatasi jeda minimum antar
+ *  percobaan supaya jaringan tanpa DNS64 tak membayar blokir 3 detik
+ *  di tiap konek, dan cache dihapus saat jaringan berganti
+ *  (invalidateNat64DiscoveryCache, dipanggil NetworkCallback di App).
+ *  Discovery TIDAK dipicu di admission (keputusan #2083): gerbang UI
+ *  tetap peek-only, penutupnya tetap vonis ulang di titik konek.
+ *  Parameter [lookup]/[sekarangMillis] hanya seam tes (lookup palsu
+ *  + jam palsu, tanpa DNS); pemanggil produksi memanggil tanpa argumen. */
 @Volatile
 private var cachedDiscoveredNat64Prefix: Nat64Prefix? = null
 
 @Volatile
 private var nat64DiscoveryDone: Boolean = false
 
+/** Cap waktu (epoch millis) percobaan discovery terakhir yang
+ *  gagal/timeout — 0 bila belum pernah gagal. Dipakai gerbang
+ *  jeda-ulang supaya kegagalan tak dicoba lagi di tiap konek. */
+@Volatile
+private var nat64DiscoveryLastFailureMillis: Long = 0L
+
+/** Jeda minimum antar percobaan discovery yang gagal (issue #2116):
+ *  5 menit — cukup lama supaya antrean unduhan di jaringan tanpa
+ *  DNS64 tak membayar blokir 3 detik berulang, cukup singkat supaya
+ *  DNS yang sempat lambat pulih dalam hitungan menit walau
+ *  NetworkCallback tak melaporkan pergantian. */
+internal val NAT64_DISCOVERY_RETRY_MIN_INTERVAL_MILLIS: Long = 5 * 60 * 1000L
+
 private val nat64DiscoveryLock = Any()
 
-internal fun discoveredNat64Prefix(): Nat64Prefix? {
+/** True bila percobaan discovery boleh jalan lagi pada [sekarangMillis]
+ *  sesudah kegagalan terakhir di [terakhirGagalMillis] (0 = belum pernah
+ *  gagal). Murni agar bisa di-unit-test tanpa DNS. Jam yang mundur
+ *  (selisih negatif) dihitung boleh-coba: yang dipertaruhkan hanya
+ *  satu lookup berbatas waktu, bukan vonis yang salah. */
+internal fun nat64DiscoveryBolehCobaLagi(
+    terakhirGagalMillis: Long,
+    sekarangMillis: Long
+): Boolean {
+    if (terakhirGagalMillis == 0L) return true
+    val selisih = sekarangMillis - terakhirGagalMillis
+    return selisih < 0 || selisih >= NAT64_DISCOVERY_RETRY_MIN_INTERVAL_MILLIS
+}
+
+/** Hapus seluruh cache discovery NAT64 (issue #2116): dipanggil saat
+ *  jaringan berganti — NetworkCallback.onAvailable di App — supaya
+ *  prefiks jaringan lama (atau null hasil jaringan lama) tak
+ *  dipertahankan di jaringan baru. Hanya mengosongkan penanda; tak
+ *  menyentuh jaringan dan tak memicu discovery baru. Aman dipanggil
+ *  dari thread mana pun, termasuk saat discovery sedang berjalan
+ *  (tulis berikutnya di bawah lock menang seperti biasa). */
+internal fun invalidateNat64DiscoveryCache() {
+    synchronized(nat64DiscoveryLock) {
+        cachedDiscoveredNat64Prefix = null
+        nat64DiscoveryDone = false
+        nat64DiscoveryLastFailureMillis = 0L
+    }
+}
+
+/** Lookup discovery bawaan (RFC 7050): satu query AAAA `ipv4only.arpa`
+ *  lalu turunkan prefiksnya. Dipisah dari discoveredNat64Prefix supaya
+ *  tes bisa menyuntikkan lookup palsu tanpa DNS. */
+internal fun nat64DiscoveryLookupDefault(): Nat64Prefix? {
+    val jawaban = java.net.InetAddress.getAllByName("ipv4only.arpa")
+    return deriveNat64PrefixFromSynthesized(jawaban.map { it.address })
+}
+
+internal fun discoveredNat64Prefix(
+    lookup: () -> Nat64Prefix? = ::nat64DiscoveryLookupDefault,
+    sekarangMillis: Long = System.currentTimeMillis()
+): Nat64Prefix? {
     if (nat64DiscoveryDone) return cachedDiscoveredNat64Prefix
     synchronized(nat64DiscoveryLock) {
         if (nat64DiscoveryDone) return cachedDiscoveredNat64Prefix
+        if (!nat64DiscoveryBolehCobaLagi(nat64DiscoveryLastFailureMillis, sekarangMillis)) {
+            return null
+        }
         var ditemukan: Nat64Prefix? = null
         val pekerja = Thread({
-            ditemukan = runCatching {
-                val jawaban = java.net.InetAddress.getAllByName("ipv4only.arpa")
-                deriveNat64PrefixFromSynthesized(jawaban.map { it.address })
-            }.getOrNull()
+            ditemukan = runCatching { lookup() }.getOrNull()
         }, "nat64-discovery")
         pekerja.isDaemon = true
         pekerja.start()
         // Batas waktu: DNS lambat menahan jalur unduh paling lama 3
-        // detik, sekali per proses. Bila pekerja belum selesai saat
+        // detik per percobaan. Bila pekerja belum selesai saat
         // batas habis, hasilnya tetap null untuk panggilan ini.
         runCatching { pekerja.join(3000) }
-        cachedDiscoveredNat64Prefix = ditemukan
-        nat64DiscoveryDone = true
-        return cachedDiscoveredNat64Prefix
+        if (ditemukan != null) {
+            cachedDiscoveredNat64Prefix = ditemukan
+            nat64DiscoveryDone = true
+        } else {
+            // Gagal/timeout TAK di-cache (issue #2116): hanya cap
+            // waktunya dicatat supaya percobaan berikutnya menunggu
+            // jeda minimum — vonis pemanggil tetap fallback
+            // well-known + konservatif 64:ff9b:1::/48.
+            nat64DiscoveryLastFailureMillis = sekarangMillis
+        }
+        return ditemukan
     }
 }
 
 /** Prefiks yang SUDAH ditemukan, tanpa memicu discovery: untuk gerbang
  *  literal yang bisa dipanggil dari thread UI — lookup DNS tak boleh
- *  dipicu dari sana. Null bila discovery belum pernah jalan. */
+ *  dipicu dari sana. Null bila discovery belum pernah berhasil (belum
+ *  jalan / gagal — kegagalan tak di-cache, issue #2116). */
 internal fun cachedNat64PrefixOrNull(): Nat64Prefix? =
     if (nat64DiscoveryDone) cachedDiscoveredNat64Prefix else null
 

@@ -288,6 +288,104 @@ class Nat64PrefixTest {
     }
 
     @Test
+    fun `discovery gagal tidak di-cache lalu dicoba lagi sesudah jeda minimum`() {
+        // Issue #2116: kegagalan/timeout dulu dikunci bersama null
+        // selama proses hidup; kini hanya cap waktunya dicatat dan
+        // percobaan berikutnya menunggu jeda minimum (5 menit), lalu
+        // jalan lagi. Lookup palsu + jam palsu: tanpa DNS.
+        invalidateNat64DiscoveryCache()
+        try {
+            var panggilan = 0
+            val gagalSelalu: () -> Nat64Prefix? = { panggilan++; null }
+            val t0 = 1_000_000L
+            val jeda = NAT64_DISCOVERY_RETRY_MIN_INTERVAL_MILLIS
+            assertNull(discoveredNat64Prefix(gagalSelalu, t0))
+            assertEquals(1, panggilan)
+            // Di dalam jeda: tak ada lookup baru — jaringan tanpa
+            // DNS64 tak membayar blokir 3 detik di tiap konek.
+            assertNull(discoveredNat64Prefix(gagalSelalu, t0))
+            assertEquals(1, panggilan)
+            assertNull(discoveredNat64Prefix(gagalSelalu, t0 + jeda - 1))
+            assertEquals(1, panggilan)
+            // Tepat sesudah jeda: lookup jalan lagi.
+            assertNull(discoveredNat64Prefix(gagalSelalu, t0 + jeda))
+            assertEquals(2, panggilan)
+            // Gagal kedua mencatat cap baru: jeda dihitung dari sana.
+            assertNull(discoveredNat64Prefix(gagalSelalu, t0 + jeda))
+            assertEquals(2, panggilan)
+            assertNull(discoveredNat64Prefix(gagalSelalu, t0 + 2 * jeda))
+            assertEquals(3, panggilan)
+        } finally {
+            invalidateNat64DiscoveryCache()
+        }
+    }
+
+    @Test
+    fun `discovery sukses di-cache dan lookup tak diulang`() {
+        // Issue #2116: hanya hasil sukses yang di-cache — kebalikan
+        // dari tes gagal di atas. Lookup kedua yang mengembalikan
+        // null (seolah jaringan berganti) tak boleh menggusur hasil
+        // sukses yang sudah di-cache.
+        invalidateNat64DiscoveryCache()
+        try {
+            var panggilan = 0
+            val prefix48 = Nat64Prefix(prefixOperator.copyOf(6), 48)
+            val sukses: () -> Nat64Prefix? = { panggilan++; prefix48 }
+            assertEquals(prefix48, discoveredNat64Prefix(sukses, 1_000_000L))
+            assertEquals(1, panggilan)
+            assertEquals(prefix48, cachedNat64PrefixOrNull())
+            var panggilanKedua = 0
+            val gagal: () -> Nat64Prefix? = { panggilanKedua++; null }
+            assertEquals(prefix48, discoveredNat64Prefix(gagal, 2_000_000L))
+            assertEquals(0, panggilanKedua)
+            assertEquals(1, panggilan)
+        } finally {
+            invalidateNat64DiscoveryCache()
+        }
+    }
+
+    @Test
+    fun `gerbang jeda-ulang discovery menahan percobaan di dalam jeda`() {
+        // Issue #2116: batas-batas gerbang murni, tanpa DNS.
+        val jeda = NAT64_DISCOVERY_RETRY_MIN_INTERVAL_MILLIS
+        val t0 = 1_000_000L
+        assertTrue(nat64DiscoveryBolehCobaLagi(0L, t0))
+        assertFalse(nat64DiscoveryBolehCobaLagi(t0, t0))
+        assertFalse(nat64DiscoveryBolehCobaLagi(t0, t0 + jeda - 1))
+        assertTrue(nat64DiscoveryBolehCobaLagi(t0, t0 + jeda))
+        assertTrue(nat64DiscoveryBolehCobaLagi(t0, t0 + jeda + 1))
+        // Jam mundur: boleh-coba (yang dipertaruhkan hanya satu
+        // lookup berbatas waktu, dan NetworkCallback tetap
+        // menginvalidasi saat jaringan berganti).
+        assertTrue(nat64DiscoveryBolehCobaLagi(t0, t0 - 1))
+    }
+
+    @Test
+    fun `invalidasi cache menghapus hasil sukses dan memicu discovery ulang`() {
+        // Issue #2116: pemicu jaringan — NetworkCallback.onAvailable
+        // di App memanggil fungsi yang sama; di sini dibuktikan
+        // efeknya pada cache (callback Android-nya sendiri tak bisa
+        // diuji JVM, dan pemanggilannya di App diverifikasi lewat
+        // baca kode).
+        invalidateNat64DiscoveryCache()
+        try {
+            var panggilan = 0
+            val prefix48 = Nat64Prefix(prefixOperator.copyOf(6), 48)
+            val sukses: () -> Nat64Prefix? = { panggilan++; prefix48 }
+            assertEquals(prefix48, discoveredNat64Prefix(sukses, 1_000_000L))
+            assertEquals(prefix48, cachedNat64PrefixOrNull())
+            invalidateNat64DiscoveryCache()
+            assertNull(cachedNat64PrefixOrNull())
+            // Sesudah invalidasi, discovery jalan lagi di panggilan
+            // berikutnya — prefiks jaringan baru bisa ditemukan.
+            assertEquals(prefix48, discoveredNat64Prefix(sukses, 2_000_000L))
+            assertEquals(2, panggilan)
+        } finally {
+            invalidateNat64DiscoveryCache()
+        }
+    }
+
+    @Test
     fun `penjaga konek literal menolak loopback dan melewatkan yang sah tanpa DNS`() {
         // Issue #2083: vonis titik konek untuk literal IPv4 tak butuh
         // discovery (NAT64 hanya soal IPv6) sehingga bisa diuji murni:

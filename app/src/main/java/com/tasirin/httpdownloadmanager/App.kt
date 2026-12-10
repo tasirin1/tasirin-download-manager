@@ -13,6 +13,7 @@ import android.os.Bundle
 import androidx.appcompat.app.AppCompatDelegate
 import com.tasirin.httpdownloadmanager.download.DownloadEngine
 import com.tasirin.httpdownloadmanager.download.DownloadService
+import com.tasirin.httpdownloadmanager.download.invalidateNat64DiscoveryCache
 import com.tasirin.httpdownloadmanager.remote.HttpControlServer
 import com.tasirin.httpdownloadmanager.remote.ShareEntry
 import com.tasirin.httpdownloadmanager.util.CrashLog
@@ -134,6 +135,14 @@ class App : Application() {
                         availableNetworks.add(network)
                         networkUp = true
                     }
+                    // Jaringan (baru) tersedia (issue #2116): prefiks
+                    // NAT64 adalah keadaan per-jaringan — hapus cache
+                    // discovery supaya unduhan berikutnya menemukan
+                    // PREF64 jaringan baru, bukan memakai prefiks
+                    // (atau null) jaringan lama. Murah: hanya
+                    // mengosongkan penanda, tanpa DNS dan tanpa
+                    // memicu discovery baru.
+                    runCatching { invalidateNat64DiscoveryCache() }
                     runCatching { engine.resumeAutoPaused() }
                 }
 
