@@ -764,6 +764,147 @@ def run_upload_smoke() -> str:
     return ""
 
 
+def _maskir_js(teks: str, blanko_string: bool = True) -> str:
+    """Blanko isi string/template/regex DAN komentar JS (issue #2097).
+
+    Mengembalikan salinan sepanjang teks asli: tiap karakter di dalam
+    literal string, template literal, literal regex, dan komentar
+    diganti spasi (baris baru dipertahankan), kode di luarnya utuh.
+    Panjang yang sama menjaga posisi relatif tetap sejajar dengan teks
+    asli sehingga pencari pola bisa bekerja atas hasil maskiran.
+
+    Bila blanko_string False, isi string/regex disalin utuh dan hanya
+    komentar yang diblanko — dipakai untuk membaca ISI argumen
+    (mis. 'fsProgressList' yang sah berada di dalam string literal
+    getElementById('fsProgressList')), sementara struktur (kurung
+    dan pencarian panggilan) tetap memakai maskiran penuh agar
+    string/komentar tak bisa mengacaukan hitungan.
+
+    Pemindai ini saudara _buang_komentar_js_src dan memakai heuristik
+    token-sebelumnya yang sama untuk membedakan '/' pembuka regex dari
+    '/' pembagian. Batas heuristik yang diterima: pembagian langsung
+    sesudah '++'/'--' bisa terbaca sebagai regex; template literal
+    diblanko utuh termasuk isi ${...} (kode sah selalu berimbang di
+    dalamnya, jadi pencocok kurung/kurawal di luarnya tak terganggu).
+    """
+    out = []
+    i, n = 0, len(teks)
+    prev = ""  # "" awal | "op" operator | "val" nilai
+
+    def blanko(j0: int, j1: int) -> None:
+        for k in range(j0, j1):
+            out.append("\n" if teks[k] == "\n" else " ")
+
+    while i < n:
+        c = teks[i]
+        if c in "'\"`":
+            j = i + 1
+            while j < n:
+                if teks[j] == "\\":
+                    j += 2
+                    continue
+                if teks[j] == c:
+                    j += 1
+                    break
+                if c != "`" and teks[j] == "\n":
+                    break
+                j += 1
+            tertutup = j > i + 1 and j <= n and teks[j - 1] == c
+            if blanko_string:
+                out.append(c)
+                blanko(i + 1, j - 1 if tertutup else j)
+                if tertutup:
+                    out.append(c)
+            else:
+                out.append(teks[i:j])
+            i = j
+            prev = "val"
+            continue
+        if c == "/" and i + 1 < n and teks[i + 1] == "/":
+            j = teks.find("\n", i)
+            j = n if j == -1 else j
+            blanko(i, j)
+            i = j
+            prev = "op"
+            continue
+        if c == "/" and i + 1 < n and teks[i + 1] == "*":
+            j = teks.find("*/", i + 2)
+            j = n if j == -1 else j + 2
+            blanko(i, j)
+            i = j
+            prev = "op"
+            continue
+        if c == "/" and prev != "val":
+            j = i + 1
+            in_class = False
+            ok = False
+            while j < n:
+                ch = teks[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == "\n":
+                    break
+                if ch == "[":
+                    in_class = True
+                elif ch == "]":
+                    in_class = False
+                elif ch == "/" and not in_class:
+                    ok = True
+                    j += 1
+                    break
+                j += 1
+            if ok:
+                while j < n and teks[j].isalpha():
+                    j += 1
+                if blanko_string:
+                    out.append("/")
+                    blanko(i + 1, j)
+                else:
+                    out.append(teks[i:j])
+                i = j
+                prev = "val"
+                continue
+            out.append(c)
+            i += 1
+            prev = "op"
+            continue
+        if c.isalnum() or c in "_$":
+            j = i
+            while j < n and (teks[j].isalnum() or teks[j] in "_$"):
+                j += 1
+            kata = teks[i:j]
+            out.append(kata)
+            prev = "op" if kata in _JS_KATA_EKSPRESI else "val"
+            i = j
+            continue
+        out.append(c)
+        if c in ")]":
+            prev = "val"
+        elif not c.isspace():
+            prev = "op"
+        i += 1
+    return "".join(out)
+
+
+def _tutup_seimbang(masked: str, buka: int, buka_ch: str, tutup_ch: str) -> int:
+    """Indeks penutup yang memasangkan pembuka di `buka`, atau -1.
+
+    Bekerja atas teks TERmaskir (isi string/komentar sudah spasi),
+    jadi kurung/kurawal di dalam literal tak bisa mengacaukan hitungan.
+    """
+    depth = 0
+    for i in range(buka, len(masked)):
+        ch = masked[i]
+        if ch == buka_ch:
+            depth += 1
+        elif ch == tutup_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
 def check_upload_call(text: str) -> list:
     # Guard regresi: pemanggilan uploadFiles() di startFsUpload pernah
     # tertukar urutannya (fsProgressList dikirim sebagai `done`, callback
@@ -785,36 +926,62 @@ def check_upload_call(text: str) -> list:
             "tidak bisa memeriksa (jangkar hilang/berganti nama?)"
         )
         return problems
-    call = text.find("uploadFiles(", start)
-    if call < 0:
+    # Maskir dari jangkar ke akhir berkas (issue #2097): panggilan di
+    # dalam komentar/string/regex ikut termaskir sehingga tak lagi
+    # dihitung sebagai panggilan nyata — dan SEMUA panggilan nyata di
+    # dalam tubuh startFsUpload diperiksa, bukan hanya yang pertama.
+    # Dua salinan sejajar posisi: maskiran penuh untuk struktur
+    # (kurung + pencarian panggilan), tanpa-komentar saja untuk isi
+    # argumen (fsProgressList sah berada di dalam string literal).
+    masked = _maskir_js(text[start:])
+    tanpa_komentar = _maskir_js(text[start:], blanko_string=False)
+    tutup_param = _tutup_seimbang(masked, m_def.end() - start - 1, "(", ")")
+    if tutup_param < 0:
+        problems.append("startFsUpload: daftar parameter tidak bisa diurai")
+        return problems
+    buka = masked.find("{", tutup_param)
+    if buka < 0:
+        problems.append("startFsUpload: tubuh fungsi tidak ditemukan")
+        return problems
+    tutup = _tutup_seimbang(masked, buka, "{", "}")
+    if tutup < 0:
+        problems.append(
+            "startFsUpload: tubuh fungsi tidak bisa diurai "
+            "(kurung kurawal tak seimbang)"
+        )
+        return problems
+    body = masked[buka + 1:tutup]
+    panggilan = [
+        m for m in re.finditer(r"uploadFiles\(", body)
+        if not body[max(0, m.start() - 9):m.start()].endswith("function ")
+    ]
+    if not panggilan:
         problems.append("startFsUpload tidak memanggil uploadFiles()")
         return problems
-    body = text[call + len("uploadFiles("):]
-    depth = 0
-    end = -1
-    for i, ch in enumerate(body):
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            if depth == 0:
-                end = i
-                break
-            depth -= 1
-    if end < 0:
-        problems.append("uploadFiles(): argumen tidak bisa diurai")
-        return problems
-    args = body[:end]
-    cb_at = args.find("function (ok, failed)")
-    list_at = args.find("fsProgressList")
-    if cb_at < 0 or list_at < 0:
-        problems.append(
-            "uploadFiles(): pola argumen (callback/fsProgressList) tidak ditemukan"
-        )
-        return problems
-    if list_at < cb_at:
-        problems.append(
-            "uploadFiles(): argumen done/listEl tertukar - callback harus sebelum fsProgressList"
-        )
+    for nomor, m in enumerate(panggilan, 1):
+        akhir = _tutup_seimbang(body, m.end() - 1, "(", ")")
+        if akhir < 0:
+            problems.append(
+                f"uploadFiles() ke-{nomor}: argumen tidak bisa diurai"
+            )
+            continue
+        # Rentang argumen diambil dari pencocok kurung atas maskiran
+        # penuh (tahan terhadap kurung di dalam string), isinya dibaca
+        # dari salinan tanpa-komentar (string literal utuh).
+        args = tanpa_komentar[buka + 1 + m.end():buka + 1 + akhir]
+        cb_at = args.find("function (ok, failed)")
+        list_at = args.find("fsProgressList")
+        if cb_at < 0 or list_at < 0:
+            problems.append(
+                f"uploadFiles() ke-{nomor}: pola argumen "
+                "(callback/fsProgressList) tidak ditemukan"
+            )
+            continue
+        if list_at < cb_at:
+            problems.append(
+                f"uploadFiles() ke-{nomor}: argumen done/listEl tertukar "
+                "- callback harus sebelum fsProgressList"
+            )
     return problems
 
 
