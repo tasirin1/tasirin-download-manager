@@ -26,7 +26,7 @@ Aplikasi unduhan untuk Android dengan kontrol web realtime, file manager jarak j
 2. Unduh APK `tasirin-download-manager-v<versi>.apk` (versi naik tiap rilis, mis. `v1.0.123`).
 3. Instal aplikasi dan berikan izin penyimpanan yang diminta.
 
-APK dirilis lewat GitHub Actions dan ditandatangani dengan kunci rilis resmi. Pembaruan dalam aplikasi hanya memberi tahu versi baru; unduh dan instalasi dilakukan pengguna dari halaman rilis (aplikasi tidak mengunduh APK sendiri dan tidak meminta izin instal paket).
+APK dirilis lewat GitHub Actions dan ditandatangani dengan kunci rilis resmi. Pembaruan dalam aplikasi hanya memberi tahu versi baru; unduh dan instalasi dilakukan pengguna dari halaman rilis (aplikasi tidak mengunduh APK sendiri; izin instal paket dipakai hanya saat pengguna mengetuk file APK di daftar unduhan).
 
 > Android 10 meminta izin baca media agar galeri dapat menampilkan video dari aplikasi lain. Android 11+ memakai izin **Akses semua file** untuk pemindaian penyimpanan.
 
