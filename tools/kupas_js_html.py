@@ -102,15 +102,36 @@ POLA_DEFINISI_FMTDATE = (
 # kandidat yang benar-benar di kode yang dihitung (lihat
 # hitung_definisi_fmt_date). `globalThis` sama dengan `window`
 # di browser, `Reflect.defineProperty` sama dengan
-# `Object.defineProperty` — keduanya ikut ditutup. Penjaga
-# `=(?!=)`: `window["fmtDate"] == x` adalah baca, bukan definisi.
+# `Object.defineProperty` — keduanya ikut ditutup. Bentuk
+# standar lain (issue #2187): `self[...]`/`this[...]` (sasaran
+# global yang sama), `Object.assign(target, {fmtDate: ...})`, dan
+# `Object.defineProperties(target, {fmtDate: ...})` — ketiganya
+# ikut dihitung; sasaran `defineProperty` pun diperluas ke
+# `self`/`this`. Penjaga `=(?!=)`: `window["fmtDate"] == x`
+# adalah baca, bukan definisi.
 # Residu yang diakui: kunci lewat variabel (`window[k]` dengan
 # `k` memegang "fmtDate") dan escape unicode di dalam kunci
 # (`"fmt\u0044ate"`) tak terbaca — backstop CodeQL.
+_TARGET_GLOBAL_FMTDATE = r"(?:window|globalThis|self|this)"
+# Kunci `fmtDate` di dalam literal objek (issue #2187): kunci
+# boleh berkutip atau telanjang dan boleh bukan kunci pertama
+# (`{other: 1, fmtDate: ...}`); kunci WAJIB di posisi kunci —
+# `fmtDate` sebagai NILAI (`{other: fmtDate}`) bukan definisi —
+# jadi kunci didahului `{`/`,` (opsional kunci lain + koma) dan
+# diakhiri `:`/`,`/`}`. Residu: kunci lain yang nilainya literal
+# objek bersarang sebelum `fmtDate` (`{other: {x: 1}, fmtDate: ...}`)
+# tak terbaca karena `[^}\n]` tak melintasi `}` — backstop CodeQL.
+_KUNCI_FMTDATE_OBJEK = (
+    r"\{(?:[^\}\n]*?,\s*)?['\"`]?fmtDate['\"`]?\s*(?::|,|\})"
+)
 _POLA_FMTDATE_SUBSKRIP_RE = re.compile(
-    r"(?:window|globalThis)\s*\[\s*['\"`]fmtDate['\"`]\s*\]\s*=(?!=)"
-    r"|(?:Object|Reflect)\.defineProperty\s*\(\s*"
-    r"(?:window|globalThis)\s*,\s*['\"`]fmtDate['\"`]"
+    _TARGET_GLOBAL_FMTDATE + r"\s*\[\s*['\"`]fmtDate['\"`]\s*\]\s*=(?!=)"
+    + r"|(?:Object|Reflect)\.defineProperty\s*\(\s*"
+    + _TARGET_GLOBAL_FMTDATE + r"\s*,\s*['\"`]fmtDate['\"`]"
+    + r"|Object\.assign\s*\(\s*" + _TARGET_GLOBAL_FMTDATE + r"\s*,\s*"
+    + _KUNCI_FMTDATE_OBJEK
+    + r"|Object\.defineProperties\s*\(\s*" + _TARGET_GLOBAL_FMTDATE + r"\s*,\s*"
+    + _KUNCI_FMTDATE_OBJEK
 )
 
 
@@ -684,6 +705,52 @@ KASUS_SELF_TEST = (
      "<script>\nfunction fmtDate(ms) { return ms; }\n"
      "Object.defineProperty(window, \"other\", {value: 1});\n"
      "</script>\n", 1),
+    # Bentuk standar lain (issue #2187): keempatnya dulu buta
+    # total (function + salah satunya tetap hitung 1).
+    ("definisi kurung self + function (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "self[\"fmtDate\"] = ms => ms;\n</script>\n", 2),
+    ("definisi kurung this + function (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "this[\"fmtDate\"] = ms => ms;\n</script>\n", 2),
+    ("Object.assign + function (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.assign(window, {fmtDate: ms => ms});\n</script>\n", 2),
+    ("Object.defineProperties + function (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.defineProperties(window, {fmtDate: {value: ms => ms}});\n"
+     "</script>\n", 2),
+    ("defineProperty self + function (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.defineProperty(self, \"fmtDate\", {value: ms => ms});\n"
+     "</script>\n", 2),
+    ("Object.assign saja (issue #2187)",
+     "<script>\nObject.assign(window, {fmtDate: ms => ms});\n</script>\n", 1),
+    ("banding kurung self bukan definisi (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "if (self[\"fmtDate\"] == f) { x(); }\n</script>\n", 1),
+    ("assign di dalam string tetap dikupas (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "const s = 'Object.assign(window, {fmtDate: 1})';\n</script>\n", 1),
+    ("assign target lain bukan definisi (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.assign(other, {fmtDate: 1});\n</script>\n", 1),
+    ("assign nama lain bukan definisi (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.assign(window, {other: 1});\n</script>\n", 1),
+    ("assign fmtDate sebagai nilai bukan definisi (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.assign(window, {other: fmtDate});\n</script>\n", 1),
+    ("defineProperties nama lain bukan definisi (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.defineProperties(window, {other: {value: 1}});\n"
+     "</script>\n", 1),
+    ("assign kunci kedua + function (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.assign(window, {other: 1, fmtDate: ms => ms});\n</script>\n", 2),
+    ("assign kunci berkutip + function (issue #2187)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "Object.assign(window, {\"fmtDate\": ms => ms});\n</script>\n", 2),
     ("defineProperty di dalam string tetap dikupas (issue #2153)",
      "<script>\nfunction fmtDate(ms) { return ms; }\n"
      "const s = 'Object.defineProperty(window, \"fmtDate\", {})';\n"
