@@ -1374,9 +1374,19 @@ class DownloadEngine(appContext: Context) {
             // PENEGAKAN sesungguhnya adalah pinning di openConn (issue
             // #2001): koneksi dibuka ke alamat hasil resolve+vonis
             // tunggal, bukan ke hostname yang bisa berganti jawaban.
-            // Literal IP dilewati (lihat hostResolvesToLoopbackNow).
-            if (hostResolvesToLoopbackNow(urlHostOf(current))) {
-                throw IOException("Host resolves to loopback or DNS failed — refusing to connect")
+            // Literal IP dilewati (lihat loopbackVerdict).
+            // Vonis DNS dipisah dari vonis loopback (issue #2201):
+            // DNS gagal = pesan #2170 yang dikenali isNetworkError
+            // (PAUSED + auto-resume); loopback = vonis definitif yang
+            // tetap FAILED terminal. Pesan gabungan lama ("... loopback
+            // or DNS failed ...") tak bisa diklasifikasi benar di
+            // handleFailure.
+            when (loopbackVerdict(urlHostOf(current))) {
+                LoopbackVerdict.DNS_FAILED ->
+                    throw IOException("DNS failed for host — refusing to connect")
+                LoopbackVerdict.LOOPBACK ->
+                    throw IOException("Host resolves to loopback — refusing to connect")
+                LoopbackVerdict.OK -> {}
             }
             val conn = openConn(current)
             conn.instanceFollowRedirects = false
@@ -3221,7 +3231,15 @@ class DownloadEngine(appContext: Context) {
             // tak memuat "timeout"; "connection abort" adalah pesan
             // baku ECONNABORTED, pasangan reset dari sisi penerima.
             message.contains("timed out", ignoreCase = true) ||
-            message.contains("connection abort", ignoreCase = true)
+            message.contains("connection abort", ignoreCase = true) ||
+            // Galat DNS sintetis #2170 (issue #2201): "DNS failed for
+            // host" / "DNS returned no address" adalah gangguan
+            // transien seperti UnknownHostException lama — PAUSED +
+            // auto-resume, bukan FAILED terminal. SENGAJA hanya di
+            // sini, bukan isConnectError: isConnectError menggerakkan
+            // pindah-mirror + outageLocal, dan DNS mati tak boleh
+            // membakar rantai mirror (issue #952).
+            isDnsFailureMessage(message)
     }
 
     private suspend fun runDownload(item: DownloadItem, skipSocial: Boolean = false) {
@@ -7230,6 +7248,22 @@ internal fun isConnectError(message: String?): Boolean {
         message.contains("network is unreachable", ignoreCase = true)
 }
 
+/** True bila pesan adalah galat DNS sintetis #2170 (issue #2201):
+ *  "DNS failed for host" (resolve timeout) atau "DNS returned no
+ *  address" (jawaban kosong). Keduanya gangguan transien seperti
+ *  UnknownHostException lama — dikenali isNetworkError (PAUSED +
+ *  auto-resume), tetapi BUKAN isConnectError: isConnectError
+ *  menggerakkan pindah-mirror + outageLocal, dan DNS mati tak
+ *  boleh membakar rantai mirror (issue #952). Pesan loopback
+ *  ("Host resolves to loopback ...") sengaja false di sini:
+ *  vonis definitif itu tetap FAILED terminal seperti
+ *  connection refused. Murni agar bisa di-unit-test. */
+internal fun isDnsFailureMessage(message: String?): Boolean {
+    if (message.isNullOrBlank()) return false
+    return message.contains("dns failed", ignoreCase = true) ||
+        message.contains("dns returned no address", ignoreCase = true)
+}
+
 /** True bila galat terjadi SEBELUM byte body bisa terkirim (issue
  *  #1618): DNS/connect — kegagalan fase-connect, termasuk yang muncul
  *  di dalam configure saat outputStream connect. Galat tengah-aliran
@@ -7838,6 +7872,34 @@ internal fun resolvePinnedAddresses(host: String): List<java.net.InetAddress>? {
     return addrs.toList()
 }
 
+/** Hasil vonis resolve [resolvePinnedAddresses] (issue #2201):
+ *  OK = aman dikonek; DNS_FAILED = resolve gagal/timeout (transien —
+ *  PAUSED + auto-resume seperti UnknownHostException lama);
+ *  LOOPBACK = jawaban loopback/link-local (vonis definitif — FAILED
+ *  terminal seperti connection refused). Pemisahan ini perlu karena
+ *  hostResolvesToLoopbackNow yang lama menelan penyebabnya menjadi
+ *  Boolean, sehingga dua situs lemparnya memakai satu pesan gabungan
+ *  ("... loopback or DNS failed ...") yang tak bisa diklasifikasi
+ *  benar: DNS mati ikut divonis FAILED terminal, dan loopback ikut
+ *  divonis PAUSED. */
+internal enum class LoopbackVerdict { OK, DNS_FAILED, LOOPBACK }
+
+/** Vonis resolve host (issue #2201): memanggil
+ *  [resolvePinnedAddresses] lalu membedakan penyebab IOException-nya
+ *  lewat pesan sintetis #2170 — satu-satunya tempat penyebab itu
+ *  masih diketahui. IOException berpesan non-DNS (vonis loopback /
+ *  link-local) jatuh ke LOOPBACK. Murni agar bisa di-unit-test
+ *  (kecuali resolve-nya sendiri). */
+internal fun loopbackVerdict(host: String): LoopbackVerdict {
+    return try {
+        resolvePinnedAddresses(host)
+        LoopbackVerdict.OK
+    } catch (e: IOException) {
+        if (isDnsFailureMessage(e.message)) LoopbackVerdict.DNS_FAILED
+        else LoopbackVerdict.LOOPBACK
+    }
+}
+
 /** True bila hostname [host] saat ini me-resolve ke loopback/unspecified/
  *  link-local IPv4 (#1638, #1923, #1925): vonis segar milidetik sebelum konek.
  *  Sejak issue #2001 fungsi ini hanya gerbang fail-fast (defense in depth);
@@ -7848,16 +7910,12 @@ internal fun resolvePinnedAddresses(host: String): List<java.net.InetAddress>? {
  *  jadi tak ada unduhan sah yang dikorbankan. Literal IP dilewati: literal
  *  tak bisa berubah antara cek dan konek, dan loopback literal yang diketik
  *  pemilik di UI native tetap jalurnya sendiri (blokir literal adalah
- *  urusan admission #1576, bukan koneksi). Murni agar bisa di-unit-test
+ *  urusan admission #1576, bukan koneksi). Sejak issue #2201 fungsi ini
+ *  mendelegasikan ke [loopbackVerdict] — penyebabnya (DNS vs loopback)
+ *  kini dibedakan di sana. Murni agar bisa di-unit-test
  *  (kecuali resolve-nya sendiri). */
-internal fun hostResolvesToLoopbackNow(host: String): Boolean {
-    return try {
-        resolvePinnedAddresses(host)
-        false
-    } catch (e: IOException) {
-        true
-    }
-}
+internal fun hostResolvesToLoopbackNow(host: String): Boolean =
+    loopbackVerdict(host) != LoopbackVerdict.OK
 
 /** Target koneksi ter-pin untuk satu URL (issue #2001): URL yang sama
  *  dengan host diganti literal alamat hasil [resolvePinnedAddresses],

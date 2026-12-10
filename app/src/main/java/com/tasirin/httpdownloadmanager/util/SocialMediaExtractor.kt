@@ -1,5 +1,7 @@
 package com.tasirin.httpdownloadmanager.util
 
+import com.tasirin.httpdownloadmanager.download.LoopbackVerdict
+import com.tasirin.httpdownloadmanager.download.loopbackVerdict
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -55,8 +57,17 @@ object SocialMediaExtractor {
      *  di dalam helper. */
     private fun openTlsConn(urlStr: String): HttpURLConnection {
         val host = runCatching { URL(urlStr).host }.getOrNull().orEmpty()
-        if (com.tasirin.httpdownloadmanager.download.hostResolvesToLoopbackNow(host)) {
-            throw java.io.IOException("Host resolves to loopback or DNS failed — refusing to connect")
+        // Vonis DNS dipisah dari vonis loopback (issue #2201, pola
+        // yang sama dengan gerbang per-hop engine): pesan gabungan
+        // lama tak bisa diklasifikasi benar bila sampai ke
+        // handleFailure. Lemparan di sini ditelan pembungkus helper
+        // (null/false), tetapi pesannya kini jujur soal penyebabnya.
+        when (loopbackVerdict(host)) {
+            LoopbackVerdict.DNS_FAILED ->
+                throw java.io.IOException("DNS failed for host — refusing to connect")
+            LoopbackVerdict.LOOPBACK ->
+                throw java.io.IOException("Host resolves to loopback — refusing to connect")
+            LoopbackVerdict.OK -> {}
         }
         val ctx = appContext
         return com.tasirin.httpdownloadmanager.download.openPinnedConnection(urlStr) { conn ->

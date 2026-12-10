@@ -41,4 +41,31 @@ class ConnectErrorTest {
         assertFalse(isConnectError(null))
         assertFalse(isConnectError(""))
     }
+
+    @Test
+    fun `galat DNS sintetis 2170 - bukan connect error, tak boleh bakar mirror (issue 2201)`() {
+        // DNS mati adalah gangguan transien perangkat, bukan kesalahan
+        // host: pindah mirror + outageLocal (keduanya memakai
+        // isConnectError) wajib tetap false — hanya isNetworkError
+        // (PAUSED auto-resume) yang mengenalinya, lewat
+        // isDnsFailureMessage di bawah.
+        assertFalse(isConnectError("DNS failed for host — refusing to connect"))
+        assertFalse(isConnectError("DNS returned no address — refusing to connect"))
+        assertFalse(isConnectError("Host resolves to loopback — refusing to connect"))
+    }
+
+    @Test
+    fun `isDnsFailureMessage - hanya pesan DNS sintetis 2170 (issue 2201)`() {
+        assertTrue(isDnsFailureMessage("DNS failed for host — refusing to connect"))
+        assertTrue(isDnsFailureMessage("DNS returned no address — refusing to connect"))
+        // Vonis loopback definitif bukan galat DNS: tetap FAILED
+        // terminal, bukan PAUSED.
+        assertFalse(isDnsFailureMessage("Host resolves to loopback — refusing to connect"))
+        assertFalse(isDnsFailureMessage("Host resolves to loopback or link-local address — refusing to connect"))
+        // UnknownHost lawas bukan pesan sintetis #2170 — ia dikenali
+        // isNetworkError lewat frasa lain ("unable to resolve host").
+        assertFalse(isDnsFailureMessage("Unable to resolve host \"example.com\""))
+        assertFalse(isDnsFailureMessage(null))
+        assertFalse(isDnsFailureMessage(""))
+    }
 }

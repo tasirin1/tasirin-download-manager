@@ -409,6 +409,23 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `loopbackVerdict - dns gagal dibedakan dari loopback (issue 2201)`() {
+        // Boolean hostResolvesToLoopbackNow menelan penyebabnya,
+        // sehingga gerbang per-hop engine melempar satu pesan gabungan
+        // yang tak bisa diklasifikasi benar (DNS mati divonis FAILED
+        // terminal). Verdict kini memisah: literal dilewati (OK),
+        // localhost loopback, nama tak-ter-resolve = DNS_FAILED.
+        assertEquals(LoopbackVerdict.OK, loopbackVerdict("127.0.0.1"))
+        assertEquals(LoopbackVerdict.OK, loopbackVerdict("192.168.1.10"))
+        assertEquals(LoopbackVerdict.OK, loopbackVerdict(""))
+        assertEquals(LoopbackVerdict.LOOPBACK, loopbackVerdict("localhost"))
+        // Nama 263 karakter = gagal resolve deterministik di semua
+        // resolver (pola yang sama dengan tes hostResolvesToLoopbackNow).
+        val unresolvable = ("a".repeat(63) + ".").repeat(4) + "invalid"
+        assertEquals(LoopbackVerdict.DNS_FAILED, loopbackVerdict(unresolvable))
+    }
+
+    @Test
     fun `resolvePinnedAddresses menolak loopback dan dns gagal, melewati literal`() {
         // Issue #2001: pinning berangkat dari resolve+vonis tunggal —
         // localhost selalu loopback (via /etc/hosts, tanpa jaringan),
