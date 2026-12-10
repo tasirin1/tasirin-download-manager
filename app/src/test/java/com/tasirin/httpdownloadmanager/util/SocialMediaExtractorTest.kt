@@ -1535,6 +1535,62 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `mergeCookiesIntoHeaders - hasil merge di atas plafon dibuang utuh, header asal dipertahankan (issue 2234)`() {
+        // Plafon #2169 (8192 char) dilangkahi pasca-admission lewat merge
+        // cookie ekstraksi: hasil merge yang melewati plafon DIBUANG utuh
+        // (cookie ekstraksi tak ditempel), bukan dipangkas — nilai Cookie
+        // terpotong tak pernah cocok di server (pola buang #2203).
+        val raksasa = "s=" + "x".repeat(9000)
+        assertEquals(
+            "Cookie: a=1",
+            SocialMediaExtractor.mergeCookiesIntoHeaders("Cookie: a=1", raksasa)
+        )
+        // Tepat di plafon tetap ditempel: "Cookie: " (8) + "a=" (2) +
+        // 8182 'x' = 8192 char.
+        val tepat = "a=" + "x".repeat(8182)
+        assertEquals(
+            8192,
+            SocialMediaExtractor.mergeCookiesIntoHeaders("", tepat).length
+        )
+        assertEquals(
+            "Cookie: $tepat",
+            SocialMediaExtractor.mergeCookiesIntoHeaders("", tepat)
+        )
+        // Satu char di atas plafon dibuang utuh.
+        val lewatSatu = "a=" + "x".repeat(8183)
+        assertEquals(
+            "",
+            SocialMediaExtractor.mergeCookiesIntoHeaders("", lewatSatu)
+        )
+    }
+
+    @Test
+    fun `joinCookiePairsCapped - pasangan yang tak muat dibuang utuh (issue 2234)`() {
+        // Pasangan pertama muat, kedua raksasa dibuang, ketiga tak
+        // dicoba lagi — gabungan tak pernah melewati plafon.
+        assertEquals(
+            "a=1",
+            SocialMediaExtractor.joinCookiePairsCapped(
+                listOf("a=1", "b=" + "x".repeat(9000), "c=3"), 8192
+            )
+        )
+        // Tepat di plafon: "a=1" (3) + "; " (2) + "b=xx" (4) = 9.
+        assertEquals(
+            "a=1; b=xx",
+            SocialMediaExtractor.joinCookiePairsCapped(listOf("a=1", "b=xx"), 9)
+        )
+        // Satu char di atas plafon: pasangan kedua dibuang.
+        assertEquals(
+            "a=1",
+            SocialMediaExtractor.joinCookiePairsCapped(listOf("a=1", "b=xx"), 8)
+        )
+        assertEquals(
+            "",
+            SocialMediaExtractor.joinCookiePairsCapped(emptyList(), 8192)
+        )
+    }
+
+    @Test
     fun `mergeCookiePairs - pasangan user menang, nama baru ditambahkan`() {
         assertEquals("session=U; NID=1",
             SocialMediaExtractor.mergeCookiePairs("session=U", "session=J; NID=1"))

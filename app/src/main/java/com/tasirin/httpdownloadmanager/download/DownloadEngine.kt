@@ -3301,6 +3301,10 @@ class DownloadEngine(appContext: Context) {
                 val newName = sanitizeFileName(result.fileName ?: item.fileName)
                 // Gabung cookies dari extraction ke headers untuk CDN download
                 // (#238: cookie user tidak ditimpa cookie ekstraksi).
+                // Plafon (issue #2234): mergeCookiesIntoHeaders membuang
+                // cookie ekstraksi bila hasil gabungan melewati plafon
+                // header admission 8192 char — header raksasa tak pernah
+                // tersimpan lewat updateItem di bawah ini.
                 val mergedHeaders = SocialMediaExtractor.mergeCookiesIntoHeaders(
                     item.headers, result.cookies
                 )

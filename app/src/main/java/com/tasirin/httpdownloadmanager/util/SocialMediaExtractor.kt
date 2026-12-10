@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
+import com.tasirin.httpdownloadmanager.data.DownloadItemCodec
 import com.tasirin.httpdownloadmanager.download.LoopbackVerdict
 import com.tasirin.httpdownloadmanager.download.loopbackVerdict
 import kotlinx.coroutines.Dispatchers
@@ -265,6 +266,32 @@ object SocialMediaExtractor {
         val videoUrl: String = ""
     )
 
+    /** Panjang maksimum SATU nilai cookie ekstraksi yang disimpan di jar
+     *  (issue #2234): RFC 6265 §6.1 mewajibkan dukungan minimum 4096
+     *  byte per cookie — nilai di atas itu tak pernah bisa jadi cookie
+     *  sah, hanya beban yang diteruskan ke header hasil merge. Nilai
+     *  raksasa dibuang saat parse (entri lama bernama sama dipertahankan,
+     *  bukan ditimpa). Jumlah entri jar sendiri tetap tanpa cap eksplisit
+     *  — jar hidup hanya selama satu ekstraksi (maks 6 hop, deadline
+     *  45 dtk) dan yang lolos ke luar hanyalah gabungan yang dicap
+     *  [joinCookiePairsCapped] + gerbang [mergeCookiesIntoHeaders]. */
+    internal const val MAX_EXTRACT_COOKIE_VALUE_CHARS = 4096
+
+    /** Gabung pasangan cookie "nama=nilai" dengan plafon panjang total
+     *  (issue #2234): pasangan yang tak muat dibuang utuh, bukan
+     *  dipangkas di tengah — pasangan terpotong tak pernah cocok di
+     *  server (pola buang #2203, bukan pangkas). Murni. */
+    internal fun joinCookiePairsCapped(pairs: List<String>, maxChars: Int): String {
+        val gabung = StringBuilder()
+        for (pair in pairs) {
+            val tambahan = if (gabung.isEmpty()) pair.length else pair.length + 2
+            if (gabung.length + tambahan > maxChars) break
+            if (gabung.isNotEmpty()) gabung.append("; ")
+            gabung.append(pair)
+        }
+        return gabung.toString()
+    }
+
     /** Gabungkan cookie hasil ekstraksi ke blok header unduhan (#238).
      *  Baris Cookie milik user TIDAK boleh ditimpa: applyAuthHeaders memakai
      *  setRequestProperty per baris sehingga baris Cookie yang muncul
@@ -272,7 +299,14 @@ object SocialMediaExtractor {
      *  diam-diam membuang cookie akun yang ditempel user (berkas Drive
      *  berbagi-terbatas langsung 403 walau ekstraksi sukses). Pasangan user
      *  dipertahankan dan didahulukan; pasangan hasil ekstraksi hanya
-     *  ditambahkan bila namanya belum ada. Murni. */
+     *  ditambahkan bila namanya belum ada. Murni.
+     *  Plafon header admission (issue #2234, #2169): hasil merge yang
+     *  melewati 8192 char DIBUANG utuh (cookie ekstraksi tak jadi
+     *  ditempel, header asal dipertahankan) — bukan dipangkas, karena
+     *  nilai Cookie terpotong tak pernah cocok di server (pola buang
+     *  #2203, bukan pangkas); dan bukan ditolak seperti admission,
+     *  karena penolakan di sini akan menggugurkan unduhan yang URL-nya
+     *  sudah sah — cookie hanya pelengkap. */
     internal fun mergeCookiesIntoHeaders(existing: String, cookies: String): String {
         val extra = cookies.trim()
         if (extra.isEmpty()) return existing
@@ -294,7 +328,11 @@ object SocialMediaExtractor {
         // dan isi gabungan sebagai DUA elemen terpisah, menghasilkan
         // baris "Cookie: " kosong + baris sampah tanpa nama header
         // (uji mergeCookiesIntoHeaders menangkapnya di CI).
-        return (others + ("Cookie: " + merged)).joinToString("\n")
+        val mergedHeaders = (others + ("Cookie: " + merged)).joinToString("\n")
+        // Plafon (issue #2234): hasil merge di atas plafon header
+        // admission dibuang utuh — lihat KDoc di atas.
+        if (mergedHeaders.length > DownloadItemCodec.MAX_ADD_HEADERS_CHARS) return existing
+        return mergedHeaders
     }
 
     /** Gabung dua nilai Cookie: pasangan [user] dipertahankan dan
@@ -3326,12 +3364,17 @@ object SocialMediaExtractor {
                             // Set-Cookie penghapusan tidak boleh disimpan
                             // lalu terkirim lagi sebagai 'nama=' (#359,
                             // menyelaraskan jar Drive dengan #321).
+                            // Nilai raksasa (issue #2234) juga tak disimpan:
+                            // di atas 4096 char tak bisa jadi cookie sah
+                            // (RFC 6265 §6.1) — cabang else-if di bawah
+                            // hanya menyimpan nilai yang muat; entri lama
+                            // bernama sama dipertahankan, bukan ditimpa.
                             if (value.isEmpty() ||
                                 raw.contains("max-age=0", ignoreCase = true)
                             ) {
                                 cookieJar.remove(name to currentHost)
                                 secureJarKeys.remove(name to currentHost)
-                            } else {
+                            } else if (value.length <= MAX_EXTRACT_COOKIE_VALUE_CHARS) {
                                 cookieJar[name to currentHost] = value to currentHost
                                 if (currentScheme.equals("https", ignoreCase = true)) {
                                     secureJarKeys.add(name to currentHost)
@@ -3357,11 +3400,17 @@ object SocialMediaExtractor {
                 val type = conn.contentType.orEmpty()
                 val cd = conn.getHeaderField("Content-Disposition")
                 // Cookie hasil untuk unduhan: hanya yang ter-scope ke host
-                // final (bukan seluruh jar lintas host).
-                val cookiesStr = cookieJar.entries
-                    .filter { cookieJarVisible(it.value.second, currentHost) &&
-                        isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
-                    .joinToString("; ") { "${it.key.first}=${it.value.first}" }
+                // final (bukan seluruh jar lintas host). Gabungan dicap
+                // (issue #2234): pasangan yang tak muat dibuang utuh,
+                // bukan dipangkas — string raksasa tak pernah lolos ke
+                // merge/persist.
+                val cookiesStr = joinCookiePairsCapped(
+                    cookieJar.entries
+                        .filter { cookieJarVisible(it.value.second, currentHost) &&
+                            isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                        .map { "${it.key.first}=${it.value.first}" },
+                    DownloadItemCodec.MAX_ADD_HEADERS_CHARS
+                )
                 val html = if (type.contains("text/html", ignoreCase = true)) {
                     readBodyLimited(conn.inputStream)
                 } else {
@@ -4015,12 +4064,17 @@ object SocialMediaExtractor {
                             // Set-Cookie penghapusan (nilai kosong /
                             // Max-Age=0): entri dibuang, bukan disimpan
                             // lalu terkirim sebagai 'nama=' (#321).
+                            // Nilai raksasa (issue #2234) juga tak disimpan:
+                            // di atas 4096 char tak bisa jadi cookie sah
+                            // (RFC 6265 §6.1) — cabang else-if di bawah
+                            // hanya menyimpan nilai yang muat; entri lama
+                            // bernama sama dipertahankan, bukan ditimpa.
                             if (value.isEmpty() ||
                                 raw.contains("max-age=0", ignoreCase = true)
                             ) {
                                 cookieJar.remove(name to currentHost)
                                 secureJarKeys.remove(name to currentHost)
-                            } else {
+                            } else if (value.length <= MAX_EXTRACT_COOKIE_VALUE_CHARS) {
                                 cookieJar[name to currentHost] =
                                     value to currentHost
                                 if (currentScheme.equals("https", ignoreCase = true)) {
@@ -4047,10 +4101,15 @@ object SocialMediaExtractor {
                 // Cookie hasil: seluruh jar yang ter-scope ke host final
                 // — cookie hop awal yang seinduk ikut terbawa; cookie
                 // lintas induk tidak (scoping cookieJarVisible #239).
-                val cookies = cookieJar.entries
-                    .filter { cookieJarVisible(it.value.second, currentHost) &&
-                        isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
-                    .joinToString("; ") { "${it.key.first}=${it.value.first}" }
+                // Gabungan dicap (issue #2234, pola yang sama dengan
+                // fetchDrive di atas).
+                val cookies = joinCookiePairsCapped(
+                    cookieJar.entries
+                        .filter { cookieJarVisible(it.value.second, currentHost) &&
+                            isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                        .map { "${it.key.first}=${it.value.first}" },
+                    DownloadItemCodec.MAX_ADD_HEADERS_CHARS
+                )
                 // Baca terbatas: hindari OOM dari body redirect/HTML raksasa.
                 val body = readBodyLimited(conn.inputStream)
                 return HttpResult(body, cookies)
