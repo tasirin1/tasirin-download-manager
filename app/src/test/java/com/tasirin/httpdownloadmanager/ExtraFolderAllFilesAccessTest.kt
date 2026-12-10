@@ -83,7 +83,13 @@ class ExtraFolderAllFilesAccessTest {
     fun `pemilih folder menawarkan All files access saat isDirectory gagal`() {
         val body = functionBody(settingsSource(), "private fun onExtraFolderPicked")
         assertTrue(body.contains("Permissions.needsAllFilesAccess(this@SettingsActivity)"))
-        assertTrue(body.contains("offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)"))
+        // #2247: panggilan tawaran izin multi-baris (argumen di baris
+        // sendiri sejak #1849), jadi dicocokkan per bagian, bukan
+        // satu baris utuh (pola tes #2243).
+        val offer = body.indexOf("offerSystemAllFilesAccess(")
+        assertTrue(offer >= 0)
+        val offerArg = body.indexOf("R.string.storage_pick_needs_all_files", offer)
+        assertTrue(offerArg in offer..offer + 120)
         // #1850: toast generik di cabang izin-sudah-ada diganti dialog
         // diagnostik (tree ID + path) — dugaan izin gugur di v1.2.379.
         assertTrue(body.contains("showPickedFolderDiag("))

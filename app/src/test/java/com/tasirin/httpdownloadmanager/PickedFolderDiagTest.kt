@@ -66,7 +66,13 @@ class PickedFolderDiagTest {
     fun `cabang penawaran izin #1849 tetap utuh di pemilih`() {
         val body = functionBody(settingsSource(), "private fun onExtraFolderPicked")
         assertTrue(body.contains("Permissions.needsAllFilesAccess(this@SettingsActivity)"))
-        assertTrue(body.contains("offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)"))
+        // #2247: panggilan tawaran izin multi-baris (argumen di baris
+        // sendiri sejak #1849), jadi dicocokkan per bagian, bukan
+        // satu baris utuh (pola tes #2243 di berkas ini).
+        val offer = body.indexOf("offerSystemAllFilesAccess(")
+        assertTrue(offer >= 0)
+        val offerArg = body.indexOf("R.string.storage_pick_needs_all_files", offer)
+        assertTrue(offerArg in offer..offer + 120)
     }
 
     @Test
