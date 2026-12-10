@@ -877,10 +877,14 @@ class SettingsActivity : AppCompatActivity() {
     /** Hasil normalisasi daftar path folder (issue #1885): `paths` null
      *  bila ADA satu baris tak sah, dan `failedRaw` berisi nilai mentah
      *  baris pertama yang gagal — supaya Simpan bisa menunjuk barisnya,
-     *  bukan toast generik buta. */
+     *  bukan toast generik buta. `notWritableRaw` (issue #2125) berisi
+     *  baris pertama yang lolos semua cek bentuk/kebijakan tetapi
+     *  gagal probe tulis — null bila kegagalannya bukan soal tulis,
+     *  supaya pemanggil bisa memberi pesan yang membedakan keduanya. */
     private data class FolderPathsResult(
         val paths: List<String>?,
-        val failedRaw: String?
+        val failedRaw: String?,
+        val notWritableRaw: String? = null
     )
 
     /** Normalisasi daftar path folder: canonicalPath + cek direktori
@@ -891,11 +895,24 @@ class SettingsActivity : AppCompatActivity() {
      *  #1885). canonicalPath bisa melempar IOException untuk path aneh,
      *  jadi kegagalannya berarti tak sah, bukan crash. Batas admission
      *  (issue #1655) dicek SEBELUM mkdirs, supaya salah ketik tak
-     *  menciptakan direktori sembarang di disk. */
+     *  menciptakan direktori sembarang di disk.
+     *  Probe tulis (issue #2125, hanya bila [probeWritable] true):
+     *  sesudah direktori dipastikan ada, buat + hapus berkas uji
+     *  bernama unik di dalamnya. `canWrite`/`isDirectory` saja tak
+     *  cukup — di API 23 folder volume sekunder (`/storage/<uuid>/…`)
+     *  sudah ada dan lolos admission (saklar full-access ON) tetapi
+     *  path mentah `java.io.File` tak bisa menulis ke sana, jadi
+     *  Simpan dulu menerimanya diam-diam dan unduhan jatuh ke folder
+     *  publik lewat fallback `fellBack=true` tanpa disadari pemilik.
+     *  Probe hanya untuk folder unduhan utama: Extra adalah akar
+     *  jelajah File Manager yang sah read-only, dan Galeri hanya
+     *  dipindai (createMissing=false) sehingga read-only pun sah —
+     *  keduanya tetap memakai default false. */
     private fun normalizeFolderPaths(
         raws: List<String>,
         createMissing: Boolean,
-        fullAccess: Boolean = false
+        fullAccess: Boolean = false,
+        probeWritable: Boolean = false
     ): FolderPathsResult {
         val paths = mutableListOf<String>()
         for (path in raws) {
@@ -908,9 +925,31 @@ class SettingsActivity : AppCompatActivity() {
             if (!dir.isDirectory && !(createMissing && dir.mkdirs())) {
                 return FolderPathsResult(null, path)
             }
+            if (probeWritable && !isFolderWritable(dir)) {
+                return FolderPathsResult(null, path, notWritableRaw = path)
+            }
             paths.add(normalized)
         }
         return FolderPathsResult(paths, null)
+    }
+
+    /** Probe tulis satu folder (issue #2125): buat berkas uji bernama
+     *  unik lalu hapus lagi. Nama memakai `createTempFile` (sufiks
+     *  acak) supaya dua Simpan bersamaan tak berebut nama yang sama,
+     *  dan awalan titik supaya bila penghapusan gagal, sisanya berkas
+     *  kosong tersembunyi, bukan sampah terlihat. Gagal (IOException
+     *  apa pun, atau berkas tak terbentuk) = folder tak bisa ditulisi
+     *  lewat path mentah di perangkat ini. */
+    private fun isFolderWritable(dir: java.io.File): Boolean {
+        var probe: java.io.File? = null
+        return try {
+            probe = java.io.File.createTempFile(".write-test-", ".tmp", dir)
+            probe.exists()
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { probe?.delete() }
+        }
     }
 
     /** Tandai baris folder yang gagal validasi (issue #1885): set error
@@ -3058,8 +3097,34 @@ class SettingsActivity : AppCompatActivity() {
             return false
         }
         val fullAccess = hasFullStorageAccess()
-        val normalized = withContext(Dispatchers.IO) {
-            normalizeFolderPaths(listOf(raw), createMissing = true, fullAccess = fullAccess).paths?.firstOrNull()
+        val folderResult = withContext(Dispatchers.IO) {
+            normalizeFolderPaths(listOf(raw), createMissing = true, fullAccess = fullAccess, probeWritable = true)
+        }
+        val normalized = folderResult.paths?.firstOrNull()
+        if (folderResult.notWritableRaw != null) {
+            // #2125: folder lolos bentuk/kebijakan tetapi gagal probe
+            // tulis — di API 23 inilah kasus volume sekunder: folder
+            // sudah ada, admission lolos (saklar full-access ON),
+            // tetapi path mentah tak bisa menulis ke sana. Simpan
+            // DITOLAK (bukan disimpan lalu jatuh diam-diam ke folder
+            // publik lewat fallback): toast menyebut foldernya +
+            // akibatnya, supaya pemilik tak lagi mengira setting itu
+            // berpengaruh. Tawaran izin TIDAK ditampilkan di sini:
+            // kegagalan ini terjadi sesudah admission lolos, jadi
+            // izin yang kurang bukan penyebabnya — di API 30+ pun
+            // akses penuh sudah ada saat probe gagal (tanpanya
+            // admission sudah menolak lebih dulu), dan menawar lagi
+            // hanya memutar dialog yang sama.
+            mainPathSaveFailed = true
+            refreshActiveStorageUi()
+            if (!isFinishing && !isDestroyed) {
+                Toast.makeText(
+                    this,
+                    getString(R.string.storage_text_folder_not_writable, folderResult.notWritableRaw),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            return false
         }
         if (normalized == null) {
             // #2031: path utama gagal tersimpan — naikkan penanda

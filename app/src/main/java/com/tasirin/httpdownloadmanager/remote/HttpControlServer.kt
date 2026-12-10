@@ -1277,6 +1277,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 item.speedLimitKbps.hashCode().toLong() * 67 +
                 (if (item.checksumVerified) 1 else 0) * 59 +
                 item.progressPercentOverride.hashCode().toLong() * 61 +
+                // Terbit jatuh ke lokasi lain (issue #2125): flag ini
+                // ikut tanda tangan supaya cache JSON remote dibangun
+                // ulang saat flag berubah, seperti checksumVerified.
+                (if (item.publishedToFallback) 1 else 0) * 71 +
                 (item.error?.hashCode() ?: 0).toLong() * 47
         }
         // Tulis tunggal objek immutable: publikasi atomik, tak pernah sobek.
@@ -1320,6 +1324,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             o.put("retryCount", item.retryCount)
             o.put("checksumVerified", item.checksumVerified)
             o.put("progressPercentOverride", item.progressPercentOverride)
+            // Terbit jatuh ke lokasi lain (issue #2125): flag ini ada
+            // di DownloadItem + codec + notifikasi (#1643) tetapi tak
+            // pernah sampai ke JSON remote — daftar web tak bisa
+            // menampilkannya, jadi fallback tetap diam-diam di UI
+            // utama pemakaian harian. Hanya ditulis bila true,
+            // mengikuti pola conditional `error` di bawah.
+            if (item.publishedToFallback) o.put("publishedToFallback", true)
             if (item.error != null) {
                 o.put("error", item.error)
             }

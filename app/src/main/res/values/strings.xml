@@ -150,6 +150,7 @@
     <string name="storage_text_folder_empty_not_saved">Main folder path is empty — not saved; restored to the previous path</string>
     <string name="storage_text_folder_invalid_row">Invalid folder path: %1$s. Remove this row and try again.</string>
     <string name="storage_text_folder_saved">Folder saved: %1$s</string>
+    <string name="storage_text_folder_not_writable">This folder cannot be written to: %1$s — downloads would silently go to the default folder instead. Pick a writable folder.</string>
 
     <string name="remote_running">Running</string>
     <string name="remote_stopped">Stopped</string>
@@ -202,6 +203,7 @@
     <string name="location_media_store">MediaStore / Custom folder</string>
     <string name="location_internal">App internal storage</string>
     <string name="location_shared_storage">Shared storage</string>
+    <string name="location_saved_elsewhere">Saved to a different folder than requested</string>
     <string name="settings_pin_hint">PIN — leave empty to keep current; a new PIN needs at least 6 characters</string>
     <string name="settings_pin_too_short">PIN too short — use at least 6 characters; other settings were saved</string>
     <string name="settings_pin_save_failed">Failed to save PIN — storage may be full. PIN unchanged; other settings were saved</string>

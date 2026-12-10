@@ -193,7 +193,17 @@ class DownloadAdapter(private val listener: Listener) :
                     ctx.getString(R.string.location_media_store)
                 else -> ctx.getString(R.string.location_internal)
             }
-            b.textLocation.text = ctx.getString(R.string.location_label, location)
+            // Terbit jatuh ke lokasi lain (#2125, lanjutan #1643):
+            // lokasi aktual sudah tampil di atas, tetapi tanpa penanda
+            // ini pengguna tak tahu lokasi itu BUKAN folder yang
+            // diminta — kasus pemilik: USB tak bisa ditulisi, berkas
+            // mendarat di internal, dan baris lokasi terlihat biasa.
+            val locationText = ctx.getString(R.string.location_label, location)
+            b.textLocation.text = if (item.publishedToFallback) {
+                locationText + " · " + ctx.getString(R.string.location_saved_elsewhere)
+            } else {
+                locationText
+            }
             b.textLocation.visibility = View.VISIBLE
         } else {
             b.textLocation.visibility = View.GONE

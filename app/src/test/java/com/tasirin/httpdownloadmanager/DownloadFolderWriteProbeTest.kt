@@ -1,0 +1,135 @@
+package com.tasirin.httpdownloadmanager
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Penjaga struktural probe tulis folder unduhan + penanda fallback
+ * (issue #2125).
+ *
+ * Latar: di STB pemilik (API 23), Download folder disetel ke USB
+ * `/storage/6EC3-C749/Download` dan Save diterima, tetapi unduhan baru
+ * tetap mendarat di `/storage/emulated/0/Download`. Validasi Save
+ * (`normalizeFolderPaths`) hanya memeriksa bentuk/kebijakan dan
+ * `dir.isDirectory` — tidak pernah mengetes tulis — dan di API 23
+ * path mentah `java.io.File` memang tak bisa menulis volume sekunder.
+ * Publish lalu jatuh diam-diam ke folder publik (`fellBack=true`),
+ * dan flag itu tak pernah sampai ke JSON remote, jadi daftar web tak
+ * bisa menampilkannya. Yang dijaga di sini:
+ *  (1) Simpan folder utama mem-probe tulis (buat + hapus berkas uji)
+ *      dan MENOLAK folder yang tak bisa ditulisi dengan toast yang
+ *      menyebut foldernya, bukan toast generik;
+ *  (2) Extra/Galeri TIDAK ikut di-probe — Extra adalah akar jelajah
+ *      yang sah read-only, Galeri hanya dipindai;
+ *  (3) flag `publishedToFallback` diekspos ke JSON remote + tanda
+ *      tangan cache + `structSig`, dan daftar web + daftar native
+ *      menampilkannya sebagai lencana/penanda lokasi.
+ */
+class DownloadFolderWriteProbeTest {
+
+    private fun source(rel: String): String {
+        val found = SourceLocator.findSource(rel)
+        assertTrue("$rel tidak ditemukan", found != null)
+        return found!!.readText()
+    }
+
+    // Buang komentar blok (/** ... */) dan baris (// ...): KDoc di atas
+    // normalizeFolderPaths menyebut soal probe tulis — itu bukan
+    // pemakaian kode (pola StaleFolderRowTest).
+    private fun stripComments(src: String): String {
+        val noBlock = src.replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), "")
+        return noBlock.lines().joinToString("\n") { line ->
+            val idx = line.indexOf("//")
+            if (idx >= 0) line.substring(0, idx) else line
+        }
+    }
+
+    // Badan satu fungsi: dari tanda tangannya sampai "private " berikutnya
+    // di indentasi yang sama (pola StaleFolderRowTest).
+    private fun functionBody(src: String, signature: String): String {
+        val start = src.indexOf(signature)
+        assertTrue("fungsi $signature tidak ditemukan", start >= 0)
+        val end = src.indexOf("\n    private ", start + signature.length)
+        return if (end >= 0) src.substring(start, end) else src.substring(start)
+    }
+
+    private fun settingsSource(): String =
+        stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"))
+
+    private fun serverSource(): String =
+        stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"))
+
+    @Test
+    fun `normalisasi folder utama mem-probe tulis dan melaporkan folder yang tak bisa ditulisi`() {
+        val body = functionBody(settingsSource(), "private fun normalizeFolderPaths")
+        assertTrue(body.contains("probeWritable: Boolean = false"))
+        assertTrue(body.contains("if (probeWritable && !isFolderWritable(dir))"))
+        assertTrue(body.contains("FolderPathsResult(null, path, notWritableRaw = path)"))
+        val probe = functionBody(settingsSource(), "private fun isFolderWritable")
+        assertTrue(probe.contains("createTempFile"))
+        assertTrue(probe.contains(".write-test-"))
+        assertTrue(probe.contains("probe?.delete()"))
+        assertTrue(probe.contains("probe.exists()"))
+    }
+
+    @Test
+    fun `jalur utama memakai probe dan menolak folder tak-tulis dengan toast khusus`() {
+        val body = functionBody(settingsSource(), "private suspend fun applyStoragePathRaw")
+        assertTrue(body.contains("normalizeFolderPaths(listOf(raw)"))
+        assertTrue(body.contains("probeWritable = true"))
+        assertTrue(body.contains("folderResult.notWritableRaw"))
+        assertTrue(body.contains("R.string.storage_text_folder_not_writable"))
+        assertTrue(body.contains("mainPathSaveFailed = true"))
+    }
+
+    @Test
+    fun `Extra dan Galeri tidak ikut di-probe tulis`() {
+        val save = functionBody(settingsSource(), "private suspend fun saveSettings")
+        assertTrue(save.contains("normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess)"))
+        assertTrue(save.contains("normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess)"))
+        assertFalse(save.contains("probeWritable"))
+        val retry = functionBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant")
+        assertTrue(retry.contains("normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess)"))
+        assertTrue(retry.contains("normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess)"))
+        assertFalse(retry.contains("probeWritable"))
+    }
+
+    @Test
+    fun `string folder tak-tulis berbahasa Inggris dan menyebut akibat fallback`() {
+        val xml = source("src/main/res/values/strings.xml")
+        assertTrue(xml.contains("name=\"storage_text_folder_not_writable\""))
+        assertTrue(xml.contains("cannot be written to"))
+        assertTrue(xml.contains("default folder instead"))
+        assertTrue(xml.contains("name=\"location_saved_elsewhere\""))
+        assertTrue(xml.contains("different folder than requested"))
+    }
+
+    @Test
+    fun `JSON remote mengekspos publishedToFallback dan tanda tangan cache memuatnya`() {
+        val items = functionBody(serverSource(), "private fun itemsJson()")
+        assertTrue(items.contains("if (item.publishedToFallback) o.put(\"publishedToFallback\", true)"))
+        val sig = functionBody(serverSource(), "private fun itemsSignature")
+        assertTrue(sig.contains("item.publishedToFallback"))
+    }
+
+    @Test
+    fun `daftar web menampilkan lencana Saved elsewhere untuk item fallback`() {
+        val remote = source("remote.src.html")
+        assertTrue(remote.contains(".fallback-badge {"))
+        assertTrue(remote.contains("(it.publishedToFallback ? 1 : 0)"))
+        assertTrue(remote.contains("it.publishedToFallback ? '<span class=\"fallback-badge\""))
+        assertTrue(remote.contains("Saved elsewhere"))
+        assertTrue(remote.contains("fallbackBadge"))
+    }
+
+    @Test
+    fun `daftar native menandai lokasi item fallback`() {
+        val adapter = stripComments(
+            source("src/main/java/com/tasirin/httpdownloadmanager/ui/DownloadAdapter.kt")
+        )
+        val body = functionBody(adapter, "private fun bindStatic")
+        assertTrue(body.contains("item.publishedToFallback"))
+        assertTrue(body.contains("R.string.location_saved_elsewhere"))
+    }
+}
