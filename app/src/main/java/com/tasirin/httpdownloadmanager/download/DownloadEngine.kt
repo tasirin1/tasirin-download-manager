@@ -4274,7 +4274,13 @@ class DownloadEngine(appContext: Context) {
             // selama klaim, pertahankan nama klaim dan mulai dari nol di
             // partial baru — partial lama jadi yatim, tanpa byte tercampur
             // (vonis 206 di bawah menggagalkan resume yang tak cocok).
-            if (keepOld && !partialFile.renameTo(newPartial)) {
+            // Rename .part lewat renameRegularFile (issue #2128,
+            // residu #2111): renameTo polos memindahkan symlink yang
+            // ditanam di path .part lama ke nama baru — helper ini
+            // mencegat symlink sumber (lstat) dan memverifikasi target
+            // sesudah rename, lalu membatalkan pindahan bila yang
+            // dipindah ternyata tautan.
+            if (keepOld && !saver.renameRegularFile(partialFile, newPartial)) {
                 val settled = settleClaimedFileName(item.id, fileName, resolvedName)
                 if (settled == fileName) {
                     App.logEvent("DOWNLOAD ${item.fileName}: keeping partial name (rename failed)")
