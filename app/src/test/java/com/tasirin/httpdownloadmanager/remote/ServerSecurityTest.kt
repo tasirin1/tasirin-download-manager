@@ -533,6 +533,127 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_tokenAws2138DiQueryPathDanTeksDisamarkan_jinakTampil() {
+        // Issue #2138: ID kunci akses AWS (`AKIA`/`ASIA` + 16
+        // karakter, cermin aturan linter `secret_aws_access_key`)
+        // dan kunci Anthropic format lawas (`sk-ant-oat01-` + 93
+        // karakter, saudara `sk-ant-api03-` dari #2112) yang lolos
+        // dari port #2112 kini tersamar di ketiga permukaan —
+        // query generik, segmen path, dan teks bebas — termasuk
+        // bentuk terenkode-persennya. Token contoh dirakit runtime
+        // supaya sumber tes tak memuat literal token utuh yang
+        // memicu security_audit.
+        val awsKey = "AKIA" + "A".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val awsSessionKey = "ASIA" + "B".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val anthropicLawas = "sk-ant-oat01-" + "K".repeat(93)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$awsKey")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$awsSessionKey")
+        )
+        assertEquals(
+            "?q=<redacted>",
+            ServerSecurity.redactQueryForLog("?q=$anthropicLawas")
+        )
+        assertEquals(
+            "https://host/files/<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://host/files/$awsKey/f.mp4")
+        )
+        assertEquals(
+            "https://host/files/<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://host/files/$anthropicLawas/f.mp4")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $awsKey di pesan")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $awsSessionKey di pesan")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $anthropicLawas di pesan")
+        )
+        assertEquals(
+            "gagal https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactLogTextForExport("gagal https://cdn.example.com/v.mp4?q=$anthropicLawas")
+        )
+        // Bentuk terenkode-persen: awalan terenkode, ekor
+        // terenkode, campur, dan terenkode penuh ikut tersamar.
+        val awsTerenkodeAwal = "%41KIA" + "C".repeat(16)
+        val awsTerenkodeEkor = "AKIA" + "%41".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val awsSessionCampur = "A%53IA" + "G".repeat(16)
+        val awsSessionPenuh = "%41%53%49%41" + "F".repeat(16)
+        val anthropicSetengah = "sk%2Dant%2Doat01%2D" + "D".repeat(93)
+        val anthropicPenuh = "%73%6B%2D%61%6E%74%2D%6F%61%74%30%31%2D" + "E".repeat(93)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$awsTerenkodeAwal")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$awsTerenkodeEkor")
+        )
+        assertEquals(
+            "?q=<redacted>",
+            ServerSecurity.redactQueryForLog("?q=$awsSessionCampur")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $awsSessionPenuh di pesan")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$anthropicSetengah")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $anthropicPenuh di pesan")
+        )
+        // Bentuk pendek / ekor pendek bukan token: tetap tampil.
+        // `AKIA` + 16 huruf kecil juga tampil (ekor kunci AWS
+        // hanya huruf kapital + angka, cermin aturan linter).
+        val awsPendek = "AKIA" + "S".repeat(15)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$awsPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$awsPendek")
+        )
+        val awsSessionPendek = "ASIA" + "T".repeat(10)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$awsSessionPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$awsSessionPendek")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=AKIA",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=AKIA")
+        )
+        val awsHurufKecil = "AKIA" + "a".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$awsHurufKecil",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$awsHurufKecil")
+        )
+        val anthropicPendek = "sk-ant-oat01-" + "I".repeat(92)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$anthropicPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$anthropicPendek")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=sk-ant-oat01-abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=sk-ant-oat01-abc")
+        )
+        // Kontrol regresi: `sk-ant-api03-` (#2112) tetap tersamar.
+        val anthropicApi03 = "sk-ant-api03-" + "J".repeat(93)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$anthropicApi03")
+        )
+    }
+
+    @Test
     fun redactLogTextForExport_urlDanTokenPathDisamarkan_jinakTampil() {
         // URL bertanda tangan di dalam baris log: query rahasia
         // disamarkan, host + path + param jinak tetap tampil.
