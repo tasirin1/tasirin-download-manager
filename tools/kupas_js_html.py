@@ -37,15 +37,21 @@ Pengupas ini SADAR KONTEKS, bukan regex atas teks mentah:
   `[...]` (termasuk `]` pertama sebagai anggota) tak menutup, `\\/`
   lolos, flag (`g`/`i`/...) ikut dikupas, dan regex tak tertutup
   berhenti di akhir baris.
+- Penutup `}` dibedakan lewat tumpukan kurawal (issue #2096, residu
+  #2074): `{` yang membuka literal objek/destrukturisasi ditandai,
+  jadi `/` sesudah `}`-nya dibaca pembagian (`{a: 1} / 2`), sementara
+  `}` penutup blok tetap membuka regex (`if (x) { y(); } /re/`).
+  Vonis `{` dari token sebelumnya: awal pernyataan, kata kunci blok
+  (`else`/`do`/`try`/`finally`/`catch`), `)` kondisi pernyataan,
+  `:` sesudah `case`/`default`, atau `=>` berarti blok; posisi
+  ekspresi berarti literal objek.
 - Posisi baris DIPERTAHANKAN: isi yang dikupas diganti spasi dan
   newline tetap disalin, supaya nomor baris hasil kupas sama dengan
   sumbernya.
 
-Residu heuristik: `}` selalu dibaca sebagai penutup blok — literal
-objek yang langsung diikuti pembagian (`{a: 1} / 2`) akan salah
-dibaca sebagai regex dan menelan sampai `/` berikutnya (membedakan
-keduanya butuh tumpukan konteks `{`, di luar kebutuhan gerbang ini).
-Tidak ada pola semacam itu di remote.src.html saat ini.
+Residu heuristik: blok berlabel (`lbl: { ... }`) masih dibaca
+sebagai literal objek, karena `:` label tak dibedakan dari `:` objek
+— bentuk itu tak ada di remote.src.html saat ini.
 
 Jalankan langsung untuk menghitung: `python3 tools/kupas_js_html.py
 remote.src.html` mencetak jumlah definisi fmtDate (0/1/2...).
@@ -95,15 +101,24 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
     Pelacakan token sebelumnya (issue #2047): '/' tunggal dibedakan
     dari pembagian — sesudah operator/kata kunci/pembuka ia membuka
     literal regex yang isinya dikupas, sesudah nilai ia pembagian
-    yang dibiarkan. `}` dibaca sebagai penutup blok (lihat residu
-    di docstring modul). Pelacakan kurung (issue #2074): tiap `(`
-    mengingat apakah pembukanya kata kunci kondisi pernyataan
-    (`if`/`for`/`while`/`switch`/`catch`); `)` penutup kondisi
-    memperbolehkan regex sesudahnya, `)` lain tetap pembagian."""
+    yang dibiarkan. Pelacakan kurawal (issue #2096): tiap '{'
+    mengingat apakah ia membuka literal objek/destrukturisasi atau
+    blok, jadi '}' penutup objek dibaca sebagai nilai (pembagian
+    sesudahnya) dan '}' penutup blok membuka regex. Pelacakan kurung
+    (issue #2074): tiap '(' mengingat apakah pembukanya kata kunci
+    kondisi pernyataan (`if`/`for`/`while`/`switch`/`catch`); ')'
+    penutup kondisi memperbolehkan regex sesudahnya, ')' lain tetap
+    pembagian."""
     dalam = 0  # kedalaman {} di dalam ekspresi template
     boleh_regex = True  # awal wilayah = awal ekspresi: '/' membuka regex
     tumpukan_kurung = []  # True bila '(' membuka kondisi pernyataan
+    tumpukan_kurawal = []  # True bila '{' membuka literal objek/destrukturisasi
     kata_terakhir = None  # identifier terakhir (None bila token lain)
+    kurung_kondisi_terakhir = False  # ')' berarti terakhir menutup kondisi pernyataan
+    panah_sebelumnya = False  # dua karakter berarti terakhir (tanpa spasi) adalah '=>'
+    sesudah_terminator = True  # token berarti terakhir ';'/'}' blok/awal wilayah
+    sesudah_case = False  # 'case'/'default' baru dibaca, ':' penutupnya belum tiba
+    kolon_case_terakhir = False  # ':' berarti terakhir sesudah case/default
     while i < n:
         if tutup == "}" and dalam == 0 and teks[i] == "}":
             return i
@@ -156,6 +171,10 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                 i += 1
             boleh_regex = False  # string adalah nilai
             kata_terakhir = None
+            kurung_kondisi_terakhir = False
+            panah_sebelumnya = False
+            sesudah_terminator = False
+            kolon_case_terakhir = False
         elif teks[i] == "`":
             keluar.append(" ")
             i += 1
@@ -182,6 +201,10 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                 i += 1
             boleh_regex = False  # template adalah nilai
             kata_terakhir = None
+            kurung_kondisi_terakhir = False
+            panah_sebelumnya = False
+            sesudah_terminator = False
+            kolon_case_terakhir = False
         elif teks[i] == "/":
             # '/' tunggal (komentar '//'/'/*' sudah ditangani di atas):
             # regex bila token sebelumnya tak mengakhiri ekspresi,
@@ -223,11 +246,19 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                     i += 1
                 boleh_regex = False  # regex adalah nilai
                 kata_terakhir = None
+                kurung_kondisi_terakhir = False
+                panah_sebelumnya = False
+                sesudah_terminator = False
+                kolon_case_terakhir = False
             else:
                 keluar.append("/")
                 i += 1
                 boleh_regex = True  # pembagian: operan diharapkan
                 kata_terakhir = None
+                kurung_kondisi_terakhir = False
+                panah_sebelumnya = False
+                sesudah_terminator = False
+                kolon_case_terakhir = False
         elif teks[i].isalpha() or teks[i] in "_$":
             awal = i
             i += 1
@@ -240,6 +271,19 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
             # spasi sesudahnya yang tak meresetnya): '(' berikut
             # memakainya untuk vonis kondisi pernyataan (#2074).
             kata_terakhir = kata
+            kurung_kondisi_terakhir = False
+            panah_sebelumnya = False
+            sesudah_terminator = False
+            kolon_case_terakhir = False
+            # 'case'/'default' hanya menandai bila bukan properti
+            # ('x.case'): lacak mundur ke karakter berarti sebelum
+            # kata ini — titik berarti akses properti, bukan switch.
+            if kata in ("case", "default"):
+                j = awal - 1
+                while j >= 0 and teks[j] in " \t\r\n":
+                    j -= 1
+                if not (j >= 0 and teks[j] == "."):
+                    sesudah_case = True
         elif teks[i].isdigit() or (teks[i] == "."
                                    and i + 1 < n
                                    and teks[i + 1].isdigit()):
@@ -277,22 +321,63 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                             i += 1
             boleh_regex = False  # angka adalah nilai
             kata_terakhir = None
+            kurung_kondisi_terakhir = False
+            panah_sebelumnya = False
+            sesudah_terminator = False
+            kolon_case_terakhir = False
         elif teks[i] == "{":
+            # Literal objek vs blok (issue #2096): vonis dari token
+            # sebelumnya. Awal pernyataan, kata kunci blok, ')'
+            # kondisi, ':' case, atau '=>' berarti blok; '{'
+            # sesudah const/let/var berarti destrukturisasi (nilai);
+            # selebihnya posisi ekspresi berarti literal objek.
+            if sesudah_terminator:
+                objek = False
+            elif kata_terakhir in ("else", "do", "try", "finally",
+                                   "catch"):
+                objek = False
+            elif kurung_kondisi_terakhir:
+                objek = False
+            elif kolon_case_terakhir:
+                objek = False
+            elif panah_sebelumnya:
+                objek = False
+            elif kata_terakhir in ("const", "let", "var"):
+                objek = True
+            elif boleh_regex:
+                objek = True
+            else:
+                objek = False
+            tumpukan_kurawal.append(objek)
             keluar.append("{")
             i += 1
             if tutup == "}":
                 dalam += 1
             boleh_regex = True  # pembuka: operan diharapkan
             kata_terakhir = None
+            kurung_kondisi_terakhir = False
+            panah_sebelumnya = False
+            sesudah_terminator = False
+            kolon_case_terakhir = False
         elif teks[i] == "}":
-            # Penutup blok (atau literal objek — heuristik, lihat
-            # residu di docstring modul).
+            # Penutup objek = nilai ('/' sesudahnya pembagian),
+            # penutup blok = pernyataan baru ('/' sesudahnya regex).
+            # '}' yatim (tanpa pasangan) tetap dibaca penutup blok.
+            if tumpukan_kurawal:
+                objek = tumpukan_kurawal.pop()
+                boleh_regex = not objek
+                sesudah_terminator = not objek
+            else:
+                boleh_regex = True
+                sesudah_terminator = True
             keluar.append("}")
             i += 1
             if tutup == "}" and dalam > 0:
                 dalam -= 1
-            boleh_regex = True
             kata_terakhir = None
+            kurung_kondisi_terakhir = False
+            panah_sebelumnya = False
+            kolon_case_terakhir = False
         elif teks[i] in "+-" and i + 1 < n and teks[i + 1] == teks[i]:
             # '++'/'--': pascafik bila sesudah nilai (boleh_regex
             # tetap False), prefik bila sesudah operator (tetap True).
@@ -300,6 +385,10 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
             keluar.append(teks[i + 1])
             i += 2
             kata_terakhir = None
+            kurung_kondisi_terakhir = False
+            panah_sebelumnya = False
+            sesudah_terminator = False
+            kolon_case_terakhir = False
         else:
             c = teks[i]
             keluar.append(c)
@@ -314,6 +403,10 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                     kata_terakhir in KATA_KUNCI_KONDISI_PERNYATAAN)
                 boleh_regex = True  # pembuka: operan diharapkan
                 kata_terakhir = None
+                kurung_kondisi_terakhir = False
+                panah_sebelumnya = False
+                sesudah_terminator = False
+                kolon_case_terakhir = False
             elif c == ")":
                 # Penutup kondisi pernyataan -> pernyataan baru boleh
                 # diawali regex; penutup lain (pemanggilan/grup, atau
@@ -326,16 +419,42 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
                     boleh_regex = tumpukan_kurung.pop()
                 else:
                     boleh_regex = False
+                # Vonis kondisi ini dipakai '{' berikut (blok sesudah
+                # kondisi); token berarti lain sesudahnya meresetnya.
+                kurung_kondisi_terakhir = boleh_regex
                 kata_terakhir = None
+                panah_sebelumnya = False
+                sesudah_terminator = False
+                kolon_case_terakhir = False
             elif c == "]":
                 boleh_regex = False  # penutup: nilai selesai
                 kata_terakhir = None
+                kurung_kondisi_terakhir = False
+                panah_sebelumnya = False
+                sesudah_terminator = False
+                kolon_case_terakhir = False
             elif c in " \t\r\n":
                 pass  # spasi tak mengubah token sebelumnya
             else:
                 # Operator/pembuka lain: operan diharapkan sesudahnya.
                 boleh_regex = True
                 kata_terakhir = None
+                kurung_kondisi_terakhir = False
+                if c == ":":
+                    # ':' sesudah case/default menandai blok berikut;
+                    # ':' lain (objek/ternari) membersihkan tanda itu.
+                    kolon_case_terakhir = sesudah_case
+                    sesudah_case = False
+                    sesudah_terminator = False
+                else:
+                    kolon_case_terakhir = False
+                    sesudah_terminator = (c == ";")
+                    if c == ";":
+                        sesudah_case = False
+                # '=>' (tanda '=' tepat sebelum '>') menandai badan
+                # blok arrow berikut; '>=' dan '> ' biasa bukan panah.
+                panah_sebelumnya = (c == ">" and i >= 2
+                                    and teks[i - 2] == "=")
     return i
 
 
@@ -465,6 +584,41 @@ KASUS_SELF_TEST = (
     ("dua definisi sah tetap tertangkap",
      "<script>\nfunction fmtDate(ms) { return ms; }\n"
      "const fmtDate = ms => ms;\n</script>\n", 2),
+    ("pembagian sesudah literal objek sebaris, dua definisi (issue #2096)",
+     "<script>\nconst q = {a: 1} / 2; function fmtDate(a) { return a; }\n"
+     "function fmtDate(b) { return b; }\n</script>\n", 2),
+    ("pembagian sesudah literal objek sebaris, satu definisi (issue #2096)",
+     "<script>\nconst q = {a: 1} / 2; function fmtDate(a) { return a; }\n"
+     "</script>\n", 1),
+    ("pembagian sesudah literal objek, definisi baris berikut (issue #2096)",
+     "<script>\nconst q = {a: 1} / 2;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("pembagian sesudah literal objek bersarang (issue #2096)",
+     "<script>\nconst q = {a: {b: 1}} / 2;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("pembagian sesudah literal objek argumen panggilan (issue #2096)",
+     "<script>\nconst q = f({a: 1}) / 2;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("pembagian sesudah literal objek di return (issue #2096)",
+     "<script>\nfunction f() { return {a: 1} / 2; }\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("pembagian sesudah literal objek lalu regex (issue #2096)",
+     "<script>\nconst q = {a: 1} / 2;\nconst re = /fmtDate = 5/;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("regex sesudah blok awal pernyataan tetap dikupas (issue #2096)",
+     "<script>\n{ let x = 1; } /fmtDate = 5/.test(z);\n</script>\n", 0),
+    ("regex sesudah blok else tetap dikupas (issue #2096)",
+     "<script>\nif (x) y(); else { z(); } /fmtDate = 5/.test(w);\n"
+     "</script>\n", 0),
+    ("regex sesudah blok case tetap dikupas (issue #2096)",
+     "<script>\nswitch (x) { case 1: { y(); } /fmtDate = 5/.test(z); }\n"
+     "</script>\n", 0),
+    ("pembagian sesudah destrukturisasi (issue #2096)",
+     "<script>\nconst {a} = {b: 1} / 2;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
+    ("pembagian sesudah akses anggota literal objek (issue #2096)",
+     "<script>\nconst q = {a: 1}.a / 2;\n"
+     "function fmtDate(ms) { return ms; }\n</script>\n", 1),
 )
 
 
