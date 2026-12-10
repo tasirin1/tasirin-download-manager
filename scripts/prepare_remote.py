@@ -9,6 +9,9 @@ Mode:
                                                  dan smoke test alur upload
                                                  (scripts/upload_smoke_test.js).
                                                  (exit 1 bila ada masalah)
+  python3 scripts/prepare_remote.py --self-test -> probe guard i18n
+                                                 (isi regex/komentar vs string
+                                                 UI, lihat KASUS_SELF_TEST_I18N).
 
 Saklar DM_SKIP_UPLOAD_SMOKE=1 melewatkan smoke test pada --check
 (issue #1809): smoke MENGEKSEKUSI skrip halaman remote.src.html di
@@ -408,6 +411,13 @@ _JS_KATA_EKSPRESI = {
     "instanceof", "yield", "await", "do", "else",
 }
 
+# Kata kunci pernyataan yang kurungnya menutup KONDISI (issue #2074,
+# diport dari tools/kupas_js_html.py): sesudah `)` penutupnya
+# pernyataan baru dimulai, jadi '/' membuka literal regex — bukan
+# pembagian. `while` di sini mencakup kondisi loop maupun kondisi
+# do-while; keduanya menutup pernyataan, jadi vonisnya sama.
+_JS_KATA_KONDISI = {"if", "for", "while", "switch", "catch"}
+
 
 def _buang_komentar_js_src(src: str) -> str:
     r"""Buang komentar JS dengan pemindai sadar string DAN literal regex.
@@ -418,13 +428,28 @@ def _buang_komentar_js_src(src: str) -> str:
     berjalan dan kata terlarang sesudahnya lolos (#314). Pemindai ini
     membedakan '/' pembuka regex dari '/' pembagian lewat kategori
     token sebelumnya (regex hanya sah sesudah operator/kata kunci
-    ekspresi), menyalin string/template/regex utuh, dan membuang
-    komentar baris/blok. Batas heuristik yang diterima: pembagian
-    langsung sesudah '++'/'--' bisa terbaca sebagai regex.
+    ekspresi), menyalin string/template utuh (teks UI yang memang
+    harus dipindai), dan membuang komentar baris/blok. Isi literal
+    regex TIDAK disalin: regex tak pernah ter-render sebagai UI, jadi
+    kata di dalamnya (mis. /hapus/) bukan teks UI — dulu disalin utuh
+    dan memicu gerbang (issue #2099); kini diganti penanda "/x/" dan
+    flag-nya ikut dibuang, karena flag pun bisa mengeja kata
+    terlarang bila disalin mentah. Penutup `)` dibedakan lewat
+    tumpukan kurung: `)` yang menutup kondisi if/for/while/switch/
+    catch membuka regex, `)` lain (pemanggilan/grup) tetap pembagian
+    (diport dari tools/kupas_js_html.py). Batas heuristik yang
+    diterima: pembagian langsung sesudah '++'/'--' bisa terbaca
+    sebagai regex; begitu pula pembagian sesudah '}' literal objek
+    (residu #2096) — rentang yang salah baca itu ikut terblanko,
+    jadi kata UI di dalamnya bisa lolos. Keduanya tak ada di
+    remote.src.html saat ini (dicek 2026-12-10: tak ada pola
+    '} /', '++ /', '-- /' di remote.src.html maupun remote.html).
     """
     out = []
     i, n = 0, len(src)
     prev = ""  # "" awal | "op" operator | "val" nilai
+    kata_terakhir = None  # identifier terakhir (None bila token lain)
+    tumpukan_kurung = []  # True bila '(' membuka kondisi pernyataan
     while i < n:
         c = src[i]
         if c in "'\"`":
@@ -442,6 +467,7 @@ def _buang_komentar_js_src(src: str) -> str:
             out.append(src[i:j])
             i = j
             prev = "val"
+            kata_terakhir = None
             continue
         if c == "/" and i + 1 < n and src[i + 1] == "/":
             j = src.find("\n", i)
@@ -474,13 +500,18 @@ def _buang_komentar_js_src(src: str) -> str:
             if ok:
                 while j < n and src[j].isalpha():
                     j += 1
-                out.append(src[i:j])
+                # Isi + flag regex diblanko (issue #2099): yang
+                # disalin hanya penanda bentuk "/x/" agar token
+                # tetap terbaca sebagai regex.
+                out.append("/x/")
                 i = j
                 prev = "val"
+                kata_terakhir = None
                 continue
             out.append(c)
             i += 1
             prev = "op"
+            kata_terakhir = None
             continue
         if c.isalnum() or c in "_$":
             j = i
@@ -489,13 +520,37 @@ def _buang_komentar_js_src(src: str) -> str:
             kata = src[i:j]
             out.append(kata)
             prev = "op" if kata in _JS_KATA_EKSPRESI else "val"
+            # Kata terakhir diingat apa adanya (termasuk spasi/
+            # komentar sesudahnya yang tak meresetnya): '(' berikut
+            # memakainya untuk vonis kondisi pernyataan.
+            kata_terakhir = kata
             i = j
             continue
         out.append(c)
-        if c in ")]":
+        if c == "(":
+            # Ingat apakah kurung ini membuka kondisi pernyataan:
+            # hanya kata kunci if/for/while/switch/catch tepat
+            # sebelumnya yang menandainya.
+            tumpukan_kurung.append(kata_terakhir in _JS_KATA_KONDISI)
+            kata_terakhir = None
+            prev = "op"
+        elif c == ")":
+            # Penutup kondisi pernyataan -> pernyataan baru boleh
+            # diawali regex; penutup lain (pemanggilan/grup, atau
+            # ')' yatim tanpa pasangan) -> nilai selesai, '/'
+            # sesudahnya pembagian. Tumpukan menjamin kurung
+            # bersarang dinilai per pasangannya sendiri:
+            # `if (f(x)) /re/` memakai pasangan luar (if), bukan
+            # pasangan dalam (pemanggilan f).
+            kondisi = tumpukan_kurung.pop() if tumpukan_kurung else False
+            prev = "op" if kondisi else "val"
+            kata_terakhir = None
+        elif c == "]":
             prev = "val"
+            kata_terakhir = None
         elif not c.isspace():
             prev = "op"
+            kata_terakhir = None
         i += 1
     return "".join(out)
 
@@ -513,6 +568,77 @@ def strip_comments(text: str) -> str:
         return _buang_komentar_js_src(match.group(0))
 
     return re.sub(r"<script[^>]*>.*?</script>", bersihkan, text, flags=re.S)
+
+
+# Kasus self-test guard i18n (issue #2099): (nama, cuplikan JS,
+# harap ada kata terlarang). False = kata di dalam regex/komentar
+# bukan teks UI sehingga guard tak boleh memicu; True = kata di
+# dalam string UI (atau sesudah pembagian yang dikenali benar) wajib
+# tetap tertangkap — self-test ini mengunci kedua arah sekaligus,
+# jadi perbaikan positif-palsu tak boleh diam-diam menjadi
+# false-negative. Dijalankan: `python3 scripts/prepare_remote.py
+# --self-test` dan gerbang `check_repo.py`.
+KASUS_SELF_TEST_I18N = (
+    ("regex berisi kata terlarang",
+     "const re = /hapus/;", False),
+    ("regex replace berisi kata terlarang",
+     "s.replace(/hapus/g, '');", False),
+    ("regex sesudah ) kondisi if",
+     "if (x) /gagal/.test(y);", False),
+    ("regex sesudah ) kondisi for",
+     "for (let i = 0; i < 3; i++) /gagal/.test(y);", False),
+    ("regex sesudah ) kondisi while",
+     "while (x) /hapus/.test(y);", False),
+    ("regex sesudah ) kondisi if bersarang pemanggilan",
+     "if (f(x)) /gagal/.test(y);", False),
+    ("regex sesudah return",
+     "function f(s) { return /hapus/.test(s); }", False),
+    ("regex sesudah blok }",
+     "if (x) { y(); } /hapus/.test(z);", False),
+    ("regex kelas karakter",
+     "const re = /[/]hapus/;", False),
+    ("regex escape garis miring",
+     "const re = /hapus\\/x/;", False),
+    ("regex ber-flag",
+     "const re = /hapus/gi;", False),
+    ("flag mengeja kata terlarang ikut dibuang",
+     "const re = /a/berhasil;", False),
+    ("regex di split",
+     "const p = s.split(/hapus/);", False),
+    ("string UI berisi kata terlarang tetap kena",
+     "const s = 'hapus';", True),
+    ("pembagian sesudah ) pemanggilan, string sesudahnya tetap kena",
+     "const q = f(x) / c; const s = 'hapus';", True),
+    ("pembagian sesudah nama, string sesudahnya tetap kena",
+     "const q = a / b; const s = 'gagal';", True),
+    ("komentar baris tetap dibuang",
+     "// hapus\nconst s = 'ok';", False),
+    ("komentar blok tetap dibuang",
+     "/* hapus */ const s = 'ok';", False),
+    ("regex tak tertutup tak menelan baris sesudahnya",
+     "const re = /hapus;\nconst s = 'gagal';", True),
+    ("dua regex, string UI sesudahnya tetap kena",
+     "const a = /x/; const s = 'hapus'; const b = /y/;", True),
+)
+
+
+def _self_test() -> int:
+    """Jalankan probe guard i18n; keluar 1 bila ada yang meleset."""
+    gagal = 0
+    for nama, kode, harap in KASUS_SELF_TEST_I18N:
+        html = "<script>\n" + kode + "\n</script>\n"
+        dapat = bool(banned_hits(strip_comments(html)))
+        if dapat != harap:
+            print("GAGAL: %s -> %s (harap %s)"
+                  % (nama, "kena" if dapat else "lolos",
+                     "kena" if harap else "lolos"))
+            gagal += 1
+    if gagal:
+        print("SELF TEST GAGAL: %d dari %d kasus meleset"
+              % (gagal, len(KASUS_SELF_TEST_I18N)))
+        return 1
+    print("SELF TEST LOLOS: %d kasus" % len(KASUS_SELF_TEST_I18N))
+    return 0
 
 
 def scan_remote() -> list:
@@ -1007,10 +1133,12 @@ def main() -> int:
     # bentuk sah: tanpa argumen (tulis) atau tepat --check; sisanya
     # error pemakaian dengan exit 2 dan tanpa menyentuh berkas apa pun.
     args = sys.argv[1:]
+    if args == ["--self-test"]:
+        return _self_test()
     if args not in ([], ["--check"]):
         print(
             "ERROR: argumen tidak dikenal: " + " ".join(args) +
-            " — pemakaian: prepare_remote.py [--check]"
+            " — pemakaian: prepare_remote.py [--check | --self-test]"
         )
         return 2
     if not SRC.exists():
