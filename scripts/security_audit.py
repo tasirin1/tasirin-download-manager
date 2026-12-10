@@ -890,9 +890,25 @@ RULES = [
         # #2093 yang sudah diakui di atas (argumen panggilan
         # berisi literal `)`, panggilan bersarang >1 tingkat,
         # pembungkus aman lintas baris, pernyataan >1200 karakter)
-        # — backstop-nya CodeQL. Scan repo sebelum/sesudah:
-        # 0 temuan dom_xss_source baru maupun hilang.
-        r"\b(?:innerHTML|outerHTML)\s*\+?=[^;\n]*(?:location\.|location\[|window\.location|document\.URL|decodeURI|JSON\.parse|parms\[|request\.query|(?:\+\s*|\$\{\s*)(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!length\b)[A-Za-z_$][\w$]*\b(?!\s*\()|(?:\+\s*|\$\{\s*)(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!length\b)[A-Za-z_$][\w$]*['\"]\s*\]|\b(?<!escapeHtml\()(?<!encodeURIComponent\()(?<!socialFavicon\()(?<!fileIcon\()(?<!fileTypeBadge\()(?<!fmt\()(?<!fmtDate\()(?<!fsRootIcon\()(?<!fsRootCap\()(?<!fsIconFor\()(?<!rowSubHtml\()(?!(?:escapeHtml|encodeURIComponent|socialFavicon|fileIcon|fileTypeBadge|fmt|fmtDate|fsRootIcon|fsRootCap|fsIconFor|rowSubHtml)\b)[A-Za-z_$][\w$]*\s*\(\s*\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!length\b)[A-Za-z_$][\w$]*\b(?!\s*\()(?!\s*\)\s*\?)|\b(?<!escapeHtml\()(?<!encodeURIComponent\()(?<!socialFavicon\()(?<!fileIcon\()(?<!fileTypeBadge\()(?<!fmt\()(?<!fmtDate\()(?<!fsRootIcon\()(?<!fsRootCap\()(?<!fsIconFor\()(?<!rowSubHtml\()(?!(?:escapeHtml|encodeURIComponent|socialFavicon|fileIcon|fileTypeBadge|fmt|fmtDate|fsRootIcon|fsRootCap|fsIconFor|rowSubHtml)\b)[A-Za-z_$][\w$]*\s*\(\s*\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!length\b)[A-Za-z_$][\w$]*['\"]\s*\](?!\s*\)\s*\?)|(?:\[|,)\s*(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!length\b)[A-Za-z_$][\w$]*\b(?!\s*\()[^;\n]*?\]\s*\.\s*join\s*\()|\binsertAdjacentHTML\s*\([^;\n]*(?:location\.|location\[|window\.location|document\.URL|decodeURI|JSON\.parse|parms\[|request\.query|(?:\+\s*|\$\{\s*|,\s*)(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!length\b)[A-Za-z_$][\w$]*\b(?!\s*\()|(?:\+\s*|\$\{\s*|,\s*)(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!length\b)[A-Za-z_$][\w$]*['\"]\s*\]|\b(?<!escapeHtml\()(?<!encodeURIComponent\()(?<!socialFavicon\()(?<!fileIcon\()(?<!fileTypeBadge\()(?<!fmt\()(?<!fmtDate\()(?<!fsRootIcon\()(?<!fsRootCap\()(?<!fsIconFor\()(?<!rowSubHtml\()(?!(?:escapeHtml|encodeURIComponent|socialFavicon|fileIcon|fileTypeBadge|fmt|fmtDate|fsRootIcon|fsRootCap|fsIconFor|rowSubHtml)\b)[A-Za-z_$][\w$]*\s*\(\s*\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!length\b)[A-Za-z_$][\w$]*\b(?!\s*\()(?!\s*\)\s*\?)|\b(?<!escapeHtml\()(?<!encodeURIComponent\()(?<!socialFavicon\()(?<!fileIcon\()(?<!fileTypeBadge\()(?<!fmt\()(?<!fmtDate\()(?<!fsRootIcon\()(?<!fsRootCap\()(?<!fsIconFor\()(?<!rowSubHtml\()(?!(?:escapeHtml|encodeURIComponent|socialFavicon|fileIcon|fileTypeBadge|fmt|fmtDate|fsRootIcon|fsRootCap|fsIconFor|rowSubHtml)\b)[A-Za-z_$][\w$]*\s*\(\s*\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!length\b)[A-Za-z_$][\w$]*['\"]\s*\](?!\s*\)\s*\?))|\b(?:innerHTML|outerHTML)\s*\+=\s*(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!length\b)[A-Za-z_$][\w$]*\b(?!\s*\()|\b(?:innerHTML|outerHTML)\s*\+=\s*(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!length\b)[A-Za-z_$][\w$]*['\"]\s*\]|\b(?:innerHTML|outerHTML)\s*=\s*(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!length\b)[A-Za-z_$][\w$]*\b(?!\s*\()(?!\s*\?)|\b(?:innerHTML|outerHTML)\s*=\s*(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!length\b)[A-Za-z_$][\w$]*['\"]\s*\](?!\s*\?)",
+        # — backstop-nya CodeQL.
+        # Field numerik/boolean (issue #2149): angka/boolean yang
+        # dicoerce ke string tak bisa membawa markup — `it.count`,
+        # `it.enabled`, `it.name.length` dulu menembak (yang
+        # terakhir diakui sebagai residu FP di pesan commit #2119).
+        # Penjaga nama field kini nama numerik/boolean menurut
+        # konvensi (daftar `_XSS_NONSTRING`: nama eksak + akhiran
+        # gabungan `Count`/`Total`/`Bytes`/`Size`/`Length`) —
+        # berlaku di pola raksasa ini maupun lintasan #2119/#2148
+        # (termasuk destructuring dan argumen pemanggil); penjaga
+        # pengikut `.length`/`?.length` sesudah field menutup
+        # `it.name.length` (pola lama hanya mengecualikan field
+        # YANG BERNAMA `length`). Nama string (`name`/`title`/
+        # `label`/`state`/`error`/...) tetap menembak, begitu pula
+        # nama gabungan di luar akhiran (`bytesDownloaded` di luar
+        # daftar — fail-closed; pola hidupnya selalu terbungkus
+        # `fmt`). Scan repo sebelum/sesudah: 0 temuan
+        # dom_xss_source baru maupun hilang.
+        r"\b(?:innerHTML|outerHTML)\s*\+?=[^;\n]*(?:location\.|location\[|window\.location|document\.URL|decodeURI|JSON\.parse|parms\[|request\.query|(?:\+\s*|\$\{\s*)(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*\b(?!\s*\()(?!\s*(?:\?)?\.\s*length\b)|(?:\+\s*|\$\{\s*)(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*['\"]\s*\](?!\s*(?:\?)?\.\s*length\b)|\b(?<!escapeHtml\()(?<!encodeURIComponent\()(?<!socialFavicon\()(?<!fileIcon\()(?<!fileTypeBadge\()(?<!fmt\()(?<!fmtDate\()(?<!fsRootIcon\()(?<!fsRootCap\()(?<!fsIconFor\()(?<!rowSubHtml\()(?!(?:escapeHtml|encodeURIComponent|socialFavicon|fileIcon|fileTypeBadge|fmt|fmtDate|fsRootIcon|fsRootCap|fsIconFor|rowSubHtml)\b)[A-Za-z_$][\w$]*\s*\(\s*\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*\b(?!\s*\()(?!\s*(?:\?)?\.\s*length\b)(?!\s*\)\s*\?)|\b(?<!escapeHtml\()(?<!encodeURIComponent\()(?<!socialFavicon\()(?<!fileIcon\()(?<!fileTypeBadge\()(?<!fmt\()(?<!fmtDate\()(?<!fsRootIcon\()(?<!fsRootCap\()(?<!fsIconFor\()(?<!rowSubHtml\()(?!(?:escapeHtml|encodeURIComponent|socialFavicon|fileIcon|fileTypeBadge|fmt|fmtDate|fsRootIcon|fsRootCap|fsIconFor|rowSubHtml)\b)[A-Za-z_$][\w$]*\s*\(\s*\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*['\"]\s*\](?!\s*(?:\?)?\.\s*length\b)(?!\s*\)\s*\?)|(?:\[|,)\s*(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*\b(?!\s*\()(?!\s*(?:\?)?\.\s*length\b)[^;\n]*?\]\s*\.\s*join\s*\()|\binsertAdjacentHTML\s*\([^;\n]*(?:location\.|location\[|window\.location|document\.URL|decodeURI|JSON\.parse|parms\[|request\.query|(?:\+\s*|\$\{\s*|,\s*)(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*\b(?!\s*\()(?!\s*(?:\?)?\.\s*length\b)|(?:\+\s*|\$\{\s*|,\s*)(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*['\"]\s*\](?!\s*(?:\?)?\.\s*length\b)|\b(?<!escapeHtml\()(?<!encodeURIComponent\()(?<!socialFavicon\()(?<!fileIcon\()(?<!fileTypeBadge\()(?<!fmt\()(?<!fmtDate\()(?<!fsRootIcon\()(?<!fsRootCap\()(?<!fsIconFor\()(?<!rowSubHtml\()(?!(?:escapeHtml|encodeURIComponent|socialFavicon|fileIcon|fileTypeBadge|fmt|fmtDate|fsRootIcon|fsRootCap|fsIconFor|rowSubHtml)\b)[A-Za-z_$][\w$]*\s*\(\s*\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*\b(?!\s*\()(?!\s*(?:\?)?\.\s*length\b)(?!\s*\)\s*\?)|\b(?<!escapeHtml\()(?<!encodeURIComponent\()(?<!socialFavicon\()(?<!fileIcon\()(?<!fileTypeBadge\()(?<!fmt\()(?<!fmtDate\()(?<!fsRootIcon\()(?<!fsRootCap\()(?<!fsIconFor\()(?<!rowSubHtml\()(?!(?:escapeHtml|encodeURIComponent|socialFavicon|fileIcon|fileTypeBadge|fmt|fmtDate|fsRootIcon|fsRootCap|fsIconFor|rowSubHtml)\b)[A-Za-z_$][\w$]*\s*\(\s*\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*['\"]\s*\](?!\s*(?:\?)?\.\s*length\b)(?!\s*\)\s*\?))|\b(?:innerHTML|outerHTML)\s*\+=\s*(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*\b(?!\s*\()(?!\s*(?:\?)?\.\s*length\b)|\b(?:innerHTML|outerHTML)\s*\+=\s*(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*['\"]\s*\](?!\s*(?:\?)?\.\s*length\b)|\b(?:innerHTML|outerHTML)\s*=\s*(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?)?\.(?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*\b(?!\s*\()(?!\s*(?:\?)?\.\s*length\b)(?!\s*\?)|\b(?:innerHTML|outerHTML)\s*=\s*(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\[[^\]\n]*\]|(?:\?\.)?\((?:[^()\n]|\([^)\n]*\))*\)|(?:\?)?\.[A-Za-z_$][\w$]*)*(?:\?\.)?\[\s*['\"](?!(?:length|count|total|size|index|offset|limit|page|width|height|duration|bytes|progress|percent|percentage|amount|num|number|score|rating|price|quantity|weight|speed|bitrate|enabled|disabled|checked|selected|visible|hidden|muted|paused|active|inactive|complete|completed|done|ok|success|failed|valid|invalid|empty|loading|readOnly|[A-Za-z_$][\w$]*(?:Count|Total|Bytes|Size|Length))\b)[A-Za-z_$][\w$]*['\"]\s*\](?!\s*(?:\?)?\.\s*length\b)(?!\s*\?)",
         frozenset({"javascript", "html"}),
         multiline=True,
         range_chars=1200,
@@ -1990,6 +2006,45 @@ def _tambah_temuan_pb(
     )
 
 
+# Nama field yang nilainya angka/boolean menurut konvensi (issue
+# #2149): dicoerce ke string tak bisa membawa markup, jadi tuduhan
+# atasnya false positive. Daftar ini heuristik NAMA — field string
+# yang kebetulan bernama demikian akan lolos (backstop CodeQL);
+# sebaliknya nama string (`name`/`title`/`label`/`state`/`error`/...)
+# tak ada di sini dan tetap menembak. Nama gabungan yang lazim di
+# repo ini (`itemCount`, `retryCount`, `totalBytes`, `totalSize`)
+# ditutup akhiran CamelCase — `discount` (huruf kecil) tak ikut.
+# Fragmen regex yang sama (`_XSS_BUKAN_NONSTRING`) dipakai di pola
+# raksasa aturan — bila daftar ini berubah, ubah juga kemunculan
+# `(?!length\b)` di sana (dulu hanya `length`).
+_XSS_NONSTRING_NAMA = (
+    "length", "count", "total", "size", "index", "offset", "limit",
+    "page", "width", "height", "duration", "bytes", "progress",
+    "percent", "percentage", "amount", "num", "number", "score",
+    "rating", "price", "quantity", "weight", "speed", "bitrate",
+    "enabled", "disabled", "checked", "selected", "visible", "hidden",
+    "muted", "paused", "active", "inactive", "complete", "completed",
+    "done", "ok", "success", "failed", "valid", "invalid", "empty",
+    "loading", "readOnly",
+)
+_XSS_NONSTRING_AKHIRAN = ("Count", "Total", "Bytes", "Size", "Length")
+_XSS_NONSTRING = "|".join(_XSS_NONSTRING_NAMA) + (
+    r"|[A-Za-z_$][\w$]*(?:" + "|".join(_XSS_NONSTRING_AKHIRAN) + ")"
+)
+_XSS_NONSTRING_SET = frozenset(_XSS_NONSTRING_NAMA)
+_XSS_BUKAN_NONSTRING = "(?!(?:" + _XSS_NONSTRING + r")\b)"
+
+
+def _nama_field_nonstring(nama: str) -> bool:
+    """Apakah [nama] field numerik/boolean menurut daftar #2149
+    (nama eksak atau akhiran gabungan) — dipakai penilai
+    destructuring yang bekerja atas nama, bukan regex.
+    """
+    return nama in _XSS_NONSTRING_SET or nama.endswith(
+        _XSS_NONSTRING_AKHIRAN
+    )
+
+
 # Nilai ternary + alias variabel dom_xss_source (issue #2119): pola
 # regex aturan menuntut awalan `+`/`${`/`,`/`[`/`=`/`+=` tepat
 # sebelum field, jadi field sebagai nilai cabang ternary dan alias
@@ -2033,12 +2088,16 @@ _XSS_RANTAI_SEG = (
 _XSS_FIELD_TITIK_RE = re.compile(
     r"(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*"
     + _XSS_RANTAI_SEG
-    + r"(?:\?)?\.(?!length\b)[A-Za-z_$][\w$]*\b(?!\s*\()"
+    + r"(?:\?)?\."
+    + _XSS_BUKAN_NONSTRING
+    + r"[A-Za-z_$][\w$]*\b(?!\s*\()"
 )
 _XSS_FIELD_KURUNG_RE = re.compile(
     r"(?!(?:UI_ICONS|ICONS)\b)\b[A-Za-z_$][\w$]*"
     + _XSS_RANTAI_SEG
-    + r"(?:\?\.)?\[\s*['\"](?!length\b)[A-Za-z_$][\w$]*['\"]\s*\]"
+    + r"(?:\?\.)?\[\s*['\"]"
+    + _XSS_BUKAN_NONSTRING
+    + r"[A-Za-z_$][\w$]*['\"]\s*\]"
 )
 _XSS_IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
 _XSS_SINK_RE = re.compile(r"\b(?:innerHTML|outerHTML)\s*\+?=\s*")
@@ -2083,8 +2142,12 @@ _XSS_METODE_LAPANGAN = _XSS_METODE_STRING + "|slice|concat|toString"
 _XSS_LAPANGAN_RE = (
     r"(?!(?:UI_ICONS|ICONS)\b)[A-Za-z_$][\w$]*"
     + _XSS_RANTAI_SEG
-    + r"(?:(?:\?)?\.(?!length\b)[A-Za-z_$][\w$]*"
-    r"|(?:\?\.)?\[\s*['\"](?!length\b)[A-Za-z_$][\w$]*['\"]\s*\])"
+    + r"(?:(?:\?)?\."
+    + _XSS_BUKAN_NONSTRING
+    + r"[A-Za-z_$][\w$]*"
+    + r"|(?:\?\.)?\[\s*['\"]"
+    + _XSS_BUKAN_NONSTRING
+    + r"[A-Za-z_$][\w$]*['\"]\s*\])"
 )
 _XSS_RANTAI_METODE_LAPANGAN = (
     r"(?:\s*\.\s*(?:" + _XSS_METODE_LAPANGAN + r")\s*\([^()]*\))*"
@@ -2357,7 +2420,8 @@ def _peta_xss_alias(
     satu lompatan (`const m = n`) ikut terbaca, dan penugasan di
     dalam string/komentar dilewati lewat teks terblanko.
     Destructuring (`const {name} = it`) mengikat tiap nama atas
-    properti sumber data (kecuali `length`, lihat #2149).
+    properti sumber data (kecuali nama numerik/boolean, lihat
+    #2149).
     """
     peta: dict[str, list[tuple[int, bool, int]]] = {}
     peristiwa: list[tuple[int, str, re.Match[str]]] = []
@@ -2402,7 +2466,7 @@ def _peta_xss_alias(
         if _XSS_SUMBER_COPOT_RE.fullmatch(sumber) is None:
             continue
         for nama, off_nama in _nama_ikat_copot(cocok.group(1), awal_isi):
-            if nama == "length":
+            if _nama_field_nonstring(nama):
                 continue
             peta.setdefault(nama, []).append(
                 (off_nama, True, kedalaman.get(off_nama, 0))
@@ -6137,6 +6201,49 @@ def run_self_test() -> int:
             "function g() { v = ''; }",
             "el.innerHTML = v;",
         ],
+        Path("sample_xss_2149.js"): [
+            # Field numerik/boolean (issue #2149): baris 1-12 WAJIB
+            # menembak dom_xss_source — field string (`name`/
+            # `title`/`description`/`error`/`message`) di semua
+            # bentuk (langsung, gabung, alias, ternary, metode,
+            # pemanggil tak dikenal); baris 13-32 wajib bersih —
+            # field numerik/boolean (nama eksak, akhiran gabungan,
+            # bentuk kurung, `?.length`, `+=`, insertAdjacentHTML,
+            # alias + `.length`, argumen pemanggil, alias yang
+            # digabung sesudahnya).
+            "el.innerHTML = it.name;",
+            "el.innerHTML = it.name + '';",
+            "const n = it.name; el.innerHTML = n;",
+            "el.innerHTML = cond ? it.name : '';",
+            "el.innerHTML = it.title;",
+            "el.innerHTML = it.description;",
+            "el.innerHTML = it.name.toUpperCase();",
+            "el.innerHTML = '<b>' + it.name + '</b>';",
+            "const n = it.name + ''; el.innerHTML = n;",
+            "const n = getName(it); el.innerHTML = n;",
+            "el.innerHTML = it.error;",
+            "el.innerHTML = it.message;",
+            "el.innerHTML = it.count;",
+            "el.innerHTML = it.enabled;",
+            "el.innerHTML = it.name.length;",
+            "el.innerHTML = it.length;",
+            "const n = it.enabled; el.innerHTML = n;",
+            "el.innerHTML = cond ? it.count : '';",
+            "const n = it.count + ''; el.innerHTML = n;",
+            "const n = it.count.toString(); el.innerHTML = n;",
+            "const {count} = it; el.innerHTML = count;",
+            "el.innerHTML = it.total;",
+            "el.innerHTML = it.size;",
+            "el.innerHTML = it.muted;",
+            "el.innerHTML = it['count'];",
+            "el.innerHTML = it['name'].length;",
+            "el.innerHTML = it.name?.length;",
+            "el.innerHTML += it.count;",
+            "el.insertAdjacentHTML('beforeend', it.count);",
+            "const n = it.name; el.innerHTML = n.length;",
+            "el.innerHTML = getName(it.count);",
+            "const n = it.count; el.innerHTML = n + '';",
+        ],
         Path("sample_xss_entity.js"): [
             # Entitas HTML di dalam string kutip-tunggal (issue
             # #1806): ';' milik &nbsp; dulu memutus rentang pola
@@ -7162,6 +7269,17 @@ def run_self_test() -> int:
         if item["rule_id"] == "dom_xss_source"
         and item["path"] == "sample_xss_2148.js"
     } == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 33, 39}
+    # Field numerik/boolean (issue #2149): baris 1-12
+    # sample_xss_2149.js wajib menembak dom_xss_source (field
+    # string di semua bentuk); baris 13-32 wajib bersih (field
+    # numerik/boolean dan `.length`) — asersi himpunan eksak
+    # mengunci keduanya sekaligus.
+    xss_2149_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "dom_xss_source"
+        and item["path"] == "sample_xss_2149.js"
+    } == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
     # Lubang laten (issue #1717): os.system/os.popen wajib menembak
     # shell_true; readText(charset)/readBytes wajib menembak
     # unbounded_read_text; window.open URL 500 karakter tanpa noopener
@@ -7741,9 +7859,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
