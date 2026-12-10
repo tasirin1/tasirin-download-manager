@@ -5372,6 +5372,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val outcome = synchronized(fsModifyGate) {
             val written = runCatching {
                 val out = resolver.openOutputStream(uri) ?: return@runCatching false
+                // Verifikasi ulang sesudah IPC kembali (issue #2166, pola
+                // serveFile): openOutputStream adalah IPC — induk yang
+                // ditukar selama IPC membuat openNoFollowInput di bawah
+                // mengikuti folder korban. Gagal di sini = FAILED; entri
+                // MediaStore yang baru dibuat dihapus pemanggil di bawah
+                // seperti kegagalan salin.
+                if (!dirStillCanonical(parent, parentCanon)) {
+                    runCatching { out.close() }
+                    return@runCatching false
+                }
                 out.use { dst -> openNoFollowInput(file).use { src -> src.copyTo(dst, SERVER_IO_BUF) } }
                 true
             }.getOrDefault(false)
@@ -5491,6 +5501,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 // createNewFile, stream null akan meninggalkan berkas kosong
                 // yatim di folder tujuan. Pola yang sama dengan #268.
                 val input = resolver.openInputStream(uri) ?: return@runCatching false
+                // Verifikasi ulang sesudah IPC kembali (issue #2166):
+                // openInputStream adalah IPC — induk yang ditukar selama
+                // IPC membuat openClaimedNoFollowOutput (O_TRUNC, tanpa
+                // O_EXCL) menimpa berkas korban senama. Gagal di sini =
+                // klaim dibuang pemanggil di bawah seperti kegagalan salin.
+                if (!dirStillCanonical(dir, trustedDirCanon)) {
+                    runCatching { input.close() }
+                    return@runCatching false
+                }
                 input.use { src -> openClaimedNoFollowOutput(claimed).use { dst -> src.copyTo(dst, SERVER_IO_BUF) } }
                 true
             }.getOrDefault(false)
