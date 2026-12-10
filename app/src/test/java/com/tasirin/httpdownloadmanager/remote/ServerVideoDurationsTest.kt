@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.remote
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -163,5 +164,45 @@ class ServerVideoDurationsTest {
         // menahan probe ulang; port Python port-1389 membuktikannya.
         assertFalse(ServerVideoDurations.isProbeFailureThrottled(now + 60_000, now, ttl))
         assertTrue(ServerVideoDurations.isProbeFailureThrottled(now, now, ttl))
+    }
+
+    @Test
+    fun `save gagal finalize tak lagi menghapus cache durasi lama`() {
+        // Issue #2162: pola lama menghapus file (cache durasi lama yang
+        // masih sah) bila rename pertama gagal, lalu mencoba rename
+        // kedua — proses yang mati di antaranya meninggalkan cache
+        // hilang. Kini satu rename atomik tanpa delete() pendahulu:
+        // rename gagal membiarkan berkas lama utuh; save() berikut
+        // mencoba lagi. (Hapus berkas saat cache KOSONG tetap sah —
+        // itu cabang lain dan tidak disentuh.)
+        val found = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/remote/ServerVideoDurations.kt")
+        assertTrue("ServerVideoDurations.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val start = src.indexOf("    fun save() {")
+        assertTrue("save() tidak ditemukan", start >= 0)
+        val open = src.indexOf('{', start)
+        var depth = 0
+        var i = open
+        var end = -1
+        while (i < src.length) {
+            when (src[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) { end = i + 1; break }
+                }
+            }
+            i++
+        }
+        assertTrue("badan save() tidak ditemukan", end >= 0)
+        val body = src.substring(open, end)
+        assertFalse(
+            "finalisasi save tak boleh menghapus berkas cache lama",
+            body.contains("runCatching { file.delete() }")
+        )
+        assertEquals(
+            "save hanya boleh satu kali rename staging ke berkas cache (tanpa coba-ulang sesudah hapus)",
+            1, body.split("staging.renameTo(file)").size - 1
+        )
     }
 }

@@ -329,11 +329,16 @@ internal fun thumbPlaceholderFile(ctx: Context): File? {
                             throw IOException("Thumbnail placeholder compress failed")
                         }
                     }
-                    if (!staging.renameTo(file)) {
-                        runCatching { file.delete() }
-                        if (!staging.renameTo(file) || file.length() <= 0) {
-                            throw IOException("Thumbnail placeholder finalize failed")
-                        }
+                    // Finalisasi atomik tanpa delete() pendahulu
+                    // (issue #2162): rename POSIX menimpa target,
+                    // jadi hapus-dulu tak pernah diperlukan — dan
+                    // bila rename pertama gagal lalu proses mati di
+                    // antara delete() dan rename kedua, placeholder
+                    // lama yang masih sah hilang. Rename gagal kini
+                    // membiarkan berkas lama utuh dan melempar;
+                    // pemanggil menyajikan placeholder lama.
+                    if (!staging.renameTo(file) || file.length() <= 0) {
+                        throw IOException("Thumbnail placeholder finalize failed")
                     }
                 } finally {
                     if (staging.exists()) runCatching { staging.delete() }
@@ -540,6 +545,12 @@ internal fun <T> withThumbFile(
             } else {
                 cached
             }
+            // Penanda target terganti (issue #2162): onFailure di bawah
+            // hanya boleh menghapus serveTarget bila rename SUDAH
+            // menggantikannya dengan berkas baru yang rusak — bila
+            // compress/rename gagal SEBELUM itu, serveTarget masih
+            // cache lama yang sah dan wajib dibiarkan utuh.
+            var replacedTarget = false
             runCatching {
                 // Tulis via staging lalu rename: gagal di tengah tak boleh
                 // menyisakan file setengah jadi yang dikira cache valid.
@@ -550,11 +561,16 @@ internal fun <T> withThumbFile(
                             throw IOException("Thumbnail compress failed")
                         }
                     }
-                    if (!staging.renameTo(serveTarget)) {
-                        runCatching { serveTarget.delete() }
-                        if (!staging.renameTo(serveTarget) || serveTarget.length() <= 0) {
-                            throw IOException("Thumbnail finalize failed")
-                        }
+                    // Finalisasi atomik tanpa delete() pendahulu
+                    // (issue #2162): rename POSIX menimpa target,
+                    // jadi hapus-dulu tak pernah diperlukan — dan
+                    // bila rename pertama gagal lalu proses mati di
+                    // antara delete() dan rename kedua, cache lama
+                    // yang masih sah hilang.
+                    val renamed = staging.renameTo(serveTarget)
+                    if (renamed) replacedTarget = true
+                    if (!renamed || serveTarget.length() <= 0) {
+                        throw IOException("Thumbnail finalize failed")
                     }
                 } finally {
                     runCatching { bmp.recycle() }
@@ -564,7 +580,7 @@ internal fun <T> withThumbFile(
             }.fold(
                 onSuccess = block,
                 onFailure = {
-                    runCatching { serveTarget.delete() }
+                    if (replacedTarget) runCatching { serveTarget.delete() }
                     null
                 }
             )

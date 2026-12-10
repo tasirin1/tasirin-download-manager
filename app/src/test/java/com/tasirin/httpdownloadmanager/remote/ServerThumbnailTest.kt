@@ -536,4 +536,58 @@ class ServerThumbnailTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `placeholder gagal finalize tak lagi menghapus berkas final lama`() {
+        // Issue #2162: pola lama menghapus file (placeholder lama yang
+        // masih sah) bila rename pertama gagal, lalu mencoba rename
+        // kedua — proses yang mati di antaranya meninggalkan cache
+        // hilang. Kini satu rename atomik tanpa delete() pendahulu:
+        // rename gagal membiarkan berkas lama utuh dan melempar.
+        val found = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/remote/ServerThumbnail.kt")
+        assertTrue("ServerThumbnail.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val phStart = src.indexOf("internal fun thumbPlaceholderFile(")
+        assertTrue("thumbPlaceholderFile tidak ditemukan", phStart >= 0)
+        val phEnd = src.indexOf("\ninternal fun ", phStart + 1)
+        val phBody = if (phEnd >= 0) src.substring(phStart, phEnd) else src.substring(phStart)
+        assertFalse(
+            "finalisasi placeholder tak boleh menghapus berkas final lama",
+            phBody.contains("file.delete()")
+        )
+        assertEquals(
+            "placeholder hanya boleh satu kali rename staging ke final (tanpa coba-ulang sesudah hapus)",
+            1, phBody.split("staging.renameTo(file)").size - 1
+        )
+    }
+
+    @Test
+    fun `thumbnail gagal finalize tak lagi menghapus cache target yang masih sah`() {
+        // Issue #2162: pola lama menghapus serveTarget bila rename
+        // pertama gagal lalu mencoba rename kedua, DAN onFailure
+        // menghapus serveTarget tanpa syarat — bila compress gagal
+        // sebelum rename apa pun, yang dihapus adalah cache lama yang
+        // masih sah. Kini satu rename atomik tanpa delete() pendahulu,
+        // dan onFailure hanya menghapus bila rename SUDAH mengganti
+        // target dengan berkas baru yang rusak (penanda replacedTarget).
+        val found = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/remote/ServerThumbnail.kt")
+        assertTrue("ServerThumbnail.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val start = src.indexOf("internal fun <T> withThumbFile(")
+        assertTrue("withThumbFile tidak ditemukan", start >= 0)
+        val end = src.indexOf("\ninternal fun ", start + 1)
+        val body = if (end >= 0) src.substring(start, end) else src.substring(start)
+        assertEquals(
+            "hanya boleh satu kali rename staging ke target (tanpa coba-ulang sesudah hapus)",
+            1, body.split("staging.renameTo(serveTarget)").size - 1
+        )
+        assertEquals(
+            "serveTarget hanya boleh dihapus sekali, dan hanya bila sudah terganti",
+            1, body.split("serveTarget.delete()").size - 1
+        )
+        assertTrue(
+            "hapus serveTarget di onFailure harus dijaga penanda replacedTarget",
+            body.contains("if (replacedTarget) runCatching { serveTarget.delete() }")
+        )
+    }
 }

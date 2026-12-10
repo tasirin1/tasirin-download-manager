@@ -364,15 +364,18 @@ class ServerVideoDurations(
                 }
                 // Tulis via staging lalu rename: crash di tengah tak boleh
                 // meninggalkan JSON setengah jadi yang merusak cache berikutnya.
+                // Finalisasi atomik tanpa delete() pendahulu (issue #2162):
+                // rename POSIX menimpa target, jadi hapus-dulu tak pernah
+                // diperlukan — dan bila rename pertama gagal lalu proses
+                // mati di antara delete() dan rename kedua, cache durasi
+                // lama yang masih sah hilang. Rename gagal kini
+                // membiarkan berkas lama utuh; tulis ulang dicoba lagi
+                // pada save() berikut.
                 val staging = File(file.parentFile, file.name + ".tmp")
                 try {
                     staging.writeText(snapshot.third)
-                    if (!staging.renameTo(file)) {
-                        runCatching { file.delete() }
-                        if (!staging.renameTo(file) || !file.isFile) {
-                            runCatching { staging.delete() }
-                            runCatching { file.delete() }
-                        }
+                    if (!staging.renameTo(file) || !file.isFile) {
+                        runCatching { staging.delete() }
                     }
                 } finally {
                     if (staging.exists()) runCatching { staging.delete() }
