@@ -257,10 +257,20 @@ object StoragePrefs {
      *  #2016): kunci huruf kecil untuk path di volume itu, ejaan persis
      *  di tempat lain — di penyimpanan primer yang peka kapital, dua
      *  ejaan adalah dua folder berbeda yang sah. Ejaan kemunculan
-     *  pertama dipertahankan. */
+     *  pertama dipertahankan.
+     *  #2145: buang juga entri berisi newline (`\n`/`\r`) — daftar
+     *  disimpan digabung "\n", jadi satu path bernilai newline pecah
+     *  jadi dua entri palsu saat dibaca kembali dan keduanya gagal
+     *  validasi di Simpan berikut (seluruh kategori tak tersimpan).
+     *  Trim dulu: newline di ujung terbuang trim dan entrinya sah,
+     *  hanya newline di TENGAH yang dibuang. Pembuangan di sini
+     *  pertahanan terakhir — Simpan menolak entri itu lebih dulu di
+     *  validasi (normalizeFolderPaths) supaya barisnya ditandai,
+     *  bukan hilang diam-diam. */
     internal fun cleanFolderList(folders: List<String>): List<String> =
         folders.map { it.trim() }
             .filter { it.isNotEmpty() }
+            .filterNot { it.contains('\n') || it.contains('\r') }
             .distinctBy { if (isFatVolumePath(it)) it.lowercase(Locale.ROOT) else it }
 
     fun setExtraFolders(context: Context, folders: List<String>) {

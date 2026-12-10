@@ -603,14 +603,14 @@ class SettingsActivity : AppCompatActivity() {
             var extraFailedRaw: String? = null
             var galleryFailedRaw: String? = null
             withContext(Dispatchers.IO) {
-                val extra = normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess)
+                val extra = normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess, rejectNewline = true)
                 if (extra.paths == null) {
                     extraInvalid = true
                     extraFailedRaw = extra.failedRaw
                 } else if (extra.paths != StoragePrefs.getExtraFolders(this@SettingsActivity)) {
                     StoragePrefs.setExtraFolders(this@SettingsActivity, extra.paths)
                 }
-                val gallery = normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess)
+                val gallery = normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess, rejectNewline = true)
                 if (gallery.paths == null) {
                     galleryInvalid = true
                     galleryFailedRaw = gallery.failedRaw
@@ -1080,10 +1080,23 @@ class SettingsActivity : AppCompatActivity() {
         raws: List<String>,
         createMissing: Boolean,
         fullAccess: Boolean = false,
-        probeWritable: Boolean = false
+        probeWritable: Boolean = false,
+        // #2145: tolak path berisi newline HANYA untuk daftar folder
+        // (Extra/Galeri) — daftar itu disimpan digabung "\n" di
+        // StoragePrefs, jadi entri bernilai newline pecah jadi dua
+        // palsu saat dibaca kembali. Kolom path utama memakai fungsi
+        // yang sama tetapi disimpan sebagai satu string (bukan gabung
+        // newline), jadi penolakan ini tak berlaku untuknya (default
+        // false). Penolakan di sini membuat barisnya ditandai +
+        // disebut seperti baris tak-sah lain, bukan hilang diam-diam
+        // di cleanFolderList saat disimpan.
+        rejectNewline: Boolean = false
     ): FolderPathsResult {
         val paths = mutableListOf<String>()
         for (path in raws) {
+            if (rejectNewline && (path.contains('\n') || path.contains('\r'))) {
+                return FolderPathsResult(null, path)
+            }
             val normalized = runCatching { java.io.File(path).canonicalPath }.getOrNull()
             if (normalized.isNullOrEmpty()) return FolderPathsResult(null, path)
             if (!ServerSecurity.isUserFolderPathAllowed(normalized, fullAccess)) {
@@ -2747,7 +2760,7 @@ class SettingsActivity : AppCompatActivity() {
             var galleryFailedRaw: String? = null
             val fullAccess = hasFullStorageAccess()
             withContext(Dispatchers.IO) {
-                val extra = normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess)
+                val extra = normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess, rejectNewline = true)
                 if (extra.paths == null) {
                     extraInvalid = true
                     extraFailedRaw = extra.failedRaw
@@ -2758,7 +2771,7 @@ class SettingsActivity : AppCompatActivity() {
                 else if (extra.paths != StoragePrefs.getExtraFolders(this@SettingsActivity)) {
                     StoragePrefs.setExtraFolders(this@SettingsActivity, extra.paths)
                 }
-                val gallery = normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess)
+                val gallery = normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess, rejectNewline = true)
                 if (gallery.paths == null) {
                     galleryInvalid = true
                     galleryFailedRaw = gallery.failedRaw
