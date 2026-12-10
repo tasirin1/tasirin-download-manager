@@ -1810,8 +1810,10 @@ class ServerSecurityTest {
         assertTrue(ServerSecurity.hasEscapingFileSymlink(rootDir, roots))
         // Symlink putus ke target di DALAM root pun berbahaya
         // (fail-closed seperti isSingleFileEscaping #2060): target
-        // yang tak ada tak bisa diverifikasi.
-        val rootDir2 = root()
+        // yang tak ada tak bisa diverifikasi. Nama folder wajib beda
+        // dari root() pertama: newFolder("root") kedua melempar
+        // IOException karena nama sudah ada.
+        val rootDir2 = tmp.newFolder("root2")
         val sub2 = File(rootDir2, "sub").apply { mkdirs() }
         java.nio.file.Files.createSymbolicLink(
             File(sub2, "link-putus-dalam").toPath(),
@@ -1903,7 +1905,9 @@ class ServerSecurityTest {
         assertTrue(ServerSecurity.hasEscapingSymlink(rootDir, roots))
         // Tautan putus ke BERKAS pun ditolak di penjaga ini
         // (fail-closed: target tak terverifikasi, lihat KDoc).
-        val rootDir2 = root()
+        // Nama folder wajib beda dari root() pertama: newFolder
+        // ("root") kedua melempar IOException karena nama sudah ada.
+        val rootDir2 = tmp.newFolder("root2")
         java.nio.file.Files.createSymbolicLink(
             File(rootDir2, "link-putus-berkas").toPath(),
             File(outside, "tak-ada.mp4").toPath()
