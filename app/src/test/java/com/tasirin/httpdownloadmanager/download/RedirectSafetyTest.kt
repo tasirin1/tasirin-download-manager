@@ -370,6 +370,70 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `blocked redirect host covers 6to4 loopback and metadata`() {
+        // Issue #2241: IPv4 tertanam lewat 6to4 `2002::/16` (RFC 3056)
+        // dulu lolos semua gerbang — hanya mapped, compatible, dan
+        // NAT64 yang dikenali. Bentuk ringkas, penuh, berkurung, dan
+        // ekor dotted wajib ditolak seperti mapped loopback.
+        assertTrue(isBlockedRedirectHost("2002:7f00:1::"))
+        assertTrue(isBlockedRedirectHost("[2002:7f00:1::]"))
+        assertTrue(isBlockedRedirectHost("2002:7f00:0001:0:0:0:0:0"))
+        assertTrue(isBlockedRedirectHost("[2002:7f00:0001:0:0:0:0:0]"))
+        // Metadata / link-local / 0/8 tertanam lewat 6to4.
+        assertTrue(isBlockedRedirectHost("2002:a9fe:a9fe::"))
+        assertTrue(isBlockedRedirectHost("2002:6464:64c8::"))
+        assertTrue(isBlockedRedirectHost("2002::"))
+        // Ekor dotted: IPv4 6to4-nya (grup 1-2) tetap 0.0.0.0 —
+        // diblokir sebagai 0/8, walau ekornya 127.0.0.1.
+        assertTrue(isBlockedRedirectHost("2002::127.0.0.1"))
+        // Redirect ke 6to4 loopback/metadata ditolak.
+        assertNull(redirectTarget("https://example.com/a", "http://[2002:7f00:1::]/x"))
+        assertNull(redirectTarget("https://example.com/a", "http://[2002:a9fe:a9fe::]/latest/meta-data/"))
+        // Bukan loopback: 6to4 berisi IPv4 publik/LAN tetap lolos —
+        // pemakaian 6to4 sah tak boleh rusak.
+        assertFalse(isBlockedRedirectHost("2002:0808:0808::"))
+        assertFalse(isBlockedRedirectHost("2002:c0a8:0101::"))
+        // Helper murni: nilai IPv4 tertanam.
+        assertEquals(0x7f000001, ipv4SixToFourOf("2002:7f00:1::"))
+        assertEquals(0x7f000001, ipv4SixToFourOf("2002:7f00:0001:0:0:0:0:0"))
+        assertEquals(
+            (169 shl 24) or (254 shl 16) or (169 shl 8) or 254,
+            ipv4SixToFourOf("2002:a9fe:a9fe::")
+        )
+        assertEquals(0x08080808, ipv4SixToFourOf("2002:0808:0808::"))
+        assertNull(ipv4SixToFourOf("2001:db8::1"))
+        assertNull(ipv4SixToFourOf("::ffff:7f00:1"))
+        // Jalur resolve: hostname yang AAAA-nya 6to4 loopback/
+        // metadata berbahaya; 6to4 publik aman. Alamat dirakit
+        // 16-byte eksplisit (helper di bawah) agar tak bergantung
+        // pada normalisasi getByName.
+        assertTrue(isDangerousResolvedAddress(sixToFourAddress(127, 0, 0, 1)))
+        assertTrue(isDangerousResolvedAddress(sixToFourAddress(169, 254, 169, 254)))
+        assertTrue(isDangerousResolvedAddress(sixToFourAddress(100, 100, 100, 200)))
+        assertTrue(isDangerousResolvedAddress(sixToFourAddress(0, 1, 2, 3)))
+        assertFalse(isDangerousResolvedAddress(sixToFourAddress(8, 8, 8, 8)))
+        assertFalse(isDangerousResolvedAddress(sixToFourAddress(192, 168, 1, 1)))
+        // Helper murni: IPv4 tertanam dari byte alamat.
+        assertEquals(
+            0x7f000001,
+            embeddedIpv4OfAddressBytes(
+                byteArrayOf(
+                    0x20.toByte(), 0x02.toByte(), 127, 0, 0, 1,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+                )
+            )
+        )
+        assertNull(
+            embeddedIpv4OfAddressBytes(
+                byteArrayOf(
+                    0x20.toByte(), 0x01, 0x0d, 0xb8.toByte(), 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 1
+                )
+            )
+        )
+    }
+
+    @Test
     fun `blocked redirect host stays fail-open when dns fails - enforcement is at connect time`() {
         // #1638: guard admission/penawaran SENGAJA tetap fail-open saat
         // DNS gagal — fixture repo memakai host `.example` yang memang
@@ -670,6 +734,20 @@ class RedirectSafetyTest {
                 0, 0x64.toByte(), 0xFF.toByte(), 0x9B.toByte(),
                 0, 0, 0, 0, 0, 0, 0, 0,
                 a.toByte(), b.toByte(), c.toByte(), d.toByte()
+            ),
+            0
+        )
+
+    // Alamat 6to4 16-byte ASLI (issue #2241): 20 02 + 4 byte IPv4 +
+    // 10 byte nol. Dibangun lewat Inet6Address.getByAddress seperti
+    // mappedAddress agar tak bergantung pada normalisasi getByName.
+    private fun sixToFourAddress(a: Int, b: Int, c: Int, d: Int): java.net.InetAddress =
+        java.net.Inet6Address.getByAddress(
+            null,
+            byteArrayOf(
+                0x20.toByte(), 0x02.toByte(), a.toByte(), b.toByte(),
+                c.toByte(), d.toByte(),
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0
             ),
             0
         )

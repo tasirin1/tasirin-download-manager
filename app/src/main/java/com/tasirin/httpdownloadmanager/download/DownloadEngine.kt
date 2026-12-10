@@ -7610,6 +7610,14 @@ internal fun isBlockedLiteralHost(host: String, nat64Prefix: Nat64Prefix? = cach
         if (mapped != null) return isDangerousEmbeddedIpv4(mapped)
         val compatible = ipv4CompatibleOf(numeric)
         if (compatible != null && isDangerousEmbeddedIpv4(compatible)) return true
+        // IPv4 tertanam lewat 6to4 `2002::/16` (RFC 3056, issue
+        // #2241): sama seperti mapped — alamat ini tak lebih dari
+        // IPv4 itu sendiri, jadi vonisnya langsung diputus di sini.
+        // 6to4 berisi IPv4 publik/LAN lolos seperti mapped
+        // publik/LAN (pemakaian 6to4 sah tak rusak); hanya yang
+        // membungkus loopback/0/8/link-local yang ditolak.
+        val sixToFour = ipv4SixToFourOf(numeric)
+        if (sixToFour != null) return isDangerousEmbeddedIpv4(sixToFour)
         // IPv4 tertanam lewat prefiks NAT64 well-known 64:ff9b::/96
         // (RFC 6052, issue #2040): sama seperti mapped — alamat ini
         // tak lebih dari IPv4 itu sendiri, jadi vonisnya langsung
@@ -7759,7 +7767,12 @@ internal fun sanitizeLoadedQueue(items: List<DownloadItem>): SanitizedLoadedQueu
  *  yang ditemukan discovery RFC 7050 — [nat64Prefix] adalah hasil
  *  discovery itu (null = belum/tak ditemukan; blok local-use
  *  64:ff9b:1::/48 tetap divonis konservatif tanpa discovery, lihat
- *  ipv4UnderAmbiguousLocalNat64). Pemanggil di titik konek
+ *  ipv4UnderAmbiguousLocalNat64). Ditambah (issue #2241): IPv4
+ *  tertanam lewat 6to4 `2002::/16` (RFC 3056) — jalur yang sama,
+ *  lewat embeddedIpv4OfAddressBytes; byte pertamanya `0x20`
+ *  menggagalkan cabang "10 byte nol" mapped/compatible, jadi tanpa
+ *  cabang sendiri hostname yang me-resolve ke `2002:7f00:1::` lolos.
+ *  Pemanggil di titik konek
  *  (resolvePinnedAddresses) meneruskan hasil discoveredNat64Prefix();
  *  pemanggil tes boleh meneruskan prefiks rakitan agar vonisnya
  *  deterministik tanpa DNS.
@@ -8399,6 +8412,19 @@ internal fun ipv4CompatibleOf(ipv6: String): Int? {
     return (groups[6] shl 16) or groups[7]
 }
 
+/** IPv4 tertanam dalam literal IPv6 bentuk 6to4 (`2002::/16`, RFC 3056,
+ *  issue #2241), sebagai Int 32-bit (network order); null bila bukan
+ *  bentuk 6to4. Grup pertama `0x2002` adalah prefiksnya, IPv4 tertanam
+ *  di 32 bit berikutnya (grup 1-2) — `2002:7f00:1::` = 127.0.0.1.
+ *  Diurai deterministik lewat expandIpv6Groups seperti mapped/
+ *  compatible — jangan bertumpu pada InetAddress.isLoopbackAddress
+ *  yang tak dijamin mengenali alamat 6to4 sebagai loopback. Murni. */
+internal fun ipv4SixToFourOf(ipv6: String): Int? {
+    val groups = expandIpv6Groups(ipv6) ?: return null
+    if (groups[0] != 0x2002) return null
+    return (groups[1] shl 16) or groups[2]
+}
+
 /** Prefiks NAT64 (RFC 6052): byte awalan + panjangnya dalam bit.
  *  Panjang yang sah hanya 32/40/48/56/64/96 — semuanya kelipatan byte,
  *  jadi byte awalan = panjang/8 byte pertama alamat. Kelas biasa,
@@ -8686,14 +8712,16 @@ internal fun ipv4Nat64Of(ipv6: String, nat64Prefix: Nat64Prefix? = null): Int? {
 }
 
 /** IPv4 tertanam dalam alamat IPv6 16-byte bentuk mapped
- *  (::ffff:a.b.c.d), compatible (::a.b.c.d), atau NAT64 well-known
+ *  (::ffff:a.b.c.d), compatible (::a.b.c.d), 6to4 (`2002::/16`, RFC 3056,
+ *  issue #2241), atau NAT64 well-known
  *  (64:ff9b::a.b.c.d, RFC 6052), sebagai Int 32-bit (network order);
- *  null bila bukan ketiganya. Varian berbasis byte
- *  dari ipv4MappedOf/ipv4CompatibleOf/ipv4Nat64Of untuk alamat HASIL
+ *  null bila bukan keempatnya. Varian berbasis byte
+ *  dari ipv4MappedOf/ipv4CompatibleOf/ipv4SixToFourOf/ipv4Nat64Of untuk alamat HASIL
  *  resolve (issue #1962, #2040): byte InetAddress sudah kanonik, jadi
  *  tak perlu mengurai ulang teks hostAddress yang bentuk ringkasnya
  *  bisa beragam. Mapped = 80 bit nol + 0xFFFF; compatible = 96 bit
- *  nol; NAT64 = 00 64 ff 9b + 64 bit nol (::1/:: sudah ditangkap
+ *  nol; 6to4 = 16 bit pertama `0x2002` + IPv4 di 32 bit berikutnya;
+ *  NAT64 = 00 64 ff 9b + 64 bit nol (::1/:: sudah ditangkap
  *  isLoopbackAddress/isAnyLocalAddress sebelum pemanggil sampai ke
  *  sini). Ditambah (issue #2064): [nat64Prefix] dari discovery RFC 7050
  *  ikut dikenali (semua panjang /32-/96), dan blok local-use
@@ -8719,6 +8747,19 @@ internal fun embeddedIpv4OfAddressBytes(bytes: ByteArray, nat64Prefix: Nat64Pref
     // Blok local-use 64:ff9b:1::/48 (RFC 8215): tanpa discovery, kedua
     // tafsir panjangnya mungkin — vonis konservatif (lihat helper).
     ipv4UnderAmbiguousLocalNat64(bytes)?.let { return it }
+    // IPv4 tertanam lewat 6to4 `2002::/16` (RFC 3056, issue #2241):
+    // 16 bit pertama `0x2002`, IPv4 di 32 bit berikutnya (byte 2-5).
+    // Byte pertamanya `0x20` menggagalkan cabang "10 byte nol"
+    // mapped/compatible di bawah, jadi cabang ini berdiri sendiri
+    // di sini — seperti NAT64 well-known di atas. Tafsir prefiks
+    // discovery (bila ada) tetap didahulukan di atas, mengikuti
+    // prinsip berkas ini: tafsir yang terbukti menang atas tebakan.
+    if (bytes[0] == 0x20.toByte() && bytes[1] == 0x02.toByte()) {
+        return ((bytes[2].toInt() and 0xFF) shl 24) or
+            ((bytes[3].toInt() and 0xFF) shl 16) or
+            ((bytes[4].toInt() and 0xFF) shl 8) or
+            (bytes[5].toInt() and 0xFF)
+    }
     for (i in 0 until 10) {
         if (bytes[i] != 0.toByte()) return null
     }
