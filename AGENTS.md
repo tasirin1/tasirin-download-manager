@@ -286,9 +286,12 @@ kuat dan tanpa diskusi:
    `python3 tools/verifikasi-path.py` + `bash scripts/cek-cepat.sh` sebelum
    push (atau pasang sekali per clone: `sh tools/pasang-hook.sh` agar tiap
    push otomatis terverifikasi dan batal bila GAGAL). Job `verify` di CI
-   mengulang keduanya per push/PR sebagai satu-satunya gerbang sebelum job
-   `build` (dulu workflow `verifikasi-path.yml` tersendiri — kini diserap
-   agar satu status dan satu runner). `scripts/prepare_remote.py --check`
+   (workflow `verify.yml`) mengulang keduanya per push/PR, tetapi berjalan
+   paralel dengan job `build` (workflow `build.yml`): `needs:`
+   antar-workflow tak ada, jadi verify BUKAN gerbang sebelum build — yang
+   menahan rilis bila verify merah hanyalah job `publish` di `build.yml`,
+   yang memeriksa check-run verify untuk SHA yang sama (dulu workflow
+   `verifikasi-path.yml` tersendiri — kini diserap ke job `verify`). `scripts/prepare_remote.py --check`
    (jalan di CI lewat langkah `check_repo.py` — sumber tunggal suite
    gerbang cepat sejak issue #379) memverifikasi
    sinkron `remote.src.html` ↔ `remote.html`, `node --check` pada semua `<script>`,
