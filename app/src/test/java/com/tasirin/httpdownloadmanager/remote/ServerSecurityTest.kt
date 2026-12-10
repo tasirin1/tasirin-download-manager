@@ -1631,6 +1631,119 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_fusedBaru2206Disamarkan_kataHitungTampil() {
+        // Issue #2206 (batch lanjutan #2171): 7 jamak kata kunci,
+        // 14 keluarga kode, dan 75 nama fused (+ 5 ID sesi) yang
+        // dibuktikan lolos oleh port Python 1:1 kini tersamar —
+        // sebelumnya semuanya lolos mentah. Daftar fused masuk
+        // KEDUA pola (LOG_SECRET_RE + cabang kelima
+        // LOG_SECRET_CAMEL_RE) supaya invarian "daftar yang SAMA
+        // persis" dari #2135 tetap berlaku.
+        val jamak = listOf(
+            "credentials", "secrets", "passwords", "pins", "keys",
+            "nonces", "sessions"
+        )
+        val kode = listOf(
+            "totp", "pincode", "authcode", "accesscode", "verifycode",
+            "verificationcode", "verification_code",
+            "verificationtoken", "verifytoken", "recoverycode",
+            "backupcode", "backupcodes", "smscode", "emailcode"
+        )
+        val fused = listOf(
+            "masterkey", "servicekey", "clientkey", "serverkey",
+            "rootkey", "sessionkey", "consumerkey", "encryptionkey",
+            "encryptkey", "newpass", "oldpass", "confirmpass",
+            "changepass", "loginpass", "loginpassword", "serverpass",
+            "serverpassword", "rootpass", "rootpassword",
+            "clientpassword", "webhookpassword", "webhooktoken",
+            "logintoken", "clienttoken", "apptoken", "appkey",
+            "oauthtoken", "oauthsecret", "securetoken", "securekey",
+            "privatetoken", "slacktoken", "botapikey", "sessionsecret",
+            "refreshsecret", "accesssecret", "hmacsecret", "hmackey",
+            "signkey", "masterpwd", "dbpwd", "dbsecret", "mysecretkey",
+            "clientsecretkey", "password1", "password2",
+            "confirmpassword", "userpassword3", "apikey2",
+            "admintoken2", "accesstoken2", "otpcode2", "passcode2",
+            "userpwd2", "loginpwd2", "dbpass2", "dbpassword2",
+            "userpasswd2", "passphrase2", "adminpassphrase", "tokenid",
+            "keyid", "secretid", "secrettoken", "bearertoken",
+            "jwttoken", "jwtsecret", "privateapikey", "accesstokenid",
+            "refreshtokenid", "jsessionid", "phpsessid",
+            "aspsessionid", "csrftoken", "xsrftoken"
+        )
+        assertEquals(7, jamak.size)
+        assertEquals(14, kode.size)
+        assertEquals(75, fused.size)
+        for (name in jamak + kode + fused) {
+            assertEquals(
+                "?$name=<redacted>",
+                ServerSecurity.redactQueryForLog("?$name=RAHASIA")
+            )
+            // Bentuk bersufiks segmen (#2113) + sufiks camelCase (#2135).
+            assertEquals(
+                "?${name}_hash=<redacted>",
+                ServerSecurity.redactQueryForLog("?${name}_hash=abc123")
+            )
+            assertEquals(
+                "?${name}Hash=<redacted>",
+                ServerSecurity.redactQueryForLog("?${name}Hash=abc123")
+            )
+            // Penjaga hitung #2044/#2068 — kecuali
+            // `verification_code`: `count` hanya dibebaskan sebagai
+            // segmen LANGSUNG sesudah kata kunci, dan di sini ada
+            // segmen `code` di tengah (sama seperti
+            // `session_foo_count` pada kata kunci lama).
+            if (name == "verification_code") {
+                assertEquals(
+                    "?verification_code_count=<redacted>",
+                    ServerSecurity.redactQueryForLog("?verification_code_count=3")
+                )
+                assertEquals(
+                    "?verification_codeCount=<redacted>",
+                    ServerSecurity.redactQueryForLog("?verification_codeCount=3")
+                )
+            } else {
+                assertEquals(
+                    "?${name}_count=3",
+                    ServerSecurity.redactQueryForLog("?${name}_count=3")
+                )
+                assertEquals(
+                    "?${name}Count=3",
+                    ServerSecurity.redactQueryForLog("?${name}Count=3")
+                )
+            }
+        }
+        // Skenario pemicu issue: nama field standar form registrasi.
+        assertEquals(
+            "?password2=<redacted>",
+            ServerSecurity.redactQueryForLog("?password2=AbC123xYzQ9")
+        )
+        assertEquals(
+            "https://cdn.example.com/f.mp4?masterkey=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?masterkey=RAHASIA")
+        )
+        assertEquals(
+            "?a=1&jsessionid=<redacted>&b=2",
+            ServerSecurity.redactQueryForLog("?a=1&jsessionid=SECRET123&b=2")
+        )
+        // Bentuk camelCase keluarga kode + ejaan kapital issue.
+        assertEquals("?userTotp=<redacted>", ServerSecurity.redactQueryForLog("?userTotp=123456"))
+        assertEquals("?totpValue=<redacted>", ServerSecurity.redactQueryForLog("?totpValue=123456"))
+        assertEquals("?verificationCode=<redacted>", ServerSecurity.redactQueryForLog("?verificationCode=123456"))
+        assertEquals("?USERPASSWORD2=<redacted>", ServerSecurity.redactQueryForLog("?USERPASSWORD2=SECRET123"))
+        // Kontrol jinak tak berubah (sengaja tampil).
+        assertEquals("?mytoken=abc", ServerSecurity.redactQueryForLog("?mytoken=abc"))
+        assertEquals("?mytokenValue=abc", ServerSecurity.redactQueryForLog("?mytokenValue=abc"))
+        assertEquals("?client_id=abc", ServerSecurity.redactQueryForLog("?client_id=abc"))
+        assertEquals("?clientid=abc", ServerSecurity.redactQueryForLog("?clientid=abc"))
+        assertEquals("?publickey=abc", ServerSecurity.redactQueryForLog("?publickey=abc"))
+        assertEquals("?userapi=abc", ServerSecurity.redactQueryForLog("?userapi=abc"))
+        assertEquals("?secret2=abc", ServerSecurity.redactQueryForLog("?secret2=abc"))
+        assertEquals("?bypass=abc", ServerSecurity.redactQueryForLog("?bypass=abc"))
+        assertEquals("?compass=abc", ServerSecurity.redactQueryForLog("?compass=abc"))
+    }
+
+    @Test
     fun redactQuery_sufiksCamelApikey2172Disamarkan_kataHitungTampil() {
         // Issue #2172: sufiks camelCase `Apikey` (A kapital, k kecil)
         // bukan kata kunci cabang 1/2, dan `APIKey` gagal karena

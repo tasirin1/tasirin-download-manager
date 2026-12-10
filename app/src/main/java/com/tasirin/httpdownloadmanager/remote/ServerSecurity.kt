@@ -137,6 +137,53 @@ object ServerSecurity {
      *  di issue ditulis kapital-T, tetapi entrinya huruf kecil
      *  (`usertotp`): LOG_SECRET_RE ber-IGNORE_CASE sehingga semua
      *  ejaan kapitalnya tertutup.
+     *  Perluasan (issue #2206, batch lanjutan #2171): bentuk jamak
+     *  kata kunci (`credentials`, `secrets`, `passwords`, `pins`,
+     *  `keys`, `nonces`, `sessions`) dan keluarga kode (`totp`,
+     *  `pincode`, `authcode`, `accesscode`, `verifycode`,
+     *  `verificationcode`, `verificationtoken`, `verifytoken`,
+     *  `recoverycode`, `backupcode`, `backupcodes`, `smscode`,
+     *  `emailcode`) kini kata kunci komponen — jadi bentuk
+     *  bersegmennya (`user_totp`, `totp_hash`, `smscode_value`)
+     *  ikut tertutup — plus `verification` untuk bentuk
+     *  `verification_code` yang bersegmen (padanannya
+     *  `verify_code`/`auth_code`/`pin_code` sudah tertutup kata
+     *  kunci singularnya). 75 nama fused lanjutan (`masterkey`,
+     *  `servicekey`, `clientkey`, `serverkey`, `rootkey`,
+     *  `sessionkey`, `consumerkey`, `encryptionkey`, `encryptkey`,
+     *  `newpass`, `oldpass`, `confirmpass`, `changepass`,
+     *  `loginpass`, `loginpassword`, `serverpass`,
+     *  `serverpassword`, `rootpass`, `rootpassword`,
+     *  `clientpassword`, `webhookpassword`, `webhooktoken`,
+     *  `logintoken`, `clienttoken`, `apptoken`, `appkey`,
+     *  `oauthtoken`, `oauthsecret`, `securetoken`, `securekey`,
+     *  `privatetoken`, `slacktoken`, `botapikey`, `sessionsecret`,
+     *  `refreshsecret`, `accesssecret`, `hmacsecret`, `hmackey`,
+     *  `signkey`, `masterpwd`, `dbpwd`, `dbsecret`, `mysecretkey`,
+     *  `clientsecretkey`, `password1`, `password2`,
+     *  `confirmpassword`, `userpassword3`, `apikey2`,
+     *  `admintoken2`, `accesstoken2`, `otpcode2`, `passcode2`,
+     *  `userpwd2`, `loginpwd2`, `dbpass2`, `dbpassword2`,
+     *  `userpasswd2`, `passphrase2`, `adminpassphrase`, `tokenid`,
+     *  `keyid`, `secretid`, `secrettoken`, `bearertoken`,
+     *  `jwttoken`, `jwtsecret`, `privateapikey`, `accesstokenid`,
+     *  `refreshtokenid`, `jsessionid`, `phpsessid`,
+     *  `aspsessionid`, `csrftoken`, `xsrftoken`) masuk daftar
+     *  fused di KEDUA pola — LOG_SECRET_RE (dua salinan: lookahead
+     *  penjaga hitung + utama) maupun cabang kelima
+     *  LOG_SECRET_CAMEL_RE — supaya invarian "daftar yang SAMA
+     *  persis" dari #2135 tetap berlaku dan bentuk `masterkeyHash`
+     *  pun tertutup. Penjaga hitung yang sama berlaku
+     *  (`credentials_count`, `totpCount` tampil). Catatan:
+     *  `verification_code_count` tetap tersamar — `count` hanya
+     *  dibebaskan sebagai segmen LANGSUNG sesudah kata kunci, dan
+     *  di sini ada segmen `code` di tengah; sama seperti
+     *  `session_foo_count`/`token_hash_count` (kata kunci lama)
+     *  yang sudah begitu sejak dulu. Sengaja TIDAK ditambahkan:
+     *  `mytoken`/`mytokenValue` (tampil per KDoc #2135),
+     *  `client_id`/`clientid` dan `publickey` (pengenal/publik,
+     *  bukan rahasia), `userapi`, `2fa`/`twofactor` (bukan nama
+     *  pembawa nilai rahasia).
      *  Perluasan + generalisasi sufiks (issue #2113): dua nama
      *  fused yang diakui lolos di atas (`userpassword`,
      *  `adminpassword`) kini masuk daftar, dan nama fused kini
@@ -191,7 +238,7 @@ object ServerSecurity {
             // `?key=`) dan bentuk majemuk/camelCase — x-amz-signature,
             // x-goog-signature, x-amz-credential, access_token, api_key
             // kini tertutup bentuk komponen, bukan daftar nama persis.
-            "(^|[?&]|%3F|%26)((?:(?!(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|(?:(?!(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*))(?:=|%3D))[^&]*",
+            "(^|[?&]|%3F|%26)((?:(?!(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key|credentials|secrets|passwords|pins|keys|nonces|sessions|totp|pincode|authcode|accesscode|verifycode|verificationcode|verificationtoken|verification|verifytoken|recoverycode|backupcodes|backupcode|smscode|emailcode)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key|credentials|secrets|passwords|pins|keys|nonces|sessions|totp|pincode|authcode|accesscode|verifycode|verificationcode|verificationtoken|verification|verifytoken|recoverycode|backupcodes|backupcode|smscode|emailcode)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|(?:(?!(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2|masterkey|servicekey|clientkey|serverkey|rootkey|sessionkey|consumerkey|encryptionkey|encryptkey|newpass|oldpass|confirmpass|changepass|loginpass|loginpassword|serverpass|serverpassword|rootpass|rootpassword|clientpassword|webhookpassword|webhooktoken|logintoken|clienttoken|apptoken|appkey|oauthtoken|oauthsecret|securetoken|securekey|privatetoken|slacktoken|botapikey|sessionsecret|refreshsecret|accesssecret|hmacsecret|hmackey|signkey|masterpwd|dbpwd|dbsecret|mysecretkey|clientsecretkey|password1|password2|confirmpassword|userpassword3|apikey2|admintoken2|accesstoken2|otpcode2|passcode2|userpwd2|loginpwd2|dbpass2|dbpassword2|userpasswd2|passphrase2|adminpassphrase|tokenid|keyid|secretid|secrettoken|bearertoken|jwttoken|jwtsecret|privateapikey|accesstokenid|refreshtokenid|jsessionid|phpsessid|aspsessionid|csrftoken|xsrftoken)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2|masterkey|servicekey|clientkey|serverkey|rootkey|sessionkey|consumerkey|encryptionkey|encryptkey|newpass|oldpass|confirmpass|changepass|loginpass|loginpassword|serverpass|serverpassword|rootpass|rootpassword|clientpassword|webhookpassword|webhooktoken|logintoken|clienttoken|apptoken|appkey|oauthtoken|oauthsecret|securetoken|securekey|privatetoken|slacktoken|botapikey|sessionsecret|refreshsecret|accesssecret|hmacsecret|hmackey|signkey|masterpwd|dbpwd|dbsecret|mysecretkey|clientsecretkey|password1|password2|confirmpassword|userpassword3|apikey2|admintoken2|accesstoken2|otpcode2|passcode2|userpwd2|loginpwd2|dbpass2|dbpassword2|userpasswd2|passphrase2|adminpassphrase|tokenid|keyid|secretid|secrettoken|bearertoken|jwttoken|jwtsecret|privateapikey|accesstokenid|refreshtokenid|jsessionid|phpsessid|aspsessionid|csrftoken|xsrftoken)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*))(?:=|%3D))[^&]*",
             RegexOption.IGNORE_CASE
         )
 
@@ -264,10 +311,20 @@ object ServerSecurity {
      *  mengandung komponen `Apikey`/`APIKey` — fail-closed yang
      *  diterima, karena komponen itu sendiri berarti kunci API;
      *  nama huruf kecil penuh (`userapikey`) tetap ditangani
-     *  LOG_SECRET_RE ber-IGNORE_CASE, bukan cabang ini. */
+     *  LOG_SECRET_RE ber-IGNORE_CASE, bukan cabang ini.
+     *  Kata kunci baru (issue #2206): `Totp`/`Accesscode`/
+     *  `Recoverycode`/`Backupcode`/`Smscode`/`Emailcode`/
+     *  `Verification` di cabang pertama, dan jamak + keluarga
+     *  kode penuh di cabang ketiga (`credentialsHash`,
+     *  `totpValue`, `verificationCode`, …) — `Verifycode`/
+     *  `Verifytoken`/`Pincode`/`Authcode` tak perlu ditambah di
+     *  cabang pertama karena tersubsamsi kata kunci kapital lama
+     *  + ekor `[A-Za-z0-9]*` (`Verify`, `Pin`, `Auth`).
+     *  Daftar fused cabang kelima bertambah 75 nama yang SAMA
+     *  persis dengan LOG_SECRET_RE (invarian #2135). */
     private val LOG_SECRET_CAMEL_RE =
         Regex(
-            "(^|[?&]|%3[Ff]|%26)((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key|Apikey|APIKey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp|Accesskey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp|passcode|otpcode|passphrase|accesskey)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2)(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
+            "(^|[?&]|%3[Ff]|%26)((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key|Apikey|APIKey|Totp|Accesscode|Recoverycode|Backupcode|Smscode|Emailcode|Verification)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp|Accesskey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth|credentials|secrets|passwords|pins|keys|nonces|sessions|totp|pincode|authcode|accesscode|verifycode|verificationcode|verificationtoken|verification|verifytoken|recoverycode|backupcodes|backupcode|smscode|emailcode)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp|passcode|otpcode|passphrase|accesskey)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2|masterkey|servicekey|clientkey|serverkey|rootkey|sessionkey|consumerkey|encryptionkey|encryptkey|newpass|oldpass|confirmpass|changepass|loginpass|loginpassword|serverpass|serverpassword|rootpass|rootpassword|clientpassword|webhookpassword|webhooktoken|logintoken|clienttoken|apptoken|appkey|oauthtoken|oauthsecret|securetoken|securekey|privatetoken|slacktoken|botapikey|sessionsecret|refreshsecret|accesssecret|hmacsecret|hmackey|signkey|masterpwd|dbpwd|dbsecret|mysecretkey|clientsecretkey|password1|password2|confirmpassword|userpassword3|apikey2|admintoken2|accesstoken2|otpcode2|passcode2|userpwd2|loginpwd2|dbpass2|dbpassword2|userpasswd2|passphrase2|adminpassphrase|tokenid|keyid|secretid|secrettoken|bearertoken|jwttoken|jwtsecret|privateapikey|accesstokenid|refreshtokenid|jsessionid|phpsessid|aspsessionid|csrftoken|xsrftoken)(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
         )
 
     // Segmen URL sesudah pemisah skema di dalam nilai query, untuk
