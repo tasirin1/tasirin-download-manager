@@ -133,7 +133,10 @@ class ActivityFinishingGuardTest {
         val hop = body.indexOf("withContext(Dispatchers.IO)")
         assertTrue("hop IO tidak ditemukan", hop >= 0)
         val segment = body.substring(hop, body.indexOf("invalidateFsRootsCache()"))
-        assertSaveUiGuarded(segment, "offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)")
+        // #2118: pemanggilan tawaran kini multi-baris dengan onConfirm —
+        // nama panggil dan pesan dijaga terpisah, keduanya sesudah penjaga.
+        assertSaveUiGuarded(segment, "offerSystemAllFilesAccess(")
+        assertSaveUiGuarded(segment, "R.string.storage_pick_needs_all_files")
         // #1931: kedua penjaga #1930 (dialog + toast) kini satu penjaga
         // bersama yang menaungi tawaran, penanda, dan toast — toast tetap
         // terjaga, hanya tak lagi punya `if` sendiri. Yang dikunci di
@@ -157,7 +160,10 @@ class ActivityFinishingGuardTest {
         val hop = body.indexOf("withContext(Dispatchers.IO)")
         assertTrue("hop IO tidak ditemukan", hop >= 0)
         val afterHop = body.substring(hop)
-        assertSaveUiGuarded(afterHop, "offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)")
+        // #2118: pemanggilan tawaran kini multi-baris dengan onConfirm —
+        // nama panggil dan pesan dijaga terpisah, keduanya sesudah penjaga.
+        assertSaveUiGuarded(afterHop, "offerSystemAllFilesAccess(")
+        assertSaveUiGuarded(afterHop, "R.string.storage_pick_needs_all_files")
         val failSegment = afterHop.substring(0, afterHop.indexOf("setTextFolderAndClearFolderUri"))
         assertTrue("toast path tak valid butuh penjaga sendiri, bukan hanya penjaga dialog", countOccurrences(failSegment, "!isFinishing && !isDestroyed") >= 2)
         val tail = body.substring(body.indexOf("refreshActiveStorageUi()"))

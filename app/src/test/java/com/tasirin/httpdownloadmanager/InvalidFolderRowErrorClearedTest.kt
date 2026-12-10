@@ -97,7 +97,11 @@ class InvalidFolderRowErrorClearedTest {
         // kategori (feedback.extraRowToMark), bukan langsung failedRaw.
         assertTrue(body.contains("feedback.extraRowToMark"))
         assertTrue(body.contains("markInvalidFolderRow(R.id.extra_folders_container, it)"))
-        assertTrue(body.contains("offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)"))
+        // #2118: pemanggilan kini multi-baris dengan onConfirm, jadi
+        // nama panggil dan pesan ditegaskan terpisah (bukan satu
+        // literal satu baris seperti dulu).
+        assertTrue(body.contains("offerSystemAllFilesAccess("))
+        assertTrue(body.contains("R.string.storage_pick_needs_all_files"))
         val marker = functionBody(settingsSource(), "private fun markInvalidFolderRow")
         assertTrue(marker.contains("input.error = getString(R.string.storage_text_folder_invalid_row, failedRaw)"))
     }

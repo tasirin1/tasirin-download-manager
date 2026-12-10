@@ -99,7 +99,11 @@ class ExtraFolderAllFilesAccessTest {
         assertTrue(body.contains("planFolderSaveFeedback("))
         assertTrue(body.contains("Permissions.needsAllFilesAccess(this)"))
         assertTrue(body.contains("feedback.offerPermission && !mainOffered"))
-        assertTrue(body.contains("offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)"))
+        // #2118: pemanggilan kini multi-baris dengan onConfirm, jadi
+        // nama panggil dan pesan ditegaskan terpisah (bukan satu
+        // literal satu baris seperti dulu).
+        assertTrue(body.contains("offerSystemAllFilesAccess("))
+        assertTrue(body.contains("R.string.storage_pick_needs_all_files"))
         assertTrue(body.contains("R.string.storage_text_folder_invalid"))
         val planner = functionBody(source("src/main/java/com/tasirin/httpdownloadmanager/util/VolumePaths.kt"), "fun planFolderSaveFeedback(")
         assertTrue(planner.contains("isSecondaryVolumePath(extraFailedRaw)"))

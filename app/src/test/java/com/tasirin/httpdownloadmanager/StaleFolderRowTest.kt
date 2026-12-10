@@ -90,7 +90,11 @@ class StaleFolderRowTest {
     fun `toast generik tetap ada sebagai fallback dan cabang penawaran izin #1849 tetap utuh`() {
         val body = functionBody(settingsSource(), "private suspend fun saveSettings")
         assertTrue(body.contains("R.string.storage_text_folder_invalid"))
-        assertTrue(body.contains("offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)"))
+        // #2118: pemanggilan kini multi-baris dengan onConfirm, jadi
+        // nama panggil dan pesan ditegaskan terpisah (bukan satu
+        // literal satu baris seperti dulu).
+        assertTrue(body.contains("offerSystemAllFilesAccess("))
+        assertTrue(body.contains("R.string.storage_pick_needs_all_files"))
     }
 
     @Test
