@@ -467,8 +467,10 @@ yang diteruskan lewat lingkungan `VERIFIKASI_PATH_RENTANG`, issue #1085)
 
 **Job `build`**: checkout → JDK 17 → Android SDK → **cek kesehatan
 keystore** (fingerprint `c2785a61...` + **masa berlaku**: error < 90 hari,
-warning < 180 hari; decode sekali ke `/tmp/keystore.jks` dipakai ulang saat
-signing) → Gradle (cache + verifikasi wrapper + **verifikasi dependensi
+warning < 180 hari; keystore di-decode di langkah cek, lalu dihapus di akhir
+langkah itu (`trap 'rm -f /tmp/keystore.jks' EXIT`, issue #330), sehingga
+langkah build men-decode ulang sendiri dari secret-nya — JANGAN hapus decode
+ulang itu dengan alasan "sudah di-decode sekali", issue #2195) → Gradle (cache + verifikasi wrapper + **verifikasi dependensi
 strict** lewat `gradle/verification-metadata.xml`) →
 `assembleDebug -PverName/-PverCode` (artifact `app-debug`) **hanya di PR** →
 **lint (selalu, semua event sejak issue #1056)** `lintDebug` (laporan di-upload sebagai artifact bila
