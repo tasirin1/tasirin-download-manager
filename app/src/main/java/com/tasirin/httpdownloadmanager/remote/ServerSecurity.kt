@@ -803,7 +803,12 @@ object ServerSecurity {
         val dir: File,
         val dirCanon: String,
         val children: List<File>,
-        var index: Int
+        var index: Int,
+        // Path relatif direktori ini terhadap akar hapus ("" = akar),
+        // dipakai rekonsiliasi salin-vs-hapus (issue #2129); dan
+        // penanda anak yang sengaja dilewati karena lahir sesudah salin.
+        val rel: String = "",
+        var skipped: Boolean = false
     )
 
     /** Satu frame tumpukan salin terverifikasi: pasangan direktori
@@ -816,7 +821,11 @@ object ServerSecurity {
         val srcCanon: String,
         val dstCanon: String,
         val children: List<File>,
-        var index: Int
+        var index: Int,
+        // Path relatif direktori sumber ini terhadap akar salin
+        // ("" = akar), dipakai membangun himpunan yang tersalin
+        // (issue #2129).
+        val rel: String = ""
     )
 
     /** Hapus pohon direktori TANPA PERNAH mengikuti symlink (issue
@@ -845,8 +854,24 @@ object ServerSecurity {
      *  `deleteRecursively()` dulu. Tautan putus tetap ditolak
      *  (gagal-tertutup, seperti [hasEscapingSymlink] #2076): target
      *  yang tak terverifikasi tidak dihapus. Gagal me-list satu
-     *  direktori pun gagal-tertutup. Murni, bisa di-unit-test. */
-    fun deleteTreeVerified(dir: File, canonicalRoots: List<String>): Boolean {
+     *  direktori pun gagal-tertutup. Murni, bisa di-unit-test.
+     *
+     *  Rekonsiliasi salin-vs-hapus (issue #2129): bila pemanggil
+     *  menyerahkan `copied` — himpunan path relatif (dipisah "/")
+     *  yang disalin [copyTreeVerified] — hanya anak yang ada di
+     *  himpunan itu yang dihapus. Anak yang lahir sesudah jepretan
+     *  salin (mis. `.part` unduhan lain selama `move` lintas volume)
+     *  dilewati dan direktori yang menaunginya — beserta semua
+     *  leluhurnya sampai akar — dibiarkan utuh, jadi berkas baru itu
+     *  tidak hilang diam-diam; true tetap berarti "semua yang disalin
+     *  sudah terhapus". Tanpa `copied` (null), perilaku lama
+     *  dipertahankan: semua anak yang ter-list dihapus. Murni, bisa
+     *  di-unit-test. */
+    fun deleteTreeVerified(
+        dir: File,
+        canonicalRoots: List<String>,
+        copied: Set<String>? = null
+    ): Boolean {
         if (!dir.exists()) return false
         val topCanon = runCatching { dir.canonicalFile.absolutePath }.getOrNull()
             ?: return false
@@ -860,18 +885,37 @@ object ServerSecurity {
         if (topCanon != parentCanon + File.separator + dir.name) return dir.delete()
         val rootChildren = runCatching { dir.listFiles() }.getOrNull() ?: return false
         val stack = ArrayDeque<DeleteFrame>()
-        stack.addLast(DeleteFrame(dir, topCanon, rootChildren.toList(), 0))
+        stack.addLast(DeleteFrame(dir, topCanon, rootChildren.toList(), 0, ""))
         while (stack.isNotEmpty()) {
             val frame = stack.last()
             if (frame.index >= frame.children.size) {
-                // Semua anak selesai: verifikasi ulang direktori ini
-                // masih yang sama sebelum melepasnya.
+                // Semua anak selesai: direktori yang masih menyimpan
+                // anak yang dilewati (lahir sesudah salin, issue #2129)
+                // dibiarkan utuh — bukan kegagalan hapus — dan induknya
+                // ditandai agar tidak ikut mencoba hapus: anak yang
+                // tertinggal membuat induk tak kosong, jadi dir.delete()
+                // di sana pasti gagal dan akan menggagalkan seluruh hapus
+                // (lalu pemanggil move me-rollback target).
                 stack.removeLast()
+                if (frame.skipped) {
+                    if (stack.isNotEmpty()) stack.last().skipped = true
+                    continue
+                }
+                // Verifikasi ulang direktori ini masih yang sama
+                // sebelum melepasnya.
                 if (!dirStillCanonical(frame.dir, frame.dirCanon)) return false
                 if (!frame.dir.delete()) return false
                 continue
             }
             val child = frame.children[frame.index++]
+            // Rekonsiliasi salin-vs-hapus (issue #2129): anak yang
+            // tidak ada di himpunan tersalin lahir sesudah jepretan
+            // salin — jangan hapus, tandai induknya agar dibiarkan utuh.
+            val childRel = if (frame.rel.isEmpty()) child.name else frame.rel + "/" + child.name
+            if (copied != null && childRel !in copied) {
+                frame.skipped = true
+                continue
+            }
             // Vonis ulang induk sebelum menyentuh anak berikutnya.
             if (!dirStillCanonical(frame.dir, frame.dirCanon)) return false
             // Tautan putus / anak yang lenyap: target tak terverifikasi.
@@ -886,7 +930,7 @@ object ServerSecurity {
                     if (!isCanonicalAllowed(childCanon, canonicalRoots)) return false
                     val grandchildren = runCatching { child.listFiles() }.getOrNull()
                         ?: return false
-                    stack.addLast(DeleteFrame(child, childCanon, grandchildren.toList(), 0))
+                    stack.addLast(DeleteFrame(child, childCanon, grandchildren.toList(), 0, childRel))
                 } else {
                     // Symlink direktori ke mana pun: lepas tautannya
                     // saja, jangan telusuri targetnya — isi target
@@ -933,42 +977,53 @@ object ServerSecurity {
      *  `FileAlreadyExistsException` (kontrak yang sama dengan
      *  `copyRecursively(overwrite = false)`) supaya pembersih
      *  pemanggil tidak menghapus berkas tujuan yang sah (issue #177);
-     *  kegagalan lain mengembalikan false. Tautan putus dan gagal
+     *  kegagalan lain mengembalikan null. Tautan putus dan gagal
      *  me-list satu direktori gagal-tertutup. Murni kecuali [copyFile],
-     *  bisa di-unit-test dengan penyalin suntikan. */
+     *  bisa di-unit-test dengan penyalin suntikan.
+     *
+     *  Nilai kembali (issue #2129): himpunan path relatif (dipisah
+     *  "/") tiap simpul yang tersalin — berkas maupun direktori —
+     *  relatif terhadap akar sumber; berkas tunggal mengembalikan
+     *  himpunan kosong (akarnya sendiri bukan anak). Pemanggil `move`
+     *  lintas volume menyerahkan himpunan ini ke [deleteTreeVerified]
+     *  supaya hapus sumber hanya menghapus yang benar-benar tersalin:
+     *  berkas yang lahir selama salin tidak ikut terhapus diam-diam. */
     fun copyTreeVerified(
         src: File,
         dst: File,
         canonicalRoots: List<String>,
         copyFile: (File, File) -> Boolean
-    ): Boolean {
-        if (!src.exists()) return false
+    ): Set<String>? {
+        if (!src.exists()) return null
         val srcCanon = runCatching { src.canonicalFile.absolutePath }.getOrNull()
-            ?: return false
-        if (!isCanonicalAllowed(srcCanon, canonicalRoots)) return false
-        if (!src.isDirectory) return copyFile(src, dst)
+            ?: return null
+        if (!isCanonicalAllowed(srcCanon, canonicalRoots)) return null
+        if (!src.isDirectory) return if (copyFile(src, dst)) emptySet() else null
         val parentCanon = src.parentFile?.let {
             runCatching { it.canonicalFile.absolutePath }.getOrNull()
-        } ?: return false
+        } ?: return null
         // Sumber yang sendiri symlink direktori: jangan salin isi
         // targetnya — jalur cepat renameTo tetap memindahkan tautannya.
-        if (srcCanon != parentCanon + File.separator + src.name) return false
+        if (srcCanon != parentCanon + File.separator + src.name) return null
         // Kanonikal tujuan yang diharapkan dihitung SEBELUM mkdir agar
         // penukaran tujuan di tengah jalan tertangkap.
         val dstParentCanon = dst.parentFile?.let {
             runCatching { it.canonicalFile.absolutePath }.getOrNull()
-        } ?: return false
+        } ?: return null
         val expectedDstCanon = dstParentCanon + File.separator + dst.name
         if (!dst.mkdir()) {
             if (dst.exists()) throw kotlin.io.FileAlreadyExistsException(dst)
-            return false
+            return null
         }
         if (runCatching { dst.canonicalFile.absolutePath }.getOrNull() != expectedDstCanon) {
-            return false
+            return null
         }
-        val rootChildren = runCatching { src.listFiles() }.getOrNull() ?: return false
+        val rootChildren = runCatching { src.listFiles() }.getOrNull() ?: return null
+        // Himpunan yang tersalin (issue #2129): diisi tiap simpul yang
+        // berhasil disalin, dipakai hapus sumber sebagai rekonsiliasi.
+        val copied = mutableSetOf<String>()
         val stack = ArrayDeque<CopyFrame>()
-        stack.addLast(CopyFrame(src, dst, srcCanon, expectedDstCanon, rootChildren.toList(), 0))
+        stack.addLast(CopyFrame(src, dst, srcCanon, expectedDstCanon, rootChildren.toList(), 0, ""))
         while (stack.isNotEmpty()) {
             val frame = stack.last()
             if (frame.index >= frame.children.size) {
@@ -977,34 +1032,37 @@ object ServerSecurity {
             }
             val child = frame.children[frame.index++]
             // Vonis ulang kedua induk sebelum menyentuh anak berikutnya.
-            if (!dirStillCanonical(frame.srcDir, frame.srcCanon)) return false
-            if (!dirStillCanonical(frame.dstDir, frame.dstCanon)) return false
+            if (!dirStillCanonical(frame.srcDir, frame.srcCanon)) return null
+            if (!dirStillCanonical(frame.dstDir, frame.dstCanon)) return null
             // Tautan putus / anak yang lenyap: target tak terverifikasi.
-            if (!child.exists()) return false
+            if (!child.exists()) return null
             val childCanon = runCatching { child.canonicalFile.absolutePath }.getOrNull()
-                ?: return false
-            if (!isCanonicalAllowed(childCanon, canonicalRoots)) return false
+                ?: return null
+            if (!isCanonicalAllowed(childCanon, canonicalRoots)) return null
             val dstChild = File(frame.dstDir, child.name)
+            val childRel = if (frame.rel.isEmpty()) child.name else frame.rel + "/" + child.name
             if (child.isDirectory) {
                 if (childCanon != frame.srcCanon + File.separator + child.name) {
                     // Symlink direktori: jangan salin isi targetnya.
-                    return false
+                    return null
                 }
-                if (!dstChild.mkdir()) return false
+                if (!dstChild.mkdir()) return null
                 val dstChildCanon = runCatching { dstChild.canonicalFile.absolutePath }.getOrNull()
-                    ?: return false
-                if (dstChildCanon != frame.dstCanon + File.separator + child.name) return false
+                    ?: return null
+                if (dstChildCanon != frame.dstCanon + File.separator + child.name) return null
                 val grandchildren = runCatching { child.listFiles() }.getOrNull()
-                    ?: return false
+                    ?: return null
+                copied.add(childRel)
                 stack.addLast(
-                    CopyFrame(child, dstChild, childCanon, dstChildCanon, grandchildren.toList(), 0)
+                    CopyFrame(child, dstChild, childCanon, dstChildCanon, grandchildren.toList(), 0, childRel)
                 )
             } else {
                 // Berkas: penyalin tanpa-follow menolak symlink.
-                if (!copyFile(child, dstChild)) return false
+                if (!copyFile(child, dstChild)) return null
+                copied.add(childRel)
             }
         }
-        return true
+        return copied
     }
 
     /** Path adalah induk (strict) dari salah satu root? Dipakai untuk listing

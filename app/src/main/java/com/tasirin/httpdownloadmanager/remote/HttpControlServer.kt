@@ -5073,11 +5073,20 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                                 // dikunjungi dan menyalin berkas lewat
                                 // copyFileNoFollow tanpa-follow; hapus
                                 // sumbernya pun terverifikasi per-anak.
-                                if (!ServerSecurity.copyTreeVerified(
-                                        file, target, canonicalFsRoots(), ::copyFileNoFollow
-                                    )
-                                ) throw java.io.IOException("Failed to copy source")
-                                if (!ServerSecurity.deleteTreeVerified(file, canonicalFsRoots())) {
+                                // Rekonsiliasi salin-vs-hapus (issue
+                                // #2129): salin mengembalikan himpunan
+                                // path relatif yang tersalin — hapus hanya
+                                // menghapus yang ada di himpunan itu.
+                                // Berkas yang lahir di sumber SELAMA salin
+                                // (mis. .part unduhan lain) tidak ada di
+                                // himpunan, jadi tertinggal di sumber
+                                // bersama folder induknya yang tak kosong
+                                // — tidak hilang diam-diam, dan move tetap
+                                // dilaporkan sukses atas yang terpindah.
+                                val copied = ServerSecurity.copyTreeVerified(
+                                    file, target, canonicalFsRoots(), ::copyFileNoFollow
+                                ) ?: throw java.io.IOException("Failed to copy source")
+                                if (!ServerSecurity.deleteTreeVerified(file, canonicalFsRoots(), copied)) {
                                     throw java.io.IOException("Failed to remove source")
                                 }
                             } else {

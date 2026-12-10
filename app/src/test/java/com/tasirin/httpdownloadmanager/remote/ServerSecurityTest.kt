@@ -3,6 +3,7 @@ package com.tasirin.httpdownloadmanager.remote
 import com.tasirin.httpdownloadmanager.SourceLocator
 import com.tasirin.httpdownloadmanager.util.VolumePaths
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -2401,7 +2402,7 @@ class ServerSecurityTest {
         File(film, "a.txt").writeText("a")
         File(sub, "b.txt").writeText("b")
         val dst = File(rootDir.parentFile, "Salinan")
-        assertTrue(
+        assertNotNull(
             ServerSecurity.copyTreeVerified(
                 film, dst, listOf(rootDir.canonicalPath), salinBiasa()
             )
@@ -2425,7 +2426,7 @@ class ServerSecurityTest {
             File(film, "tautan").toPath(), outside.toPath()
         )
         val dst = File(rootDir.parentFile, "Salinan")
-        assertFalse(
+        assertNull(
             ServerSecurity.copyTreeVerified(
                 film, dst, listOf(rootDir.canonicalPath), salinBiasa()
             )
@@ -2453,7 +2454,7 @@ class ServerSecurityTest {
             disalin.add(src.absolutePath)
             runCatching { src.copyTo(d); true }.getOrDefault(false)
         }
-        assertFalse(
+        assertNull(
             ServerSecurity.copyTreeVerified(
                 film, dst, listOf(rootDir.canonicalPath), pencatat
             )
@@ -2475,7 +2476,7 @@ class ServerSecurityTest {
             File(film, "link-dalam").toPath(), biasa.toPath()
         )
         val dst = File(rootDir.parentFile, "Salinan")
-        assertFalse(
+        assertNull(
             ServerSecurity.copyTreeVerified(
                 film, dst, listOf(rootDir.canonicalPath), salinTanpaFollow()
             )
@@ -2501,5 +2502,95 @@ class ServerSecurityTest {
             // Diharapkan: pelindung #177.
         }
         assertEquals("jangan-hapus", File(dst, "milik-orang.txt").readText())
+    }
+
+    @Test
+    fun copyTreeVerified_mengembalikanHimpunanPathRelatifYangTersalin() {
+        // Issue #2129: himpunan rekonsiliasi — tiap simpul yang tersalin,
+        // berkas maupun direktori, relatif terhadap akar sumber.
+        val rootDir = root()
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        val sub = File(film, "sub").apply { mkdirs() }
+        File(film, "a.txt").writeText("a")
+        File(sub, "b.txt").writeText("b")
+        val dst = File(rootDir.parentFile, "Salinan")
+        val copied = ServerSecurity.copyTreeVerified(
+            film, dst, listOf(rootDir.canonicalPath), salinBiasa()
+        )
+        assertEquals(setOf("a.txt", "sub", "sub/b.txt"), copied)
+    }
+
+    @Test
+    fun copyTreeVerified_berkasTunggalMengembalikanHimpunanKosong() {
+        // Issue #2129: berkas tunggal bukan anak — akarnya sendiri tidak
+        // masuk himpunan; hapus berkas tunggal tak butuh rekonsiliasi.
+        val rootDir = root()
+        val tunggal = File(rootDir, "tunggal.mp4").apply { writeText("x") }
+        val dst = File(rootDir.parentFile, "Salinan.mp4")
+        val copied = ServerSecurity.copyTreeVerified(
+            tunggal, dst, listOf(rootDir.canonicalPath), salinBiasa()
+        )
+        assertEquals(emptySet<String>(), copied)
+        assertEquals("x", dst.readText())
+    }
+
+    @Test
+    fun deleteTreeVerified_denganHimpunanSalin_membiarkanBerkasLahirSesudahSalin() {
+        // Issue #2129: berkas yang lahir di sumber SELAMA salin tidak
+        // ada di himpunan tersalin — hapus terverifikasi wajib
+        // melewatinya (beserta folder induknya yang tak kosong),
+        // sementara yang tersalin tetap terhapus dan hasil tetap true.
+        val rootDir = root()
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        val sub = File(film, "sub").apply { mkdirs() }
+        File(film, "a.txt").writeText("a")
+        File(sub, "b.txt").writeText("b")
+        val dst = File(rootDir.parentFile, "Salinan")
+        val copied = ServerSecurity.copyTreeVerified(
+            film, dst, listOf(rootDir.canonicalPath), salinBiasa()
+        )
+        assertNotNull(copied)
+        // Lahir sesudah jepretan salin: di akar dan di subdirektori.
+        val baruAkar = File(film, "baru.part").apply { writeText("baru") }
+        val baruSub = File(sub, "baru2.part").apply { writeText("baru2") }
+        assertTrue(
+            ServerSecurity.deleteTreeVerified(film, listOf(rootDir.canonicalPath), copied)
+        )
+        assertFalse(File(film, "a.txt").exists())
+        assertFalse(File(sub, "b.txt").exists())
+        assertTrue(baruAkar.exists())
+        assertEquals("baru", baruAkar.readText())
+        assertTrue(baruSub.exists())
+        assertEquals("baru2", baruSub.readText())
+        assertTrue(film.exists())
+        assertTrue(sub.exists())
+    }
+
+    @Test
+    fun deleteTreeVerified_denganHimpunanSalin_membiarkanLeluhurBerkasBaruDiSubdir() {
+        // Issue #2129: newborn HANYA di subdirektori — subdir itu
+        // tertinggal, dan leluhurnya (akar) wajib ikut tertinggal,
+        // bukan gagal di dir.delete() karena tak kosong (kegagalan itu
+        // membuat pemanggil move me-rollback target salinan).
+        val rootDir = root()
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        val sub = File(film, "sub").apply { mkdirs() }
+        File(film, "a.txt").writeText("a")
+        File(sub, "b.txt").writeText("b")
+        val dst = File(rootDir.parentFile, "Salinan")
+        val copied = ServerSecurity.copyTreeVerified(
+            film, dst, listOf(rootDir.canonicalPath), salinBiasa()
+        )
+        assertNotNull(copied)
+        val baruSub = File(sub, "baru.part").apply { writeText("baru") }
+        assertTrue(
+            ServerSecurity.deleteTreeVerified(film, listOf(rootDir.canonicalPath), copied)
+        )
+        assertFalse(File(film, "a.txt").exists())
+        assertFalse(File(sub, "b.txt").exists())
+        assertTrue(baruSub.exists())
+        assertEquals("baru", baruSub.readText())
+        assertTrue(film.exists())
+        assertTrue(sub.exists())
     }
 }
