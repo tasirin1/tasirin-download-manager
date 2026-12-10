@@ -828,7 +828,25 @@ object SocialMediaExtractor {
         // di sini: ia tiga lapis, jadi tempatnya
         // `THREE_LEVEL_PUBLIC_SUFFIXES`.
         "lovable.app", "lovableproject.com", "lovable.run",
-        "lovable.sh", "bolt.host", "vusercontent.net"
+        "lovable.sh", "bolt.host", "vusercontent.net",
+        // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
+        // Suffix List (#2240, susulan #2208, diverifikasi terhadap
+        // daftar resmi yang diambil 2026-12-10): Vercel, Supabase,
+        // StackBlitz, Appwrite, Val Town, Anthropic, Canva, Clerk —
+        // tiap proyek/aplikasi di bawahnya tenant berbeda, jadi domain
+        // teregistrasinya tiga label. Ke-19-nya DUA label, jadi
+        // tempatnya di sini, BUKAN `THREE_LEVEL_PUBLIC_SUFFIXES`
+        // (alasan yang sama seperti `my.canva.site` #2030).
+        // `vercel.app` dan `supabase.co` SUDAH dientri (#2002/#2030);
+        // `now.sh` sudah tertutup cabang fail-closed #1900 (`.sh`
+        // ccTLD dua huruf) sehingga sengaja TIDAK dientri.
+        "v0.build", "vercel.dev", "vercel.run", "tmp.now",
+        "supabase.net", "w-staticblitz.com",
+        "w-corp-staticblitz.com", "w-credentialless-staticblitz.com",
+        "appwrite.global", "appwrite.network", "val.run",
+        "claudeusercontent.com", "claude.app", "canva.run",
+        "canva-apps.com", "canvacode.com", "canva-hosted-embed.com",
+        "clerk.app", "clerkstage.app"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
@@ -961,7 +979,17 @@ object SocialMediaExtractor {
         // `lovable.app` sendiri SUDAH di daftar dua lapis; entri
         // ini tiga label, jadi tempatnya di sini (alasan yang sama
         // seperti `my.canva.site` #2030).
-        "auth.lovable.app"
+        "auth.lovable.app",
+        // Akhiran tiga lapis multi-penyewa (#2240, susulan #2208,
+        // entri persis PSL, diverifikasi terhadap daftar resmi yang
+        // diambil 2026-12-10): frame Claude, web Val Town, runs
+        // Stackit, web ERP — tiap deployment di bawahnya tenant
+        // berbeda, jadi domain teregistrasinya empat label.
+        // Keempatnya TIGA label, jadi tempatnya di sini (alasan yang
+        // sama seperti `my.canva.site` #2030). `claudeusercontent.com`
+        // dan `val.run` sendiri ada di daftar dua lapis.
+        "frame.claudeusercontent.com", "web.val.run",
+        "runs.onstackit.cloud", "web.erp.dev"
     )
 
     /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):
@@ -998,7 +1026,15 @@ object SocialMediaExtractor {
         // `<x>.devinapps.com` adalah akhiran publik tiga lapis, jadi
         // domain teregistrasinya empat label. Dasarnya sendiri BUKAN
         // akhiran.
-        "digitaloceanspaces.com", "devinapps.com"
+        "digitaloceanspaces.com", "devinapps.com",
+        // Wildcard PSL (#2240, entri persis `*.appwrite.run`,
+        // `*.cursorusercontent.com`, `*.snowflake.app`, diverifikasi
+        // terhadap daftar resmi yang diambil 2026-12-10): tiap
+        // `<x>.appwrite.run`, `<x>.cursorusercontent.com`, dan
+        // `<x>.snowflake.app` adalah akhiran publik tiga lapis, jadi
+        // domain teregistrasinya empat label. Dasarnya sendiri BUKAN
+        // akhiran.
+        "appwrite.run", "cursorusercontent.com", "snowflake.app"
     )
 
     /** Dasar tiga lapis yang akhiran publiknya empat lapis lewat
@@ -1024,7 +1060,20 @@ object SocialMediaExtractor {
         // tiap `<x>.azure.databricksapps.com` adalah akhiran publik
         // empat lapis, jadi domain teregistrasinya lima label.
         // Dasarnya sendiri (`azure.databricksapps.com`) BUKAN akhiran.
-        "azure.databricksapps.com"
+        "azure.databricksapps.com",
+        // Wildcard PSL (#2240, entri persis `*.apps.grok.bot`,
+        // `*.pages.grok.bot`, `*.c.ts.net`, `*.teams.replit.dev`,
+        // diverifikasi terhadap daftar resmi yang diambil
+        // 2026-12-10): tiap `<x>.apps.grok.bot`,
+        // `<x>.pages.grok.bot`, `<x>.c.ts.net`, dan
+        // `<x>.teams.replit.dev` adalah akhiran publik empat lapis,
+        // jadi domain teregistrasinya lima label. Dasarnya sendiri
+        // BUKAN akhiran. `teams.replit.dev` butuh cabang ini walau
+        // `replit.dev` sudah di `WILDCARD_THREE_LEVEL_BASES`:
+        // tanpa ini `t1.x.teams.replit.dev` terpotong jadi empat
+        // label (`x.teams.replit.dev`), bukan lima.
+        "apps.grok.bot", "pages.grok.bot", "c.ts.net",
+        "teams.replit.dev"
     )
 
     /** Akhiran publik EMPAT lapis yang multi-penyewa (#1872):

@@ -2759,6 +2759,128 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `suffix PSL susulan Putaran 14 - 23 entri persis plus 7 dasar wildcard, tenant tak saling melihat cookie (issue 2240)`() {
+        // Issue #2240 (susulan #2208): diff terhadap PSL resmi
+        // 2026-12-10 menemukan 23 entri persis + 7 dasar wildcard
+        // yang belum dientri — domain teregistrasi dihitung terlalu
+        // pendek dan cookie sesi tenant A bisa terkirim ke tenant B.
+        // Akhiran dua lapis: tenant berbeda = pemilik berbeda;
+        // subdomain satu tenant tetap berbagi cookie.
+        for (suffix in listOf(
+            "v0.build", "vercel.dev", "vercel.run", "tmp.now",
+            "supabase.net", "w-staticblitz.com",
+            "w-corp-staticblitz.com", "w-credentialless-staticblitz.com",
+            "appwrite.global", "appwrite.network", "val.run",
+            "claudeusercontent.com", "claude.app", "canva.run",
+            "canva-apps.com", "canvacode.com", "canva-hosted-embed.com",
+            "clerk.app", "clerkstage.app"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".$suffix"))
+            assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".a.$suffix"))
+        }
+        // Akhiran tiga lapis: domain teregistrasi empat label; dua
+        // workspace berbeda tak saling melihat cookie. Kasus
+        // `a.frame.claudeusercontent.com` dulu jatuh ke
+        // `claudeusercontent.com` dan `a.web.val.run` ke `val.run`.
+        for (suffix in listOf(
+            "frame.claudeusercontent.com", "web.val.run",
+            "runs.onstackit.cloud", "web.erp.dev"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".$suffix"))
+            assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".a.$suffix"))
+        }
+        // Dasar wildcard dua lapis (`*.appwrite.run` dan kawan-kawan):
+        // tiap `<x>.<dasar>` adalah akhiran publik tiga lapis, jadi
+        // domain teregistrasi empat label; dasarnya sendiri BUKAN
+        // akhiran.
+        for (base in listOf(
+            "appwrite.run", "cursorusercontent.com", "snowflake.app"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix("tenant.$base"))
+            assertFalse(SocialMediaExtractor.isPublicSuffix(base))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.tenant.$base", "b.tenant.$base"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "x.a.tenant.$base", "a.tenant.$base"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.tenant.$base", ".tenant.$base"))
+            assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.tenant.$base", ".a.tenant.$base"))
+        }
+        // Dasar wildcard tiga lapis (`*.apps.grok.bot` dan
+        // kawan-kawan): tiap `<x>.<dasar>` adalah akhiran publik
+        // empat lapis, jadi domain teregistrasi lima label.
+        for (base in listOf(
+            "apps.grok.bot", "pages.grok.bot", "c.ts.net",
+            "teams.replit.dev"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix("tenant.$base"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.tenant.$base", "b.tenant.$base"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "x.a.tenant.$base", "a.tenant.$base"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.tenant.$base", ".tenant.$base"))
+            assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.tenant.$base", ".a.tenant.$base"))
+        }
+        // `teams.replit.dev` (issue #2240): `replit.dev` sudah di
+        // `WILDCARD_THREE_LEVEL_BASES`, jadi tanpa entri
+        // `FOUR_LEVEL_SUFFIX_BASES` host lima label terpotong jadi
+        // empat (`x.teams.replit.dev`) — kini lima label utuh.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.teams.replit.dev"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "t1.x.teams.replit.dev", "t2.x.teams.replit.dev"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "y.t1.x.teams.replit.dev", "t1.x.teams.replit.dev"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "t1.x.teams.replit.dev", ".x.teams.replit.dev"))
+        // Skenario issue: penyerang di proyek v0/Appwrite menanam
+        // Domain selebar akhiran — jar kini menolaknya di pintu
+        // masuk dan cookie itu tak terlihat tenant korban.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.v0.build", ".v0.build"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.v0.build", "korban.v0.build"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.appwrite.run", ".appwrite.run"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.appwrite.run", "korban.appwrite.run"))
+        // Kontrol: entri lama dan fail-closed #1900 tak berubah.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("lovable.app"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("vercel.app"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("supabase.co"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("replit.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.vercel.app", "b.vercel.app"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("now.sh"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("supabase.in"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("azurewebsites.us"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("lovable.sh"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.run.app"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.replit.dev"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.azurecontainer.io"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.gateway.dev"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.r.appspot.com"))
+    }
+
+    @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
         // suffix host peminta — termasuk multi-level gaya RFC 6265.
