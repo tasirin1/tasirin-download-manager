@@ -201,6 +201,21 @@ class PublishAnchor2231Test {
             bodyOf(fileSaverRaw(), "fun deletePublished(")
                 .contains("DELETE SKIPPED: published parent directory changed for")
         )
+        assertTrue(
+            "deletePublished cabang contentUri harus memeriksa kepemilikan lewat isOwnedContentUri (issue #2248)",
+            body.contains("isOwnedContentUri(")
+        )
+        val ownedAt = body.indexOf("isOwnedContentUri(")
+        val uriDeleteAt = body.indexOf("contentResolver.delete")
+        assertTrue(
+            "pemeriksaan kepemilikan harus berdiri sebelum contentResolver.delete",
+            ownedAt >= 0 && uriDeleteAt >= 0 && ownedAt < uriDeleteAt
+        )
+        assertTrue(
+            "deletePublished harus mencatat hapus contentUri yang dilewati karena bukan milik aplikasi",
+            bodyOf(fileSaverRaw(), "fun deletePublished(")
+                .contains("DELETE SKIPPED: contentUri not owned by app")
+        )
     }
 
     @Test

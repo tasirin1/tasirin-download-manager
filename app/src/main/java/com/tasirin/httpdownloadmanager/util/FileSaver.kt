@@ -1858,9 +1858,21 @@ class FileSaver(context: Context) {
      *    hapus filePath-nya dilewati (residu yang dicatat — di situs
      *    pemanggil pendahulu itu pun filePath-nya memang bukan berkas
      *    biasa, dan cabang contentUri di bawah tetap jalan).
-     *  Cabang contentUri tak berubah: baris/dokumen itu baru dibuat
-     *  aplikasi saat publish, jadi tak ada jangkar path yang bisa
-     *  ditukar. */
+     *  Cabang contentUri (issue #2248): baris/dokumen HANYA dihapus
+     *  bila terbukti milik aplikasi lewat [isOwnedContentUri] (gerbang
+     *  #1867 yang sama dengan `deleteFilesInternal`) — KDoc lama yang
+     *  mengklaim "baris/dokumen itu baru dibuat aplikasi saat publish"
+     *  salah: dua situs pemanggil mengumpan URI pendahulu TERSIMPAN
+     *  (`DownloadEngine.publishItem` pendahulu murni-URI dan
+     *  `commitReplacement`), jadi URI asing dari daftar impor/rusak
+     *  bisa lolos. Alur publish segar yang sah tetap jalan: baris
+     *  MediaStore segar terbukti kolom pemiliknya (API 29+) atau jalur
+     *  DATA-nya, dokumen SAF segar terbukti hibah tulis persistennya.
+     *  Residu: URI segar yang pemiliknya tak terbaca (kolom pemilik
+     *  null di API 29+ dan jalur DATA di luar direktori terbit yang
+     *  dikenal, mis. folder `m:` kustom) ikut dilewati fail-closed —
+     *  berkas korupnya tertinggal dan retry membuat duplikat, seperti
+     *  residu cabang filePath di atas. */
     fun deletePublished(published: PublishResult) {
         runCatching {
             val path = published.filePath
@@ -1880,7 +1892,18 @@ class FileSaver(context: Context) {
         }
         runCatching {
             val uri = published.contentUri
-            if (!uri.isNullOrEmpty()) appContext.contentResolver.delete(uri.toUri(), null, null)
+            if (!uri.isNullOrEmpty()) {
+                // (issue #2248): URI tersimpan pendahulu bisa menunjuk
+                // baris/dokumen aplikasi lain — hapus hanya bila terbukti
+                // milik aplikasi (gerbang #1867 yang sama dengan
+                // deleteFilesInternal); sisanya DELETE SKIPPED.
+                val parsed = uri.toUri()
+                if (isOwnedContentUri(parsed, knownPublishDirs(emptyList()))) {
+                    runCatching { appContext.contentResolver.delete(parsed, null, null) }
+                } else {
+                    App.logEvent("DELETE SKIPPED: contentUri not owned by app: $uri")
+                }
+            }
         }
     }
 
