@@ -37,6 +37,19 @@ class EtagNormalizeTest {
     }
 
     @Test
+    fun `cappedEtag - nilai wajar lolos, raksasa dibuang bukan dipangkas (issue 2203)`() {
+        assertEquals("\"abc\"", cappedEtag("\"abc\""))
+        assertEquals("W/\"abc\"", cappedEtag("W/\"abc\""))
+        assertNull(cappedEtag(null))
+        assertEquals("", cappedEtag(""))
+        assertEquals(512, cappedEtag("x".repeat(512))?.length)
+        // Di atas plafon = null (tak ada ETag): memangkas akan
+        // menghasilkan validator yang tak pernah cocok dan resume
+        // yang sah malah diinvalidasi.
+        assertNull(cappedEtag("x".repeat(513)))
+    }
+
+    @Test
     fun `budget tick - 10 menit dari interval 30 menit`() {
         assertEquals(10 * 60 * 1000L, DownloadEngine.MONITOR_TICK_BUDGET_MS)
     }

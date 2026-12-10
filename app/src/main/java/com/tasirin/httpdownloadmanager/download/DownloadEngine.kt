@@ -4541,7 +4541,7 @@ class DownloadEngine(appContext: Context) {
             runCatching { output.close() }
         }
 
-        finishSingle(item, saver, partialFile, fileName, downloaded, total, conn.getHeaderField("ETag").orEmpty())
+        finishSingle(item, saver, partialFile, fileName, downloaded, total, cappedEtag(conn.getHeaderField("ETag")).orEmpty())
         } catch (e: IOException) {
             if (!coroutineContext.isActive) throw CancellationException()
             throw e
@@ -5688,7 +5688,10 @@ class DownloadEngine(appContext: Context) {
         return ServerHeaders(
             contentDisposition = conn.getHeaderField("Content-Disposition"),
             contentType = conn.getHeaderField("Content-Type"),
-            etag = conn.getHeaderField("ETag")
+            // ETag raksasa dibuang di sini (issue #2203): semua
+            // penyimpanan etag ke item mengalir lewat headersOf —
+            // kecuali pemanggil finishSingle di bawah.
+            etag = cappedEtag(conn.getHeaderField("ETag"))
         )
     }
 
@@ -6662,6 +6665,17 @@ internal fun normalizeEtagForCompare(etag: String?): String? {
     if (t.isEmpty()) return null
     return if (t.startsWith("W/", ignoreCase = true)) t.substring(2).trim() else t
 }
+
+/** ETag yang layak disimpan (issue #2203): nilai di atas plafon
+ *  [DownloadItemCodec.MAX_ETAG_CHARS] dibuang (null = tak ada ETag),
+ *  bukan dipangkas — ETag terpotong tak akan pernah cocok saat
+ *  perbandingan resume/monitor, sehingga resume yang sah malah
+ *  diinvalidasi dan unduhan diulang dari nol. Dipakai di semua situs
+ *  yang menyimpan ETag ke item (headersOf + pemanggil finishSingle);
+ *  UrlProbe sengaja tak dicap — nilainya transien (hanya perbandingan
+ *  monitor) dan tak pernah masuk blob. Murni agar bisa di-unit-test. */
+internal fun cappedEtag(raw: String?): String? =
+    raw?.takeIf { it.length <= DownloadItemCodec.MAX_ETAG_CHARS }
 
 /** Batas efektif throttle sesudah limit global berubah (issue #1622):
  *  item ber-limit per-item (>0) tak tersentuh — mode per-item menang

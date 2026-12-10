@@ -415,6 +415,28 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - etag raksasa dibuang, etag wajar dipertahankan (issue 2203)`() {
+        // ETag dipangkas akan jadi validator yang tak pernah cocok —
+        // jadi dibuang (dianggap tak ada ETag), bukan dipangkas.
+        val longEtag = "x".repeat(DownloadItemCodec.MAX_ETAG_CHARS + 1)
+        val dropped = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","etag":"$longEtag"}]"""
+        )
+        assertEquals(1, dropped.size)
+        assertEquals("", dropped[0].etag)
+        val edgeEtag = "x".repeat(DownloadItemCodec.MAX_ETAG_CHARS)
+        val kept = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","etag":"$edgeEtag"}]"""
+        )
+        assertEquals(1, kept.size)
+        assertEquals(edgeEtag, kept[0].etag)
+        val quoted = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","etag":"\"abc\""}]"""
+        )
+        assertEquals("\"abc\"", quoted[0].etag)
+    }
+
+    @Test
     fun `decode - rencana segmen wajib menutup total, underrun dan overrun dibuang`() {
         // Issue #1674: total 200 — rencana yang berhenti di 99 (underrun)
         // atau melampaui 199 (overrun) bukan partisi [0,total) dan dibuang

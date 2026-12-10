@@ -48,6 +48,11 @@ object DownloadItemCodec {
     // format berlabel/ber-spasi ala sha256sum, sementara string
     // MB-an dari klien remote yang bug/loop tak lagi bisa menanam
     // dirinya ke blob antrean.
+    // ETag 512 char (issue #2203): ETag sah adalah validator
+    // ber-tanda-kutip yang pendek (S3 ~32 hex + "-N", CDN opaque
+    // biasanya < 200 char) — 512 char berarti >2x ruang kepala,
+    // sementara header ETag MB-an dari server nakal/buggy tak lagi
+    // tersimpan verbatim ke blob antrean.
     // Admission MENOLAK (bukan memangkas): pemangkasan diam-diam
     // akan merusak permintaan (URL terpotong = resource lain, body
     // terpotong = POST gagal). Dipakai checkAddLengthLimits
@@ -56,6 +61,7 @@ object DownloadItemCodec {
     const val MAX_ADD_HEADERS_CHARS = 8_192
     const val MAX_ADD_POST_BODY_CHARS = 65_536
     const val MAX_ADD_CHECKSUM_CHARS = 512
+    const val MAX_ETAG_CHARS = 512
 
     // Nilai progres blob utama di luar 0..plafon pasti korup (issue
     // #1095, menyelaraskan parseItem dengan overlayProgress #1058):
@@ -259,7 +265,14 @@ object DownloadItemCodec {
                 postBody = postBody,
                 monitor = o.optBoolean("monitor", false),
                 replacesItemId = o.optString("replacesItemId", ""),
-                etag = o.optString("etag"),
+                // ETag raksasa dari blob lama dibuang (issue #2203):
+                // ETag adalah validator — memangkasnya akan membuat
+                // nilai itu tak pernah cocok saat perbandingan
+                // resume/monitor, sehingga resume yang sah malah
+                // diinvalidasi. Dibuang = dianggap tak ada ETag,
+                // resume berjalan tanpa perbandingan seperti sebelum
+                // ada ETag tersimpan.
+                etag = o.optString("etag").takeIf { it.length <= MAX_ETAG_CHARS }.orEmpty(),
                 segments = parseSegments(o, totalBytes),
                 preferredHeight = o.optInt("preferredHeight", 0),
                 preferredAudioLang = o.optString("preferredAudioLang"),
