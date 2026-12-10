@@ -142,6 +142,30 @@ RULES = [
         r"\bglpat-[0-9A-Za-z_-]{20,}",
         frozenset({"text"}),
     ),
+    # Kunci OpenAI/Anthropic (issue #2181): runtime sudah mengenal
+    # ketiganya sejak #2112/#2138 (ServerSecurity.kt:385) tetapi
+    # scanner buta total — 0 kemunculan sk-ant/sk-proj di berkas
+    # ini. Pola diselaraskan dengan redaktor runtime: `sk-proj-`
+    # + 20, `sk-ant-api03-`/`sk-ant-oat01-` + 93, dan `sk-` lawas
+    # + 48. `\b` di depan menjaga awalan yang menempel pada kata
+    # lain (`mysk-proj-…`, `prefixsk-…`) tetap bersih, seperti
+    # runtime. `sk-` generik tak menelan kedua keluarga khusus:
+    # sesudah `sk-`, `proj`/`ant` hanya 3-4 huruf lalu `-`,
+    # jadi butuh 48 alfanumerik beruntun yang tak ada di sana.
+    Rule(
+        "secret_openai_key",
+        "error",
+        "Possible OpenAI API key committed",
+        r"\b(?:sk-proj-[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{48,})",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_anthropic_key",
+        "error",
+        "Possible Anthropic API key committed",
+        r"\bsk-ant-(?:api03|oat01)-[0-9A-Za-z_-]{93,}",
+        frozenset({"text"}),
+    ),
     # Token bot Telegram + webhook Stripe + literal terbelah
     # (issue #1985, residu #1937): ketiganya dulu lolos total —
     # probe audit membuktikan pola lama 0/4 atas bentuk-bentuk ini.
@@ -200,6 +224,14 @@ RULES = [
     # `.size`/indeks tunggal) atau memegang literal pendek.
     # Alias variabel (`c = a`, issue #2146) kini ikut
     # diselesaikan lintasan yang sama, termasuk rantai alias.
+    # Keluarga OpenAI/Anthropic (issue #2181): `sk-proj-`,
+    # `sk-ant-api03-`/`sk-ant-oat01-`, dan `sk-` generik kini
+    # ikut dikenali — selaras dengan redaktor runtime
+    # (ServerSecurity.kt:385). `sk-` telanjang membawa
+    # lookbehind negatif atas alfanumerik agar kata yang
+    # kebetulan mengandungnya (`mask-`, `desk-`) tak tertuduh;
+    # keluarga khusus ditulis dulu supaya bentuk panjangnya
+    # yang cocok, bukan potongan `sk-`-nya.
     # Rakit di luar rantai `+` — `+=`, StringBuilder, `.format`
     # / `String.format` — kini ikut dinilai lintasan yang sama
     # (issue #2147). Residu yang diakui: rakit dua lompatan
@@ -212,7 +244,7 @@ RULES = [
         "secret_split_literal",
         "error",
         "Possible secret committed as split string literals",
-        r"""["'][^"'\n]{0,16}(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_)[^"'\n]*["']\s*\+?\s*["'][^"'\n]{10,}["']""",
+        r"""["'][^"'\n]{0,16}(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_|sk-proj-|sk-ant-api03-|sk-ant-oat01-|(?<![A-Za-z0-9])sk-)[^"'\n]*["']\s*\+?\s*["'][^"'\n]{10,}["']""",
         frozenset({"text"}),
     ),
     Rule(
@@ -3227,7 +3259,16 @@ def _temuan_xss_ternary_alias(
 # awalan yang terkubur jauh di dalam literal panjang bukan).
 _SECRET_SPLIT_PREFIX_RE = re.compile(
     r"(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-"
-    r"|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_)",
+    r"|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_"
+    r"|sk-proj-|sk-ant-api03-|sk-ant-oat01-"
+    # `sk-` telanjang: lookbehind menolak kata yang menempel
+    # (`mask-`), DAN lookahead menuntut sisa literal hanya berisi
+    # karakter token sampai akhir literal — awalan di tengah
+    # literal panjang (`<div class="sk-cell">…`, kelas skeleton
+    # di remote.src.html) bukan awalan kunci, melainkan kata di
+    # tengah markup; tanpa lookahead ini kedua situs itu ikut
+    # tertuduh begitu disambung `+` ke literal lanjutan.
+    r"|(?<![A-Za-z0-9])sk-(?=[0-9A-Za-z_-]*$))",
     re.IGNORECASE,
 )
 # Literal string satu baris berkutip-ganda/-tunggal, sadar escape
@@ -6688,6 +6729,14 @@ def run_self_test() -> int:
                 # (issue #2049): konkatenasi implisit Python yang
                 # sah — dulu lolos total (probe audit 0 temuan).
                 '"ghp_" "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"',  # audit-ignore: secret_split_literal
+                # Kunci OpenAI/Anthropic utuh (issue #2181): runtime
+                # sudah mengenalnya sejak #2112/#2138, scanner buta
+                # total — keempat bentuk ini wajib menembak aturan
+                # barunya masing-masing (baris 15-18).
+                "sk-proj-" + "B" * 48,  # audit-ignore: secret_split_literal
+                "sk-ant-api03-" + "F" * 93,  # audit-ignore: secret_split_literal
+                "sk-ant-oat01-" + "K" * 93,  # audit-ignore: secret_split_literal
+                "sk-" + "E" * 48,  # audit-ignore: secret_split_literal
             ],
             # Cakupan ekstensi baru (#847): token di berkas .env dan di
             # berkas tanpa ekstensi wajib tertangkap aturan secret.
@@ -6723,6 +6772,23 @@ def run_self_test() -> int:
                 # bersih, sama seperti bentuk `+` di atas.
                 '"ghp_" "abc"',
                 '"TOKEN=ghp_" "short"',
+                # Positif palsu keluarga OpenAI/Anthropic (issue
+                # #2181): kunci utuh di bawah ambang (sk-proj- 19,
+                # sk- 47, sk-ant-api03-/oat01- 92) dan `mask-`
+                # tanpa batas kata wajib bersih; begitu pula
+                # belahan lanjutan pendek dan kelas skeleton
+                # `sk-cell` yang disambung `+` ke literal
+                # lanjutan (bukan awalan kunci, melainkan kata di
+                # tengah markup — dua baris terakhir).
+                "sk-proj-" + "H" * 19,  # audit-ignore: secret_split_literal
+                "sk-" + "G" * 47,  # audit-ignore: secret_split_literal
+                "sk-ant-api03-" + "I" * 92,  # audit-ignore: secret_split_literal
+                "sk-ant-oat01-" + "J" * 92,  # audit-ignore: secret_split_literal
+                "mask-" + "K" * 48,
+                '"sk-proj-" + "abc"',
+                'html += \'<div class="sk-cell"></div>\' +',
+                '    \'<div class="sk-thumb skeleton"></div>\'',
+                '"mask-" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"',
             ],
             "extra.kt": [
                 'webView.addJavascriptInterface(bridge, "x")',
@@ -7298,6 +7364,32 @@ def run_self_test() -> int:
                 '// sb1.append("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")',
                 'val sb4 = StringBuffer("ghp_")',
                 'sb4.append("' + "A" * 36 + '")',
+            ],
+            "extra_split_2181.txt": [
+                # Bentuk belah keluarga OpenAI/Anthropic (issue
+                # #2181): baris 1 (`sk-proj-` + 36), 2
+                # (`sk-ant-api03-` + 36), 3 (`sk-ant-oat01-` + 36),
+                # dan 4 (`sk-` + 48) wajib menembak
+                # secret_split_literal; baris 5 (`sk-proj-` +
+                # lanjutan pendek) dan 6 (`mask-` + 36, tanpa
+                # batas kata) wajib bersih.
+                'k1 = "sk-proj-" + "' + "B" * 36 + '"',  # audit-ignore: secret_split_literal
+                'k2 = "sk-ant-api03-" + "' + "F" * 36 + '"',  # audit-ignore: secret_split_literal
+                'k3 = "sk-ant-oat01-" + "' + "K" * 36 + '"',  # audit-ignore: secret_split_literal
+                'k4 = "sk-" + "' + "E" * 48 + '"',  # audit-ignore: secret_split_literal
+                'k5 = "sk-proj-" + "abc"',
+                'k6 = "mask-" + "' + "A" * 36 + '"',
+            ],
+            "extra_split_2181.kt": [
+                # Bentuk yang sama di Kotlin (issue #2181):
+                # baris 1-4 wajib menembak secret_split_literal;
+                # baris 5-6 wajib bersih.
+                'val k1 = "sk-proj-" + "' + "B" * 36 + '"',  # audit-ignore: secret_split_literal
+                'val k2 = "sk-ant-api03-" + "' + "F" * 36 + '"',  # audit-ignore: secret_split_literal
+                'val k3 = "sk-ant-oat01-" + "' + "K" * 36 + '"',  # audit-ignore: secret_split_literal
+                'val k4 = "sk-" + "' + "E" * 48 + '"',  # audit-ignore: secret_split_literal
+                'val k5 = "sk-proj-" + "abc"',
+                'val k6 = "mask-" + "' + "A" * 36 + '"',
             ],
             "extra.xml": [
                 '<application android:allowBackup="true">',
@@ -8074,10 +8166,14 @@ def run_self_test() -> int:
     # Stripe — awalan pendek dan kunci publishable wajib bersih.
     # Perluasan (issue #1985): begitu pula aturan Telegram,
     # whsec_, Slack (xoxe- pendek), dan literal terbelah.
+    # Perluasan (issue #2181): begitu pula aturan OpenAI/
+    # Anthropic (kunci utuh di bawah ambang, `mask-` tanpa batas
+    # kata, belahan pendek, kelas skeleton `sk-cell`).
     secret_fp_clean = not any(
         item["rule_id"] in ("secret_npm_token", "secret_gitlab_token", "secret_stripe_key",
                             "secret_telegram_token", "secret_stripe_webhook",
-                            "secret_slack_token", "secret_split_literal")
+                            "secret_slack_token", "secret_split_literal",
+                            "secret_openai_key", "secret_anthropic_key")
         and item["path"] == "extra_secret_fp.txt"
         for item in findings
     )
@@ -8099,6 +8195,23 @@ def run_self_test() -> int:
         and {int(item["line"]) for item in findings
          if item["rule_id"] == "secret_split_literal" and item["path"] == "extra.txt"} == {13, 14}
     )
+    # Keluarga OpenAI/Anthropic (issue #2181): baris sampel
+    # extra.txt wajib menembak aturan barunya — sk-proj- baris
+    # 15 dan sk- baris 18 (secret_openai_key), sk-ant-api03-
+    # baris 16 dan sk-ant-oat01- baris 17
+    # (secret_anthropic_key); bentuk belah di
+    # extra_split_2181.txt/.kt (baris 1-4) wajib menembak
+    # secret_split_literal, baris 5-6 wajib bersih.
+    secret_2181_hit = (
+        {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_openai_key" and item["path"] == "extra.txt"} == {15, 18}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_anthropic_key" and item["path"] == "extra.txt"} == {16, 17}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2181.txt"} == {1, 2, 3, 4}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2181.kt"} == {1, 2, 3, 4}
+    )
     # Ke-13 aturan yang sebelumnya tanpa sampel (#427) wajib menembak,
     # ditambah 3 aturan rahasia baru (#847).
     extra_rules_hit = {
@@ -8110,6 +8223,7 @@ def run_self_test() -> int:
         "secret_slack_token", "secret_google_api_key", "secret_stripe_key",
         "secret_npm_token", "secret_gitlab_token",
         "secret_telegram_token", "secret_stripe_webhook", "secret_split_literal",
+        "secret_openai_key", "secret_anthropic_key",
     } <= by_rule
     # Bentuk properti Kotlin (issue #1707): `javaScriptEnabled = true`
     # di extra.kt baris 3 wajib menembak aturan yang sama dengan
@@ -8326,9 +8440,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT

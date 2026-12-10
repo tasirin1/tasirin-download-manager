@@ -83,7 +83,7 @@ class ServerSecurityTest {
         // (awalan + repeat) supaya sumber tes tak memuat literal
         // token utuh yang memicu security_audit/gitleaks.
         val googleKey = "AIza" + "A".repeat(35)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
-        val projKey = "sk-proj-" + "B".repeat(48)
+        val projKey = "sk-proj-" + "B".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         val npmToken = "npm_" + "C".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         assertEquals(
             "https://api.example.com/dl?id=<redacted>",
@@ -127,7 +127,7 @@ class ServerSecurityTest {
         val slackToken = "xoxe-" + "F".repeat(12)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         val stripeLive = "sk_live_" + "H".repeat(24)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         val stripeTest = "rk_test_" + "H".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
-        val projKey = "sk-proj-" + "B".repeat(48)
+        val projKey = "sk-proj-" + "B".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         assertEquals("?v=<redacted>", ServerSecurity.redactQueryForLog("?v=$gitlabToken"))
         assertEquals("?x=<redacted>", ServerSecurity.redactQueryForLog("?x=$webhookSecret"))
         assertEquals("?x=<redacted>&a=1", ServerSecurity.redactQueryForLog("?x=$slackToken&a=1"))
@@ -175,8 +175,8 @@ class ServerSecurityTest {
         val githubClassic = "ghp_" + "A".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         val githubFine = "github_pat_" + "A".repeat(22) + "_" + "B".repeat(59)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         val botToken = "123456789:" + "C".repeat(35)
-        val openaiLawas = "sk-" + "E".repeat(48)
-        val anthropicLawas = "sk-ant-api03-" + "F".repeat(93)
+        val openaiLawas = "sk-" + "E".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val anthropicLawas = "sk-ant-api03-" + "F".repeat(93)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         assertEquals(
             "https://cdn.example.com/v.mp4?q=<redacted>",
             ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$githubClassic")
@@ -212,7 +212,7 @@ class ServerSecurityTest {
         val ghpPendek = "ghp_" + "S".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         val botIdPendek = "1234:" + "Q".repeat(35)
         val botRahasiaPendek = "123456789:" + "R".repeat(34)
-        val skPendek = "sk-" + "U".repeat(47)
+        val skPendek = "sk-" + "U".repeat(47)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         assertEquals(
             "https://cdn.example.com/v.mp4?q=$ghpPendek",
             ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$ghpPendek")
@@ -242,8 +242,8 @@ class ServerSecurityTest {
         // Issue #2112: keluarga token baru di parameter generik.
         val githubClassic = "ghp_" + "A".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         val botToken = "123456789:" + "C".repeat(35)
-        val openaiLawas = "sk-" + "E".repeat(48)
-        val anthropicLawas = "sk-ant-api03-" + "F".repeat(93)
+        val openaiLawas = "sk-" + "E".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val anthropicLawas = "sk-ant-api03-" + "F".repeat(93)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         assertEquals("?q=<redacted>", ServerSecurity.redactQueryForLog("?q=$githubClassic"))
         assertEquals("?x=<redacted>", ServerSecurity.redactQueryForLog("?x=$botToken"))
         assertEquals("?k=<redacted>", ServerSecurity.redactQueryForLog("?k=$openaiLawas"))
@@ -265,7 +265,7 @@ class ServerSecurityTest {
         val ghpTerenkode = "ghp%5F" + "I".repeat(36)
         val botTerenkode = "123456789%3A" + "L".repeat(35)
         val skLawasTerenkode = "sk%2D" + "M".repeat(48)
-        val anthropicLawas = "sk-ant-api03-" + "F".repeat(93)
+        val anthropicLawas = "sk-ant-api03-" + "F".repeat(93)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         assertEquals(
             "ERROR token lepas <redacted> di pesan",
             ServerSecurity.redactLogTextForExport("ERROR token lepas $githubClassic di pesan")
