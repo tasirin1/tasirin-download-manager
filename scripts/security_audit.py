@@ -3391,6 +3391,21 @@ def _cek_maju_nilai(rhs: str, akhir: int, alias: bool = False, cabang_saja: bool
     return True
 
 
+def _akhir_subskrip(rhs: str, buka: int) -> int | None:
+    """Indeks `]` pasangan dari `[` di [buka], atau None bila tak
+    berpasangan. Teks sudah terblanko, jadi kurung siku di dalam
+    literal string tak mengacaukan hitungan."""
+    dalam = 0
+    for i in range(buka, len(rhs)):
+        if rhs[i] == "[":
+            dalam += 1
+        elif rhs[i] == "]":
+            dalam -= 1
+            if dalam == 0:
+                return i
+    return None
+
+
 def _telusur_mundur_nilai(rhs: str, awal: int, alias: bool, cabang_saja: bool = False) -> bool:
     """Telusuri mundur dari awal akses field/alias di [awal]: True
     bila nilai itu mengalir ke sink (cabang ternary, nilai utuh,
@@ -3450,6 +3465,19 @@ def _telusur_mundur_nilai(rhs: str, awal: int, alias: bool, cabang_saja: bool = 
             q = _pos_nonspasi_mundur(rhs, p - 1)
             if q >= 0 and (_karakter_ident(rhs[q]) or rhs[q] in "])"):
                 return False
+            # Subskrip atas literal array (issue #2216): `[it.name][0]`
+            # — elemennya diekstrak langsung oleh subskrip sesudah
+            # kurung tutup literalnya, jadi field itu mengalir sebagai
+            # nilai (bukan elemen array yang menunggu `.join(` seperti
+            # cabang regex aturan lama). Berlaku juga di RHS alias:
+            # nilai aliasnya persis field itu.
+            tutup = _akhir_subskrip(rhs, p)
+            if tutup is not None:
+                sesudah = tutup + 1
+                while sesudah < len(rhs) and rhs[sesudah] in " \t\r\n":
+                    sesudah += 1
+                if sesudah < len(rhs) and rhs[sesudah] == "[":
+                    return True
             if lintas_kurung:
                 return True
             if cabang_saja:
@@ -3612,6 +3640,148 @@ def _panggilan_mengalir(
     return _telusur_mundur_nilai(rhs, cocok.start(), True, cabang_saja)
 
 
+# Callback `.map(...)` yang hasilnya digabung (issue #2216): field di
+# dalam argumen callback tak terlihat _nilai_mengalir — telusur
+# mundurnya berhenti di `=>` — jadi `.map(i => i.name).join('')`
+# lolos total walau hasilnya persis field server yang digabung ke
+# sink. Detektor di bawah dipakai _rhs_xss_tercemar.
+_MAP_JOIN_RE = re.compile(r"\.map\s*\(")
+
+
+def _awal_rantai_penerima(rhs: str, pos: int) -> int:
+    """Indeks tepat sebelum awal rantai penerima yang berakhir di
+    [pos] — mundur melewati segmen `.prop`/`?.prop`, subskrip
+    `[..]`, panggilan `(..)`, dan pengenal. Dipakai menilai apakah
+    rantai itu dibungkus pemanggil aman di luarnya."""
+    p = pos
+    while p >= 0:
+        ch = rhs[p]
+        if ch in " \t\r\n":
+            p -= 1
+        elif _karakter_ident(ch):
+            while p >= 0 and _karakter_ident(rhs[p]):
+                p -= 1
+        elif ch == "]":
+            dalam = 0
+            while p >= 0:
+                if rhs[p] == "]":
+                    dalam += 1
+                elif rhs[p] == "[":
+                    dalam -= 1
+                    if dalam == 0:
+                        break
+                p -= 1
+            p -= 1
+        elif ch == ")":
+            dalam = 0
+            while p >= 0:
+                if rhs[p] == ")":
+                    dalam += 1
+                elif rhs[p] == "(":
+                    dalam -= 1
+                    if dalam == 0:
+                        break
+                p -= 1
+            p -= 1
+        elif ch in ".?":
+            p -= 1
+        else:
+            break
+    return p
+
+
+def _field_di_callback_map(badan: str, awal: int) -> bool:
+    """Apakah akses field yang berawal di [awal] dalam [badan] (isi
+    argumen callback `.map(...)`) berdiri sebagai nilai yang
+    dikembalikan callback — cerminan kecil _telusur_mundur_nilai
+    untuk isi callback: sesudah `=>` / `return` / `(`/`+`/`,`/`?`/
+    `:` / `&&` / `||` / interpolasi `${` / awal badan mengalir;
+    sesudah `(` pemanggil aman dan sebagai kunci subskrip tidak."""
+    p = _pos_nonspasi_mundur(badan, awal - 1)
+    if p < 0:
+        return True
+    c = badan[p]
+    if c == "(":
+        q = _pos_nonspasi_mundur(badan, p - 1)
+        if q >= 0 and _karakter_ident(badan[q]):
+            r = q
+            while r >= 0 and _karakter_ident(badan[r]):
+                r -= 1
+            if badan[r + 1 : q + 1] in _XSS_PEMBUNGKUS_AMAN:
+                return False
+        return True
+    if c in "+,:":
+        return True
+    if c == "?":
+        return True
+    if c == "{":
+        return p > 0 and badan[p - 1] == "$"
+    if c == ">":
+        return p > 0 and badan[p - 1] == "="
+    if c == "=":
+        if p == 0 or badan[p - 1] in "=!<>":
+            return False
+        return True
+    if c == "[":
+        q = _pos_nonspasi_mundur(badan, p - 1)
+        if q >= 0 and (_karakter_ident(badan[q]) or badan[q] in "])"):
+            return False
+        return True
+    if c == "&" and p > 0 and badan[p - 1] == "&":
+        return True
+    if c == "|" and p > 0 and badan[p - 1] == "|":
+        return True
+    if _karakter_ident(c):
+        awal_kata = p
+        while awal_kata >= 0 and _karakter_ident(badan[awal_kata]):
+            awal_kata -= 1
+        return badan[awal_kata + 1 : p + 1] == "return"
+    return False
+
+
+def _map_join_tercemar(rhs: str) -> bool:
+    """True bila [rhs] (RHS sink, teks terblanko) memuat
+    `.map(callback).join(...)` yang callback-nya mengembalikan akses
+    field (issue #2216). `.map` tanpa `.join` tetap bersih (residu —
+    hasil map adalah array yang baru mengalir lewat koersi string),
+    begitu pula callback yang membungkus field dengan pemanggil aman
+    dan rantai `.map` yang dibungkus pemanggil aman di luarnya."""
+    for cocok in _MAP_JOIN_RE.finditer(rhs):
+        buka = cocok.end() - 1
+        sesudah = _lewati_kurung(rhs, buka)
+        if sesudah is None:
+            continue
+        j = sesudah
+        while j < len(rhs) and rhs[j] in " \t\r\n":
+            j += 1
+        if not rhs.startswith(".join", j):
+            continue
+        k = j + len(".join")
+        while k < len(rhs) and rhs[k] in " \t\r\n":
+            k += 1
+        if k >= len(rhs) or rhs[k] != "(":
+            continue
+        # Pemanggil aman di luar rantai: `escapeHtml(items.map(...))`
+        # — hasilnya diescape, jadi field di dalamnya tak mengalir.
+        p = _awal_rantai_penerima(rhs, cocok.start() - 1)
+        if p >= 0 and rhs[p] == "(":
+            q = _pos_nonspasi_mundur(rhs, p - 1)
+            if q >= 0 and _karakter_ident(rhs[q]):
+                r = q
+                while r >= 0 and _karakter_ident(rhs[r]):
+                    r -= 1
+                if rhs[r + 1 : q + 1] in _XSS_PEMBUNGKUS_AMAN:
+                    continue
+        badan = rhs[buka + 1 : sesudah - 1]
+        for pola in (_XSS_FIELD_TITIK_RE, _XSS_FIELD_KURUNG_RE):
+            for field in pola.finditer(badan):
+                if not _cek_maju_nilai(badan, field.end(), False):
+                    continue
+                if _field_di_callback_map(badan, field.start()):
+                    return True
+    return False
+
+
 def _rhs_xss_tercemar(
     rhs: str, geser: int, peta_alias: dict[str, list[tuple[int, bool, int]]]
 ) -> bool:
@@ -3636,6 +3806,10 @@ def _rhs_xss_tercemar(
     for cocok in _XSS_PANGGIL_RE.finditer(rhs):
         if _panggilan_mengalir(rhs, cocok, peta_alias, geser, False):
             return True
+    # Gabung hasil `.map(...)` (issue #2216): field di dalam
+    # callback map tak terlihat loop-loop di atas.
+    if _map_join_tercemar(rhs):
+        return True
     return False
 
 
@@ -9171,6 +9345,33 @@ def run_self_test() -> int:
             "isi9(el, it.name);",
             "el.innerHTML = html;",
         ],
+        Path("sample_xss_2216.js"): [
+            # Gabung hasil `.map(...)` + subskrip atas literal array
+            # (issue #2216): baris 1-8 WAJIB menembak
+            # dom_xss_source — field di dalam callback `.map` yang
+            # hasilnya di-`.join(...)` (panah, `(i) =>`, subskrip
+            # kurung, `.toUpperCase()` sesudah field, alias
+            # `[field][0]` yang dipakai di sink), baris 9-15 wajib
+            # bersih — callback membungkus field dengan escapeHtml,
+            # field numerik, `.length`, rantai `.map` yang dibungkus
+            # escapeHtml di luar, `.map` tanpa `.join`, literal
+            # array telanjang, dan field sebagai kondisi ternary.
+            "el.innerHTML = items.map(i => i.name).join('');",
+            "el.innerHTML = arr.map(x => x.name).join(',');",
+            "el.innerHTML = [it.name][0];",
+            "el.innerHTML = items.map(i => i['name']).join('');",
+            "el.innerHTML = items.map((i) => i.name).join('');",
+            "el.innerHTML = [it.name][0] + '';",
+            "el.innerHTML = items.map(i => i.name.toUpperCase()).join('');",
+            "const n = [it.name][0]; el.innerHTML = n;",
+            "el.innerHTML = items.map(i => escapeHtml(i.name)).join('');",
+            "el.innerHTML = items.map(i => i.count).join('');",
+            "el.innerHTML = items.map(i => i.name.length).join('');",
+            "el.innerHTML = escapeHtml(items.map(i => i.name).join(''));",
+            "el.innerHTML = items.map(i => i.name);",
+            "el.innerHTML = [it.name];",
+            "el.innerHTML = items.map(i => i.name ? 'a' : 'b').join('');",
+        ],
         Path("sample_xss_entity.js"): [
             # Entitas HTML di dalam string kutip-tunggal (issue
             # #1806): ';' milik &nbsp; dulu memutus rentang pola
@@ -10921,6 +11122,16 @@ def run_self_test() -> int:
         if item["rule_id"] == "dom_xss_source"
         and item["path"] == "sample_xss_2185.js"
     } == {2, 3, 15, 16, 20, 25, 26, 29}
+    # Gabung hasil `.map(...)` + subskrip atas literal array (issue
+    # #2216): baris 1-8 sample_xss_2216.js wajib menembak
+    # dom_xss_source; baris 9-15 wajib bersih — asersi himpunan
+    # eksak mengunci keduanya sekaligus.
+    xss_2216_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "dom_xss_source"
+        and item["path"] == "sample_xss_2216.js"
+    } == {1, 2, 3, 4, 5, 6, 7, 8}
     dyn_2150_hit = {
         int(item["line"])
         for item in findings
@@ -11757,9 +11968,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_2215.py"
     } == {1, 3, 4, 8}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not dyn_2150_hit or not dyn_2186_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not dyn_2150_hit or not dyn_2186_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
