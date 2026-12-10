@@ -1411,7 +1411,51 @@ def _in_string(line: str, pos: int) -> bool:
     return in_str
 
 
-def blank_literals(text: str) -> str:
+def _backtick_harus_diblanko(teks: str, i: int) -> bool:
+    """True bila backtick di [i] membuka rentang yang isinya wajib
+    diblanko (issue #2191).
+
+    Hanya dipakai untuk Kotlin/Java: backtick di sana adalah
+    pengenal ber-backtick, BUKAN template literal JS — isinya
+    adalah nama pengenal dan wajib tetap terlihat, KECUALI dua
+    bentuk yang namanya bukan nilai: (1) deklarasi — kata tepat
+    sebelumnya adalah kata kunci deklarasi (`fun`/`val`/`var`/
+    `const`/`class`/`interface`/`object`/`typealias`, mis. nama
+    fungsi tes `` fun `token bocor di log`() `` — blanking di sana
+    justru menghindar FP, probe 2095d); (2) pemanggilan fungsi
+    bernama backtick — penutupnya langsung diikuti `(` (yang
+    dibocorkan/dijalankan adalah hasil panggilannya, bukan
+    namanya). Tanpa penutup di baris yang sama, bukan rentang
+    yang bisa diblanko — biarkan terlihat (fail-closed). Untuk
+    JavaScript/HTML fungsi ini tak dipakai: backtick di sana
+    selalu template literal.
+    """
+    n = len(teks)
+    tutup = teks.find("`", i + 1)
+    if tutup < 0 or "\n" in teks[i + 1 : tutup]:
+        return False
+    if tutup + 1 < n and teks[tutup + 1] == "(":
+        return True
+    j = i - 1
+    while j >= 0 and teks[j] in " \t":
+        j -= 1
+    akhir_kata = j + 1
+    while j >= 0 and (teks[j].isalnum() or teks[j] == "_"):
+        j -= 1
+    kata = teks[j + 1 : akhir_kata]
+    return kata in {
+        "fun",
+        "val",
+        "var",
+        "const",
+        "class",
+        "interface",
+        "object",
+        "typealias",
+    }
+
+
+def blank_literals(text: str, bahasa: str = "") -> str:
     """Salinan teks dengan ISI literal string/char diblanko jadi spasi.
 
     Panjang dan posisi newline dipertahankan persis 1:1, jadi offset dan
@@ -1423,6 +1467,12 @@ def blank_literals(text: str) -> str:
     mentah triple-quote tidak punya escape tetapi templatenya tetap aktif.
     Template literal JS backtick diperlakukan sama (issue #1828): isi
     diblanko, interpolasi `${...}` tetap kode.
+    Backtick Kotlin/Java (issue #2191): backtick di sana BUKAN
+    template literal melainkan pengenal ber-backtick — isinya tetap
+    terlihat sebagai kode, kecuali deklarasi (nama fungsi tes) dan
+    pemanggilan fungsi bernama backtick (lihat
+    _backtick_harus_diblanko). Tanpa parameter bahasa, perilaku lama
+    dipertahankan (backtick selalu template literal).
     Literal char hanya diakui bila bentuknya sah (maks 8 char: '\\uXXXX');
     apostrof liar di luar literal dibiarkan sebagai char biasa.
     Komentar baris dan blok (blok Kotlin bisa bersarang) ikut diblanko
@@ -1543,6 +1593,15 @@ def blank_literals(text: str) -> str:
 
     def scan_literal(i: int) -> int:
         if text[i] == "`":
+            if bahasa in ("kotlin", "java") and not _backtick_harus_diblanko(
+                text, i
+            ):
+                # Pengenal ber-backtick Kotlin (issue #2191): bukan
+                # template literal — biarkan backtick + isinya
+                # terlihat sebagai kode; loop utama melanjutkan dari
+                # isi dan menemui backtick penutup yang sama
+                # aturannya.
+                return i + 1
             return scan_template_literal(i)
         if text[i] == "'":
             end = char_literal_end(i)
@@ -1770,9 +1829,12 @@ _PB_WRAPPER_RE = re.compile(
 # anotasi tipe opsional (`val sh: String = "sh"`). Seperti _ASSIGN_RE,
 # penugasan wajib diawali awal baris / `;` / `{` / `}` agar
 # `obj.field = …` dan `a == "…"` tak terbaca sebagai penugasan.
+# Nama ber-backtick Kotlin (issue #2191, residu #2095): `` val `sh`
+# = "sh" `` mengikat nama yang sama dengan `sh` polos — grup nama
+# menerima bentuk itu dan pemakai menelanjangi backticknya.
 _PB_ASSIGN_RE = re.compile(
     r"(?:^|[;{}\n])[ \t]*(?:(?:val|var|const|let|final|static|String)[ \t]+){0,2}"
-    r"([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[ \t]*[A-Za-z_][A-Za-z0-9_.<>?, \t]*?)?[ \t]*=(?!=)",
+    r"(`[^`\n]+`|[A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[ \t]*[A-Za-z_][A-Za-z0-9_.<>?, \t]*?)?[ \t]*=(?!=)",
     re.MULTILINE,
 )
 
@@ -2112,7 +2174,23 @@ def _nilai_ekspresi_string(
             isi, sesudah = isi_dalam, pos + 1
         else:
             isi, sesudah = _suku_string_shell(teks, pos)
-            if isi is None:
+            if isi is None and teks[pos] == "`":
+                # Pengenal ber-backtick Kotlin (issue #2191):
+                # `` `sh` `` adalah pengenal biasa yang namanya
+                # dibungkus backtick — nilainya dicari di peta
+                # tanpa backticknya (sama seperti penugasan
+                # ber-backtick di _peta_shell_variabel); tanpa
+                # penutup di baris yang sama, suku tak terbaca.
+                tutup = teks.find("`", pos + 1)
+                if tutup < 0 or "\n" in teks[pos + 1 : tutup]:
+                    break
+                isi = _nilai_variabel_shell(
+                    peta, teks[pos + 1 : tutup], batas
+                )
+                if isi is None:
+                    return None, pos
+                sesudah = tutup + 1
+            elif isi is None:
                 pengenal = _IDENT_RE.match(teks, pos)
                 if pengenal is None:
                     break
@@ -2262,6 +2340,15 @@ def _argumen_pb_tak_dikenal(teks: str, pos: int) -> bool:
             continue
         isi, sesudah = _suku_string_shell(teks, pos)
         if isi is None:
+            if teks[pos] == "`":
+                # Pengenal ber-backtick Kotlin (issue #2191): sama
+                # tak-dikenalnya dengan pengenal biasa — fail-closed.
+                tutup = teks.find("`", pos + 1)
+                if (
+                    tutup > pos + 1
+                    and "\n" not in teks[pos + 1 : tutup]
+                ):
+                    return True
             return _IDENT_RE.match(teks, pos) is not None
         pos = sesudah
         while pos < len(teks) and teks[pos] in " \t\r\n":
@@ -2328,7 +2415,9 @@ def _peta_shell_variabel(
     """
     peta: dict[str, list[tuple[int, str | None]]] = {}
     for tetapkan in _PB_ASSIGN_RE.finditer(teks_utuh):
-        nama = tetapkan.group(1)
+        # Nama ber-backtick (issue #2191): `` `sh` `` mengikat nama
+        # yang sama dengan `sh` polos — telanjangi backticknya.
+        nama = tetapkan.group(1).strip("`")
         awal_nama = tetapkan.start(1)
         if teks_terblanko[awal_nama] == " " and teks_utuh[awal_nama] != " ":
             continue
@@ -5868,7 +5957,10 @@ def _peta_sql_variabel(
     """
     peta: dict[str, list[tuple[int, bool]]] = {}
     for tetapkan in _PB_ASSIGN_RE.finditer(teks_utuh):
-        nama = tetapkan.group(1)
+        # Nama ber-backtick (issue #2191): sama seperti peta shell
+        # di atas — `` `selection` `` mengikat nama yang sama
+        # dengan `selection` polos.
+        nama = tetapkan.group(1).strip("`")
         awal_nama = tetapkan.start(1)
         if teks_terblanko[awal_nama] == " " and teks_utuh[awal_nama] != " ":
             continue
@@ -6351,7 +6443,7 @@ def scan_text(
     if language == "python":
         teks_terblanko = _blanko_literal_python(teks_utuh)
     else:
-        teks_terblanko = blank_literals(teks_utuh)
+        teks_terblanko = blank_literals(teks_utuh, language)
     baris_terblanko = teks_terblanko.split("\n") if lines else []
 
     for index, line in enumerate(lines):
@@ -6436,10 +6528,15 @@ def scan_text(
             # template `$token`/`${token}` tetap menembak karena
             # blank_literals mempertahankannya sebagai kode. Kolom
             # temuan tak berubah: blanking 1:1 terhadap baris asli.
-            # Residu yang diakui: pengenal backtick-quoted
-            # (`` `token` ``) ikut diblanko blank_literals sebagai
-            # template literal JS, sehingga bentuk itu lolos — sangat
-            # jarang dan tak ada produsennya di app/src.
+            # Pengenal ber-backtick (issue #2191, residu #2095):
+            # `` `token` `` sebagai nilai kini tetap terlihat di
+            # teks terblanko (blank_literals hanya membblanko
+            # backtick Kotlin bila deklarasi/pemanggilan fungsi),
+            # jadi bentuk itu menembak seperti pengenal biasa;
+            # nama fungsi tes ber-backtick tetap diblanko (probe
+            # 2095d). Di app/src backtick hanya ada di komentar
+            # KDoc (sudah diblanko sebagai komentar), jadi tak ada
+            # produsen hidupnya di sana.
             if rule.rule_id == "sensitive_log":
                 cocok_kode = pattern.search(baris_terblanko[index])
                 if cocok_kode is None:
@@ -7232,6 +7329,41 @@ def run_self_test() -> int:
             "    fun g() = println(\"password salah\")",
             "    fun h(token: String) = Log.d(\"x\", \"token=${token}\")",
             "    val s = \"Log.d(x, token)\"",
+            "}",
+        ],
+        Path("sample_backtick_2191.kt"): [
+            # Pengenal ber-backtick Kotlin (issue #2191, residu
+            # #2095): `Log.d(TAG, `token`)` (baris 2, probe 2095a)
+            # dan `ProcessBuilder(`sh`)` (baris 4, probe 2095c)
+            # dulu lolos total karena blank_literals membblanko
+            # backtick sebagai template literal JS untuk semua
+            # bahasa — kini WAJIB menembak seperti pengenal biasa.
+            # Baris 3 (pengenal biasa, kontrol 2095b) tetap
+            # menembak; baris 7 (pemakaian `token` yang
+            # dideklarasi ber-backtick di baris 6) wajib menembak.
+            # Baris 5 (nama fungsi tes ber-backtick, probe 2095d)
+            # wajib bersih — deklarasi tetap diblanko; baris 8
+            # (pemanggilan fungsi bernama backtick) wajib bersih
+            # — yang dibocorkan hasil panggilannya, bukan namanya.
+            # Baris 10 (`ls` ber-backtick yang ditugaskan `"ls"`)
+            # wajib bersih — nilainya terbukti bukan shell; baris
+            # 12 (`sh` ber-backtick yang ditugaskan `"sh"`) wajib
+            # menembak lewat penilaian (bandingkan baris 4 yang
+            # menembak fail-closed karena penugasannya baru di
+            # baris 11, sesudah pemakaian). Asersi himpunan eksak
+            # mengunci keduanya sekaligus, per aturan.
+            "class Backtick2191 {",
+            "    fun a() = Log.d(TAG, `token`)",
+            "    fun b(token: String) = Log.d(TAG, token)",
+            "    val pb = ProcessBuilder(`sh`)",
+            "    fun `token bocor di log`() = Log.d(TAG, \"ok\")",
+            "    val `token` = \"abc\"",
+            "    fun d() = Log.d(TAG, `token`)",
+            "    fun e() = Log.d(TAG, `token`())",
+            "    val `ls` = \"ls\"",
+            "    fun f() = ProcessBuilder(`ls`)",
+            "    val `sh` = \"sh\"",
+            "    fun g() = ProcessBuilder(`sh`)",
             "}",
         ],
         Path("sample_webview_file.kt"): [
@@ -10099,6 +10231,25 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "sensitive_log" and item["path"] == "sample_senslog_2095.kt"
     } == {5, 6, 7, 9}
+    # Pengenal ber-backtick Kotlin (issue #2191, residu #2095):
+    # baris 2, 3, 7 sample_backtick_2191.kt wajib menembak
+    # sensitive_log (2095a, kontrol 2095b, pemakaian sesudah
+    # deklarasi ber-backtick); baris 5, 6, 8 wajib bersih
+    # (deklarasi nama fungsi tes 2095d, deklarasi variabel,
+    # pemanggilan fungsi bernama backtick). Baris 4 dan 12 wajib
+    # menembak shell_true (2095c fail-closed dan lewat penilaian);
+    # baris 10 wajib bersih — asersi himpunan eksak mengunci
+    # ketiganya sekaligus, per aturan.
+    backtick_2191_sens_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "sensitive_log" and item["path"] == "sample_backtick_2191.kt"
+    } == {2, 3, 7}
+    backtick_2191_shell_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "shell_true" and item["path"] == "sample_backtick_2191.kt"
+    } == {4, 12}
     # Setelan file-access WebView (issue #1940): baris 2-6 sampel
     # wajib menembak (tiga properti + dua setter Java); baris 7-8
     # (= false eksplisit) wajib bersih; baris 9 (nilai terbungkus)
@@ -10181,9 +10332,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57, 62, 70, 75}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not dyn_2150_hit or not dyn_2186_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not dyn_2150_hit or not dyn_2186_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
