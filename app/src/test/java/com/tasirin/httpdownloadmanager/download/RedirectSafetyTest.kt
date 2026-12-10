@@ -189,6 +189,64 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `blocked redirect host covers ipv6 loopback dengan zone-id`() {
+        // Issue #2114: literal ber-zone-id (RFC 6874, "%25eth0") dulu
+        // lolos SEMUA gerbang — IPV6_LITERAL_RE tak mengenal '%',
+        // jadi cabang mapped/compatible/NAT64/getByName di
+        // isBlockedLiteralHost tak pernah jalan, isIpLiteral false
+        // sehingga assertLiteralHostAllowedAtConnect langsung return
+        // dan koneksi dibuka mentah. Vonis kini dijatuhkan atas alamat
+        // dasar sesudah zone dikupas, jadi semua bentuk berbahaya di
+        // bawah ditolak di admission, redirect, DAN titik konek
+        // (titik konek: isIpLiteral kini true untuk bentuk ber-zone
+        // sehingga assert sampai ke isBlockedLiteralHost — prefiks
+        // discovery di sana tak bisa menyelamatkan bentuk ini, karena
+        // mapped/compatible diputus sebelum NAT64 dan "::1" tak cocok
+        // prefiks NAT64 mana pun; assert sendiri tak dipanggil di sini
+        // supaya uji tetap murni tanpa lookup DNS discovery).
+        for (blocked in listOf(
+            "::1%25eth0",
+            "[::1%25eth0]",
+            "::1%eth0",
+            "::ffff:7f00:1%25eth0",
+            "[::ffff:7f00:1%25eth0]",
+            "::ffff:127.0.0.1%25eth0",
+            "0:0:0:0:0:ffff:127.0.0.1%25eth0",
+            "[0:0:0:0:0:0:0:1%25eth0]",
+            "0:0:0:0:0:0:0:1%25eth0",
+            "::ffff:7f00:0001%25eth0",
+            "::7f00:1%25eth0",
+            "64:ff9b::7f00:1%25eth0",
+            "127.0.0.1%25eth0",
+            "::ffff:0.0.0.1%25eth0"
+        )) {
+            assertTrue(blocked, isBlockedLiteralHost(blocked))
+            assertTrue(blocked, isBlockedRedirectHost(blocked))
+            assertTrue(blocked, isIpLiteral(blocked))
+        }
+        // Skenario issue: redirect server penyerang ke loopback ber-zone.
+        assertNull(redirectTarget("https://example.com/a", "http://[::1%25eth0]:8080/api/snapshot"))
+        assertNull(redirectTarget("https://example.com/a", "http://[::ffff:7f00:1%25eth0]:8080/x"))
+        // Bukan loopback: link-local ber-zone tetap lolos seperti
+        // [fe80::1] tanpa zone (kebijakan LAN), begitu pula global
+        // unicast dan mapped publik ber-zone — mengupas zone tak boleh
+        // mengubah vonis alamat dasarnya.
+        for (allowed in listOf(
+            "fe80::1%25eth0",
+            "[fe80::1%25eth0]",
+            "2001:db8::1%25eth0",
+            "[2001:db8::1%25eth0]",
+            "::ffff:8.8.8.8%25eth0"
+        )) {
+            assertFalse(allowed, isBlockedLiteralHost(allowed))
+            assertFalse(allowed, isBlockedRedirectHost(allowed))
+            assertTrue(allowed, isIpLiteral(allowed))
+        }
+        // Hostname biasa tetap bukan literal.
+        assertFalse(isIpLiteral("example.com"))
+    }
+
+    @Test
     fun `blocked redirect host covers hex and long ipv4-mapped loopback`() {
         // #1636: bentuk heks/panjang mapped/compatible tak boleh hanya
         // bertumpu pada InetAddress.isLoopbackAddress (DUGAAN: perilaku

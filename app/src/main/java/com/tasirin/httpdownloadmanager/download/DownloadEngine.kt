@@ -7202,7 +7202,18 @@ internal fun isBlockedLiteralHost(host: String, nat64Prefix: Nat64Prefix? = cach
     if (h.startsWith("[::ffff:127.")) return true
     // Bentuk numerik IPv4 (desimal penuh/okt/heks, mis. 2130706433 = 127.0.0.1):
     // tolak bila oktet pertama 127 atau link-local 169.254.x.x.
-    val numeric = h.removePrefix("[").removeSuffix("]")
+    // Zone-id (RFC 6874, mis. "%25eth0" — issue #2114): kupas sebelum
+    // vonis. Tanpanya literal ber-zone gagal regex IPv6 (tak mengenal
+    // '%') sehingga seluruh cabang mapped/compatible/NAT64/getByName
+    // tak pernah jalan dan loopback ber-zone lolos semua gerbang.
+    // Vonis dijatuhkan atas alamat dasarnya: loopback ber-zone tetap
+    // loopback, dan link-local ber-zone tetap link-local yang SENGAJA
+    // lolos seperti LAN (tanpa zone, fe80:: memang tak bisa tersambung
+    // — soket butuh scope-id — jadi mengupas zone tak merusak alur
+    // sah apa pun). Satu-satunya produsen zone-id di aplikasi ini
+    // adalah rewriteUrlHost atas alamat hasil resolve, dan URL hasil
+    // pin itu tak pernah lewat gerbang ini.
+    val numeric = h.removePrefix("[").removeSuffix("]").substringBefore('%')
     // Unspecified IPv6 panjang (0:0:...:0) dan mapped-IPv4 wildcard
     // (::ffff:0.0.0.0): setara 0.0.0.0 — tolak seperti bentuk ringkas "::".
     if (numeric == "0:0:0:0:0:0:0:0" || numeric == "::ffff:0.0.0.0") return true
@@ -7680,7 +7691,13 @@ internal fun openPinnedConnection(
 /** True bila host adalah literal IP (bukan nama yang butuh resolve DNS).
  *  Murni agar bisa di-unit-test. */
 internal fun isIpLiteral(host: String): Boolean {
-    val s = host.trim().trimEnd('.').lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
+    // Zone-id (RFC 6874, issue #2114): kupas seperti
+    // isBlockedLiteralHost — tanpanya "::1%25eth0" bukan literal di
+    // mata gerbang ini, sehingga resolvableHostName mengembalikannya
+    // sebagai "bukan-literal" dan assertLiteralHostAllowedAtConnect
+    // langsung return tanpa vonis.
+    val s = host.trim().trimEnd('.').lowercase(Locale.ROOT)
+        .removePrefix("[").removeSuffix("]").substringBefore('%')
     if (s.contains(':')) return IPV6_LITERAL_RE.matches(s)
     val parts = s.split('.')
     if (parts.size == 1) return parseIpv4Part(s) != null
