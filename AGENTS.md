@@ -501,6 +501,28 @@ mingguan dan dispatch manual; **gitleaks** (deteksi secret) berjalan di tiap
 push/PR (docs-only tetap terpindai); temuan CodeQL muncul di tab
 Security & alerts repositori.
 
+**Label audit otomatis (`audit-label.yml`, issue #1989).** Perlindungan
+stale untuk issue audit bergantung pada label `security`/`audit` di
+`exempt-issue-labels` `stale.yml` — tetapi label itu hanya menempel bila
+koordinator mengingatnya saat membuat issue, dan satu issue audit yang
+luput dilabeli tertutup otomatis sesudah 59 hari diam (45 stale + 14
+tutup) tanpa ada yang sadar. Workflow ini menutup celah disiplin itu:
+setiap issue audit dikenali dari sidiknya sendiri — judul diawali
+`"[audit] "` (tracking audit) atau isi diawali `"Audit Putaran "`
+(temuan audit) — lalu diberi label `audit` + `security` yang hilang,
+otomatis, tanpa menunggu manusia. Dua pemicu, keduanya perlu:
+`issues.opened` (melabeli saat issue dibuat, jauh sebelum stale sempat
+menandainya) dan sapuan harian 03:00 (untuk issue yang sudah telanjur
+terbuka tanpa label — dibuat sebelum workflow ini ada, atau labelnya
+dicabut manual — berjalan sebelum stale Senin 04:00, jadi tak ada
+jendela issue audit tanpa label saat stale berjalan). Laporan pengguna
+lewat template bug (`"[bug] "` + `"Deskripsi masalah"`) tak cocok
+dengan kedua sidik itu, jadi tak pernah ikut terlabeli audit.
+Gagal-tertutup: kegagalan API membatalkan run dengan error, bukan
+melaporkan "tidak ada yang perlu dilabeli". Pemicu, sidik, dan penambah
+label dua arah itu dikunci `scripts/check_repo.py` (baris 319-343) —
+bila satu di antaranya hilang, gerbang gagal, bukan default aman.
+
 ## Secrets yang dibutuhkan (Settings → Secrets and variables → Actions)
 
 | Secret               | Fungsi                              |
