@@ -892,6 +892,19 @@ RULES = [
         # (hanya dari global yang dikenal; penimpa membersihkan).
         # Residu: `(0, eval)(...)`, `window.Function.call(...)`,
         # dan `F()` sesudah `F = Function('x')` — backstop CodeQL.
+        # Alias `eval` + alias objek global + variabel string timer
+        # (issue #2217): `_temuan_dyn_alias` kini juga melacak
+        # `const e = eval` / `w.eval` / destruktur `{eval: e}`,
+        # ikatan `const w = window` (lalu `w.Function`/`w['eval']`
+        # dan destruktur dari `w`), serta variabel yang memegang
+        # literal string tak-kosong lalu dipakai sebagai argumen
+        # pertama `setTimeout`/`setInterval` — ketiganya 0 temuan di
+        # probe audit. Penjaga: string kosong (`''`) bukan string
+        # kode; penimpa ke non-string membersihkan (semantik
+        # peristiwa terakhir seperti alias Function).
+        # Residu: `(0, eval)(...)` (sudah dicatat di atas); alias
+        # fungsi timer itu sendiri (`const t = setTimeout; t(s, 100)`);
+        # `setTimeout` lewat alias objek yang fungsinya di-alias.
         # Penjaga huruf besar
         # (`(?-i:Function)`): semua Rule dikompilasi IGNORECASE,
         # tanpa ini `function (` kecil — ekspresi fungsi biasa,
@@ -4046,10 +4059,36 @@ def _sink_param_tercemar(
 # — situs pembuatnya sendiri sudah tertuduh pola regex, tetapi
 # pemakaian `F()` sesudahnya tak ikut dituduh) dan alias lintas
 # berkas — backstop CodeQL.
+# Alias `eval` + alias objek global + variabel string timer (issue
+# #2217): lintasan yang sama kini melacak `eval` (telanjang,
+# `window.eval`, `window['eval']`, destruktur `{eval: e}` — dan
+# bentuk-bentuk itu lewat alias objek global), ikatan `const w =
+# window` (lalu pemakaian `w.Function`/`w['Function']`/`w.eval`/
+# `w['eval']` dan destruktur dari `w`), serta variabel yang memegang
+# literal string tak-kosong lalu dipakai sebagai argumen pertama
+# `setTimeout`/`setInterval`. Ketiganya 0 temuan di probe audit.
 _DYN_ALIAS_DESTRUCT_RE = re.compile(
     r"(?:^|[;{},\n])[ \t]*(?:(?:const|let|var)[ \t]+)?"
     r"\{\s*Function\s*:\s*([A-Za-z_$][\w$]*)\s*\}\s*=\s*"
     r"(?:window|globalThis|self|global)\b",
+    re.MULTILINE,
+)
+# Destruktur `eval` dari global yang dikenal (issue #2217) —
+# cermin _DYN_ALIAS_DESTRUCT_RE untuk `eval` (huruf kecil eksak).
+_DYN_ALIAS_DESTRUCT_EVAL_RE = re.compile(
+    r"(?:^|[;{},\n])[ \t]*(?:(?:const|let|var)[ \t]+)?"
+    r"\{\s*eval\s*:\s*([A-Za-z_$][\w$]*)\s*\}\s*=\s*"
+    r"(?:window|globalThis|self|global)\b",
+    re.MULTILINE,
+)
+# Destruktur Function/eval dari sumber sembarang (issue #2217):
+# sumbernya ditangkap (grup 3) lalu dinilai _terakhir_sebelum —
+# hanya alias objek global yang sah; `= o` (objek sembarang) dan
+# `= w.foo` (bukan alias telanjang) ditolak di situs panggil.
+_DYN_ALIAS_DESTRUCT_SUMBER_RE = re.compile(
+    r"(?:^|[;{},\n])[ \t]*(?:(?:const|let|var)[ \t]+)?"
+    r"\{\s*(Function|eval)\s*:\s*([A-Za-z_$][\w$]*)\s*\}\s*=\s*"
+    r"([A-Za-z_$][\w$]*)",
     re.MULTILINE,
 )
 # Rujukan konstruktor sebagai RHS penugasan (issue #2186): `Function`
@@ -4061,16 +4100,82 @@ _DYN_RUJUKAN_RE = re.compile(
     r"(?:\.\s*Function\b|\[\s*['\"`]Function['\"`]\s*\]))"
     r"(?![ \t]*\()"
 )
+# Rujukan `eval` sebagai RHS penugasan (issue #2217) — cermin
+# _DYN_RUJUKAN_RE untuk `eval` (huruf kecil eksak).
+_DYN_RUJUKAN_EVAL_RE = re.compile(
+    r"^(?:eval\b|(?:window|globalThis|self|global)\s*"
+    r"(?:\.\s*eval\b|\[\s*['\"`]eval['\"`]\s*\]))"
+    r"(?![ \t]*\()"
+)
+# Rujukan Function/eval lewat penerima bernama (issue #2217):
+# `w.Function` / `w['eval']` — grup 1 penerimanya, grup 2/3
+# namanya; sah hanya bila penerima itu alias objek global pada
+# offset penugasan (dinilai _terakhir_sebelum di situs panggil).
+_DYN_RUJUKAN_ALIAS_RE = re.compile(
+    r"^([A-Za-z_$][\w$]*)\s*(?:\.\s*(Function|eval)\b"
+    r"|\[\s*['\"`](Function|eval)['\"`]\s*\])"
+    r"(?![ \t]*\()"
+)
+# Literal string tak-kosong (issue #2217): kutip + ≥1 karakter +
+# kutip penutup yang sama. Isi string ganda/backtick sudah jadi
+# spasi di teks terblanko, tetapi kutip tunggal TIDAK diblanko
+# (blank_literals hanya menutup `"`/backtick) — jadi polanya
+# menerima isi apa pun, bukan hanya spasi; `''` (kosong) tetap
+# tak cocok karena butuh ≥1 karakter di antaranya.
+_RHS_STRING_RE = re.compile(r"^([\"'`])[\s\S]+\1")
+
+
+def _rhs_dyn_rujukan(rhs: str, pola: re.Pattern) -> bool:
+    """Apakah [rhs] (teks sesudah `=`) cocok [pola] rujukan
+    konstruktor/eval (bukan pemanggilan)."""
+    rhs = rhs.strip()
+    if rhs.startswith("("):
+        rhs = rhs[1:].lstrip()
+    return pola.match(rhs) is not None
 
 
 def _rhs_dyn_alias(rhs: str) -> bool:
     """Apakah [rhs] (teks sesudah `=`) adalah rujukan konstruktor
     Function (bukan pemanggilan) — lihat _DYN_RUJUKAN_RE.
     """
+    return _rhs_dyn_rujukan(rhs, _DYN_RUJUKAN_RE)
+
+
+def _rhs_global_alias(rhs: str) -> bool:
+    """Apakah [rhs] (teks sesudah `=`) tepat nama global
+    (window/globalThis/self/global), opsional dalam kurung —
+    ikatan alias objek global (issue #2217)."""
+    rhs = rhs.strip()
+    while rhs.startswith("(") and rhs.endswith(")"):
+        rhs = rhs[1:-1].strip()
+    return rhs in ("window", "globalThis", "self", "global")
+
+
+def _rhs_string_literal(rhs: str) -> bool:
+    """Apakah [rhs] (teks sesudah `=`) adalah literal string
+    tak-kosong (issue #2217) — isi string ganda/backtick sudah
+    jadi spasi di teks terblanko, isi kutip tunggal masih utuh,
+    jadi yang dinilai hanya kutip pembuka + isi ≥1 karakter +
+    kutip penutup yang sama; gabung literal (`'a' + 'b'`) ikut
+    terhitung string (nilainya memang string)."""
     rhs = rhs.strip()
     if rhs.startswith("("):
         rhs = rhs[1:].lstrip()
-    return _DYN_RUJUKAN_RE.match(rhs) is not None
+    return _RHS_STRING_RE.match(rhs) is not None
+
+
+def _terakhir_sebelum(
+    riwayat: list[tuple[int, bool]], offset: int
+) -> bool:
+    """Nilai peristiwa terakhir sebelum [offset] (False bila tak
+    ada) — semantik yang sama dengan loop pemakaian _temuan_dyn_alias
+    (issue #2186), dipakai juga lintasan #2217."""
+    nilai = False
+    for pos, v in riwayat:
+        if pos >= offset:
+            break
+        nilai = v
+    return nilai
 
 
 def _temuan_dyn_alias(
@@ -4082,45 +4187,118 @@ def _temuan_dyn_alias(
     seen: set[tuple[Path, int, str]],
 ) -> list[dict[str, object]]:
     """Temuan js_dynamic_exec untuk alias konstruktor Function
-    (issue #2186) — bentuk yang tak terjangkau pola regex aturan.
-    Peristiwa per nama: ikatan destructuring (selalu alias) +
-    penugasan sederhana (alias bila RHS-nya rujukan konstruktor,
-    bersih bila bukan); pemakaian `F(`/`F.call(`/`F.apply`
-    dinilai dari peristiwa terakhir sebelum pemakaian itu.
-    Hanya JavaScript/HTML; berjalan atas teks terblanko.
+    (issue #2186) + alias `eval`, alias objek global, dan variabel
+    string timer (issue #2217) — bentuk yang tak terjangkau pola
+    regex aturan. Peristiwa per nama: ikatan destructuring (selalu
+    alias) + penugasan sederhana (alias bila RHS-nya rujukan
+    konstruktor/eval, bersih bila bukan); pemakaian `F(`/`F.call`/
+    `F.apply` dinilai dari peristiwa terakhir sebelum pemakaian
+    itu. Alias objek global (`const w = window`) dinilai dengan
+    peristiwa yang sama, lalu membuka rujukan `w.Function`/
+    `w['eval']`, destruktur dari `w`, dan pemakaian langsung
+    `w['Function'](`/`new w.Function(`. Variabel string timer
+    (`const s = 'alert(1)'`) dicatat peristiwanya sendiri dan
+    dituduh bila dipakai sebagai argumen pertama
+    `setTimeout`/`setInterval`. Hanya JavaScript/HTML; berjalan
+    atas teks terblanko.
     """
     temuan: list[dict[str, object]] = []
-    if "Function" not in teks_terblanko:
+    if (
+        "Function" not in teks_terblanko
+        and "eval" not in teks_terblanko
+        and "setTimeout" not in teks_terblanko
+        and "setInterval" not in teks_terblanko
+    ):
         return temuan
     peristiwa: dict[str, list[tuple[int, bool]]] = {}
     for cocok in _DYN_ALIAS_DESTRUCT_RE.finditer(teks_terblanko):
         peristiwa.setdefault(cocok.group(1), []).append(
             (cocok.start(1), True)
         )
-    # Penugasan sederhana: ikatan `const F = window.Function` /
-    # `const F = Function` dikenali lewat RHS rujukan di bawah,
-    # dan penimpa (`F = safeFn`) dicatat sebagai peristiwa bersih.
-    for tetapkan in re.finditer(
-        r"(?:^|[;{},\n])[ \t]*(?:(?:const|let|var)[ \t]+)?"
-        r"([A-Za-z_$][\w$]*)[ \t]*=(?!=)(?!>)",
-        teks_terblanko,
-        re.MULTILINE,
-    ):
-        nama = tetapkan.group(1)
-        if nama in ("innerHTML", "outerHTML"):
-            continue
+    for cocok in _DYN_ALIAS_DESTRUCT_EVAL_RE.finditer(teks_terblanko):
+        peristiwa.setdefault(cocok.group(1), []).append(
+            (cocok.start(1), True)
+        )
+    # Pola penugasan sederhana — dipakai dua sub-pass: sub-pass
+    # pertama mengumpulkan alias objek global + variabel string
+    # timer (keduanya tak bergantung satu sama lain), sub-pass
+    # kedua menilai RHS alias Function/eval (yang boleh memakai
+    # alias global dari mana pun di berkas — urutan tekstual
+    # diabaikan, fail-closed, seperti taint file-wide yang ada).
+    tetapkan_semua = list(
+        re.finditer(
+            r"(?:^|[;{},\n])[ \t]*(?:(?:const|let|var)[ \t]+)?"
+            r"([A-Za-z_$][\w$]*)[ \t]*=(?!=)(?!>)",
+            teks_terblanko,
+            re.MULTILINE,
+        )
+    )
+    global_events: dict[str, list[tuple[int, bool]]] = {}
+    timer_events: dict[str, list[tuple[int, bool]]] = {}
+
+    def _rhs_tetapkan(tetapkan: re.Match) -> str:
         pos = tetapkan.end()
         akhir = teks_terblanko.find(";", pos, pos + 200)
         if akhir < 0:
             akhir = min(len(teks_terblanko), pos + 200)
-        rhs = teks_terblanko[pos:akhir]
-        if _rhs_dyn_alias(rhs):
-            peristiwa.setdefault(nama, []).append(
-                (tetapkan.start(1), True)
-            )
+        return teks_terblanko[pos:akhir]
+
+    for tetapkan in tetapkan_semua:
+        nama = tetapkan.group(1)
+        if nama in ("innerHTML", "outerHTML"):
+            continue
+        rhs = _rhs_tetapkan(tetapkan)
+        offset = tetapkan.start(1)
+        if _rhs_global_alias(rhs):
+            global_events.setdefault(nama, []).append((offset, True))
+        elif nama in global_events:
+            global_events[nama].append((offset, False))
+        if _rhs_string_literal(rhs):
+            timer_events.setdefault(nama, []).append((offset, True))
+        elif nama in timer_events:
+            timer_events[nama].append((offset, False))
+    # Penugasan sederhana: ikatan `const F = window.Function` /
+    # `const F = Function` dikenali lewat RHS rujukan di bawah,
+    # dan penimpa (`F = safeFn`) dicatat sebagai peristiwa bersih.
+    # Bentuk `eval` yang sama (`const e = eval` / `w.eval`) ikut
+    # dicatat di peristiwa yang sama (pemakaiannya identik: `e(`).
+    for tetapkan in tetapkan_semua:
+        nama = tetapkan.group(1)
+        if nama in ("innerHTML", "outerHTML"):
+            continue
+        rhs = _rhs_tetapkan(tetapkan)
+        offset = tetapkan.start(1)
+        alias = False
+        if _rhs_dyn_alias(rhs) or _rhs_dyn_rujukan(rhs, _DYN_RUJUKAN_EVAL_RE):
+            alias = True
+        else:
+            rhs_bersih = rhs.strip()
+            if rhs_bersih.startswith("("):
+                rhs_bersih = rhs_bersih[1:].lstrip()
+            rujuk = _DYN_RUJUKAN_ALIAS_RE.match(rhs_bersih)
+            if rujuk and _terakhir_sebelum(
+                global_events.get(rujuk.group(1), []), offset
+            ):
+                alias = True
+        if alias:
+            peristiwa.setdefault(nama, []).append((offset, True))
         elif nama in peristiwa:
-            peristiwa[nama].append((tetapkan.start(1), False))
-    if not peristiwa:
+            peristiwa[nama].append((offset, False))
+    # Destruktur dari alias objek global (issue #2217):
+    # `const {Function: F} = w` — sumbernya harus alias global
+    # pada offset itu, dan harus telanjang (bukan `w.foo`/`w['x']`).
+    for cocok in _DYN_ALIAS_DESTRUCT_SUMBER_RE.finditer(teks_terblanko):
+        sumber = cocok.group(3)
+        offset = cocok.start(2)
+        if not _terakhir_sebelum(global_events.get(sumber, []), offset):
+            continue
+        sesudah = cocok.end(3)
+        while sesudah < len(teks_terblanko) and teks_terblanko[sesudah] in " \t\r\n":
+            sesudah += 1
+        if sesudah < len(teks_terblanko) and teks_terblanko[sesudah] in ".[(":
+            continue
+        peristiwa.setdefault(cocok.group(2), []).append((offset, True))
+    if not peristiwa and not timer_events and not global_events:
         return temuan
     for nama, riwayat in peristiwa.items():
         riwayat.sort(key=lambda e: e[0])
@@ -4145,6 +4323,71 @@ def _temuan_dyn_alias(
                 seen,
                 temuan,
                 panggil.start(),
+            )
+    # Pemakaian langsung lewat alias objek global (issue #2217):
+    # `w['Function'](` / `w.eval(` / `w.Function.call(` — bentuk
+    # titik sudah tertuduh pola regex (dedupe menelan gandanya),
+    # bentuk kurung siku dan `new` hanya tertutup di sini.
+    for nama, riwayat in global_events.items():
+        riwayat.sort(key=lambda e: e[0])
+        pakai_re = re.compile(
+            r"(?<![\w$.])" + re.escape(nama)
+            + r"\s*(?:"
+            r"\.\s*(?:Function|eval)\s*(?:\(\s*|\.\s*(?:call|apply)\s*\()"
+            r"|\[\s*['\"`](?:Function|eval)['\"`]\s*\]\s*(?:\(\s*|\.\s*(?:call|apply)\s*\()"
+            r")"
+        )
+        for pakai in pakai_re.finditer(teks_terblanko):
+            if not _terakhir_sebelum(riwayat, pakai.start()):
+                continue
+            _tambah_temuan_di_offset(
+                relative_path,
+                relative_posix,
+                lines,
+                teks_terblanko,
+                rule,
+                seen,
+                temuan,
+                pakai.start(),
+            )
+        baru_re = re.compile(
+            r"\bnew\s+" + re.escape(nama) + r"\s*\.\s*Function\s*\("
+        )
+        for pakai in baru_re.finditer(teks_terblanko):
+            if not _terakhir_sebelum(riwayat, pakai.start()):
+                continue
+            _tambah_temuan_di_offset(
+                relative_path,
+                relative_posix,
+                lines,
+                teks_terblanko,
+                rule,
+                seen,
+                temuan,
+                pakai.start(),
+            )
+    # Variabel string sebagai argumen pertama timer (issue #2217):
+    # `setTimeout(s, 100)` — `s` yang terakhir memegang literal
+    # string tak-kosong; penimpa non-string membersihkan.
+    for nama, riwayat in timer_events.items():
+        riwayat.sort(key=lambda e: e[0])
+        pakai_re = re.compile(
+            r"\b(?:setTimeout|setInterval)\s*\(\s*"
+            + re.escape(nama)
+            + r"\s*,"
+        )
+        for pakai in pakai_re.finditer(teks_terblanko):
+            if not _terakhir_sebelum(riwayat, pakai.start()):
+                continue
+            _tambah_temuan_di_offset(
+                relative_path,
+                relative_posix,
+                lines,
+                teks_terblanko,
+                rule,
+                seen,
+                temuan,
+                pakai.start(),
             )
     return temuan
 
@@ -8174,9 +8417,10 @@ def scan_text(
             )
         )
     # Lintasan khusus alias konstruktor Function js_dynamic_exec
-    # (issue #2186): `const {Function: F} = window` / `const F =
-    # window.Function` mengikat nama lain atas konstruktor yang
-    # sama — pola regex aturan tak bisa mengenal nama alias itu.
+    # (issue #2186) + alias `eval`, alias objek global, dan variabel
+    # string timer (issue #2217): `const {Function: F} = window` /
+    # `const F = window.Function` mengikat nama lain atas konstruktor
+    # yang sama — pola regex aturan tak bisa mengenal nama alias itu.
     rule_dyn = next(
         (rule for rule, _pattern in compiled if rule.rule_id == "js_dynamic_exec"),
         None,
@@ -8184,7 +8428,12 @@ def scan_text(
     if (
         rule_dyn is not None
         and language in ("javascript", "html")
-        and "Function" in teks_terblanko
+        and (
+            "Function" in teks_terblanko
+            or "eval" in teks_terblanko
+            or "setTimeout" in teks_terblanko
+            or "setInterval" in teks_terblanko
+        )
     ):
         findings.extend(
             _temuan_dyn_alias(
@@ -8969,6 +9218,37 @@ def run_self_test() -> int:
             "const N = globalThis.Function; N('return 1');",
             "setTimeout(function () { tick(); }, 100);",
             "const {Function: P} = obj; P('return 1');",
+        ],
+        Path("sample_dyn_2217.js"): [
+            # Alias `eval` + alias objek global + variabel string
+            # timer (issue #2217): baris 1-10 dan 15 WAJIB menembak
+            # js_dynamic_exec — alias eval telanjang/destruktur/
+            # lewat alias global, variabel string (kutip tunggal,
+            # template) sebagai argumen pertama setTimeout/
+            # setInterval (termasuk file-wide dari baris 3 ke 4),
+            # alias Function lewat alias global, kurung siku dan
+            # kontrol #2186, destruktur Function dari alias global;
+            # baris 11-14, 16-17 wajib bersih — referensi fungsi,
+            # variabel non-string, string kosong, alias yang
+            # ditimpa, destruktur dari objek sembarang, dan string
+            # yang ditimpa non-string sebelum dipakai.
+            "const e = eval; e(userInput);",
+            "const {eval: e2} = window; e2(userInput);",
+            "const s = 'alert(1)'; setTimeout(s, 100);",
+            "setInterval(s, 100);",
+            "const w = window; const f = w.Function; f('return 1');",
+            "const w2 = window; w2['Function']('return 1');",
+            "const e3 = w.eval; e3(userInput);",
+            "let s2; s2 = 'alert(1)'; setTimeout(s2, 100);",
+            "const t = `alert(1)`; setTimeout(t, 100);",
+            "const H = Function; H('return 1');",
+            "setTimeout(tick, 1500);",
+            "const u = getCode(); setTimeout(u, 100);",
+            "const v = ''; setTimeout(v, 100);",
+            "let K = eval; K = safeFn; K('x');",
+            "const w3 = window; const {Function: F} = w3; F('x');",
+            "const o = {}; const {Function: F2} = o; F2('x');",
+            "const s3 = 'alert(1)'; s3 = tick; setTimeout(s3, 100);",
         ],
         Path("sample_xss_server.js"): [
             # Aliran data server multi-baris (issue #1708): skenario
@@ -11148,6 +11428,16 @@ def run_self_test() -> int:
         if item["rule_id"] == "js_dynamic_exec"
         and item["path"] == "sample_dyn_2186.js"
     } == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18}
+    # Alias `eval` + alias objek global + variabel string timer
+    # (issue #2217): baris 1-10 dan 15 sample_dyn_2217.js wajib
+    # menembak js_dynamic_exec; baris 11-14, 16-17 wajib bersih —
+    # asersi himpunan eksak mengunci keduanya sekaligus.
+    dyn_2217_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "js_dynamic_exec"
+        and item["path"] == "sample_dyn_2217.js"
+    } == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15}
     # Lubang laten (issue #1717): os.system/os.popen wajib menembak
     # shell_true; readText(charset)/readBytes wajib menembak
     # unbounded_read_text; window.open URL 500 karakter tanpa noopener
@@ -11968,9 +12258,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_2215.py"
     } == {1, 3, 4, 8}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not dyn_2150_hit or not dyn_2186_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
