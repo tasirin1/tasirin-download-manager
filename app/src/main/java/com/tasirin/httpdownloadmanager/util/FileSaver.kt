@@ -518,12 +518,38 @@ class FileSaver(context: Context) {
                 throw e
             }
             runCatching { target.delete() }
+            // Klaim-ulang target sesudah delete() (issue #2198, arah
+            // sebaliknya #2168): klaim fsAction bisa mendarat tepat di
+            // sela hapus dan rename — renameTo POSIX menimpa klaim kosong
+            // asing itu, lalu rename fsAction menimpa balik byte upload.
+            // createNewFile atomik (O_EXCL) gagal bila nama sudah dipakai
+            // lagi, jadi klaim asing tak pernah tertimpa; gagal = publish
+            // batal, staging dibuang, klaim asing dibiarkan utuh.
+            if (!runCatching { target.createNewFile() }.getOrDefault(false)) {
+                runCatching { staging.delete() }
+                throw IOException("Refusing to publish ${target.absolutePath} (target claimed by another operation during publish)")
+            }
+            try {
+                requireDirStable()
+            } catch (e: IOException) {
+                // Induk tertukar di antara hapus dan klaim-ulang: klaim
+                // ulang mendarat di folder korban — buang klaim milik
+                // sendiri + staging, publish batal.
+                runCatching { staging.delete() }
+                runCatching { target.delete() }
+                throw e
+            }
             // Terbitkan lewat renameRegularFile (#2036): staging yang
             // ditukar symlink di antara tulis dan rename tidak boleh
             // menjadi nama final — helper mencegat sebelum rename dan
             // memverifikasi target sesudahnya; gagal jatuh ke salinan
             // jalan terakhir yang membaca lewat openNoFollowInput.
             if (!renameRegularFile(staging, target)) {
+                // Salinan jalan terakhir hanya menghapus target bila
+                // bukaannya sempat berhasil (issue #2198): gagal sebelum
+                // itu berarti target bisa jadi klaim asing yang mendarat
+                // di sela hapus dan bukaan.
+                var targetOpened = false
                 try {
                     // Staging dibaca TANPA mengikuti symlink (#1947):
                     // tautan yang ditanam sesudah klaim ditolak (ELOOP).
@@ -533,12 +559,21 @@ class FileSaver(context: Context) {
                         // antara delete() dan bukaan di atas ditolak,
                         // bukan diikuti ke luar direktori tujuan.
                         requireDirStable()
-                        openNoFollowOutput(target).use { out -> ins.copyTo(out, IO_BUF) }
+                        // Klaim-ulang #2198 masih berdiri (rename gagal
+                        // di filesystem #719 yang menolak menimpa klaim):
+                        // hapus klaim MILIK SENDIRI sebelum bukaan O_EXCL
+                        // — klaim asing yang mendarat di sela hapus dan
+                        // bukaan membuat bukaan gagal, bukan tertimpa.
+                        runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        openNoFollowOutput(target).use { out ->
+                            targetOpened = true
+                            ins.copyTo(out, IO_BUF)
+                        }
                     }
                     runCatching { staging.delete() }
                 } catch (e: Exception) {
                     runCatching { staging.delete() }
-                    runCatching { target.delete() }
+                    if (targetOpened) runCatching { target.delete() }
                     throw e
                 }
             }
@@ -1525,6 +1560,9 @@ class FileSaver(context: Context) {
         }
         val target = uniqueTargetFile(File(dir, fileName))
         var completed = false
+        // (issue #2198): true bila target di titik kegagalan bisa jadi
+        // klaim asing — catch di bawah wajib TIDAK menghapusnya.
+        var targetCleanupUnsafe = false
         try {
             // Klaim dibuat lewat path — induk bisa ditukar di antara
             // validasi dan klaim; periksa sebelum rename/buka
@@ -1570,6 +1608,23 @@ class FileSaver(context: Context) {
                         // klaim/rename (#2006).
                         requireDirStable()
                         target.delete()
+                        // Klaim-ulang target sesudah delete() (issue
+                        // #2198, arah sebaliknya #2168): klaim fsAction
+                        // yang mendarat di sela hapus dan rename tertimpa
+                        // renameTo POSIX — createNewFile atomik (O_EXCL)
+                        // gagal bila nama sudah dipakai lagi; gagal =
+                        // publish batal dan klaim asing dibiarkan utuh
+                        // (catch di bawah tidak menghapusnya).
+                        if (!runCatching { target.createNewFile() }.getOrDefault(false)) {
+                            targetCleanupUnsafe = true
+                            throw IOException("Refusing to publish ${target.absolutePath} (target claimed by another operation during publish)")
+                        }
+                        try {
+                            requireDirStable()
+                        } catch (e: IOException) {
+                            runCatching { target.delete() }
+                            throw e
+                        }
                         // (#2036) Staging yang ditukar symlink di antara
                         // salin dan rename tidak boleh menjadi nama final.
                         if (renameRegularFile(staging, target)) {
@@ -1580,7 +1635,17 @@ class FileSaver(context: Context) {
                             // mengikuti symlink (#1640); staging dibaca
                             // TANPA mengikuti symlink (#1947).
                             requireDirStable()
-                            openNoFollowOutput(target).use { out -> openNoFollowInput(staging).use { it.copyTo(out, IO_BUF) } }
+                            // Klaim-ulang #2198 masih berdiri (rename
+                            // gagal di filesystem #719 yang menolak
+                            // menimpa): hapus klaim MILIK SENDIRI sebelum
+                            // bukaan O_EXCL — klaim asing yang mendarat di
+                            // sela hapus dan bukaan membuat bukaan gagal.
+                            runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                            targetCleanupUnsafe = true
+                            openNoFollowOutput(target).use { out ->
+                                targetCleanupUnsafe = false
+                                openNoFollowInput(staging).use { it.copyTo(out, IO_BUF) }
+                            }
                             completed = true
                         }
                     } finally {
@@ -1612,13 +1677,35 @@ class FileSaver(context: Context) {
                         // #719): hapus klaim kosong lalu rename ulang;
                         // salinan langsung hanya jalan terakhir.
                         target.delete()
+                        // Klaim-ulang target sesudah delete() (issue
+                        // #2198, pola cabang same-dir di atas): klaim
+                        // fsAction yang mendarat di sela hapus dan rename
+                        // ulang tertimpa renameTo POSIX.
+                        if (!runCatching { target.createNewFile() }.getOrDefault(false)) {
+                            targetCleanupUnsafe = true
+                            throw IOException("Refusing to publish ${target.absolutePath} (target claimed by another operation during publish)")
+                        }
+                        try {
+                            requireDirStable()
+                        } catch (e: IOException) {
+                            runCatching { target.delete() }
+                            throw e
+                        }
                         if (renameRegularFile(staging, target)) {
                             completed = true
                         } else {
                             // Buka TANPA mengikuti symlink (#1640);
                             // staging dibaca TANPA mengikuti symlink (#1947).
                             requireDirStable()
-                            openNoFollowOutput(target).use { out -> openNoFollowInput(staging).use { it.copyTo(out, IO_BUF) } }
+                            // Klaim-ulang #2198 masih berdiri (lihat
+                            // cabang same-dir): hapus klaim MILIK SENDIRI
+                            // sebelum bukaan O_EXCL.
+                            runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                            targetCleanupUnsafe = true
+                            openNoFollowOutput(target).use { out ->
+                                targetCleanupUnsafe = false
+                                openNoFollowInput(staging).use { it.copyTo(out, IO_BUF) }
+                            }
                             completed = true
                         }
                     }
@@ -1633,8 +1720,11 @@ class FileSaver(context: Context) {
         } catch (e: Exception) {
             // Target setengah jadi tidak disapu pemindaian orphan (.part saja):
             // hapus di sini agar tidak yatim selamanya. Target yang sudah
-            // terbit utuh (completed) tidak disentuh.
-            if (!completed) runCatching { target.delete() }
+            // terbit utuh (completed) tidak disentuh — begitu pula target
+            // yang bisa jadi klaim asing (issue #2198): klaim-ulang gagal
+            // atau bukaan O_EXCL jalan terakhir gagal berarti nama itu
+            // mungkin milik operasi lain.
+            if (!completed && !targetCleanupUnsafe) runCatching { target.delete() }
             throw e
         }
         MediaLibrary.notifyMediaChanged(appContext, target.absolutePath)
