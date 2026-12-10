@@ -657,11 +657,16 @@ object SocialMediaExtractor {
         // teregistrasinya tiga label. Kelimanya DUA label, jadi
         // tempatnya di sini, BUKAN `THREE_LEVEL_PUBLIC_SUFFIXES`
         // (alasan yang sama seperti `my.canva.site` #2030).
-        // `usgovcloudapp.net` (juga entri PSL) SENGAJA tak dientri:
-        // ia di luar daftar final issue — entri baru hanya bila
-        // ada issue yang memintanya.
+        // `usgovcloudapp.net` (juga entri PSL) dientri di sini
+        // (issue #2174): alasan pengecualian Maraton 11 ("di luar
+        // daftar final issue") tidak berlaku — tidak seperti
+        // `azurewebsites.us` yang tertutup fail-closed #1900 karena
+        // `.us` ccTLD, `.net` adalah gTLD sehingga fail-closed
+        // tidak berlaku; tanpa entri ini `a.usgovcloudapp.net`
+        // vs `b.usgovcloudapp.net` dipetakan ke
+        // `usgovcloudapp.net` yang sama.
         "azurefd.net", "azureedge.net", "azure-api.net",
-        "azure-mobile.net", "cloudapp.net",
+        "azure-mobile.net", "cloudapp.net", "usgovcloudapp.net",
         // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
         // Suffix List (#2081, susulan #1961/#2002, diverifikasi
         // terhadap daftar resmi versi 2026-12-08 — COMMIT
@@ -823,7 +828,19 @@ object SocialMediaExtractor {
         // tetap memetakan dua tenant ke `fastly.net` yang sama.
         // `fastly.net` telanjang SENGAJA tak dientri: ia bukan entri
         // PSL (hanya ketujuh subdomain ini yang masuk PSL).
-        "freetls.fastly.net", "map.fastly.net"
+        "freetls.fastly.net", "map.fastly.net",
+        // Akhiran tiga lapis multi-penyewa (#2174, susulan #2139,
+        // entri persis PSL, diverifikasi terhadap daftar resmi
+        // versi 2026-12-08 — COMMIT
+        // 46320cb23b6d1c992705ca025e47ff1ec3e2e3a5): Realtime dan
+        // Storage Supabase serta identitas Replit — tiap proyek/
+        // deployment di bawahnya tenant berbeda, jadi domain
+        // teregistrasinya empat label. `supabase.co` dan
+        // `replit.app` sendiri SUDAH di daftar dua lapis; ketiga
+        // entri di sini tiga label, jadi tempatnya di sini
+        // (alasan yang sama seperti `my.canva.site` #2030).
+        "realtime.supabase.co", "storage.supabase.co",
+        "id.replit.app"
     )
 
     /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):

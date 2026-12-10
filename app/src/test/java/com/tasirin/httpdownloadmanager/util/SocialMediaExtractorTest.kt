@@ -2395,6 +2395,70 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `suffix PSL Supabase-Replit-AzureGov - entri baru dikenali, tenant tak saling melihat cookie (issue 2174)`() {
+        // Issue #2174 (susulan #2139): diff terhadap PSL resmi
+        // 2026-12-08 commit 46320cb2 menemukan 4 entri yang belum
+        // dientri — domain teregistrasi dihitung terlalu pendek
+        // dan cookie sesi tenant A bisa terkirim ke tenant B.
+        // Akhiran tiga lapis: tenant berbeda = pemilik berbeda;
+        // subdomain satu tenant tetap berbagi cookie.
+        for (suffix in listOf(
+            "realtime.supabase.co", "storage.supabase.co", "id.replit.app"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".$suffix"))
+        }
+        // Skenario issue: penyerang di proyek Supabase Realtime
+        // (`evil.realtime.supabase.co`) menanam
+        // Domain=.realtime.supabase.co — jar engine kini menolaknya
+        // di pintu masuk, dan cookie itu tak terlihat tenant korban
+        // (`victim.realtime.supabase.co`). Sama untuk dua deployment
+        // Replit di bawah `id.replit.app`.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.realtime.supabase.co", ".realtime.supabase.co"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.realtime.supabase.co", "victim.realtime.supabase.co"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.storage.supabase.co", ".storage.supabase.co"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.id.replit.app", ".id.replit.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.id.replit.app", "victim.id.replit.app"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.realtime.supabase.co", ".a.realtime.supabase.co"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.id.replit.app", ".a.id.replit.app"))
+        // `usgovcloudapp.net` (dua lapis, #2174): alasan
+        // pengecualian Maraton 11 tidak berlaku — tidak seperti
+        // `azurewebsites.us` yang tertutup fail-closed #1900
+        // karena `.us` ccTLD, `.net` adalah gTLD.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("usgovcloudapp.net"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.usgovcloudapp.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.usgovcloudapp.net", "b.usgovcloudapp.net"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.usgovcloudapp.net", "a.usgovcloudapp.net"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.usgovcloudapp.net", ".usgovcloudapp.net"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.usgovcloudapp.net", ".a.usgovcloudapp.net"))
+        // Kontrol: induk dua lapis yang sudah dientri tak berubah.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("supabase.co"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("replit.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.supabase.co", "b.supabase.co"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.replit.app", "b.replit.app"))
+    }
+
+    @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
         // suffix host peminta — termasuk multi-level gaya RFC 6265.
