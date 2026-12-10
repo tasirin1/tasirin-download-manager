@@ -493,6 +493,21 @@ RULES = [
         # penamaan Kotlin/Java); `var` bernama SCREAMING_CASE
         # yang memegang input luar akan lolos — bentuk itu tak ada
         # di repo dan melanggar konvensi.
+        # Seleksi di variabel (issue #2188, residu #2120):
+        # `val q = "SELECT ... $id"` + `db.rawQuery(q, null)` dulu
+        # lolos total — regex maupun lintasan terbungkus hanya
+        # melihat interpolasi di dalam argumen panggilan. Kini
+        # lintasan khusus _temuan_sql_seleksi_variabel melacak
+        # penugasan satu lompatan: RHS berinterpolasi hidup /
+        # gabungan `+` pengenal / alias dari variabel berbahaya
+        # dicatat, lalu argumen pengenal telanjang di panggilan
+        # sink menembak. Penilai RHS yang sama membebaskan
+        # interpolasi konstanta dan seleksi `?`, jadi keempat situs
+        # hidup HttpControlServer.kt (selection `LIKE ?` +
+        # escapeLike) tetap bersih. Yang tetap buta: RHS lewat
+        # pemanggil (`val s = buatSeleksi(id)`), seleksi lewat
+        # sufiks di situs panggil (`db.rawQuery(q.trim(), null)`),
+        # dan RHS multi-baris.
         r"(?:\b(?:rawQuery|execSQL)|(?<!fun )\b(?:query|delete|update))\s*\([^;\n]*(?:\+\s*[^\"'\s=+]|\$\{|(?<!\\)\$[A-Za-z_][A-Za-z0-9_]*)",
         frozenset({"kotlin", "java"}),
         multiline=True,
@@ -5608,6 +5623,257 @@ def _temuan_sql_interpolasi_terbungkus(
     return temuan
 
 
+def _variabel_sql_berbahaya(
+    peta: dict[str, list[tuple[int, bool]]], nama: str, batas: int
+) -> bool:
+    """True bila penugasan terakhir [nama] sebelum [batas] di [peta]
+    memegang seleksi berbahaya, atau False bila tak ada / aman.
+    """
+    riwayat = peta.get(nama)
+    if not riwayat:
+        return False
+    berbahaya = False
+    ada = False
+    for offset, nilai in riwayat:
+        if offset < batas:
+            berbahaya, ada = nilai, True
+        else:
+            break
+    return berbahaya if ada else False
+
+
+def _rhs_sql_berbahaya(
+    teks: str, pos: int, peta: dict[str, list[tuple[int, bool]]]
+) -> bool:
+    """True bila sisi kanan penugasan mulai [pos] (satu baris)
+    merakit seleksi SQL dari input luar (issue #2188, residu
+    #2120).
+
+    Dinilai sadar-string atas baris yang sama: literal string yang
+    memuat interpolasi hidup (`$var`/`${...}` bukan-konstan —
+    penilai yang sama dengan lintasan terbungkus,
+    _interpolasi_dalam_string_sql) berbahaya; gabungan `+`
+    pengenal (`"id=" + id`) berbahaya — sejalan dengan penjaga
+    regex sebaris yang menuduh `+` diikuti bukan-literal,
+    termasuk `+ KONSTANTA` (fail-closed, konvensi yang sama);
+    gabungan `+` literal (`"a" + "=1"`) aman; pengenal telanjang
+    sebagai satu-satunya suku berbahaya hanya bila ia alias dari
+    variabel berbahaya di [peta] (satu lompatan, seperti alias
+    #2146) — parameter / pengenal tak dikenal TIDAK berbahaya di
+    sini, sejalan dengan konvensi lama bahwa seleksi variabel
+    telanjang (`r.query(c, p, s, a, null)`) bersih. Rantai
+    `obj.field` dilewati (segmen sesudah titik bukan suku), dan
+    `//` mengakhiri penilaian baris.
+    """
+    n = len(teks)
+    akhir_baris = teks.find("\n", pos)
+    if akhir_baris < 0:
+        akhir_baris = n
+    i = pos
+    ada_suku = False
+    sesudah_plus = False
+    sesudah_titik = False
+    while i < akhir_baris:
+        ch = teks[i]
+        if ch in " \t\r":
+            i += 1
+            continue
+        if teks.startswith("//", i):
+            break
+        if ch == '"':
+            _akhir, kena = _interpolasi_dalam_string_sql(teks, i)
+            if kena:
+                return True
+            i = _akhir if _akhir > i else i + 1
+            ada_suku = True
+            sesudah_plus = False
+            sesudah_titik = False
+            continue
+        if ch == "'":
+            akhir = _akhir_literal_char_sql(teks, i)
+            i = akhir if akhir is not None else i + 1
+            ada_suku = True
+            sesudah_plus = False
+            sesudah_titik = False
+            continue
+        if ch == "+":
+            sesudah_plus = True
+            i += 1
+            continue
+        if ch == ".":
+            sesudah_titik = True
+            i += 1
+            continue
+        if ch in "()":
+            i += 1
+            continue
+        if ch == ";":
+            break
+        cocok = _IDENT_RE.match(teks, i)
+        if cocok is None:
+            # Suku tak dikenal (pemanggilan, literal angka, ...):
+            # nilainya tak terbaca — bukan bukti interpolasi, jadi
+            # RHS ini tak dicatat berbahaya (bentuk `val s =
+            # buatSeleksi(id)` tetap buta; residu yang diakui).
+            return False
+        nama = cocok.group(0)
+        if sesudah_titik:
+            sesudah_titik = False
+            i = cocok.end()
+            continue
+        if not ada_suku or sesudah_plus:
+            if sesudah_plus:
+                return True
+            if _variabel_sql_berbahaya(peta, nama, pos):
+                return True
+        ada_suku = True
+        sesudah_plus = False
+        i = cocok.end()
+    return False
+
+
+def _peta_sql_variabel(
+    teks_utuh: str, teks_terblanko: str
+) -> dict[str, list[tuple[int, bool]]]:
+    """nama -> [(offset_penugasan, berbahaya)] untuk penugasan
+    string sederhana di berkas (issue #2188). Pola penugasannya
+    sama dengan lintasan ProcessBuilder (_PB_ASSIGN_RE); nilainya
+    dinilai saat penugasan dibaca, dari penugasan SEBELUMNYA saja
+    (tekstual, per berkas): penugasan ulang menimpa, alias satu
+    lompatan (`val t = s`) ikut terbaca, dan penugasan di dalam
+    string/komentar dilewati lewat teks_terblanko.
+    """
+    peta: dict[str, list[tuple[int, bool]]] = {}
+    for tetapkan in _PB_ASSIGN_RE.finditer(teks_utuh):
+        nama = tetapkan.group(1)
+        awal_nama = tetapkan.start(1)
+        if teks_terblanko[awal_nama] == " " and teks_utuh[awal_nama] != " ":
+            continue
+        pos = tetapkan.end()
+        berbahaya = _rhs_sql_berbahaya(teks_utuh, pos, peta)
+        peta.setdefault(nama, []).append((awal_nama, berbahaya))
+    return peta
+
+
+def _argumen_sink_memakai_variabel_berbahaya(
+    teks: str,
+    awal_kurung: int,
+    peta: dict[str, list[tuple[int, bool]]],
+    batas: int,
+) -> bool:
+    """True bila satu argumen tingkat-atas panggilan sink yang
+    dibuka di [awal_kurung] adalah pengenal telanjang yang
+    penugasan terakhirnya sebelum [batas] memegang seleksi
+    berbahaya (issue #2188). Argumen dipisah koma tingkat-atas;
+    string (biasa/mentah), literal char, dan komentar dilewati
+    sadar-konteks; kurung bersarang (arrayOf/lambda) ikut
+    dihitung. False bila kurung penutup tak tercapai dalam
+    _SQL_PANGGILAN_BATAS karakter (kode tak lengkap).
+    """
+    n = len(teks)
+    batas_pindai = min(n, awal_kurung + _SQL_PANGGILAN_BATAS)
+    kedalaman = 1
+    i = awal_kurung + 1
+    awal_argumen = i
+
+    def argumen_berbahaya(awal: int, akhir: int) -> bool:
+        fragmen = teks[awal:akhir].strip()
+        cocok = _IDENT_RE.fullmatch(fragmen)
+        if cocok is None:
+            return False
+        return _variabel_sql_berbahaya(peta, cocok.group(0), batas)
+
+    while i < batas_pindai:
+        ch = teks[i]
+        if ch in "([":
+            kedalaman += 1
+            i += 1
+        elif ch == "{":
+            kedalaman += 1
+            i += 1
+        elif ch in ")]}":
+            kedalaman -= 1
+            if kedalaman == 0:
+                return argumen_berbahaya(awal_argumen, i)
+            i += 1
+        elif ch == "," and kedalaman == 1:
+            if argumen_berbahaya(awal_argumen, i):
+                return True
+            i += 1
+            awal_argumen = i
+        elif ch == ";" and kedalaman == 1:
+            return False
+        elif teks.startswith("//", i):
+            j = teks.find("\n", i)
+            i = batas_pindai if j < 0 else j
+        elif teks.startswith("/*", i):
+            dalam = 1
+            j = i + 2
+            while j < batas_pindai and dalam:
+                if teks.startswith("/*", j):
+                    dalam += 1
+                    j += 2
+                elif teks.startswith("*/", j):
+                    dalam -= 1
+                    j += 2
+                else:
+                    j += 1
+            i = j
+        elif ch == '"':
+            akhir, _kena = _interpolasi_dalam_string_sql(teks, i)
+            i = akhir if akhir > i else i + 1
+        elif ch == "'":
+            akhir = _akhir_literal_char_sql(teks, i)
+            i = akhir if akhir is not None else i + 1
+        else:
+            i += 1
+    return False
+
+
+def _temuan_sql_seleksi_variabel(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_utuh: str,
+    teks_terblanko: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+) -> list[dict[str, object]]:
+    """Temuan sql_injection_sink atas seleksi yang dirakit dulu di
+    variabel lalu dioper ke panggilan sink (issue #2188, residu
+    #2120).
+
+    Tiap awalan sink (rawQuery/execSQL/query/delete/update, dengan
+    pengecualian deklarasi yang sama dengan lintasan terbungkus)
+    dinilai argumennya: argumen pengenal telanjang yang memegang
+    seleksi berinterpolasi input menembak di baris awal panggilan.
+    Penilai RHS-nya (_rhs_sql_berbahaya) membebaskan interpolasi
+    konstanta (`${MediaStore.MediaColumns.X}`) dan seleksi
+    berparameter (`?`), jadi keempat situs hidup
+    HttpControlServer.kt (`val selection = "...
+    ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ..."`) tetap
+    bersih. Dedupe lewat `seen` membuat bentuk sebaris (sudah
+    tertangkap lintasan per baris di baris yang sama) tidak ganda;
+    suppression mengikuti lintasan lain lewat
+    _tambah_temuan_di_offset.
+    """
+    temuan: list[dict[str, object]] = []
+    peta = _peta_sql_variabel(teks_utuh, teks_terblanko)
+    for cocok in _SQL_SINK_AWAL_RE.finditer(teks_utuh):
+        awal = cocok.start()
+        if teks_terblanko[awal] == " " and teks_utuh[awal] != " ":
+            continue
+        if not _argumen_sink_memakai_variabel_berbahaya(
+            teks_utuh, cocok.end() - 1, peta, awal
+        ):
+            continue
+        _tambah_temuan_di_offset(
+            relative_path, relative_posix, lines, teks_utuh,
+            rule, seen, temuan, awal,
+        )
+    return temuan
+
+
 def _blanko_literal_python(teks: str) -> str:
     """Salinan [teks] dengan isi literal string Python dan komentar `#`
     diblanko jadi spasi (issue #2025, residu #1996; issue #2048).
@@ -6419,6 +6685,19 @@ def scan_text(
                 rule_sql, seen,
             )
         )
+        # Lintasan khusus seleksi di variabel (issue #2188, residu
+        # #2120): seleksi yang dirakit dulu (`val q = "...
+        # $id"`) lalu dioper sebagai argumen pengenal telanjang
+        # (`db.rawQuery(q, null)`) lolos regex sebaris maupun
+        # lintasan terbungkus — keduanya hanya melihat interpolasi
+        # di dalam argumen panggilan. Lintasan ini melacak
+        # penugasan satu lompatan (lihat _temuan_sql_seleksi_variabel).
+        findings.extend(
+            _temuan_sql_seleksi_variabel(
+                relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
+                rule_sql, seen,
+            )
+        )
     # Lintasan sadar-impor (issue #2019): pola regex shell_true
     # menuntut awalan literal `subprocess.` sehingga gaya impor
     # `from subprocess import run` dan `import subprocess as sp`
@@ -7028,6 +7307,39 @@ def run_self_test() -> int:
             "    fun zD(db: SQLiteDatabase, user: User) = db.rawQuery(",
             "        \"SELECT * FROM t WHERE u=${user.name}\",",
             "        null)",
+            # Seleksi di variabel (issue #2188, residu #2120):
+            # `val q = "SELECT ... $id"` + `db.rawQuery(q, null)`
+            # (baris 62, pemicu issue probe 2120h), `val w = "id="
+            # + id` + `db.delete("t", w, null)` (baris 70), dan
+            # alias satu lompatan `val t = s` atas `s = "id=$id"`
+            # (baris 75) dulu lolos total — kini WAJIB menembak di
+            # baris panggilan sinknya. Baris 66 (bentuk hidup
+            # HttpControlServer.kt: `selection` interpolasi
+            # konstanta `LIKE ?` + `escapeLike` di argumen) dan
+            # baris 79 (seleksi variabel berparameter `?`) wajib
+            # bersih — asersi himpunan eksak yang sama mengunci
+            # ketiganya sekaligus.
+            "    fun zE(db: SQLiteDatabase, id: String) {",
+            "        val q = \"SELECT * FROM t WHERE id = $id\"",
+            "        db.rawQuery(q, null)",
+            "    }",
+            "    fun zF(r: ContentResolver, uri: Uri, folder: String) {",
+            "        val selection = \"${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\\\'\"",
+            "        r.query(uri, null, selection, arrayOf(folder), null)",
+            "    }",
+            "    fun zG(db: SQLiteDatabase, id: String) {",
+            "        val w = \"id=\" + id",
+            "        db.delete(\"t\", w, null)",
+            "    }",
+            "    fun zH(db: SQLiteDatabase, id: String) {",
+            "        val s = \"id=$id\"",
+            "        val t = s",
+            "        db.delete(\"t\", t, null)",
+            "    }",
+            "    fun zI(r: ContentResolver, uri: Uri) {",
+            "        val selection = \"u = ?\"",
+            "        r.query(uri, null, selection, arrayOf(\"x\"), null)",
+            "    }",
             "}",
         ],
         Path("sample_strparen.kt"): [
@@ -9637,12 +9949,16 @@ def run_self_test() -> int:
     # wajib bersih; baris 51 (`\\$id` sebaris — residu lama
     # #2094) wajib menembak — asersi himpunan eksak yang sama
     # mengunci ketiganya sekaligus.
+    # Seleksi di variabel (issue #2188): baris 62 (pemicu issue),
+    # 70 (gabungan `+` di variabel), dan 75 (alias satu lompatan)
+    # wajib ikut menembak; baris 66 (situs hidup `LIKE ?`) dan 79
+    # (seleksi variabel `?`) wajib bersih.
     sql_query_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
-    } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57}
+    } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57, 62, 70, 75}
     if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not dyn_2150_hit or not dyn_2186_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
         print(json.dumps(findings, indent=2))
         print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
