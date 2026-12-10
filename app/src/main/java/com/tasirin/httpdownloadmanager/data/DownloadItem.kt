@@ -64,6 +64,12 @@ data class DownloadItem(
     // PublishResult.fellBack). Dicatat di item agar pengguna diberitahu
     // lewat notifikasi selesai, bukan diam-diam.
     val publishedToFallback: Boolean = false,
+    // Pindah tak-sempurna (issue #2232, lihat PublishResult.sourceLeft /
+    // sidecarFailed): sumber masih ada di lokasi lama dan/atau sidecar
+    // checksum gagal tersalin. Dicatat di item (pola publishedToFallback)
+    // agar penandanya menetap di baris daftar, bukan hanya toast sesaat.
+    val movedSourceLeft: Boolean = false,
+    val movedSidecarFailed: Boolean = false,
     // Ditambahkan lewat remote web /api/add (issue #1660): unduhan
     // dari sesi remote TIDAK ikut auto-open (installer/pemutar tak
     // boleh muncul sendiri atas berkas yang dipilih sesi remote,

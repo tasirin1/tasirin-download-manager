@@ -107,6 +107,10 @@
     <string name="moved_down">Moved down</string>
     <string name="move_succeeded">File moved</string>
     <string name="move_failed">Could not move the file</string>
+    <string name="move_source_left">File moved, but the original could not be deleted</string>
+    <string name="move_sidecar_failed">File moved, but its checksum file could not be copied</string>
+    <string name="move_source_left_behind">Original file left behind</string>
+    <string name="move_sidecar_not_copied">Checksum file not copied</string>
     <string name="move_destination_read_only">Destination folder is read-only</string>
     <string name="move_destination_unavailable">Could not open the selected folder</string>
     <string name="move_source_unavailable">File is no longer available</string>

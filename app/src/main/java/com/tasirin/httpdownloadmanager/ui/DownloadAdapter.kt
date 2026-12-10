@@ -199,11 +199,22 @@ class DownloadAdapter(private val listener: Listener) :
             // diminta — kasus pemilik: USB tak bisa ditulisi, berkas
             // mendarat di internal, dan baris lokasi terlihat biasa.
             val locationText = ctx.getString(R.string.location_label, location)
-            b.textLocation.text = if (item.publishedToFallback) {
-                locationText + " · " + ctx.getString(R.string.location_saved_elsewhere)
-            } else {
-                locationText
+            // Pindah tak-sempurna (issue #2232): penanda yang dicatat di
+            // item saat move() ikut tampil di baris, seperti penanda
+            // lokasi-lain di atas — toast sesaat saja tak cukup, karena
+            // pengguna yang membuka daftar belakangan takkan tahu ada
+            // duplikat di lokasi lama / verifikasi yang hilang.
+            var locationSuffix = ""
+            if (item.publishedToFallback) {
+                locationSuffix += " · " + ctx.getString(R.string.location_saved_elsewhere)
             }
+            if (item.movedSourceLeft) {
+                locationSuffix += " · " + ctx.getString(R.string.move_source_left_behind)
+            }
+            if (item.movedSidecarFailed) {
+                locationSuffix += " · " + ctx.getString(R.string.move_sidecar_not_copied)
+            }
+            b.textLocation.text = locationText + locationSuffix
             b.textLocation.visibility = View.VISIBLE
         } else {
             b.textLocation.visibility = View.GONE

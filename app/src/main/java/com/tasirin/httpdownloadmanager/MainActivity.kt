@@ -52,6 +52,7 @@ import com.tasirin.httpdownloadmanager.data.DownloadItem
 import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.SocialMediaExtractor
 import com.tasirin.httpdownloadmanager.data.DownloadState
+import com.tasirin.httpdownloadmanager.download.DownloadEngine
 import com.tasirin.httpdownloadmanager.remote.HttpControlServer
 import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import com.tasirin.httpdownloadmanager.databinding.ActivityMainBinding
@@ -192,8 +193,15 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                         App.engine.items.value.find { it.id == id }?.state !=
                             DownloadState.COMPLETED ->
                             R.string.move_source_unavailable
-                        App.engine.move(id, uri) -> R.string.move_succeeded
-                        else -> R.string.move_failed
+                        // (issue #2232): pindah tak-sempurna bukan sukses
+                        // penuh — toast-nya membedakan sumber tertinggal /
+                        // sidecar gagal dari pindah bersih.
+                        else -> when (App.engine.move(id, uri)) {
+                            DownloadEngine.MoveOutcome.MOVED -> R.string.move_succeeded
+                            DownloadEngine.MoveOutcome.MOVED_SOURCE_LEFT -> R.string.move_source_left
+                            DownloadEngine.MoveOutcome.MOVED_SIDECAR_FAILED -> R.string.move_sidecar_failed
+                            DownloadEngine.MoveOutcome.FAILED -> R.string.move_failed
+                        }
                     }
                 }
                 // Penjaga umur activity (pola #1907, issue #2067):

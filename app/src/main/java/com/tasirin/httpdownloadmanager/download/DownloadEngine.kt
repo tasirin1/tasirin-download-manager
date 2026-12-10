@@ -2275,27 +2275,44 @@ class DownloadEngine(appContext: Context) {
         }
     }
 
-    /** Mengembalikan keberhasilan (issue #999): FileSaver.move
-     *  menelan semua kegagalan menjadi null, jadi tanpa nilai
-     *  kembalian ini pemanggil tak bisa memberi tahu pengguna bahwa
-     *  pemindahan gagal dan berkas tetap di lokasi lama. */
-    fun move(id: String, destTreeUri: Uri): Boolean {
-        val item = _items.value.find { it.id == id } ?: return false
-        if (item.state != DownloadState.COMPLETED) return false
-        val result = fileSaver.move(item, destTreeUri)
-        if (result != null) {
-            updateItem(id) {
-                it.copy(
-                    contentUri = result.contentUri,
-                    filePath = result.filePath,
-                    fileName = result.fileName ?: item.fileName
-                )
-            }
-            // Invalidasi cache galeri supaya file yang dipindah langsung terdeteksi.
-            com.tasirin.httpdownloadmanager.App.httpServer.invalidateFsRootsCache()
-            return true
+    /** Hasil pindah berkas (issue #2232): pindah yang meninggalkan
+     *  sumber/sidecar BUKAN sukses penuh — pemanggil wajib membedakannya
+     *  (toast + penanda item), bukan hanya `Boolean`. Padanan
+     *  `MsMoveOutcome.MOVED_SOURCE_LEFT` jalur remote. Bila kedua
+     *  penanda menyala, `MOVED_SOURCE_LEFT` yang dilaporkan (duplikat di
+     *  lokasi lama lebih berat daripada sidecar hilang); kedua fakta
+     *  tetap tersimpan di item (`movedSourceLeft`/`movedSidecarFailed`). */
+    enum class MoveOutcome { MOVED, MOVED_SOURCE_LEFT, MOVED_SIDECAR_FAILED, FAILED }
+
+    /** Mengembalikan hasil pindah (issue #999, diperketat #2232):
+     *  FileSaver.move menelan semua kegagalan menjadi null, jadi tanpa
+     *  nilai kembalian ini pemanggil tak bisa memberi tahu pengguna bahwa
+     *  pemindahan gagal dan berkas tetap di lokasi lama. Sejak #2232
+     *  nilai kembalian bukan lagi Boolean: `result != null` saja berarti
+     *  berkas SUDAH di lokasi baru dan item tetap di-repoint ke sana —
+     *  tetapi bila penanda `sourceLeft`/`sidecarFailed` menyala,
+     *  hasilnya `MOVED_SOURCE_LEFT`/`MOVED_SIDECAR_FAILED` dan penanda
+     *  itu dicatat di item, bukan dilaporkan sebagai sukses penuh. */
+    fun move(id: String, destTreeUri: Uri): MoveOutcome {
+        val item = _items.value.find { it.id == id } ?: return MoveOutcome.FAILED
+        if (item.state != DownloadState.COMPLETED) return MoveOutcome.FAILED
+        val result = fileSaver.move(item, destTreeUri) ?: return MoveOutcome.FAILED
+        updateItem(id) {
+            it.copy(
+                contentUri = result.contentUri,
+                filePath = result.filePath,
+                fileName = result.fileName ?: item.fileName,
+                movedSourceLeft = result.sourceLeft,
+                movedSidecarFailed = result.sidecarFailed
+            )
         }
-        return false
+        // Invalidasi cache galeri supaya file yang dipindah langsung terdeteksi.
+        com.tasirin.httpdownloadmanager.App.httpServer.invalidateFsRootsCache()
+        return when {
+            result.sourceLeft -> MoveOutcome.MOVED_SOURCE_LEFT
+            result.sidecarFailed -> MoveOutcome.MOVED_SIDECAR_FAILED
+            else -> MoveOutcome.MOVED
+        }
     }
 
     private fun attemptStart(id: String) {

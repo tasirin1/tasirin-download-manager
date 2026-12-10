@@ -54,7 +54,15 @@ class FileSaver(context: Context) {
         // menunjuk folder korban dan pasca-cek lolos tautologis.
         // Hanya terisi untuk hasil ber-filePath (jalur berkas polos);
         // hasil MediaStore/SAF (contentUri saja) tetap null.
-        val parentCanon: String? = null
+        val parentCanon: String? = null,
+        // Penanda pindah tak-sempurna (issue #2232, padanan
+        // `MOVED_SOURCE_LEFT` jalur remote): sumber masih ada sesudah
+        // pindah (duplikat diam-diam) dan/atau sidecar checksum gagal
+        // tersalin (verifikasi hilang). Tanpa ini pemanggil hanya bisa
+        // melihat `result != null` dan melaporkannya sebagai sukses
+        // penuh — seperti `fellBack`/`moved` di atas.
+        val sourceLeft: Boolean = false,
+        val sidecarFailed: Boolean = false
     )
 
     /** Nama berkas partial untuk [fileName] (+ segmen): sumber tunggal
@@ -2557,7 +2565,16 @@ class FileSaver(context: Context) {
             // DocumentFile.getName() nullable dari query DISPLAY_NAME
             // provider dan bisa null/berbeda, sedangkan komponen kedua
             // klaim adalah nama otoritatif yang dipilih di dalam kunci.
-            PublishResult(contentUri = target.uri.toString(), fileName = unique)
+            // (issue #2232): sumber tertinggal / sidecar gagal dibawa
+            // sebagai penanda di hasil, bukan hanya Log.w — pemanggil
+            // wajib bisa membedakan pindah sempurna dari pindah yang
+            // meninggalkan duplikat atau kehilangan verifikasi.
+            PublishResult(
+                contentUri = target.uri.toString(),
+                fileName = unique,
+                sourceLeft = sumberMasihAda,
+                sidecarFailed = failedSidecars.isNotEmpty()
+            )
         }.getOrNull().also {
             // Sama seperti writeCustomFolder (issue #569): pindah ke/dari
             // SAF mengubah isi pohon yang dipindai galeri.
