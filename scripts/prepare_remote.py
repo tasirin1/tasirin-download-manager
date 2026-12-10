@@ -714,6 +714,51 @@ KASUS_SELF_TEST_UPLOAD = (
      _BADAN_UPLOAD_REGEX_TUKAR_KE2,
      ["uploadFiles() ke-2: argumen done/listEl tertukar "
       "- callback harus sebelum fsProgressList"]),
+    # Bentuk callback lain (issue #2152): arrow function, tanpa
+    # spasi, bernama, dan lewat variabel — semuanya dulu
+    # memerahkan gerbang dengan "pola tidak ditemukan" walau
+    # urutannya sah; kini wajib lolos, dan varian tertukarnya
+    # wajib tetap vonis "tertuka r", bukan "tidak ditemukan".
+    ("callback arrow sah",
+     _BADAN_UPLOAD_SAH.replace(
+         "function (ok, failed) { done(); }",
+         "(ok, failed) => { done(); }"),
+     []),
+    ("callback tanpa spasi sah",
+     _BADAN_UPLOAD_SAH.replace(
+         "function (ok, failed) { done(); }",
+         "function(ok, failed) { done(); }"),
+     []),
+    ("callback bernama sah",
+     _BADAN_UPLOAD_SAH.replace(
+         "function (ok, failed) { done(); }",
+         "function done(ok, failed) { done(); }"),
+     []),
+    ("callback variabel sah",
+     _BADAN_UPLOAD_SAH.replace(
+         "function (ok, failed) { done(); }", "onDone"),
+     []),
+    ("callback arrow tertukar",
+     _BADAN_UPLOAD_TUKAR.replace(
+         "function (ok, failed) { done(); }",
+         "(ok, failed) => { done(); }"),
+     ["uploadFiles() ke-1: argumen done/listEl tertukar "
+      "- callback harus sebelum fsProgressList"]),
+    ("callback variabel tertukar",
+     _BADAN_UPLOAD_TUKAR.replace(
+         "function (ok, failed) { done(); }", "onDone"),
+     ["uploadFiles() ke-1: argumen done/listEl tertukar "
+      "- callback harus sebelum fsProgressList"]),
+    # Callback hilang sama sekali (issue #2152): 8 argumen, `d`
+    # (progressBar) jatuh di slot callback — pengenal telanjang
+    # di slot itu terbaca sebagai callback, jadi tanpa vonis
+    # berbasis indeks panggilan ini lolos diam-diam. Kini wajib
+    # fail-loud "pola tidak ditemukan".
+    ("callback hilang",
+     _BADAN_UPLOAD_SAH.replace(
+         "    function (ok, failed) { done(); },\n", ""),
+     ["uploadFiles() ke-1: pola argumen "
+      "(callback/fsProgressList) tidak ditemukan"]),
 )
 
 
@@ -1173,6 +1218,58 @@ def _tutup_seimbang(masked: str, buka: int, buka_ch: str, tutup_ch: str) -> int:
     return -1
 
 
+def _pisah_argumen_top(ter_maskir: str) -> list:
+    """Rentang (awal, akhir) tiap argumen di [ter_maskir], dipisah
+    koma level teratas saja.
+
+    [ter_maskir] adalah salinan yang isi string/komentarnya sudah
+    diblanko, jadi koma di dalam string tak bisa memotong dan
+    kurung/kurawal di dalam string tak bisa mengacaukan kedalaman
+    — koma di dalam kurung fungsi/panggilan/daftar ikut aman.
+    Rentang berlaku 1:1 untuk salinan tanpa-komentar (blanking
+    mempertahankan panjang), jadi isi argumen yang sama bisa
+    dibaca dari sana dengan rentang yang sama.
+    """
+    rentang = []
+    dalam = 0
+    awal = 0
+    for i, c in enumerate(ter_maskir):
+        if c in "([{":
+            dalam += 1
+        elif c in ")]}":
+            dalam -= 1
+        elif c == "," and dalam == 0:
+            rentang.append((awal, i))
+            awal = i + 1
+    rentang.append((awal, len(ter_maskir)))
+    return rentang
+
+
+def _adalah_callback(arg_maskir: str) -> bool:
+    """True bila [arg_maskir] berbentuk callback done.
+
+    [arg_maskir] dibaca dari salinan ter-maskir penuh: string
+    sudah jadi spasi, jadi `=>`/`function` di dalam string tak
+    bisa menyamar sebagai callback. Bentuk yang dikenal (issue
+    #2152): ekspresi `function` (tanpa spasi, bernama, maupun
+    anonim), arrow function (`=>`, satu/dua parameter), dan
+    referensi lewat variabel/anggota (`done`, `handlers.done`)
+    — yang terakhir tak membawa kata `function` maupun `=>`,
+    tetapi di slot sebelum listEl hanya referensi callback yang
+    sah. Bukan callback: pemanggilan yang menghasilkan callback
+    (`buatCallback()`) dan literal lain — keduanya tetap
+    fail-loud "pola tidak ditemukan" (residu).
+    """
+    isi = arg_maskir.strip()
+    if not isi:
+        return False
+    if re.search(r"\bfunction\b", isi) or "=>" in isi:
+        return True
+    return re.fullmatch(
+        r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*", isi
+    ) is not None
+
+
 def check_upload_call(text: str) -> list:
     # Guard regresi: pemanggilan uploadFiles() di startFsUpload pernah
     # tertukar urutannya (fsProgressList dikirim sebagai `done`, callback
@@ -1236,20 +1333,52 @@ def check_upload_call(text: str) -> list:
         # Rentang argumen diambil dari pencocok kurung atas maskiran
         # penuh (tahan terhadap kurung di dalam string), isinya dibaca
         # dari salinan tanpa-komentar (string literal utuh).
+        # Urutan dinilai dari ARGUMEN KE-8/KE-9 (issue #2152),
+        # bukan pencarian string persis: pola lama menuntut harfiah
+        # `function (ok, failed)` sehingga refactor callback ke
+        # arrow function / tanpa spasi / bernama / lewat variabel
+        # memerahkan gerbang dengan pesan menyesatkan ("pola tidak
+        # ditemukan", bukan "argumen tertukar"). Kontrak yang
+        # dijaga (lihat kepala fungsi): argumen ke-8 = callback
+        # done (bentuk apa pun yang dikenal _adalah_callback),
+        # ke-9 = listEl (memuat fsProgressList). Indeks, bukan
+        # "dua terakhir": pengenal telanjang di slot mana pun
+        # terbaca sebagai callback, jadi tanpa indeks panggilan
+        # yang kehilangan callback-nya (8 argumen, `d` di slot
+        # callback) akan lolos diam-diam. Bila keduanya bertukar
+        # tempat, vonisnya tetap "tertuka r"; bila salah satunya
+        # hilang/bukan callback, vonisnya "pola tidak ditemukan"
+        # (fail-loud, bukan lolos diam-diam). Argumen ke-10 dan
+        # seterusnya (bila kelak ditambah sesudah listEl) tak
+        # memengaruhi vonis; sisipan sebelum callback menggeser
+        # indeks dan sengaja fail-loud supaya guard diperbarui.
         args = tanpa_komentar[buka + 1 + m.end():buka + 1 + akhir]
-        cb_at = args.find("function (ok, failed)")
-        list_at = args.find("fsProgressList")
-        if cb_at < 0 or list_at < 0:
+        args_maskir = masked[buka + 1 + m.end():buka + 1 + akhir]
+        rentang = _pisah_argumen_top(args_maskir)
+        bagian = [args[a:b] for a, b in rentang]
+        bagian_maskir = [args_maskir[a:b] for a, b in rentang]
+        if len(bagian) < 9:
             problems.append(
                 f"uploadFiles() ke-{nomor}: pola argumen "
                 "(callback/fsProgressList) tidak ditemukan"
             )
             continue
-        if list_at < cb_at:
+        terakhir = bagian[8]
+        sebelum = bagian_maskir[7]
+        if "fsProgressList" in terakhir and _adalah_callback(sebelum):
+            continue
+        if "fsProgressList" in bagian[7] and _adalah_callback(
+            bagian_maskir[8]
+        ):
             problems.append(
                 f"uploadFiles() ke-{nomor}: argumen done/listEl tertukar "
                 "- callback harus sebelum fsProgressList"
             )
+            continue
+        problems.append(
+            f"uploadFiles() ke-{nomor}: pola argumen "
+            "(callback/fsProgressList) tidak ditemukan"
+        )
     return problems
 
 
