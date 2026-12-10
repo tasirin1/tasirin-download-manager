@@ -850,6 +850,104 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_tokenBaru2230DiQueryPathDanTeksDisamarkan_jinakTampil() {
+        // Issue #2230: 18 keluarga token modern yang dibuktikan
+        // lolos oleh port Python 1:1 kini tersamar di ketiga
+        // permukaan — query generik, segmen path, dan teks bebas —
+        // termasuk bentuk terenkode-persennya (penuh + campuran).
+        // Token contoh dirakit runtime supaya sumber tes tak memuat
+        // literal token utuh yang memicu security_audit.
+        val awsAida = "AIDA" + "A".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val awsAroa = "AROA" + "B".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val awsAgpa = "AGPA" + "C".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val awsAipa = "AIPA" + "D".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val awsAnpa = "ANPA" + "E".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val awsAnva = "ANVA" + "F".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val awsApka = "APKA" + "G".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val twilioSk = "SK" + "a1".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val twilioAc = "AC" + "b2".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val brevo = "xkeysib-" + "a".repeat(64)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val postman = "PMAK-" + "H".repeat(24)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val planetScale = "pscale_tkn_" + "I".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val flyio = "fo1_" + "J".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val tailscaleApi = "tskey-api-" + "K".repeat(40)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val tailscaleAuth = "tskey-auth-" + "L".repeat(40)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val notionLama = "secret_" + "M".repeat(43)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val airtable = "pat" + "N".repeat(14) + "." + "a".repeat(64)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val mailgun = "key-" + "b".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val tokens = listOf(
+            awsAida, awsAroa, awsAgpa, awsAipa, awsAnpa, awsAnva, awsApka,
+            twilioSk, twilioAc, brevo, postman, planetScale, flyio,
+            tailscaleApi, tailscaleAuth, notionLama, airtable, mailgun
+        )
+        assertEquals(18, tokens.size)
+        for (token in tokens) {
+            assertEquals(
+                "?q=<redacted>",
+                ServerSecurity.redactQueryForLog("?q=$token")
+            )
+            assertEquals(
+                "https://host/files/<redacted>/f.mp4",
+                ServerSecurity.redactUrlForLog("https://host/files/$token/f.mp4")
+            )
+            assertEquals(
+                "ERROR token lepas <redacted> di pesan",
+                ServerSecurity.redactLogTextForExport("ERROR token lepas $token di pesan")
+            )
+        }
+        // Bentuk terenkode-persen: awalan terenkode penuh (AIDA,
+        // pscale_tkn_) dan campuran (xkeysib-, PMAK-, tskey-,
+        // SK, fo1_, secret_, key-, pat) ikut tersamar.
+        val brevoTerenkode = "xkeysib%2D" + "%61".repeat(64)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val postmanTerenkode = "PMAK%2D" + "%41".repeat(24)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val tailscaleTerenkode = "tskey%2Dapi%2D" + "%42".repeat(40)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val twilioSkTerenkode = "SK%61" + "%62".repeat(31)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val awsAidaTerenkode = "%41IDA" + "%43".repeat(16)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val planetScaleTerenkode = "pscale%5Ftkn%5F" + "%44".repeat(32)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val flyioTerenkode = "fo1%5F" + "%45".repeat(32)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val notionTerenkode = "secret%5F" + "%46".repeat(43)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val mailgunTerenkode = "key%2D" + "%61".repeat(32)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val airtableTerenkode = "pat" + "%47".repeat(14) + "%2E" + "%61".repeat(64)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        for (token in listOf(
+            brevoTerenkode, postmanTerenkode, tailscaleTerenkode,
+            twilioSkTerenkode, awsAidaTerenkode, planetScaleTerenkode,
+            flyioTerenkode, notionTerenkode, mailgunTerenkode, airtableTerenkode
+        )) {
+            assertEquals(
+                "?q=<redacted>",
+                ServerSecurity.redactQueryForLog("?q=$token")
+            )
+        }
+        // Bentuk pendek / teks biasa bukan token: tetap tampil.
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=xkeysib-abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=xkeysib-abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=PMAK-abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=PMAK-abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=tskey-api-abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=tskey-api-abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=secret_abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=secret_abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=AIDA123",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=AIDA123")
+        )
+        // Kontrol regresi: keluarga lama tetap tersamar.
+        val awsAkia = "AKIA" + "M".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "?q=<redacted>",
+            ServerSecurity.redactQueryForLog("?q=$awsAkia")
+        )
+    }
+
+    @Test
     fun redactUrl_tokenCampur2228DiQueryPathDanTeksDisamarkan_jinakTampil() {
         // Issue #2228: 12 cabang terenkode warisan #2173 tertulis
         // `\b` 1-backslash di string Kotlin biasa — di Kotlin itu
