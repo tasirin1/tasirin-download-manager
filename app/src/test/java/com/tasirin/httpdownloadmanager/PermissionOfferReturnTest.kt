@@ -290,6 +290,23 @@ class PermissionOfferReturnTest {
     }
 
     @Test
+    fun `simpan ulang berjalan NonCancellable seperti Simpan utama`() {
+        // #2177: retry dulu diluncurkan tanpa NonCancellable, padahal
+        // Simpan utama dilindungi (pola #902/#823) — Back di antara
+        // hop IO meninggalkan sebagian kategori tertulis tanpa sinyal.
+        // Kini join + apply + tulis IO ketiganya berada di dalam
+        // withContext(NonCancellable); umpan balik toast sesudahnya
+        // sengaja tetap di luar (hanya UI, bukan tulis).
+        val body = memberBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant()")
+        val nonCancellableIdx = body.indexOf("withContext(NonCancellable)")
+        val joinIdx = body.indexOf("for (job in extraFolderPickerJobs.toList()) job.join()")
+        val applyIdx = body.indexOf("applyStoragePathRaw(")
+        val ioIdx = body.indexOf("withContext(Dispatchers.IO)")
+        assertTrue(nonCancellableIdx >= 0 && joinIdx > nonCancellableIdx)
+        assertTrue(applyIdx > nonCancellableIdx && ioIdx > nonCancellableIdx)
+    }
+
+    @Test
     fun `simpan ulang menandai baris yang tetap gagal lewat penilai yang sama`() {
         val body = memberBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant()")
         // Penilai yang sama dengan Simpan (planFolderSaveFeedback) —

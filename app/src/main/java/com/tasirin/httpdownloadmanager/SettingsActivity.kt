@@ -568,6 +568,9 @@ class SettingsActivity : AppCompatActivity() {
      *  files access" diberikan — cermin blok folder saveSettings
      *  (path utama dulu, lalu Extra + Galeri), tetapi hanya
      *  dijalankan dari onResume sesudah kembali dari halaman izin.
+     *  #2177: berjalan NonCancellable seperti Simpan utama
+     *  (#902/#823) — Back di tengah hop IO tak boleh membatalkannya
+     *  di antara kategori.
      *  Nilai dibaca ulang dari kolom (bukan dari feedback): baris
      *  yang kini sah langsung tersimpan; baris yang tetap gagal
      *  (kini pasti bukan soal izin — izin sudah ada) ditandai +
@@ -584,40 +587,51 @@ class SettingsActivity : AppCompatActivity() {
         binding.btnSave.isEnabled = false
         setFolderRowsEnabled(false)
         try {
-            // #2143: tunggu hasil pemilih folder yang masih resolving
-            // (#2056) sebelum snapshot — tanpa join, setText hasil
-            // pilih mendarat sesudah snapshot dan prefs berisi nilai lama.
-            for (job in extraFolderPickerJobs.toList()) job.join()
-            extraFolderPickerJobs.removeAll { it.isCompleted }
-            val mainRaw = findViewById<EditText>(R.id.input_storage_path).text?.toString()?.trim().orEmpty()
-            val extraRaws = folderInputValues(R.id.extra_folders_container)
-            val galleryRaws = folderInputValues(R.id.gallery_folders_container)
-            // #2142: reset penanda gagal path utama dari Simpan sebelumnya —
-            // retry menilai ulang; tanpa reset, sukses retry tetap terbaca
-            // gagal (dan penanda basi bisa menutupi sukses).
-            mainPathSaveFailed = false
-            applyStoragePathRaw(mainRaw)
-            val fullAccess = hasFullStorageAccess()
+            // #2177: seluruh simpan-ulang berjalan NonCancellable
+            // (pola Simpan utama #902/#823 di wireSave): tanpa ini
+            // Back selama hop IO membatalkan retry di antara kategori
+            // — path utama tersimpan, Extra/Galeri tidak (atau
+            // sebaliknya) tanpa sinyal apa pun. Umpan balik toast di
+            // bawah tetap di luar: ia hanya UI, bukan tulis.
+            // Penanda hasil dideklarasi DI LUAR withContext (bukan
+            // inline): yang dideklarasi di dalam lambda tak terlihat
+            // rantai toast di bawah.
             var extraInvalid = false
             var galleryInvalid = false
             var extraFailedRaw: String? = null
             var galleryFailedRaw: String? = null
-            withContext(Dispatchers.IO) {
-                val extra = normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess, rejectNewline = true)
-                if (extra.paths == null) {
-                    extraInvalid = true
-                    extraFailedRaw = extra.failedRaw
-                } else if (extra.paths != StoragePrefs.getExtraFolders(this@SettingsActivity)) {
-                    StoragePrefs.setExtraFolders(this@SettingsActivity, extra.paths)
+            withContext(NonCancellable) {
+                // #2143: tunggu hasil pemilih folder yang masih resolving
+                // (#2056) sebelum snapshot — tanpa join, setText hasil
+                // pilih mendarat sesudah snapshot dan prefs berisi nilai lama.
+                for (job in extraFolderPickerJobs.toList()) job.join()
+                extraFolderPickerJobs.removeAll { it.isCompleted }
+                val mainRaw = findViewById<EditText>(R.id.input_storage_path).text?.toString()?.trim().orEmpty()
+                val extraRaws = folderInputValues(R.id.extra_folders_container)
+                val galleryRaws = folderInputValues(R.id.gallery_folders_container)
+                // #2142: reset penanda gagal path utama dari Simpan sebelumnya —
+                // retry menilai ulang; tanpa reset, sukses retry tetap terbaca
+                // gagal (dan penanda basi bisa menutupi sukses).
+                mainPathSaveFailed = false
+                applyStoragePathRaw(mainRaw)
+                val fullAccess = hasFullStorageAccess()
+                withContext(Dispatchers.IO) {
+                    val extra = normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess, rejectNewline = true)
+                    if (extra.paths == null) {
+                        extraInvalid = true
+                        extraFailedRaw = extra.failedRaw
+                    } else if (extra.paths != StoragePrefs.getExtraFolders(this@SettingsActivity)) {
+                        StoragePrefs.setExtraFolders(this@SettingsActivity, extra.paths)
+                    }
+                    val gallery = normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess, rejectNewline = true)
+                    if (gallery.paths == null) {
+                        galleryInvalid = true
+                        galleryFailedRaw = gallery.failedRaw
+                    } else if (gallery.paths != StoragePrefs.getGalleryFolders(this@SettingsActivity)) {
+                        StoragePrefs.setGalleryFolders(this@SettingsActivity, gallery.paths)
+                    }
                 }
-                val gallery = normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess, rejectNewline = true)
-                if (gallery.paths == null) {
-                    galleryInvalid = true
-                    galleryFailedRaw = gallery.failedRaw
-                } else if (gallery.paths != StoragePrefs.getGalleryFolders(this@SettingsActivity)) {
-                    StoragePrefs.setGalleryFolders(this@SettingsActivity, gallery.paths)
-                }
-            }
+            } // akhir withContext(NonCancellable) #2177
             if (isFinishing || isDestroyed) return
             if (extraInvalid || galleryInvalid) {
                 clearInvalidFolderRowErrors(R.id.extra_folders_container)
