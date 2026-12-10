@@ -820,11 +820,6 @@ def whitespace_result() -> Result:
     )
 
 
-def android_checks(gradle: str) -> list[Result]:
-    tasks = ["lintDebug", "testDebugUnitTest"]
-    return [run("android " + task, [gradle, task]) for task in tasks]
-
-
 def print_result(result: Result, index: int, total: int) -> None:
     marker = "OK" if result.ok else "GAGAL"
     elapsed = f"{result.seconds:.1f}s" if result.seconds >= 0.05 else ""
@@ -839,22 +834,20 @@ def main() -> int:
     parser.add_argument(
         "--pre-commit",
         action="store_true",
-        help="jalankan unit test juga bila Java dan Gradle wrapper tersedia",
-    )
-    parser.add_argument(
-        "--android",
-        action="store_true",
-        help="wajibkan lint dan unit test Android (butuh SDK)",
+        help="mode hook pre-commit: hanya guard cepat repo, tanpa lint/unit test Android (itu hanya di CI, Aturan No. 1)",
     )
     args = parser.parse_args()
+    # --pre-commit diterima demi kompatibilitas hook .githooks/pre-commit,
+    # tetapi TIDAK lagi mengubah perilaku (issue #2226): dulu ia memicu
+    # android_checks() bila java terinstal, sehingga hook yang diberkati
+    # diam-diam menjalankan ./gradlew lokal — yang dilarang Aturan No. 1
+    # tanpa kecuali. Flag --android beserta android_checks() sudah dihapus
+    # seluruhnya: skrip ini kini tak punya jalur apa pun ke ./gradlew, dan
+    # lint + unit test Android hanya berjalan di CI (verify.yml memanggil
+    # skrip ini polos; lint/test Gradle adalah langkah CI sendiri).
+    _ = args
 
     results = fast_checks()
-    gradle = str(ROOT / "gradlew")
-    include_android = args.android or (
-        args.pre_commit and os.name != "nt" and Path(gradle).is_file() and shutil.which("java")
-    )
-    if include_android:
-        results.extend(android_checks(gradle))
 
     for index, result in enumerate(results, start=1):
         print_result(result, index, len(results))
@@ -864,9 +857,8 @@ def main() -> int:
         names = ", ".join(result.name for result in failed)
         print(f"\nHASIL: GAGAL ({names})", flush=True)
         return 1
-    mode = "penuh" if include_android else "cepat"
     total_seconds = sum(result.seconds for result in results)
-    print(f"\nHASIL: SEMUA SEHAT ({mode}; {total_seconds:.1f}s)", flush=True)
+    print(f"\nHASIL: SEMUA SEHAT (cepat; {total_seconds:.1f}s)", flush=True)
     return 0
 
 

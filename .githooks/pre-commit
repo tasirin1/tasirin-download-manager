@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pre-commit hook opsional — aktifkan dengan:
 #   git config core.hooksPath .githooks
-# Satu pintu pemeriksaan cepat; unit test otomatis bila Java/Gradle tersedia.
+# Satu pintu pemeriksaan cepat; tanpa lint/unit test Android — itu hanya di CI (Aturan No. 1, issue #2226).
 set -u
 
 # Uji-diri pemasang (#296): membuktikan berkas ini SUNGGUHAN bisa

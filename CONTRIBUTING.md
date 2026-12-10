@@ -54,8 +54,8 @@ git config core.hooksPath .githooks
 ```
 
 Hook menjalankan `python3 scripts/check_repo.py --pre-commit`: struktur
-repository, remote web, smoke upload, README, audit keamanan, whitespace, dan
-unit test bila Java/Gradle tersedia.
+repository, remote web, smoke upload, README, audit keamanan, whitespace —
+tanpa lint/unit test Android (hanya di CI).
 
 ## PR Dependabot
 
@@ -92,9 +92,9 @@ python3 scripts/prepare_remote.py --check     # verifikasi sinkron remote web
 ```
 
 Lint + unit test Android tidak punya perintah lokal — keduanya hanya
-berjalan di CI (workflow Build APK). Jangan tambahkan `--android` ke
-`check_repo.py`: flag itu menjalankan `./gradlew` lokal, yang dilarang
-AGENTS.md Aturan No. 1 tanpa kecuali.
+berjalan di CI (workflow Build APK). Flag `--android` sudah dihapus dari
+`check_repo.py` (issue #2226): skrip itu tak lagi bisa menjalankan
+`./gradlew` lokal, yang dilarang AGENTS.md Aturan No. 1 tanpa kecuali.
 
 Kerentanan keamanan tidak boleh dibuat sebagai issue publik; ikuti
 [SECURITY.md](SECURITY.md).

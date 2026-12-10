@@ -21,7 +21,7 @@ cd "$(git rev-parse --show-toplevel)"
 # .githooks/pre-commit .githooks/pre-push`); perubahan pin tanpa
 # perubahan kait adalah sinyal untuk meninjau diff kait itu dulu.
 # Gagal verifikasi = pemasangan GAGAL sebelum core.hooksPath diubah.
-PIN_PRE_COMMIT="bb918a3d0e882aab400d2d4c4395be9422b3c37137fd1739e3308a9987227a79"
+PIN_PRE_COMMIT="0cb193a5967051b1b22d4cdad2e0be5927723f3cbe83534a793374e33410c626"
 PIN_PRE_PUSH="eb22271ef1755f43617e70f2a0431bbb1de4dbab1699c684173b1c153fcef85d"
 if command -v sha256sum >/dev/null 2>&1; then
     SHA256="sha256sum"

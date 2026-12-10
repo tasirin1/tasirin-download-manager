@@ -10,7 +10,7 @@
 > lalu workflow GitHub Actions yang mengerjakan semuanya.
 > Verifikasi lokal yang diizinkan hanya yang tanpa toolchain Android:
 > membaca kode, `grep`, `git diff`/`git log`, parse XML polos,
-> `python3 scripts/check_repo.py` (tanpa `--android`),
+> `python3 scripts/check_repo.py` (tak pernah menjalankan `./gradlew`),
 > `python3 tools/verifikasi-path.py`, dan `bash scripts/cek-cepat.sh`.
 > Pelanggaran aturan ini = pengerjaan dianggap gagal.
 > (Contek sistem tasirin-vaultwarden-host.)
@@ -58,7 +58,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── scripts/jacoco_summary.py         # Ringkasan coverage JaCoCo ke log + job summary (dipakai job build)
 ├── scripts/security_audit.py        # Audit statis bug/error/keamanan + self-test
 ├── scripts/upload_smoke_test.js      # Smoke test alur upload (stub DOM/XHR, tanpa dependensi)
-├── scripts/check_repo.py             # Satu pintu guard cepat repo (tanpa --android untuk AI)
+├── scripts/check_repo.py             # Satu pintu guard cepat repo (tak pernah menjalankan ./gradlew)
 ├── scripts/check_verification_keys.py # Gerbang kunci PGP verification-metadata.xml (daftar dikenal: gradle/verification-known-keys.txt, issue #1990)
 ├── scripts/cek-cepat.sh              # Cek cepat pra-push tanpa SDK (vektor 0.x, README, secret, remote)
 ├── tools/verifikasi-path.py          # Verifikasi path tanpa SDK (acuan yatim, manifest, import mati, hapusan)
@@ -250,7 +250,7 @@ kuat dan tanpa diskusi:
    **DILARANG meng-install Android SDK lokal** (sdkmanager, platform, build-tools)
    di mesin ini: ini memboroskan RAM/disk dan bukan alur resmi. Semua build,
    lint, dan unit test berjalan di CI. Bila butuh verifikasi cepat, gunakan
-   guard lintas-platform (`scripts/check_repo.py` tanpa `--android`,
+   guard lintas-platform (`scripts/check_repo.py`,
    `tools/verifikasi-path.py`, `scripts/cek-cepat.sh`), dan serahkan
    verifikasi compile penuh ke PR/CI. Dilarang menginstal apa pun yang berat
    di mesin lokal (emulator/system-image, NDK tambahan, dan sejenisnya) — jangan
@@ -346,8 +346,8 @@ kuat dan tanpa diskusi:
     dan `.gitignore`.
 17. **Hook lokal opsional (satu paket)** — pasang sekali per clone dengan
     `sh tools/pasang-hook.sh` (mengatur `core.hooksPath .githooks`):
-    pre-commit memanggil `scripts/check_repo.py --pre-commit` (unit test
-    otomatis hanya bila Java/Gradle tersedia) dan pre-push menjalankan
+    pre-commit memanggil `scripts/check_repo.py --pre-commit` (tanpa
+    lint/unit test Android — itu hanya di CI) dan pre-push menjalankan
     verifikasi-path + cek-cepat. Jangan menulis hook ke `.git/hooks`
     langsung — `core.hooksPath` membuat git mengabaikannya (issue #192).
     Hook tidak wajib; CI tetap penentu.
@@ -656,8 +656,8 @@ jangan digabung dengan PR fitur lain.
    (StateFlow tidak emit karena copy tidak berubah).
 6. **Tambah unit test bila memungkinkan** — terutama untuk logika murni
    (`ServerSecurity`, `DownloadItemCodec`).
-   Verifikasi lokal hanya `python3 scripts/check_repo.py` (tanpa
-   `--android`); lint + unit test Android hanya berjalan di CI.
+   Verifikasi lokal hanya `python3 scripts/check_repo.py` (tak pernah
+   menjalankan `./gradlew`); lint + unit test Android hanya berjalan di CI.
 7. **Jangan hapus unit test yang ada** — kalau test gagal karena kode berubah,
    fix test-nya, bukan hapus test-nya.
 
@@ -709,7 +709,8 @@ jangan digabung dengan PR fitur lain.
     Error wajib diperbaiki; warning ditinjau.
 21. **Unit test** — hanya di CI: push ke branch → PR → Build APK workflow
     (`lintDebug` + `testDebugUnitTest` berjalan di sana). Tidak ada perintah
-    lokal untuk unit test — `check_repo.py --android` dilarang Aturan No. 1.
+    lokal untuk unit test — `check_repo.py` tak punya jalur Android
+    (flag `--android` dihapus, issue #2226).
 22. **Setiap temuan audit dicatat sebagai issue dulu** — hasil audit (mode
     baca-saja) tidak langsung diperbaiki: tiap temuan yang lolos verifikasi
     dibuatkan satu issue GitHub (`gh issue create`, satu issue = satu temuan)
