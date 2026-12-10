@@ -80,9 +80,9 @@ class ServerSecurityTest {
         // menumpang di segmen path. Token contoh dirakit runtime
         // (awalan + repeat) supaya sumber tes tak memuat literal
         // token utuh yang memicu security_audit/gitleaks.
-        val googleKey = "AIza" + "A".repeat(35)
+        val googleKey = "AIza" + "A".repeat(35)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         val projKey = "sk-proj-" + "B".repeat(48)
-        val npmToken = "npm_" + "C".repeat(36)
+        val npmToken = "npm_" + "C".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         assertEquals(
             "https://api.example.com/dl?id=<redacted>",
             ServerSecurity.redactUrlForLog("https://api.example.com/dl?id=$googleKey")
@@ -120,11 +120,11 @@ class ServerSecurityTest {
         // plus ?sk=sk-proj-… yang lolos dari kedua sisi (nama `sk`
         // bukan kata kunci, nilai tak dikenal) — kini tertutup lewat
         // pola nilai, BUKAN lewat nama: ?sk= jinak tetap tampil.
-        val gitlabToken = "glpat-" + "D".repeat(20)
-        val webhookSecret = "whsec_" + "E".repeat(32)
-        val slackToken = "xoxe-" + "F".repeat(12)
-        val stripeLive = "sk_live_" + "H".repeat(24)
-        val stripeTest = "rk_test_" + "H".repeat(20)
+        val gitlabToken = "glpat-" + "D".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val webhookSecret = "whsec_" + "E".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val slackToken = "xoxe-" + "F".repeat(12)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val stripeLive = "sk_live_" + "H".repeat(24)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val stripeTest = "rk_test_" + "H".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         val projKey = "sk-proj-" + "B".repeat(48)
         assertEquals("?v=<redacted>", ServerSecurity.redactQueryForLog("?v=$gitlabToken"))
         assertEquals("?x=<redacted>", ServerSecurity.redactQueryForLog("?x=$webhookSecret"))
@@ -143,8 +143,8 @@ class ServerSecurityTest {
         // Issue #2086: token telanjang di teks bebas log (pesan
         // error/crash di luar URL) ikut tersamar di corong ekspor;
         // path absolut + IP klien tetap tampil seperti biasa.
-        val googleKey = "AIza" + "A".repeat(35)
-        val npmToken = "npm_" + "C".repeat(36)
+        val googleKey = "AIza" + "A".repeat(35)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val npmToken = "npm_" + "C".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
         assertEquals(
             "DOWNLOAD FAILED: https://api.example.com/dl?id=<redacted>",
             ServerSecurity.redactLogTextForExport(

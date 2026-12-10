@@ -188,10 +188,16 @@ RULES = [
     # `4+4+12`), dan bentuk ulang (`"B" * 36` — idiom yang
     # dipakai self-test ini sendiri agar lolos Push Protection,
     # kini ditekan eksplisit via audit-ignore di barisnya).
-    # Residu yang diakui: rakit lewat variabel (`a = "ghp_";
-    # x = a + b`) tak bisa ditutup regex tanpa menuduh tiap
-    # `+` atas pengenal; backstop-nya gitleaks. Bentuk ulang
-    # Kotlin (`"X".repeat(N)`) juga di luar lintasan ini.
+    # Bentuk ulang Kotlin/JS (`"X".repeat(N)`, issue #2102,
+    # residu #2073) dan rakit lewat variabel satu lompatan
+    # (`a = "ghp_"; x = a + "AAA…"` / `x = a + b` dengan `b`
+    # memegang literal >=10) kini ikut dinilai lintasan yang
+    # sama, dengan ambang 10 yang sama. Residu yang diakui:
+    # rakit lewat variabel yang nilainya tak terbaca dari
+    # literal (`x = a + suffix` — panjang `suffix` tak bisa
+    # diketahui statis) tetap buta; menuduh tiap `+` atas
+    # pengenal akan menuduh perakit string biasa. Backstop-nya
+    # gitleaks.
     Rule(
         "secret_split_literal",
         "error",
@@ -1528,6 +1534,299 @@ _SECRET_SPLIT_PREFIX_RE = re.compile(
 # (`\"` bukan penutup). Dipakai lintasan belah di bawah, bukan
 # aturan regex: regex tak bisa menjumlah panjang rantai.
 _LITERAL_RE = re.compile(r"""(["'])(?:\\.|(?!\1)[^\\\n])*\1""")
+# Bentuk ulang `.repeat(N)` (Kotlin/Java/JS, issue #2102, residu
+# #2073): `"X".repeat(36)` sama panjangnya dengan `"X" * 36`
+# (Python) — panjang efektif = panjang literal × N. Argumen
+# bernama Kotlin (`times = 36`) ikut dikenali; argumen variabel
+# (`.repeat(n)`) tak bisa dinilai dan hanya menyumbang panjang
+# literalnya, tetapi kurungnya tetap dilewati agar rantai
+# sesudahnya (`+ "AAA…"`) tetap dijumlah.
+_REPEAT_ANGKA_RE = re.compile(
+    r"[ \t]*\.[ \t]*repeat[ \t]*\([ \t]*(?:times[ \t]*=[ \t]*)?(\d+)[ \t]*\)"
+)
+_REPEAT_APA_SAJA_RE = re.compile(r"[ \t]*\.[ \t]*repeat[ \t]*\([^)\n]*\)")
+# Penugasan sederhana `nama = "literal"` (issue #2102, residu
+# #2073): Kotlin `val`/`var`, JS `const`/`let`, Java `final`/
+# `String`, atau Python tanpa kata kunci (sampai dua kata kunci
+# berurutan, mis. `final String`). Penugasan harus diawali awal
+# baris / `;` / `{` / `}` agar `obj.field = …` (atribut) dan
+# `a == "…"` (perbandingan) tak terbaca sebagai penugasan; `=`
+# tunggal (bukan `==`), bukan `+=`/`-=` (operator gabung, yang
+# huruf sebelum `=`-nya bukan spasi).
+_ASSIGN_RE = re.compile(
+    r"(?:^|[;{}\n])[ \t]*(?:(?:val|var|const|let|final|static|String)[ \t]+){0,2}"
+    r"([A-Za-z_][A-Za-z0-9_]*)[ \t]*=(?!=)",
+    re.MULTILINE,
+)
+# Satu pengenal (dipakai lintasan variabel, di bawah).
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _pengali_ulang(teks: str, pos: int) -> tuple[int, int]:
+    """Faktor pengali + posisi sesudah bentuk ulang yang mengikuti
+    literal yang berakhir di [pos] (`"X" * N` atau
+    `"X".repeat(N)`), atau (1, pos) bila tak ada bentuk ulang.
+
+    Perilaku lama dipertahankan: `*` tanpa angka (`"X" * n`)
+    mengembalikan posisi tepat sesudah literal (bukan sesudah
+    `*`), dan tanpa pengali posisi dibiarkan sesudah spasi/tab
+    yang sudah dilewati — persis seperti blok `* N` yang
+    digantikan fungsi ini di _jumlah_rantai.
+    """
+    awal = pos
+    while pos < len(teks) and teks[pos] in " \t":
+        pos += 1
+    if pos < len(teks) and teks[pos] == "*":
+        j = pos + 1
+        while j < len(teks) and teks[j] in " \t":
+            j += 1
+        angka = re.match(r"\d+", teks[j:])
+        if angka is not None:
+            digit = angka.group(0)
+            # Batas int Python atas literal digit raksasa.
+            faktor = int(digit) if len(digit) <= 6 else 1000000
+            return faktor, j + len(digit)
+        return 1, awal
+    angka = _REPEAT_ANGKA_RE.match(teks, pos)
+    if angka is not None:
+        digit = angka.group(1)
+        faktor = int(digit) if len(digit) <= 6 else 1000000
+        return faktor, angka.end()
+    lewati = _REPEAT_APA_SAJA_RE.match(teks, pos)
+    if lewati is not None:
+        return 1, lewati.end()
+    return 1, pos
+
+
+def _jumlah_rantai(
+    teks_utuh: str, teks_terblanko: str, pos: int, awal: int
+) -> tuple[int, int]:
+    """Jumlah panjang efektif rantai literal lanjutan mulai [pos]
+    (tepat sesudah literal pertama, atau sesudah pengali ulangnya).
+
+    Tiap lanjutan dipisah `+` opsional dan whitespace, termasuk
+    newline; panjangnya DIJUMLAH dengan ambang 10 yang sama
+    dengan aturan lama, kini atas total, bukan per literal.
+    Bentuk ulang (`"X" * N`, `"X".repeat(N)`) dikali lewat
+    _pengali_ulang; `"X" * n` / `.repeat(n)` berargumen variabel
+    hanya menyumbang panjang literalnya. Penjaga agar kode sah
+    tetap bersih (sama seperti lintasan #2073): lanjutan tanpa
+    `+` yang menyeberangi LEBIH dari satu newline bukan
+    kelanjutan (itu pernyataan lain); lanjutan tanpa `+` di
+    baris berikut yang ISINYA SENDIRI berawalan rahasia adalah
+    awal ekspresi sendiri, bukan sambungan; rantai dibatasi 20
+    literal / 2000 karakter; awal lanjutan wajib di kode (bukan
+    di dalam string/komentar). Mengembalikan (total, pos_akhir).
+    """
+    total = 0
+    jumlah = 0
+    while jumlah < 20 and pos - awal <= 2000:
+        jeda_awal = pos
+        while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+            pos += 1
+        punya_plus = False
+        if pos < len(teks_utuh) and teks_utuh[pos] == "+":
+            punya_plus = True
+            pos += 1
+            while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+                pos += 1
+        baris_baru = teks_utuh.count("\n", jeda_awal, pos)
+        if not punya_plus and baris_baru > 1:
+            break
+        lanjut = _LITERAL_RE.match(teks_utuh, pos)
+        if lanjut is None:
+            break
+        if teks_terblanko[lanjut.start()] == " " and teks_utuh[lanjut.start()] != " ":
+            break
+        isi_lanjut = lanjut.group(0)[1:-1]
+        # Lanjutan tanpa `+` di baris berikut yang isinya
+        # sendiri berawalan rahasia adalah awal ekspresi
+        # sendiri, bukan sambungan — jangan ditelan (lihat
+        # dok _temuan_split_literal). Sama baris atau sesudah
+        # `+`, penjaga ini tak berlaku: di sana sambungannya
+        # eksplisit.
+        if baris_baru >= 1 and not punya_plus:
+            awalan_lanjut = _SECRET_SPLIT_PREFIX_RE.search(isi_lanjut)
+            if awalan_lanjut is not None and awalan_lanjut.start() <= 16:
+                break
+        # Escape (`\"`, `\\`, ...) dihitung satu karakter isi.
+        panjang = len(re.sub(r"\\.", "X", isi_lanjut))
+        pos = lanjut.end()
+        # Bentuk ulang: `"X" * N` — spasi/tab saja sebelum `*`
+        # (bintang di baris berikut bukan pola ini); begitu pula
+        # `"X".repeat(N)` (issue #2102).
+        faktor, pos = _pengali_ulang(teks_utuh, pos)
+        panjang *= faktor
+        total += panjang
+        jumlah += 1
+        if total >= 10:
+            break
+    return total, pos
+
+
+def _tambah_temuan_split(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_utuh: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+    temuan: list[dict[str, object]],
+    awal: int,
+) -> None:
+    """Satu temuan secret_split_literal pada offset [awal] (baris
+    literal pertama / baris pemakaian variabel), dengan dedupe +
+    suppression yang sama untuk semua lintasan belah (temuan
+    dipetakan ke baris [awal]).
+    """
+    baris_ke = teks_utuh.count("\n", 0, awal) + 1
+    baris = lines[baris_ke - 1]
+    kolom = awal - (teks_utuh.rfind("\n", 0, awal) + 1)
+    kunci = (relative_path, baris_ke, rule.rule_id)
+    if kunci in seen:
+        return
+    if ignored_on_line(baris, rule.rule_id):
+        _catat_suppressed(relative_posix, baris_ke, rule, "audit-ignore", baris)
+        return
+    sebelumnya = lines[baris_ke - 2] if baris_ke > 1 else None
+    penanda_next = NEXT_IGNORE_RE.search(sebelumnya) if sebelumnya else None
+    if penanda_next and rule.rule_id in (
+        bagian.strip() for bagian in penanda_next.group(1).split(",")
+    ):
+        _catat_suppressed(relative_posix, baris_ke, rule, "audit-ignore-next", baris)
+        return
+    if (rule.rule_id, relative_posix) in ACCEPTED_RISKS:
+        _catat_suppressed(relative_posix, baris_ke, rule, "accepted-risk", baris)
+        return
+    seen.add(kunci)
+    kutipan = baris.strip()
+    if len(kutipan) > 180:
+        kutipan = kutipan[:177] + "..."
+    temuan.append(
+        {
+            "path": relative_posix,
+            "line": baris_ke,
+            "column": kolom + 1,
+            "rule_id": rule.rule_id,
+            "severity": rule.severity,
+            "title": rule.title,
+            "excerpt": kutipan,
+        }
+    )
+
+
+def _temuan_split_variabel(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_utuh: str,
+    teks_terblanko: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+) -> list[dict[str, object]]:
+    """Temuan secret_split_literal atas rakit lewat variabel
+    (issue #2102, residu #2073).
+
+    Satu lompatan, bukti literal saja: penugasan langsung
+    `nama = "literal"` dicatat (nama -> panjang efektif literal
+    yang dipegang, dan apakah literal itu berawalan rahasia),
+    lalu pemakaian `nama + X` dinilai — X harus menyumbang
+    >=10 karakter dari bukti yang terbaca: literal lanjutan
+    (termasuk rantai dan `"X".repeat(N)` / `"X" * N`), atau
+    variabel lain yang memegang literal >=10. Penugasan
+    TERAKHIR sebelum pemakaian yang berlaku (penugasan ulang
+    menimpa), dan penugasan harus mendahului pemakaian secara
+    tekstual. `nama + pengenal-tak-dikenal` (`a + suffix`)
+    SENGAJA tetap bersih: panjang pengenal itu tak bisa
+    diketahui statis, dan menuduh tiap `+` atas pengenal akan
+    menuduh perakit string biasa (`"npm_" + name` sudah
+    diputuskan bersih oleh aturan literal). Awal pemakaian
+    wajib di kode (bukan string/komentar), sama seperti
+    lintasan literal; suppression dan dedupe mengikuti
+    _tambah_temuan_split.
+    """
+    temuan: list[dict[str, object]] = []
+    # nama -> [(offset_penugasan, panjang_efektif, punya_awalan)]
+    tetapan: dict[str, list[tuple[int, int, bool]]] = {}
+    for tetapkan in _ASSIGN_RE.finditer(teks_utuh):
+        nama = tetapkan.group(1)
+        awal_nama = tetapkan.start(1)
+        if teks_terblanko[awal_nama] == " " and teks_utuh[awal_nama] != " ":
+            continue
+        pos = tetapkan.end()
+        while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+            pos += 1
+        literal = _LITERAL_RE.match(teks_utuh, pos)
+        if literal is None:
+            continue
+        if teks_terblanko[literal.start()] == " " and teks_utuh[literal.start()] != " ":
+            continue
+        isi = literal.group(0)[1:-1]
+        _faktor, pos = _pengali_ulang(teks_utuh, literal.end())
+        panjang = len(re.sub(r"\\.", "X", isi)) * _faktor
+        # Rantai lanjutan pada sisi kanan penugasan ikut dihitung
+        # (`b = "AAAA" + "AAAA"` memegang 8 karakter).
+        tambahan, _akhir = _jumlah_rantai(teks_utuh, teks_terblanko, pos, literal.start())
+        panjang += tambahan
+        awalan = _SECRET_SPLIT_PREFIX_RE.search(isi)
+        punya_awalan = awalan is not None and awalan.start() <= 16
+        tetapan.setdefault(nama, []).append((awal_nama, panjang, punya_awalan))
+    if not tetapan:
+        return temuan
+    for pakai in _IDENT_RE.finditer(teks_utuh):
+        nama = pakai.group(0)
+        riwayat = tetapan.get(nama)
+        if not riwayat:
+            continue
+        # Penugasan terakhir sebelum pemakaian yang berlaku.
+        terakhir = None
+        for tetapkan in riwayat:
+            if tetapkan[0] < pakai.start():
+                terakhir = tetapkan
+            else:
+                break
+        if terakhir is None or not terakhir[2]:
+            continue
+        if teks_terblanko[pakai.start()] == " " and teks_utuh[pakai.start()] != " ":
+            continue
+        pos = pakai.end()
+        while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+            pos += 1
+        if pos >= len(teks_utuh) or teks_utuh[pos] != "+":
+            continue
+        pos += 1
+        while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+            pos += 1
+        total = 0
+        var_lanjut = _IDENT_RE.match(teks_utuh, pos)
+        if var_lanjut is not None:
+            # Lanjutan variabel: panjang literal yang dipegangnya
+            # (penugasan terakhir sebelum titik ini).
+            for tetapkan in tetapan.get(var_lanjut.group(0), []):
+                if tetapkan[0] < pos:
+                    total = max(total, tetapkan[1])
+                else:
+                    break
+            pos += len(var_lanjut.group(0))
+            tambahan, _akhir = _jumlah_rantai(teks_utuh, teks_terblanko, pos, pakai.start())
+            total += tambahan
+        else:
+            lanjut = _LITERAL_RE.match(teks_utuh, pos)
+            if lanjut is None:
+                continue
+            if teks_terblanko[lanjut.start()] == " " and teks_utuh[lanjut.start()] != " ":
+                continue
+            isi_lanjut = lanjut.group(0)[1:-1]
+            _faktor, pos = _pengali_ulang(teks_utuh, lanjut.end())
+            total += len(re.sub(r"\\.", "X", isi_lanjut)) * _faktor
+            tambahan, _akhir = _jumlah_rantai(teks_utuh, teks_terblanko, pos, pakai.start())
+            total += tambahan
+        if total < 10:
+            continue
+        _tambah_temuan_split(
+            relative_path, relative_posix, lines, teks_utuh, rule, seen, temuan, pakai.start()
+        )
+    return temuan
 
 
 def _temuan_split_literal(
@@ -1554,27 +1853,32 @@ def _temuan_split_literal(
     (dipisah `+` opsional dan whitespace, termasuk newline) lalu
     panjang lanjutan DIJUMLAH — ambang 10 yang sama dengan aturan
     lama, kini atas total, bukan per literal. Bentuk ulang hanya
-    dihitung bila pengalinya angka desimal; `"X" * n` (variabel)
-    tak bisa dinilai dan hanya menyumbang panjang literalnya.
+    dihitung bila pengalinya angka desimal; `"X" * n` / `.repeat(n)`
+    (variabel) tak bisa dinilai dan hanya menyumbang panjang
+    literalnya. Bentuk ulang Kotlin/JS (`"X".repeat(N)`, issue
+    #2102) dihitung sama seperti `"X" * N`, termasuk sebagai
+    sufiks literal awalan sendiri (`"ghp_".repeat(1) + …`).
     Penjaga agar kode sah tetap bersih: lanjutan pendek yang
     totalnya <10 (`"ghp_" + "abc"`, `"ghp_" + "AAAAA" + "AAAA"`
-    = 9, `"B" * 5`) tetap bersih; lanjutan tanpa `+` yang
-    menyeberangi LEBIH dari satu newline bukan kelanjutan (itu
-    pernyataan lain); dan lanjutan tanpa `+` di baris berikut
-    yang ISINYA SENDIRI berawalan rahasia (`"ghp_" + "abc"`
-    diikuti baris `"TOKEN=ghp_" + ...`) bukan kelanjutan —
-    itu awal ekspresi sendiri, bukan sambungan (tanpa penjaga
-    ini, baris-baris fixture pendek yang berdampingan saling
-    menelan dan jadi positif palsu); rantai dibatasi 20 literal
-    / 2000 karakter; awal literal wajib di kode (bukan di dalam
-    string/komentar — dicek lewat teks_terblanko seperti
-    lintasan ProcessBuilder, jadi contoh di dalam string
-    mentah/komentar tetap bersih).
-    Rakit lewat variabel (`a = "ghp_"; x = a + b`) SENGAJA tak
-    ditutup: regex tak bisa mengikuti aliran nilai tanpa
-    menuduh tiap `+` atas pengenal — residu yang didokumentasikan
-    di komentar aturan. Suppression dan dedupe mengikuti lintasan
-    lain (temuan dipetakan ke baris literal pertama).
+    = 9, `"B" * 5`, `"A".repeat(5)`) tetap bersih; lanjutan
+    tanpa `+` yang menyeberangi LEBIH dari satu newline bukan
+    kelanjutan (itu pernyataan lain); dan lanjutan tanpa `+` di
+    baris berikut yang ISINYA SENDIRI berawalan rahasia
+    (`"ghp_" + "abc"` diikuti baris `"TOKEN=ghp_" + ...`) bukan
+    kelanjutan — itu awal ekspresi sendiri, bukan sambungan
+    (tanpa penjaga ini, baris-baris fixture pendek yang
+    berdampingan saling menelan dan jadi positif palsu); rantai
+    dibatasi 20 literal / 2000 karakter; awal literal wajib di
+    kode (bukan di dalam string/komentar — dicek lewat
+    teks_terblanko seperti lintasan ProcessBuilder, jadi contoh
+    di dalam string mentah/komentar tetap bersih).
+    Rakit lewat variabel satu lompatan ditutup lintasan kedua
+    (_temuan_split_variabel, issue #2102): `a = "ghp_"; x = a +
+    "AAA…"` dan `x = a + b` dengan `b` memegang literal >=10
+    ikut menembak; `x = a + suffix` (panjang `suffix` tak
+    terbaca) tetap residu — lihat dok fungsi itu. Suppression
+    dan dedupe mengikuti lintasan lain (temuan dipetakan ke
+    baris literal pertama / baris pemakaian variabel).
     """
     temuan: list[dict[str, object]] = []
     for cocok in _LITERAL_RE.finditer(teks_utuh):
@@ -1586,97 +1890,22 @@ def _temuan_split_literal(
         if awalan is None or awalan.start() > 16:
             continue
         pos = cocok.end()
-        total = 0
-        jumlah = 0
-        while jumlah < 20 and pos - awal <= 2000:
-            jeda_awal = pos
-            while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
-                pos += 1
-            punya_plus = False
-            if pos < len(teks_utuh) and teks_utuh[pos] == "+":
-                punya_plus = True
-                pos += 1
-                while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
-                    pos += 1
-            baris_baru = teks_utuh.count("\n", jeda_awal, pos)
-            if not punya_plus and baris_baru > 1:
-                break
-            lanjut = _LITERAL_RE.match(teks_utuh, pos)
-            if lanjut is None:
-                break
-            if teks_terblanko[lanjut.start()] == " " and teks_utuh[lanjut.start()] != " ":
-                break
-            isi_lanjut = lanjut.group(0)[1:-1]
-            # Lanjutan tanpa `+` di baris berikut yang isinya
-            # sendiri berawalan rahasia adalah awal ekspresi
-            # sendiri, bukan sambungan — jangan ditelan (lihat
-            # dok fungsi). Sama baris atau sesudah `+`, penjaga
-            # ini tak berlaku: di sana sambungannya eksplisit.
-            if baris_baru >= 1 and not punya_plus:
-                awalan_lanjut = _SECRET_SPLIT_PREFIX_RE.search(isi_lanjut)
-                if awalan_lanjut is not None and awalan_lanjut.start() <= 16:
-                    break
-            # Escape (`\"`, `\\`, ...) dihitung satu karakter isi.
-            panjang = len(re.sub(r"\\.", "X", isi_lanjut))
-            pos = lanjut.end()
-            # Bentuk ulang: `"X" * N` — spasi/tab saja sebelum `*`
-            # (bintang di baris berikut bukan pola ini).
-            simpan_pos = pos
-            while pos < len(teks_utuh) and teks_utuh[pos] in " \t":
-                pos += 1
-            if pos < len(teks_utuh) and teks_utuh[pos] == "*":
-                j = pos + 1
-                while j < len(teks_utuh) and teks_utuh[j] in " \t":
-                    j += 1
-                angka = re.match(r"\d+", teks_utuh[j:])
-                if angka is not None:
-                    digit = angka.group(0)
-                    # Batas int Python atas literal digit raksasa.
-                    faktor = int(digit) if len(digit) <= 6 else 1000000
-                    panjang *= faktor
-                    pos = j + len(digit)
-                else:
-                    pos = simpan_pos
-            total += panjang
-            jumlah += 1
-            if total >= 10:
-                break
+        # Sufiks ulang pada literal awalan sendiri
+        # (`"ghp_".repeat(1) + …`, issue #2102): bukan lanjutan,
+        # lewati agar rantai sesudahnya tetap dinilai.
+        _faktor_awal, pos = _pengali_ulang(teks_utuh, pos)
+        total, _pos_akhir = _jumlah_rantai(teks_utuh, teks_terblanko, pos, awal)
         if total < 10:
             continue
-        baris_ke = teks_utuh.count("\n", 0, awal) + 1
-        baris = lines[baris_ke - 1]
-        kolom = awal - (teks_utuh.rfind("\n", 0, awal) + 1)
-        kunci = (relative_path, baris_ke, rule.rule_id)
-        if kunci in seen:
-            continue
-        if ignored_on_line(baris, rule.rule_id):
-            _catat_suppressed(relative_posix, baris_ke, rule, "audit-ignore", baris)
-            continue
-        sebelumnya = lines[baris_ke - 2] if baris_ke > 1 else None
-        penanda_next = NEXT_IGNORE_RE.search(sebelumnya) if sebelumnya else None
-        if penanda_next and rule.rule_id in (
-            bagian.strip() for bagian in penanda_next.group(1).split(",")
-        ):
-            _catat_suppressed(relative_posix, baris_ke, rule, "audit-ignore-next", baris)
-            continue
-        if (rule.rule_id, relative_posix) in ACCEPTED_RISKS:
-            _catat_suppressed(relative_posix, baris_ke, rule, "accepted-risk", baris)
-            continue
-        seen.add(kunci)
-        kutipan = baris.strip()
-        if len(kutipan) > 180:
-            kutipan = kutipan[:177] + "..."
-        temuan.append(
-            {
-                "path": relative_posix,
-                "line": baris_ke,
-                "column": kolom + 1,
-                "rule_id": rule.rule_id,
-                "severity": rule.severity,
-                "title": rule.title,
-                "excerpt": kutipan,
-            }
+        _tambah_temuan_split(
+            relative_path, relative_posix, lines, teks_utuh, rule, seen, temuan, awal
         )
+    temuan.extend(
+        _temuan_split_variabel(
+            relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
+            rule, seen,
+        )
+    )
     return temuan
 
 
@@ -3333,12 +3562,19 @@ def run_self_test() -> int:
                 # 5 (5+15), 6 (4+4+12), 7-8 (`"X" * N`), dan 9
                 # (kontrol 10+10) wajib menembak di baris literal
                 # pertamanya; baris 10 (lanjutan 3), 11 (total 9,
-                # tepat di bawah ambang), 12 (`"B" * 5`), dan 14
-                # (rakit lewat variabel — residu yang diakui, regex
-                # tak bisa mengikuti aliran nilai) wajib bersih;
-                # baris 13 (`"AB" * 5` = 10, tepat di ambang) wajib
-                # menembak. Baris 9 membawa marker karena pola
-                # sebaris lama juga cocok pada baris sumber ini.
+                # tepat di bawah ambang), dan 12 (`"B" * 5`) wajib
+                # bersih; baris 13 (`"AB" * 5` = 10, tepat di
+                # ambang) wajib menembak. Baris 9 membawa marker
+                # karena pola sebaris lama juga cocok pada baris
+                # sumber ini. Rakit lewat variabel satu lompatan
+                # (issue #2102, residu #2073): baris 14 (`a`
+                # memegang `"ghp_"`, `b` memegang literal 20
+                # karakter, `x = a + b`) kini WAJIB menembak —
+                # bukan lagi residu; baris 16 (`c` memegang
+                # `"ghp_"`, lanjutan `.repeat(36)`) wajib
+                # menembak; baris 15 (`c + d`, `d` tak pernah
+                # dipegangi literal) dan 17 (lanjutan `"abc"`
+                # pendek) wajib bersih.
                 '"ghp_" +',
                 '    "AAAAAAAAAAAAAAAAAAAA"',
                 '"ghp_"',
@@ -3353,6 +3589,9 @@ def run_self_test() -> int:
                 '"ghp_" + "B" * 5',
                 '"ghp_" + "AB" * 5',
                 'a = "ghp_"; b = "AAAAAAAAAAAAAAAAAAAA"; x = a + b',
+                'c = "ghp_"; x = c + d',
+                'c = "ghp_"; x = c + "A".repeat(36)',
+                'c = "ghp_"; x = c + "abc"',
             ],
             "extra_split_wrap.kt": [
                 # Bentuk yang sama di Kotlin (issue #2073): baris
@@ -3361,7 +3600,18 @@ def run_self_test() -> int:
                 # semuanya wajib menembak di baris awalnya; baris
                 # 6 (`"abc"` pendek) wajib bersih. Baris 7 membawa
                 # marker karena pola sebaris lama juga cocok pada
-                # baris sumber ini.
+                # baris sumber ini. Bentuk ulang `.repeat(N)` dan
+                # rakit lewat variabel (issue #2102, residu #2073):
+                # baris 9 (`prefix` memegang `"ghp_"`, lanjutan
+                # literal 20 karakter), 10 (lanjutan
+                # `"A".repeat(36)`), 13 (`"ghp_" + "A".repeat(36)`
+                # — pemicu tersederhana issue), dan 15
+                # (`"AB".repeat(5)` = 10, tepat di ambang) wajib
+                # menembak; baris 8 (penugasan awalan saja), 11
+                # (`prefix + suffix`, `suffix` tak dikenal), 12
+                # (lanjutan `"abc"` pendek), dan 14
+                # (`"A".repeat(5)` = 5, di bawah ambang) wajib
+                # bersih.
                 'val a = "ghp_" +',
                 '    "AAAAAAAAAAAAAAAAAAAA"',
                 'val b = "ghp_"',
@@ -3369,6 +3619,14 @@ def run_self_test() -> int:
                 'val c = "ghp_" + "AAAAA" + "AAAAAAAAAAAAAAA"',
                 'val d = "ghp_" + "abc"',
                 'val e = "ghp_" + "AAAAAAAAAA"',  # audit-ignore: secret_split_literal
+                'val prefix = "ghp_"',
+                'val p = prefix + "AAAAAAAAAAAAAAAAAAAA"',
+                'val q = prefix + "A".repeat(36)',
+                'val r = prefix + suffix',
+                'val s = prefix + "abc"',
+                'val t = "ghp_" + "A".repeat(36)',
+                'val u = "ghp_" + "A".repeat(5)',
+                'val v = "ghp_" + "AB".repeat(5)',
             ],
             "extra.xml": [
                 '<application android:allowBackup="true">',
@@ -3795,21 +4053,26 @@ def run_self_test() -> int:
     # #2073, residu #2049): baris 1, 3, 5, 6, 7, 8, 9, 13
     # extra_split_wrap.txt wajib menembak secret_split_literal
     # di baris literal pertamanya; baris 10 (lanjutan 3), 11
-    # (total 9), 12 (`"B" * 5`), dan 14 (rakit lewat variabel)
-    # wajib bersih — asersi himpunan eksak mengunci keduanya
-    # sekaligus. Bentuk yang sama di Kotlin
+    # (total 9), dan 12 (`"B" * 5`) wajib bersih — asersi
+    # himpunan eksak mengunci keduanya sekaligus. Perluasan
+    # (issue #2102, residu #2073): baris 14 (rakit lewat
+    # variabel, `a + b` dengan `b` memegang literal 20 karakter)
+    # dan 16 (variabel + `"A".repeat(36)`) wajib ikut menembak;
+    # baris 15 (`c + d`, `d` tak dikenal) dan 17 (lanjutan
+    # `"abc"` pendek) wajib bersih. Bentuk yang sama di Kotlin
     # (extra_split_wrap.kt): baris 1, 3, 5, 7 wajib menembak,
-    # baris 6 wajib bersih.
+    # baris 6 wajib bersih; perluasan #2102: baris 9, 10, 13, 15
+    # wajib menembak, baris 8, 11, 12, 14 wajib bersih.
     split_wrap_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_wrap.txt"
-    } == {1, 3, 5, 6, 7, 8, 9, 13}
+    } == {1, 3, 5, 6, 7, 8, 9, 13, 14, 16}
     split_wrap_kt_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_wrap.kt"
-    } == {1, 3, 5, 7}
+    } == {1, 3, 5, 7, 9, 10, 13, 15}
     # Positif palsu eksekusi dinamis (issue #1980): baris 23-25
     # extra.py (substring eval, pemanggilan metode .exec) dan baris
     # 17 extra.kt (biner non-shell) TIDAK boleh menembak shell_true.
