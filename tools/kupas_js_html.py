@@ -124,15 +124,73 @@ _TARGET_GLOBAL_FMTDATE = r"(?:window|globalThis|self|this)"
 _KUNCI_FMTDATE_OBJEK = (
     r"\{(?:[^\}\n]*?,\s*)?['\"`]?fmtDate['\"`]?\s*(?::|,|\})"
 )
-_POLA_FMTDATE_SUBSKRIP_RE = re.compile(
-    _TARGET_GLOBAL_FMTDATE + r"\s*\[\s*['\"`]fmtDate['\"`]\s*\]\s*=(?!=)"
-    + r"|(?:Object|Reflect)\.defineProperty\s*\(\s*"
-    + _TARGET_GLOBAL_FMTDATE + r"\s*,\s*['\"`]fmtDate['\"`]"
-    + r"|Object\.assign\s*\(\s*" + _TARGET_GLOBAL_FMTDATE + r"\s*,\s*"
-    + _KUNCI_FMTDATE_OBJEK
-    + r"|Object\.defineProperties\s*\(\s*" + _TARGET_GLOBAL_FMTDATE + r"\s*,\s*"
-    + _KUNCI_FMTDATE_OBJEK
+def _pola_fmtdate_subskrip(target: str) -> "re.Pattern":
+    """Pola subskrip/defineProperty/assign fmtDate atas [target]
+    (alternasi nama sasaran global, issue #2153/#2187/#2218)."""
+    return re.compile(
+        target + r"\s*\[\s*['\"`]fmtDate['\"`]\s*\]\s*=(?!=)"
+        + r"|(?:Object|Reflect)\.defineProperty\s*\(\s*"
+        + target + r"\s*,\s*['\"`]fmtDate['\"`]"
+        + r"|Object\.assign\s*\(\s*" + target + r"\s*,\s*"
+        + _KUNCI_FMTDATE_OBJEK
+        + r"|Object\.defineProperties\s*\(\s*" + target + r"\s*,\s*"
+        + _KUNCI_FMTDATE_OBJEK
+    )
+
+
+_POLA_FMTDATE_SUBSKRIP_RE = _pola_fmtdate_subskrip(_TARGET_GLOBAL_FMTDATE)
+# Ikatan alias objek global (issue #2218): `const target = window`
+# mengikat nama lain atas sasaran global yang sama — definisi
+# `Object.assign(target, {fmtDate: ...})` sama berbahayanya dengan
+# `Object.assign(window, ...)` tetapi pola subskrip di atas hanya
+# mengenal nama global literal. Pola ini memindai kupasan (jadi
+# ikatan di dalam string/komentar tak terhitung): batas pernyataan
+# (`^`/`;`/`{`/`}`/baris baru) + deklarasi opsional + nama +
+# `=` tunggal + target opsional. Target bukan pengenal, atau
+# diikuti `.`/`[`/`(` (mis. `t = window.foo`, `t = {}`, `t = f()`)
+# bukan alias — dinilai di _alias_target_global.
+_ALIAS_GLOBAL_BIND_RE = re.compile(
+    r"(?:^|[;{}\n])[ \t]*(?:(?:const|let|var)[ \t]+)?"
+    r"([A-Za-z_$][\w$]*)[ \t]*=(?!=)(?!>)[ \t]*"
+    r"([A-Za-z_$][\w$]*)?",
+    re.MULTILINE,
 )
+_GLOBAL_ASLI = frozenset({"window", "globalThis", "self", "this"})
+
+
+def _alias_target_global(teks_kupas: str) -> set[str]:
+    """Himpunan nama alias objek global di [teks_kupas] (issue
+    #2218): nama yang ikatan TERAKHIRnya menunjuk global asli atau
+    alias lain (fixpoint menutup rantai `const a = window;
+    const b = a;`); nama yang terakhir diikat ulang ke non-global
+    (`t = {};`) dikeluarkan."""
+    ikatan: dict[str, str | None] = {}
+    for cocok in _ALIAS_GLOBAL_BIND_RE.finditer(teks_kupas):
+        nama = cocok.group(1)
+        target = cocok.group(2)
+        if target is None:
+            ikatan[nama] = None
+            continue
+        sesudah = cocok.end(2)
+        while sesudah < len(teks_kupas) and teks_kupas[sesudah] in " \t\r\n":
+            sesudah += 1
+        if sesudah < len(teks_kupas) and teks_kupas[sesudah] in ".[(":
+            ikatan[nama] = None
+            continue
+        ikatan[nama] = target
+    alias: set[str] = set()
+    berubah = True
+    while berubah:
+        berubah = False
+        for nama, target in ikatan.items():
+            if nama in alias:
+                continue
+            if target is not None and (
+                target in _GLOBAL_ASLI or target in alias
+            ):
+                alias.add(nama)
+                berubah = True
+    return alias
 
 
 def _kupas_js(teks, i, n, keluar, tutup=None):
@@ -561,11 +619,25 @@ def hitung_definisi_fmt_date(teks):
     dari teks mentah dengan penjaga posisi-di-kode atas kupasan
     (lihat _POLA_FMTDATE_SUBSKRIP_RE): kupasan mempertahankan
     posisi 1:1, jadi awal kandidat yang jatuh di string/komentar
-    sudah berupa spasi dan dilewati."""
+    sudah berupa spasi dan dilewati. Alias objek global (issue
+    #2218): pola subskrip dibangun dinamis per pemanggilan dengan
+    alternasi sasaran yang diperluas nama alias dari kupasan
+    (`const target = window` → `Object.assign(target, {fmtDate})`
+    ikut terhitung); tanpa alias, pola statis yang sama dipakai."""
     kupas = kupas_js_html(teks)
     bersih = _normalkan_escape_unicode(kupas)
     jumlah = len(re.findall(POLA_DEFINISI_FMTDATE, bersih))
-    for cocok in _POLA_FMTDATE_SUBSKRIP_RE.finditer(teks):
+    alias = _alias_target_global(kupas)
+    if alias:
+        target = (
+            r"(?:window|globalThis|self|this|"
+            + "|".join(re.escape(a) for a in sorted(alias))
+            + ")"
+        )
+        pola = _pola_fmtdate_subskrip(target)
+    else:
+        pola = _POLA_FMTDATE_SUBSKRIP_RE
+    for cocok in pola.finditer(teks):
         awal = cocok.start()
         if awal < len(kupas) and kupas[awal] != " ":
             jumlah += 1
@@ -754,6 +826,36 @@ KASUS_SELF_TEST = (
     ("defineProperty di dalam string tetap dikupas (issue #2153)",
      "<script>\nfunction fmtDate(ms) { return ms; }\n"
      "const s = 'Object.defineProperty(window, \"fmtDate\", {})';\n"
+     "</script>\n", 1),
+    # Alias objek global (issue #2218): definisi lewat alias dulu
+    # buta total (function + salah satunya tetap hitung 1).
+    ("Object.assign via alias saja (issue #2218)",
+     "<script>\nconst target = window;\n"
+     "Object.assign(target, {fmtDate: ms => ms});\n</script>\n", 1),
+    ("kurung via alias saja (issue #2218)",
+     "<script>\nconst t = window; t[\"fmtDate\"] = ms => ms;\n</script>\n", 1),
+    ("defineProperty via alias saja (issue #2218)",
+     "<script>\nconst t = globalThis;\n"
+     "Object.defineProperty(t, \"fmtDate\", {value: ms => ms});\n"
+     "</script>\n", 1),
+    ("alias berantai saja (issue #2218)",
+     "<script>\nconst a = window; const b = a;\n"
+     "Object.assign(b, {fmtDate: ms => ms});\n</script>\n", 1),
+    ("alias ditimpa bukan definisi (issue #2218)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "const t = window; t = {}; Object.assign(t, {fmtDate: 1});\n"
+     "</script>\n", 1),
+    ("alias di dalam string bukan definisi (issue #2218)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "const s = 'const t = window; Object.assign(t, {fmtDate: 1})';\n"
+     "</script>\n", 1),
+    ("dua definisi: function + assign via alias (issue #2218)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "const t = window; Object.assign(t, {fmtDate: ms => ms});\n"
+     "</script>\n", 2),
+    ("alias anggota window.foo bukan definisi (issue #2218)",
+     "<script>\nfunction fmtDate(ms) { return ms; }\n"
+     "const t = window.foo; Object.assign(t, {fmtDate: 1});\n"
      "</script>\n", 1),
 )
 
