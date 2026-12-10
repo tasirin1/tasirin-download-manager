@@ -26,6 +26,7 @@ import argparse
 import codecs
 import json
 import re
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -4164,6 +4165,20 @@ def run_self_test() -> int:
         print(json.dumps(findings, indent=2))
         print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}")
         return 1
+    # Kontrak --json (issue #2098): stdout mode --json wajib JSON
+    # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
+    # OK) yang bocor ke stdout merusaknya. Dijalankan sebagai proses
+    # anak agar jalur main() yang sebenarnya yang diuji, bukan tiruan.
+    json_probe = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--json"],
+        capture_output=True, text=True, timeout=300,
+    )
+    try:
+        json.loads(json_probe.stdout)
+    except json.JSONDecodeError as exc:
+        print(f"SELF TEST GAGAL: stdout --json bukan JSON valid ({exc}); "
+              f"stderr={json_probe.stderr.strip()[:200]}", file=sys.stderr)
+        return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
 
@@ -4194,7 +4209,11 @@ def main() -> int:
     if args.strict and warnings:
         print(f"AUDIT GAGAL (--strict): {warnings} warning harus ditinjau/diperbaiki.", file=sys.stderr)
         return 1
-    print("AUDIT OK: tidak ada temuan ber-level error.")
+    # Status akhir selalu ke stderr (issue #2098): baris ini dulu
+    # tercetak ke stdout sehingga menempel sesudah JSON dan merusak
+    # kontrak "laporan machine-readable" --json (Extra data saat
+    # json.loads). Konsisten dengan kedua baris AUDIT GAGAL di atas.
+    print("AUDIT OK: tidak ada temuan ber-level error.", file=sys.stderr)
     return 0
 
 
