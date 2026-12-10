@@ -181,6 +181,30 @@ class SettingsActivity : AppCompatActivity() {
     // keluar yang mengosongkan slot di atas.
     private var volumeChooserInFlight = false
 
+    // Generasi Simpan (issue #2117, residu #2087): naik satu tiap kali
+    // satu Simpan selesai dengan sukses (di wireSave, sesudah
+    // saveSettings). Permintaan pilih Extra folder yang dimulai pada
+    // generasi lama lalu mendarat sesudah Simpan itu selesai adalah
+    // basi — hasilnya ditolak, bukan tampil seolah tersimpan. Hanya
+    // disentuh dari main thread (ketuk Pilih, coroutine pemilih, dan
+    // Simpan sama-sama jalan di main).
+    private var settingsSaveEpoch = 0
+
+    // Generasi saat permintaan pilih Extra folder dimulai (issue
+    // #2117): dicatat saat ketuk Pilih, dicek sesudah tiap hop
+    // (pemuatan volume di showVolumeChooser, hasil SAF di
+    // onExtraFolderPicked saat kembali + tepat sebelum setText).
+    // Sengaja TIDAK disimpan di onSaveInstanceState seperti
+    // volumeChooserInFlight: bila proses mati saat pemilih terbuka,
+    // pemilihnya sudah tak ada dan generasi keduanya kembali 0.
+    private var pendingExtraFolderEpoch = 0
+
+    // Coroutine pemilih volume yang sedang berjalan (issue #2117):
+    // Simpan membatalkannya saat ditekan, supaya dialog volume tak
+    // muncul sesudah Simpan selesai. Job yang sudah selesai (dialog
+    // sudah tampil) tak disentuh — isActive-nya false.
+    private var volumeChooserJob: Job? = null
+
     // Job resolusi hasil pemilih folder Extra yang masih berjalan
     // (issue #2056, residu #2041): satu job per hasil pilih yang
     // kembali — tombol Pilih baris LAIN tetap aktif selama hop IO
@@ -1747,6 +1771,10 @@ class SettingsActivity : AppCompatActivity() {
             // keduanya menumpuk di atas dialog pertama.)
             if (volumeChooserInFlight) return@setOnClickListener
             volumeChooserInFlight = true
+            // Issue #2117: catat generasi Simpan saat permintaan
+            // pilih ini dimulai — hasil yang mendarat sesudah satu
+            // Simpan tuntas ditolak gerbang generasi.
+            pendingExtraFolderEpoch = settingsSaveEpoch
             pendingExtraFolderInput = input
             showVolumeChooser()
         }
@@ -1838,27 +1866,34 @@ class SettingsActivity : AppCompatActivity() {
      * di akar volume itu. Tanpa volume terpasang, picker tak dibuka.
      */
     private fun showVolumeChooser() {
-        lifecycleScope.launch {
+        volumeChooserJob = lifecycleScope.launch {
             val volumes = withContext(Dispatchers.IO) { listMountedVolumes() }
             // Penjaga seumur activity (pola #300, issue #1868): daftar
             // volume dimuat di IO — pengguna bisa menekan Back di tengah
             // jalan, dan show() pada activity yang sedang finishing
             // melempar BadTokenException.
             if (isFinishing || isDestroyed) return@launch
-            // Issue #2087 (residu #2056): Simpan bisa ditekan selama
-            // pemuatan volume di IO — tombol Simpan masih aktif sampai
-            // wireSave membekukan baris. Bila dialog tetap ditampilkan,
-            // pilihan volume + folder mendarat sesudah snapshot folder
-            // Simpan dibaca, jadi folder itu hilang diam-diam padahal
-            // toast berkata tersimpan. Tahan dialog selama Simpan
-            // berjalan: pengguna mengetuk Pilih lagi sesudah Simpan
-            // selesai. Cek di sini (main, sesudah hop IO, tepat sebelum
-            // show()) sudah menutup celah — tak ada suspensi di antara
+            // Issue #2087 (residu #2056) + #2117: Simpan bisa ditekan
+            // selama pemuatan volume di IO — tombol Simpan masih aktif
+            // sampai wireSave membekukan baris. Bila dialog tetap
+            // ditampilkan, pilihan volume + folder mendarat sesudah
+            // snapshot folder Simpan dibaca, jadi folder itu hilang
+            // diam-diam padahal toast berkata tersimpan.
+            // Cek savingSettings di sini HANYA menahan hop yang
+            // selesai SELAMA Simpan berjalan. Klaim lama bahwa cek ini
+            // menutup celah sepenuhnya salah untuk hop yang selesai
+            // SESUDAH Simpan tuntas: savingSettings sudah false lagi,
+            // dialog tetap tampil dan hasil pilih mendarat tak
+            // tersimpan. Kasus itu ditutup dua lapis: wireSave
+            // membatalkan coroutine ini saat Simpan ditekan, dan
+            // gerbang generasi di bawah menolak hop yang selesai
+            // sesudah satu Simpan tuntas. Tak ada suspensi di antara
             // cek dan show(), jadi Simpan tak bisa menyela di tengahnya.
-            if (savingSettings) {
+            if (savingSettings || pendingExtraFolderEpoch != settingsSaveEpoch) {
                 Toast.makeText(
                     this@SettingsActivity,
-                    R.string.storage_picker_saving,
+                    if (savingSettings) R.string.storage_picker_saving
+                    else R.string.storage_pick_after_save,
                     Toast.LENGTH_LONG
                 ).show()
                 pendingExtraFolderInput = null
@@ -2000,6 +2035,19 @@ class SettingsActivity : AppCompatActivity() {
         pendingExtraFolderInput = null
         volumeChooserInFlight = false
         if (uri == null || input == null) return
+        // Issue #2117: tolak hasil pilih yang mendarat sesudah satu
+        // Simpan selesai — permintaan pilih ini dimulai sebelum
+        // Simpan itu. Tak terjangkau lewat alur UI saat ini (Simpan
+        // tak bisa ditekan selama pemilih SAF terbuka, dan Simpan
+        // yang ditekan selama hop IO di bawah ditunggu join #2056
+        // sehingga hasil masih mendarat sebelum snapshot) — gerbang
+        // ini pengaman pendaratannya, supaya hasil pilih basi tak
+        // pernah diam-diam tampil sebagai tersimpan bila suatu jalur
+        // kelak membiarkan permintaan pilih merentang satu Simpan.
+        if (pendingExtraFolderEpoch != settingsSaveEpoch) {
+            Toast.makeText(this, R.string.storage_pick_after_save, Toast.LENGTH_LONG).show()
+            return
+        }
         val treeId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
         val path = treeId?.let { VolumePaths.treeDocumentIdToPath(it) }
         val fullAccess = hasFullStorageAccess()
@@ -2143,6 +2191,18 @@ class SettingsActivity : AppCompatActivity() {
                 Toast.makeText(this@SettingsActivity, R.string.storage_pick_row_gone, Toast.LENGTH_LONG).show()
                 return@launch
             }
+            // Issue #2117: tolak hasil basi tepat sebelum mendarat —
+            // Simpan yang selesai sesudah permintaan pilih dimulai
+            // membuat setText tampil seolah tersimpan padahal tak
+            // masuk prefs. Tak terjangkau lewat alur UI saat ini:
+            // Simpan yang ditekan selama hop IO ini ditunggu join
+            // #2056, jadi generasi belum naik saat cek ini jalan —
+            // gerbang ini pengaman pendaratannya bila wiring join itu
+            // berubah.
+            if (pendingExtraFolderEpoch != settingsSaveEpoch) {
+                Toast.makeText(this@SettingsActivity, R.string.storage_pick_after_save, Toast.LENGTH_LONG).show()
+                return@launch
+            }
             input.setText(resolved.path)
             input.setSelection(resolved.path.length)
         }
@@ -2175,6 +2235,26 @@ class SettingsActivity : AppCompatActivity() {
     private fun wireSave() {
         binding.btnSave.setOnClickListener {
             if (savingSettings) return@setOnClickListener
+            // Issue #2117 (residu #2087): batalkan pemuatan volume
+            // yang masih berjalan — bila dibiarkan, hop IO selesai
+            // sesudah Simpan dan dialog volume muncul sesudah toast
+            // tersimpan, lalu hasil pilihnya mendarat tak tersimpan.
+            // Coroutine yang dibatalkan tak menjalankan pembersihan
+            // jalannya sendiri, jadi slot + flag dikosongkan di sini,
+            // sinkron di main, beserta toast yang sama dengan gerbang
+            // #2087. Job yang sudah selesai (dialog sudah tampil)
+            // tak disentuh: isActive-nya false.
+            if (volumeChooserJob?.isActive == true) {
+                volumeChooserJob?.cancel()
+                volumeChooserJob = null
+                pendingExtraFolderInput = null
+                volumeChooserInFlight = false
+                Toast.makeText(
+                    this@SettingsActivity,
+                    R.string.storage_picker_saving,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             savingSettings = true
             binding.btnSave.isEnabled = false
             // Baris folder + kolom path utama dibekukan selama Simpan
@@ -2202,8 +2282,8 @@ class SettingsActivity : AppCompatActivity() {
                     // mulai selama Simpan (baris sudah dibekukan di atas
                     // + savingSettings menahan ketuk Simpan kedua; dan
                     // pemilih yang sudah telanjur memuat volume di IO
-                    // saat Simpan ditekan ditahan gerbang #2087 di
-                    // showVolumeChooser, jadi dialognya tak muncul di
+                    // saat Simpan ditekan sudah dibatalkan di atas
+                    // (issue #2117), jadi dialognya tak muncul di
                     // tengah Simpan), jadi daftar job di sini sudah
                     // lengkap dan join tak menunggu job yang belum ada.
                     // Menunggu di sini
@@ -2233,6 +2313,20 @@ class SettingsActivity : AppCompatActivity() {
                             binding.inputPin.text?.toString()?.trim().orEmpty()
                         )
                     }
+                    // Issue #2117: naikkan generasi Simpan — permintaan
+                    // pilih yang dimulai sebelum titik ini dan mendarat
+                    // sesudahnya adalah basi dan ditolak gerbang
+                    // generasi (showVolumeChooser / onExtraFolderPicked).
+                    // Dinaikkan saat Simpan SELESAI dengan sukses,
+                    // bukan saat ditekan dan bukan di finally: hasil
+                    // pilih yang kembali selama Simpan berjalan masih
+                    // ditunggu join #2056 dan mendarat sebelum snapshot,
+                    // jadi ia sah dan tak boleh ditolak; Simpan yang
+                    // batal (Back selama menunggu join) atau gagal pun
+                    // tak menaikkan generasi, supaya hasil pilih yang
+                    // lalu mendarat tetap diterima dan cukup disimpan
+                    // ulang oleh Simpan berikutnya.
+                    settingsSaveEpoch++
                 } finally {
                     savingSettings = false
                     binding.btnSave.isEnabled = true
