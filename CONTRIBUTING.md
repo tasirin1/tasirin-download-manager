@@ -13,9 +13,13 @@ rapi, APK kecil, dan rilis selalu hijau. **Untuk AI yang mengelola repo: baca
    `gh run view` (bukan `gh run watch`, bukan polling status).
 2. **Satu PR, satu tujuan.** PR besar yang mencampur banyak hal sulit
    di-review dan sulit di-rollback.
-3. **Wajib update `CHANGELOG.md`** pada commit/PR yang menyentuh kode aplikasi
-   (`app/src/main`, `remote.src.html`, `app/build.gradle.kts`, `scripts/`) —
-   dijamin otomatis oleh CI (guard CHANGELOG).
+3. **Wajib update `CHANGELOG.md`** pada commit/PR yang menyentuh kode —
+   dijamin otomatis oleh CI (guard CHANGELOG, `scripts/check_changelog.py`
+   sebagai sumber kebenaran). Cakupannya: awalan `app/src/main/`,
+   `app/src/test/`, `app/src/androidTest/`, `scripts/`, `tools/`, `gradle/`,
+   `.github/`, `.githooks/`, `docs/`, serta berkas `remote.src.html`,
+   `app/build.gradle.kts`, `build.gradle.kts`, `settings.gradle.kts`,
+   `gradle.properties`, dan `app/proguard-rules.pro`.
 4. **Jangan build lokal — untuk apa pun.** Rilis resmi hanya lewat GitHub
    Actions (workflow `Build APK`), dan build/test/lint lokal dilarang keras
    (AGENTS.md Aturan No. 1: `./gradlew` perintah apa pun, tanpa kecuali).
