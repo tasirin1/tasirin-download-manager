@@ -2993,6 +2993,55 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isDanglingSymlinkPath_tautanPutusDibedakanDariNamaBelumAda() {
+        // Issue #2210: canonicalFile JVM mengembalikan path tautan
+        // itu sendiri untuk symlink putus, jadi vonis kanonik atasnya
+        // butuh penjaga eksistensi eksplisit — penjaga ini (murni
+        // java.io: tautan putus muncul di daftar induknya, nama yang
+        // belum ada tidak).
+        val rootDir = root()
+        val biasa = File(rootDir, "biasa.txt").apply { writeText("x") }
+        assertFalse(ServerSecurity.isDanglingSymlinkPath(biasa.absolutePath))
+        // Nama yang memang belum ada: bukan tautan putus.
+        assertFalse(ServerSecurity.isDanglingSymlinkPath(File(rootDir, "belum-ada").absolutePath))
+        assertFalse(
+            ServerSecurity.isDanglingSymlinkPath(File(rootDir, "belum-ada/sub").absolutePath)
+        )
+        // Symlink ke target yang ada: bukan putus (berkas maupun dir).
+        java.nio.file.Files.createSymbolicLink(
+            File(rootDir, "link-hidup").toPath(), biasa.toPath()
+        )
+        assertFalse(ServerSecurity.isDanglingSymlinkPath(File(rootDir, "link-hidup").absolutePath))
+        val sub = File(rootDir, "sub").apply { mkdirs() }
+        java.nio.file.Files.createSymbolicLink(
+            File(rootDir, "link-dir").toPath(), sub.toPath()
+        )
+        assertFalse(ServerSecurity.isDanglingSymlinkPath(File(rootDir, "link-dir").absolutePath))
+        // Symlink putus (target tak ada): putus — ke berkas maupun
+        // ke direktori.
+        java.nio.file.Files.createSymbolicLink(
+            File(rootDir, "link-putus").toPath(),
+            File(rootDir, "tak-ada.txt").toPath()
+        )
+        assertTrue(ServerSecurity.isDanglingSymlinkPath(File(rootDir, "link-putus").absolutePath))
+        java.nio.file.Files.createSymbolicLink(
+            File(rootDir, "link-putus-dir").toPath(),
+            File(rootDir, "tak-ada-dir").toPath()
+        )
+        assertTrue(
+            ServerSecurity.isDanglingSymlinkPath(File(rootDir, "link-putus-dir").absolutePath)
+        )
+        // Tautan putus di TENGAH jalan: komponen akhirnya pun putus.
+        assertTrue(
+            ServerSecurity.isDanglingSymlinkPath(
+                File(rootDir, "link-putus-dir/sub").absolutePath
+            )
+        )
+        // Path relatif: bukan vonis penjaga ini.
+        assertFalse(ServerSecurity.isDanglingSymlinkPath("relatif/link-putus"))
+    }
+
+    @Test
     fun hasEscapingSymlink_symlinkDirektoriKeLuarRoot() {
         val rootDir = root()
         File(rootDir, "sub").mkdirs()

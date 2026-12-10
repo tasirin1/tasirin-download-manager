@@ -642,6 +642,12 @@ class SettingsActivity : AppCompatActivity() {
             var galleryInvalid = false
             var extraFailedRaw: String? = null
             var galleryFailedRaw: String? = null
+            // #2210: kanonik + bendera putus baris gagal — diteruskan
+            // ke planFolderSaveFeedback supaya penilaiannya kanonik.
+            var extraFailedCanonical: String? = null
+            var galleryFailedCanonical: String? = null
+            var extraFailedIsDanglingSymlink = false
+            var galleryFailedIsDanglingSymlink = false
             withContext(NonCancellable) {
                 // #2143: tunggu hasil pemilih folder yang masih resolving
                 // (#2056) sebelum snapshot — tanpa join, setText hasil
@@ -662,6 +668,8 @@ class SettingsActivity : AppCompatActivity() {
                     if (extra.paths == null) {
                         extraInvalid = true
                         extraFailedRaw = extra.failedRaw
+                        extraFailedCanonical = extra.failedCanonical
+                        extraFailedIsDanglingSymlink = extra.failedIsDanglingSymlink
                     } else if (extra.paths != StoragePrefs.getExtraFolders(this@SettingsActivity)) {
                         StoragePrefs.setExtraFolders(this@SettingsActivity, extra.paths)
                     }
@@ -669,6 +677,8 @@ class SettingsActivity : AppCompatActivity() {
                     if (gallery.paths == null) {
                         galleryInvalid = true
                         galleryFailedRaw = gallery.failedRaw
+                        galleryFailedCanonical = gallery.failedCanonical
+                        galleryFailedIsDanglingSymlink = gallery.failedIsDanglingSymlink
                     } else if (gallery.paths != StoragePrefs.getGalleryFolders(this@SettingsActivity)) {
                         StoragePrefs.setGalleryFolders(this@SettingsActivity, gallery.paths)
                     }
@@ -678,8 +688,11 @@ class SettingsActivity : AppCompatActivity() {
             if (extraInvalid || galleryInvalid) {
                 clearInvalidFolderRowErrors(R.id.extra_folders_container)
                 clearInvalidFolderRowErrors(R.id.gallery_folders_container)
+                // #2210: penilaian soal-izin atas path kanonik.
                 val feedback = VolumePaths.planFolderSaveFeedback(
-                    extraFailedRaw, galleryFailedRaw, Permissions.needsAllFilesAccess(this)
+                    extraFailedRaw, galleryFailedRaw, Permissions.needsAllFilesAccess(this),
+                    extraFailedCanonical, galleryFailedCanonical,
+                    extraFailedIsDanglingSymlink, galleryFailedIsDanglingSymlink
                 )
                 feedback.extraRowToMark?.let {
                     markInvalidFolderRow(R.id.extra_folders_container, it)
@@ -1108,7 +1121,14 @@ class SettingsActivity : AppCompatActivity() {
     private data class FolderPathsResult(
         val paths: List<String>?,
         val failedRaw: String?,
-        val notWritableRaw: String? = null
+        val notWritableRaw: String? = null,
+        // #2210: kanonik baris yang gagal (dihitung fase 1) + apakah
+        // baris itu tautan putus — dipakai planFolderSaveFeedback dan
+        // tawaran izin path utama supaya penilaiannya kanonik, bukan
+        // leksikal. null = kanonik tak diketahui (canonicalPath
+        // melempar); pemanggil jatuh ke leksikal (#1849).
+        val failedCanonical: String? = null,
+        val failedIsDanglingSymlink: Boolean = false
     )
 
     /** Normalisasi daftar path folder: canonicalPath + cek direktori
@@ -1164,13 +1184,31 @@ class SettingsActivity : AppCompatActivity() {
                 return FolderPathsResult(null, path)
             }
             val normalized = runCatching { java.io.File(path).canonicalPath }.getOrNull()
-            if (normalized.isNullOrEmpty()) return FolderPathsResult(null, path)
+            // #2210: kanonik tak diketahui (canonicalPath melempar —
+            // mis. tautan putus di tengah jalan, atau folder yang belum
+            // terlihat tanpa izin): kanonik null supaya pemanggil jatuh
+            // ke leksikal (#1849), tetapi bendera putus tetap dinilai —
+            // tautan putus tak pernah soal izin.
+            if (normalized.isNullOrEmpty()) {
+                return FolderPathsResult(
+                    null, path,
+                    failedIsDanglingSymlink = ServerSecurity.isDanglingSymlinkPath(path)
+                )
+            }
             if (!ServerSecurity.isUserFolderPathAllowed(normalized, fullAccess)) {
-                return FolderPathsResult(null, path)
+                return FolderPathsResult(
+                    null, path,
+                    failedCanonical = normalized,
+                    failedIsDanglingSymlink = ServerSecurity.isDanglingSymlinkPath(path)
+                )
             }
             val dir = java.io.File(normalized)
             if (!createMissing && !dir.isDirectory) {
-                return FolderPathsResult(null, path)
+                return FolderPathsResult(
+                    null, path,
+                    failedCanonical = normalized,
+                    failedIsDanglingSymlink = ServerSecurity.isDanglingSymlinkPath(path)
+                )
             }
             validated.add(Triple(path, normalized, dir))
         }
@@ -1201,7 +1239,11 @@ class SettingsActivity : AppCompatActivity() {
                         // dibersihkan (itu buatan panggilan ini).
                         created.addAll(missing)
                         rollbackCreatedDirs(created)
-                        return FolderPathsResult(null, path)
+                        return FolderPathsResult(
+                            null, path,
+                            failedCanonical = normalized,
+                            failedIsDanglingSymlink = ServerSecurity.isDanglingSymlinkPath(path)
+                        )
                     }
                     // Dibuat bersamaan pihak lain: lolos, tetapi
                     // rantainya bukan buatan panggilan ini — jangan
@@ -1212,7 +1254,12 @@ class SettingsActivity : AppCompatActivity() {
             }
             if (probeWritable && !isFolderWritable(dir)) {
                 rollbackCreatedDirs(created)
-                return FolderPathsResult(null, path, notWritableRaw = path)
+                return FolderPathsResult(
+                    null, path,
+                    notWritableRaw = path,
+                    failedCanonical = normalized,
+                    failedIsDanglingSymlink = ServerSecurity.isDanglingSymlinkPath(path)
+                )
             }
             paths.add(normalized)
         }
@@ -2939,12 +2986,20 @@ class SettingsActivity : AppCompatActivity() {
             var galleryInvalid = false
             var extraFailedRaw: String? = null
             var galleryFailedRaw: String? = null
+            // #2210: kanonik + bendera putus baris gagal — diteruskan
+            // ke planFolderSaveFeedback supaya penilaiannya kanonik.
+            var extraFailedCanonical: String? = null
+            var galleryFailedCanonical: String? = null
+            var extraFailedIsDanglingSymlink = false
+            var galleryFailedIsDanglingSymlink = false
             val fullAccess = hasFullStorageAccess()
             withContext(Dispatchers.IO) {
                 val extra = normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess, rejectNewline = true)
                 if (extra.paths == null) {
                     extraInvalid = true
                     extraFailedRaw = extra.failedRaw
+                    extraFailedCanonical = extra.failedCanonical
+                    extraFailedIsDanglingSymlink = extra.failedIsDanglingSymlink
                 }
                 // Penjaga nilai-sama sekelas #1100 (issue #1118):
                 // apply() menserialisasi seluruh berkas prefs, jadi
@@ -2956,6 +3011,8 @@ class SettingsActivity : AppCompatActivity() {
                 if (gallery.paths == null) {
                     galleryInvalid = true
                     galleryFailedRaw = gallery.failedRaw
+                    galleryFailedCanonical = gallery.failedCanonical
+                    galleryFailedIsDanglingSymlink = gallery.failedIsDanglingSymlink
                 }
                 else if (gallery.paths != StoragePrefs.getGalleryFolders(this@SettingsActivity)) {
                     StoragePrefs.setGalleryFolders(this@SettingsActivity, gallery.paths)
@@ -3008,8 +3065,14 @@ class SettingsActivity : AppCompatActivity() {
                 // ada, jadi planFolderSaveFeedback kini menilai
                 // admission-dengan-izin-penuh per baris gagal — baris
                 // begitu ditandai, bukan ditawari dialog izin.
+                // #2210: penilaian itu kini atas path KANONIK
+                // (diteruskan dari normalizeFolderPaths), bukan leksikal
+                // — symlink ke Android/ tak lagi memicu dialog izin
+                // yang sia-sia; tautan putus tak pernah soal izin.
                 val feedback = VolumePaths.planFolderSaveFeedback(
-                    extraFailedRaw, galleryFailedRaw, Permissions.needsAllFilesAccess(this)
+                    extraFailedRaw, galleryFailedRaw, Permissions.needsAllFilesAccess(this),
+                    extraFailedCanonical, galleryFailedCanonical,
+                    extraFailedIsDanglingSymlink, galleryFailedIsDanglingSymlink
                 )
                 // #1930 (residu #1907): dialog/Toast memakai token
                 // window activity — Simpan berjalan NonCancellable
@@ -3575,8 +3638,17 @@ class SettingsActivity : AppCompatActivity() {
             // planFolderSaveFeedback): subtree Android/ di volume
             // sekunder ditolak apa pun izinnya, jadi dialog untuknya
             // hanya memutar pengguna ke halaman sistem tanpa hasil.
+            // #2210: penilaian itu kini atas path KANONIK dari hop IO
+            // di atas (folderResult.failedCanonical), bukan leksikal —
+            // symlink ke Android/ tak lagi memicu dialog izin yang
+            // sia-sia; kanonik null jatuh ke leksikal (#1849), dan
+            // tautan putus tak pernah ditawari izin.
             if (isSecondaryVolumePath(raw) && !isFinishing && !isDestroyed && Permissions.needsAllFilesAccess(this) &&
-                ServerSecurity.isUserFolderPathAllowed(VolumePaths.normalizeLexically(raw.trim()), fullAccess = true)
+                !folderResult.failedIsDanglingSymlink &&
+                ServerSecurity.isUserFolderPathAllowed(
+                    folderResult.failedCanonical ?: VolumePaths.normalizeLexically(raw.trim()),
+                    fullAccess = true
+                )
             ) {
                 // #2141: catat tawaran ini — bila hanya path utama yang
                 // gagal, feedback cabang folder tak pernah dihitung dan

@@ -386,4 +386,90 @@ class FolderSaveFeedbackTest {
         assertTrue(saveBody.contains("mainPathSaveFailed = false"))
         assertTrue(saveBody.contains("mainPathSaveFailed"))
     }
+
+    @Test
+    fun `symlink Extra ke Android bukan soal izin bila kanoniknya Android`() {
+        // Issue #2210 (residu #1970(b)): baris mentahnya symlink di
+        // volume sekunder (leksikal: bukan Android/), tetapi kanoniknya
+        // mengarah ke subtree Android/ — admission menolaknya walau
+        // akses penuh ada, jadi dialog izin sia-sia: ditandai, tanpa
+        // tawaran izin. Sebelum perbaikan, klasifikasi leksikal berkata
+        // "soal izin" dan dialog ditawarkan.
+        val feedback = VolumePaths.planFolderSaveFeedback(
+            "/storage/ABCD-1234/Movies",
+            null,
+            true,
+            extraFailedCanonical = "/storage/ABCD-1234/Android/data/com.contoh"
+        )
+        assertFalse(feedback.offerPermission)
+        assertEquals("/storage/ABCD-1234/Movies", feedback.extraRowToMark)
+        assertNull(feedback.extraPermissionRow)
+        assertNull(feedback.galleryRowToMark)
+    }
+
+    @Test
+    fun `symlink Galeri ke Android bukan soal izin bila kanoniknya Android`() {
+        val feedback = VolumePaths.planFolderSaveFeedback(
+            null,
+            "/storage/ABCD-1234/Photos",
+            true,
+            galleryFailedCanonical = "/storage/ABCD-1234/Android/data/com.contoh"
+        )
+        assertFalse(feedback.offerPermission)
+        assertEquals("/storage/ABCD-1234/Photos", feedback.galleryRowToMark)
+        assertNull(feedback.galleryPermissionRow)
+        assertNull(feedback.extraRowToMark)
+    }
+
+    @Test
+    fun `tautan putus tak pernah soal izin`() {
+        // Issue #2210: izin apa pun takkan memperbaiki tautan yang
+        // targetnya tak ada — kanoniknya pun tak bisa dipercaya, jadi
+        // barisnya ditandai, bukan ditawari dialog (walau kanonik yang
+        // diteruskan — path tautan itu sendiri — lolos admission).
+        val feedback = VolumePaths.planFolderSaveFeedback(
+            "/storage/ABCD-1234/Movies",
+            null,
+            true,
+            extraFailedCanonical = "/storage/ABCD-1234/Movies",
+            extraFailedIsDanglingSymlink = true
+        )
+        assertFalse(feedback.offerPermission)
+        assertEquals("/storage/ABCD-1234/Movies", feedback.extraRowToMark)
+        assertNull(feedback.extraPermissionRow)
+    }
+
+    @Test
+    fun `kanonik tak diketahui jatuh ke leksikal seperti dulu`() {
+        // Issue #2210: canonicalPath melempar (mis. folder volume
+        // sekunder yang belum terlihat tanpa "All files access") —
+        // kanonik null berarti penilaian leksikal lama (#1849): tawaran
+        // izin tetap jalan, bukan gagal toast.
+        val feedback = VolumePaths.planFolderSaveFeedback(
+            "/storage/ABCD-1234/Movies",
+            null,
+            true,
+            extraFailedCanonical = null
+        )
+        assertTrue(feedback.offerPermission)
+        assertNull(feedback.extraRowToMark)
+        assertEquals("/storage/ABCD-1234/Movies", feedback.extraPermissionRow)
+    }
+
+    @Test
+    fun `Simpan meneruskan kanonik baris gagal ke planFolderSaveFeedback`() {
+        val body = functionBody(settingsSource(), "private suspend fun saveSettings")
+        assertTrue(body.contains("extraFailedCanonical"))
+        assertTrue(body.contains("galleryFailedCanonical"))
+        assertTrue(body.contains("extraFailedIsDanglingSymlink"))
+        assertTrue(body.contains("galleryFailedIsDanglingSymlink"))
+        assertTrue(body.contains("planFolderSaveFeedback("))
+    }
+
+    @Test
+    fun `tawaran izin path utama memakai kanonik bukan leksikal`() {
+        val body = functionBody(settingsSource(), "private suspend fun applyStoragePathRaw")
+        assertTrue(body.contains("folderResult.failedCanonical"))
+        assertTrue(body.contains("folderResult.failedIsDanglingSymlink"))
+    }
 }

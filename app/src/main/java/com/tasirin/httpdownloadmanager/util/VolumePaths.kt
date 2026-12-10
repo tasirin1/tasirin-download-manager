@@ -416,21 +416,45 @@ object VolumePaths {
      * itulah satu-satunya sinyal yang benar di kedua kasus.
      * Extra tak ikut: mkdirs sesudah izin memang memperbaiki folder
      * Extra yang hilang, jadi menahannya tetap benar.
-     */
+     *
+     * Penilaian admission memakai path KANONIK bila pemanggil
+     * menyediakannya (issue #2210): `normalizeLexically` hanya
+     * menyelesaikan `.`/`..` sebagai string dan tak mengikuti symlink,
+     * sementara admission di `normalizeFolderPaths` menilai
+     * `canonicalPath` — jadi symlink ke `Android/` gagal admission
+     * tetapi klasifikasi sebabnya (leksikal) berkata "soal izin" dan
+     * dialog izin yang sia-sia ditawarkan. Kanonik dihitung pemanggil
+     * di hop IO (canonicalPath adalah I/O; fungsi ini murni dan
+     * dipanggil di main thread, jadi tak boleh menghitungnya sendiri).
+     * Bila kanonik tak diketahui (null — canonicalPath melempar, mis.
+     * folder volume sekunder yang belum terlihat tanpa "All files
+     * access"), jatuh ke leksikal seperti dulu (#1849): tawaran izin
+     * tetap jalan, bukan gagal toast. Tautan putus
+     * (`*IsDanglingSymlink`) tak pernah soal izin: izin apa pun takkan
+     * memperbaiki tautan yang targetnya tak ada — kanoniknya pun tak
+     * bisa dipercaya (canonicalPath mengembalikan path tautan itu
+     * sendiri, bukan target), jadi barisnya ditandai, bukan ditawari
+     * dialog. */
     fun planFolderSaveFeedback(
         extraFailedRaw: String?,
         galleryFailedRaw: String?,
-        needsPermission: Boolean
+        needsPermission: Boolean,
+        extraFailedCanonical: String? = null,
+        galleryFailedCanonical: String? = null,
+        extraFailedIsDanglingSymlink: Boolean = false,
+        galleryFailedIsDanglingSymlink: Boolean = false
     ): FolderSaveFeedback {
         val extraPermissionCaused = extraFailedRaw != null &&
+            !extraFailedIsDanglingSymlink &&
             isSecondaryVolumePath(extraFailedRaw) &&
             ServerSecurity.isUserFolderPathAllowed(
-                normalizeLexically(extraFailedRaw.trim()), fullAccess = true
+                extraFailedCanonical ?: normalizeLexically(extraFailedRaw.trim()), fullAccess = true
             )
         val galleryPermissionCaused = galleryFailedRaw != null &&
+            !galleryFailedIsDanglingSymlink &&
             isSecondaryVolumePath(galleryFailedRaw) &&
             ServerSecurity.isUserFolderPathAllowed(
-                normalizeLexically(galleryFailedRaw.trim()), fullAccess = true
+                galleryFailedCanonical ?: normalizeLexically(galleryFailedRaw.trim()), fullAccess = true
             )
         val offerPermission = needsPermission && (extraPermissionCaused || galleryPermissionCaused)
         val extraRowToMark = extraFailedRaw?.takeUnless { extraPermissionCaused && needsPermission }

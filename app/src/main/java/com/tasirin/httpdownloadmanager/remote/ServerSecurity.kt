@@ -995,6 +995,38 @@ object ServerSecurity {
         return !isCanonicalAllowed(canon, canonicalRoots)
     }
 
+    /** True bila [path] — atau salah satu leluhurnya — adalah tautan
+     *  simbol yang targetnya tak ada (issue #2210): `canonicalFile`
+     *  JVM TIDAK mengurai symlink yang targetnya tak ada — ia
+     *  mengembalikan path tautan itu sendiri (pola yang sama seperti
+     *  [isSingleFileEscaping] #2060), jadi vonis kanonik atas tautan
+     *  putus tak bisa dipercaya dan butuh penjaga eksistensi eksplisit
+     *  di sini. Tautan putus dibedakan dari nama yang memang belum ada
+     *  lewat daftar induknya: tautan putus MUNCUL di `list()` induk,
+     *  nama yang belum ada tidak. Sengaja tanpa
+     *  `Files.readSymbolicLink`/`Os.readlink` (alasan yang sama seperti
+     *  [isSingleFileEscaping]: repo memakai varian desugar tanpa nio,
+     *  API itu lolos lint NewApi dan crash di bawah API 26; `Os`
+     *  adalah stub di unit test JVM). Daftar induk yang tak bisa dibaca
+     *  (null — mis. tanpa izin) berarti tak diketahui: bukan putus
+     *  (fail-open ke perilaku lama; pemanggil jatuh ke leksikal).
+     *  Murni java.io, bisa di-unit-test. */
+    fun isDanglingSymlinkPath(path: String): Boolean {
+        if (!path.startsWith('/')) return false
+        var prefix = ""
+        for (seg in path.split('/')) {
+            if (seg.isEmpty()) continue
+            val parent = prefix.ifEmpty { "/" }
+            prefix += "/$seg"
+            val file = File(prefix)
+            if (!file.exists()) {
+                val siblings = runCatching { File(parent).list() }.getOrNull()
+                if (siblings != null && seg in siblings) return true
+            }
+        }
+        return false
+    }
+
     /** Satu frame tumpukan hapus terverifikasi: direktori yang sedang
      *  dihabiskan anaknya, kanonikalnya yang dicatat saat dikunjungi,
      *  daftar anak yang dijepret saat itu, dan posisi anak berikutnya. */
