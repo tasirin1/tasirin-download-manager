@@ -1715,12 +1715,24 @@ class FileSaver(context: Context) {
      *  (daftar impor/rusak bisa menanam path arbitrer) tak bisa
      *  menyentuh berkas asing. Fail-closed: kanonikal gagal dibaca =
      *  tidak diizinkan. */
-    private fun isPublishedFileAllowed(file: File, knownDirs: Set<String>): Boolean {
+    /** Penjaga filePath terbitan (issue #2127, pola #2078): mengembalikan
+     *  kanonikal INDUK tepercaya bila berkas lolos vonis, null bila
+     *  ditolak. Pemanggil yang menghapus memakai nilai kembalian ini
+     *  sebagai patokan verifikasi ulang ([dirStillCanonical]) tepat
+     *  sebelum `delete()` — vonis Boolean saja menyisakan jendela di
+     *  mana induk yang ditukar symlink membuat hapus mendarat di
+     *  berkas korban senama. Kanonikal induk yang tak bisa ditangkap
+     *  (induk null / tak ter-resolve) berarti ditolak fail-closed,
+     *  walau vonis murni lolos lewat cabang root tulis. */
+    private fun isPublishedFileAllowed(file: File, knownDirs: Set<String>): String? {
         // (issue #1912): kanonik diselesaikan di sini (I/O), vonisnya
         // predikat murni ServerSecurity agar bisa diuji JVM.
         val canonPath = runCatching { file.canonicalFile.absolutePath }.getOrNull()
         val parentCanon = runCatching { file.parentFile?.canonicalFile?.absolutePath }.getOrNull()
-        return ServerSecurity.isPublishedFileAllowedPure(canonPath, parentCanon, canonicalWriteRoots(), knownDirs)
+        if (!ServerSecurity.isPublishedFileAllowedPure(canonPath, parentCanon, canonicalWriteRoots(), knownDirs)) {
+            return null
+        }
+        return parentCanon
     }
 
     /** Validasi otoritas/kepemilikan contentUri sebelum hapus (issue
@@ -1760,7 +1772,7 @@ class FileSaver(context: Context) {
                 uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null
             )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
-        return isPublishedFileAllowed(File(dataPath), knownDirs)
+        return isPublishedFileAllowed(File(dataPath), knownDirs) != null
     }
 
     private fun isUnderPersistedTree(uri: Uri): Boolean {
@@ -1930,21 +1942,36 @@ class FileSaver(context: Context) {
             // kandidat, berkas asing tertolak.
             val published = File(item.filePath)
             // (issue #1867): penjaga yang sama kini dipakai rename/move
-            // (isPublishedFileAllowed) — kondisi di sini tak diubah.
-            if (isPublishedFileAllowed(published, knownDirs)) {
+            // (isPublishedFileAllowed).
+            // Verifikasi ulang induk sebelum hapus (issue #2127, pola
+            // #2078 — seperti requireDirStable di publishFileIntoDir):
+            // isPublishedFileAllowed meng-kanonikkan saat vonis, tetapi
+            // tanpa patokan induk yang disimpan, induk yang ditukar
+            // symlink di antara vonis dan delete() membuat hapus mendarat
+            // di berkas korban senama — dan sidecar di sebelahnya ikut
+            // kena. Induk yang berubah membuat hapus dilewati + dicatat,
+            // seperti penolakan vonis.
+            val trustedParentCanon = isPublishedFileAllowed(published, knownDirs)
+            val parent = published.parentFile
+            if (trustedParentCanon == null) {
+                App.logEvent("DELETE SKIPPED: filePath outside allowed roots: ${item.filePath}")
+            } else if (parent == null || !dirStillCanonical(parent, trustedParentCanon)) {
+                App.logEvent("DELETE SKIPPED: parent directory changed for ${item.filePath}")
+            } else {
                 runCatching { published.delete() }
                 // Sidecar checksum ikut dihapus (issue #1221): tanpa ini
                 // sidecar basi tertinggal di sebelah nama yang sama dan
                 // meracuni verifikasi unduhan senama berikutnya dengan
                 // "Checksum mismatch" palsu (pembaca: sidecarChecksum).
-                val parent = published.parentFile
-                if (parent != null) {
+                // Verifikasi ulang lagi sebelum sidecar (issue #2127):
+                // hapus utama dan hapus sidecar adalah dua operasi path
+                // yang terpisah — penukaran di antaranya membuat sidecar
+                // korban ikut terhapus.
+                if (dirStillCanonical(parent, trustedParentCanon)) {
                     for (ext in listOf(".sha256", ".sha1", ".md5")) {
                         runCatching { File(parent, published.name + ext).delete() }
                     }
                 }
-            } else {
-                App.logEvent("DELETE SKIPPED: filePath outside allowed roots: ${item.filePath}")
             }
         }
         // Berkas yang terlihat galeri ikut terhapus di atas (issue #595):
@@ -2087,7 +2114,7 @@ class FileSaver(context: Context) {
                     // bukan berkas terbitan sendiri (penjaga yang sama
                     // dengan hapus); direktori juga ditolak — item
                     // unduhan selalu berkas.
-                    if (!file.isFile || !isPublishedFileAllowed(file, knownPublishDirs(listOf(item)))) {
+                    if (!file.isFile || isPublishedFileAllowed(file, knownPublishDirs(listOf(item))) == null) {
                         App.logEvent("RENAME SKIPPED: filePath outside allowed roots: ${item.filePath}")
                         return null
                     }
@@ -2129,7 +2156,7 @@ class FileSaver(context: Context) {
             // sesudah validasi ini membuat open GAGAL (ELOOP) alih-alih
             // menyalin isi berkas korban yang ditunjuk tautan itu.
             val srcFilePath = item.filePath?.takeIf {
-                it.isNotEmpty() && isPublishedFileAllowed(File(it), knownDirs)
+                it.isNotEmpty() && isPublishedFileAllowed(File(it), knownDirs) != null
             }
             // (issue #1913): sumber contentUri hanya dibaca bila terbukti
             // milik aplikasi sendiri — penjaga yang sama dengan hapus

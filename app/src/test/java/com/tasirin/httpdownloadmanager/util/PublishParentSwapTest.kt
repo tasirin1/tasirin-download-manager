@@ -245,6 +245,33 @@ class PublishParentSwapTest {
     }
 
     @Test
+    fun `deleteFilesInternal memeriksa ulang kanonikal induk sebelum hapus terbitan dan sidecar`() {
+        val body = bodyOf(fileSaverStripped(), "fun deleteFilesInternal(")
+        assertTrue(
+            "deleteFilesInternal harus menyimpan kanonikal induk tepercaya dari vonis isPublishedFileAllowed (issue #2127)",
+            body.contains("isPublishedFileAllowed(published, knownDirs)")
+        )
+        assertEquals(
+            "deleteFilesInternal harus memeriksa ulang induk sebelum hapus terbitan dan sebelum hapus sidecar (issue #2127)",
+            2, countOccurrences(body, "dirStillCanonical(parent, trustedParentCanon)")
+        )
+        val deleteAt = body.indexOf("published.delete()")
+        val firstRecheckAt = body.indexOf("dirStillCanonical(parent, trustedParentCanon)")
+        assertTrue(
+            "pemeriksaan ulang pertama harus berdiri sebelum published.delete()",
+            firstRecheckAt >= 0 && deleteAt >= 0 && firstRecheckAt < deleteAt
+        )
+        val sidecarAt = body.indexOf("published.name + ext")
+        val secondRecheckAt = body.indexOf(
+            "dirStillCanonical(parent, trustedParentCanon)", deleteAt
+        )
+        assertTrue(
+            "pemeriksaan ulang kedua harus berdiri sesudah hapus utama dan sebelum hapus sidecar",
+            secondRecheckAt >= 0 && sidecarAt >= 0 && secondRecheckAt < sidecarAt
+        )
+    }
+
+    @Test
     fun `writePlainFileStaged memeriksa kestabilan induk sebelum tulis dan sebelum terbit`() {
         val body = bodyOf(fileSaverStripped(), "fun writePlainFileStaged(")
         assertEquals(
