@@ -203,6 +203,24 @@ class SettingsActivity : AppCompatActivity() {
     private var restoredPendingExtraFolderIndex: Int = -1
     private var restoredPendingExtraFolderEmpty: Boolean = false
 
+    // Bendera kotor + teks kolom path utama/port yang dipulihkan dari
+    // bundle keadaan (issue #2209): bendera kotor adalah field biasa
+    // yang tak masuk bundle, jadi sesudah proses mati instance baru
+    // membacanya false dan onResume → refreshFormFromPrefs menimpa
+    // ketikan yang belum disimpan dengan nilai prefs. Rotasi TIDAK
+    // memicu ini — SettingsActivity mendeklarasikan configChanges di
+    // manifest, jadi rotasi tak membuat ulang activity; pemicu yang
+    // benar adalah kematian proses (sistem membunuh proses di latar /
+    // "Don't keep activities"). Teks disimpan eksplisit (bukan hanya
+    // mengandalkan pemulihan keadaan view bawaan Android) supaya
+    // ketikan selamat walau pemulihan view itu tak terjadi; teks
+    // hanya diterapkan bila benderanya kotor — bila bersih, onResume
+    // tetap menyegarkan dari prefs seperti biasa.
+    private var restoredStoragePathEdited = false
+    private var restoredFormEdited = false
+    private var restoredStoragePathText: String? = null
+    private var restoredPortText: String? = null
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* hasil izin tidak wajib untuk fungsi inti */ }
@@ -283,6 +301,12 @@ class SettingsActivity : AppCompatActivity() {
             savedInstanceState?.getInt(STATE_PENDING_EXTRA_FOLDER_INDEX, -1) ?: -1
         restoredPendingExtraFolderEmpty =
             savedInstanceState?.getBoolean(STATE_PENDING_EXTRA_FOLDER_EMPTY, false) ?: false
+        restoredStoragePathEdited =
+            savedInstanceState?.getBoolean(STATE_STORAGE_PATH_EDITED, false) ?: false
+        restoredFormEdited =
+            savedInstanceState?.getBoolean(STATE_FORM_EDITED, false) ?: false
+        restoredStoragePathText = savedInstanceState?.getString(STATE_STORAGE_PATH_TEXT)
+        restoredPortText = savedInstanceState?.getString(STATE_PORT_TEXT)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
         applyEdgeToEdge(binding.root)
@@ -1472,6 +1496,21 @@ class SettingsActivity : AppCompatActivity() {
             STATE_PENDING_EXTRA_FOLDER_EMPTY,
             allExtraValues.getOrNull(pendingUiIndex).isNullOrEmpty()
         )
+        // #2209: bendera kotor + teks kolom utama/port — lihat
+        // komentar field restored* di atas. Teks selalu disimpan
+        // (bukan hanya bila kotor): pemulihan hanya memakainya bila
+        // benderanya kotor, dan bila bersih onResume menyegarkan
+        // dari prefs seperti biasa.
+        outState.putBoolean(STATE_STORAGE_PATH_EDITED, storagePathEdited)
+        outState.putBoolean(STATE_FORM_EDITED, formEdited)
+        outState.putString(
+            STATE_STORAGE_PATH_TEXT,
+            activeStorageInput?.text?.toString().orEmpty()
+        )
+        outState.putString(
+            STATE_PORT_TEXT,
+            binding.inputPort.text?.toString().orEmpty()
+        )
     }
 
     private fun wireServerSwitch() {
@@ -1825,6 +1864,19 @@ class SettingsActivity : AppCompatActivity() {
             }
         })
         refreshPortInput()
+        // #2209: pulihkan bendera kotor + ketikan port yang belum
+        // disimpan. setText di bawah penjaga updatingPortInput
+        // supaya watcher di atas tak menyalakan formEdited (bendera
+        // sudah dipulihkan dari bundle di sini); bila bersih,
+        // onResume menyegarkan dari prefs seperti biasa.
+        formEdited = restoredFormEdited
+        if (restoredFormEdited && restoredPortText != null) {
+            updatingPortInput = true
+            binding.inputPort.setText(restoredPortText)
+            updatingPortInput = false
+        }
+        restoredFormEdited = false
+        restoredPortText = null
         renderChecks()
     }
 
@@ -2184,9 +2236,18 @@ class SettingsActivity : AppCompatActivity() {
         // findViewById (pola yang sama seperti MainActivity).
         val pathInput = findViewById<EditText>(R.id.input_storage_path)
         activeStorageInput = pathInput
-        storagePathEdited = false
+        storagePathEdited = restoredStoragePathEdited
         pathInput.setText(StoragePrefs.getTextFolder(this) ?: defaultDownloadsPath())
         pathInput.setSelection(pathInput.text.length)
+        // #2209: pulihkan ketikan path utama yang belum disimpan —
+        // sebelum watcher dipasang (setText di sini tak menyalakan
+        // bendera; benderanya sudah dipulihkan dari bundle di atas).
+        if (restoredStoragePathEdited && restoredStoragePathText != null) {
+            pathInput.setText(restoredStoragePathText)
+            pathInput.setSelection(pathInput.text.length)
+        }
+        restoredStoragePathEdited = false
+        restoredStoragePathText = null
         pathInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -3616,6 +3677,10 @@ class SettingsActivity : AppCompatActivity() {
         private const val STATE_GALLERY_FOLDER_COUNT = "state_gallery_folder_count"
         private const val STATE_PENDING_EXTRA_FOLDER_INDEX = "state_pending_extra_folder_index"
         private const val STATE_PENDING_EXTRA_FOLDER_EMPTY = "state_pending_extra_folder_empty"
+        private const val STATE_STORAGE_PATH_EDITED = "state_storage_path_edited"
+        private const val STATE_FORM_EDITED = "state_form_edited"
+        private const val STATE_STORAGE_PATH_TEXT = "state_storage_path_text"
+        private const val STATE_PORT_TEXT = "state_port_text"
         // Panjang minimum PIN: satu sumber kebenaran di StoragePrefs
         // (issue #2046) — nilai yang sama dipakai setServerPin.
         private const val MIN_SERVER_PIN_LENGTH = StoragePrefs.MIN_SERVER_PIN_LENGTH
