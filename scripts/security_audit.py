@@ -1775,11 +1775,14 @@ _SPASI_TRIM = "".join(chr(c) for c in range(0x21))
 # Metode string tanpa-argumen yang nilainya bisa dihitung dari nilai
 # masukannya (issue #2122): `trim`/`trimStart`/`trimEnd` memangkas
 # karakter <= spasi, `lowercase`/`uppercase` (+ nama Java
-# `toLowerCase`/`toUpperCase`) mengubah kapitalisasi. Hanya yang
-# tanpa-argumen: `trim('x')`/`substring(…)`/`replace(…)` tetap tak
-# terbaca (residu) — argumennya butuh penilai sendiri. Dipakai
+# `toLowerCase`/`toUpperCase`) mengubah kapitalisasi. Dipakai
 # _nilai_ekspresi_string supaya `sh.trim()` atas `sh = "sh"` tetap
-# bernilai "sh", bukan dibatalkan.
+# bernilai "sh", bukan dibatalkan. Bentuk berargumen
+# (`trim('x')`/`substring(…)`/`replace(…)` — issue #2154, residu
+# #2122) dinilai _terapkan_sufiks_string di bawah, dengan semantik
+# yang sama persis dengan Kotlin/Java: `trim('x')` memangkas
+# karakter itu di ujung, `substring` mengiris dengan cek batas,
+# `replace` mengganti semua kemunculan literal (bukan regex).
 _STRING_METHODS = {
     "trim": lambda nilai: nilai.strip(_SPASI_TRIM),
     "trimStart": lambda nilai: nilai.lstrip(_SPASI_TRIM),
@@ -1789,10 +1792,117 @@ _STRING_METHODS = {
     "uppercase": str.upper,
     "toUpperCase": str.upper,
 }
-_STRING_METHOD_RE = re.compile(
-    r"(trimStart|trimEnd|trim|lowercase|toLowerCase|uppercase|toUpperCase)"
-    r"[ \t\r\n]*\([ \t\r\n]*\)"
+_STRING_METHOD_NAMA_RE = re.compile(
+    r"(trimStart|trimEnd|trim|lowercase|toLowerCase|uppercase|toUpperCase|substring|replace)"
 )
+
+
+def _baca_argumen_string(teks: str, pos: int) -> tuple[list, int | None]:
+    """Daftar argumen di dalam `(...)` mulai [pos] (posisi sesudah
+    `(`), beserta posisi sesudah `)` penutup — atau ([], None)
+    bila ada argumen yang tak terbaca.
+
+    Satu argumen = literal string/char (nilainya string) atau
+    literal bilangan bulat (nilainya int). Pengenal, pemanggilan,
+    dan bentuk lain tak terbaca — sengaja fail-closed: pemakaian
+    nilai yang tak bisa dihitung harus tetap dicurigai, bukan
+    dibebaskan (issue #2122).
+    """
+    argumen: list = []
+    while True:
+        while pos < len(teks) and teks[pos] in " \t\r\n":
+            pos += 1
+        if pos >= len(teks):
+            return [], None
+        if teks[pos] == ")":
+            return argumen, pos + 1
+        isi, sesudah = _suku_string_shell(teks, pos)
+        if isi is not None:
+            argumen.append(isi)
+            pos = sesudah
+        else:
+            cocok = re.match(r"[+-]?\d+", teks[pos:])
+            if cocok is None:
+                return [], None
+            argumen.append(int(cocok.group(0)))
+            pos += len(cocok.group(0))
+        while pos < len(teks) and teks[pos] in " \t\r\n":
+            pos += 1
+        if pos < len(teks) and teks[pos] == ",":
+            pos += 1
+            continue
+        if pos < len(teks) and teks[pos] == ")":
+            return argumen, pos + 1
+        return [], None
+
+
+def _terapkan_sufiks_string(
+    nilai: str, teks: str, pos: int
+) -> tuple[str | None, int]:
+    """Terapkan satu sufiks `.metode(...)` ke [nilai] mulai [pos]
+    (posisi sesudah `.` + spasi), atau (None, pos) bila metode /
+    argumennya tak terhitung.
+
+    Tanpa-argumen (issue #2122): tabel _STRING_METHODS.
+    Berargumen (issue #2154): `trim`/`trimStart`/`trimEnd` dengan
+    karakter-karakter literal (`trim('x')` memangkas 'x' di ujung;
+    argumen wajib string/char — bilangan tak sah), `substring`
+    dengan 1-2 bilangan bulat (batas diperiksa: di luar
+    `0 <= awal <= akhir <= len` berarti tak terhitung, bukan
+    dipotong diam-diam), dan `replace` dengan tepat 2 string/char
+    (mengganti semua kemunculan literal; pola kosong dan argumen
+    ke-3 `ignoreCase` tak terhitung). Hasilnya dipakai apa adanya:
+    `sh.trim('x')` tetap "sh" (tetap shell), `ls.trim('x')`
+    tetap "ls" (kini bersih, bukan lagi tertuduh buta) —
+    keduanya dibedakan oleh NILAI, bukan oleh tuduhan buta.
+    Metode lain (`.length`, `.repeat(…)`, `.get(…)`, …) tetap
+    tak terhitung seperti dulu.
+    """
+    cocok = _STRING_METHOD_NAMA_RE.match(teks, pos)
+    if cocok is None:
+        return None, pos
+    nama = cocok.group(1)
+    pos = cocok.end()
+    while pos < len(teks) and teks[pos] in " \t\r\n":
+        pos += 1
+    if pos >= len(teks) or teks[pos] != "(":
+        return None, pos
+    argumen, sesudah = _baca_argumen_string(teks, pos + 1)
+    if sesudah is None:
+        return None, pos
+    if not argumen:
+        if nama not in _STRING_METHODS:
+            return None, pos
+        return _STRING_METHODS[nama](nilai), sesudah
+    if nama in ("trim", "trimStart", "trimEnd"):
+        if any(not isinstance(a, str) for a in argumen):
+            return None, pos
+        karakter = "".join(argumen)
+        if nama == "trim":
+            return nilai.strip(karakter), sesudah
+        if nama == "trimStart":
+            return nilai.lstrip(karakter), sesudah
+        return nilai.rstrip(karakter), sesudah
+    if nama == "substring":
+        if len(argumen) not in (1, 2) or any(
+            not isinstance(a, int) for a in argumen
+        ):
+            return None, pos
+        awal = argumen[0]
+        akhir = argumen[1] if len(argumen) == 2 else len(nilai)
+        if not 0 <= awal <= akhir <= len(nilai):
+            return None, pos
+        return nilai[awal:akhir], sesudah
+    if nama == "replace":
+        if len(argumen) != 2 or any(
+            not isinstance(a, str) for a in argumen
+        ):
+            return None, pos
+        lama, baru = argumen
+        if lama == "":
+            return None, pos
+        return nilai.replace(lama, baru), sesudah
+    return None, pos
 
 
 def _nilai_ekspresi_string(
@@ -1806,12 +1916,15 @@ def _nilai_ekspresi_string(
     [peta] sebelum [batas]), atau (None, pos) bila ada suku yang
     tak terbaca. Rantai dibatasi 8 suku / 64 karakter — lebih
     dari itu nilainya pasti bukan "sh"/"bash". Sufiks pemanggil
-    metode string tanpa-argumen yang nilainya terhitung
-    (`.trim()`/`.lowercase()`/… — lihat _STRING_METHODS)
-    DITERAPKAN ke nilai, bukan dibatalkan (issue #2122):
-    `sh.trim()` atas `sh = "sh"` tetap "sh". Sufiks lain
-    (`.length`, `[i]`, pemanggilan langsung) tetap membatalkan:
-    hasilnya bukan string perintah itu.
+    metode string yang nilainya terhitung — tanpa-argumen
+    (`.trim()`/`.lowercase()`/… — lihat _STRING_METHODS) maupun
+    berargumen (`.trim('x')`/`.substring(…)`/`.replace(…)` —
+    lihat _terapkan_sufiks_string) — DITERAPKAN ke nilai, bukan
+    dibatalkan (issue #2122, #2154): `sh.trim()` atas `sh = "sh"`
+    tetap "sh", begitu pula `sh.trim('x')`; `ls.trim('x')`
+    tetap "ls". Sufiks lain (`.length`, `[i]`, pemanggilan
+    langsung) tetap membatalkan: hasilnya bukan string perintah
+    itu.
     """
     nilai = ""
     jumlah = 0
@@ -1840,13 +1953,14 @@ def _nilai_ekspresi_string(
         break
     if jumlah == 0:
         return None, pos
-    # Sufiks metode string (issue #2122): rantai `.trim()`/
-    # `.lowercase()`/… tanpa-argumen diterapkan berurutan ke nilai
-    # (`sh.trim().lowercase()` ikut terbaca); `?.trim()`
-    # (panggilan aman) diperlakukan sama. Sufiks titik lain
-    # (`.length`, `.substring(…)`, `.replace(…)`) tetap membatalkan
-    # seperti dulu — hasilnya bukan string perintah itu — begitu
-    # pula `(`/`[` langsung sesudah nilai.
+    # Sufiks metode string (issue #2122, #2154): rantai
+    # `.trim()`/`.lowercase()`/… tanpa-argumen maupun
+    # `.trim('x')`/`.substring(…)`/`.replace(…)` berargumen
+    # diterapkan berurutan ke nilai (`sh.trim().lowercase()`
+    # ikut terbaca); `?.trim()` (panggilan aman) diperlakukan
+    # sama. Sufiks titik lain (`.length`, `.repeat(…)`, …)
+    # tetap membatalkan seperti dulu — hasilnya bukan string
+    # perintah itu — begitu pula `(`/`[` langsung sesudah nilai.
     while True:
         while pos < len(teks) and teks[pos] in " \t\r\n":
             pos += 1
@@ -1862,11 +1976,11 @@ def _nilai_ekspresi_string(
         pos += 1
         while pos < len(teks) and teks[pos] in " \t\r\n":
             pos += 1
-        cocok = _STRING_METHOD_RE.match(teks, pos)
-        if cocok is None:
-            return None, pos
-        nilai = _STRING_METHODS[cocok.group(1)](nilai)
-        pos = cocok.end()
+        awal_sufiks = pos
+        nilai_baru, pos_baru = _terapkan_sufiks_string(nilai, teks, pos)
+        if nilai_baru is None:
+            return None, awal_sufiks
+        nilai, pos = nilai_baru, pos_baru
     while pos < len(teks) and teks[pos] in " \t\r\n":
         pos += 1
     if pos < len(teks) and teks[pos] in "([":
@@ -5251,8 +5365,12 @@ def scan_text(
         # nilainya tak bisa dipastikan bukan-shell adalah
         # peluncur yang tak terawasi. (2) Sufiks pembersih
         # string (`.trim()`/`.lowercase()`/… — lihat
-        # _STRING_METHODS) diterapkan ke nilai, jadi `sh.trim()`
-        # atas `sh = "sh"` tetap "sh". (3) Jalur absolut shell
+        # _STRING_METHODS — dan bentuk berargumen
+        # `.trim('x')`/`.substring(…)`/`.replace(…)` — lihat
+        # _terapkan_sufiks_string, issue #2154) diterapkan ke
+        # nilai, jadi `sh.trim()` atas `sh = "sh"` tetap "sh"
+        # dan `ls.trim('x')` atas `ls = "ls"` tetap "ls"
+        # (bersih karena nilainya, bukan karena tuduhan buta). (3) Jalur absolut shell
         # (`"/bin/sh"`, `"/usr/bin/bash"`, literal maupun lewat
         # variabel) dinilai lewat _adalah_shell. Yang tetap
         # bersih: nilai yang TERBUKTI bukan shell — literal
@@ -6745,6 +6863,46 @@ def run_self_test() -> int:
                 'ProcessBuilder pb7 = new ProcessBuilder("ls");',
                 'pb7.command("sh", "-c");',
             ],
+            "extra_pb_2154.kt": [
+                # Sufiks string berargumen (issue #2154, residu
+                # #2122): `ls.trim('x')`/`ls.substring(0, 2)`/
+                # `ls.replace("l", "l")` dulu tertuduh buta lewat
+                # pengenal tak-dikenal, padahal perintahnya jelas
+                # `"ls"`, bukan shell. Kini nilainya dihitung dan
+                # dibedakan dari `sh` yang sama bentuknya. Wajib
+                # menembak: 6 (`sh.trim('x')` tetap "sh"), 7
+                # (`sh.substring(0, 2)` tetap "sh"), 8
+                # (`sh.replace("s", "s")` tetap "sh"), 9 (argumen
+                # `trim` tak dikenal — fail-closed), 10 (argumen
+                # `substring` tak dikenal — fail-closed), 14
+                # (`substring` di luar batas — tak terhitung,
+                # fail-closed), 15 (rantai atas "sh" tetap shell).
+                # Wajib bersih: 2/3/4 (bentuk pemicu issue atas
+                # "ls"), 11/12 (bentuk yang sama atas literal),
+                # 13 (rantai atas "ls"), 16 (`replace` yang
+                # mengubah "ls" jadi "ss"), 17 (`trim('x')` tak
+                # memangkas spasi " sh "), 19 (`replace` yang
+                # mengubah "sh" jadi "bh" — bukan shell lagi).
+                'val ls = "ls"',
+                'val ok = ProcessBuilder(ls.trim(\'x\'), "y")',
+                'val ok2 = ProcessBuilder(ls.substring(0, 2), "y")',
+                'val ok3 = ProcessBuilder(ls.replace("l", "l"), "y")',
+                'val sh = "sh"',
+                'val pb = ProcessBuilder(sh.trim(\'x\'), "-c", cmd)',
+                'val pb2 = ProcessBuilder(sh.substring(0, 2), "-c")',
+                'val pb3 = ProcessBuilder(sh.replace("s", "s"), "-c")',
+                'val pb4 = ProcessBuilder(ls.trim(x), "y")',
+                'val pb5 = ProcessBuilder(ls.substring(0, n), "y")',
+                'val ok4 = ProcessBuilder("ls".trim(\'x\'), "y")',
+                'val ok5 = ProcessBuilder("ls".substring(0, 2), "y")',
+                'val ok6 = ProcessBuilder(ls.trim(\'x\').lowercase(), "y")',
+                'val pb6 = ProcessBuilder(ls.substring(0, 99), "y")',
+                'val pb7 = ProcessBuilder(sh.trim(\'x\').lowercase(), "-c")',
+                'val ok7 = ProcessBuilder(ls.replace("l", "s"), "y")',
+                'val ok8 = ProcessBuilder(" sh ".trim(\'x\'), "y")',
+                'val sh2 = "sh"',
+                'val ok9 = ProcessBuilder(sh2.replace("s", "b"), "-c")',
+            ],
             "extra_split_wrap.txt": [
                 # Literal terbelah terbungkus/berantai/bentuk ulang
                 # (issue #2073, residu #2049): baris 1-2 (`+` di
@@ -7514,6 +7672,16 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra_pb_2151.kt"
     } == {2, 6, 9, 14, 20, 22}
+    # Sufiks string berargumen (issue #2154, residu #2122): baris
+    # 6, 7, 8, 9, 10, 14, 15 extra_pb_2154.kt wajib menembak
+    # (`sh` tetap shell / argumen tak dikenal / di luar batas);
+    # baris 1, 2, 3, 4, 5, 11, 12, 13, 16, 17, 18, 19 wajib
+    # bersih — asersi himpunan eksak mengunci keduanya sekaligus.
+    shell_pb_2154_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "shell_true" and item["path"] == "extra_pb_2154.kt"
+    } == {6, 7, 8, 9, 10, 14, 15}
     # Literal terbelah terbungkus/berantai/bentuk ulang (issue
     # #2073, residu #2049): baris 1, 3, 5, 6, 7, 8, 9, 13
     # extra_split_wrap.txt wajib menembak secret_split_literal
@@ -8013,9 +8181,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
