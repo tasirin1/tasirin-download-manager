@@ -698,7 +698,20 @@ object SocialMediaExtractor {
         "csb.app", "convex.app", "ondigitalocean.app", "codepen.app",
         "codepen.dev", "deployagent.com", "draftbit.dev", "drayddns.com",
         "dreamhosters.com", "durumis.com", "tunk.org", "crbts.app",
-        "corespeed.app", "codigate.app"
+        "corespeed.app", "codigate.app",
+        // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
+        // Suffix List (#2139, susulan #2115, diverifikasi terhadap
+        // daftar resmi yang diambil 2026-12-10): Akamai EdgeKey dan
+        // EdgeSuite — tiap subdomain langsung adalah pelanggan CDN
+        // berbeda, jadi domain teregistrasinya tiga label. Keduanya
+        // DUA label, jadi tempatnya di sini, BUKAN
+        // `THREE_LEVEL_PUBLIC_SUFFIXES` (alasan yang sama seperti
+        // `my.canva.site` #2030). Yang SENGAJA tak dientri (bukan
+        // entri PSL / di luar daftar final issue): `fastly.net`
+        // telanjang dan `akamai.net` (hanya subdomain Fastly/Akamai
+        // di bawah ini yang masuk PSL); ketujuh entri Fastly itu
+        // TIGA lapis, jadi tempatnya `THREE_LEVEL_PUBLIC_SUFFIXES`.
+        "edgekey.net", "edgesuite.net"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
@@ -791,7 +804,26 @@ object SocialMediaExtractor {
         // label, jadi tempatnya di sini (alasan yang sama seperti
         // `my.canva.site` #2030).
         "aws.databricksapps.com", "gcp.databricksapps.com",
-        "aws-gov.databricksapps.us", "preview.csb.app"
+        "aws-gov.databricksapps.us", "preview.csb.app",
+        // Akhiran tiga lapis multi-penyewa (#2139, susulan #2115,
+        // entri persis PSL, diverifikasi terhadap daftar resmi yang
+        // diambil 2026-12-10): dua subdomain Fastly — tiap tenant
+        // di bawahnya pelanggan CDN berbeda, jadi domain
+        // teregistrasinya empat label. Keduanya TIGA lapis, jadi
+        // tempatnya di sini, BUKAN `TWO_LEVEL_PUBLIC_SUFFIXES`:
+        // `registrableDomainOf` hanya membandingkan dua label
+        // terakhir dengan daftar itu, sehingga entri tiga lapis di
+        // sana tak pernah memotong host empat label (alasan yang sama
+        // seperti `my.canva.site` #2030). Lima entri Fastly lainnya
+        // (`a/global.prod`, `a/b/global.ssl.fastly.net`) EMPAT
+        // lapis, jadi tempatnya `FOUR_LEVEL_PUBLIC_SUFFIXES` —
+        // `registrableDomainOf` hanya membandingkan empat label
+        // terakhir dengan daftar itu; di daftar ini keduanya tak
+        // pernah memotong host lima label dan `cookieJarVisible`
+        // tetap memetakan dua tenant ke `fastly.net` yang sama.
+        // `fastly.net` telanjang SENGAJA tak dientri: ia bukan entri
+        // PSL (hanya ketujuh subdomain ini yang masuk PSL).
+        "freetls.fastly.net", "map.fastly.net"
     )
 
     /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):
@@ -872,7 +904,18 @@ object SocialMediaExtractor {
         // `registrableDomainOf` hanya membandingkan tiga label
         // terakhir dengan daftar itu, sehingga entri empat label di
         // sana tak pernah memotong host lima label.
-        "file.core.windows.net", "web.core.windows.net"
+        "file.core.windows.net", "web.core.windows.net",
+        // Akhiran empat lapis multi-penyewa (#2139, susulan #2115,
+        // entri persis PSL, diverifikasi terhadap daftar resmi yang
+        // diambil 2026-12-10): lima subdomain Fastly — tiap tenant
+        // di bawahnya pelanggan CDN berbeda, jadi domain
+        // teregistrasinya LIMA label. Kelimanya EMPAT lapis, jadi
+        // tempatnya di sini, BUKAN `THREE_LEVEL_PUBLIC_SUFFIXES`
+        // (alasan yang sama seperti `file/web.core.windows.net`
+        // #2055). Dua entri Fastly lainnya (`freetls`/`map`) TIGA
+        // lapis, jadi tempatnya `THREE_LEVEL_PUBLIC_SUFFIXES`.
+        "a.prod.fastly.net", "global.prod.fastly.net",
+        "a.ssl.fastly.net", "b.ssl.fastly.net", "global.ssl.fastly.net"
     )
 
     /** Domain teregistrasi [host]: dua label terakhir, atau tiga bila
