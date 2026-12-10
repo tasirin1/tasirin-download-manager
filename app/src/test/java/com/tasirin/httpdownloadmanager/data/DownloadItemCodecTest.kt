@@ -385,6 +385,20 @@ class DownloadItemCodecTest {
                 """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","headers":"$longHeaders"}]"""
             ).isEmpty()
         )
+        // Issue #2202: checksum raksasa ikut dilewati utuh; tepat di
+        // plafon (512) tetap lolos beserta nilainya.
+        val longChecksum = "x".repeat(DownloadItemCodec.MAX_ADD_CHECKSUM_CHARS + 1)
+        assertTrue(
+            DownloadItemCodec.decode(
+                """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","checksum":"$longChecksum"}]"""
+            ).isEmpty()
+        )
+        val edgeChecksum = "x".repeat(DownloadItemCodec.MAX_ADD_CHECKSUM_CHARS)
+        val edgeKept = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","checksum":"$edgeChecksum"}]"""
+        )
+        assertEquals(1, edgeKept.size)
+        assertEquals(edgeChecksum, edgeKept[0].checksum)
         // Mirror raksasa dibuang per entri, itemnya tetap terbaca.
         val kept = DownloadItemCodec.decode(
             """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","mirrors":["$longUrl","https://mirror.ok/x"]}]"""

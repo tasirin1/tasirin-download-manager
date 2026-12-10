@@ -64,7 +64,10 @@ internal fun normalizeUrlForDedup(url: String): String {
 /** Gerbang panjang admission tambah unduhan (issue #2169, murni,
  *  bisa diuji JVM): URL/header/postBody di atas plafon codec
  *  (DownloadItemCodec.MAX_ADD_*) ditolak sebagai VALUE_TOO_LONG.
- *  Dipanggil di awal addDownloadDetailed — SEBELUM dedup/cap antrean
+ *  Checksum ikut sejak issue #2202 (sisa #2169): parseChecksum
+ *  hanya membaca token pertama (maks 64 hex + label), jadi nilai
+ *  di atas 512 char tak pernah bisa jadi checksum sah — hanya
+ *  beban blob. Dipanggil di awal addDownloadDetailed — SEBELUM dedup/cap antrean
  *  dan sebelum item dibuat — sehingga berlaku untuk semua jalur masuk
  *  (remote /api/add, dialog native, share intent, WebExtract):
  *  jalur native tak melewati readForm (plafon form 4 MB), jadi tanpa
@@ -73,11 +76,13 @@ internal fun normalizeUrlForDedup(url: String): String {
 fun checkAddLengthLimits(
     url: String,
     headers: String = "",
-    postBody: String = ""
+    postBody: String = "",
+    checksum: String = ""
 ): AddRejection? =
     if (url.length > DownloadItemCodec.MAX_ADD_URL_CHARS ||
         headers.length > DownloadItemCodec.MAX_ADD_HEADERS_CHARS ||
-        postBody.length > DownloadItemCodec.MAX_ADD_POST_BODY_CHARS
+        postBody.length > DownloadItemCodec.MAX_ADD_POST_BODY_CHARS ||
+        checksum.length > DownloadItemCodec.MAX_ADD_CHECKSUM_CHARS
     ) {
         AddRejection.VALUE_TOO_LONG
     } else {

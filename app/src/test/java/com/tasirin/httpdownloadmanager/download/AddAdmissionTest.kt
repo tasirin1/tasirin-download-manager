@@ -144,6 +144,10 @@ class AddAdmissionTest {
             AddRejection.VALUE_TOO_LONG,
             checkAddLengthLimits(url, postBody = "x".repeat(65537))
         )
+        assertEquals(
+            AddRejection.VALUE_TOO_LONG,
+            checkAddLengthLimits(url, checksum = "x".repeat(513))
+        )
     }
 
     @Test
@@ -152,6 +156,10 @@ class AddAdmissionTest {
         assertNull(checkAddLengthLimits("https://example.com/" + "a".repeat(2028)))
         assertNull(checkAddLengthLimits(url, headers = "x".repeat(8192)))
         assertNull(checkAddLengthLimits(url, postBody = "x".repeat(65536)))
+        // Issue #2202: checksum sah terpanjang ("sha256:" + 64 hex)
+        // jauh di bawah plafon 512.
+        assertNull(checkAddLengthLimits(url, checksum = "x".repeat(512)))
+        assertNull(checkAddLengthLimits(url, checksum = "sha256:" + "a".repeat(64)))
         assertNull(checkAddLengthLimits(url))
     }
 }

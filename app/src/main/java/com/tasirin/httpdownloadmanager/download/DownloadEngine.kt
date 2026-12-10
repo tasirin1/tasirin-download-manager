@@ -738,7 +738,7 @@ class DownloadEngine(appContext: Context) {
         ) {
             return AddDownloadResult.Rejected(AddRejection.INVALID_URL)
         }
-        // Plafon panjang (issue #2169): URL/header/postBody raksasa
+        // Plafon panjang (issue #2169, checksum #2202): URL/header/postBody/checksum raksasa
         // dulu lolos admission lalu tersimpan verbatim di blob antrean
         // (ditulis ulang tiap flushSave) dan dialokasi ulang tiap
         // retry POST. Ditolak di sini — sebelum item dibuat — supaya
@@ -746,11 +746,11 @@ class DownloadEngine(appContext: Context) {
         // intent, WebExtract); jalur native tak melewati readForm
         // (plafon form 4 MB), jadi gerbang inilah satu-satunya batasnya.
         // Log hanya panjangnya, bukan nilainya (bisa memuat token).
-        val tooLong = checkAddLengthLimits(cleanUrl, headers, postBody)
+        val tooLong = checkAddLengthLimits(cleanUrl, headers, postBody, checksum)
         if (tooLong != null) {
             App.logEvent(
                 "DOWNLOAD REJECTED: value too long " +
-                    "(url=${cleanUrl.length}, headers=${headers.length}, postBody=${postBody.length})"
+                    "(url=${cleanUrl.length}, headers=${headers.length}, postBody=${postBody.length}, checksum=${checksum.length})"
             )
             return AddDownloadResult.Rejected(tooLong)
         }

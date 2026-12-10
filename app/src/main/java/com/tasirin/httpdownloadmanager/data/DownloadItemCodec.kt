@@ -42,6 +42,12 @@ object DownloadItemCodec {
     // postBody 65536 char (64 KiB) = 10-100x body POST sah (form
     // kecil), dan worst-case UTF-8 ~256 KiB byte — satu item tak
     // pernah mendekati langit-langit form 4 MB sendirian.
+    // Checksum 512 char (issue #2202, sisa #2169): checksum sah
+    // paling panjang adalah label ("sha256:", 7 char) + 64 hex
+    // SHA-256 = 71 char — 512 char berarti ~7x ruang kepala untuk
+    // format berlabel/ber-spasi ala sha256sum, sementara string
+    // MB-an dari klien remote yang bug/loop tak lagi bisa menanam
+    // dirinya ke blob antrean.
     // Admission MENOLAK (bukan memangkas): pemangkasan diam-diam
     // akan merusak permintaan (URL terpotong = resource lain, body
     // terpotong = POST gagal). Dipakai checkAddLengthLimits
@@ -49,6 +55,7 @@ object DownloadItemCodec {
     const val MAX_ADD_URL_CHARS = 2048
     const val MAX_ADD_HEADERS_CHARS = 8_192
     const val MAX_ADD_POST_BODY_CHARS = 65_536
+    const val MAX_ADD_CHECKSUM_CHARS = 512
 
     // Nilai progres blob utama di luar 0..plafon pasti korup (issue
     // #1095, menyelaraskan parseItem dengan overlayProgress #1058):
@@ -193,11 +200,19 @@ object DownloadItemCodec {
             // plafon error #1675. Admission baru mencegah nilai sebesar
             // ini masuk lagi, jadi entri yang dilewati di sini hanya
             // bisa berasal dari blob pra-perbaikan / hand-edit.
+            // Checksum ikut sejak issue #2202 (sisa #2169): nilai di
+            // atas 512 char tak pernah bisa jadi checksum sah
+            // (parseChecksum hanya membaca token pertama, maks 64 hex
+            // + label), jadi entri ber-checksum raksasa dilewati utuh
+            // seperti URL/header/postBody — bukan dipangkas, karena
+            // checksum terpotong akan memverifikasi hash yang salah.
             if (url.length > MAX_ADD_URL_CHARS) return null
             val headers = o.optString("headers")
             val postBody = o.optString("postBody")
+            val checksum = o.optString("checksum")
             if (headers.length > MAX_ADD_HEADERS_CHARS ||
-                postBody.length > MAX_ADD_POST_BODY_CHARS
+                postBody.length > MAX_ADD_POST_BODY_CHARS ||
+                checksum.length > MAX_ADD_CHECKSUM_CHARS
             ) return null
             // totalBytes dihitung dulu: parseSegments memakainya untuk
             // menilai ujung rencana (issue #1674).
@@ -237,7 +252,7 @@ object DownloadItemCodec {
                 folderPath = o.optString("folderPath"),
                 speedLimitKbps = o.optInt("speedLimitKbps", 0).coerceAtLeast(0),
                 priority = o.optInt("priority", 0),
-                checksum = o.optString("checksum"),
+                checksum = checksum,
                 checksumVerified = o.optBoolean("checksumVerified", false),
                 mirrors = parseStringList(o.optJSONArray("mirrors")),
                 method = o.optString("method", "GET"),
