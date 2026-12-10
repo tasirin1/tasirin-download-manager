@@ -170,6 +170,29 @@ class OrganizeByTypeTest {
     }
 
     @Test
+    fun `cabang filePath organizeByType membersihkan subfolder baru bila pasca-cek induk gagal`() {
+        val body = bodyOf(fileSaverStripped(), "fun organizeByType(")
+        assertTrue(
+            "organizeByType harus mencatat keberadaan subfolder sebelum preparedWriteDir (issue #2249)",
+            body.contains("val subDirExisted = File(parent, sub).isDirectory")
+        )
+        assertEquals(
+            "organizeByType hanya boleh menghapus subfolder tujuan di satu tempat (cabang gagal pasca-cek)",
+            1, countOccurrences(body, "subDir.delete()")
+        )
+        assertTrue(
+            "subfolder hanya dihapus bila baru dibuat dan kosong",
+            body.contains("!subDirExisted") && body.contains("subDir.list()?.isEmpty() == true")
+        )
+        val claimAt = body.indexOf("target.delete()")
+        val subDirAt = body.indexOf("subDir.delete()")
+        assertTrue(
+            "pembersihan subfolder harus sesudah klaim target kosong dibuang",
+            claimAt >= 0 && subDirAt >= 0 && claimAt < subDirAt
+        )
+    }
+
+    @Test
     fun `preparedWriteDir memvalidasi ulang sesudah mkdirs`() {
         val body = bodyOf(fileSaverStripped(), "fun preparedWriteDir(")
         assertEquals(

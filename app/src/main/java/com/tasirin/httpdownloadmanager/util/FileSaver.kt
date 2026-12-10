@@ -2893,6 +2893,14 @@ class FileSaver(context: Context) {
                     // klaim kosong uniqueTargetFile tak lagi dibuat di
                     // lokasi itu. Gagal validasi = berkas tetap di folder
                     // asal (result tak berubah), bukan pindah ke luar root.
+                    // (issue #2249): catat dulu apakah subfolder sudah
+                    // ada — preparedWriteDir di bawah membuatnya bila
+                    // belum ada, dan bila pasca-cek gagal, daun yang
+                    // BARU dibuat itu wajib dibersihkan (pola mkdir
+                    // HttpControlServer #2110): subfolder kosong yang
+                    // tertinggal di folder korban tak pernah dibersihkan.
+                    // Folder yang sudah ada sebelumnya tak disentuh.
+                    val subDirExisted = File(parent, sub).isDirectory
                     val subDir = preparedWriteDir(File(parent, sub)) ?: return result
                     val target = uniqueTargetFile(File(subDir, file.name))
                     // Pasca-cek induk sumber (issue #2200): I/O di atas
@@ -2902,6 +2910,11 @@ class FileSaver(context: Context) {
                     if (trustedSourceCanon == null || !dirStillCanonical(parent, trustedSourceCanon)) {
                         App.logEvent("ORGANIZE SKIPPED: source parent directory changed for ${result.filePath}")
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        runCatching {
+                            if (!subDirExisted && subDir.isDirectory &&
+                                subDir.list()?.isEmpty() == true
+                            ) subDir.delete()
+                        }
                         return result
                     }
                     // (issue #2200): sumber kini divalidasi di atas
