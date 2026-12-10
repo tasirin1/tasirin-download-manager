@@ -1519,6 +1519,220 @@ _PROCESS_BUILDER_SH_RE = re.compile(
     r"""\bProcessBuilder\s*\(\s*(?:(?:listOf|arrayOf|mutableListOf)\s*\(\s*)?"(?:sh|bash)\""""
 )
 
+# Awalan `ProcessBuilder(` untuk lintasan variabel (issue #2103,
+# residu #2072) — lihat _tambah_temuan_pb dan pemakaian di scan_text.
+_PB_AWAL_RE = re.compile(r"\bProcessBuilder\s*\(")
+# Pembungkus daftar di argumen pertama ProcessBuilder — yang lama
+# (listOf/arrayOf/mutableListOf) ditambah List.of/Arrays.asList/
+# arrayListOf yang sama maknanya di Java/Kotlin.
+_PB_WRAPPER_RE = re.compile(
+    r"(?:listOf|arrayOf|mutableListOf|arrayListOf|List\.of|Arrays\.asList)\s*\("
+)
+# Penugasan string sederhana untuk lintasan ProcessBuilder variabel
+# (issue #2103, residu #2072): cerminan _ASSIGN_RE di bawah, ditambah
+# anotasi tipe opsional (`val sh: String = "sh"`). Seperti _ASSIGN_RE,
+# penugasan wajib diawali awal baris / `;` / `{` / `}` agar
+# `obj.field = …` dan `a == "…"` tak terbaca sebagai penugasan.
+_PB_ASSIGN_RE = re.compile(
+    r"(?:^|[;{}\n])[ \t]*(?:(?:val|var|const|let|final|static|String)[ \t]+){0,2}"
+    r"([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[ \t]*[A-Za-z_][A-Za-z0-9_.<>?, \t]*?)?[ \t]*=(?!=)",
+    re.MULTILINE,
+)
+
+
+def _lepas_escape_shell(isi: str) -> str:
+    """Isi literal string dengan escape sederhana dibuka menjadi
+    karakternya (petik, garis-miring-balik, newline, tab, dan
+    notasi unicode uXXXX). Escape yang tak dikenal dibiarkan apa
+    adanya — nilainya tak lagi sama dengan "sh"/"bash" sehingga
+    tak memengaruhi vonis.
+    """
+    def _ganti(cocok):
+        lepas = cocok.group(1)
+        if lepas.startswith("u") and len(lepas) == 5:
+            try:
+                return chr(int(lepas[1:], 16))
+            except ValueError:
+                return cocok.group(0)
+        return {
+            "n": "\n",
+            "t": "\t",
+            "r": "\r",
+            "b": "\b",
+            "f": "\f",
+        }.get(lepas, lepas)
+
+    return re.sub(r"\\(u[0-9a-fA-F]{4}|.)", _ganti, isi, flags=re.DOTALL)
+
+
+def _suku_string_shell(teks: str, pos: int) -> tuple[str | None, int]:
+    """Satu suku ekspresi string di [pos]: literal kutip-ganda
+    (atau string mentah triple-quote), literal char satu karakter,
+    atau (None, pos) bila bukan suku string. Mengembalikan
+    (isi_terbuka, pos_sesudah).
+    """
+    if teks.startswith('"""', pos):
+        tutup = teks.find('"""', pos + 3)
+        if tutup < 0:
+            return None, pos
+        isi = teks[pos + 3 : tutup]
+        if "$" in isi:
+            return None, pos
+        return isi, tutup + 3
+    cocok = _LITERAL_RE.match(teks, pos)
+    if cocok is None:
+        return None, pos
+    mentah = cocok.group(0)
+    if mentah.startswith('"'):
+        return _lepas_escape_shell(mentah[1:-1]), cocok.end()
+    isi = _lepas_escape_shell(mentah[1:-1])
+    if len(isi) != 1:
+        return None, pos
+    return isi, cocok.end()
+
+
+def _nilai_variabel_shell(
+    peta: dict[str, list[tuple[int, str | None]]], nama: str, batas: int
+) -> str | None:
+    """Nilai terakhir [nama] dari [peta] yang ditugaskan sebelum
+    [batas], atau None bila tak ada / nilainya tak terbaca.
+    """
+    riwayat = peta.get(nama)
+    if not riwayat:
+        return None
+    nilai = None
+    ada = False
+    for offset, nilai_tetap in riwayat:
+        if offset < batas:
+            nilai, ada = nilai_tetap, True
+        else:
+            break
+    return nilai if ada else None
+
+
+def _nilai_ekspresi_string(
+    teks: str,
+    pos: int,
+    peta: dict[str, list[tuple[int, str | None]]],
+    batas: int,
+) -> tuple[str | None, int]:
+    """Nilai statis rantai `suku + suku + …` mulai [pos] (suku =
+    literal string atau pengenal yang penugasannya terbaca di
+    [peta] sebelum [batas]), atau (None, pos) bila ada suku yang
+    tak terbaca. Rantai dibatasi 8 suku / 64 karakter — lebih
+    dari itu nilainya pasti bukan "sh"/"bash". Nilai yang dipakai
+    sebagai penerima/panggilan/indeks (mis. `"sh".length`,
+    `sh.trim()`) dibatalkan: itu bukan string "sh"-nya, jadi
+    menuduhnya akan menuduh pemakaian yang bukan peluncur shell.
+    """
+    nilai = ""
+    jumlah = 0
+    while jumlah < 8 and len(nilai) <= 64:
+        while pos < len(teks) and teks[pos] in " \t\r\n":
+            pos += 1
+        if pos >= len(teks):
+            break
+        isi, sesudah = _suku_string_shell(teks, pos)
+        if isi is None:
+            pengenal = _IDENT_RE.match(teks, pos)
+            if pengenal is None:
+                break
+            isi = _nilai_variabel_shell(peta, pengenal.group(0), batas)
+            if isi is None:
+                return None, pos
+            sesudah = pengenal.end()
+        nilai += isi
+        jumlah += 1
+        pos = sesudah
+        while pos < len(teks) and teks[pos] in " \t\r\n":
+            pos += 1
+        if pos < len(teks) and teks[pos] == "+":
+            pos += 1
+            continue
+        break
+    if jumlah == 0:
+        return None, pos
+    while pos < len(teks) and teks[pos] in " \t\r\n":
+        pos += 1
+    if pos < len(teks) and teks[pos] in ".([":
+        return None, pos
+    return nilai, pos
+
+
+def _peta_shell_variabel(
+    teks_utuh: str, teks_terblanko: str
+) -> dict[str, list[tuple[int, str | None]]]:
+    """nama -> [(offset_penugasan, nilai_atau_None)] untuk penugasan
+    string sederhana di berkas (issue #2103, residu #2072). Nilai
+    dihitung saat penugasan dibaca, dari penugasan SEBELUMNYA saja
+    (tekstual, per berkas — bukan per cakupan, sama seperti
+    lintasan variabel #2102): penugasan ulang menimpa, alias satu
+    lompatan (`val alias = sh`) ikut terbaca, dan penugasan di
+    dalam string/komentar dilewati lewat teks_terblanko.
+    """
+    peta: dict[str, list[tuple[int, str | None]]] = {}
+    for tetapkan in _PB_ASSIGN_RE.finditer(teks_utuh):
+        nama = tetapkan.group(1)
+        awal_nama = tetapkan.start(1)
+        if teks_terblanko[awal_nama] == " " and teks_utuh[awal_nama] != " ":
+            continue
+        pos = tetapkan.end()
+        nilai, _akhir = _nilai_ekspresi_string(teks_utuh, pos, peta, awal_nama)
+        peta.setdefault(nama, []).append((awal_nama, nilai))
+    return peta
+
+
+def _tambah_temuan_pb(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_utuh: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+    temuan: list[dict[str, object]],
+    awal: int,
+) -> None:
+    """Satu temuan shell_true untuk ProcessBuilder di offset [awal]
+    (baris awal panggilan), dengan dedupe + suppression yang sama
+    dengan lintasan literal di scan_text. Dipakai lintasan variabel
+    (issue #2103) agar bentuk yang sudah tertangkap lintasan literal
+    tidak ganda.
+    """
+    baris_ke = teks_utuh.count("\n", 0, awal) + 1
+    baris = lines[baris_ke - 1]
+    kolom = awal - (teks_utuh.rfind("\n", 0, awal) + 1)
+    kunci = (relative_path, baris_ke, rule.rule_id)
+    if kunci in seen:
+        return
+    if ignored_on_line(baris, rule.rule_id):
+        _catat_suppressed(relative_posix, baris_ke, rule, "audit-ignore", baris)
+        return
+    sebelumnya = lines[baris_ke - 2] if baris_ke > 1 else None
+    penanda_next = NEXT_IGNORE_RE.search(sebelumnya) if sebelumnya else None
+    if penanda_next and rule.rule_id in (
+        bagian.strip() for bagian in penanda_next.group(1).split(",")
+    ):
+        _catat_suppressed(relative_posix, baris_ke, rule, "audit-ignore-next", baris)
+        return
+    if (rule.rule_id, relative_posix) in ACCEPTED_RISKS:
+        _catat_suppressed(relative_posix, baris_ke, rule, "accepted-risk", baris)
+        return
+    seen.add(kunci)
+    kutipan = baris.strip()
+    if len(kutipan) > 180:
+        kutipan = kutipan[:177] + "..."
+    temuan.append(
+        {
+            "path": relative_path.as_posix(),
+            "line": baris_ke,
+            "column": kolom + 1,
+            "rule_id": rule.rule_id,
+            "severity": rule.severity,
+            "title": rule.title,
+            "excerpt": kutipan,
+        }
+    )
+
 
 # Awalan rahasia yang sama dengan aturan secret_split_literal di
 # atas (issue #2073, residu #2049): literal pertama rantai wajib
@@ -2532,6 +2746,53 @@ def scan_text(
                         "title": rule_shell_pb.title,
                         "excerpt": kutipan_pb,
                     }
+                )
+        # Lintasan khusus ProcessBuilder lewat variabel (issue
+        # #2103, residu #2072): tiga bentuk dari issue — `val sh =
+        # "sh"; ProcessBuilder(sh, …)`, `ProcessBuilder(listOf(sh,
+        # …))`, dan `ProcessBuilder("s" + "h", …)` — dulu lolos
+        # total karena lintasan literal menuntut literal
+        # "sh"/"bash" sebaris dan lintasan multi-baris berjalan
+        # atas teks terblanko. Lintasan ini menilai argumen pertama
+        # apa adanya: rantai literal yang digabung `+` (termasuk di
+        # dalam pembungkus daftar, dan terbungkus baris), atau
+        # pengenal yang penugasan terakhir sebelum pemakaian —
+        # secara tekstual per berkas — memegang "sh"/"bash"
+        # (literal langsung, gabungan literal, atau alias satu
+        # lompatan). Pengenal yang tak pernah dipegangi literal
+        # (`ProcessBuilder(cmd, …)`) dan yang penugasan terakhirnya
+        # bukan shell (`sh = "ls"`) SENGAJA tetap bersih: menuduh
+        # tiap pengenal akan menuduh eksekusi program biasa, dan
+        # nilai pengenal tak dikenal tak bisa dipastikan shell
+        # secara statis. Awal panggilan wajib di kode (penjaga
+        # teks_terblanko yang sama), dedupe + suppression lewat
+        # _tambah_temuan_pb.
+        if rule_shell_pb is not None and "ProcessBuilder" in teks_utuh:
+            peta_shell = _peta_shell_variabel(teks_utuh, teks_terblanko)
+            for cocok_awal in _PB_AWAL_RE.finditer(teks_utuh):
+                awal_pb2 = cocok_awal.start()
+                if teks_terblanko[awal_pb2] == " " and teks_utuh[awal_pb2] != " ":
+                    continue
+                pos = cocok_awal.end()
+                while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+                    pos += 1
+                bungkus = _PB_WRAPPER_RE.match(teks_utuh, pos)
+                if bungkus is not None:
+                    pos = bungkus.end()
+                    while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+                        pos += 1
+                if pos >= len(teks_utuh):
+                    continue
+                if teks_terblanko[pos] == " " and teks_utuh[pos] != " ":
+                    continue
+                nilai_pb, _akhir_pb = _nilai_ekspresi_string(
+                    teks_utuh, pos, peta_shell, awal_pb2
+                )
+                if nilai_pb not in ("sh", "bash"):
+                    continue
+                _tambah_temuan_pb(
+                    relative_path, relative_posix, lines, teks_utuh,
+                    rule_shell_pb, seen, findings, awal_pb2,
                 )
     # Lintasan khusus literal terbelah (issue #2073, residu
     # #2049): pola regex aturan di atas hanya menilai satu baris
@@ -3555,6 +3816,62 @@ def run_self_test() -> int:
                 'val s = """ProcessBuilder("sh", "-c", cmd)"""',
                 '// ProcessBuilder("sh", "-c", cmd)',
             ],
+            "extra_pb_var.kt": [
+                # ProcessBuilder lewat variabel (issue #2103, residu
+                # #2072): argumen pertama variabel string dan
+                # gabungan literal dulu buta total (probe 0 temuan)
+                # karena lintasan literal menuntut literal "sh"/
+                # "bash" sebaris. Kini wajib menembak di baris
+                # pemakaiannya: 2 (variabel `sh`), 3 (variabel di
+                # listOf), 4 (gabungan literal `"s" + "h"`), 6
+                # (variabel yang memegang gabungan literal), 16
+                # (variabel beranotasi tipe), 18 (alias satu
+                # lompatan), 19 (variabel terbungkus baris), 21
+                # (variabel di List.of), 22 (gabungan literal di
+                # listOf), 24 (variabel `bash`), 26 (variabel +
+                # literal). Wajib bersih: 1/5/7/10/11/15/17/23/25
+                # (baris penugasan saja), 8 (variabel memegang
+                # "ls"), 9 (pengenal `cmd` tak pernah dipegangi
+                # literal), 12 (ditugaskan ulang ke "ls"), 13-14
+                # (di dalam string mentah / komentar), 20
+                # (lanjutan baris 19).
+                'val sh = "sh"',
+                'val pb = ProcessBuilder(sh, "-c", cmd)',
+                'val pb2 = ProcessBuilder(listOf(sh, "-c", cmd))',
+                'val pb3 = ProcessBuilder("s" + "h", "-c", cmd)',
+                'val sh2 = "s" + "h"',
+                'val pb4 = ProcessBuilder(sh2, "-c", cmd)',
+                'val ls = "ls"',
+                'val ok = ProcessBuilder(ls, "-la")',
+                'val ok2 = ProcessBuilder(cmd, "-c")',
+                'var sh3 = "sh"',
+                'sh3 = "ls"',
+                'val ok3 = ProcessBuilder(sh3, "-c", cmd)',
+                'val s = """ProcessBuilder(sh, "-c", cmd)"""',
+                '// ProcessBuilder(sh, "-c", cmd)',
+                'val typed: String = "sh"',
+                'val pb5 = ProcessBuilder(typed, "-c", cmd)',
+                'val alias = sh',
+                'val pb6 = ProcessBuilder(alias, "-c", cmd)',
+                'val pb7 = ProcessBuilder(',
+                '    sh, "-c", cmd)',
+                'val pb8 = ProcessBuilder(List.of(sh, "-c", cmd))',
+                'val pb9 = ProcessBuilder(listOf("s" + "h", "-c", cmd))',
+                'val bash = "bash"',
+                'val pb10 = ProcessBuilder(bash, "-c", cmd)',
+                'val sh4 = "s"',
+                'val pb11 = ProcessBuilder(sh4 + "h", "-c", cmd)',
+            ],
+            "extra_pb_var.java": [
+                # Bentuk yang sama di Java (issue #2103): `String
+                # sh = "sh"; new ProcessBuilder(sh, …)` wajib
+                # menembak (baris 2); `new ProcessBuilder(ls, …)`
+                # dengan `ls` memegang "ls" wajib bersih (baris 4).
+                'String sh = "sh";',
+                'ProcessBuilder pb = new ProcessBuilder(sh, "-c");',
+                'String ls = "ls";',
+                'ProcessBuilder ok = new ProcessBuilder(ls, "-la");',
+            ],
             "extra_split_wrap.txt": [
                 # Literal terbelah terbungkus/berantai/bentuk ulang
                 # (issue #2073, residu #2049): baris 1-2 (`+` di
@@ -4049,6 +4366,26 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra_pb_wrap.kt"
     } == {1, 3, 5, 7, 9}
+    # ProcessBuilder lewat variabel (issue #2103, residu #2072):
+    # baris 2, 3, 4, 6, 16, 18, 19, 21, 22, 24, 26
+    # extra_pb_var.kt wajib menembak di baris pemakaiannya;
+    # baris penugasan (1, 5, 7, 10, 11, 15, 17, 23, 25), baris 8
+    # ("ls"), 9 (`cmd` tak dikenal), 12 (ditugaskan ulang ke
+    # "ls"), 13-14 (string mentah / komentar), dan 20 (lanjutan
+    # baris 19) wajib bersih — asersi himpunan eksak mengunci
+    # keduanya sekaligus. Bentuk Java yang sama
+    # (extra_pb_var.java): baris 2 wajib menembak, baris 4
+    # ("ls") wajib bersih.
+    shell_pb_var_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "shell_true" and item["path"] == "extra_pb_var.kt"
+    } == {2, 3, 4, 6, 16, 18, 19, 21, 22, 24, 26}
+    shell_pb_var_java_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "shell_true" and item["path"] == "extra_pb_var.java"
+    } == {2}
     # Literal terbelah terbungkus/berantai/bentuk ulang (issue
     # #2073, residu #2049): baris 1, 3, 5, 6, 7, 8, 9, 13
     # extra_split_wrap.txt wajib menembak secret_split_literal
@@ -4486,9 +4823,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 33}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not split_wrap_hit or not split_wrap_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not split_wrap_hit or not split_wrap_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
