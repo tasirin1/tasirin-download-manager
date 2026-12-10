@@ -46,7 +46,15 @@ class FileSaver(context: Context) {
         // tetap: unduhan tetap terbit, bukan gagal di garis finis —
         // tetapi pengguna wajib diberitahu lewat item + notifikasi,
         // bukan diam-diam.
-        val fellBack: Boolean = false
+        val fellBack: Boolean = false,
+        // Kanonikal INDUK saat publish (issue #2231, residu #2200):
+        // jangkar tepercaya rantai publish -> verify -> organize/delete.
+        // Tanpa ini tiap langkah menangkap kanonikal segar — bila induk
+        // sudah ditukar symlink sebelum langkah itu, tangkapan segar
+        // menunjuk folder korban dan pasca-cek lolos tautologis.
+        // Hanya terisi untuk hasil ber-filePath (jalur berkas polos);
+        // hasil MediaStore/SAF (contentUri saja) tetap null.
+        val parentCanon: String? = null
     )
 
     /** Nama berkas partial untuk [fileName] (+ segmen): sumber tunggal
@@ -577,7 +585,7 @@ class FileSaver(context: Context) {
                     throw e
                 }
             }
-            return PublishResult(filePath = target.absolutePath, fileName = target.name)
+            return PublishResult(filePath = target.absolutePath, fileName = target.name, parentCanon = trustedDir)
         } finally {
             StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
             // Staging di titik ini sudah tak ada (rename sukses / dibuang di
@@ -1728,7 +1736,7 @@ class FileSaver(context: Context) {
             throw e
         }
         MediaLibrary.notifyMediaChanged(appContext, target.absolutePath)
-        return PublishResult(filePath = target.absolutePath, fileName = target.name)
+        return PublishResult(filePath = target.absolutePath, fileName = target.name, parentCanon = trustedDir)
     }
 
     /** Pindahkan sidecar checksum mengikuti ganti nama berkas File
@@ -1823,6 +1831,49 @@ class FileSaver(context: Context) {
             return null
         }
         return parentCanon
+    }
+
+    /** Hapus hasil publish (issue #2231, pola #2127): pengganti
+     *  `File(path).delete()` polos di `DownloadEngine.deletePublished`.
+     *  Cabang filePath:
+     *  - Bila hasil membawa jangkar [PublishResult.parentCanon] dari
+     *    saat publish, hapus hanya bila induk MASIH kanonikal terhadap
+     *    jangkar itu — induk yang ditukar symlink selama digest
+     *    (jendela berdetik `verifyChecksum`) membuat hapus dilewati +
+     *    dicatat, jadi berkas korban senama tak ikut terhapus.
+     *  - Bila tanpa jangkar (hasil warisan/pendahulu dari antrean lama),
+     *    vonis segar lewat [isPublishedFileAllowed] lalu verifikasi
+     *    ulang tepat sebelum `delete()` — pola yang sama dengan
+     *    `deleteFilesInternal`. Vonis segar memakai
+     *    `knownPublishDirs(emptyList())`: direktori standar + klaim
+     *    staging; folder kustom pendahulu tak dikenal di sini, jadi
+     *    hapus filePath-nya dilewati (residu yang dicatat — di situs
+     *    pemanggil pendahulu itu pun filePath-nya memang bukan berkas
+     *    biasa, dan cabang contentUri di bawah tetap jalan).
+     *  Cabang contentUri tak berubah: baris/dokumen itu baru dibuat
+     *  aplikasi saat publish, jadi tak ada jangkar path yang bisa
+     *  ditukar. */
+    fun deletePublished(published: PublishResult) {
+        runCatching {
+            val path = published.filePath
+            if (!path.isNullOrEmpty()) {
+                val file = File(path)
+                val parent = file.parentFile
+                val trustedParentCanon = published.parentCanon
+                    ?: isPublishedFileAllowed(file, knownPublishDirs(emptyList()))
+                if (trustedParentCanon == null) {
+                    App.logEvent("DELETE SKIPPED: published file not allowed: $path")
+                } else if (parent == null || !dirStillCanonical(parent, trustedParentCanon)) {
+                    App.logEvent("DELETE SKIPPED: published parent directory changed for $path")
+                } else {
+                    runCatching { file.delete() }
+                }
+            }
+        }
+        runCatching {
+            val uri = published.contentUri
+            if (!uri.isNullOrEmpty()) appContext.contentResolver.delete(uri.toUri(), null, null)
+        }
     }
 
     /** Validasi otoritas/kepemilikan contentUri sebelum hapus (issue
@@ -2784,7 +2835,15 @@ class FileSaver(context: Context) {
                     // karena helper itu hanya memvonis komponen akhir.
                     // Gagal verifikasi = berkas tetap di folder asal
                     // (result tak berubah), klaim tujuan kosong dibuang.
-                    val trustedSourceCanon = runCatching { parent.canonicalFile.absolutePath }.getOrNull()
+                    // (issue #2231): jangkarnya kini BUKAN tangkapan segar
+                    // cabang ini, melainkan parentCanon yang ditangkap
+                    // saat publish dan dibawa PublishResult — tangkapan
+                    // segar di sini menunjuk korban bila induk sudah
+                    // ditukar SEBELUM cabang dimasuki (residu #2200(1)).
+                    // Tangkapan segar hanya fallback hasil warisan tanpa
+                    // jangkar (parentCanon null).
+                    val trustedSourceCanon = result.parentCanon
+                        ?: runCatching { parent.canonicalFile.absolutePath }.getOrNull()
                     // Validasi kanonik tujuan (issue #1893, lolos dari
                     // #1639): subfolder jenis (Videos/...) di-kanonikkan
                     // + dinilai ulang terhadap root tulis saat ini lewat
@@ -2834,7 +2893,21 @@ class FileSaver(context: Context) {
                         // path lama + baru; notifyMediaChanged juga
                         // mengosongkan scanCache.
                         MediaLibrary.notifyMediaChanged(appContext, file.absolutePath, target.absolutePath)
-                        PublishResult(filePath = target.absolutePath, fileName = target.name, moved = true)
+                        // (issue #2231): jangkar ikut pindah — hasil
+                        // organize menunjuk induk BARU (subfolder jenis),
+                        // jadi parentCanon diperbarui ke kanonikal induk
+                        // tujuan; rantai verify/delete sesudah organize
+                        // memverifikasi terhadap induk yang benar, bukan
+                        // induk lama yang sudah ditinggalkan.
+                        val newParentCanon = runCatching {
+                            target.parentFile?.canonicalFile?.absolutePath
+                        }.getOrNull() ?: result.parentCanon
+                        PublishResult(
+                            filePath = target.absolutePath,
+                            fileName = target.name,
+                            moved = true,
+                            parentCanon = newParentCanon
+                        )
                     } else {
                         // Klaim kosong uniqueTargetFile tertinggal bila rename
                         // gagal: hapus bila masih kosong seperti rename().

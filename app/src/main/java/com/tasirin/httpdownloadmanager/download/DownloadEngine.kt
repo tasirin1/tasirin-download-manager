@@ -19,6 +19,7 @@ import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.FileSaver
 import com.tasirin.httpdownloadmanager.util.Formats
 import com.tasirin.httpdownloadmanager.util.Hex
+import com.tasirin.httpdownloadmanager.util.dirStillCanonical
 import com.tasirin.httpdownloadmanager.util.isPlantedSymlink
 import com.tasirin.httpdownloadmanager.util.openNoFollowInput
 import com.tasirin.httpdownloadmanager.util.openNoFollowRandomAccess
@@ -5589,16 +5590,12 @@ class DownloadEngine(appContext: Context) {
 
     /** Hapus file yang baru terpublish bila checksum gagal: tanpa ini file korup
      *  tertinggal di pustaka dan retry membuat duplikat "nama (1)"
-     *  via uniqueTargetFile. */
+     *  via uniqueTargetFile. Penjaga induk (issue #2231) tinggal di
+     *  [FileSaver.deletePublished]: hapus filePath hanya bila induk
+     *  masih kanonikal terhadap jangkar publish (atau vonis segar pola
+     *  #2127 bila tanpa jangkar) — bukan `File(path).delete()` polos. */
     private fun deletePublished(published: FileSaver.PublishResult) {
-        runCatching {
-            val path = published.filePath
-            if (!path.isNullOrEmpty()) File(path).delete()
-        }
-        runCatching {
-            val uri = published.contentUri
-            if (!uri.isNullOrEmpty()) context.contentResolver.delete(uri.toUri(), null, null)
-        }
+        fileSaver.deletePublished(published)
     }
 
     private fun verifyChecksum(
@@ -5695,29 +5692,56 @@ class DownloadEngine(appContext: Context) {
         published: FileSaver.PublishResult,
         algo: String,
         saver: FileSaver
-    ): String? = runCatching {
-        val input = when {
-            !published.filePath.isNullOrEmpty() -> File(published.filePath).inputStream()
-            !published.contentUri.isNullOrEmpty() ->
-                context.contentResolver.openInputStream(published.contentUri.toUri())
-            else -> null
-        } ?: return null
-        input.use { stream ->
-            // SHA-256 streaming via digest per-thread (sekali per file selesai).
-            val md = if (algo.equals("SHA-256", ignoreCase = true)) {
-                com.tasirin.httpdownloadmanager.util.sha256Digest()
-            } else {
-                MessageDigest.getInstance(algo)
-            }
-            val buf = ByteArray(BUFFER_SIZE)
-            while (true) {
-                val read = stream.read(buf)
-                if (read == -1) break
-                md.update(buf, 0, read)
-            }
-            Hex.encode(md.digest())
+    ): String? {
+        val file = published.filePath?.takeIf { it.isNotEmpty() }?.let { File(it) }
+        // Pra-cek jangkar (issue #2231): induk yang sudah ditukar
+        // SEBELUM digest dibaca membuat digest itu milik berkas korban
+        // — gagal-tertutup sebelum satu byte pun dibaca.
+        if (file != null && published.parentCanon != null) {
+            val parent = file.parentFile
+            if (parent == null || !dirStillCanonical(parent, published.parentCanon)) return null
         }
-    }.getOrNull()
+        val digest = runCatching {
+            val input = when {
+                // (issue #2231): buka TANPA mengikuti symlink
+                // (O_RDONLY|O_NOFOLLOW atomik) — `inputStream()` polos
+                // mengikuti tautan ke berkas korban selama jendela
+                // digest berdetik-detik; openNoFollowInput menolaknya
+                // dengan ELOOP alih-alih menyajikan isi korban.
+                file != null -> openNoFollowInput(file)
+                !published.contentUri.isNullOrEmpty() ->
+                    context.contentResolver.openInputStream(published.contentUri.toUri())
+                else -> null
+            } ?: return null
+            input.use { stream ->
+                // SHA-256 streaming via digest per-thread (sekali per file selesai).
+                val md = if (algo.equals("SHA-256", ignoreCase = true)) {
+                    com.tasirin.httpdownloadmanager.util.sha256Digest()
+                } else {
+                    MessageDigest.getInstance(algo)
+                }
+                val buf = ByteArray(BUFFER_SIZE)
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read == -1) break
+                    md.update(buf, 0, read)
+                }
+                Hex.encode(md.digest())
+            }
+        }.getOrNull() ?: return null
+        // Pasca-cek jangkar (issue #2231): digest berkas besar dibaca
+        // berdetik-detik, dan O_NOFOLLOW hanya menjaga komponen AKHIR —
+        // induk yang ditukar di TENGAH pembacaan membuat byte yang
+        // dibaca milik korban. Digest yang dihitung atas induk yang
+        // sudah berubah dibuang (pemanggil memperlakukannya sebagai
+        // "Cannot read file", lalu deletePublished yang terjaga
+        // jangkarnya membuang terbitan tanpa menyentuh korban).
+        if (file != null && published.parentCanon != null) {
+            val parent = file.parentFile
+            if (parent == null || !dirStillCanonical(parent, published.parentCanon)) return null
+        }
+        return digest
+    }
 
     private fun contentLength(conn: HttpURLConnection): Long {
         return conn.getHeaderField("Content-Length")?.trim()?.toLongOrNull() ?: -1L
