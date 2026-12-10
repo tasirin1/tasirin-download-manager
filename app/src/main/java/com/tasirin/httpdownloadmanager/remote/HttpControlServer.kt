@@ -4767,6 +4767,23 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         return jsonResponse(resp)
     }
 
+    /** Salin satu berkas tanpa mengikuti symlink (issue #2109, pola
+     *  #2060): sumber dibuka `O_NOFOLLOW`, tujuan dibuat
+     *  `O_CREAT|O_EXCL|O_NOFOLLOW`. Symlink apa pun — termasuk ke
+     *  DALAM root — membuat salinan gagal, jadi isi target tautan
+     *  tidak pernah tersalin sebagai berkas biasa; tujuan yang muncul
+     *  di sela cek tetap melempar `FileAlreadyExistsException` seperti
+     *  `copyTo(overwrite = false)`. Dipakai sebagai penyalin
+     *  [ServerSecurity.copyTreeVerified] di fallback salin `move`. */
+    private fun copyFileNoFollow(src: File, dst: File): Boolean = runCatching {
+        openNewNoFollowOutput(dst).use { out ->
+            openNoFollowInput(src).use { inp ->
+                inp.copyTo(out, SERVER_IO_BUF)
+            }
+        }
+        true
+    }.getOrDefault(false)
+
     private fun fsActionFiles(
         action: String, path: String, name: String, dest: String,
         outcome: FsActionOutcome
@@ -4826,7 +4843,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         return@runCatching false
                     }
                 }
-                val gone = if (file.isDirectory) file.deleteRecursively() else file.delete()
+                // Hapus terverifikasi per-anak (issue #2109): vonis
+                // pra-cek di atas tidak cukup bila anak ditukar symlink
+                // di antara vonis dan hapus — deleteTreeVerified
+                // memvonis kanonikal ulang tiap simpul saat dikunjungi
+                // dan tak pernah mengikuti symlink.
+                val gone = if (file.isDirectory) {
+                    ServerSecurity.deleteTreeVerified(file, canonicalFsRoots())
+                } else {
+                    file.delete()
+                }
                 if (gone) {
                     invalidateFsMediaCache()
                     invalidateGalleryCache()
@@ -5027,8 +5053,22 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     runCatching {
                         try {
                             if (file.isDirectory) {
-                                file.copyRecursively(target, overwrite = false)
-                                if (!file.deleteRecursively()) throw java.io.IOException("Failed to remove source")
+                                // Salin + hapus terverifikasi per-anak
+                                // (issue #2109): copyRecursively/
+                                // deleteRecursively polos mengikuti symlink
+                                // anak yang ditukar di antara vonis dan
+                                // operasi. copyTreeVerified memvonis
+                                // kanonikal ulang tiap simpul saat
+                                // dikunjungi dan menyalin berkas lewat
+                                // copyFileNoFollow tanpa-follow; hapus
+                                // sumbernya pun terverifikasi per-anak.
+                                if (!ServerSecurity.copyTreeVerified(
+                                        file, target, canonicalFsRoots(), ::copyFileNoFollow
+                                    )
+                                ) throw java.io.IOException("Failed to copy source")
+                                if (!ServerSecurity.deleteTreeVerified(file, canonicalFsRoots())) {
+                                    throw java.io.IOException("Failed to remove source")
+                                }
                             } else {
                                 // Salin tanpa-follow (issue #2060): copyTo
                                 // membuka sumber lewat FileInputStream yang
@@ -5064,7 +5104,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             throw e
                         } catch (e: Exception) {
                             // Salin separuh jalan jangan tertinggal sebagai data ganda.
-                            runCatching { if (target.isDirectory) target.deleteRecursively() else target.delete() }
+                            // Pembersihan pun terverifikasi (issue #2109):
+                            // deleteRecursively polos di sini mengikuti
+                            // symlink yang ditanam di target selama salin.
+                            runCatching {
+                                if (target.isDirectory) {
+                                    ServerSecurity.deleteTreeVerified(target, canonicalFsRoots())
+                                } else {
+                                    target.delete()
+                                }
+                            }
                             throw e
                         }
                         invalidateFsMediaCache()

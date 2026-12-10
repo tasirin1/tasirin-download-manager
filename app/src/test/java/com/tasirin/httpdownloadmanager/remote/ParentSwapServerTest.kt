@@ -229,10 +229,38 @@ class ParentSwapServerTest {
             countOccurrences(body, "dirStillCanonical(") >= 6
         )
         val firstCheck = body.indexOf("dirStillCanonical(")
-        val deleteAt = body.indexOf("deleteRecursively()")
+        // Hapus/salin terverifikasi per-anak (issue #2109): rekursi
+        // polos deleteRecursively/copyRecursively mengikuti symlink
+        // anak yang ditukar di antara pra-cek dan operasi, jadi tak
+        // boleh lagi dipakai di fungsi ini.
         assertTrue(
-            "verifikasi ulang harus berdiri sebelum deleteRecursively",
+            "fsActionFiles tak boleh lagi memakai deleteRecursively polos",
+            !body.contains("deleteRecursively()")
+        )
+        assertTrue(
+            "fsActionFiles tak boleh lagi memakai copyRecursively polos",
+            !body.contains("copyRecursively(")
+        )
+        val deleteAt = body.indexOf("ServerSecurity.deleteTreeVerified(")
+        assertTrue(
+            "cabang delete harus menghapus lewat deleteTreeVerified",
+            deleteAt >= 0
+        )
+        assertTrue(
+            "verifikasi ulang harus berdiri sebelum deleteTreeVerified",
             firstCheck >= 0 && deleteAt >= 0 && firstCheck < deleteAt
+        )
+        assertTrue(
+            "fallback salin move harus menyalin lewat copyTreeVerified",
+            body.contains("ServerSecurity.copyTreeVerified(")
+        )
+        assertTrue(
+            "salin terverifikasi harus memakai penyalin tanpa-follow",
+            body.contains("::copyFileNoFollow")
+        )
+        assertTrue(
+            "pembersih target salin gagal harus memakai deleteTreeVerified",
+            countOccurrences(body, "ServerSecurity.deleteTreeVerified(") >= 2
         )
         assertTrue(
             "cabang move harus memeriksa ulang induk sumber dan tujuan",

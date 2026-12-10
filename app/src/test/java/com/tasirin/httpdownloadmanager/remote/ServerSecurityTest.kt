@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -2098,5 +2099,196 @@ class ServerSecurityTest {
         assertTrue(src.contains("ServerSecurity.isSafDocumentsDeleteAuthority("))
         assertTrue(src.contains("ServerSecurity.isMediaStoreOwnerMatch("))
         assertTrue(src.contains("ServerSecurity.isUriUnderPersistedGrant("))
+    }
+
+    // -- Issue #2109: hapus/salin terverifikasi per-anak ----------
+
+    /** Penyalin polos untuk uji traversal: mengikuti symlink seperti
+     *  `copyTo` — vonis traversal wajib menolak SEBELUM penyalin ini
+     *  dipanggil untuk anak berbahaya. */
+    private fun salinBiasa(): (File, File) -> Boolean =
+        { src, dst -> runCatching { src.copyTo(dst); true }.getOrDefault(false) }
+
+    /** Penyalin peniru `O_NOFOLLOW` untuk uji JVM (Os di JVM hanya
+     *  stub): menolak symlink apa pun, menyalin berkas biasa. */
+    private fun salinTanpaFollow(): (File, File) -> Boolean =
+        { src, dst ->
+            if (java.nio.file.Files.isSymbolicLink(src.toPath())) false
+            else runCatching { src.copyTo(dst); true }.getOrDefault(false)
+        }
+
+    @Test
+    fun deleteTreeVerified_pohonBiasaTerhapusUtuh() {
+        val rootDir = root()
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        val sub = File(film, "sub").apply { mkdirs() }
+        File(film, "a.txt").writeText("a")
+        File(sub, "b.txt").writeText("b")
+        assertTrue(ServerSecurity.deleteTreeVerified(film, listOf(rootDir.canonicalPath)))
+        assertFalse(film.exists())
+        assertTrue(rootDir.exists())
+    }
+
+    @Test
+    fun deleteTreeVerified_symlinkDirektoriBersarangKeLuarRootKorbanUtuh() {
+        // Issue #2109, keadaan sesudah penukaran: subdirektori asli
+        // sudah ditukar symlink ke folder korban di luar root. Hapus
+        // terverifikasi wajib hanya melepas tautannya — isi korban
+        // tetap utuh — sementara deleteRecursively polos mengikuti
+        // tautan itu dan menghapus isi korban.
+        val rootDir = root()
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        File(film, "biasa.txt").writeText("biasa")
+        val outside = tmp.newFolder("outside")
+        val rahasia = File(outside, "rahasia.pdf").apply { writeText("rahasia") }
+        java.nio.file.Files.createSymbolicLink(
+            File(film, "tautan").toPath(), outside.toPath()
+        )
+        assertTrue(ServerSecurity.deleteTreeVerified(film, listOf(rootDir.canonicalPath)))
+        assertFalse(film.exists())
+        assertTrue(rahasia.exists())
+        assertEquals("rahasia", rahasia.readText())
+    }
+
+    @Test
+    fun deleteTreeVerified_symlinkDirektoriKeDalamRootHanyaTautannyaYangLepas() {
+        // Issue #2109: symlink direktori ke target DI DALAM root pun
+        // tidak ditelusuri — hanya tautannya yang dilepas, isi target
+        // tidak lagi ikut terhapus seperti deleteRecursively dulu.
+        val rootDir = root()
+        val keep = File(rootDir, "keep").apply { mkdirs() }
+        File(keep, "jangan-hapus.txt").writeText("penting")
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        java.nio.file.Files.createSymbolicLink(
+            File(film, "tautan").toPath(), keep.toPath()
+        )
+        assertTrue(ServerSecurity.deleteTreeVerified(film, listOf(rootDir.canonicalPath)))
+        assertFalse(film.exists())
+        assertEquals("penting", File(keep, "jangan-hapus.txt").readText())
+    }
+
+    @Test
+    fun deleteTreeVerified_symlinkPutusDitolak() {
+        // Issue #2109 + #2076: tautan putus targetnya tak terverifikasi,
+        // jadi hapus gagal-tertutup walau melepas tautannya aman.
+        val rootDir = root()
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        java.nio.file.Files.createSymbolicLink(
+            File(film, "link-putus").toPath(),
+            File(rootDir, "tak-ada.mp4").toPath()
+        )
+        assertFalse(ServerSecurity.deleteTreeVerified(film, listOf(rootDir.canonicalPath)))
+        assertTrue(film.exists())
+        assertTrue(java.nio.file.Files.isSymbolicLink(File(film, "link-putus").toPath()))
+    }
+
+    @Test
+    fun copyTreeVerified_pohonBiasaTersalinUtuh() {
+        val rootDir = root()
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        val sub = File(film, "sub").apply { mkdirs() }
+        File(film, "a.txt").writeText("a")
+        File(sub, "b.txt").writeText("b")
+        val dst = File(rootDir.parentFile, "Salinan")
+        assertTrue(
+            ServerSecurity.copyTreeVerified(
+                film, dst, listOf(rootDir.canonicalPath), salinBiasa()
+            )
+        )
+        assertEquals("a", File(dst, "a.txt").readText())
+        assertEquals("b", File(dst, "sub/b.txt").readText())
+        assertTrue(film.exists())
+    }
+
+    @Test
+    fun copyTreeVerified_symlinkDirektoriBersarangKeLuarRootDitolakKorbanTakTersalin() {
+        // Issue #2109, keadaan sesudah penukaran: salin wajib ditolak
+        // sebelum isi korban terbaca — copyRecursively polos menyalin
+        // isi target luar sebagai berkas biasa di dalam root.
+        val rootDir = root()
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        File(film, "biasa.txt").writeText("biasa")
+        val outside = tmp.newFolder("outside")
+        File(outside, "rahasia.pdf").writeText("rahasia")
+        java.nio.file.Files.createSymbolicLink(
+            File(film, "tautan").toPath(), outside.toPath()
+        )
+        val dst = File(rootDir.parentFile, "Salinan")
+        assertFalse(
+            ServerSecurity.copyTreeVerified(
+                film, dst, listOf(rootDir.canonicalPath), salinBiasa()
+            )
+        )
+        assertFalse(File(dst, "tautan").exists())
+        assertFalse(File(dst, "tautan/rahasia.pdf").exists())
+    }
+
+    @Test
+    fun copyTreeVerified_symlinkBerkasKeLuarRootDitolakSebelumPenyalinDipanggil() {
+        // Issue #2109: vonis traversal wajib menolak symlink berkas ke
+        // luar root SEBELUM penyalin dipanggil — dibuktikan dengan
+        // penyalin pencatat yang mengikuti symlink (copyTo polos).
+        val rootDir = root()
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        File(film, "biasa.txt").writeText("biasa")
+        val outside = tmp.newFolder("outside")
+        val rahasia = File(outside, "rahasia.pdf").apply { writeText("rahasia") }
+        java.nio.file.Files.createSymbolicLink(
+            File(film, "link-luar").toPath(), rahasia.toPath()
+        )
+        val dst = File(rootDir.parentFile, "Salinan")
+        val disalin = mutableListOf<String>()
+        val pencatat: (File, File) -> Boolean = { src, d ->
+            disalin.add(src.absolutePath)
+            runCatching { src.copyTo(d); true }.getOrDefault(false)
+        }
+        assertFalse(
+            ServerSecurity.copyTreeVerified(
+                film, dst, listOf(rootDir.canonicalPath), pencatat
+            )
+        )
+        assertTrue(disalin.none { it.endsWith("link-luar") })
+        assertFalse(File(dst, "link-luar").exists())
+    }
+
+    @Test
+    fun copyTreeVerified_symlinkBerkasKeDalamRootDitolakPenyalinTanpaFollow() {
+        // Issue #2109 + #2060: symlink berkas ke DALAM root lolos vonis
+        // kanonikal (isinya memang milik root), tetapi penyalin
+        // tanpa-follow di produksi menolak menyalinnya sebagai berkas
+        // biasa — salinan gagal-tertutup, bukan menyalin isi tautan.
+        val rootDir = root()
+        val biasa = File(rootDir, "biasa.txt").apply { writeText("biasa") }
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        java.nio.file.Files.createSymbolicLink(
+            File(film, "link-dalam").toPath(), biasa.toPath()
+        )
+        val dst = File(rootDir.parentFile, "Salinan")
+        assertFalse(
+            ServerSecurity.copyTreeVerified(
+                film, dst, listOf(rootDir.canonicalPath), salinTanpaFollow()
+            )
+        )
+    }
+
+    @Test
+    fun copyTreeVerified_targetSudahAdaMelemparFileAlreadyExists() {
+        // Issue #2109 + #177: tujuan tingkat atas yang sudah ada wajib
+        // melempar seperti copyRecursively(overwrite = false), supaya
+        // pembersih pemanggil tidak menghapus berkas tujuan yang sah.
+        val rootDir = root()
+        val film = File(rootDir, "Film").apply { mkdirs() }
+        File(film, "a.txt").writeText("a")
+        val dst = File(rootDir.parentFile, "Salinan").apply { mkdirs() }
+        File(dst, "milik-orang.txt").writeText("jangan-hapus")
+        try {
+            ServerSecurity.copyTreeVerified(
+                film, dst, listOf(rootDir.canonicalPath), salinBiasa()
+            )
+            fail("target yang sudah ada wajib melempar FileAlreadyExistsException")
+        } catch (e: kotlin.io.FileAlreadyExistsException) {
+            // Diharapkan: pelindung #177.
+        }
+        assertEquals("jangan-hapus", File(dst, "milik-orang.txt").readText())
     }
 }

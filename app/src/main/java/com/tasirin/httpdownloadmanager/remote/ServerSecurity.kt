@@ -6,6 +6,7 @@ import android.os.Environment
 import com.tasirin.httpdownloadmanager.util.Hex
 import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
+import com.tasirin.httpdownloadmanager.util.dirStillCanonical
 import com.tasirin.httpdownloadmanager.util.sha256Hex
 import java.io.File
 import java.security.MessageDigest
@@ -726,6 +727,217 @@ object ServerSecurity {
         val canon = runCatching { file.canonicalFile.absolutePath }.getOrNull()
             ?: return true
         return !isCanonicalAllowed(canon, canonicalRoots)
+    }
+
+    /** Satu frame tumpukan hapus terverifikasi: direktori yang sedang
+     *  dihabiskan anaknya, kanonikalnya yang dicatat saat dikunjungi,
+     *  daftar anak yang dijepret saat itu, dan posisi anak berikutnya. */
+    private class DeleteFrame(
+        val dir: File,
+        val dirCanon: String,
+        val children: List<File>,
+        var index: Int
+    )
+
+    /** Satu frame tumpukan salin terverifikasi: pasangan direktori
+     *  sumber-tujuan yang sedang disalin anaknya, kanonikal keduanya
+     *  yang dicatat saat dikunjungi, daftar anak sumber yang dijepret
+     *  saat itu, dan posisi anak berikutnya. */
+    private class CopyFrame(
+        val srcDir: File,
+        val dstDir: File,
+        val srcCanon: String,
+        val dstCanon: String,
+        val children: List<File>,
+        var index: Int
+    )
+
+    /** Hapus pohon direktori TANPA PERNAH mengikuti symlink (issue
+     *  #2109) — pengganti `deleteRecursively()` untuk pohon yang
+     *  dikendalikan pengguna. `deleteRecursively()` mengikuti symlink
+     *  direktori anak, jadi vonis pra-cek seluruh subtree sekali di
+     *  awal tidak cukup: anak yang ditukar symlink ke luar root di
+     *  antara pra-cek dan penghapusan ikut menyeret target korban.
+     *
+     *  Pola yang dipakai adalah pola `ZipCreator.zipFile`: tiap simpul
+     *  divonis kanonikal ulang TEPAT saat dikunjungi, bukan sekali di
+     *  awal. Direktori ASLI dikenali lewat kanonikalnya yang persis
+     *  `kanonikal(induk) + "/" + nama` — symlink direktori (ke dalam
+     *  maupun ke luar root) tidak memenuhi persamaan itu, jadi tidak
+     *  pernah ditelusuri: tautannya saja yang dilepas lewat
+     *  `delete()`, isi targetnya utuh. Berkas dan symlink berkas juga
+     *  hanya dilepas lewat `delete()`, yang tidak pernah mengikuti
+     *  tautan. Sebelum menyentuh tiap anak, kanonikal induk
+     *  diverifikasi ulang ([dirStillCanonical]): induk yang ditukar
+     *  symlink sesudah anak sebelumnya dihapus membuat path anak
+     *  berikutnya mendarat di folder korban.
+     *
+     *  Perubahan perilaku yang disengaja (fail-closed): folder berisi
+     *  symlink direktori ke DALAM root kini hanya kehilangan
+     *  tautannya — isi targetnya tidak lagi ikut terhapus seperti
+     *  `deleteRecursively()` dulu. Tautan putus tetap ditolak
+     *  (gagal-tertutup, seperti [hasEscapingSymlink] #2076): target
+     *  yang tak terverifikasi tidak dihapus. Gagal me-list satu
+     *  direktori pun gagal-tertutup. Murni, bisa di-unit-test. */
+    fun deleteTreeVerified(dir: File, canonicalRoots: List<String>): Boolean {
+        if (!dir.exists()) return false
+        val topCanon = runCatching { dir.canonicalFile.absolutePath }.getOrNull()
+            ?: return false
+        if (!isCanonicalAllowed(topCanon, canonicalRoots)) return false
+        if (!dir.isDirectory) return dir.delete()
+        val parentCanon = dir.parentFile?.let {
+            runCatching { it.canonicalFile.absolutePath }.getOrNull()
+        } ?: return false
+        // Akar yang sendiri symlink direktori: lepas tautannya saja,
+        // jangan telusuri targetnya.
+        if (topCanon != parentCanon + File.separator + dir.name) return dir.delete()
+        val rootChildren = runCatching { dir.listFiles() }.getOrNull() ?: return false
+        val stack = ArrayDeque<DeleteFrame>()
+        stack.addLast(DeleteFrame(dir, topCanon, rootChildren.toList(), 0))
+        while (stack.isNotEmpty()) {
+            val frame = stack.last()
+            if (frame.index >= frame.children.size) {
+                // Semua anak selesai: verifikasi ulang direktori ini
+                // masih yang sama sebelum melepasnya.
+                stack.removeLast()
+                if (!dirStillCanonical(frame.dir, frame.dirCanon)) return false
+                if (!frame.dir.delete()) return false
+                continue
+            }
+            val child = frame.children[frame.index++]
+            // Vonis ulang induk sebelum menyentuh anak berikutnya.
+            if (!dirStillCanonical(frame.dir, frame.dirCanon)) return false
+            // Tautan putus / anak yang lenyap: target tak terverifikasi.
+            if (!child.exists()) return false
+            if (child.isDirectory) {
+                val childCanon = runCatching { child.canonicalFile.absolutePath }.getOrNull()
+                    ?: return false
+                if (childCanon == frame.dirCanon + File.separator + child.name) {
+                    // Direktori asli: kanonikalnya pasti di dalam root
+                    // karena induknya di dalam root — cek batas tetap
+                    // diberlakukan sebagai penahan ganda.
+                    if (!isCanonicalAllowed(childCanon, canonicalRoots)) return false
+                    val grandchildren = runCatching { child.listFiles() }.getOrNull()
+                        ?: return false
+                    stack.addLast(DeleteFrame(child, childCanon, grandchildren.toList(), 0))
+                } else {
+                    // Symlink direktori ke mana pun: lepas tautannya
+                    // saja, jangan telusuri targetnya — isi target
+                    // korban maupun target di dalam root tetap utuh.
+                    if (!child.delete()) return false
+                }
+            } else {
+                // Berkas atau symlink berkas: delete() hanya melepas
+                // tautan/berkas itu sendiri, tak pernah mengikuti tautan.
+                if (!child.delete()) return false
+            }
+        }
+        return true
+    }
+
+    /** Salin pohon direktori dengan vonis kanonikal ulang per-anak
+     *  (issue #2109) — pengganti `copyRecursively()` untuk fallback
+     *  salin `move` lintas volume. `copyRecursively()` mengikuti
+     *  symlink direktori dan berkas anak, jadi vonis pra-cek seluruh
+     *  subtree sekali di awal tidak cukup: anak yang ditukar symlink
+     *  ke luar root di antara pra-cek dan penyalinan membuat isi
+     *  target korban ikut tersalin ke dalam root.
+     *
+     *  Pola yang dipakai adalah pola `ZipCreator.zipFile`: tiap simpul
+     *  divonis kanonikal ulang TEPAT saat dikunjungi. Direktori ASLI
+     *  dikenali lewat persamaan kanonikal yang sama seperti
+     *  [deleteTreeVerified]; symlink direktori (ke dalam maupun ke
+     *  luar root) DITOLAK — isinya tidak disalin, karena menyalinnya
+     *  berarti membaca target yang bukan bagian pohon sumber, dan
+     *  tahap hapus sesudahnya akan melepas tautannya saja. Berkas
+     *  disalin lewat [copyFile] yang wajib tanpa-follow di call-site
+     *  (di produksi: buka sumber `O_NOFOLLOW` + buat tujuan
+     *  `O_CREAT|O_EXCL|O_NOFOLLOW`, pola #2060): symlink berkas apa
+     *  pun — termasuk ke dalam root — membuat penyalin itu gagal,
+     *  jadi salinan tidak pernah berisi isi target tautan. Sebelum
+     *  menyentuh tiap anak, kanonikal induk sumber DAN induk tujuan
+     *  diverifikasi ulang: induk yang ditukar symlink sesudah anak
+     *  sebelumnya disalin membuat path anak berikutnya membaca/
+     *  menulis folder korban. Direktori tujuan dibuat lewat `mkdir()`
+     *  lalu kanonikalnya dicocokkan dengan yang diharapkan, jadi
+     *  tautan yang ditanam di jalur tujuan juga tertangkap.
+     *
+     *  Tujuan tingkat atas yang SUDAH ADA melempar
+     *  `FileAlreadyExistsException` (kontrak yang sama dengan
+     *  `copyRecursively(overwrite = false)`) supaya pembersih
+     *  pemanggil tidak menghapus berkas tujuan yang sah (issue #177);
+     *  kegagalan lain mengembalikan false. Tautan putus dan gagal
+     *  me-list satu direktori gagal-tertutup. Murni kecuali [copyFile],
+     *  bisa di-unit-test dengan penyalin suntikan. */
+    fun copyTreeVerified(
+        src: File,
+        dst: File,
+        canonicalRoots: List<String>,
+        copyFile: (File, File) -> Boolean
+    ): Boolean {
+        if (!src.exists()) return false
+        val srcCanon = runCatching { src.canonicalFile.absolutePath }.getOrNull()
+            ?: return false
+        if (!isCanonicalAllowed(srcCanon, canonicalRoots)) return false
+        if (!src.isDirectory) return copyFile(src, dst)
+        val parentCanon = src.parentFile?.let {
+            runCatching { it.canonicalFile.absolutePath }.getOrNull()
+        } ?: return false
+        // Sumber yang sendiri symlink direktori: jangan salin isi
+        // targetnya — jalur cepat renameTo tetap memindahkan tautannya.
+        if (srcCanon != parentCanon + File.separator + src.name) return false
+        // Kanonikal tujuan yang diharapkan dihitung SEBELUM mkdir agar
+        // penukaran tujuan di tengah jalan tertangkap.
+        val dstParentCanon = dst.parentFile?.let {
+            runCatching { it.canonicalFile.absolutePath }.getOrNull()
+        } ?: return false
+        val expectedDstCanon = dstParentCanon + File.separator + dst.name
+        if (!dst.mkdir()) {
+            if (dst.exists()) throw kotlin.io.FileAlreadyExistsException(dst)
+            return false
+        }
+        if (runCatching { dst.canonicalFile.absolutePath }.getOrNull() != expectedDstCanon) {
+            return false
+        }
+        val rootChildren = runCatching { src.listFiles() }.getOrNull() ?: return false
+        val stack = ArrayDeque<CopyFrame>()
+        stack.addLast(CopyFrame(src, dst, srcCanon, expectedDstCanon, rootChildren.toList(), 0))
+        while (stack.isNotEmpty()) {
+            val frame = stack.last()
+            if (frame.index >= frame.children.size) {
+                stack.removeLast()
+                continue
+            }
+            val child = frame.children[frame.index++]
+            // Vonis ulang kedua induk sebelum menyentuh anak berikutnya.
+            if (!dirStillCanonical(frame.srcDir, frame.srcCanon)) return false
+            if (!dirStillCanonical(frame.dstDir, frame.dstCanon)) return false
+            // Tautan putus / anak yang lenyap: target tak terverifikasi.
+            if (!child.exists()) return false
+            val childCanon = runCatching { child.canonicalFile.absolutePath }.getOrNull()
+                ?: return false
+            if (!isCanonicalAllowed(childCanon, canonicalRoots)) return false
+            val dstChild = File(frame.dstDir, child.name)
+            if (child.isDirectory) {
+                if (childCanon != frame.srcCanon + File.separator + child.name) {
+                    // Symlink direktori: jangan salin isi targetnya.
+                    return false
+                }
+                if (!dstChild.mkdir()) return false
+                val dstChildCanon = runCatching { dstChild.canonicalFile.absolutePath }.getOrNull()
+                    ?: return false
+                if (dstChildCanon != frame.dstCanon + File.separator + child.name) return false
+                val grandchildren = runCatching { child.listFiles() }.getOrNull()
+                    ?: return false
+                stack.addLast(
+                    CopyFrame(child, dstChild, childCanon, dstChildCanon, grandchildren.toList(), 0)
+                )
+            } else {
+                // Berkas: penyalin tanpa-follow menolak symlink.
+                if (!copyFile(child, dstChild)) return false
+            }
+        }
+        return true
     }
 
     /** Path adalah induk (strict) dari salah satu root? Dipakai untuk listing
