@@ -619,12 +619,18 @@ jobs:
           # delete->create warisan #355 tetap menyisakan jendela yang
           # bisa dimakan pembatalan run oleh push baru (concurrency
           # cancel-in-progress) di antara keduanya — rilis versi ini
-          # hilang permanen tanpa pengganti. Kini: rilis yang sudah ada
-          # (job rerun) cukup diunggahi ulang asetnya (--clobber) dan
-          # disegarkan judul/catatan/latest-nya; yang belum ada dibuat.
+          # hilang permanen tanpa pengganti. Kini (issue #2107):
+          # rilis dibuat/dikembalikan sebagai DRAFT dulu, aset
+          # diunggah, diaudit lengkap (judul, aset, hash SHA-256),
+          # dan BARU diterbitkan lewat satu titik terbit di bawah —
+          # yang belum ada dibuat sebagai draft, yang sudah ada
+          # (job rerun) dikembalikan ke draft lalu diunggahi ulang
+          # asetnya (--clobber); judul/catatan/latest disegarkan
+          # saat menerbitkan, bukan sebelumnya.
           # Tak ada operasi destruktif atas rilis itu sendiri. Koreksi
           # cakupan (issue #855): pembatalan di tengah langkah ini bisa
-          # meninggalkan rilis versi run ITU tanpa aset, dan push
+          # meninggalkan rilis versi run ITU sebagai draft (tanpa atau
+          # dengan aset yang belum diaudit), dan push
           # berikutnya (nomor lari baru -> versi baru) TIDAK pernah
           # memperbaikinya — klaim "diperbaiki run berikutnya" hanya
           # benar untuk re-run run yang sama. Karena itu audit di bawah
@@ -689,26 +695,42 @@ jobs:
             # re-run): gagal audit di bawah TIDAK boleh menghapusnya —
             # ia milik run sebelumnya (#589).
             BARU_DIBUAT="false"
+            # (issue #2107) Kembalikan dulu ke DRAFT sebelum aset
+            # ditimpa: rilis yang sudah terbit bila di-upload ulang
+            # --clobber selagi live lalu run dibatalkan sebelum audit
+            # meninggalkan aset live yang belum diaudit ulang — jendela
+            # yang sama seperti jalur create. Sebagai draft, pembatalan
+            # di titik mana pun hanya meninggalkan draft yang sudah
+            # diteriaki cek yatim (#870); penerbitan ulang menunggu
+            # audit lolos di bawah. Untuk draft sisa run lama ini no-op.
+            gh release edit "v${VER}" --draft \
+              || gagal_audit "Kembalikan rilis v${VER} ke draft gagal."
             gh release upload "v${VER}" "$OUT" $MAPPING_ARGS --clobber \
               || gagal_audit "Upload aset ke rilis v${VER} gagal."
-            # --draft=false WAJIB di jalur exists (issue #871): rilis
-            # yang ditemukan bisa berupa DRAFT sisa create yang mati
-            # di tengah publish; edit tanpa bendera ini tidak mengubah
-            # status draft sehingga re-run hijau pun rilisnya tetap
-            # tak terlihat publik. Untuk rilis terbit ia no-op aman.
-            gh release edit "v${VER}" \
-              --title "Tasirin Download Manager v${VER} (build ${CODE})" \
-              --notes "$NOTES" \
-              --draft=false \
-              $LATEST_ARGS || gagal_audit "Edit rilis v${VER} gagal."
+            # Judul/catatan/latest TIDAK disegarkan di sini lagi
+            # (dulu: edit --draft=false, issue #871): rilis baru
+            # diterbitkan sesudah audit lolos, lewat satu titik
+            # terbit di bawah — edit di sini akan menerbitkannya
+            # sebelum audit.
           else
             # (issue #1986) Rilis dibuat segar oleh run ini: gagal audit
             # di bawah boleh me-rollback-nya (hapus rilis + tag).
             BARU_DIBUAT="true"
+            # (issue #2107) Rilis dibuat sebagai DRAFT dulu (--draft,
+            # --latest=false): audit hash di bawah berjalan SEBELUM
+            # rilis terlihat publik. Dulu create langsung menerbitkan,
+            # sehingga pembatalan run oleh push baru (concurrency
+            # cancel-in-progress) di antara upload dan audit
+            # meninggalkan rilis live tanpa satu pun pemeriksaan
+            # pasca-publish — dan cek yatim run berikut memvonisnya
+            # "sehat" dari jumlah aset saja. Kini pembatalan di titik
+            # mana pun sebelum titik terbit hanya meninggalkan draft
+            # (ditangkap cek yatim #870); --latest baru dipasang saat
+            # menerbitkan di bawah.
             gh release create "v${VER}" "$OUT" $MAPPING_ARGS \
               --title "Tasirin Download Manager v${VER} (build ${CODE})" \
               --notes "$NOTES" \
-              $LATEST_ARGS || gagal_audit "Buat rilis v${VER} gagal."
+              --draft --latest=false || gagal_audit "Buat rilis v${VER} gagal."
           fi
 
           echo "--- Audit rilis v${VER} ---"
@@ -719,13 +741,10 @@ jobs:
           # terbit tanpa rollback. Tiga percobaan berjeda 10 detik
           # menyerap gangguan sesaat; hanya kegagalan menetap yang
           # masuk gagal_audit di atas.
-          LATEST_TAG=""
-          for PERCOBAAN in 1 2 3; do
-            LATEST_TAG=$(gh api repos/${{ github.repository }}/releases/latest --jq '.tag_name' 2>/dev/null || true)
-            [ -n "$LATEST_TAG" ] && break
-            echo "Bacaan latest gagal (percobaan $PERCOBAAN/3)."
-            [ "$PERCOBAAN" -lt 3 ] && sleep 10
-          done
+          # (issue #2107) Bacaan latest TIDAK lagi di sini: selama
+          # audit rilis masih draft sehingga latest mustahil sama
+          # dengan v${VER} — cek latest pindah ke sesudah titik
+          # terbit di bawah, saat perbandingan itu bermakna.
           RELEASE=""
           for PERCOBAAN in 1 2 3; do
             RELEASE=$(gh release view "v${VER}" --json name,assets 2>/dev/null || true)
@@ -733,15 +752,8 @@ jobs:
             echo "Bacaan rilis v${VER} gagal (percobaan $PERCOBAAN/3)."
             [ "$PERCOBAAN" -lt 3 ] && sleep 10
           done
-          [ -n "$LATEST_TAG" ] && [ -n "$RELEASE" ] \
+          [ -n "$RELEASE" ] \
             || gagal_audit "Audit rilis v${VER} tidak bisa dibaca sesudah 3 percobaan."
-
-          if [ -n "$LATEST_ARGS" ]; then
-            [ "${LATEST_TAG}" = "v${VER}" ] \
-              || gagal_audit "Release v${VER} bukan release terbaru (latest: ${LATEST_TAG})"
-          else
-            echo "Audit latest dilewati: build lama di-re-run, latest tetap ${LATEST_TAG}."
-          fi
 
           EXPECTED_NAME="Tasirin Download Manager v${VER} (build ${CODE})"
           echo "$RELEASE" | jq -e --arg name "${EXPECTED_NAME}" '.name == $name' >/dev/null \
@@ -751,10 +763,10 @@ jobs:
             || gagal_audit "Asset ${EXPECTED_APK} tidak ada, duplikat, kosong, atau melebihi batas"
           echo "$RELEASE" | jq -e '.assets[] | select(.name == "mapping.txt") | .size > 0' >/dev/null \
             || gagal_audit "mapping.txt tidak ada atau kosong pada release v${VER}"
-          # (issue #2050) Verifikasi hash pasca-publish: ukuran saja
+          # (issue #2050) Verifikasi hash sebelum terbit: ukuran saja
           # tidak membuktikan isi — aset yang terpotong/tertukar tetapi
           # tetap berukuran > 0 dan <= batas lolos cek ukuran di atas.
-          # Unduh ulang aset yang terbit lalu bandingkan SHA-256-nya
+          # Unduh ulang aset (masih draft) lalu bandingkan SHA-256-nya
           # dengan hash artefak yang dibangun (APK: $ACTUAL_SHA yang
           # sudah terverifikasi pra-upload terhadap integrity.txt;
           # mapping.txt: $MAPPING_SHA yang dicatat sebelum upload).
@@ -768,11 +780,11 @@ jobs:
             [ "$PERCOBAAN" -lt 3 ] && sleep 10
           done
           [ -f "$DL_DIR/$EXPECTED_APK" ] \
-            || gagal_audit "Aset ${EXPECTED_APK} tidak bisa diunduh ulang sesudah publish (3 percobaan)"
+            || gagal_audit "Aset ${EXPECTED_APK} tidak bisa diunduh ulang sesudah upload (3 percobaan)"
           DL_SHA=$(sha256sum "$DL_DIR/$EXPECTED_APK" | awk '{print $1}')
           [ "$DL_SHA" = "$ACTUAL_SHA" ] \
-            || gagal_audit "SHA-256 aset ${EXPECTED_APK} yang terbit (${DL_SHA:-<tidak terbaca>}) tidak cocok dengan APK yang dibangun ($ACTUAL_SHA)"
-          echo "Hash ${EXPECTED_APK} terbit cocok: sha256=$DL_SHA"
+            || gagal_audit "SHA-256 aset ${EXPECTED_APK} (${DL_SHA:-<tidak terbaca>}) tidak cocok dengan APK yang dibangun ($ACTUAL_SHA)"
+          echo "Hash ${EXPECTED_APK} cocok: sha256=$DL_SHA"
           if [ -n "$MAPPING_SHA" ]; then
             for PERCOBAAN in 1 2 3; do
               gh release download "v${VER}" --pattern "mapping.txt" --dir "$DL_DIR" --clobber >/dev/null 2>&1 && [ -f "$DL_DIR/mapping.txt" ] && break
@@ -780,14 +792,46 @@ jobs:
               [ "$PERCOBAAN" -lt 3 ] && sleep 10
             done
             [ -f "$DL_DIR/mapping.txt" ] \
-              || gagal_audit "mapping.txt tidak bisa diunduh ulang sesudah publish (3 percobaan)"
+              || gagal_audit "mapping.txt tidak bisa diunduh ulang sesudah upload (3 percobaan)"
             DL_MAPPING_SHA=$(sha256sum "$DL_DIR/mapping.txt" | awk '{print $1}')
             [ "$DL_MAPPING_SHA" = "$MAPPING_SHA" ] \
-              || gagal_audit "SHA-256 mapping.txt yang terbit (${DL_MAPPING_SHA:-<tidak terbaca>}) tidak cocok dengan mapping.txt yang dibangun ($MAPPING_SHA)"
-            echo "Hash mapping.txt terbit cocok: sha256=$DL_MAPPING_SHA"
+              || gagal_audit "SHA-256 mapping.txt (${DL_MAPPING_SHA:-<tidak terbaca>}) tidak cocok dengan mapping.txt yang dibangun ($MAPPING_SHA)"
+            echo "Hash mapping.txt cocok: sha256=$DL_MAPPING_SHA"
           fi
           rm -rf "$DL_DIR"
-          echo "Rilis v${VER}: asset ${EXPECTED_APK} + mapping.txt sehat (hash SHA-256 terverifikasi)."
+          echo "Audit rilis v${VER} lolos: asset ${EXPECTED_APK} + mapping.txt sehat (hash SHA-256 terverifikasi) — lanjut terbitkan."
+
+          echo "--- Terbitkan rilis v${VER} ---"
+          # (issue #2107) SATU-SATUNYA titik terbit: rilis baru
+          # diterbitkan sesudah SELURUH audit lolos (judul, aset,
+          # hash SHA-256). --draft=false di sini sekaligus memenuhi
+          # #871 (draft sisa run lama ikut terbit saat re-run hijau).
+          # Bila langkah ini gagal, gagal_audit me-rollback rilis
+          # segar (hapus rilis + tag) seperti dulu.
+          gh release edit "v${VER}" \
+            --title "Tasirin Download Manager v${VER} (build ${CODE})" \
+            --notes "$NOTES" \
+            --draft=false \
+            $LATEST_ARGS || gagal_audit "Terbitkan rilis v${VER} gagal."
+          # Cek latest ada di sini (dulu di blok audit): rilis yang
+          # baru diterbitkan harus menjadi latest bila diminta.
+          LATEST_TAG=""
+          for PERCOBAAN in 1 2 3; do
+            LATEST_TAG=$(gh api repos/${{ github.repository }}/releases/latest --jq '.tag_name' 2>/dev/null || true)
+            [ -n "$LATEST_TAG" ] && break
+            echo "Bacaan latest gagal (percobaan $PERCOBAAN/3)."
+            [ "$PERCOBAAN" -lt 3 ] && sleep 10
+          done
+          [ -n "$LATEST_TAG" ] \
+            || gagal_audit "Rilis v${VER} sudah terbit tetapi latest tidak bisa dibaca sesudah 3 percobaan."
+
+          if [ -n "$LATEST_ARGS" ]; then
+            [ "${LATEST_TAG}" = "v${VER}" ] \
+              || gagal_audit "Release v${VER} bukan release terbaru (latest: ${LATEST_TAG})"
+          else
+            echo "Audit latest dilewati: build lama di-re-run, latest tetap ${LATEST_TAG}."
+          fi
+          echo "Rilis v${VER} terbit (latest: ${LATEST_TAG})."
 
           echo "--- Cek rilis sebelumnya (yatim pembatalan, issue #855) ---"
           # Rilis terbaru selain versi ini = pendahulu langsung (versi
