@@ -5185,6 +5185,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                                         src.copyTo(dst, SERVER_IO_BUF)
                                     }
                                 }
+                                // Verifikasi ulang sebelum hapus sumber
+                                // (issue #2199): salinan panjang di atas
+                                // memberi jendela penukaran induk — hapus
+                                // tanpa verifikasi ulang mendarat di berkas
+                                // korban senama di folder korban. Gagal
+                                // verifikasi = sumber dibiarkan dan move
+                                // dilaporkan gagal, seperti hapus yang
+                                // gagal biasa.
+                                if (parent == null || parentCanon == null ||
+                                    !dirStillCanonical(parent, parentCanon)
+                                ) throw java.io.IOException("Failed to remove source")
                                 if (!file.delete()) throw java.io.IOException("Failed to remove source")
                             }
                         } catch (e: kotlin.io.FileAlreadyExistsException) {
@@ -5196,13 +5207,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             throw e
                         } catch (e: Exception) {
                             // Salin separuh jalan jangan tertinggal sebagai data ganda.
-                            // Pembersihan pun terverifikasi (issue #2109):
+                            // Pembersihan pun terverifikasi (issue #2109, #2199):
                             // deleteRecursively polos di sini mengikuti
                             // symlink yang ditanam di target selama salin.
+                            // Cabang berkas ikut terverifikasi (#2199):
+                            // klaim lama "terverifikasi" hanya benar untuk
+                            // cabang direktori (deleteTreeVerified) —
+                            // target.delete() polos di bawah tidak
+                            // memverifikasi apa pun.
                             runCatching {
                                 if (target.isDirectory) {
                                     ServerSecurity.deleteTreeVerified(target, canonicalFsRoots())
-                                } else {
+                                } else if (destCanon != null && dirStillCanonical(destDir, destCanon)) {
                                     target.delete()
                                 }
                             }
@@ -5587,16 +5603,30 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 true
             }.getOrDefault(false)
             // Salin gagal: target kosong/setengah wajib dibuang (yatim di folder user).
+            // Verifikasi ulang sebelum hapus (issue #2199): salinan panjang
+            // di atas memberi jendela penukaran induk — hapus tanpa
+            // verifikasi ulang mendarat di berkas korban senama; gagal
+            // verifikasi = klaim dibiarkan (yatim, tersapu seperti klaim
+            // gagal lain) dan operasi dilaporkan gagal.
             if (!written) {
-                runCatching { claimed.delete() }
+                if (dirStillCanonical(dir, trustedDirCanon)) {
+                    runCatching { claimed.delete() }
+                }
                 return false
             }
             claimed
         }
         val gone = resolver.delete(uri, null, null) > 0
         if (!gone) {
-            // Rollback: hapus file yang sudah dicopy supaya tidak ada duplikasi data
-            runCatching { target.delete() }
+            // Rollback: hapus file yang sudah dicopy supaya tidak ada duplikasi data.
+            // Verifikasi ulang sebelum hapus (issue #2199): resolver.delete
+            // di atas adalah IPC — induk bisa ditukar selama IPC, dan hapus
+            // tanpa verifikasi ulang mendarat di berkas korban senama.
+            // Gagal verifikasi = salinan dibiarkan (duplikat, bukan hapus
+            // korban) dan operasi dilaporkan gagal.
+            if (dirStillCanonical(dir, trustedDirCanon)) {
+                runCatching { target.delete() }
+            }
             return false
         }
         invalidateFsMediaCache()
