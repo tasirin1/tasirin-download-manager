@@ -2773,6 +2773,18 @@ class FileSaver(context: Context) {
                 !result.filePath.isNullOrEmpty() -> {
                     val file = File(result.filePath)
                     val parent = file.parentFile ?: return result
+                    // (issue #2200, pola rename() #2167): kanonikal induk
+                    // SUMBER tepercaya ditangkap DI AWAL cabang — sebelum
+                    // I/O preparedWriteDir/uniqueTargetFile di bawah — lalu
+                    // diverifikasi ulang sebelum rename. Sebelum ini sumber
+                    // tidak divalidasi sama sekali di cabang ini (komentar
+                    // #2007 di bawah mengakuinya): induk terbitan yang
+                    // ditukar symlink di sela publish → organize membuat
+                    // renameRegularFile memindahkan berkas korban senama,
+                    // karena helper itu hanya memvonis komponen akhir.
+                    // Gagal verifikasi = berkas tetap di folder asal
+                    // (result tak berubah), klaim tujuan kosong dibuang.
+                    val trustedSourceCanon = runCatching { parent.canonicalFile.absolutePath }.getOrNull()
                     // Validasi kanonik tujuan (issue #1893, lolos dari
                     // #1639): subfolder jenis (Videos/...) di-kanonikkan
                     // + dinilai ulang terhadap root tulis saat ini lewat
@@ -2784,15 +2796,36 @@ class FileSaver(context: Context) {
                     // asal (result tak berubah), bukan pindah ke luar root.
                     val subDir = preparedWriteDir(File(parent, sub)) ?: return result
                     val target = uniqueTargetFile(File(subDir, file.name))
-                    // (issue #2007): sumber belum divalidasi sama sekali di
-                    // cabang ini — pindah lewat renameRegularFile yang
-                    // mencegat symlink sebelum dan memverifikasi target
-                    // sesudah rename, seperti rename().
+                    // Pasca-cek induk sumber (issue #2200): I/O di atas
+                    // memberi jendela milidetik tempat induk bisa ditukar
+                    // — nilai terhadap tangkapan awal cabang, bukan
+                    // tangkapan segar (yang sudah bisa menunjuk korban).
+                    if (trustedSourceCanon == null || !dirStillCanonical(parent, trustedSourceCanon)) {
+                        App.logEvent("ORGANIZE SKIPPED: source parent directory changed for ${result.filePath}")
+                        runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        return result
+                    }
+                    // (issue #2200): sumber kini divalidasi di atas
+                    // (pasca-cek induk terhadap tangkapan awal cabang) —
+                    // pindah lewat renameRegularFile yang mencegat symlink
+                    // sebelum dan memverifikasi target sesudah rename,
+                    // seperti rename().
                     if (renameRegularFile(file, target)) {
-                        // Sidecar checksum ikut pindah folder (issue
-                        // #1268): tanpa ini berkas kehilangan verifikasi
-                        // dan sidecar yatim tertinggal di folder induk.
-                        renameSidecars(file, target)
+                        // Pasca-cek lagi sebelum sidecar (issue #2200,
+                        // pola rename() #2167): sidecar adalah operasi
+                        // path terpisah sesudah rename utama — penukaran
+                        // di antaranya membuat renameSidecars memindah
+                        // sidecar korban. Berkas utama sudah pindah dan
+                        // tetap dilaporkan sukses; hanya sidecar yang
+                        // ditahan.
+                        if (dirStillCanonical(parent, trustedSourceCanon)) {
+                            // Sidecar checksum ikut pindah folder (issue
+                            // #1268): tanpa ini berkas kehilangan verifikasi
+                            // dan sidecar yatim tertinggal di folder induk.
+                            renameSidecars(file, target)
+                        } else {
+                            App.logEvent("ORGANIZE SKIPPED: source parent directory changed before sidecars for ${result.filePath}")
+                        }
                         // Berkas berpindah folder: tanpa notify, baris
                         // MediaStore tetap menunjuk path lama (entri
                         // tertapis keterbacaan galeri) dan scanCache
