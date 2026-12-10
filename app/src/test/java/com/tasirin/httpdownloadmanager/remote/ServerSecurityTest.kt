@@ -1175,6 +1175,89 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_sufiksCamelFused2135Disamarkan_kataHitungTampil() {
+        // Issue #2135 (residu #2113): sufiks camelCase pada nama
+        // fused huruf kecil (`userpinHash`, `userpasswordHash`,
+        // `adminpasswordSalt`, `dbpassValue`, `bottokenHash`,
+        // `authkeyValue`, `sessionidHash`, `userpassphraseHash`,
+        // `accesstokenHash`, `apikeyHash`) dulu lolos mentah —
+        // LOG_SECRET_RE menuntut pemisah sesudah nama fused, dan
+        // LOG_SECRET_CAMEL_RE hanya mengenal kata kunci di awal
+        // nama atau berhuruf kapital. Cabang kelima di pola camel
+        // kini menutup daftar nama fused yang sama persis + huruf
+        // kapital berikut. Nilai harapan dibuktikan port Python 1:1
+        // dari kedua regex (10 contoh issue + 48 nama fused x
+        // sufiks Hash/Value/Salt = 144 kasus tersamar; penjaga
+        // hitung + kontrol jinak tetap benar).
+        assertEquals("?userpinHash=<redacted>", ServerSecurity.redactQueryForLog("?userpinHash=abc123"))
+        assertEquals("?userpasswordHash=<redacted>", ServerSecurity.redactQueryForLog("?userpasswordHash=abc123"))
+        assertEquals("?adminpasswordSalt=<redacted>", ServerSecurity.redactQueryForLog("?adminpasswordSalt=abc"))
+        assertEquals("?dbpassValue=<redacted>", ServerSecurity.redactQueryForLog("?dbpassValue=abc"))
+        assertEquals("?bottokenHash=<redacted>", ServerSecurity.redactQueryForLog("?bottokenHash=abc"))
+        assertEquals("?authkeyValue=<redacted>", ServerSecurity.redactQueryForLog("?authkeyValue=abc"))
+        assertEquals("?sessionidHash=<redacted>", ServerSecurity.redactQueryForLog("?sessionidHash=abc"))
+        assertEquals("?userpassphraseHash=<redacted>", ServerSecurity.redactQueryForLog("?userpassphraseHash=abc"))
+        assertEquals("?accesstokenHash=<redacted>", ServerSecurity.redactQueryForLog("?accesstokenHash=abc"))
+        assertEquals("?apikeyHash=<redacted>", ServerSecurity.redactQueryForLog("?apikeyHash=abc"))
+        // Sistematis: seluruh daftar nama fused x sufiks camelCase.
+        val fused = listOf(
+            "authorization", "sessionid", "authtoken", "accesstoken",
+            "refreshtoken", "apikey", "clientsecret", "appsecret",
+            "apisecret", "consumersecret", "adminpwd", "loginpwd",
+            "rootpwd", "userpasswd", "dbpasswd", "userpasscode",
+            "mypassword", "dbpassword", "oldpassword", "newpassword",
+            "userpass", "masterpass", "adminpass", "userotp", "adminotp",
+            "userotpcode", "userpassphrase", "mysecret", "usersecret",
+            "tokensecret", "webhooksecret", "signingsecret", "myapisecret",
+            "myaccesstoken", "mysessionid", "myaccesskey", "authkey",
+            "privatekey", "secretkey", "awssecretkey", "apitoken",
+            "myapitoken", "bottoken", "userpin", "adminpin", "dbpass",
+            "userpassword", "adminpassword"
+        )
+        assertEquals(48, fused.size)
+        for (name in fused) {
+            for (suffix in listOf("Hash", "Value", "Salt")) {
+                assertEquals(
+                    "?$name$suffix=<redacted>",
+                    ServerSecurity.redactQueryForLog("?$name$suffix=abc123")
+                )
+            }
+        }
+        // Skenario pemicu issue: URL unduhan + parameter di tengah.
+        assertEquals(
+            "https://cdn.example.com/f.mp4?userpinHash=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?userpinHash=abc123")
+        )
+        assertEquals(
+            "https://cdn.example.com/f.mp4?dbpassValue=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?dbpassValue=abc")
+        )
+        assertEquals(
+            "?a=1&userpinHash=<redacted>&b=2",
+            ServerSecurity.redactQueryForLog("?a=1&userpinHash=abc&b=2")
+        )
+        // Penjaga hitung #2044/#2068: nama fused + sufiks hitung
+        // TETAP TAMPIL, termasuk sufiks hitung sesudah sufiks
+        // camelCase (`userpinHashCount`, seperti `passcodeHashCount`
+        // di cabang camel lama) — penjaga nama-utuh yang sama.
+        assertEquals("?userpinCount=3", ServerSecurity.redactQueryForLog("?userpinCount=3"))
+        assertEquals("?adminpasswordCount=3", ServerSecurity.redactQueryForLog("?adminpasswordCount=3"))
+        assertEquals("?dbpassCount=3", ServerSecurity.redactQueryForLog("?dbpassCount=3"))
+        assertEquals("?userpincount=3", ServerSecurity.redactQueryForLog("?userpincount=3"))
+        assertEquals("?userpinHashCount=3", ServerSecurity.redactQueryForLog("?userpinHashCount=3"))
+        assertEquals("?passcodeHashCount=3", ServerSecurity.redactQueryForLog("?passcodeHashCount=3"))
+        // Kontrol: daftar eksplisit menjaga `mytokenValue` tetap
+        // tampil (`mytoken` tak ada di daftar nama fused), dan
+        // pengecualian yang sudah tertutup tetap tersamar.
+        assertEquals("?mytoken=abc", ServerSecurity.redactQueryForLog("?mytoken=abc"))
+        assertEquals("?mytokenValue=abc", ServerSecurity.redactQueryForLog("?mytokenValue=abc"))
+        assertEquals("?bypass=abc", ServerSecurity.redactQueryForLog("?bypass=abc"))
+        assertEquals("?compass=abc", ServerSecurity.redactQueryForLog("?compass=abc"))
+        assertEquals("?userotpCode=<redacted>", ServerSecurity.redactQueryForLog("?userotpCode=abc123"))
+        assertEquals("?mysecretKey=<redacted>", ServerSecurity.redactQueryForLog("?mysecretKey=abc123"))
+    }
+
+    @Test
     fun redactQuery_kataHitungLamaTampil_rahasiaTetapDisamarkan() {
         // Issue #2044 (residu #1997 di lapisan runtime): ketujuh
         // bentuk bukti issue kini tampil, bukan tersamar.

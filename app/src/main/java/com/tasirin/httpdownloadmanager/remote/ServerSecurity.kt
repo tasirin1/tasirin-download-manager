@@ -138,13 +138,16 @@ object ServerSecurity {
      *  dan sebagai segmen TERAKHIR (`userpin_count_total`,
      *  `userpin_hash_count`, `userpin_count_hash` tetap
      *  tersamar — sama seperti `session_count_total` di cabang
-     *  komponen). Residu: sufiks camelCase pada nama fused
-     *  huruf kecil (`userpinHash`) tetap lolos — cabang
+     *  komponen). Residu #2135 (dulu di sini): sufiks camelCase
+     *  pada nama fused huruf kecil (`userpinHash`) lolos — cabang
      *  LOG_SECRET_CAMEL_RE hanya mengenal kata kunci di AWAL
-     *  nama atau berhuruf kapital (`userPin`); menutupnya
-     *  butuh awalan bebas di cabang itu yang berisiko ikut
-     *  menyensor `mytokenValue`, jadi di luar cakupan
-     *  perbaikan ini.
+     *  nama atau berhuruf kapital (`userPin`). Kini ditutup
+     *  cabang kelima di pola itu: daftar nama fused yang SAMA
+     *  persis (eksplisit, tanpa awalan bebas) diikuti huruf
+     *  kapital — jadi `mytokenValue` tetap tampil karena
+     *  `mytoken` tak ada di daftar, dan penjaga hitung yang sama
+     *  berlaku (`userpinCount` tampil, `userpinHashCount` pun
+     *  tampil seperti `passcodeHashCount` di cabang lama).
      *  Pemisah terenkode di dalam nama (issue #2018) dihitung sebagai
      *  pemisah juga: `%5F`/`%5f` (= `_`), `%2D`/`%2d` (= `-`),
      *  `%2E`/`%2e` (= `.`), jadi `auth%5Ftoken` dan
@@ -216,10 +219,25 @@ object ServerSecurity {
      *  `otpcodeValue`, `passphraseHash`, `accesskeyId` — turunan
      *  kata kunci komponen baru yang tanpa cabang ini lolos karena
      *  huruf sesudah kata kunci bukan pemisah. Penjaga hitung yang
-     *  sama berlaku (`AccesskeyCount`, `passcodeCount` tampil). */
+     *  sama berlaku (`AccesskeyCount`, `passcodeCount` tampil).
+     *  Cabang kelima (issue #2135, residu #2113): nama fused huruf
+     *  kecil + sufiks camelCase (`userpinHash`, `dbpassValue`,
+     *  `bottokenHash`, `authkeyValue`, `sessionidHash`,
+     *  `userpassphraseHash`, `accesstokenHash`, `apikeyHash`,
+     *  `userpasswordHash`, `adminpasswordSalt`) — daftar nama
+     *  fused yang SAMA persis dengan cabang fused LOG_SECRET_RE
+     *  di atas, diikuti huruf kapital (`(?=[A-Z])`). Daftar
+     *  eksplisit inilah yang menjaga `mytokenValue` tetap tampil:
+     *  awalan bebas akan menyensornya, tetapi `mytoken` tak ada
+     *  di daftar ini. Penjaga hitung yang sama berlaku
+     *  (`userpinCount` tampil; `userpinHashCount` pun tampil,
+     *  seperti `passcodeHashCount` di cabang lama). Batas yang
+     *  disadari: huruf kapital penuh (`USERPINHASH`) dan huruf
+     *  awal kapital (`UserpinHash`) tetap lolos — di luar
+     *  cakupan, seperti cabang camelCase lama lainnya. */
     private val LOG_SECRET_CAMEL_RE =
         Regex(
-            "(^|[?&]|%3[Ff]|%26)((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp|Accesskey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp|passcode|otpcode|passphrase|accesskey)(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
+            "(^|[?&]|%3[Ff]|%26)((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp|Accesskey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp|passcode|otpcode|passphrase|accesskey)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword)(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
         )
 
     // Segmen URL sesudah pemisah skema di dalam nilai query, untuk
