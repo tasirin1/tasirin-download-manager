@@ -87,10 +87,14 @@ unit test bila Java/Gradle tersedia.
 
 ```bash
 python3 scripts/check_repo.py                # semua guard cepat repo
-python3 scripts/check_repo.py --android      # tambah lint + unit test Android
 python3 scripts/security_audit.py --self-test # audit statis bug/error/keamanan
 python3 scripts/prepare_remote.py --check     # verifikasi sinkron remote web
 ```
+
+Lint + unit test Android tidak punya perintah lokal — keduanya hanya
+berjalan di CI (workflow Build APK). Jangan tambahkan `--android` ke
+`check_repo.py`: flag itu menjalankan `./gradlew` lokal, yang dilarang
+AGENTS.md Aturan No. 1 tanpa kecuali.
 
 Kerentanan keamanan tidak boleh dibuat sebagai issue publik; ikuti
 [SECURITY.md](SECURITY.md).
