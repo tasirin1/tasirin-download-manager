@@ -375,6 +375,109 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_tokenTerenkode2133DiQueryPathDanTeksDisamarkan_jinakTampil() {
+        // Issue #2133: bentuk terenkode-persen npm_/glpat-/whsec_/
+        // xox[baprse]- dan (sk|rk)_(live|test)_ yang lolos dari pola
+        // #2112 kini tersamar di ketiga permukaan — termasuk bentuk
+        // setengah-terenkode (n%70m%5F…) dan terenkode penuh.
+        val npmTerenkode = "npm%5F" + "C".repeat(20)
+        val npmSetengah = "n%70m%5F" + "C".repeat(20)
+        val npmPenuh = "%6E%70%6D%5F" + "C".repeat(20)
+        val gitlabTerenkode = "glpat%2D" + "D".repeat(20)
+        val gitlabKecil = "glpat%2d" + "D".repeat(20)
+        val gitlabPenuh = "%67%6C%70%61%74%2D" + "D".repeat(20)
+        val webhookTerenkode = "whsec%5F" + "E".repeat(32)
+        val slackTerenkode = "xoxe%2D" + "F".repeat(12)
+        val slackTerenkodeB = "xoxb%2D" + "F".repeat(12)
+        val slackHurufTerenkode = "xox%62%2D" + "F".repeat(12)
+        val slackPenuh = "%78%6F%78%65%2D" + "F".repeat(12)
+        val stripeLiveTerenkode = "sk%5Flive%5F" + "H".repeat(24)
+        val stripeTestTerenkode = "sk%5Ftest%5F" + "H".repeat(24)
+        val stripeRkTerenkode = "rk%5Flive%5F" + "H".repeat(24)
+        val stripePenuh = "%73%6B%5F%6C%69%76%65%5F" + "H".repeat(24)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$npmTerenkode")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$npmSetengah")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $npmPenuh di pesan")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$gitlabTerenkode")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $gitlabKecil di pesan")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$gitlabPenuh")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$webhookTerenkode")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$slackTerenkode")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $slackTerenkodeB di pesan")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$slackHurufTerenkode")
+        )
+        assertEquals(
+            "https://host/files/<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://host/files/$slackPenuh/f.mp4")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$stripeLiveTerenkode")
+        )
+        assertEquals(
+            "?q=<redacted>",
+            ServerSecurity.redactQueryForLog("?q=$stripeTestTerenkode")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $stripeRkTerenkode di pesan")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$stripePenuh")
+        )
+        // Bentuk pendek / ekor pendek bukan token: tetap tampil.
+        val npmPendek = "npm%5F" + "C".repeat(10)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$npmPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$npmPendek")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=glpat%2Dabc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=glpat%2Dabc")
+        )
+        val slackPendek = "xoxe%2D" + "F".repeat(5)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$slackPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$slackPendek")
+        )
+        val stripePendek = "sk%5Flive%5F" + "H".repeat(10)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$stripePendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$stripePendek")
+        )
+    }
+
+    @Test
     fun redactLogTextForExport_urlDanTokenPathDisamarkan_jinakTampil() {
         // URL bertanda tangan di dalam baris log: query rahasia
         // disamarkan, host + path + param jinak tetap tampil.
