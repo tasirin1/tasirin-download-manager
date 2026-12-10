@@ -2334,12 +2334,12 @@ class DownloadEngine(appContext: Context) {
                         predFile.parentFile, predFile.name + ".replaced.stale"
                     )
                     runCatching { if (staleFile.isFile) staleFile.delete() }
-                    if (runCatching { predFile.renameTo(staleFile) }
+                    if (runCatching { saver.renameRegularFile(predFile, staleFile) }
                             .getOrDefault(false)
                     ) {
                         backup = aside
                         stale = staleFile
-                    } else if (runCatching { predFile.renameTo(aside) }
+                    } else if (runCatching { saver.renameRegularFile(predFile, aside) }
                             .getOrDefault(false)
                     ) {
                         // Geser .stale gagal (kasus IO eksotik): kembali ke
@@ -2350,7 +2350,7 @@ class DownloadEngine(appContext: Context) {
                         // tetap utuh dan publish dibatalkan di bawah.
                         backup = aside
                     }
-                } else if (runCatching { predFile.renameTo(aside) }
+                } else if (runCatching { saver.renameRegularFile(predFile, aside) }
                         .getOrDefault(false)
                 ) {
                     backup = aside
@@ -2427,7 +2427,10 @@ class DownloadEngine(appContext: Context) {
                 val target = predecessor?.filePath
                     ?.takeIf { it.isNotEmpty() }?.let { File(it) }
                 if (b != null && target != null && !target.exists()) {
-                    runCatching { b.renameTo(target) }
+                    // (issue #2111): pulihkan lewat renameRegularFile —
+                    // cadangan yang ditukar symlink tak boleh pindah
+                    // sebagai tautan ke path pendahulu.
+                    runCatching { saver.renameRegularFile(b, target) }
                 }
                 stale?.let { s -> runCatching { s.delete() } }
             }
@@ -2541,7 +2544,11 @@ class DownloadEngine(appContext: Context) {
                 }
                 runCatching { target.delete() }
             }
-            val restored = runCatching { aside.renameTo(target) }
+            // (issue #2111): pulihkan lewat renameRegularFile — cadangan
+            // yang ditukar symlink tak boleh pindah sebagai tautan ke
+            // path pendahulu; gagal-tertutup, cadangan tetap terparkir
+            // untuk percobaan pemulihan berikutnya.
+            val restored = runCatching { fileSaver.renameRegularFile(aside, target) }
                 .getOrDefault(false)
             if (!restored) continue
             // Byte percobaan finalisasi sebelumnya (#249) ikut dibuang:
@@ -2644,7 +2651,11 @@ class DownloadEngine(appContext: Context) {
                 runCatching { target.delete() }
             }
             val restored = if (!target.exists()) {
-                runCatching { pending.backup.renameTo(target) }
+                // (issue #2111): pulihkan lewat renameRegularFile —
+                // cadangan yang ditukar symlink tak boleh pindah sebagai
+                // tautan ke path pendahulu; gagal-tertutup, cadangan
+                // tetap ada untuk rekonsiliasi start berikutnya (#237).
+                runCatching { fileSaver.renameRegularFile(pending.backup, target) }
                     .getOrDefault(false)
             } else {
                 false

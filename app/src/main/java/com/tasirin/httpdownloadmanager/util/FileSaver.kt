@@ -1975,8 +1975,12 @@ class FileSaver(context: Context) {
      *  bisa ditutup: tak ada `renameat2` / `O_NOFOLLOW` untuk rename
      *  di API publik Android. Gagal apa pun (termasuk sumber hilang)
      *  = false; pemanggil yang membersihkan klaim kosong
-     *  `uniqueTargetFile` seperti bila rename gagal biasa. */
-    private fun renameRegularFile(source: File, target: File): Boolean {
+     *  `uniqueTargetFile` seperti bila rename gagal biasa. Dipakai juga
+     *  jalur pendahulu `DownloadEngine` (issue #2111): geser ke
+     *  `.replaced`/`.stale` dan pemulihan cadangan rollback memakai
+     *  helper ini supaya tautan yang ditanam tak ikut pindah — karena
+     *  itu visibilitasnya `internal`, bukan `private`. */
+    internal fun renameRegularFile(source: File, target: File): Boolean {
         if (isPlantedSymlink(source)) {
             App.logEvent("RENAME SKIPPED: source is a symlink: ${source.absolutePath}")
             return false
