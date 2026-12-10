@@ -8075,6 +8075,14 @@ internal fun discoveredNat64Prefix(
         // detik per percobaan. Bila pekerja belum selesai saat
         // batas habis, hasilnya tetap null untuk panggilan ini.
         runCatching { pekerja.join(3000) }
+        // Batas habis tapi pekerja masih jalan (DNS menggantung,
+        // issue #2131): interupsi supaya thread daemon tak
+        // tertinggal menumpuk — satu per percobaan gagal. Interupsi
+        // tak menjamin getAllByName berhenti (resolver platform
+        // boleh mengabaikannya), tapi ini pengaman terbaik dari
+        // sini; thread tetap daemon sehingga tak menahan keluarnya
+        // proses.
+        if (ditemukan == null && pekerja.isAlive) pekerja.interrupt()
         if (ditemukan != null) {
             cachedDiscoveredNat64Prefix = ditemukan
             nat64DiscoveryDone = true

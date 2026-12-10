@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 class Nat64PrefixTest {
 
@@ -315,6 +316,41 @@ class Nat64PrefixTest {
             assertEquals(2, panggilan)
             assertNull(discoveredNat64Prefix(gagalSelalu, t0 + 2 * jeda))
             assertEquals(3, panggilan)
+        } finally {
+            invalidateNat64DiscoveryCache()
+        }
+    }
+
+    @Test
+    fun `discovery yang kehabisan batas menginterupsi thread pekerja`() {
+        // Issue #2131: lookup DNS yang menggantung (blackhole) dulu
+        // ditinggalkan tanpa interupsi — satu thread daemon tertinggal
+        // per percobaan gagal. Kini pekerja diinterupsi sesudah join
+        // 3 detik habis; lookup yang merespons interupsi mati.
+        // (Resolver platform boleh mengabaikan interupsi — tes ini
+        // mengunci interupsinya, bukan matinya resolver.)
+        invalidateNat64DiscoveryCache()
+        try {
+            val terinterupsi = AtomicBoolean(false)
+            val menggantung: () -> Nat64Prefix? = {
+                try {
+                    Thread.sleep(60_000)
+                } catch (e: InterruptedException) {
+                    terinterupsi.set(true)
+                }
+                null
+            }
+            val mulai = System.currentTimeMillis()
+            assertNull(discoveredNat64Prefix(menggantung, 1_000_000L))
+            val durasi = System.currentTimeMillis() - mulai
+            assertTrue("kembali sekitar batas 3 detik, bukan 60 detik", durasi < 10_000)
+            // Beri pekerja sejenak untuk memproses interupsi.
+            var menunggu = 0
+            while (!terinterupsi.get() && menunggu < 20) {
+                Thread.sleep(100)
+                menunggu++
+            }
+            assertTrue("pekerja diinterupsi sesudah batas habis", terinterupsi.get())
         } finally {
             invalidateNat64DiscoveryCache()
         }
