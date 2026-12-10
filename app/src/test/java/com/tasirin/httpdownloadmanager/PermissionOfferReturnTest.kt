@@ -245,6 +245,34 @@ class PermissionOfferReturnTest {
     }
 
     @Test
+    fun `simpan ulang membekukan baris dan membaca snapshot sebelum hop IO`() {
+        // #2143: retry dulu membaca mainRaw sebelum hop IO
+        // applyStoragePathRaw tetapi extraRaws/galleryRaws baru
+        // sesudahnya — ketikan di baris Extra selama hop ikut
+        // tersimpan tanpa Simpan — dan tak pernah membekukan baris
+        // atau menyalakan savingSettings, sehingga Simpan biasa pun
+        // bisa ditekan bersamaan retry. Kini cermin wireSave: beku +
+        // kunci di awal, join hasil pemilih yang masih resolving,
+        // lalu SEMUA nilai mentah dibaca sebelum hop pertama, dan
+        // beku dilepas di finally.
+        val body = memberBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant()")
+        assertTrue(body.contains("setFolderRowsEnabled(false)"))
+        assertTrue(body.contains("savingSettings = true"))
+        val mainIdx = body.indexOf("val mainRaw = ")
+        val extraIdx = body.indexOf("folderInputValues(R.id.extra_folders_container)")
+        val galleryIdx = body.indexOf("folderInputValues(R.id.gallery_folders_container)")
+        val applyIdx = body.indexOf("applyStoragePathRaw(")
+        assertTrue(mainIdx >= 0 && extraIdx >= 0 && galleryIdx >= 0 && applyIdx >= 0)
+        assertTrue(extraIdx < applyIdx && galleryIdx < applyIdx)
+        val joinIdx = body.indexOf("for (job in extraFolderPickerJobs.toList()) job.join()")
+        assertTrue(joinIdx >= 0 && joinIdx < extraIdx)
+        val finallyIdx = body.indexOf("} finally {")
+        assertTrue(finallyIdx >= 0)
+        assertTrue(body.indexOf("setFolderRowsEnabled(true)", finallyIdx) >= 0)
+        assertTrue(body.indexOf("savingSettings = false", finallyIdx) >= 0)
+    }
+
+    @Test
     fun `simpan ulang menandai baris yang tetap gagal lewat penilai yang sama`() {
         val body = memberBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant()")
         // Penilai yang sama dengan Simpan (planFolderSaveFeedback) —
