@@ -2209,6 +2209,110 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `suffix PSL susulan 2081 - 14 dua lapis + 4 tiga lapis + 3 wildcard dikenali, tenant tak saling melihat cookie (issue 2115)`() {
+        // Issue #2115 (susulan #2081): 14 entri dua lapis + 4 entri
+        // tiga lapis eksak + 3 wildcard PSL (Mozilla Public Suffix
+        // List resmi versi 2026-12-08, COMMIT
+        // 46320cb23b6d1c992705ca025e47ff1ec3e2e3a5) masih hilang dari
+        // daftar kurasi — tenant penyerang di platform itu bisa
+        // menanam Domain=.csb.app (dst.) lalu cookie sesi itu terkirim
+        // ke tenant korban. Pola yang sama dengan #2081: tenant
+        // berbeda tak saling melihat cookie, subdomain satu tenant
+        // tetap berbagi cookie, dan jar menolak Domain suffix di
+        // pintu masuk. Dua lapis ke `TWO_LEVEL_PUBLIC_SUFFIXES`,
+        // tiga lapis eksak ke `THREE_LEVEL_PUBLIC_SUFFIXES`,
+        // `*.digitaloceanspaces.com`/`*.devinapps.com` ke
+        // `WILDCARD_THREE_LEVEL_BASES`, dan
+        // `*.azure.databricksapps.com` ke `FOUR_LEVEL_SUFFIX_BASES`
+        // (dasar tiga lapis — wildcard empat lapis seperti
+        // `*.p.azurewebsites.net` #2080, BUKAN daftar tiga lapis).
+        for (suffix in listOf(
+            "csb.app", "convex.app", "ondigitalocean.app", "codepen.app",
+            "codepen.dev", "deployagent.com", "draftbit.dev", "drayddns.com",
+            "dreamhosters.com", "durumis.com", "tunk.org", "crbts.app",
+            "corespeed.app", "codigate.app"
+        )) {
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+        }
+        // Tiga lapis eksak: Databricks Apps dan pratinjau CodeSandbox.
+        for (suffix in listOf(
+            "aws.databricksapps.com", "gcp.databricksapps.com",
+            "aws-gov.databricksapps.us", "preview.csb.app"
+        )) {
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+        }
+        // Wildcard tiga lapis (`*.digitaloceanspaces.com`,
+        // `*.devinapps.com`): lapis ketiga mana pun di bawah dasarnya
+        // adalah akhiran publik; dasarnya sendiri BUKAN akhiran
+        // (seperti `*.gateway.dev` #2030).
+        for (base in listOf("digitaloceanspaces.com", "devinapps.com")) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix("x.$base"))
+            assertTrue(SocialMediaExtractor.isPublicSuffix("eu-west-1.$base"))
+            assertFalse(SocialMediaExtractor.isPublicSuffix(base))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.x.$base"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "app1.x.$base", "app2.x.$base"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.app1.x.$base", "app1.x.$base"))
+        }
+        // Wildcard empat lapis (`*.azure.databricksapps.com`): lapis
+        // keempat mana pun di bawah `azure.databricksapps.com` adalah
+        // akhiran publik; dasarnya sendiri BUKAN akhiran (seperti
+        // `*.p.azurewebsites.net` #2080).
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.azure.databricksapps.com"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("eu.azure.databricksapps.com"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("azure.databricksapps.com"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.x.azure.databricksapps.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "app1.x.azure.databricksapps.com", "app2.x.azure.databricksapps.com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.app1.x.azure.databricksapps.com", "app1.x.azure.databricksapps.com"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "app1.x.azure.databricksapps.com", ".x.azure.databricksapps.com"))
+        // Skenario issue: penyerang di evil.csb.app menanam
+        // Domain=.csb.app — jar engine kini menolaknya di pintu
+        // masuk, dan cookie itu tak terlihat tenant korban di
+        // korban.csb.app. Pola yang sama untuk wildcard: penyerang
+        // di bucket penyerang menanam Domain=.x.digitaloceanspaces.com.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.csb.app", ".csb.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.csb.app", "korban.csb.app"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.aws.databricksapps.com", ".aws.databricksapps.com"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "app1.x.digitaloceanspaces.com", ".x.digitaloceanspaces.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "app1.x.digitaloceanspaces.com", "app2.x.digitaloceanspaces.com"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.csb.app", ".a.csb.app"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.aws.databricksapps.com", ".a.aws.databricksapps.com"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "app1.x.digitaloceanspaces.com", ".app1.x.digitaloceanspaces.com"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "app1.x.azure.databricksapps.com", ".app1.x.azure.databricksapps.com"))
+        // Yang SENGAJA tak dientri tidak diasersi sebagai akhiran
+        // di sini: `gitbook.io`, `dedyn.io`, `ctfd.io`, dan `dy.fi`
+        // sudah tertutup cabang fail-closed ccTLD #1900 (TLD dua
+        // huruf) — `isPublicSuffix` tetap true untuk keduanya lewat
+        // cabang itu, jadi asersi `assertFalse` di sini akan salah;
+        // yang tidak ada di PSL (`stackblitz.io` dst.) di luar
+        // cakupan uji ini.
+    }
+
+    @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
         // suffix host peminta — termasuk multi-level gaya RFC 6265.

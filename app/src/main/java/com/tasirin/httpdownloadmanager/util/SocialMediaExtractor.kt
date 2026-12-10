@@ -674,7 +674,31 @@ object SocialMediaExtractor {
         // dientri (#1961/#2002); tunnel regional ngrok.io
         // (`<region>.ngrok.io`, entri PSL tiga lapis) sudah tertutup
         // `THREE_LEVEL_SUFFIX_BASES`.
-        "ngrok.app", "ngrok.dev", "ngrok.pizza", "ngrok.pro"
+        "ngrok.app", "ngrok.dev", "ngrok.pizza", "ngrok.pro",
+        // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
+        // Suffix List (#2115, susulan #2081, diverifikasi terhadap
+        // daftar resmi versi 2026-12-08 — COMMIT
+        // 46320cb23b6d1c992705ca025e47ff1ec3e2e3a5): CodeSandbox,
+        // Convex, DigitalOcean App Platform, CodePen, DeployAgent,
+        // Draftbit, DrayTek DDNS, DreamHost, Durumis, Tunk, Crbts,
+        // CoreSpeed, dan Codigate — tiap subdomain langsung adalah
+        // tenant berbeda, jadi domain teregistrasinya tiga label.
+        // Keempat belasnya DUA label, jadi tempatnya di sini, BUKAN
+        // `THREE_LEVEL_PUBLIC_SUFFIXES` (alasan yang sama seperti
+        // `my.canva.site` #2030). Yang SENGAJA tak dientri (dicek
+        // TIDAK ada di PSL 2026-12-08): `stackblitz.io`,
+        // `serveo.net`, `localtunnel.me`, `anvil.app`,
+        // `statically.io`, `zrok.io`, `pinggy.io`, `bore.pub`,
+        // `cloudwaysapps.com`, `azurecontainerapps.io`, `fleek.co`,
+        // `cyclic.app`, `cloudapp.azure.com`, dan `railway.app`
+        // (hanya `up.railway.app` yang ada di PSL — sudah dientri
+        // #2002). `gitbook.io`, `dedyn.io`, `ctfd.io`, dan `dy.fi`
+        // juga SENGAJA tak dientri: sudah tertutup cabang fail-closed
+        // ccTLD #1900 (TLD dua huruf).
+        "csb.app", "convex.app", "ondigitalocean.app", "codepen.app",
+        "codepen.dev", "deployagent.com", "draftbit.dev", "drayddns.com",
+        "dreamhosters.com", "durumis.com", "tunk.org", "crbts.app",
+        "corespeed.app", "codigate.app"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
@@ -757,7 +781,17 @@ object SocialMediaExtractor {
         "taiwannorthwest-01.azurewebsites.net", "uaecentral-01.azurewebsites.net", "uaenorth-01.azurewebsites.net",
         "uksouth-01.azurewebsites.net", "ukwest-01.azurewebsites.net", "westcentralus-01.azurewebsites.net",
         "westeurope-01.azurewebsites.net", "westindia-01.azurewebsites.net", "westus-01.azurewebsites.net",
-        "westus2-01.azurewebsites.net", "westus3-01.azurewebsites.net"
+        "westus2-01.azurewebsites.net", "westus3-01.azurewebsites.net",
+        // Akhiran tiga lapis multi-penyewa (#2115, susulan #2080,
+        // entri persis PSL, diverifikasi terhadap daftar resmi versi
+        // 2026-12-08 — COMMIT 46320cb23b6d1c992705ca025e47ff1ec3e2e3a5):
+        // Databricks Apps (AWS, GCP, AWS Gov) dan pratinjau
+        // CodeSandbox — tiap deployment di bawahnya tenant berbeda,
+        // jadi domain teregistrasinya empat label. Keempatnya TIGA
+        // label, jadi tempatnya di sini (alasan yang sama seperti
+        // `my.canva.site` #2030).
+        "aws.databricksapps.com", "gcp.databricksapps.com",
+        "aws-gov.databricksapps.us", "preview.csb.app"
     )
 
     /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):
@@ -781,9 +815,20 @@ object SocialMediaExtractor {
      *  `#2030` menambah `*.gateway.dev` (entri PSL, diverifikasi
      *  terhadap daftar resmi versi 2026-12-09): lapis ketiga mana pun
      *  di bawah `gateway.dev` adalah akhiran publik; `gateway.dev`
-     *  sendiri BUKAN akhiran. */
+     *  sendiri BUKAN akhiran. `#2115` menambah
+     *  `*.digitaloceanspaces.com` dan `*.devinapps.com` (entri PSL,
+     *  diverifikasi terhadap daftar resmi versi 2026-12-08): lapis
+     *  ketiga mana pun di bawah kedua dasar itu adalah akhiran
+     *  publik; dasarnya sendiri BUKAN akhiran. */
     private val WILDCARD_THREE_LEVEL_BASES = setOf(
-        "run.app", "replit.dev", "azurecontainer.io", "gateway.dev"
+        "run.app", "replit.dev", "azurecontainer.io", "gateway.dev",
+        // Wildcard PSL (#2115, entri persis `*.digitaloceanspaces.com`
+        // dan `*.devinapps.com`, diverifikasi terhadap daftar resmi
+        // versi 2026-12-08): tiap `<x>.digitaloceanspaces.com` dan
+        // `<x>.devinapps.com` adalah akhiran publik tiga lapis, jadi
+        // domain teregistrasinya empat label. Dasarnya sendiri BUKAN
+        // akhiran.
+        "digitaloceanspaces.com", "devinapps.com"
     )
 
     /** Dasar tiga lapis yang akhiran publiknya empat lapis lewat
@@ -791,7 +836,11 @@ object SocialMediaExtractor {
      *  `*.compute.herokuapp.com` — domain teregistrasi di bawahnya
      *  lima label. Dasarnya sendiri (`r.appspot.com`,
      *  `compute.herokuapp.com`) BUKAN akhiran: domain teregistrasi
-     *  di bawah appspot.com / herokuapp.com. */
+     *  di bawah appspot.com / herokuapp.com. `#2115` menambah
+     *  `*.azure.databricksapps.com` (entri PSL, diverifikasi terhadap
+     *  daftar resmi versi 2026-12-08): tiap
+     *  `<x>.azure.databricksapps.com` adalah akhiran publik empat
+     *  lapis; dasarnya sendiri BUKAN akhiran. */
     private val FOUR_LEVEL_SUFFIX_BASES = setOf(
         "r.appspot.com", "compute.herokuapp.com",
         // Wildcard PSL (#2080, entri persis `*.p.azurewebsites.net`,
@@ -799,7 +848,13 @@ object SocialMediaExtractor {
         // tiap `<x>.p.azurewebsites.net` adalah akhiran publik
         // empat lapis, jadi domain teregistrasinya lima label.
         // Dasarnya sendiri (`p.azurewebsites.net`) BUKAN akhiran.
-        "p.azurewebsites.net"
+        "p.azurewebsites.net",
+        // Wildcard PSL (#2115, entri persis `*.azure.databricksapps.com`,
+        // diverifikasi terhadap daftar resmi versi 2026-12-08):
+        // tiap `<x>.azure.databricksapps.com` adalah akhiran publik
+        // empat lapis, jadi domain teregistrasinya lima label.
+        // Dasarnya sendiri (`azure.databricksapps.com`) BUKAN akhiran.
+        "azure.databricksapps.com"
     )
 
     /** Akhiran publik EMPAT lapis yang multi-penyewa (#1872):
