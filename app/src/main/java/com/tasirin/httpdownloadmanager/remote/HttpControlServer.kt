@@ -5125,12 +5125,64 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
             "mkdir" -> {
                 if (!isNameValid(name)) return false
-                val created = runCatching { File(file, name).mkdirs() }.getOrDefault(false)
-                if (created) {
-                    invalidateFsMediaCache()
-                    invalidateGalleryCache()
+                // Kanonikal induk tepercaya (issue #2110): cabang ini
+                // satu-satunya cabang tulis tanpa pola #2078 — tak ada
+                // tangkapan kanonikal, tak ada verifikasi ulang, tak ada
+                // fsModifyGate — padahal mkdirs() mengikuti induk yang
+                // ditukar symlink ke folder korban di antara cek
+                // isFsPathAllowed di pintu masuk dan pemakaian path.
+                // mkdirs() membuat induk perantara yang hilang juga,
+                // jadi induk yang benar-benar dipakai bukan string path
+                // (yang mungkin belum ada) melainkan leluhur terdalam
+                // yang ADA: kanonikalnyalah yang ditangkap dan
+                // diverifikasi ulang. Tangkap + verifikasi + mkdirs
+                // di dalam gerbang yang sama (pola cabang delete):
+                // tak ada operasi pindah dalam proses yang bisa menyela
+                // antara vonis aman dan pembuatan direktori.
+                synchronized(fsModifyGate) {
+                    runCatching {
+                        val existingAncestor =
+                            generateSequence(file) { it.parentFile }
+                                .firstOrNull { it.isDirectory }
+                        val trustedAncestorCanon = existingAncestor?.let {
+                            runCatching { it.canonicalFile.absolutePath }.getOrNull()
+                        }
+                        // Verifikasi ulang sebelum mkdirs (issue #2110):
+                        // induk yang ditukar symlink membuat mkdirs
+                        // mendarat di folder korban.
+                        if (existingAncestor == null || trustedAncestorCanon == null ||
+                            !dirStillCanonical(existingAncestor, trustedAncestorCanon)
+                        ) return@runCatching false
+                        val target = File(file, name)
+                        val created = target.mkdirs()
+                        if (created) {
+                            // Pasca-cek (issue #2110): tangkapan di atas
+                            // bisa sudah tertukar sebelum ditangkap
+                            // (jendela antara cek pintu masuk dan
+                            // tangkapan), dan symlink bisa ditanam pada
+                            // komponen perantara yang hilang di antara
+                            // verifikasi ulang dan mkdirs — keduanya
+                            // membuat direktori baru mendarat di luar
+                            // root. Kanonikal hasil akhir dinilai
+                            // langsung terhadap root, bukan terhadap
+                            // tangkapan. Bila mendarat di luar root,
+                            // hapus daun yang baru dibuat (hanya itu
+                            // yang pasti milik operasi ini; perantara
+                            // yang ditanam penyerang atau sudah ada
+                            // sebelumnya jangan disentuh) lalu
+                            // gagal-tertutup.
+                            val targetCanon =
+                                runCatching { target.canonicalPath }.getOrNull()
+                            if (targetCanon == null || !isFsPathAllowed(targetCanon)) {
+                                runCatching { target.delete() }
+                                return@runCatching false
+                            }
+                            invalidateFsMediaCache()
+                            invalidateGalleryCache()
+                        }
+                        created
+                    }.getOrDefault(false)
                 }
-                created
             }
             else -> false
         }

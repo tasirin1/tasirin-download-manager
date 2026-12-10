@@ -222,11 +222,11 @@ class ParentSwapServerTest {
     }
 
     @Test
-    fun `fsActionFiles memeriksa ulang kanonikal sebelum hapus pindah dan rename`() {
+    fun `fsActionFiles memeriksa ulang kanonikal sebelum hapus pindah rename dan mkdir`() {
         val body = bodyOf(serverStripped(), "fun fsActionFiles(")
         assertTrue(
             "fsActionFiles harus memakai dirStillCanonical di tiap cabang",
-            countOccurrences(body, "dirStillCanonical(") >= 6
+            countOccurrences(body, "dirStillCanonical(") >= 8
         )
         val firstCheck = body.indexOf("dirStillCanonical(")
         // Hapus/salin terverifikasi per-anak (issue #2109): rekursi
@@ -274,6 +274,64 @@ class ParentSwapServerTest {
         assertTrue(
             "verifikasi ulang harus berdiri sebelum renameTo",
             renameAt >= 0 && firstCheck < renameAt
+        )
+    }
+
+    /** Cabang mkdir memakai pola #2078 yang sama dengan tiga cabang
+     *  saudaranya (issue #2110): tangkap kanonikal leluhur terdalam
+     *  yang ada — mkdirs() membuat perantara yang hilang, jadi string
+     *  path belum tentu menunjuk direktori yang ada — verifikasi ulang
+     *  dengan dirStillCanonical di dalam fsModifyGate sebelum mkdirs,
+     *  lalu nilai ulang kanonikal hasil akhir terhadap root (menangkap
+     *  penukaran sebelum tangkapan dan symlink yang ditanam pada
+     *  komponen perantara yang hilang) dan hapus daun yang mendarat
+     *  di luar root. Balapan itu sendiri butuh probe di perangkat,
+     *  bukan unit test JVM. */
+    @Test
+    fun `fsActionFiles cabang mkdir memverifikasi ulang kanonikal induk sebelum mkdirs`() {
+        val body = bodyOf(serverStripped(), "fun fsActionFiles(")
+        val mkdirsAt = body.indexOf("mkdirs()")
+        assertTrue("cabang mkdir harus memanggil mkdirs()", mkdirsAt >= 0)
+        // Cabang mkdir adalah blok `"" -> {` terakhir sebelum mkdirs()
+        // (rename/move memakai pola yang sama; delete memakai
+        // `synchronized(fsModifyGate)` langsung sesudah `->`).
+        val branchAt = body.lastIndexOf("\"\" -> {", mkdirsAt)
+        assertTrue("cabang mkdir harus berbentuk blok when", branchAt >= 0)
+        val elseAt = body.indexOf("else -> false", mkdirsAt)
+        assertTrue("cabang else harus mengikuti cabang mkdir", elseAt >= 0)
+        val mkdirBranch = body.substring(branchAt, elseAt)
+        assertTrue(
+            "mkdirs polos tanpa gerbang tak boleh tersisa",
+            !mkdirBranch.contains("File(file, name).mkdirs()")
+        )
+        assertTrue(
+            "cabang mkdir harus berjalan di dalam fsModifyGate",
+            mkdirBranch.contains("synchronized(fsModifyGate)")
+        )
+        assertTrue(
+            "cabang mkdir harus menangkap leluhur terdalam yang ada, bukan string path",
+            mkdirBranch.contains("generateSequence(file)")
+        )
+        val captureAt = mkdirBranch.indexOf("trustedAncestorCanon")
+        val gateAt = mkdirBranch.indexOf("synchronized(fsModifyGate)")
+        val recheckAt =
+            mkdirBranch.indexOf("dirStillCanonical(existingAncestor, trustedAncestorCanon)")
+        val mkdirsInBranch = mkdirBranch.indexOf("mkdirs()")
+        assertTrue("cabang mkdir harus menangkap kanonikal induk tepercaya", captureAt >= 0)
+        assertTrue("cabang mkdir harus memeriksa ulang kanonikal induk", recheckAt >= 0)
+        assertTrue(
+            "verifikasi ulang harus berdiri di dalam gerbang dan sebelum mkdirs",
+            gateAt >= 0 && gateAt < recheckAt && recheckAt < mkdirsInBranch
+        )
+        val postAt = mkdirBranch.indexOf("isFsPathAllowed(targetCanon)")
+        assertTrue(
+            "hasil mkdirs harus dinilai ulang terhadap root sesudah dibuat",
+            postAt >= 0 && postAt > mkdirsInBranch
+        )
+        val cleanupAt = mkdirBranch.indexOf("target.delete()")
+        assertTrue(
+            "daun yang mendarat di luar root harus dihapus",
+            cleanupAt >= 0 && cleanupAt > postAt
         )
     }
 
