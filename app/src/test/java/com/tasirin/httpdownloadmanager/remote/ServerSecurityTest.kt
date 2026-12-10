@@ -1435,6 +1435,48 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_sufiksCamelApikey2172Disamarkan_kataHitungTampil() {
+        // Issue #2172: sufiks camelCase `Apikey` (A kapital, k kecil)
+        // bukan kata kunci cabang 1/2, dan `APIKey` gagal karena
+        // prefiks cabang 1 wajib berakhir huruf kecil/digit sebelum
+        // `Key` — keenam nama bukti issue dulu lolos mentah. Keduanya
+        // kini kata kunci cabang pertama, jadi awalan bebas + ejaan
+        // itu ikut tertutup (bukan hanya keenam nama issue).
+        for (name in listOf(
+            "userApikey", "myApikey", "adminApikey",
+            "userAPIKey", "myAPIKey", "adminAPIKey"
+        )) {
+            assertEquals(
+                "?$name=<redacted>",
+                ServerSecurity.redactQueryForLog("?$name=SECRET123")
+            )
+        }
+        // Generalisasi: awalan bebas + `Apikey`/`APIKey`, termasuk
+        // sufiks sesudahnya.
+        assertEquals("?xApikey=<redacted>", ServerSecurity.redactQueryForLog("?xApikey=abc123"))
+        assertEquals("?clientApikey=<redacted>", ServerSecurity.redactQueryForLog("?clientApikey=abc123"))
+        assertEquals("?customAPIKey=<redacted>", ServerSecurity.redactQueryForLog("?customAPIKey=abc123"))
+        assertEquals("?userAPIKeyHash=<redacted>", ServerSecurity.redactQueryForLog("?userAPIKeyHash=abc123"))
+        assertEquals("?userApikeyHash=<redacted>", ServerSecurity.redactQueryForLog("?userApikeyHash=abc123"))
+        // Skenario pemicu issue: URL unduhan ber-`?userAPIKey=`.
+        assertEquals(
+            "https://cdn.example.com/f.mp4?userAPIKey=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?userAPIKey=RAHASIA")
+        )
+        // Kontrol yang sudah tersamar sebelumnya tetap tersamar.
+        assertEquals("?userApiKey=<redacted>", ServerSecurity.redactQueryForLog("?userApiKey=abc123"))
+        assertEquals("?apiKey=<redacted>", ServerSecurity.redactQueryForLog("?apiKey=abc123"))
+        assertEquals("?APIKey=<redacted>", ServerSecurity.redactQueryForLog("?APIKey=abc123"))
+        assertEquals("?userApiToken=<redacted>", ServerSecurity.redactQueryForLog("?userApiToken=abc123"))
+        // Penjaga hitung + nama sah tetap tampil.
+        assertEquals("?userApikeyCount=3", ServerSecurity.redactQueryForLog("?userApikeyCount=3"))
+        assertEquals("?userAPIKeyCount=3", ServerSecurity.redactQueryForLog("?userAPIKeyCount=3"))
+        assertEquals("?apiKeyCount=3", ServerSecurity.redactQueryForLog("?apiKeyCount=3"))
+        assertEquals("?mytoken=abc", ServerSecurity.redactQueryForLog("?mytoken=abc"))
+        assertEquals("?mytokenValue=abc", ServerSecurity.redactQueryForLog("?mytokenValue=abc"))
+    }
+
+    @Test
     fun redactQuery_kataHitungLamaTampil_rahasiaTetapDisamarkan() {
         // Issue #2044 (residu #1997 di lapisan runtime): ketujuh
         // bentuk bukti issue kini tampil, bukan tersamar.

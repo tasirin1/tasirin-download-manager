@@ -250,10 +250,24 @@ object ServerSecurity {
      *  seperti `passcodeHashCount` di cabang lama). Batas yang
      *  disadari: huruf kapital penuh (`USERPINHASH`) dan huruf
      *  awal kapital (`UserpinHash`) tetap lolos — di luar
-     *  cakupan, seperti cabang camelCase lama lainnya. */
+     *  cakupan, seperti cabang camelCase lama lainnya.
+     *  Kata kunci baru (issue #2172): `Apikey` dan `APIKey` di
+     *  cabang pertama — ejaan `Apikey` (A kapital, k kecil) bukan
+     *  kata kunci cabang 1/2, dan `APIKey` gagal karena prefiks
+     *  cabang 1 wajib berakhir huruf kecil/digit sebelum `Key`,
+     *  sehingga `userApikey`/`userAPIKey` (dan semua awalan bebas
+     *  + ejaan itu) lolos. Keduanya kini kata kunci komponen
+     *  seperti `Accesskey` (#2068): awalan bebas + `Apikey`/
+     *  `APIKey` tersamar, penjaga hitung yang sama berlaku
+     *  (`userApikeyCount`, `userAPIKeyCount` tampil). Batas yang
+     *  disadari: generalisasi ini menyensor nama apa pun yang
+     *  mengandung komponen `Apikey`/`APIKey` — fail-closed yang
+     *  diterima, karena komponen itu sendiri berarti kunci API;
+     *  nama huruf kecil penuh (`userapikey`) tetap ditangani
+     *  LOG_SECRET_RE ber-IGNORE_CASE, bukan cabang ini. */
     private val LOG_SECRET_CAMEL_RE =
         Regex(
-            "(^|[?&]|%3[Ff]|%26)((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp|Accesskey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp|passcode|otpcode|passphrase|accesskey)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2)(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
+            "(^|[?&]|%3[Ff]|%26)((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key|Apikey|APIKey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp|Accesskey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp|passcode|otpcode|passphrase|accesskey)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2)(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
         )
 
     // Segmen URL sesudah pemisah skema di dalam nilai query, untuk
