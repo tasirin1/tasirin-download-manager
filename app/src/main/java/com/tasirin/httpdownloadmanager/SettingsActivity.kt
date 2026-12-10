@@ -3283,9 +3283,52 @@ class SettingsActivity : AppCompatActivity() {
      *  disimpan agar `..`/trailing slash tak lolos mentah.
      *  Mengembalikan true bila dialog tawaran izin sistem ditampilkan
      *  (issue #1931) — pemanggil (Simpan) memakai penanda ini supaya
-     *  cabang folder tak menawar kedua kalinya dalam satu Simpan. */
+     *  cabang folder tak menawar kedua kalinya dalam satu Simpan.
+     *  #2175: nilai tersimpan yang TAK diedit sesi ini pun di-probe
+     *  tulis (cabang di bawah) — tanpa itu path utama tak-bisa-tulis
+     *  dari versi sebelum #2125 lolos Simpan tanpa pernah di-probe. */
     private suspend fun applyStoragePathRaw(raw: String): Boolean {
-        if (!storagePathEdited) return false
+        if (!storagePathEdited) {
+            // #2175: path utama tak diedit sesi ini — kolom menampilkan
+            // nilai tersimpan, jadi nilai itu tetap harus di-probe
+            // tulis saat Simpan (dulu: langsung `return false` di
+            // sini, sebelum probe di bawah tercapai). Hanya probe +
+            // penolakan: nilai tak pernah ditulis ulang dari cabang
+            // ini, dan dialog tawaran izin tak ditawarkan untuk nilai
+            // yang tak diedit — pengguna hanya mengubah port/PIN tak
+            // boleh dilempar ke halaman izin sistem.
+            if (raw.isEmpty()) return false
+            val storedResult = withContext(Dispatchers.IO) {
+                normalizeFolderPaths(
+                    listOf(raw),
+                    createMissing = true,
+                    fullAccess = hasFullStorageAccess(),
+                    probeWritable = true
+                )
+            }
+            if (storedResult.notWritableRaw != null) {
+                mainPathSaveFailed = true
+                refreshActiveStorageUi()
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.storage_text_folder_not_writable, storedResult.notWritableRaw),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else if (storedResult.paths == null) {
+                // Nilai tersimpan yang kini gagal admission/pembuatan
+                // (mis. aturan #1655 sesudah path itu tersimpan):
+                // gagal-tertutup seperti path tak-sah yang diedit,
+                // tanpa dialog izin (alasan di atas).
+                mainPathSaveFailed = true
+                refreshActiveStorageUi()
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
+                }
+            }
+            return false
+        }
         if (raw.isEmpty()) {
             // #2066: kolom path utama dikosongkan lalu Simpan — dulu
             // cabang ini diam-diam no-op: prefs tetap memegang path

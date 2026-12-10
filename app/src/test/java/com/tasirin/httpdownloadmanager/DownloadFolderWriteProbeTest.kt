@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,6 +82,25 @@ class DownloadFolderWriteProbeTest {
         assertTrue(body.contains("folderResult.notWritableRaw"))
         assertTrue(body.contains("R.string.storage_text_folder_not_writable"))
         assertTrue(body.contains("mainPathSaveFailed = true"))
+    }
+
+    @Test
+    fun `nilai tersimpan yang tak diedit sesi ini tetap di-probe tulis saat Simpan`() {
+        // #2175 (sebagian #2125): cabang `!storagePathEdited` dulu
+        // langsung `return false` sebelum probe tercapai, sehingga
+        // path utama tak-bisa-tulis dari versi sebelum #2125 lolos
+        // Simpan tanpa pernah di-probe. Kini cabang itu mem-probe
+        // nilai tersimpan (probeWritable = true kedua di fungsi ini)
+        // dan menolaknya dengan toast yang sama bila tak bisa
+        // ditulisi — tanpa menulis ulang nilai atau menawar dialog
+        // izin untuk nilai yang tak diedit.
+        val body = functionBody(settingsSource(), "private suspend fun applyStoragePathRaw")
+        assertEquals(2, body.split("probeWritable = true").size - 1)
+        val uneditedIdx = body.indexOf("if (!storagePathEdited)")
+        val firstProbeIdx = body.indexOf("probeWritable = true")
+        assertTrue(uneditedIdx >= 0 && firstProbeIdx > uneditedIdx)
+        assertTrue(body.contains("storedResult.notWritableRaw"))
+        assertTrue(body.contains("R.string.storage_text_folder_not_writable"))
     }
 
     @Test
