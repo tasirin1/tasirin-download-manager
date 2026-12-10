@@ -3414,7 +3414,13 @@ class SettingsActivity : AppCompatActivity() {
                     // dihitung; bila batal datang lebih dulu, bendera
                     // ini membuat saveSettings menandainya sesudah
                     // feedback dihitung.
+                    // #2176: kolom utama sendiri ditandai LANGSUNG di
+                    // sini — feedback di atas hanya berisi baris
+                    // Extra/Galeri (galleryPermissionRow selalu null),
+                    // jadi bila keduanya sah, batal dulu tak
+                    // meninggalkan jejak apa pun di kolom utama.
                     mainOfferCancelled = true
+                    markMainPathPermissionDenied()
                     mainOfferFeedback?.let { markCancelledPermissionRows(it) }
                 }
                 return true

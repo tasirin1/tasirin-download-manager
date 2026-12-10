@@ -168,6 +168,23 @@ class PermissionOfferReturnTest {
     }
 
     @Test
+    fun `batal dialog tawaran izin path utama menandai kolom utama`() {
+        // #2176: onCancel dulu hanya menaikkan mainOfferCancelled +
+        // menandai lewat mainOfferFeedback — yang hanya berisi baris
+        // Extra/Galeri (galleryPermissionRow selalu null); bila
+        // keduanya sah, batal tak meninggalkan jejak di kolom utama.
+        // Kini kolom utama ditandai langsung lewat
+        // markMainPathPermissionDenied (error + toast yang menyebut
+        // pathnya), sejajar #1970/#2013 untuk baris Extra/Galeri.
+        val body = memberBody(settingsSource(), "private suspend fun applyStoragePathRaw")
+        assertTrue(body.contains("mainOfferCancelled = true"))
+        assertTrue(body.contains("markMainPathPermissionDenied()"))
+        val cancelIdx = body.indexOf("mainOfferCancelled = true")
+        val markIdx = body.indexOf("markMainPathPermissionDenied()")
+        assertTrue(cancelIdx >= 0 && markIdx > cancelIdx)
+    }
+
+    @Test
     fun `tawaran izin path utama dicatat dan direset tiap Simpan`() {
         // #2141: feedback cabang folder tak pernah dihitung bila hanya
         // path utama yang gagal, jadi tawaran dialog utama butuh
