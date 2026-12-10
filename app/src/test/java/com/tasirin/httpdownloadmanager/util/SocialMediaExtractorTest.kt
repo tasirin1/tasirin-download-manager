@@ -2459,6 +2459,69 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `suffix PSL Lovable-Bolt-v0 - entri baru dikenali, tenant tak saling melihat cookie (issue 2208)`() {
+        // Issue #2208 (susulan #2174/#2139): diff terhadap PSL resmi
+        // 2026-12-10 menemukan 7 entri yang belum dientri — domain
+        // teregistrasi dihitung terlalu pendek dan cookie sesi tenant
+        // A bisa terkirim ke tenant B.
+        // Akhiran dua lapis: tenant berbeda = pemilik berbeda;
+        // subdomain satu tenant tetap berbagi cookie.
+        for (suffix in listOf(
+            "lovable.app", "lovableproject.com", "lovable.run",
+            "lovable.sh", "bolt.host", "vusercontent.net"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".$suffix"))
+        }
+        // Skenario issue: penyerang di proyek Lovable
+        // (`evil-app.lovable.app`) menanam Domain=lovable.app — jar
+        // engine kini menolaknya di pintu masuk, dan cookie itu tak
+        // terlihat tenant korban (`korban.lovable.app`). Sama untuk
+        // Bolt.new dan pratinjau v0 di bawah `vusercontent.net`.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil-app.lovable.app", ".lovable.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil-app.lovable.app", "korban.lovable.app"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.bolt.host", ".bolt.host"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.bolt.host", "victim.bolt.host"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.vusercontent.net", ".vusercontent.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.vusercontent.net", "victim.vusercontent.net"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.lovable.app", ".a.lovable.app"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.bolt.host", ".a.bolt.host"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.vusercontent.net", ".a.vusercontent.net"))
+        // `auth.lovable.app` (tiga lapis, #2208): domain teregistrasi
+        // empat label; dua workspace berbeda tak saling melihat cookie.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("auth.lovable.app"))
+        assertFalse(SocialMediaExtractor.isPublicSuffix("a.auth.lovable.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.auth.lovable.app", "b.auth.lovable.app"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "www.a.auth.lovable.app", "a.auth.lovable.app"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.auth.lovable.app", ".auth.lovable.app"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.auth.lovable.app", ".a.auth.lovable.app"))
+        // Kontrol: induk dua lapis yang sudah dientri tak berubah.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("vercel.app"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.vercel.app", "b.vercel.app"))
+    }
+
+    @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
         // suffix host peminta — termasuk multi-level gaya RFC 6265.

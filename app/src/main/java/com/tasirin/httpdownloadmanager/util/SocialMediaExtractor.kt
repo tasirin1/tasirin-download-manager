@@ -727,7 +727,25 @@ object SocialMediaExtractor {
         // telanjang dan `akamai.net` (hanya subdomain Fastly/Akamai
         // di bawah ini yang masuk PSL); ketujuh entri Fastly itu
         // TIGA lapis, jadi tempatnya `THREE_LEVEL_PUBLIC_SUFFIXES`.
-        "edgekey.net", "edgesuite.net"
+        "edgekey.net", "edgesuite.net",
+        // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
+        // Suffix List (#2208, susulan #2174/#2139, diverifikasi
+        // terhadap daftar resmi yang diambil 2026-12-10 — blok
+        // "Lovable : https://lovable.dev" L27862-L27870,
+        // `bolt.host` L30757, `vusercontent.net` L31450): Lovable,
+        // Bolt.new, dan pratinjau v0/Vercel — tiap proyek/aplikasi
+        // di bawahnya tenant berbeda, jadi domain teregistrasinya
+        // tiga label. Keenamnya DUA label, jadi tempatnya di sini,
+        // BUKAN `THREE_LEVEL_PUBLIC_SUFFIXES` (alasan yang sama
+        // seperti `my.canva.site` #2030). `lovable.sh` sudah
+        // tertutup cabang fail-closed #1900 (`.sh` ccTLD dua huruf)
+        // di kedua gerbang, tetapi dientri eksplisit di sini supaya
+        // ketergantungan pada PSL-nya terlihat dan tidak bergantung
+        // pada cabang itu. `auth.lovable.app` (juga entri PSL) BUKAN
+        // di sini: ia tiga lapis, jadi tempatnya
+        // `THREE_LEVEL_PUBLIC_SUFFIXES`.
+        "lovable.app", "lovableproject.com", "lovable.run",
+        "lovable.sh", "bolt.host", "vusercontent.net"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
@@ -851,7 +869,16 @@ object SocialMediaExtractor {
         // entri di sini tiga label, jadi tempatnya di sini
         // (alasan yang sama seperti `my.canva.site` #2030).
         "realtime.supabase.co", "storage.supabase.co",
-        "id.replit.app"
+        "id.replit.app",
+        // Akhiran tiga lapis multi-penyewa (#2208, susulan #2174,
+        // entri persis PSL, diverifikasi terhadap daftar resmi
+        // yang diambil 2026-12-10 — blok "Lovable" L27864):
+        // otentikasi Lovable — tiap workspace di bawahnya tenant
+        // berbeda, jadi domain teregistrasinya empat label.
+        // `lovable.app` sendiri SUDAH di daftar dua lapis; entri
+        // ini tiga label, jadi tempatnya di sini (alasan yang sama
+        // seperti `my.canva.site` #2030).
+        "auth.lovable.app"
     )
 
     /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):
