@@ -739,6 +739,117 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_tokenBaru2205DiQueryPathDanTeksDisamarkan_jinakTampil() {
+        // Issue #2205: 29 keluarga token modern yang dibuktikan
+        // lolos oleh port Python 1:1 kini tersamar di ketiga
+        // permukaan — query generik, segmen path, dan teks bebas —
+        // termasuk bentuk terenkode-persennya (penuh + campuran).
+        // Token contoh dirakit runtime supaya sumber tes tak memuat
+        // literal token utuh yang memicu security_audit.
+        val svcAcct = "sk-svcacct-" + "A".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val admin = "sk-admin-" + "A".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val openRouter = "sk-or-v1-" + "a".repeat(64)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val anthropicAdmin = "sk-ant-admin01-" + "B".repeat(93)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val replicate = "r8_" + "C".repeat(37)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val pypi = "pypi-" + "D".repeat(85)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val docker = "dckr_pat_" + "E".repeat(27)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val gitlabDeploy = "gldt-" + "F".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val gitlabRunner = "glrt-" + "F".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val gitlabCi = "glcbt-" + "F".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val gitlabPersonal = "glptt-" + "F".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val gitlabOauth = "gloas-" + "F".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val slackApp = "xapp-" + "G".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val slackOauth = "xoxo-" + "H".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val supabase = "sbp_" + "I".repeat(40)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val linear = "lin_api_" + "J".repeat(40)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val shopifyPrivate = "shppa_" + "K".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val shopifyCustom = "shpca_" + "K".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val shopifyShared = "shpss_" + "K".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val notion = "ntn_" + "L".repeat(43)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val awsAbia = "ABIA" + "M".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val awsAcca = "ACCA" + "N".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val databricks = "dapi" + "a".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val atlassian = "ATATT3" + "O".repeat(40)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val grafanaSa = "glsa_" + "P".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val grafanaCloud = "glc_" + "Q".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val tavily = "tvly-" + "R".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val fireworks = "fw_" + "S".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val doppler = "dp.pt." + "T".repeat(43)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val tokens = listOf(
+            svcAcct, admin, openRouter, anthropicAdmin, replicate, pypi,
+            docker, gitlabDeploy, gitlabRunner, gitlabCi, gitlabPersonal,
+            gitlabOauth, slackApp, slackOauth, supabase, linear,
+            shopifyPrivate, shopifyCustom, shopifyShared, notion,
+            awsAbia, awsAcca, databricks, atlassian, grafanaSa,
+            grafanaCloud, tavily, fireworks, doppler
+        )
+        assertEquals(29, tokens.size)
+        for (token in tokens) {
+            assertEquals(
+                "?q=<redacted>",
+                ServerSecurity.redactQueryForLog("?q=$token")
+            )
+            assertEquals(
+                "https://host/files/<redacted>/f.mp4",
+                ServerSecurity.redactUrlForLog("https://host/files/$token/f.mp4")
+            )
+            assertEquals(
+                "ERROR token lepas <redacted> di pesan",
+                ServerSecurity.redactLogTextForExport("ERROR token lepas $token di pesan")
+            )
+        }
+        // Bentuk terenkode-persen: awalan terenkode penuh (ACCA,
+        // r8_, pypi-) dan campuran (sk-or-v1-, dckr_pat_, glsa_)
+        // ikut tersamar — cabang `\b` baru ditulis 2-backslash
+        // supaya benar-benar word-boundary di Kotlin (beda dengan
+        // 12 cabang warisan #2173 yang 1-backslash; lihat KDoc).
+        val accaTerenkode = "%41%43%43%41" + "%4E".repeat(16)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val replicateTerenkode = "%72%38%5F" + "%43".repeat(37)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val pypiTerenkode = "%70%79%70%69%2D" + "%44".repeat(85)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val openRouterCampur = "sk-or-" + "%76%31%2D" + "%61".repeat(64)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val dockerCampur = "dckr_p" + "%61%74%5F" + "%45".repeat(27)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val grafanaCampur = "glsa_" + "%50".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val accaCampur = "ACCA" + "%4E".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        for (token in listOf(
+            accaTerenkode, replicateTerenkode, pypiTerenkode,
+            openRouterCampur, dockerCampur, grafanaCampur, accaCampur
+        )) {
+            assertEquals(
+                "?q=<redacted>",
+                ServerSecurity.redactQueryForLog("?q=$token")
+            )
+        }
+        // Bentuk pendek / teks biasa bukan token: tetap tampil.
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=sk-svcacct-abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=sk-svcacct-abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=r8_abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=r8_abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=ABIA123",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=ABIA123")
+        )
+        assertEquals(
+            "ERROR unduhan selesai",
+            ServerSecurity.redactLogTextForExport("ERROR unduhan selesai")
+        )
+        // Kontrol regresi: keluarga lama tetap tersamar.
+        val openaiProj = "sk-proj-" + "A".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "?q=<redacted>",
+            ServerSecurity.redactQueryForLog("?q=$openaiProj")
+        )
+        val awsAkia = "AKIA" + "M".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "?q=<redacted>",
+            ServerSecurity.redactQueryForLog("?q=$awsAkia")
+        )
+    }
+
+    @Test
     fun redactLogTextForExport_urlDanTokenPathDisamarkan_jinakTampil() {
         // URL bertanda tangan di dalam baris log: query rahasia
         // disamarkan, host + path + param jinak tetap tampil.
