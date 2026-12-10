@@ -4890,37 +4890,66 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 val trustedParentCanon = file.parentFile?.let {
                     runCatching { it.canonicalFile.absolutePath }.getOrNull()
                 }
-                // Cek + rename atomik dalam proses: renameTo(2) menimpa target
-                // yang muncul di sela cek, jadi dua rename paralel ke nama sama
-                // tak boleh lolos cek exists() bersamaan.
+                // Klaim-nama atomik bersama publish engine (issue #2168):
+                // exists() diganti klaim createNewFile SEBELUM cek apa pun —
+                // klaim engine yang mendarat di sela cek dan rename kini
+                // tertahan: klaim kami membuat uniqueTargetFile engine
+                // memilih nama bersufiks, dan renameTo kami menimpa klaim
+                // kosong MILIK SENDIRI, bukan klaim engine. Tanpa ini
+                // renameTo POSIX menimpa klaim kosong engine
+                // (FileSaver.kt:1552, DownloadEngine.kt:4350). fsModifyGate
+                // saja tak cukup: ia hanya menyerialkan aksi FS server,
+                // bukan publish engine.
                 synchronized(fsModifyGate) {
                     runCatching {
                         val target = File(file.parentFile, name)
-                        if (target.exists()) return@runCatching false
-                        // Symlink lepas (issue #1580): rename tak pernah
-                        // memeriksa symlink — direktori berisi symlink ke
-                        // luar root bisa dipindah ke mana pun di dalam
-                        // root, lalu operasi berikutnya (mis. delete atas
-                        // induk barunya) mengikuti symlink itu. Tolak
-                        // sebelum renameTo, di dalam gate yang sama.
-                        if (file.isDirectory &&
-                            ServerSecurity.hasEscapingSymlink(file, canonicalFsRoots())
-                        ) return@runCatching false
-                        // Verifikasi ulang sebelum rename (issue #2078):
-                        // induk yang ditukar symlink selama cek di atas
-                        // membuat renameTo memindahkan berkas korban.
-                        val parent = file.parentFile
-                        if (parent == null || trustedParentCanon == null ||
-                            !dirStillCanonical(parent, trustedParentCanon)
-                        ) return@runCatching false
-                        // Symlink berkas tunggal (issue #2161): jalur
-                        // cepat ini tak pernah memeriksa symlink —
-                        // renameTo memindahkan tautannya sendiri ke
-                        // nama baru di dalam root. renameRegularFile
-                        // mencegat symlink sumber (lstat) dan
-                        // memverifikasi target sesudah rename, seperti
-                        // jalur pendahulu engine.
-                        val ok = FileSaver(context).renameRegularFile(file, target)
+                        if (!claimExactTarget(target)) return@runCatching false
+                        var ok = false
+                        try {
+                            // Symlink lepas (issue #1580): rename tak pernah
+                            // memeriksa symlink — direktori berisi symlink ke
+                            // luar root bisa dipindah ke mana pun di dalam
+                            // root, lalu operasi berikutnya (mis. delete atas
+                            // induk barunya) mengikuti symlink itu. Tolak
+                            // sebelum renameTo, di dalam gate yang sama.
+                            if (file.isDirectory &&
+                                ServerSecurity.hasEscapingSymlink(file, canonicalFsRoots())
+                            ) return@runCatching false
+                            // Verifikasi ulang sebelum rename (issue #2078):
+                            // induk yang ditukar symlink selama cek di atas
+                            // membuat renameTo memindahkan berkas korban.
+                            val parent = file.parentFile
+                            if (parent == null || trustedParentCanon == null ||
+                                !dirStillCanonical(parent, trustedParentCanon)
+                            ) return@runCatching false
+                            // Symlink berkas tunggal (issue #2161): jalur
+                            // cepat ini tak pernah memeriksa symlink —
+                            // renameTo memindahkan tautannya sendiri ke
+                            // nama baru di dalam root. renameRegularFile
+                            // mencegat symlink sumber (lstat) dan
+                            // memverifikasi target sesudah rename, seperti
+                            // jalur pendahulu engine.
+                            ok = FileSaver(context).renameRegularFile(file, target)
+                            if (!ok && target.isFile && target.length() == 0L) {
+                                // renameTo di sebagian filesystem menolak
+                                // menimpa klaim (issue #719, pola
+                                // publishFileIntoDir): hapus klaim milik
+                                // sendiri lalu coba sekali lagi. Jendela
+                                // mikrodetik antara hapus klaim dan rename
+                                // ulang adalah residu yang dicatat (lihat
+                                // CHANGELOG): klaim engine yang mendarat
+                                // tepat di sela itu masih bisa tertimpa.
+                                runCatching { target.delete() }
+                                ok = FileSaver(context).renameRegularFile(file, target)
+                            }
+                        } finally {
+                            // Klaim milik sendiri yang gagal dipakai wajib
+                            // dibersihkan (issue #2168): cek gagal / rename
+                            // gagal tak boleh meninggalkan berkas kosong
+                            // bernama tujuan — publish berikutnya akan
+                            // menilainya sebagai nama terpakai.
+                            if (!ok) runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        }
                         if (ok) {
                             invalidateFsMediaCache()
                             invalidateGalleryCache()
@@ -4988,36 +5017,62 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 // (issue #177).
                 var targetSudahAda = false
                 val renamed = synchronized(fsModifyGate) {
-                    // Verifikasi ulang sebelum rename (issue #2078):
-                    // induk sumber atau tujuan yang ditukar symlink
-                    // selama cek di atas membuat renameTo memindahkan
-                    // berkas korban ke/dari folder korban.
-                    val parent = file.parentFile
-                    if (parent == null || parentCanon == null ||
-                        !dirStillCanonical(parent, parentCanon) ||
-                        !dirStillCanonical(destDir, destCanon)
-                    ) return false
-                    if (target.exists()) {
+                    // Klaim-nama atomik bersama publish engine (issue #2168,
+                    // pola cabang rename): exists() diganti klaim createNewFile
+                    // sebelum cek apa pun — klaim engine yang mendarat di sela
+                    // cek dan rename tertahan seperti di cabang rename.
+                    if (!claimExactTarget(target)) {
                         targetSudahAda = true
                         false
-                    } else if (file.isDirectory &&
-                        ServerSecurity.hasEscapingSymlink(file, canonicalFsRoots())
-                    ) {
-                        // Symlink lepas (issue #1580): jalur cepat renameTo
-                        // tak pernah memeriksa symlink (cek itu hanya ada
-                        // di fallback salin, #172) — direktori berisi
-                        // symlink ke luar root tak boleh dipindah lewat
-                        // sini. Tolak langsung dari fungsi (fallback akan
-                        // menolak juga, jadi tak perlu jatuh ke sana).
-                        return false
                     } else {
-                        // Symlink berkas tunggal (issue #2161): sama
-                        // seperti cabang rename — jalur cepat ini tak
-                        // memeriksa symlink, padahal cek symlink
-                        // berkas tunggal hanya ada di fallback salin.
-                        // renameRegularFile mencegat symlink sumber
-                        // dan memverifikasi target sesudah rename.
-                        FileSaver(context).renameRegularFile(file, target)
+                        var ok = false
+                        try {
+                            // Verifikasi ulang sebelum rename (issue #2078):
+                            // induk sumber atau tujuan yang ditukar symlink
+                            // selama cek di atas membuat renameTo memindahkan
+                            // berkas korban ke/dari folder korban.
+                            val parent = file.parentFile
+                            if (parent == null || parentCanon == null ||
+                                !dirStillCanonical(parent, parentCanon) ||
+                                !dirStillCanonical(destDir, destCanon)
+                            ) return false
+                            if (file.isDirectory &&
+                                ServerSecurity.hasEscapingSymlink(file, canonicalFsRoots())
+                            ) {
+                                // Symlink lepas (issue #1580): jalur cepat renameTo
+                                // tak pernah memeriksa symlink (cek itu hanya ada
+                                // di fallback salin, #172) — direktori berisi
+                                // symlink ke luar root tak boleh dipindah lewat
+                                // sini. Tolak langsung dari fungsi (fallback akan
+                                // menolak juga, jadi tak perlu jatuh ke sana).
+                                return false
+                            }
+                            // Symlink berkas tunggal (issue #2161): sama
+                            // seperti cabang rename — jalur cepat ini tak
+                            // memeriksa symlink, padahal cek symlink
+                            // berkas tunggal hanya ada di fallback salin.
+                            // renameRegularFile mencegat symlink sumber
+                            // dan memverifikasi target sesudah rename.
+                            ok = FileSaver(context).renameRegularFile(file, target)
+                            if (!ok && target.isFile && target.length() == 0L) {
+                                // renameTo di sebagian filesystem menolak
+                                // menimpa klaim (issue #719, pola
+                                // publishFileIntoDir): hapus klaim milik
+                                // sendiri lalu coba sekali lagi (residu
+                                // jendela mikrodetik, lihat CHANGELOG).
+                                runCatching { target.delete() }
+                                ok = FileSaver(context).renameRegularFile(file, target)
+                            }
+                            ok
+                        } finally {
+                            // Klaim milik sendiri yang gagal dipakai wajib
+                            // dibersihkan (issue #2168): bila tidak, berkas
+                            // kosong bernama tujuan tertinggal dan publish
+                            // berikutnya menilainya sebagai nama terpakai.
+                            // (return false non-lokal di atas tetap
+                            // menjalankan finally ini.)
+                            if (!ok) runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        }
                     }
                 }
                 if (targetSudahAda) return false
@@ -5418,6 +5473,20 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // #253: suksesnya tetap sukses, tetapi sumber yang tertinggal kini
         // dibedakan (MOVED_SOURCE_LEFT) agar batch tidak melapor bersih.
         return outcome
+    }
+
+    /** Klaim nama tujuan PERSIS secara atomik (issue #2168): mekanisme
+     *  klaim bersama antara jalur cepat rename/move server (`fsActionFiles`)
+     *  dan publish engine (`FileSaver.uniqueTargetFile`). `createNewFile`
+     *  atomik (`O_CREAT|O_EXCL`): false bila nama sudah dipakai — berkas
+     *  nyata maupun klaim kosong engine — jadi kedua pihak tak pernah
+     *  menilai nama yang sama bebas. Klaim ini BUKAN nama bersufiks:
+     *  pemanggil yang kalah (nama sudah ada) gagal, bukan memilih nama
+     *  lain. Klaim milik pemanggil yang gagal dipakai wajib dibersihkan
+     *  pemanggil (berkas kosong 0 byte) agar publish berikutnya tidak
+     *  menilainya sebagai nama terpakai. */
+    private fun claimExactTarget(target: File): Boolean {
+        return runCatching { target.createNewFile() }.getOrDefault(false)
     }
 
     /** Klaim berkas target secara atomik dengan createNewFile (pola yang
