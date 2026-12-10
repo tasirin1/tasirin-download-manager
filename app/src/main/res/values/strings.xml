@@ -139,6 +139,7 @@
     <string name="storage_text_folder_hint">Folder path (e.g. /sdcard/Download)</string>
     <string name="storage_hint_all_files">&quot;All files access&quot; is only needed for the remote File Manager. Downloads &amp; gallery work without it.</string>
     <string name="storage_pick_needs_all_files">The app can\'t see this folder yet. Grant &quot;All files access&quot; in system settings, then try again.</string>
+    <string name="storage_pick_permission_declined">Permission was not granted, so the picked folder was not applied. Please pick the folder again.</string>
     <string name="storage_pick_diag_title">Folder picked but not visible</string>
     <string name="storage_pick_diag_unseen">The folder exists in the system picker, but the app can\'t see it as a file path.\n\nTree ID: %1$s\nPath: %2$s\n\nPlease tell the developer these two lines.</string>
     <string name="storage_pick_vol_not_mounted_title">Drive not mounted</string>

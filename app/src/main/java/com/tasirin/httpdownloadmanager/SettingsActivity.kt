@@ -125,6 +125,20 @@ class SettingsActivity : AppCompatActivity() {
     // menyentuhnya. Direset di awal tiap Simpan seperti dua penanda
     // di atas, dan dikonsumsi sekali jalan di onResume.
     private var permissionOfferAccepted = false
+    // #2144: penanda + state tertunda tawaran izin dari PEMILIH
+    // folder (cabang !isDir di onExtraFolderPicked) — cermin
+    // permissionOfferAccepted/mainOfferFeedback untuk dialog Simpan,
+    // tetapi dipisah: dialog Simpan tak punya feedback untuk folder
+    // pemilih, dan pengunci PermissionOfferReturnTest menghitung tepat
+    // dua penaik permissionOfferAccepted di berkas ini. Dinaikkan
+    // onConfirm dialog tawaran pemilih, dikonsumsi sekali jalan di
+    // onResume lewat handlePickerPermissionOfferReturn. Tak disimpan
+    // di onSaveInstanceState — sama seperti penanda Simpan: proses
+    // mati saat halaman sistem terbuka membuat tawaran itu gugur dan
+    // pengguna memilih ulang.
+    private var pickerOfferAccepted = false
+    private var pendingPickerFolderPath: String? = null
+    private var pendingPickerFolderInput: EditText? = null
     // #2031: penanda path utama gagal tersimpan — applyStoragePathRaw
     // menaikkannya bila normalisasi path utama gagal (tak sah, atau
     // ditawari izin karena volume sekunder tanpa "All files access"),
@@ -330,6 +344,10 @@ class SettingsActivity : AppCompatActivity() {
         // dialog tawaran izin Simpan — simpan ulang baris yang kini
         // sah, atau tandai baris izin bila izin tetap tak ada.
         handlePermissionOfferReturn()
+        // #2144: hal yang sama untuk tawaran izin pemilih folder —
+        // terapkan folder pilihan bila izin kini ada, atau ingatkan
+        // memilih ulang bila izin tetap tak ada.
+        handlePickerPermissionOfferReturn()
     }
 
     /** Konfirmasi sebelum perubahan yang MELEBARKAN akses server
@@ -502,6 +520,48 @@ class SettingsActivity : AppCompatActivity() {
             if (mainPending) markMainPathPermissionDenied()
             markCancelledPermissionRows(feedback)
         }
+    }
+
+    /** #2144: tindak lanjut sekali jalan saat kembali dari halaman
+     *  izin sistem sesudah tombol OK pada dialog tawaran izin
+     *  pemilih folder (cabang !isDir di onExtraFolderPicked).
+     *  Cermin handlePermissionOfferReturn untuk alur Simpan, tetapi
+     *  dengan state sendiri: dialog Simpan tak punya feedback untuk
+     *  folder pemilih, dan penanda Simpan tak boleh dipakai bersama
+     *  (penguncinya menghitung tepat dua penaik). Bila izin kini ada,
+     *  folder pilihan diterapkan ke baris tujuannya (dengan penjaga
+     *  baris-hidup + generasi #2117 yang sama seperti jalur pilih
+     *  biasa); bila izin tetap tak ada, pengguna diingatkan memilih
+     *  ulang lewat toast — dulu tak ada apa pun. Penanda dikonsumsi
+     *  sebelum bercabang supaya onResume berikut tak menerapkan
+     *  ulang nilai yang mungkin sudah diedit pengguna. */
+    private fun handlePickerPermissionOfferReturn() {
+        if (!pickerOfferAccepted) return
+        pickerOfferAccepted = false
+        val path = pendingPickerFolderPath
+        val input = pendingPickerFolderInput
+        pendingPickerFolderPath = null
+        pendingPickerFolderInput = null
+        if (path == null || input == null) return
+        if (isFinishing || isDestroyed) return
+        if (!hasFullStorageAccess()) {
+            Toast.makeText(
+                this,
+                R.string.storage_pick_permission_declined,
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        if (pendingExtraFolderEpoch != settingsSaveEpoch) {
+            Toast.makeText(this, R.string.storage_pick_after_save, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!isExtraFolderRowAlive(input)) {
+            Toast.makeText(this, R.string.storage_pick_row_gone, Toast.LENGTH_LONG).show()
+            return
+        }
+        input.setText(path)
+        input.setSelection(path.length)
     }
 
     /** #2118: simpan ulang folder yang tertunda sesudah izin "All
@@ -2425,7 +2485,29 @@ class SettingsActivity : AppCompatActivity() {
                 // access" (izin URI SAF tidak memberi akses File).
                 // Jangan tuduh path tak valid — tawarkan izinnya.
                 if (Permissions.needsAllFilesAccess(this@SettingsActivity)) {
-                    offerSystemAllFilesAccess(R.string.storage_pick_needs_all_files)
+                    // #2144: simpan folder pilihan + baris tujuannya
+                    // dan naikkan penanda lewat onConfirm — dulu
+                    // tawaran ini tanpa tindak lanjut: sesudah kembali
+                    // dari halaman sistem tak ada yang menerapkan
+                    // foldernya dan pengguna harus memilih ulang tanpa
+                    // pemberitahuan apa pun. onCancel mengingatkan
+                    // memilih ulang (batal juga lewat Back, karena
+                    // setOnCancelListener memanggil onCancel yang sama).
+                    offerSystemAllFilesAccess(
+                        R.string.storage_pick_needs_all_files,
+                        onConfirm = {
+                            pickerOfferAccepted = true
+                            pendingPickerFolderPath = resolved.path
+                            pendingPickerFolderInput = input
+                        },
+                        onCancel = {
+                            Toast.makeText(
+                                this@SettingsActivity,
+                                R.string.storage_pick_permission_declined,
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
                 } else {
                     val mounted = resolved.volumeMounted
                     if (mounted == null) {
