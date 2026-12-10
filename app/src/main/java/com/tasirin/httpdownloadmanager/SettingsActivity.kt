@@ -1095,7 +1095,10 @@ class SettingsActivity : AppCompatActivity() {
      *  #1885). canonicalPath bisa melempar IOException untuk path aneh,
      *  jadi kegagalannya berarti tak sah, bukan crash. Batas admission
      *  (issue #1655) dicek SEBELUM mkdirs, supaya salah ketik tak
-     *  menciptakan direktori sembarang di disk.
+     *  menciptakan direktori sembarang di disk. Dua fase (issue #2180):
+     *  SEMUA baris divalidasi dulu tanpa mkdirs, baru direktori dibuat
+     *  + probe jalan; bila satu baris gagal di fase 2, direktori yang
+     *  panggilan ini sempat buat dihapus lagi (rollbackCreatedDirs).
      *  Probe tulis (issue #2125, hanya bila [probeWritable] true):
      *  sesudah direktori dipastikan ada, buat + hapus berkas uji
      *  bernama unik di dalamnya. `canWrite`/`isDirectory` saja tak
@@ -1124,7 +1127,14 @@ class SettingsActivity : AppCompatActivity() {
         // di cleanFolderList saat disimpan.
         rejectNewline: Boolean = false
     ): FolderPathsResult {
-        val paths = mutableListOf<String>()
+        // #2180, FASE 1 — validasi SEMUA baris TANPA efek samping
+        // (tanpa mkdirs): newline, canonicalPath, admission, dan —
+        // bila createMissing=false (Galeri) — keberadaan direktori.
+        // Dulu mkdirs jalan per baris di loop yang sama, jadi baris
+        // yang sudah lolos sempat menciptakan direktorinya sebelum
+        // baris berikutnya gagal — direktori kosong sampah tertinggal
+        // walau kategorinya tak tersimpan.
+        val validated = mutableListOf<Triple<String, String, java.io.File>>()
         for (path in raws) {
             if (rejectNewline && (path.contains('\n') || path.contains('\r'))) {
                 return FolderPathsResult(null, path)
@@ -1135,15 +1145,67 @@ class SettingsActivity : AppCompatActivity() {
                 return FolderPathsResult(null, path)
             }
             val dir = java.io.File(normalized)
-            if (!dir.isDirectory && !(createMissing && dir.mkdirs())) {
+            if (!createMissing && !dir.isDirectory) {
                 return FolderPathsResult(null, path)
             }
+            validated.add(Triple(path, normalized, dir))
+        }
+        // FASE 2 — buat direktori + probe, sesudah SEMUA baris lolos
+        // fase 1. Bila satu baris gagal di sini (mkdirs tak bisa, atau
+        // probe tulis gagal), direktori yang panggilan ini sempat buat
+        // dihapus lagi (rollback) — hanya yang benar-benar baru dibuat
+        // panggilan ini, dan hanya bila masih kosong (delete() pada
+        // direktori tak-kosong gagal, jadi isi pengguna tak pernah
+        // terhapus).
+        val paths = mutableListOf<String>()
+        val created = mutableListOf<java.io.File>()
+        for ((path, normalized, dir) in validated) {
+            if (createMissing && !dir.isDirectory) {
+                // Catat leluhur yang belum ada SEBELUM mkdirs — mkdirs
+                // membuat seluruh rantai sekaligus, jadi tanpa catatan
+                // ini rollback tak tahu induk mana yang baru.
+                val missing = mutableListOf<java.io.File>()
+                var ancestor: java.io.File? = dir
+                while (ancestor != null && !ancestor.exists()) {
+                    missing.add(ancestor)
+                    ancestor = ancestor.parentFile
+                }
+                if (!dir.mkdirs()) {
+                    if (!dir.isDirectory) {
+                        // mkdirs gagal dan direktorinya tetap tak ada:
+                        // rantai yang sempat terbentuk sebagian ikut
+                        // dibersihkan (itu buatan panggilan ini).
+                        created.addAll(missing)
+                        rollbackCreatedDirs(created)
+                        return FolderPathsResult(null, path)
+                    }
+                    // Dibuat bersamaan pihak lain: lolos, tetapi
+                    // rantainya bukan buatan panggilan ini — jangan
+                    // masuk daftar rollback.
+                } else {
+                    created.addAll(missing)
+                }
+            }
             if (probeWritable && !isFolderWritable(dir)) {
+                rollbackCreatedDirs(created)
                 return FolderPathsResult(null, path, notWritableRaw = path)
             }
             paths.add(normalized)
         }
         return FolderPathsResult(paths, null)
+    }
+
+    /** Hapus direktori yang dibuat fase 2 normalizeFolderPaths
+     *  (issue #2180) bila satu baris gagal sesudahnya — supaya Simpan
+     *  yang gagal tak meninggalkan direktori kosong sampah. Hanya
+     *  direktori di daftar [created] (yang panggilan itu catat sebagai
+     *  baru) yang disentuh, terdalam dulu (berdasar kedalaman path):
+     *  induk hanya bisa dihapus sesudah anaknya hilang. delete()
+     *  gagal untuk direktori tak-kosong / yang sudah tak ada, jadi
+     *  aman dipanggil buta atas seluruh daftar. */
+    private fun rollbackCreatedDirs(created: List<java.io.File>) {
+        val deepestFirst = created.sortedByDescending { it.path.count { c -> c == '/' } }
+        for (dir in deepestFirst) runCatching { dir.delete() }
     }
 
     /** Probe tulis satu folder (issue #2125): buat berkas uji bernama
