@@ -656,7 +656,8 @@ jangan digabung dengan PR fitur lain.
    (StateFlow tidak emit karena copy tidak berubah).
 6. **Tambah unit test bila memungkinkan** — terutama untuk logika murni
    (`ServerSecurity`, `DownloadItemCodec`).
-   Jalankan `python3 scripts/check_repo.py --android` untuk verifikasi.
+   Verifikasi lokal hanya `python3 scripts/check_repo.py` (tanpa
+   `--android`); lint + unit test Android hanya berjalan di CI.
 7. **Jangan hapus unit test yang ada** — kalau test gagal karena kode berubah,
    fix test-nya, bukan hapus test-nya.
 
@@ -706,8 +707,9 @@ jangan digabung dengan PR fitur lain.
     `remote.src.html`. Cek sinkron, node --check, larangan kata Indonesia.
 20. **`python3 scripts/security_audit.py`** — audit statis otomatis di CI.
     Error wajib diperbaiki; warning ditinjau.
-21. **Unit test** — `python3 scripts/check_repo.py --android` (butuh Gradle).
-    atau lewat CI: push ke branch → PR → Build APK workflow.
+21. **Unit test** — hanya di CI: push ke branch → PR → Build APK workflow
+    (`lintDebug` + `testDebugUnitTest` berjalan di sana). Tidak ada perintah
+    lokal untuk unit test — `check_repo.py --android` dilarang Aturan No. 1.
 22. **Setiap temuan audit dicatat sebagai issue dulu** — hasil audit (mode
     baca-saja) tidak langsung diperbaiki: tiap temuan yang lolos verifikasi
     dibuatkan satu issue GitHub (`gh issue create`, satu issue = satu temuan)
