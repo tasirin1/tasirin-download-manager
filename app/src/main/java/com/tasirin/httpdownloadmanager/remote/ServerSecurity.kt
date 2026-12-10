@@ -254,7 +254,11 @@ object ServerSecurity {
      *  aturan linter, kecuali batas bawah rahasianya 35 di sini
      *  mengikuti format Bot API, bukan 34), `sk-` + 48 karakter
      *  (kunci OpenAI lawas), dan `sk-ant-api03-` + 93 karakter
-     *  (kunci Anthropic lawas). `AIza` memakai `{35,}` terbuka
+     *  (kunci Anthropic lawas). Perluasan #2132: `gho_`/`ghu_`/
+     *  `ghs_`/`ghr_` + 36 karakter (token OAuth, user-to-server,
+     *  server-to-server, dan refresh GitHub — cermin aturan linter
+     *  `secret_github_token`, issue #847; runtime #2112 hanya
+     *  mem-port `ghp_` + `github_pat_`). `AIza` memakai `{35,}` terbuka
      *  (bukan `{35}` eksak seperti aturan audit): di log,
      *  fail-closed lebih aman — kunci yang lebih panjang dari 39
      *  karakter ikut tersamar penuh, bukan lolos karena batas kata
@@ -290,7 +294,10 @@ object ServerSecurity {
      *  fail-closed yang diterima — sama seperti pola polos yang
      *  menyamar `sk-proj-…` sesudah `-`. Token bot Telegram
      *  terenkode ditutup dua cabang: digit literal + `%3A`, dan
-     *  digit terenkode penuh (`%31%32…`) + `%3A`. Residu: bentuk
+     *  digit terenkode penuh (`%31%32…`) + `%3A`. Perluasan
+     *  #2132: `gho_`/`ghu_`/`ghs_`/`ghr_` terenkode ditutup
+     *  cabang per-karakter yang sama seperti `ghp_` (kedua
+     *  keluarga). Residu: bentuk
      *  terenkode `npm_`/`glpat-`/`whsec_`/`xox[baprse]-` dan digit
      *  Telegram yang terenkode SEBAGIAN (sebagian literal,
      *  sebagian `%XX`) tidak ditutup — tak ada produsennya yang
@@ -298,10 +305,10 @@ object ServerSecurity {
      *  false-positive-nya. Seperti pola polosnya, ditulis SATU
      *  literal. */
     private val LOG_TOKEN_VALUE_RE =
-        Regex("\\b(?:AIza[0-9A-Za-z_-]{35,}|xox[baprse]-[0-9A-Za-z-]{10,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}|sk-ant-api03-[0-9A-Za-z_-]{93,}|sk-proj-[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{48,}|npm_[0-9A-Za-z]{20,}|glpat-[0-9A-Za-z_-]{20,}|whsec_[A-Za-z0-9]{32,}|ghp_[0-9A-Za-z]{36,}|github_pat_[0-9A-Za-z_]{22,}|[0-9]{5,16}:[0-9A-Za-z_-]{35,})")
+        Regex("\\b(?:AIza[0-9A-Za-z_-]{35,}|xox[baprse]-[0-9A-Za-z-]{10,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}|sk-ant-api03-[0-9A-Za-z_-]{93,}|sk-proj-[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{48,}|npm_[0-9A-Za-z]{20,}|glpat-[0-9A-Za-z_-]{20,}|whsec_[A-Za-z0-9]{32,}|ghp_[0-9A-Za-z]{36,}|gho_[0-9A-Za-z]{36,}|ghu_[0-9A-Za-z]{36,}|ghs_[0-9A-Za-z]{36,}|ghr_[0-9A-Za-z]{36,}|github_pat_[0-9A-Za-z_]{22,}|[0-9]{5,16}:[0-9A-Za-z_-]{35,})")
 
     private val LOG_TOKEN_VALUE_ENCODED_RE =
-        Regex("\\b(?:A|%41)(?:I|%49)(?:z|%7[Aa])(?:a|%61)(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}|\\b(?:s|%73)(?:k|%6[Bb])(?:-|%2[Dd])(?:p|%70)(?:r|%72)(?:o|%6[Ff])(?:j|%6[Aa])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){20,}|\\b(?:s|%73)(?:k|%6[Bb])(?:-|%2[Dd])(?:a|%61)(?:n|%6[Ee])(?:t|%74)(?:-|%2[Dd])(?:a|%61)(?:p|%70)(?:i|%69)(?:0|%30)(?:3|%33)(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){93,}|\\b(?:g|%67)(?:h|%68)(?:p|%70)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|\\b(?:g|%67)(?:i|%69)(?:t|%74)(?:h|%68)(?:u|%75)(?:b|%62)(?:_|%5[Ff])(?:p|%70)(?:a|%61)(?:t|%74)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_]){22,}|\\b(?:s|%73)(?:k|%6[Bb])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){48,}|\\b[0-9]{5,16}(?:%3[Aa]|:)(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}|%41(?:I|%49)(?:z|%7[Aa])(?:a|%61)(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}|%73(?:k|%6[Bb])(?:-|%2[Dd])(?:p|%70)(?:r|%72)(?:o|%6[Ff])(?:j|%6[Aa])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){20,}|%73(?:k|%6[Bb])(?:-|%2[Dd])(?:a|%61)(?:n|%6[Ee])(?:t|%74)(?:-|%2[Dd])(?:a|%61)(?:p|%70)(?:i|%69)(?:0|%30)(?:3|%33)(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){93,}|%67(?:h|%68)(?:p|%70)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|%67(?:i|%69)(?:t|%74)(?:h|%68)(?:u|%75)(?:b|%62)(?:_|%5[Ff])(?:p|%70)(?:a|%61)(?:t|%74)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_]){22,}|%73(?:k|%6[Bb])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){48,}|(?:%[0-9A-Fa-f]{2}){5,16}%3[Aa](?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}")
+        Regex("\\b(?:A|%41)(?:I|%49)(?:z|%7[Aa])(?:a|%61)(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}|\\b(?:s|%73)(?:k|%6[Bb])(?:-|%2[Dd])(?:p|%70)(?:r|%72)(?:o|%6[Ff])(?:j|%6[Aa])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){20,}|\\b(?:s|%73)(?:k|%6[Bb])(?:-|%2[Dd])(?:a|%61)(?:n|%6[Ee])(?:t|%74)(?:-|%2[Dd])(?:a|%61)(?:p|%70)(?:i|%69)(?:0|%30)(?:3|%33)(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){93,}|\\b(?:g|%67)(?:h|%68)(?:p|%70)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|\\b(?:g|%67)(?:h|%68)(?:o|%6[Ff])(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|\\b(?:g|%67)(?:h|%68)(?:u|%75)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|\\b(?:g|%67)(?:h|%68)(?:s|%73)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|\\b(?:g|%67)(?:h|%68)(?:r|%72)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|\\b(?:g|%67)(?:i|%69)(?:t|%74)(?:h|%68)(?:u|%75)(?:b|%62)(?:_|%5[Ff])(?:p|%70)(?:a|%61)(?:t|%74)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_]){22,}|\\b(?:s|%73)(?:k|%6[Bb])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){48,}|\\b[0-9]{5,16}(?:%3[Aa]|:)(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}|%41(?:I|%49)(?:z|%7[Aa])(?:a|%61)(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}|%73(?:k|%6[Bb])(?:-|%2[Dd])(?:p|%70)(?:r|%72)(?:o|%6[Ff])(?:j|%6[Aa])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){20,}|%73(?:k|%6[Bb])(?:-|%2[Dd])(?:a|%61)(?:n|%6[Ee])(?:t|%74)(?:-|%2[Dd])(?:a|%61)(?:p|%70)(?:i|%69)(?:0|%30)(?:3|%33)(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){93,}|%67(?:h|%68)(?:p|%70)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|%67(?:h|%68)(?:o|%6[Ff])(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|%67(?:h|%68)(?:u|%75)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|%67(?:h|%68)(?:s|%73)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|%67(?:h|%68)(?:r|%72)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|%67(?:i|%69)(?:t|%74)(?:h|%68)(?:u|%75)(?:b|%62)(?:_|%5[Ff])(?:p|%70)(?:a|%61)(?:t|%74)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_]){22,}|%73(?:k|%6[Bb])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){48,}|(?:%[0-9A-Fa-f]{2}){5,16}%3[Aa](?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}")
 
     /** Samarkan nilai berbentuk token modern di teks apa pun (issue
      *  #2086, diperluas #2112): ganti tiap kecocokan

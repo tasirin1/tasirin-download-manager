@@ -312,6 +312,69 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_tokenGithub2132DiQueryPathDanTeksDisamarkan_jinakTampil() {
+        // Issue #2132: token OAuth (gho_), user-to-server (ghu_),
+        // server-to-server (ghs_), dan refresh (ghr_) GitHub yang
+        // lolos dari port #2112 (hanya ghp_ + github_pat_) kini
+        // tersamar di ketiga permukaan — query generik, segmen path,
+        // dan teks bebas — termasuk bentuk terenkode-persennya.
+        // Token contoh dirakit runtime supaya sumber tes tak memuat
+        // literal token utuh yang memicu security_audit.
+        val oauthToken = "gho_" + "A".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val userToken = "ghu_" + "B".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val serverToken = "ghs_" + "C".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val refreshToken = "ghr_" + "D".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$oauthToken")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$userToken")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$serverToken")
+        )
+        assertEquals(
+            "https://host/files/<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://host/files/$refreshToken/f.mp4")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $oauthToken di pesan")
+        )
+        // Bentuk terenkode-persen: garis bawah, awalan campur, dan
+        // terenkode penuh ikut tersamar.
+        val oauthTerenkode = "gho%5F" + "E".repeat(36)
+        val userTerenkodeCampur = "gh%6F%5F" + "F".repeat(36)
+        val serverTerenkodePenuh = "%67%68%73%5F" + "G".repeat(36)
+        val refreshTerenkode = "ghr%5F" + "H".repeat(36)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$oauthTerenkode")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$userTerenkodeCampur")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $serverTerenkodePenuh di pesan")
+        )
+        assertEquals(
+            "?q=<redacted>",
+            ServerSecurity.redactQueryForLog("?q=$refreshTerenkode")
+        )
+        // Bentuk pendek bukan token: tetap tampil.
+        val oauthPendek = "gho_" + "S".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$oauthPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$oauthPendek")
+        )
+    }
+
+    @Test
     fun redactLogTextForExport_urlDanTokenPathDisamarkan_jinakTampil() {
         // URL bertanda tangan di dalam baris log: query rahasia
         // disamarkan, host + path + param jinak tetap tampil.
