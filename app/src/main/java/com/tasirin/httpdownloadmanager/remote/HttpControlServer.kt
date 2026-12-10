@@ -4382,7 +4382,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val sortOrder = "${MediaStore.MediaColumns.DISPLAY_NAME} COLLATE NOCASE ASC, " +
             "${MediaStore.MediaColumns._ID} ASC LIMIT $count OFFSET $start"
         return runCatching {
-            resolver.query(
+            resolver.query( // audit-ignore: sql_injection_sink (sortOrder hanya menginterpolasi Int LIMIT/OFFSET dari mediaFileWindow — Int tak bisa membawa sintaks SQL; seleksi berparameter `?`, issue #2223)
                 collection, projection,
                 "${MediaStore.MediaColumns.RELATIVE_PATH} = ?", arrayOf(folder),
                 sortOrder

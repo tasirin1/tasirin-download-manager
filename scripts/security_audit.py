@@ -616,9 +616,22 @@ RULES = [
         # interpolasi konstanta dan seleksi `?`, jadi keempat situs
         # hidup HttpControlServer.kt (selection `LIKE ?` +
         # escapeLike) tetap bersih. Yang tetap buta: RHS lewat
-        # pemanggil (`val s = buatSeleksi(id)`), seleksi lewat
-        # sufiks di situs panggil (`db.rawQuery(q.trim(), null)`),
-        # dan RHS multi-baris.
+        # pemanggil (`val s = buatSeleksi(id)`).
+        # Aliran lewat pemanggil, sufiks di situs panggil, dan
+        # RHS multi-baris (issue #2223, susulan #2188): `fun q(sel)
+        # { db.rawQuery(sel, null) }` + `q(db, "SELECT ... $id")`
+        # dulu lolos total, begitu pula `db.delete("t", w +
+        # " AND x=1", null)` dan RHS yang berlanjut di baris
+        # berikut. Kini lintasan _temuan_sql_param_fungsi menandai
+        # parameter yang mengalir ke argumen seleksi sink, lalu
+        # menilai argumen di situs panggil; _rhs_sql_berbahaya
+        # memanjang ke baris lanjutan `+`; dan argumen sink
+        # bermvariabel dipecah per suku `+` sehingga sufiks literal
+        # atas variabel berbahaya menembak. Yang tetap buta:
+        # aliran lewat nilai kembali fungsi (`return`), rakitan
+        # StringBuilder/buildString, pemanggilan metode
+        # (`obj.nama(`), aliran via variabel lokal (`val s = sel`
+        # di dalam fungsi), dan aliran lintas-berkas.
         # Perakitan lewat formatter (issue #2215): `String.format
         # ("...%s", id)` dan `"...%s" % (id,)` dulu lolos total —
         # tak ada penilai argumen format di lintasan mana pun.
@@ -8144,14 +8157,14 @@ def _variabel_sql_berbahaya(
     return berbahaya if ada else False
 
 
-def _rhs_sql_berbahaya(
-    teks: str, pos: int, peta: dict[str, list[tuple[int, bool]]]
+def _argumen_sql_berbahaya(
+    teks: str, awal: int, akhir: int, peta: dict[str, list[tuple[int, bool]]]
 ) -> bool:
-    """True bila sisi kanan penugasan mulai [pos] (satu baris)
-    merakit seleksi SQL dari input luar (issue #2188, residu
-    #2120).
+    """True bila rentang [awal, akhir) merakit seleksi SQL dari
+    input luar (issue #2188, residu #2120; issue #2223 memakai
+    penilai ini juga untuk argumen di situs panggil fungsi).
 
-    Dinilai sadar-string atas baris yang sama: literal string yang
+    Dinilai sadar-string atas rentang itu: literal string yang
     memuat interpolasi hidup (`$var`/`${...}` bukan-konstan —
     penilai yang sama dengan lintasan terbungkus,
     _interpolasi_dalam_string_sql) berbahaya; gabungan `+`
@@ -8165,26 +8178,22 @@ def _rhs_sql_berbahaya(
     sini, sejalan dengan konvensi lama bahwa seleksi variabel
     telanjang (`r.query(c, p, s, a, null)`) bersih. Rantai
     `obj.field` dilewati (segmen sesudah titik bukan suku), dan
-    `//` mengakhiri penilaian baris.
+    `//` mengakhiri penilaian rentang.
 
     Perakitan lewat formatter (issue #2215): `val q =
     String.format("...%s", id)` sama berbahayanya dengan
     interpolasi/gabungan di atas — dinilai di sini supaya
     `db.rawQuery(q, null)` menembak lewat peta variabel.
     """
-    n = len(teks)
-    akhir_baris = teks.find("\n", pos)
-    if akhir_baris < 0:
-        akhir_baris = n
-    if _format_dalam_rentang_sql(teks, pos, akhir_baris):
+    if _format_dalam_rentang_sql(teks, awal, akhir):
         return True
-    i = pos
+    i = awal
     ada_suku = False
     sesudah_plus = False
     sesudah_titik = False
-    while i < akhir_baris:
+    while i < akhir:
         ch = teks[i]
-        if ch in " \t\r":
+        if ch in " \t\r\n":
             i += 1
             continue
         if teks.startswith("//", i):
@@ -8199,8 +8208,8 @@ def _rhs_sql_berbahaya(
             sesudah_titik = False
             continue
         if ch == "'":
-            akhir = _akhir_literal_char_sql(teks, i)
-            i = akhir if akhir is not None else i + 1
+            akhir_c = _akhir_literal_char_sql(teks, i)
+            i = akhir_c if akhir_c is not None else i + 1
             ada_suku = True
             sesudah_plus = False
             sesudah_titik = False
@@ -8222,7 +8231,7 @@ def _rhs_sql_berbahaya(
         if cocok is None:
             # Suku tak dikenal (pemanggilan, literal angka, ...):
             # nilainya tak terbaca — bukan bukti interpolasi, jadi
-            # RHS ini tak dicatat berbahaya (bentuk `val s =
+            # rentang ini tak dicatat berbahaya (bentuk `val s =
             # buatSeleksi(id)` tetap buta; residu yang diakui).
             return False
         nama = cocok.group(0)
@@ -8233,12 +8242,58 @@ def _rhs_sql_berbahaya(
         if not ada_suku or sesudah_plus:
             if sesudah_plus:
                 return True
-            if _variabel_sql_berbahaya(peta, nama, pos):
+            if _variabel_sql_berbahaya(peta, nama, awal):
                 return True
         ada_suku = True
         sesudah_plus = False
         i = cocok.end()
     return False
+
+
+def _rhs_sql_berbahaya(
+    teks: str, pos: int, peta: dict[str, list[tuple[int, bool]]]
+) -> bool:
+    """True bila sisi kanan penugasan mulai [pos] merakit seleksi
+    SQL dari input luar (issue #2188, residu #2120) — penilai
+    rentangnya _argumen_sql_berbahaya. RHS multi-baris (issue
+    #2223): `val w = "id=" +` lalu `id` di baris berikut — rentang
+    lanjut selama baris berakhir `+` atau baris berikut (lewati
+    baris kosong) diawali `+` (kontinuasi Kotlin tanpa `;`),
+    maks 5 baris lanjutan / 2000 karakter.
+    """
+    n = len(teks)
+    akhir_baris = teks.find("\n", pos)
+    if akhir_baris < 0:
+        akhir_baris = n
+    for _lanjutan in range(5):
+        if akhir_baris >= n:
+            break
+        j = akhir_baris - 1
+        while j >= pos and teks[j] in " \t\r":
+            j -= 1
+        lanjut = j >= pos and teks[j] == "+"
+        if not lanjut:
+            k = akhir_baris + 1
+            while True:
+                akhir_berikut = teks.find("\n", k)
+                if akhir_berikut < 0:
+                    akhir_berikut = n
+                isi_berikut = teks[k:akhir_berikut].strip()
+                if isi_berikut:
+                    lanjut = isi_berikut.startswith("+")
+                    break
+                if akhir_berikut >= n:
+                    break
+                k = akhir_berikut + 1
+        if not lanjut:
+            break
+        berikut = teks.find("\n", akhir_baris + 1)
+        if berikut < 0:
+            berikut = n
+        if berikut - pos > 2000:
+            break
+        akhir_baris = berikut
+    return _argumen_sql_berbahaya(teks, pos, akhir_baris, peta)
 
 
 def _peta_sql_variabel(
@@ -8267,6 +8322,88 @@ def _peta_sql_variabel(
     return peta
 
 
+def _kupas_kurung_sql(fragmen: str) -> str:
+    """Kupas kurung pembungkus luar [fragmen] yang seimbang
+    (`(w + "x")` → `w + "x"`, `(w)` → `w`); `(a) + (b)` tak
+    berubah karena kurung bukanya tak menutup di akhir. Sadar
+    string/char supaya `(` di dalam literal tak mengacaukan
+    hitungan. Dipakai menilai argumen sink (issue #2223).
+    """
+    fragmen = fragmen.strip()
+    while len(fragmen) >= 2 and fragmen[0] == "(" and fragmen[-1] == ")":
+        dalam = 0
+        tutup = -1
+        i = 0
+        n = len(fragmen)
+        while i < n:
+            c = fragmen[i]
+            if c == '"':
+                akhir, _k = _interpolasi_dalam_string_sql(fragmen, i)
+                i = akhir if akhir > i else i + 1
+                continue
+            if c == "'":
+                akhir = _akhir_literal_char_sql(fragmen, i)
+                i = akhir if akhir is not None else i + 1
+                continue
+            if c == "(":
+                dalam += 1
+            elif c == ")":
+                dalam -= 1
+                if dalam == 0:
+                    tutup = i
+                    break
+            i += 1
+        if tutup != n - 1:
+            break
+        fragmen = fragmen[1:-1].strip()
+    return fragmen
+
+
+def _suku_plus_sql(fragmen: str) -> list[str]:
+    """Pecah [fragmen] argumen sink pada `+` tingkat-atas (issue
+    #2223): string/char/komentar dan kurung bersarang dilewati
+    sadar-konteks, jadi `+` di dalamnya bukan pemisah. Dipakai
+    _argumen_sink_memakai_variabel_berbahaya — suku berupa
+    pengenal telanjang yang memegang seleksi berbahaya menuduh
+    seluruh argumen (`w + " AND x=1"` menembak bila `w`
+    berbahaya; `table + " AND x=1"` dengan `table` aman tetap
+    bersih).
+    """
+    suku: list[str] = []
+    dalam = 0
+    awal = 0
+    i = 0
+    n = len(fragmen)
+    while i < n:
+        ch = fragmen[i]
+        if ch == '"':
+            akhir, _kena = _interpolasi_dalam_string_sql(fragmen, i)
+            i = akhir if akhir > i else i + 1
+            continue
+        if ch == "'":
+            akhir = _akhir_literal_char_sql(fragmen, i)
+            i = akhir if akhir is not None else i + 1
+            continue
+        if fragmen.startswith("//", i):
+            j = fragmen.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if fragmen.startswith("/*", i):
+            j = fragmen.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if ch in "([{":
+            dalam += 1
+        elif ch in ")]}":
+            dalam = max(0, dalam - 1)
+        elif ch == "+" and dalam == 0:
+            suku.append(fragmen[awal:i])
+            awal = i + 1
+        i += 1
+    suku.append(fragmen[awal:])
+    return suku
+
+
 def _argumen_sink_memakai_variabel_berbahaya(
     teks: str,
     awal_kurung: int,
@@ -8289,11 +8426,23 @@ def _argumen_sink_memakai_variabel_berbahaya(
     awal_argumen = i
 
     def argumen_berbahaya(awal: int, akhir: int) -> bool:
-        fragmen = teks[awal:akhir].strip()
-        cocok = _IDENT_RE.fullmatch(fragmen)
-        if cocok is None:
-            return False
-        return _variabel_sql_berbahaya(peta, cocok.group(0), batas)
+        # Sufiks literal di situs panggil (issue #2223): argumen
+        # tak lagi dituntut pengenal telanjang utuh — pecah pada
+        # `+` tingkat-atas dan tuduh bila ADA suku berupa pengenal
+        # berbahaya di peta (`w + " AND x=1"` menembak karena `w`
+        # berbahaya; `table + " AND x=1"` dengan `table` aman tetap
+        # bersih — selaras dengan _rhs_sql_berbahaya yang hanya
+        # menuduh `+` diikuti ident, dan regex sebaris yang menuduh
+        # `+` diikuti bukan-literal).
+        fragmen = _kupas_kurung_sql(teks[awal:akhir])
+        for suku in _suku_plus_sql(fragmen):
+            suku = _kupas_kurung_sql(suku)
+            cocok = _IDENT_RE.fullmatch(suku)
+            if cocok is None:
+                continue
+            if _variabel_sql_berbahaya(peta, cocok.group(0), batas):
+                return True
+        return False
 
     while i < batas_pindai:
         ch = teks[i]
@@ -8383,6 +8532,268 @@ def _temuan_sql_seleksi_variabel(
             relative_path, relative_posix, lines, teks_utuh,
             rule, seen, temuan, awal,
         )
+    return temuan
+
+
+# Posisi argumen seleksi tiap sink SQL (issue #2223): rawQuery/
+# execSQL argumen ke-0; query ke-2 (table, columns, selection);
+# delete ke-1 (table, whereClause); update ke-2 (table, values,
+# whereClause).
+_SQL_SINK_ARG_SELEKSI = {
+    "rawQuery": 0,
+    "execSQL": 0,
+    "query": 2,
+    "delete": 1,
+    "update": 2,
+}
+
+# Definisi `fun` Kotlin (issue #2223): modifier opsional
+# (`private`/`suspend`/… — dilewati `\bfun\b` karena polanya
+# mulai di kata `fun` itu sendiri), parameter tipe `<...>`
+# opsional, receiver `Db.` opsional — grup 1 nama fungsi.
+# `fun interface` tak cocok (tak ada `(` sesudah nama), begitu
+# pula fungsi anonim (`fun(` langsung — tak ada nama).
+_SQL_FUN_RE = re.compile(
+    r"\bfun\b\s*(?:<[^>\n]*>\s*)?(?:[A-Za-z_$][\w$]*\s*\.\s*)?"
+    r"([A-Za-z_$][\w$]*)\s*\("
+)
+
+
+def _nama_param_sql(mentah: str) -> str | None:
+    """Nama parameter Kotlin [mentah] (satu fragmen daftar
+    parameter): anotasi (`@A`, `@A(...)`, `@param:A`) dan modifier
+    (`vararg`, `crossinline`, `noinline`) di depan dilewati, lalu
+    pengenal pertama sebelum `:`/`=`/akhir adalah namanya.
+    None bila tak terbaca (nama ber-backtick, destructuring —
+    parameter itu tak bisa dilacak).
+    """
+    s = mentah.strip()
+    while s.startswith("@"):
+        # Lewati anotasi: sampai spasi di kedalaman kurung 0.
+        dalam = 0
+        j = 0
+        while j < len(s):
+            c = s[j]
+            if c in "([":
+                dalam += 1
+            elif c in ")]":
+                dalam -= 1
+            elif dalam == 0 and c in " \t":
+                break
+            j += 1
+        s = s[j:].strip()
+        if not s:
+            return None
+    for kata in ("vararg", "crossinline", "noinline"):
+        if s.startswith(kata) and len(s) > len(kata) and s[len(kata)] in " \t":
+            s = s[len(kata):].strip()
+            break
+    cocok = _IDENT_RE.match(s)
+    if cocok is None:
+        return None
+    return cocok.group(0)
+
+
+def _badan_fungsi_sql(
+    teks: str, tutup_param: int
+) -> tuple[int, int, bool] | None:
+    """(awal_badan, akhir_badan, ekspresi) badan fungsi yang
+    daftar parameternya ditutup `)` di [tutup_param], atau None
+    bila tak ada badan (abstract/interface) — (issue #2223).
+    Sesudah `)` dilewati tipe kembali (`: Tipe`, klausa `where`)
+    sampai `{` (badan blok — akhir sesudah `}` pasangannya) atau
+    `=` (badan ekspresi — sampai `;`/akhir baris, atau baris
+    berikut bila `=` di ujung baris). `{` di baris berikut
+    diizinkan sekali (gaya Allman); `;`, deklarasi `fun`
+    berikut, atau baris baru kedua berarti tak ada badan.
+    """
+    n = len(teks)
+    batas = min(n, tutup_param + 201)
+    i = tutup_param + 1
+    dalam = 0
+    baris_baru = 0
+    while i < batas:
+        c = teks[i]
+        if c in "([":
+            dalam += 1
+        elif c in ")]":
+            dalam = max(0, dalam - 1)
+        elif dalam == 0:
+            if c == "{":
+                akhir = _akhir_kurung_kurawal(teks, i)
+                if akhir is None:
+                    return None
+                return (i, akhir, False)
+            if c == "=" and not teks.startswith("==", i):
+                awal_eks = i + 1
+                while awal_eks < n and teks[awal_eks] in " \t":
+                    awal_eks += 1
+                if awal_eks < n and teks[awal_eks] == "\n":
+                    awal_eks += 1
+                    while awal_eks < n and teks[awal_eks] in " \t":
+                        awal_eks += 1
+                akhir = teks.find(";", awal_eks, min(n, awal_eks + 500))
+                akhir_baris = teks.find("\n", awal_eks)
+                if akhir_baris < 0:
+                    akhir_baris = n
+                if akhir < 0 or akhir_baris < akhir:
+                    akhir = akhir_baris
+                return (awal_eks, akhir, True)
+            if c == ";":
+                return None
+            if c == "\n":
+                baris_baru += 1
+                if baris_baru > 1:
+                    return None
+                j = i + 1
+                while j < batas and teks[j] in " \t":
+                    j += 1
+                if teks.startswith("fun", j) and (
+                    j + 3 >= n or not _karakter_ident(teks[j + 3])
+                ):
+                    return None
+                if j < batas and teks[j] == "}":
+                    return None
+        i += 1
+    return None
+
+
+def _temuan_sql_param_fungsi(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_utuh: str,
+    teks_terblanko: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+) -> list[dict[str, object]]:
+    """Temuan sql_injection_sink atas seleksi yang dioper lewat
+    parameter fungsi (issue #2223, residu #2188).
+
+    Tiap definisi `fun nama(...)` (Kotlin; receiver opsional)
+    dinilai: parameter yang diteruskan sebagai argumen seleksi
+    (posisi per _SQL_SINK_ARG_SELEKSI) ke panggilan sink di dalam
+    badannya — sebagai pengenal telanjang (kurung pembungkus
+    dilucuti) — adalah parameter tercemar. Di tiap situs panggil
+    `nama(...)` (bukan kepala definisi, bukan `obj.nama(`, bukan
+    `new`, bukan referensi `::nama`), argumen pada posisi
+    parameter tercemar itu dinilai _argumen_sql_berbahaya; bila
+    berbahaya, situs panggil dituduh di baris awalnya. Hanya
+    aliran langsung (bukan via variabel lokal `val s = sel` —
+    residu yang diakui); lintas-berkas dan pemanggilan metode
+    (`obj.nama(`) tetap buta — backstop CodeQL. Dedupe lewat
+    `seen` membuat bentuk yang sudah tertangkap lintasan lain
+    tidak ganda; suppression mengikuti lintasan lain lewat
+    _tambah_temuan_di_offset.
+    """
+    temuan: list[dict[str, object]] = []
+    peta = _peta_sql_variabel(teks_utuh, teks_terblanko)
+    tercemar: dict[str, list[int]] = {}
+    kepala: dict[str, list[int]] = {}
+    for cocok in _SQL_FUN_RE.finditer(teks_terblanko):
+        nama = cocok.group(1)
+        buka_param = cocok.end() - 1
+        tutup_param = _akhir_kurung_biasa(teks_terblanko, buka_param)
+        if tutup_param is None:
+            continue
+        badan = _badan_fungsi_sql(teks_terblanko, tutup_param)
+        if badan is None:
+            continue
+        awal_badan, akhir_badan, _ekspresi = badan
+        params = [
+            _nama_param_sql(teks_terblanko[awal:akhir])
+            for awal, akhir in _pisah_argumen_sql(
+                teks_terblanko, buka_param + 1, tutup_param
+            )
+        ]
+        indeks_tercemar: list[int] = []
+        for sink in _SQL_SINK_AWAL_RE.finditer(
+            teks_utuh, awal_badan, akhir_badan
+        ):
+            awal_sink = sink.start()
+            if teks_terblanko[awal_sink] == " " and teks_utuh[awal_sink] != " ":
+                continue
+            cocok_nama = re.search(
+                r"([A-Za-z_][A-Za-z0-9_]*)\s*\($", sink.group(0)
+            )
+            if cocok_nama is None:
+                continue
+            idx = _SQL_SINK_ARG_SELEKSI.get(cocok_nama.group(1))
+            if idx is None:
+                continue
+            buka = sink.end() - 1
+            tutup = _tutup_panggilan_sql(
+                teks_utuh, buka, min(len(teks_utuh), buka + _SQL_PANGGILAN_BATAS)
+            )
+            if tutup is None:
+                continue
+            args = _pisah_argumen_sql(teks_utuh, buka + 1, tutup)
+            if idx >= len(args):
+                continue
+            fragmen = _kupas_kurung_sql(
+                teks_utuh[args[idx][0] : args[idx][1]]
+            )
+            cocok_arg = _IDENT_RE.fullmatch(fragmen)
+            if cocok_arg is None:
+                continue
+            try:
+                posisi = params.index(cocok_arg.group(0))
+            except ValueError:
+                continue
+            if posisi not in indeks_tercemar:
+                indeks_tercemar.append(posisi)
+        if indeks_tercemar:
+            sudah = tercemar.setdefault(nama, [])
+            for idx in indeks_tercemar:
+                if idx not in sudah:
+                    sudah.append(idx)
+            kepala.setdefault(nama, []).append(buka_param)
+    if not tercemar:
+        return temuan
+    for nama, indeks_list in tercemar.items():
+        for panggil in re.finditer(
+            r"\b" + re.escape(nama) + r"\s*\(", teks_terblanko
+        ):
+            buka = panggil.end() - 1
+            if buka in kepala.get(nama, []):
+                continue  # kepala definisi itu sendiri
+            sebelum = _pos_nonspasi_mundur(teks_terblanko, panggil.start() - 1)
+            if sebelum >= 0 and teks_terblanko[sebelum] == ".":
+                continue  # panggilan metode, bukan fungsi itu
+            if (
+                sebelum >= 1
+                and teks_terblanko[sebelum] == ":"
+                and teks_terblanko[sebelum - 1] == ":"
+            ):
+                continue  # referensi `::nama`, bukan pemanggilan
+            if sebelum >= 0 and _karakter_ident(teks_terblanko[sebelum]):
+                awal_kata = sebelum
+                while awal_kata >= 0 and _karakter_ident(teks_terblanko[awal_kata]):
+                    awal_kata -= 1
+                if teks_terblanko[awal_kata + 1 : sebelum + 1] == "new":
+                    continue  # konstruktor, bukan pemanggilan fungsi itu
+            tutup = _tutup_panggilan_sql(
+                teks_utuh, buka, min(len(teks_utuh), buka + _SQL_PANGGILAN_BATAS)
+            )
+            if tutup is None:
+                continue
+            args = _pisah_argumen_sql(teks_utuh, buka + 1, tutup)
+            for idx in indeks_list:
+                if idx >= len(args):
+                    continue
+                awal_arg, akhir_arg = args[idx]
+                if _argumen_sql_berbahaya(teks_utuh, awal_arg, akhir_arg, peta):
+                    _tambah_temuan_di_offset(
+                        relative_path,
+                        relative_posix,
+                        lines,
+                        teks_utuh,
+                        rule,
+                        seen,
+                        temuan,
+                        panggil.start(),
+                    )
+                    break
     return temuan
 
 
@@ -9215,6 +9626,20 @@ def scan_text(
                 rule_sql, seen,
             )
         )
+        # Lintasan khusus seleksi lewat parameter fungsi (issue
+        # #2223, residu #2188): sink bermvariabel murni — seleksi
+        # dioper lewat parameter (`fun q(sel) { db.rawQuery(sel,
+        # null) }` + `q("SELECT ... $id")`) — lolos ketiga lintasan
+        # di atas karena tak ada penugasan variabel yang dilacak.
+        # Lintasan ini melacak parameter yang mengalir ke sink lalu
+        # menilai argumen di situs panggilnya
+        # (lihat _temuan_sql_param_fungsi).
+        findings.extend(
+            _temuan_sql_param_fungsi(
+                relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
+                rule_sql, seen,
+            )
+        )
     # Lintasan khusus %-format SQL di Python (issue #2215): aturan
     # sql_injection_sink hanya tercakup di `compiled` untuk
     # Kotlin/Java, jadi lintasan di atas tak pernah berjalan atas
@@ -9961,6 +10386,63 @@ def run_self_test() -> int:
             "cursor.execute(\"SELECT * FROM t WHERE x=100%\")",
             "cursor.execute(\"SELECT * FROM t WHERE id=%%s\" % (id,))",
             "cursor.executemany(\"INSERT INTO t VALUES (%s)\" % (v,))",  # audit-ignore: sql_injection_sink
+        ],
+        Path("sample_sql_2223.kt"): [
+            # Seleksi lewat parameter fungsi + sufiks situs panggil
+            # + RHS multi-baris (issue #2223): baris 3, 6, 11, 15,
+            # 19, 33, 37, 40 WAJIB menembak sql_injection_sink —
+            # param flow dengan interpolasi (3, 40 — yang kedua
+            # dua parameter, `sel` di posisi 1), sufiks literal
+            # di situs panggil (6), RHS multi-baris dengan `+` di
+            # ujung baris (11) dan di awal baris berikut (33),
+            # kontrol `w + other` (15) dan `w` telanjang (19),
+            # serta argumen berkurung `(w)` (37). Baris lain wajib
+            # bersih — definisi fungsi itu sendiri (2, 22, 39),
+            # seleksi berparameter `?` (21, 23), sufiks atas
+            # variabel aman (26), dan residu yang dikunci: aliran
+            # lewat `return` fungsi (28-29 — `buat(id)` di sink
+            # tetap bersih).
+            "class SqlParam2223 {",
+            "    fun q(sel: String) { db.rawQuery(sel, null) }",
+            "    fun main1() { q(\"SELECT * FROM t WHERE id=$id\") }",
+            "    fun main2() {",
+            "        val w = \"id=\" + id",
+            "        db.delete(\"t\", w + \" AND x=1\", null)",
+            "    }",
+            "    fun main3() {",
+            "        val w = \"id=\" +",
+            "            id",
+            "        db.delete(\"t\", w, null)",
+            "    }",
+            "    fun main4() {",
+            "        val w = \"id=\" + id",
+            "        db.delete(\"t\", w + other, null)",
+            "    }",
+            "    fun main5() {",
+            "        val w = \"id=\" + id",
+            "        db.delete(\"t\", w, null)",
+            "    }",
+            "    fun main6(db: SQLiteDatabase) { db.rawQuery(\"SELECT * FROM t WHERE id=?\", null) }",
+            "    fun q2(sel: String) { db.delete(\"t\", sel, null) }",
+            "    fun main7() { q2(\"SELECT * FROM t WHERE id=?\") }",
+            "    fun main8() {",
+            "        val table = \"users\"",
+            "        db.delete(\"t\", table + \" AND x=1\", null)",
+            "    }",
+            "    fun buat(id: String) = \"SELECT * FROM t WHERE id=$id\"",
+            "    fun main9() { db.rawQuery(buat(id), null) }",
+            "    fun main10() {",
+            "        val w = \"id=\"",
+            "            + id",
+            "        db.delete(\"t\", w, null)",
+            "    }",
+            "    fun main11() {",
+            "        val w = \"id=\" + id",
+            "        db.delete(\"t\", (w), null)",
+            "    }",
+            "    fun main12(db: SQLiteDatabase, sel: String) { db.rawQuery(sel, null) }",
+            "    fun main13() { main12(db, \"SELECT * FROM t WHERE id=$id\") }",
+            "}",
         ],
         Path("sample_strparen.kt"): [
             # Regresi issue #254: kurung/titik-koma DI DALAM string tidak
@@ -13384,15 +13866,26 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_2215.kt"
     } == {2, 3, 7, 11}
+    # Seleksi lewat parameter fungsi + sufiks situs panggil +
+    # RHS multi-baris (issue #2223): baris 3, 6, 11, 15, 19, 33,
+    # 37, 40 sample_sql_2223.kt wajib menembak
+    # sql_injection_sink; baris lain wajib bersih — asersi
+    # himpunan eksak mengunci keduanya sekaligus.
+    sql_2223_kt_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "sql_injection_sink"
+        and item["path"] == "sample_sql_2223.kt"
+    } == {3, 6, 11, 15, 19, 33, 37, 40}
     sql_2215_py_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_2215.py"
     } == {1, 3, 4, 8}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
