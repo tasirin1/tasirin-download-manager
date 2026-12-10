@@ -143,20 +143,54 @@ class PermissionOfferReturnTest {
     fun `kembali dengan izin menyimpan ulang, kembali tanpa izin menandai seperti batal`() {
         val body = memberBody(settingsSource(), "private fun handlePermissionOfferReturn()")
         assertTrue(body.contains("if (!permissionOfferAccepted) return"))
-        assertTrue(body.contains("val feedback = mainOfferFeedback ?: return"))
+        // #2141: tak ada lagi early-return mentah pada feedback null —
+        // cabang path-utama-saja (feedback null + tawaran utama
+        // tertunda) ditindak di cabangnya sendiri.
+        assertTrue(body.contains("val feedback = mainOfferFeedback"))
+        assertFalse(body.contains("val feedback = mainOfferFeedback ?: return"))
+        assertTrue(body.contains("if (!mainPathOfferPending) return"))
         assertTrue(body.contains("hasFullStorageAccess()"))
         assertTrue(body.contains("retryPendingFolderSaveAfterGrant()"))
         assertTrue(body.contains("markCancelledPermissionRows(feedback)"))
+        assertTrue(body.contains("markMainPathPermissionDenied()"))
     }
 
     @Test
     fun `penanda tawaran dikonsumsi sekali jalan di onResume`() {
         val body = memberBody(settingsSource(), "private fun handlePermissionOfferReturn()")
-        // Dua kali masing-masing (cabang feedback tak-berizin + jalur
-        // utama): bila dibiarkan, onResume berikut bisa menyimpan-ulang
-        // nilai kolom yang sudah diedit pengguna tanpa Simpan.
-        assertEquals(2, countOccurrences(body, "permissionOfferAccepted = false"))
+        // Tiga kali masing-masing cabang konsumsi: path-utama-saja
+        // (#2141), feedback tak-menawar, dan jalur utama — bila
+        // dibiarkan, onResume berikut bisa menyimpan-ulang nilai
+        // kolom yang sudah diedit pengguna tanpa Simpan.
+        assertEquals(3, countOccurrences(body, "permissionOfferAccepted = false"))
         assertEquals(2, countOccurrences(body, "mainOfferFeedback = null"))
+        assertEquals(3, countOccurrences(body, "mainPathOfferPending = false"))
+    }
+
+    @Test
+    fun `tawaran izin path utama dicatat dan direset tiap Simpan`() {
+        // #2141: feedback cabang folder tak pernah dihitung bila hanya
+        // path utama yang gagal, jadi tawaran dialog utama butuh
+        // penandanya sendiri untuk onResume.
+        val applyBody = memberBody(settingsSource(), "private suspend fun applyStoragePathRaw")
+        assertTrue(applyBody.contains("mainPathOfferPending = true"))
+        val saveBody = memberBody(settingsSource(), "private suspend fun saveSettings")
+        assertTrue(saveBody.contains("mainPathOfferPending = false"))
+    }
+
+    @Test
+    fun `penanda kolom utama menandai error dan menyebut barisnya`() {
+        // #2141: penolakan izin path utama dulu tanpa penanda apa pun
+        // (berbeda dengan baris Extra lewat markCancelledPermissionRows).
+        // Cerminnya untuk kolom utama: error pada input + toast yang
+        // menyebut nilai barisnya, dan dibersihkan saat kolom ditulis
+        // ulang dari prefs.
+        val body = memberBody(settingsSource(), "private fun markMainPathPermissionDenied()")
+        assertTrue(body.contains("findViewById<EditText>(R.id.input_storage_path)"))
+        assertTrue(body.contains("input.error = getString(R.string.storage_text_folder_invalid_row, raw)"))
+        assertTrue(body.contains("Toast.makeText("))
+        val refreshBody = memberBody(settingsSource(), "private fun refreshActiveStorageUi()")
+        assertTrue(refreshBody.contains("input.error = null"))
     }
 
     @Test

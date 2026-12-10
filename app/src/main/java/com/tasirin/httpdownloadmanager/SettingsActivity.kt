@@ -103,6 +103,17 @@ class SettingsActivity : AppCompatActivity() {
     // (batal datang lebih dulu dari hop IO).
     private var mainOfferFeedback: VolumePaths.FolderSaveFeedback? = null
     private var mainOfferCancelled = false
+    // #2141: penanda dialog izin path utama sudah ditawarkan dalam
+    // Simpan ini — feedback cabang folder tak pernah dihitung bila
+    // hanya path utama yang gagal (Extra+Galeri sah), jadi
+    // handlePermissionOfferReturn tak bisa mengandalkan
+    // mainOfferFeedback saja: tanpa penanda ini, kembali dari halaman
+    // izin sesudah OK pada dialog path utama tak menindak apa pun
+    // (tak simpan-ulang bila izin ada, tak ada penanda bila ditolak).
+    // Dinaikkan applyStoragePathRaw saat dialog ditawarkan, direset di
+    // awal tiap Simpan seperti penanda di atas, dan dikonsumsi sekali
+    // jalan di onResume bersama permissionOfferAccepted.
+    private var mainPathOfferPending = false
     // #2118: penanda tombol OK pada dialog tawaran izin Simpan —
     // ditekan berarti pengguna membuka halaman izin sistem, dan
     // onResume sesudahnya wajib menindaklanjuti feedback yang
@@ -394,6 +405,28 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    /** #2141: tandai kolom path utama (+ toast) saat tawaran izinnya
+     *  ditolak / izin tetap tak ada sesudah kembali dari halaman
+     *  sistem — cermin markCancelledPermissionRows untuk baris
+     *  Extra/Galeri, yang tak mengenal kolom utama (bukan baris di
+     *  kontainer). Penanda error dibersihkan refreshActiveStorageUi
+     *  saat kolom ditulis ulang dari prefs (Simpan sukses / gagal
+     *  tulis), jadi tak menempel sesudah path diperbaiki. Penjaga
+     *  finishing diulang: kembali bisa mendarat sesudah activity
+     *  finishing. */
+    private fun markMainPathPermissionDenied() {
+        if (isFinishing || isDestroyed) return
+        val input = findViewById<EditText>(R.id.input_storage_path)
+        val raw = input.text?.toString()?.trim().orEmpty()
+        if (raw.isEmpty()) return
+        input.error = getString(R.string.storage_text_folder_invalid_row, raw)
+        Toast.makeText(
+            this,
+            getString(R.string.storage_text_folder_invalid_row, raw),
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
     /** #2118: tindak lanjut sekali jalan saat kembali dari halaman
      *  izin sistem sesudah tombol OK pada dialog tawaran izin Simpan
      *  (cabang folder maupun path utama). Jalur OK dulu tak punya
@@ -405,6 +438,19 @@ class SettingsActivity : AppCompatActivity() {
      *  simpan ulang otomatis (path utama + Extra + Galeri) supaya
      *  tak perlu Simpan kedua; bila izin tetap tak ada, samakan
      *  dengan batal: tandai baris izin + sebutkan barisnya.
+     *  #2141: bila HANYA path utama yang gagal, feedback cabang folder
+     *  tak pernah ada (Extra+Galeri sah) — jalur ini dulu langsung
+     *  return tanpa mengonsumsi bendera dan tanpa menindak apa pun.
+     *  Kini penanda tawaran path utama (mainPathOfferPending) yang
+     *  menentukan: izin ada berarti simpan ulang lewat retry yang
+     *  sama, izin tetap tak ada berarti tandai kolom utama lewat
+     *  markMainPathPermissionDenied. Berbeda dengan cabang folder,
+     *  Simpan yang masih berjalan tak bisa lagi menyelamatkan path
+     *  utama (applyStoragePathRaw sudah lewat sebelum dialog
+     *  ditawarkan), jadi cabang ini dikonsumsi + ditindak segera
+     *  tanpa menunggu Simpan selesai; bila tawaran path utama pun tak
+     *  tertunda, Simpan masih menghitung feedback cabang folder dan
+     *  bendera sengaja TAK dikonsumsi seperti sebelumnya.
      *  Penanda dikonsumsi di sini sebelum bercabang, supaya onResume
      *  berikut (mis. kembali dari pemilih folder) tak menyimpan-ulang
      *  nilai kolom yang mungkin sudah diedit pengguna tanpa Simpan.
@@ -419,18 +465,41 @@ class SettingsActivity : AppCompatActivity() {
      *  jadi baris Galeri selalu ditandai langsung, bukan ditahan. */
     private fun handlePermissionOfferReturn() {
         if (!permissionOfferAccepted) return
-        val feedback = mainOfferFeedback ?: return
+        val feedback = mainOfferFeedback
+        if (feedback == null) {
+            // #2141: hanya path utama yang gagal karena izin — tak ada
+            // feedback cabang folder untuk diolah. Bila tawaran path
+            // utama pun tak tertunda, Simpan masih menghitung
+            // feedbacknya: jangan konsumsi (lihat KDoc di atas).
+            if (!mainPathOfferPending) return
+            permissionOfferAccepted = false
+            mainPathOfferPending = false
+            if (isFinishing || isDestroyed) return
+            if (hasFullStorageAccess()) {
+                lifecycleScope.launch { retryPendingFolderSaveAfterGrant() }
+            } else {
+                markMainPathPermissionDenied()
+            }
+            return
+        }
+        val mainPending = mainPathOfferPending
         if (!feedback.offerPermission) {
             permissionOfferAccepted = false
             mainOfferFeedback = null
+            mainPathOfferPending = false
             return
         }
         permissionOfferAccepted = false
         mainOfferFeedback = null
+        mainPathOfferPending = false
         if (isFinishing || isDestroyed) return
         if (hasFullStorageAccess()) {
             lifecycleScope.launch { retryPendingFolderSaveAfterGrant() }
         } else {
+            // #2141: bila path utama juga ditawari izin dalam Simpan
+            // yang sama, tandai kolomnya seperti baris Extra — tanpa
+            // ini penolakan izin hanya menandai Extra/Galeri.
+            if (mainPending) markMainPathPermissionDenied()
             markCancelledPermissionRows(feedback)
         }
     }
@@ -2543,6 +2612,7 @@ class SettingsActivity : AppCompatActivity() {
             // feedback Simpan baru yang tak terkait saat kembali.
             mainOfferFeedback = null
             mainOfferCancelled = false
+            mainPathOfferPending = false
             permissionOfferAccepted = false
             mainPathSaveFailed = false
             val mainOffered = applyStoragePathRaw(
@@ -3062,6 +3132,11 @@ class SettingsActivity : AppCompatActivity() {
             updatingStorageInput = true
             input.setText(StoragePrefs.getTextFolder(this) ?: defaultDownloadsPath())
             input.setSelection(input.text.length)
+            // #2141: kolom ditulis ulang dari nilai tersimpan — penanda
+            // error tawaran izin (#2141) yang menempel dari Simpan
+            // gagal sebelumnya ikut dibersihkan, seperti penanda baris
+            // Extra/Galeri yang dibersihkan clearInvalidFolderRowErrors.
+            input.error = null
             updatingStorageInput = false
         }
     }
@@ -3138,6 +3213,10 @@ class SettingsActivity : AppCompatActivity() {
             // lewati bila activity sudah finishing; di cabang gagal
             // ini tak ada yang perlu disimpan.
             if (isSecondaryVolumePath(raw) && !isFinishing && !isDestroyed && Permissions.needsAllFilesAccess(this)) {
+                // #2141: catat tawaran ini — bila hanya path utama yang
+                // gagal, feedback cabang folder tak pernah dihitung dan
+                // inilah satu-satunya jejak untuk onResume.
+                mainPathOfferPending = true
                 offerSystemAllFilesAccess(
                     R.string.storage_pick_needs_all_files,
                     onConfirm = { permissionOfferAccepted = true }
