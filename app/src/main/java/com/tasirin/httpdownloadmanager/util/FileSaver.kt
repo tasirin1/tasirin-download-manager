@@ -2155,8 +2155,22 @@ class FileSaver(context: Context) {
             // (O_RDONLY|O_NOFOLLOW atomik) — symlink yang ditanam
             // sesudah validasi ini membuat open GAGAL (ELOOP) alih-alih
             // menyalin isi berkas korban yang ditunjuk tautan itu.
-            val srcFilePath = item.filePath?.takeIf {
-                it.isNotEmpty() && isPublishedFileAllowed(File(it), knownDirs) != null
+            // (issue #2165, pola #2127): kanonikal induk tepercaya dari
+            // isPublishedFileAllowed DISIMPAN, bukan dibuang — dipakai
+            // verifikasi ulang tepat sebelum tiap bukaan sumber di bawah.
+            // openNoFollowInput hanya atomik untuk komponen akhir; induk
+            // yang ditukar symlink selama staging SAF + IPC di antara
+            // validasi dan bukaan membuat bukaan mengikuti folder korban.
+            val srcFilePathRaw = item.filePath?.takeIf { it.isNotEmpty() }
+            val trustedSrcParentCanon = srcFilePathRaw?.let { isPublishedFileAllowed(File(it), knownDirs) }
+            val srcFilePath = srcFilePathRaw.takeIf { trustedSrcParentCanon != null }
+            // Verifikasi ulang induk segera sebelum bukaan sumber (issue
+            // #2165): patokan ditangkap di atas; induk yang berubah =
+            // sumber tak dibuka (pemanggil melempar "Failed to open move
+            // source" seperti bila berkas tak bisa dibuka).
+            fun srcParentStillCanonical(): Boolean {
+                val parent = srcFilePath?.let { File(it).parentFile } ?: return false
+                return trustedSrcParentCanon != null && dirStillCanonical(parent, trustedSrcParentCanon)
             }
             // (issue #1913): sumber contentUri hanya dibaca bila terbukti
             // milik aplikasi sendiri — penjaga yang sama dengan hapus
@@ -2179,7 +2193,14 @@ class FileSaver(context: Context) {
                     !srcContentUri.isNullOrEmpty() ->
                         appContext.contentResolver.openInputStream(srcContentUri.toUri())
                     !srcFilePath.isNullOrEmpty() ->
-                        runCatching { openNoFollowInput(File(srcFilePath)) }.getOrNull()
+                        // Verifikasi ulang induk segera sebelum bukaan
+                        // (issue #2165): staging SAF + IPC di atas
+                        // memberi jendela lebar untuk menukar induk.
+                        if (srcParentStillCanonical()) {
+                            runCatching { openNoFollowInput(File(srcFilePath)) }.getOrNull()
+                        } else {
+                            null
+                        }
                     else -> null
                 } ?: throw java.io.IOException("Failed to open move source")
                 input.use { src -> src.copyTo(out, IO_BUF) }
@@ -2202,7 +2223,13 @@ class FileSaver(context: Context) {
                             // (issue #1953): tanpa-follow-symlink seperti
                             // situs staging di atas — symlink yang ditanam
                             // sesudah validasi membuat open gagal (ELOOP).
-                            runCatching { openNoFollowInput(File(srcFilePath)) }.getOrNull()
+                            // (issue #2165): verifikasi ulang induk segera
+                            // sebelum bukaan, seperti situs staging.
+                            if (srcParentStillCanonical()) {
+                                runCatching { openNoFollowInput(File(srcFilePath)) }.getOrNull()
+                            } else {
+                                null
+                            }
                         else -> null
                     } ?: throw java.io.IOException("Failed to open move source")
                     input.use { src ->
@@ -2262,6 +2289,13 @@ class FileSaver(context: Context) {
                             continue
                         }
                         val ok = runCatching {
+                            // Verifikasi ulang induk sebelum buka sidecar
+                            // (issue #2165): sidecar dibaca dari induk
+                            // sumber yang sama — penukaran selama salinan
+                            // utama membuat open mengikuti folder korban.
+                            // Gagal di sini = sidecar gagal (bukan dilewati):
+                            // salinan utama sudah terbit tanpa verifikasinya.
+                            if (!srcParentStillCanonical()) error("Parent directory changed")
                             // (issue #2008): buka TANPA mengikuti
                             // symlink (O_RDONLY|O_NOFOLLOW atomik,
                             // seperti sumber utama #1953) — symlink
