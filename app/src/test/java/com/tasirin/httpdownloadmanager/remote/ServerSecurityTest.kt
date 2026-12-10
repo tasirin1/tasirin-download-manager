@@ -1379,6 +1379,62 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_fusedBaru2171Disamarkan_kataHitungTampil() {
+        // Issue #2171 (susulan #2085): ke-28 nama fused yang
+        // dibuktikan lolos oleh port Python 1:1 kini tersamar —
+        // sebelumnya semuanya lolos mentah. Daftar masuk KEDUA pola
+        // (LOG_SECRET_RE + cabang kelima LOG_SECRET_CAMEL_RE)
+        // supaya invarian "daftar yang SAMA persis" dari #2135
+        // tetap berlaku: bentuk bersufiks camelCase-nya pun tertutup.
+        val fused = listOf(
+            "userapikey", "usertoken", "admintoken", "useraccesstoken",
+            "adminapikey", "dbapikey", "userauthtoken", "usersessionid",
+            "sessiontoken", "myapikey", "idtoken", "clientapikey",
+            "appapikey", "serviceapikey", "authsecret", "apisecretkey",
+            "usertotp", "adminkey", "userkey", "dbtoken",
+            "userapisecret", "webhookkey", "signingkey", "adminsecret",
+            "usersecretcode", "tokenkey", "apikeyid", "userpassword2"
+        )
+        assertEquals(28, fused.size)
+        for (name in fused) {
+            assertEquals(
+                "?$name=<redacted>",
+                ServerSecurity.redactQueryForLog("?$name=RAHASIA")
+            )
+            // Bentuk bersufiks segmen (#2113) + sufiks camelCase (#2135).
+            assertEquals(
+                "?${name}_hash=<redacted>",
+                ServerSecurity.redactQueryForLog("?${name}_hash=abc123")
+            )
+            assertEquals(
+                "?${name}Hash=<redacted>",
+                ServerSecurity.redactQueryForLog("?${name}Hash=abc123")
+            )
+        }
+        // Ejaan kapital di issue (`userTotp`) tertutup IGNORE_CASE.
+        assertEquals("?userTotp=<redacted>", ServerSecurity.redactQueryForLog("?userTotp=123456"))
+        assertEquals("?USERAPIKEY=<redacted>", ServerSecurity.redactQueryForLog("?USERAPIKEY=SECRET123"))
+        // Skenario pemicu issue: URL unduhan + parameter di tengah.
+        assertEquals(
+            "https://cdn.example.com/f.mp4?userapikey=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?userapikey=RAHASIA")
+        )
+        assertEquals(
+            "?a=1&dbtoken=<redacted>&b=2",
+            ServerSecurity.redactQueryForLog("?a=1&dbtoken=SECRET123&b=2")
+        )
+        // Penjaga hitung #2044/#2068 + kontrol jinak tak berubah.
+        assertEquals("?userapikey_count=3", ServerSecurity.redactQueryForLog("?userapikey_count=3"))
+        assertEquals("?userapikeycount=3", ServerSecurity.redactQueryForLog("?userapikeycount=3"))
+        assertEquals("?dbtokenCount=3", ServerSecurity.redactQueryForLog("?dbtokenCount=3"))
+        assertEquals("?userapikeyHashCount=3", ServerSecurity.redactQueryForLog("?userapikeyHashCount=3"))
+        assertEquals("?mytoken=abc", ServerSecurity.redactQueryForLog("?mytoken=abc"))
+        assertEquals("?mytokenValue=abc", ServerSecurity.redactQueryForLog("?mytokenValue=abc"))
+        assertEquals("?bypass=abc", ServerSecurity.redactQueryForLog("?bypass=abc"))
+        assertEquals("?compass=abc", ServerSecurity.redactQueryForLog("?compass=abc"))
+    }
+
+    @Test
     fun redactQuery_kataHitungLamaTampil_rahasiaTetapDisamarkan() {
         // Issue #2044 (residu #1997 di lapisan runtime): ketujuh
         // bentuk bukti issue kini tampil, bukan tersamar.
