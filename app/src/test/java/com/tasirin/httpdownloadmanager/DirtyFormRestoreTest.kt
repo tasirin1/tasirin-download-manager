@@ -109,4 +109,44 @@ class DirtyFormRestoreTest {
         // dipulihkan dari bundle).
         assertTrue(body.contains("updatingPortInput = true"))
     }
+
+    @Test
+    fun `onSaveInstanceState menyimpan bendera kotor dan teks UA kustom (issue #2242)`() {
+        val body = functionBody(settingsSource(), "override fun onSaveInstanceState")
+        assertTrue(body.contains("STATE_CUSTOM_UA_EDITED"))
+        assertTrue(body.contains("STATE_CUSTOM_UA_TEXT"))
+        assertTrue(body.contains("putBoolean(STATE_CUSTOM_UA_EDITED, customUaEdited)"))
+        assertTrue(body.contains("customUaInput?.text?.toString()"))
+    }
+
+    @Test
+    fun `onCreate membaca bendera kotor dan teks UA kustom (issue #2242)`() {
+        val body = functionBody(settingsSource(), "override fun onCreate(savedInstanceState: Bundle?)")
+        assertTrue(body.contains("restoredCustomUaEdited"))
+        assertTrue(body.contains("restoredCustomUaText"))
+        assertTrue(body.contains("STATE_CUSTOM_UA_EDITED"))
+        assertTrue(body.contains("STATE_CUSTOM_UA_TEXT"))
+    }
+
+    @Test
+    fun `wireDownloadSettings memulihkan ketikan UA kustom yang kotor (issue #2242)`() {
+        val body = functionBody(settingsSource(), "private fun wireDownloadSettings()")
+        // setText pemulihan sesudah watcher dipasang supaya debounce
+        // terpasang ulang dan tulis prefs yang mati ikut selesai;
+        // hanya bila spinner memang di Custom.
+        assertTrue(body.contains("customUAInput.setText(restoredCustomUaText)"))
+        assertTrue(body.contains("restoredCustomUaEdited && restoredCustomUaText != null"))
+        assertTrue(body.contains("savedIdx == uaPresets.size - 1"))
+        // Ketikan menyalakan bendera kotor; debounce yang sudah jalan
+        // memadamkannya lagi (teks kini sama dengan prefs).
+        assertTrue(body.contains("customUaEdited = true"))
+        assertTrue(body.contains("customUaEdited = false"))
+    }
+
+    @Test
+    fun `refreshUserAgentFromPrefs tak menimpa ketikan UA kustom yang kotor (issue #2242)`() {
+        val body = functionBody(settingsSource(), "private fun refreshUserAgentFromPrefs()")
+        assertTrue(body.contains("customUaEdited"))
+        assertTrue(body.contains("input.hasFocus() || customUaEdited"))
+    }
 }

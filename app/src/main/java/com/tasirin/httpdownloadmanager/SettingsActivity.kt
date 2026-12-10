@@ -221,6 +221,21 @@ class SettingsActivity : AppCompatActivity() {
     private var restoredStoragePathText: String? = null
     private var restoredPortText: String? = null
 
+    // Bendera kotor + teks UA kustom yang dipulihkan dari bundle
+    // keadaan (issue #2242, pola #2209): ketikan UA kustom hanya
+    // ditulis ke prefs lewat debounce 450 ms, jadi bila proses mati
+    // di dalam jendela itu teksnya belum tersimpan di mana pun —
+    // tanpa kunci bundle ia kembali ke nilai prefs lama tanpa
+    // pemberitahuan. Bendera kotor menjaga onResume →
+    // refreshUserAgentFromPrefs tak menimpa ketikan yang dipulihkan
+    // (penjaga fokus saja tak cukup: fokus belum tentu pulih
+    // sesudah proses mati). Teks hanya dipakai bila benderanya
+    // kotor; bila bersih, onResume tetap menyegarkan dari prefs
+    // seperti biasa.
+    private var customUaEdited = false
+    private var restoredCustomUaEdited = false
+    private var restoredCustomUaText: String? = null
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* hasil izin tidak wajib untuk fungsi inti */ }
@@ -307,6 +322,9 @@ class SettingsActivity : AppCompatActivity() {
             savedInstanceState?.getBoolean(STATE_FORM_EDITED, false) ?: false
         restoredStoragePathText = savedInstanceState?.getString(STATE_STORAGE_PATH_TEXT)
         restoredPortText = savedInstanceState?.getString(STATE_PORT_TEXT)
+        restoredCustomUaEdited =
+            savedInstanceState?.getBoolean(STATE_CUSTOM_UA_EDITED, false) ?: false
+        restoredCustomUaText = savedInstanceState?.getString(STATE_CUSTOM_UA_TEXT)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
         applyEdgeToEdge(binding.root)
@@ -1558,6 +1576,15 @@ class SettingsActivity : AppCompatActivity() {
             STATE_PORT_TEXT,
             binding.inputPort.text?.toString().orEmpty()
         )
+        // #2242: bendera kotor + teks UA kustom (pola #2209 di atas) —
+        // ketikan UA hanya sampai ke prefs lewat debounce 450 ms,
+        // jadi tanpa kunci ini teks yang belum sempat ditulis hilang
+        // bila proses mati di dalam jendela debounce.
+        outState.putBoolean(STATE_CUSTOM_UA_EDITED, customUaEdited)
+        outState.putString(
+            STATE_CUSTOM_UA_TEXT,
+            customUaInput?.text?.toString().orEmpty()
+        )
     }
 
     private fun wireServerSwitch() {
@@ -2237,6 +2264,10 @@ class SettingsActivity : AppCompatActivity() {
                     if (!isInitial) customUAInput.requestFocus()
                 } else {
                     customUAInput.visibility = View.GONE
+                    // #2242: preset dipilih — ketikan kustom lama
+                    // ditinggalkan pengguna, bendera kotornya gugur
+                    // supaya onResume boleh menyegarkan lagi dari prefs.
+                    customUaEdited = false
                     // Penjaga nilai-sama (issue #1100): callback awal tak
                     // menulis ulang UA yang sama + me-refresh engine.
                     if (value != StoragePrefs.getUserAgent(this@SettingsActivity)) {
@@ -2264,6 +2295,13 @@ class SettingsActivity : AppCompatActivity() {
                     StoragePrefs.setUserAgent(this@SettingsActivity, newUA)
                     runCatching { App.engine.refreshUserAgent() }
                 }
+                // #2242: debounce sudah jalan — teks kini sama dengan
+                // prefs (ditulis barusan, atau memang sudah sama lewat
+                // penjaga #1117), jadi bendera kotor gugur dan onResume
+                // boleh menyegarkan lagi. Aman di sini: runnable lama
+                // selalu dibatalkan tiap ketukan baru, jadi yang jalan
+                // hanyalah runnable sesudah ketukan terakhir.
+                customUaEdited = false
             }
         }
         customUAInput.addTextChangedListener(object : TextWatcher {
@@ -2271,11 +2309,30 @@ class SettingsActivity : AppCompatActivity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 if (spinnerUA.selectedItemPosition == uaPresets.size - 1) {
+                    // #2242: ketikan kustom kini kotor (belum di prefs)
+                    // sampai debounce di atas menulisnya.
+                    customUaEdited = true
                     customUAInput.removeCallbacks(applyCustomUA)
                     customUAInput.postDelayed(applyCustomUA, 450L)
                 }
             }
         })
+        // #2242: pulihkan ketikan UA kustom yang belum sempat ditulis
+        // prefs (pola #2209) — setText DI SINI, sesudah watcher
+        // dipasang, supaya afterTextChanged memasang ulang debounce
+        // dan tulis prefs yang mati bersama proses lama selesai 450 ms
+        // kemudian; tanpa ini teks pulih di layar tapi tak pernah
+        // tersimpan sampai ketukan berikutnya. Hanya bila spinner
+        // memang di Custom: bila prefs kini preset, teks lama di kolom
+        // tersembunyi itu sudah ditinggalkan pengguna.
+        if (restoredCustomUaEdited && restoredCustomUaText != null &&
+            savedIdx == uaPresets.size - 1
+        ) {
+            customUAInput.setText(restoredCustomUaText)
+            customUAInput.setSelection(customUAInput.text.length)
+        }
+        restoredCustomUaEdited = false
+        restoredCustomUaText = null
     }
 
     private fun wireStorageSection() {
@@ -3447,14 +3504,18 @@ class SettingsActivity : AppCompatActivity() {
      *  listener untuk preset. Seluruh blok dilewati bila kolom
      *  kustom sedang difokuskan: fokus berarti pengguna sedang
      *  mengetik, dan menimpa teks/spinner di tengah ketikan akan
-     *  membuang ketikannya. Kolom hanya ditulis bila isinya memang
-     *  berbeda dari pref; setText yang lolos pun aman dari
-     *  tulis-balik basi karena watcher debounce berhenti di
-     *  penjaga nilai-sama #1117 (teks baru == pref). */
+     *  membuang ketikannya. Bendera kotor #2242 menjaga hal yang
+     *  sama bila fokus TAK pulih sesudah proses mati: ketikan yang
+     *  dipulihkan dari bundle (belum di prefs karena debounce 450 ms
+     *  belum sempat jalan) tak boleh ditimpa nilai prefs lama.
+     *  Kolom hanya ditulis bila isinya memang berbeda dari pref;
+     *  setText yang lolos pun aman dari tulis-balik basi karena
+     *  watcher debounce berhenti di penjaga nilai-sama #1117 (teks
+     *  baru == pref). */
     private fun refreshUserAgentFromPrefs() {
         val spinner = spinnerUserAgent ?: return
         val input = customUaInput ?: return
-        if (uaPresetValues.isEmpty() || input.hasFocus()) return
+        if (uaPresetValues.isEmpty() || input.hasFocus() || customUaEdited) return
         val savedUA = StoragePrefs.getUserAgent(this)
         val idx = uaPresetValues.indexOf(savedUA)
             .let { if (it >= 0) it else uaPresetValues.size - 1 }
@@ -3753,6 +3814,8 @@ class SettingsActivity : AppCompatActivity() {
         private const val STATE_FORM_EDITED = "state_form_edited"
         private const val STATE_STORAGE_PATH_TEXT = "state_storage_path_text"
         private const val STATE_PORT_TEXT = "state_port_text"
+        private const val STATE_CUSTOM_UA_EDITED = "state_custom_ua_edited"
+        private const val STATE_CUSTOM_UA_TEXT = "state_custom_ua_text"
         // Panjang minimum PIN: satu sumber kebenaran di StoragePrefs
         // (issue #2046) — nilai yang sama dipakai setServerPin.
         private const val MIN_SERVER_PIN_LENGTH = StoragePrefs.MIN_SERVER_PIN_LENGTH
