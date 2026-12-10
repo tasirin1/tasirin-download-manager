@@ -120,14 +120,31 @@ object ServerSecurity {
      *  tetap sengaja tak dilakukan supaya `mytoken` tak ikut
      *  tersensor). Bentuk camelCase-nya sudah tertutup
      *  LOG_SECRET_CAMEL_RE (`userPin`, `adminPwd`, `dbPass`, …),
-     *  jadi pola itu tak disentuh. Nama fused harus cocok UTUH
-     *  diikuti `=`/`%3D`, sehingga turunan hitungnya
-     *  (`userpincount`, `dbpassCount`) tetap tampil seperti
-     *  `sessioncount`/`tokencount` — cerminan pengecualian
-     *  hitung #2044. Residu: nama fused + sufiks segmen
-     *  (`userpin_hash`, seperti `accesstoken_hash` yang sudah
-     *  lolos sebelumnya) tetap lolos — batas yang sama berlaku
-     *  untuk semua nama fused, bukan hanya yang baru.
+     *  jadi pola itu tak disentuh.
+     *  Perluasan + generalisasi sufiks (issue #2113): dua nama
+     *  fused yang diakui lolos di atas (`userpassword`,
+     *  `adminpassword`) kini masuk daftar, dan nama fused kini
+     *  boleh diikuti sufiks segmen (`_hash`, `-salt`, `.value`,
+     *  `%5Fhash`, berantai seperti `dbpass_hash_v2`) — nilainya
+     *  tetap tersamar. Penjaga hitung yang sama berlaku untuk
+     *  cabang fused ini: nama fused + SATU pemisah + sufiks
+     *  hitung (`count`/`counts`/`size`/`sizes`/`length`/
+     *  `lengths`) + `=`/`%3D` TETAP TAMPIL (`userpin_count`,
+     *  `dbpass_count`, `userpassword_count`), dan bentuk tanpa
+     *  pemisah (`userpincount`, `dbpassCount` lewat
+     *  LOG_SECRET_CAMEL_RE) juga tetap tampil — cerminan
+     *  pengecualian hitung #2044/#2068. Sufiks hitung HANYA
+     *  dibebaskan sebagai segmen LANGSUNG sesudah nama fused
+     *  dan sebagai segmen TERAKHIR (`userpin_count_total`,
+     *  `userpin_hash_count`, `userpin_count_hash` tetap
+     *  tersamar — sama seperti `session_count_total` di cabang
+     *  komponen). Residu: sufiks camelCase pada nama fused
+     *  huruf kecil (`userpinHash`) tetap lolos — cabang
+     *  LOG_SECRET_CAMEL_RE hanya mengenal kata kunci di AWAL
+     *  nama atau berhuruf kapital (`userPin`); menutupnya
+     *  butuh awalan bebas di cabang itu yang berisiko ikut
+     *  menyensor `mytokenValue`, jadi di luar cakupan
+     *  perbaikan ini.
      *  Pemisah terenkode di dalam nama (issue #2018) dihitung sebagai
      *  pemisah juga: `%5F`/`%5f` (= `_`), `%2D`/`%2d` (= `-`),
      *  `%2E`/`%2e` (= `.`), jadi `auth%5Ftoken` dan
@@ -155,7 +172,7 @@ object ServerSecurity {
             // `?key=`) dan bentuk majemuk/camelCase — x-amz-signature,
             // x-goog-signature, x-amz-credential, access_token, api_key
             // kini tertutup bentuk komponen, bukan daftar nama persis.
-            "(^|[?&]|%3F|%26)((?:(?!(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass)(?:=|%3D))[^&]*",
+            "(^|[?&]|%3F|%26)((?:(?!(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|(?:(?!(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword)(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword)(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*))(?:=|%3D))[^&]*",
             RegexOption.IGNORE_CASE
         )
 

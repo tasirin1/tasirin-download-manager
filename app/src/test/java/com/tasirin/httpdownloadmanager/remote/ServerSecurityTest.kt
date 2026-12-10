@@ -888,6 +888,71 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_fusedBaru2113DanSufiksSegmenDisamarkan_kataHitungTampil() {
+        // Issue #2113 (residu #2085): dua nama fused yang diakui
+        // lolos (`userpassword`, `adminpassword`) kini tersamar,
+        // dan nama fused kini boleh diikuti sufiks segmen.
+        assertEquals("?userpassword=<redacted>", ServerSecurity.redactQueryForLog("?userpassword=Q7x9K2mP4"))
+        assertEquals("?adminpassword=<redacted>", ServerSecurity.redactQueryForLog("?adminpassword=Q7x9K2mP4"))
+        assertEquals("?USERPASSWORD=<redacted>", ServerSecurity.redactQueryForLog("?USERPASSWORD=Q7x9K2mP4"))
+        // Sufiks segmen: _hash (bukti issue) dan sufiks lain,
+        // berantai, pemisah lain, pemisah terenkode, kapital penuh.
+        assertEquals("?userpin_hash=<redacted>", ServerSecurity.redactQueryForLog("?userpin_hash=abc123hash"))
+        assertEquals("?userpassword_hash=<redacted>", ServerSecurity.redactQueryForLog("?userpassword_hash=abc123hash"))
+        assertEquals("?adminpassword_hash=<redacted>", ServerSecurity.redactQueryForLog("?adminpassword_hash=abc123hash"))
+        assertEquals("?accesstoken_hash=<redacted>", ServerSecurity.redactQueryForLog("?accesstoken_hash=abc123hash"))
+        assertEquals("?dbpass_hash=<redacted>", ServerSecurity.redactQueryForLog("?dbpass_hash=abc123hash"))
+        assertEquals("?userpin_salt=<redacted>", ServerSecurity.redactQueryForLog("?userpin_salt=abc123"))
+        assertEquals("?userpin_value=<redacted>", ServerSecurity.redactQueryForLog("?userpin_value=abc123"))
+        assertEquals("?accesstoken_expires=<redacted>", ServerSecurity.redactQueryForLog("?accesstoken_expires=1700000000"))
+        assertEquals("?dbpass_hash_v2=<redacted>", ServerSecurity.redactQueryForLog("?dbpass_hash_v2=abc123"))
+        assertEquals("?userpin-hash=<redacted>", ServerSecurity.redactQueryForLog("?userpin-hash=abc123"))
+        assertEquals("?userpin.hash=<redacted>", ServerSecurity.redactQueryForLog("?userpin.hash=abc123"))
+        assertEquals("?userpin%5Fhash=<redacted>", ServerSecurity.redactQueryForLog("?userpin%5Fhash=abc123"))
+        assertEquals("?USERPIN_HASH=<redacted>", ServerSecurity.redactQueryForLog("?USERPIN_HASH=abc123"))
+        assertEquals(
+            "?a=1&userpin_hash=<redacted>&b=2",
+            ServerSecurity.redactQueryForLog("?a=1&userpin_hash=abc&b=2")
+        )
+        // Skenario pemicu issue: URL unduhan ber-`?userpassword=`
+        // / `?userpin_hash=` di log engine (redactUrlForLog).
+        assertEquals(
+            "https://cdn.example.com/f.mp4?userpassword=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?userpassword=hunter2")
+        )
+        assertEquals(
+            "https://cdn.example.com/f.mp4?userpin_hash=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/f.mp4?userpin_hash=abc123")
+        )
+        // Penjaga hitung #2044/#2068: nama fused + SATU pemisah +
+        // sufiks hitung sebagai segmen terakhir TETAP TAMPIL, dan
+        // bentuk tanpa pemisah juga tetap tampil.
+        assertEquals("?userpin_count=3", ServerSecurity.redactQueryForLog("?userpin_count=3"))
+        assertEquals("?dbpass_count=3", ServerSecurity.redactQueryForLog("?dbpass_count=3"))
+        assertEquals("?userpassword_count=3", ServerSecurity.redactQueryForLog("?userpassword_count=3"))
+        assertEquals("?adminpassword_count=3", ServerSecurity.redactQueryForLog("?adminpassword_count=3"))
+        assertEquals("?accesstoken_count=3", ServerSecurity.redactQueryForLog("?accesstoken_count=3"))
+        assertEquals("?userpin_counts=3", ServerSecurity.redactQueryForLog("?userpin_counts=3"))
+        assertEquals("?userpin_size=3", ServerSecurity.redactQueryForLog("?userpin_size=3"))
+        assertEquals("?userpin_length=6", ServerSecurity.redactQueryForLog("?userpin_length=6"))
+        assertEquals("?userpin%5Fcount=3", ServerSecurity.redactQueryForLog("?userpin%5Fcount=3"))
+        assertEquals("?USERPIN_COUNT=3", ServerSecurity.redactQueryForLog("?USERPIN_COUNT=3"))
+        assertEquals("?userpincount=3", ServerSecurity.redactQueryForLog("?userpincount=3"))
+        assertEquals("?dbpassCount=3", ServerSecurity.redactQueryForLog("?dbpassCount=3"))
+        // Sufiks hitung BUKAN segmen terakhir / bukan segmen
+        // langsung sesudah nama fused: tetap tersamar (sama
+        // seperti `session_count_total` di cabang komponen).
+        assertEquals("?userpin_count_total=<redacted>", ServerSecurity.redactQueryForLog("?userpin_count_total=3"))
+        assertEquals("?userpin_hash_count=<redacted>", ServerSecurity.redactQueryForLog("?userpin_hash_count=abc"))
+        assertEquals("?userpin_count_hash=<redacted>", ServerSecurity.redactQueryForLog("?userpin_count_hash=abc"))
+        // Kontrol lama tak berubah.
+        assertEquals("?mysecret_key=<redacted>", ServerSecurity.redactQueryForLog("?mysecret_key=abc"))
+        assertEquals("?mytoken=abc", ServerSecurity.redactQueryForLog("?mytoken=abc"))
+        assertEquals("?bypass=abc", ServerSecurity.redactQueryForLog("?bypass=abc"))
+        assertEquals("?compass=abc", ServerSecurity.redactQueryForLog("?compass=abc"))
+    }
+
+    @Test
     fun redactQuery_kataHitungLamaTampil_rahasiaTetapDisamarkan() {
         // Issue #2044 (residu #1997 di lapisan runtime): ketujuh
         // bentuk bukti issue kini tampil, bukan tersamar.
