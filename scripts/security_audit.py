@@ -5610,6 +5610,67 @@ def _segmen_interpolasi(
     return None
 
 
+def _rakit_segmen_menembak(
+    segmen: list[tuple],
+    tetapan: dict[str, list[tuple[int, int, bool]]],
+    awal_acuan: int,
+) -> bool:
+    """Apakah rakitan segmen berurutan [segmen] merakit secret —
+    penilai bersama lintasan interpolasi (issue #2212) dan
+    join/concat (issue #2213): awalan rahasia di satu segmen
+    teks (("lit", ...) / ("tmpl", ...)) pada posisi <=16 dari
+    awal rakitan, ditambah lanjutan sesudahnya — karakter teks
+    + panjang efektif tiap segmen berikut — dengan ambang 10
+    yang sama dengan rantai `+`. Segmen ("var", nama)
+    menyumbang panjang literal yang dipegang variabel itu
+    (penugasan terakhir sebelum [awal_acuan]); ("unknown",)
+    sesudah awalan DICURIGAI fail-closed seperti #2123,
+    tetapi SEBELUM awalan ia membuat posisi tak terbaca
+    sehingga pencarian awalan berhenti (residu yang sama di
+    kedua lintasan). Hanya awalan pertama per rakitan yang
+    dinilai.
+    """
+    pos_rakitan: int | None = 0
+    for idx, seg in enumerate(segmen):
+        if pos_rakitan is None:
+            return False
+        if seg[0] in ("lit", "tmpl"):
+            teks_seg = seg[1]
+            awalan = _SECRET_SPLIT_PREFIX_RE.search(teks_seg)
+            if awalan is not None and pos_rakitan + awalan.start() <= 16:
+                lanjutan = len(teks_seg) - awalan.end()
+                for seg_lanjut in segmen[idx + 1:]:
+                    if seg_lanjut[0] in ("lit", "tmpl"):
+                        lanjutan += len(seg_lanjut[1])
+                    elif seg_lanjut[0] == "var":
+                        entri = None
+                        for tetapkan in tetapan.get(seg_lanjut[1], []):
+                            if tetapkan[0] < awal_acuan:
+                                entri = tetapkan
+                            else:
+                                break
+                        if entri is None:
+                            return True
+                        lanjutan += entri[1]
+                    else:
+                        return True
+                return lanjutan >= 10
+            pos_rakitan += len(teks_seg)
+        elif seg[0] == "var":
+            entri = None
+            for tetapkan in tetapan.get(seg[1], []):
+                if tetapkan[0] < awal_acuan:
+                    entri = tetapkan
+                else:
+                    break
+            if entri is None:
+                return False
+            pos_rakitan += entri[1]
+        else:
+            return False
+    return False
+
+
 def _temuan_split_interpolasi(
     relative_path: Path,
     relative_posix: str,
@@ -5681,53 +5742,305 @@ def _temuan_split_interpolasi(
         # self-test runtuh.
         if not any(seg[0] in ("var", "unknown", "tmpl") for seg in segmen):
             continue
-        pos_rakitan: int | None = 0
-        for idx, seg in enumerate(segmen):
-            if pos_rakitan is None:
-                break
-            if seg[0] in ("lit", "tmpl"):
-                teks_seg = seg[1]
-                awalan = _SECRET_SPLIT_PREFIX_RE.search(teks_seg)
-                if awalan is not None and pos_rakitan + awalan.start() <= 16:
-                    lanjutan = len(teks_seg) - awalan.end()
-                    tak_dikenal = False
-                    for seg_lanjut in segmen[idx + 1:]:
-                        if seg_lanjut[0] in ("lit", "tmpl"):
-                            lanjutan += len(seg_lanjut[1])
-                        elif seg_lanjut[0] == "var":
-                            entri = None
-                            for tetapkan in tetapan.get(seg_lanjut[1], []):
-                                if tetapkan[0] < awal:
-                                    entri = tetapkan
-                                else:
-                                    break
-                            if entri is None:
-                                tak_dikenal = True
-                                break
-                            lanjutan += entri[1]
-                        else:
-                            tak_dikenal = True
-                            break
-                    if tak_dikenal or lanjutan >= 10:
-                        _tambah_temuan_split(
-                            relative_path, relative_posix, lines, teks_utuh,
-                            rule, seen, temuan, awal,
-                        )
-                    break
-                pos_rakitan += len(teks_seg)
-            elif seg[0] == "var":
-                entri = None
-                for tetapkan in tetapan.get(seg[1], []):
-                    if tetapkan[0] < awal:
-                        entri = tetapkan
-                    else:
-                        break
-                if entri is None:
-                    pos_rakitan = None
-                else:
-                    pos_rakitan += entri[1]
+        if _rakit_segmen_menembak(segmen, tetapan, awal):
+            _tambah_temuan_split(
+                relative_path, relative_posix, lines, teks_utuh,
+                rule, seen, temuan, awal,
+            )
+    return temuan
+
+
+_JOIN_RE = re.compile(r"\.\s*(?:joinToString|join)\s*\(")
+_CONCAT_RE = re.compile(r"\.\s*concat\s*\(")
+# Nama pemanggil yang dipercaya mengembalikan koleksi (issue
+# #2213): pabrik `*Of` (listOf/arrayOf/setOf/mutableListOf/
+# arrayListOf/...) dan `Array` — `.join` atas hasilnya memang
+# menggabung elemen-elemen argumennya. Pemanggil metode lain
+# (mis. `.split(...)`) TIDAK diterima: argumennya bukan elemen
+# rakitan (pemisah), dan menilainya sebagai elemen akan
+# menuduh `x.split("ghp_", "AAA…").join("")` yang tak merakit
+# apa pun.
+_JOIN_PABRIK_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)$")
+
+
+def _cari_pasangan_mundur(
+    teks_terblanko: str, pos_tutup: int, buka: str, tutup: str
+) -> int | None:
+    """Offset kurung pembuka yang memasangkan penutup di
+    [pos_tutup], atau None bila tak berimbang / lebih dari 2000
+    karakter ke belakang. Berjalan atas teks terblanko agar
+    kurung di dalam string tak dihitung; hanya pasangan
+    [buka]/[tutup] yang dihitung (jenis kurung lain
+    diabaikan).
+    """
+    dalam = 0
+    i = pos_tutup
+    batas = max(0, pos_tutup - 2000)
+    while i >= batas:
+        c = teks_terblanko[i]
+        if c == tutup:
+            dalam += 1
+        elif c == buka:
+            dalam -= 1
+            if dalam == 0:
+                return i
+        i -= 1
+    return None
+
+
+def _pisah_isi_kurung(
+    teks_terblanko: str, pos_buka: int, tutup: str
+) -> list[tuple[int, int]]:
+    """Rentang tiap bagian (awal, akhir) di dalam kurung yang
+    dibuka di [pos_buka] — dipisah koma level teratas; [] bila
+    kurung tak berimbang / penutup tak cocok. Cerminan
+    _pisah_argumen, tetapi untuk `[` (penutup `]`) maupun `(`
+    (penutup `)`); berjalan atas teks terblanko agar koma di
+    dalam string tak memisah bagian.
+    """
+    bagian: list[tuple[int, int]] = []
+    dalam = 0
+    awal = pos_buka + 1
+    i = pos_buka + 1
+    while i < len(teks_terblanko):
+        c = teks_terblanko[i]
+        if c in "([{":
+            dalam += 1
+        elif c in ")]}":
+            if dalam == 0:
+                if c != tutup:
+                    return []
+                bagian.append((awal, i))
+                return bagian
+            dalam -= 1
+        elif c == "," and dalam == 0:
+            bagian.append((awal, i))
+            awal = i + 1
+        i += 1
+    return []
+
+
+def _segmen_elemen(
+    teks_utuh: str, awal: int, akhir: int
+) -> tuple:
+    """Segmen untuk satu elemen rakitan join/concat pada rentang
+    [awal:akhir] (offset absolut): ("lit", teks) untuk literal
+    tunggal — termasuk bentuk ulang `"X" * N` / `.repeat(N)`
+    (teks efektif dibatasi 2000 karakter seperti
+    _jumlah_rantai); ("var", nama) untuk pengenal telanjang;
+    ("unknown",) untuk sisanya (pemanggil, akses anggota,
+    angka, ...).
+    """
+    i = awal
+    while i < akhir and teks_utuh[i] in " \t\r\n":
+        i += 1
+    if i >= akhir:
+        return ("unknown",)
+    cocok = _LITERAL_RE.match(teks_utuh, i)
+    if cocok is not None:
+        isi = _lipat_escape(cocok.group(0)[1:-1])
+        faktor, pos = _pengali_ulang(teks_utuh, cocok.end())
+        j = pos
+        while j < akhir and teks_utuh[j] in " \t\r\n":
+            j += 1
+        if j >= akhir:
+            if faktor == 1:
+                teks_efektif = isi
             else:
-                pos_rakitan = None
+                ulang = min(faktor, max(1, 2000 // max(1, len(isi))))
+                teks_efektif = isi * ulang
+            return ("lit", teks_efektif)
+        return ("unknown",)
+    ident = _IDENT_RE.match(teks_utuh, i)
+    if ident is not None:
+        j = ident.end()
+        while j < akhir and teks_utuh[j] in " \t\r\n":
+            j += 1
+        if j >= akhir:
+            return ("var", ident.group(0))
+    return ("unknown",)
+
+
+def _pemisah_join_kosong(
+    teks_utuh: str, teks_terblanko: str, rentang: list[tuple[int, int]]
+) -> bool:
+    """True bila argumen join/joinToString [rentang] membuktikan
+    pemisah kosong: argumen posisi pertama (atau bernama
+    `separator =`) adalah literal string kosong, dan tak ada
+    literal string tak-kosong lain di argumen (prefix/postfix/
+    truncated tak-kosong mengubah rakitan) maupun lambda
+    transform (nilai elemen bisa berubah). Tanpa argumen,
+    pemisah bawaan ("," / ", ") bukan kosong.
+    """
+    if not rentang:
+        return False
+    pemisah_kosong = False
+    for idx, (awal, akhir) in enumerate(rentang):
+        if "{" in teks_terblanko[awal:akhir]:
+            return False
+        teks_arg = teks_utuh[awal:akhir]
+        for cocok in _LITERAL_RE.finditer(teks_arg):
+            if _lipat_escape(cocok.group(0)[1:-1]) != "":
+                return False
+        bersih = teks_arg.strip()
+        if bersih in ('""', "''"):
+            if idx == 0:
+                pemisah_kosong = True
+        elif re.search(r"\bseparator\s*=\s*(\"\"|'')", teks_arg):
+            pemisah_kosong = True
+    return pemisah_kosong
+
+
+def _temuan_split_join(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_utuh: str,
+    teks_terblanko: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+) -> list[dict[str, object]]:
+    """Temuan secret_split_literal atas rakit lewat join/concat
+    (issue #2213, residu #2073).
+
+    Lintasan belah lama hanya mengenal `+` dan kawan-kawan —
+    perakitan lewat array/gabung tidak dikenal sama sekali:
+    `listOf("ghp_", "AAA…15").joinToString("")` (Kotlin),
+    `["ghp_", "AAA…"].join("")` (JS), `"ghp_".concat("AAA…")`
+    (JS), dan `["sk-proj-", "AAA…20"].join("")` (JS) semuanya
+    0 temuan (probe audit). Lintasan ini menutup kedua bentuk:
+
+    (1) `.join(` / `.joinToString(` atas koleksi literal —
+    `[...]` atau pemanggil pabrik `*Of` / `Array(...)` —
+    yang elemen-elemennya dinilai berurutan lewat
+    _rakit_segmen_menembak (ambang 10 dan fail-closed yang
+    sama); pemisah WAJIB terbukti kosong (argumen posisi
+    pertama `""`, atau bernama `separator = ""`) — tanpa
+    argumen pemisah bawaan ("," / ", ") memutus rakitan,
+    dan literal tak-kosong lain (prefix/postfix/truncated)
+    atau lambda transform membuat rakitan tak terbaca.
+    Penerima variabel (`parts.join("")`) tak dilacak —
+    butuh data-flow.
+
+    (2) `.concat(` berantai atas literal —
+    `"ghp_".concat("AAA…")`, termasuk banyak argumen dalam
+    satu panggilan dan rantai `.concat(...).concat(...)`;
+    penerima boleh berinterpolasi (diurai _segmen_interpolasi)
+    dan boleh berbentuk ulang (`"ghp_".repeat(1)`); argumen
+    yang bukan literal/pengenal telanjang dicurigai
+    fail-closed seperti #2123.
+
+    Temuan dipetakan ke baris awal rakitan (kurung buka
+    koleksi / literal penerima). Residu yang didokumentasikan:
+    penerima variabel untuk kedua bentuk; `String.join`
+    statis (`String.join("", ...)` — elemennya di argumen,
+    bukan penerima); `"".join([...])` Python (penerima
+    adalah pemisah, bukan koleksi); rakit lewat `+` di dalam
+    kurung penerima (`(listOf(...)).join("")` — elemennya
+    satu panggilan, bukan literal).
+    """
+    temuan: list[dict[str, object]] = []
+    tetapan = _peta_tetapan(teks_utuh, teks_terblanko)
+    # --- Bentuk join/joinToString atas koleksi literal ---
+    for cocok in _JOIN_RE.finditer(teks_utuh):
+        titik = cocok.start()
+        if teks_terblanko[titik] == " " and teks_utuh[titik] != " ":
+            continue
+        buka_paren = cocok.end() - 1
+        rentang_asli = _pisah_argumen(teks_terblanko, buka_paren)
+        if not rentang_asli:
+            continue
+        tutup = rentang_asli[-1][1]
+        rentang = [
+            (a, b) for a, b in rentang_asli if teks_utuh[a:b].strip() != ""
+        ]
+        if not rentang:
+            continue
+        if not _pemisah_join_kosong(teks_utuh, teks_terblanko, rentang):
+            continue
+        # Lambda trailing sesudah ')' mengubah nilai elemen.
+        pos = tutup + 1
+        while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+            pos += 1
+        if pos < len(teks_utuh) and teks_utuh[pos] == "{":
+            continue
+        # Penerima: mundur dari '.' ke ']' / ')'.
+        j = titik - 1
+        while j >= 0 and teks_terblanko[j] in " \t\r\n":
+            j -= 1
+        if j < 0:
+            continue
+        if teks_terblanko[j] == "]":
+            buka = _cari_pasangan_mundur(teks_terblanko, j, "[", "]")
+            if buka is None:
+                continue
+            bagian = _pisah_isi_kurung(teks_terblanko, buka, "]")
+            awal_rakitan = buka
+        elif teks_terblanko[j] == ")":
+            buka = _cari_pasangan_mundur(teks_terblanko, j, "(", ")")
+            if buka is None:
+                continue
+            nama = _JOIN_PABRIK_RE.search(teks_terblanko[:buka])
+            if nama is None or not (
+                nama.group(1) == "Array" or nama.group(1).endswith("Of")
+            ):
+                continue
+            bagian = _pisah_argumen(teks_terblanko, buka)
+            awal_rakitan = buka
+        else:
+            continue
+        bagian = [
+            (a, b) for a, b in bagian if teks_utuh[a:b].strip() != ""
+        ]
+        if not bagian:
+            continue
+        segmen = [_segmen_elemen(teks_utuh, a, b) for a, b in bagian]
+        if _rakit_segmen_menembak(segmen, tetapan, titik):
+            _tambah_temuan_split(
+                relative_path, relative_posix, lines, teks_utuh,
+                rule, seen, temuan, awal_rakitan,
+            )
+    # --- Bentuk concat berantai atas literal ---
+    for cocok in _LITERAL_RE.finditer(teks_utuh):
+        awal = cocok.start()
+        if teks_terblanko[awal] == " " and teks_utuh[awal] != " ":
+            continue
+        uraian = _segmen_interpolasi(teks_utuh, awal)
+        if uraian is None:
+            continue
+        segmen, pos = uraian
+        # Bentuk ulang pada penerima polos (`"ghp_".repeat(1)`).
+        if len(segmen) == 1 and segmen[0][0] == "lit":
+            faktor, pos = _pengali_ulang(teks_utuh, pos)
+            if faktor != 1:
+                isi = segmen[0][1]
+                ulang = min(faktor, max(1, 2000 // max(1, len(isi))))
+                segmen = [("lit", isi * ulang)]
+        while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+            pos += 1
+        rangkai = _CONCAT_RE.match(teks_utuh, pos)
+        if rangkai is None:
+            continue
+        while rangkai is not None:
+            buka_paren = rangkai.end() - 1
+            rentang_asli = _pisah_argumen(teks_terblanko, buka_paren)
+            if not rentang_asli:
+                break
+            tutup = rentang_asli[-1][1]
+            rentang = [
+                (a, b) for a, b in rentang_asli if teks_utuh[a:b].strip() != ""
+            ]
+            for a, b in rentang:
+                segmen.append(_segmen_elemen(teks_utuh, a, b))
+            pos = tutup + 1
+            while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+                pos += 1
+            rangkai = _CONCAT_RE.match(teks_utuh, pos)
+        if _rakit_segmen_menembak(segmen, tetapan, awal):
+            _tambah_temuan_split(
+                relative_path, relative_posix, lines, teks_utuh,
+                rule, seen, temuan, awal,
+            )
     return temuan
 
 
@@ -5791,6 +6104,9 @@ def _temuan_split_literal(
     interpolasi string ditutup lintasan kelima (issue #2212):
     `_temuan_split_interpolasi` — `"ghp_$suffix"`,
     `"ghp_${suffix}"`, dan `"ghp_${"AAA…"}"` — lihat dok
+    fungsi itu. Rakit lewat join/concat ditutup lintasan keenam
+    (issue #2213): `_temuan_split_join` — `listOf(...).joinToString("")`,
+    `[...].join("")`, dan `"ghp_".concat(...)` — lihat dok
     fungsi itu. Suppression dan
     dedupe mengikuti lintasan lain (temuan dipetakan ke baris
     literal pertama / baris pemakaian variabel / baris `+=` /
@@ -5848,6 +6164,12 @@ def _temuan_split_literal(
     )
     temuan.extend(
         _temuan_split_interpolasi(
+            relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
+            rule, seen,
+        )
+    )
+    temuan.extend(
+        _temuan_split_join(
             relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
             rule, seen,
         )
@@ -9477,6 +9799,66 @@ def run_self_test() -> int:
                 'val x10 = "ghp_\\$suffix1"',  # audit-ignore: secret_split_literal
                 '// val x11 = "ghp_$suffix1"',  # audit-ignore: secret_split_literal
             ],
+            "extra_split_2213.txt": [
+                # Rakit lewat join/concat (issue #2213): baris 1-4
+                # (pemicu issue), 5 (dua elemen pendek, 5+10=15),
+                # 6 (concat berantai 5+10), 7 (concat argumen
+                # tak-dikenal, fail-closed #2123), 8 (elemen
+                # variabel dikenal 15), 9 (pemisah bernama ""),
+                # 10 (bentuk ulang `.repeat(15)` sebagai elemen)
+                # wajib menembak secret_split_literal; baris 11
+                # (lanjutan pendek), 12 (pemisah ", "), 13 (tanpa
+                # argumen), 14 (penerima variabel), 15 (prefix
+                # tak-kosong), 16 (lambda trailing), 17 (split,
+                # bukan pabrik koleksi), 18 (concat pendek), 19
+                # (indeks penerima, bukan literal array), dan 20
+                # (komentar) wajib bersih.
+                'a = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString("")',
+                'b = ["ghp_", "AAAAAAAAAAAAAAA"].join("")',
+                'c = "ghp_".concat("AAAAAAAAAAAAAAA")',
+                'd = ["sk-proj-", "AAAAAAAAAAAAAAAAAAAA"].join("")',
+                'e = listOf("ghp_", "AAAAA", "AAAAAAAAAA").joinToString("")',
+                'f = "ghp_".concat("AAAAA").concat("AAAAAAAAAA")',
+                'g = "ghp_".concat(getSuffix())',
+                's = "AAAAAAAAAAAAAAA"; h = listOf("ghp_", s).joinToString("")',
+                'i = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString(separator = "")',
+                'j = listOf("ghp_", "A".repeat(15)).joinToString("")',
+                'k = listOf("ghp_", "abc").joinToString("")',
+                'l = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString(", ")',
+                'm = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString()',
+                'n = parts.joinToString("")',
+                'o = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString("", prefix = "x")',
+                'p = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString("") { it.uppercase() }',
+                'q = x.split("ghp_", "AAAAAAAAAAAA").join("")',
+                'r = "ghp_".concat("abc")',
+                't = arr[0].join("")',
+                '// u = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString("")',
+            ],
+            "extra_split_2213.kt": [
+                # Bentuk yang sama di Kotlin (issue #2213):
+                # baris 1-10 wajib menembak secret_split_literal;
+                # baris 11-20 wajib bersih.
+                'val a = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString("")',
+                'val b = arrayOf("ghp_", "AAAAAAAAAAAAAAA").joinToString("")',
+                'val c = "ghp_".concat("AAAAAAAAAAAAAAA")',
+                'val d = listOf("sk-proj-", "AAAAAAAAAAAAAAAAAAAA").joinToString("")',
+                'val e = listOf("ghp_", "AAAAA", "AAAAAAAAAA").joinToString("")',
+                'val f = "ghp_".concat("AAAAA").concat("AAAAAAAAAA")',
+                'val g = "ghp_".concat(getSuffix())',
+                'val s = "AAAAAAAAAAAAAAA"; val h = listOf("ghp_", s).joinToString("")',
+                'val i = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString(separator = "")',
+                'val j = listOf("ghp_", "A".repeat(15)).joinToString("")',
+                'val k = listOf("ghp_", "abc").joinToString("")',
+                'val l = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString(", ")',
+                'val m = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString()',
+                'val n = parts.joinToString("")',
+                'val o = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString("", prefix = "x")',
+                'val p = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString("") { it.uppercase() }',
+                'val q = x.split("ghp_", "AAAAAAAAAAAA").join("")',
+                'val r = "ghp_".concat("abc")',
+                'val t = arr[0].join("")',
+                '// val u = listOf("ghp_", "AAAAAAAAAAAAAAA").joinToString("")',
+            ],
             "extra_split_2182.txt": [
                 # Rakit dua lompatan bersufiks dikenal (issue
                 # #2182): baris 3 (pemicu issue, `c = a + "x"`
@@ -10620,6 +11002,21 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2212.kt"
     } == {2, 3, 4, 5, 6, 7}
+    # Rakit lewat join/concat (issue #2213): baris 1-10
+    # extra_split_2213.txt wajib menembak secret_split_literal;
+    # baris lain wajib bersih. Bentuk yang sama di Kotlin
+    # (extra_split_2213.kt): baris 1-10 wajib menembak; semua
+    # baris lain wajib bersih.
+    split_2213_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2213.txt"
+    } == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+    split_2213_kt_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2213.kt"
+    } == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
     # Rakit dua lompatan bersufiks dikenal (issue #2182):
     # baris 3, 4, 5, 9, 18, 24, 28, 34, 39
     # extra_split_2182.txt wajib menembak secret_split_literal;
@@ -10908,9 +11305,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57, 62, 70, 75}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not dyn_2150_hit or not dyn_2186_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not split_2212_hit or not split_2212_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not dyn_2150_hit or not dyn_2186_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
