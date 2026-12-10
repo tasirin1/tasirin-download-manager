@@ -697,6 +697,16 @@ jobs:
           trap 'pulihkan_rilis_live; exit 143' TERM
           gagal_audit() {
             echo "::error::$1"
+            # (issue #2196) Sesudah titik terbit (DITERBITKAN=true),
+            # rilis sudah lolos seluruh audit dan sudah terbit — gagal
+            # apa pun sesudah ini (mis. cek latest gagal baca) hanya
+            # boleh menggagalkan job, TIDAK BOLEH menghapus rilis atau
+            # menurunkannya jadi draft. Sebelum titik terbit perilaku
+            # lama tetap berlaku (hapus rilis segar yang belum terbit).
+            if [ "${DITERBITKAN:-false}" = "true" ]; then
+              echo "Rilis v${VER} sudah terbit - tidak dihapus/diturunkan; kegagalan ini hanya menggagalkan job."
+              exit 1
+            fi
             if [ "${BARU_DIBUAT:-false}" = "true" ]; then
               echo "Gagal - rollback: hapus rilis v${VER} buatan run ini..."
               gh release delete "v${VER}" --yes --cleanup-tag \
@@ -873,10 +883,12 @@ jobs:
             --notes "$NOTES" \
             --draft=false \
             $LATEST_ARGS || gagal_audit "Terbitkan rilis v${VER} gagal."
-          # (issue #2155) Titik ini tercapai berarti rilis sudah
+          # (issue #2155, diperkuat #2196) Titik ini tercapai berarti rilis sudah
           # terbit lewat jalur resmi — trap EXIT di atas tak boleh
           # lagi memulihkannya, dan gagal_audit sesudah ini (cek
-          # latest) tak boleh menurunkannya kembali jadi draft.
+          # latest) tak boleh menurunkannya kembali jadi draft, juga
+          # tak boleh menghapusnya: kegagalan sesudah terbit hanya
+          # menggagalkan job (exit 1) dengan pesan error.
           DITERBITKAN="true"
           # Cek latest ada di sini (dulu di blok audit): rilis yang
           # baru diterbitkan harus menjadi latest bila diminta.
