@@ -850,6 +850,63 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_tokenCampur2228DiQueryPathDanTeksDisamarkan_jinakTampil() {
+        // Issue #2228: 12 cabang terenkode warisan #2173 tertulis
+        // `\b` 1-backslash di string Kotlin biasa — di Kotlin itu
+        // escape backspace (U+0008), bukan word-boundary regex —
+        // jadi cabang itu mati dan bentuk terenkode-campuran
+        // (karakter pertama literal, sisanya terenkode `%XX`)
+        // ke-12 keluarga lolos redaksi. Perbaikan: `\\b`
+        // 2-backslash di tiap cabang. Tes ini mengunci bentuk
+        // campuran itu di ketiga permukaan — query generik, segmen
+        // path, dan teks bebas — untuk semua 12 keluarga.
+        // Token contoh dirakit runtime supaya sumber tes tak memuat
+        // literal token utuh yang memicu security_audit.
+        val dopCampur = "dop%5Fv1%5F" + "%61".repeat(64)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val shopifyCampur = "shpat%5F" + "%62".repeat(32)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val squareCampur = "sq0atp%2D" + "%63".repeat(22)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val huggingFaceCampur = "hf%5F" + "%64".repeat(34)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val groqCampur = "gsk%5F" + "%65".repeat(52)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val sendGridCampur = "SG%2E" + "%66".repeat(22) + "%2E" + "%67".repeat(43)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val xaiCampur = "xai%2D" + "%68".repeat(48)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val perplexityCampur = "pplx%2D" + "%69".repeat(48)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val googleOauthCampur = "ya29%2E" + "%6A".repeat(40)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val googleSecretCampur = "GOCSPX%2D" + "%6B".repeat(28)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val googleRefreshCampur = "1%2F%2F" + "%6C".repeat(40)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val jwtCampur = "eyJ" + "%6D".repeat(10) + "%2E" + "%6E".repeat(10) + "%2E" + "%6F".repeat(10)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val tokens = listOf(
+            dopCampur, shopifyCampur, squareCampur, huggingFaceCampur,
+            groqCampur, sendGridCampur, xaiCampur, perplexityCampur,
+            googleOauthCampur, googleSecretCampur, googleRefreshCampur,
+            jwtCampur
+        )
+        assertEquals(12, tokens.size)
+        for (token in tokens) {
+            assertEquals(
+                "?q=<redacted>",
+                ServerSecurity.redactQueryForLog("?q=$token")
+            )
+            assertEquals(
+                "https://host/files/<redacted>/f.mp4",
+                ServerSecurity.redactUrlForLog("https://host/files/$token/f.mp4")
+            )
+            assertEquals(
+                "ERROR token lepas <redacted> di pesan",
+                ServerSecurity.redactLogTextForExport("ERROR token lepas $token di pesan")
+            )
+        }
+        // Bentuk campuran pendek bukan token: tetap tampil.
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=dop%5Fv1%5Fabc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=dop%5Fv1%5Fabc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=hf%5Fabc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=hf%5Fabc")
+        )
+    }
+
+    @Test
     fun redactUrl_matrixParam2207Disamarkan_jinakTampil() {
         // Issue #2207: bentuk `;nama=nilai` (matrix param di path,
         // pemisah `;` di query) lolos karena redactUrlForLog tak
