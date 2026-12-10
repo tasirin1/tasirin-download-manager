@@ -398,15 +398,53 @@ RULES = [
         # mempertahankan `$nama` sebagai kode, tetapi atom kutip
         # pada pola rentang menelan isi string utuh — termasuk
         # `$id` di dalamnya — sehingga interpolasi yang baru
-        # muncul di baris lanjutan panggilan terbungkus tetap
-        # lolos (residu yang sama berlaku untuk `${}` sejak dulu;
-        # bentuk satu baris ditangkap lintasan per baris).
-        # Residu yang diakui: `\\$id` (backslash ganda lalu
-        # interpolasi) ikut ditekan penjaga (1) karena lookbehind
-        # hanya melihat satu `\` — bentuk ini praktis tak muncul
-        # di string SQL; dan `$var` di dalam komentar baris yang
-        # sama sesudah panggilan ikut tertuduh seperti halnya
-        # `${` dan `+` (kelas FP yang sama, sudah ada).
+        # muncul di baris lanjutan panggilan terbungkus tak
+        # terlihat lintasan ini (kelas yang sama berlaku untuk
+        # `${}` sejak dulu; bentuk satu baris ditangkap lintasan
+        # per baris). Regex tak bisa membedakan isi string dari
+        # pemicu di luarnya, jadi bentuk itu DITUTUP lintasan
+        # khusus di scan_text (_temuan_sql_interpolasi_terbungkus,
+        # issue #2120): tiap panggilan sink dipindai sadar-string
+        # sampai kurung penutupnya dan interpolasi `$var`/`${...}`
+        # yang hidup di dalam literal string argumennya menembak
+        # — termasuk di string mentah `"""..."""` dan di argumen
+        # panggilan bersarang. Penjaga yang sama dengan regex
+        # dipertahankan: `\$id` (dolar escape) dan `$5` (dolar
+        # diikuti angka) tetap bersih, begitu pula string
+        # berparameter `?` dan string tanpa interpolasi; paritas
+        # backslash membuat `\\$id` (backslash escape +
+        # interpolasi) ikut tertangkap di lintasan itu, berbeda
+        # dengan regex sebaris yang menekannya.
+        # Residu yang diakui: `\$id` di dalam string mentah
+        # `"""..."""` tetap ditekan seperti regex (di string
+        # mentah Kotlin `\$` sebenarnya tetap interpolasi, tapi
+        # bentuk ini praktis tak muncul); panggilan sink tanpa
+        # kurung penutup dalam 2000 karakter tak dinilai (kode tak
+        # lengkap); dan `$var` di dalam komentar baris yang sama
+        # sesudah panggilan ikut tertuduh seperti halnya `${` dan
+        # `+` (kelas FP yang sama, sudah ada).
+        # (Residu lama `\\$id` — backslash ganda lalu interpolasi —
+        # yang ditekan penjaga (1) karena lookbehind hanya melihat
+        # satu `\` DITUTUP lintasan khusus #2120 di atas: di sana
+        # pasangan escape dilewati utuh sehingga interpolasi
+        # sesudahnya tetap tertangkap, sebaris maupun terbungkus.)
+        # Interpolasi rujukan konstanta (issue #2120): tanpa
+        # penjaga ini lintasan baru menuduh tiga situs hidup —
+        # `resolver.query(` terbungkus di HttpControlServer.kt,
+        # ZipCreator.kt, dan MediaLibrary.kt yang menginterpolasi
+        # `${MediaStore.MediaColumns.<KOLOM>} = ?` / `... DESC`
+        # (nama kolom framework — konstanta, bukan input luar).
+        # Interpolasi yang isinya hanya rantai pengenal berujung
+        # segmen SCREAMING_CASE (`$KONSTANTA`,
+        # `$Obj.KONSTANTA`, `${MediaStore.MediaColumns.X}`)
+        # dibebaskan di KEDUA lintasan — lintasan terbungkus lewat
+        # _akhir_interpolasi_konstan_sql, lintasan per baris lewat
+        # cocok-ulang atas salinan yang interpolasi konstantanya
+        # diblanko — supaya sebaris dan terbungkus berperilaku
+        # sama. Rujukan konstan diasumsikan konstanta (konvensi
+        # penamaan Kotlin/Java); `var` bernama SCREAMING_CASE
+        # yang memegang input luar akan lolos — bentuk itu tak ada
+        # di repo dan melanggar konvensi.
         r"(?:\b(?:rawQuery|execSQL)|(?<!fun )\b(?:query|delete|update))\s*\([^;\n]*(?:\+\s*[^\"'\s=+]|\$\{|(?<!\\)\$[A-Za-z_][A-Za-z0-9_]*)",
         frozenset({"kotlin", "java"}),
         multiline=True,
@@ -2706,6 +2744,348 @@ def _temuan_split_literal(
     return temuan
 
 
+# Interpolasi SQL di baris lanjutan (issue #2120, residu #2094):
+# atom kutip pola rentang menelan isi string utuh, jadi lintasan
+# multi-baris buta terhadap `$var`/`${...}` yang baru muncul di
+# baris lanjutan panggilan sink yang terbungkus formatter — regex
+# tak bisa membedakan isi string dari pemicu di luarnya. Lintasan
+# khusus di bawah memindai tiap panggilan sink sadar-string (bukan
+# lewat regex): kurung dibuka, lalu isi argumen dibaca sampai
+# kurung penutup yang seimbang — literal string (`"..."` maupun
+# mentah `"""..."""`) diperiksa isinya, komentar dan literal char
+# dilewati, dan interpolasi `$var`/`${...}` yang hidup di dalam
+# string argumen menembak. Penjaga yang sama dengan regex aturan
+# dipertahankan: `\$id` (dolar escape — pasangan escape dilewati
+# utuh, dan paritas backslash di string mentah) dan `$5` (dolar
+# diikuti angka) tetap bersih; string berparameter `?` dan string
+# tanpa interpolasi tetap bersih. Paritas backslash membuat
+# `\\$id` (backslash escape + interpolasi) ikut tertangkap di
+# sini, berbeda dengan regex sebaris yang menekannya (residu lama
+# #2094 yang ikut tertutup). Cakupan satu panggilan penuh, sama
+# seperti regex: interpolasi di argumen mana pun di dalam
+# panggilan sink ikut tertuduh.
+_SQL_SINK_AWAL_RE = re.compile(
+    r"(?:\b(?:rawQuery|execSQL)|(?<!fun )\b(?:query|delete|update))\s*\("
+)
+# Batas jangkauan lintasan (karakter dari kurung buka panggilan):
+# panggilan sink yang dibungkus formatter tetap pendek; tanpa
+# batas, panggilan tanpa penutup (kode tak lengkap) memindai
+# sisa berkas.
+_SQL_PANGGILAN_BATAS = 2000
+
+
+def _akhir_literal_char_sql(teks: str, i: int) -> int | None:
+    """Indeks sesudah literal char sah yang dibuka di [i], atau None.
+
+    Cerminan char_literal_end di blank_literals: bentuk sah
+    maksimal 8 karakter (`'\\uXXXX'`); apostrof liar di luar
+    literal dibiarkan sebagai karakter biasa (None).
+    """
+    n = len(teks)
+    j = i + 1
+    if j >= n:
+        return None
+    if teks[j] == "\\":
+        if j + 1 < n and teks[j + 1] == "u":
+            if j + 6 < n and teks[j + 6] == "'":
+                return j + 7
+            return None
+        if j + 2 < n and teks[j + 2] == "'":
+            return j + 3
+        return None
+    if teks[j] in "'\n":
+        return None
+    if j + 1 < n and teks[j + 1] == "'":
+        return j + 2
+    return None
+
+
+def _lewat_template_sql(teks: str, i: int) -> int:
+    """Lewati ekspresi template `${...}` mulai tepat sesudah `${`.
+
+    Kembalikan indeks sesudah `}` penyeimbangnya (atau len(teks)
+    bila tak berpasangan). Literal string dan komentar di dalam
+    ekspresi ikut dilewati dengan sadar — `}` di dalam string
+    atau komentar tak boleh menutup template lebih awal
+    (jebakan yang sama dengan #329 di blank_literals).
+    """
+    n = len(teks)
+    kedalaman = 1
+    while i < n and kedalaman:
+        if teks.startswith("//", i):
+            j = teks.find("\n", i)
+            i = n if j < 0 else j
+        elif teks.startswith("/*", i):
+            dalam = 1
+            j = i + 2
+            while j < n and dalam:
+                if teks.startswith("/*", j):
+                    dalam += 1
+                    j += 2
+                elif teks.startswith("*/", j):
+                    dalam -= 1
+                    j += 2
+                else:
+                    j += 1
+            i = j
+        elif teks[i] == '"':
+            akhir, _kena = _interpolasi_dalam_string_sql(teks, i)
+            i = akhir if akhir > i else i + 1
+        elif teks[i] == "'":
+            akhir = _akhir_literal_char_sql(teks, i)
+            i = akhir if akhir is not None else i + 1
+        elif teks[i] == "{":
+            kedalaman += 1
+            i += 1
+        elif teks[i] == "}":
+            kedalaman -= 1
+            i += 1
+        else:
+            i += 1
+    return i
+
+
+def _akhir_interpolasi_konstan_sql(teks: str, i: int) -> int | None:
+    """Indeks sesudah interpolasi KONSTAN yang dibuka `$` di [i],
+    atau None bila bukan interpolasi konstan.
+
+    Interpolasi konstan = rujukan yang nilainya diketahui statis
+    berupa nama konstanta: `$KONSTANTA`, `$Obj.KONSTANTA`, atau
+    `${...}` yang isinya hanya rantai pengenal berujung segmen
+    SCREAMING_CASE (`${MediaStore.MediaColumns.RELATIVE_PATH}`,
+    `${Build.VERSION.SDK_INT}` — konstanta framework; nilainya
+    tak bisa membawa input luar). Segmen akhir berhuruf kecil
+    (`$id`, `${id}`, `$user.name`, `${foo()}`) BUKAN konstan.
+    Dipakai membebaskan interpolasi konstanta di lintasan
+    terbungkus dan di lintasan per baris (lewat
+    _tanpa_interpolasi_konstan_sql di bawah).
+    """
+    n = len(teks)
+    if i + 1 >= n:
+        return None
+    if teks[i + 1] == "{":
+        tutup = teks.find("}", i + 2)
+        if tutup < 0:
+            return None
+        isi = teks[i + 2 : tutup].strip()
+        bagian = isi.split(".")
+        if not bagian or any(
+            not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", segmen)
+            for segmen in bagian
+        ):
+            return None
+        akhir = bagian[-1]
+        if re.fullmatch(r"[A-Z_][A-Z0-9_]*", akhir) and any(
+            huruf.isupper() for huruf in akhir
+        ):
+            return tutup + 1
+        return None
+    j = i + 1
+    if not (teks[j].isalpha() or teks[j] == "_"):
+        return None
+    while j < n and (teks[j].isalnum() or teks[j] == "_"):
+        j += 1
+    while j + 1 < n and teks[j] == "." and (
+        teks[j + 1].isalpha() or teks[j + 1] == "_"
+    ):
+        j += 1
+        while j < n and (teks[j].isalnum() or teks[j] == "_"):
+            j += 1
+    segmen_akhir = teks[i + 1 : j].split(".")[-1]
+    if re.fullmatch(r"[A-Z_][A-Z0-9_]*", segmen_akhir) and any(
+        huruf.isupper() for huruf in segmen_akhir
+    ):
+        return j
+    return None
+
+
+def _tanpa_interpolasi_konstan_sql(fragmen: str) -> str:
+    """Salinan [fragmen] dengan tiap interpolasi konstan diganti
+    spasi (panjang dipertahankan). Dipakai lintasan per baris di
+    scan_text: pola aturan dicocokkan ulang atas salinan ini —
+    bila masih cocok, temuan ditopang pemicu bukan-konstan dan
+    tetap sah; bila tak lagi cocok, temuan itu hanya ditopang
+    interpolasi konstanta dan dilepas.
+    """
+    keluar = list(fragmen)
+    i = 0
+    while i < len(fragmen):
+        if fragmen[i] == "$":
+            akhir = _akhir_interpolasi_konstan_sql(fragmen, i)
+            if akhir is not None:
+                for k in range(i, akhir):
+                    keluar[k] = " "
+                i = akhir
+                continue
+        i += 1
+    return "".join(keluar)
+
+
+def _interpolasi_dalam_string_sql(teks: str, i: int) -> tuple[int, bool]:
+    """Pindai literal string yang dibuka di [i] (kutip-ganda biasa
+    atau string mentah tiga-kutip).
+
+    Kembalikan (akhir, kena) — [akhir] indeks sesudah penutup
+    (atau len(teks) bila tak berpasangan / string biasa yang
+    kehabisan baris), [kena] True bila ada interpolasi `$var`/
+    `${...}` yang hidup di dalamnya. Pasangan escape di string
+    biasa dilewati utuh (`\\` lalu `$` sesudahnya tetap hidup —
+    itu backslash escape + interpolasi; `\\$` justru dolar
+    literal karena `$`-nya tertelan pasangan escape). Di string
+    mentah tak ada pasangan escape, jadi paritas backslash tepat
+    sebelum `$` yang memutuskan: ganjil = dolar literal,
+    genap = interpolasi hidup. `$` diikuti angka atau karakter
+    lain bukan pengenal bukan interpolasi.
+    """
+    n = len(teks)
+    mentah = teks.startswith('"""', i)
+    j = i + 3 if mentah else i + 1
+    kena = False
+    while j < n:
+        ch = teks[j]
+        if mentah:
+            if teks.startswith('"""', j):
+                return j + 3, kena
+        else:
+            if ch == '"':
+                return j + 1, kena
+            if ch == "\n":
+                return j, kena
+            if ch == "\\":
+                j += 2
+                continue
+        if ch == "$" and j + 1 < n:
+            akhir_konstan = _akhir_interpolasi_konstan_sql(teks, j)
+            if akhir_konstan is not None:
+                # Rujukan konstanta (issue #2120): nama kolom
+                # framework dan sejenisnya — nilainya tak bisa
+                # membawa input luar, jadi bukan interpolasi yang
+                # dituduh; lewati utuh tanpa menandai kena.
+                j = akhir_konstan
+                continue
+            berikut = teks[j + 1]
+            if berikut == "{" or berikut.isalpha() or berikut == "_":
+                k = j - 1
+                cacah = 0
+                while k > i and teks[k] == "\\":
+                    cacah += 1
+                    k -= 1
+                if cacah % 2 == 0:
+                    kena = True
+                    if berikut == "{":
+                        j = _lewat_template_sql(teks, j + 2)
+                        continue
+                if berikut == "{":
+                    j += 1
+                    continue
+                j += 1
+                while j < n and (teks[j].isalnum() or teks[j] == "_"):
+                    j += 1
+                continue
+        j += 1
+    return n, kena
+
+
+def _interpolasi_dalam_panggilan_sql(teks: str, awal_kurung: int) -> bool:
+    """True bila argumen panggilan yang dibuka di [awal_kurung]
+    memuat interpolasi `$var`/`${...}` yang hidup di dalam literal
+    string. Kurung dihitung seimbang (panggilan bersarang ikut
+    dilewati); `;` di kedalaman panggilan sendiri — di luar badan
+    lambda — mengakhiri pernyataan; komentar dan literal char
+    dilewati. False bila kurung penutup tak tercapai dalam
+    _SQL_PANGGILAN_BATAS karakter (kode tak lengkap).
+    """
+    n = len(teks)
+    batas = min(n, awal_kurung + _SQL_PANGGILAN_BATAS)
+    kedalaman_kurung = 1
+    kedalaman_kurawal = 0
+    i = awal_kurung + 1
+    while i < batas:
+        ch = teks[i]
+        if ch == "(":
+            kedalaman_kurung += 1
+            i += 1
+        elif ch == ")":
+            kedalaman_kurung -= 1
+            if kedalaman_kurung == 0:
+                return False
+            i += 1
+        elif ch == "{":
+            kedalaman_kurawal += 1
+            i += 1
+        elif ch == "}":
+            if kedalaman_kurawal:
+                kedalaman_kurawal -= 1
+            i += 1
+        elif ch == ";" and kedalaman_kurung == 1 and kedalaman_kurawal == 0:
+            return False
+        elif teks.startswith("//", i):
+            j = teks.find("\n", i)
+            i = batas if j < 0 else j
+        elif teks.startswith("/*", i):
+            dalam = 1
+            j = i + 2
+            while j < batas and dalam:
+                if teks.startswith("/*", j):
+                    dalam += 1
+                    j += 2
+                elif teks.startswith("*/", j):
+                    dalam -= 1
+                    j += 2
+                else:
+                    j += 1
+            i = j
+        elif ch == '"':
+            akhir, kena = _interpolasi_dalam_string_sql(teks, i)
+            if kena:
+                return True
+            i = akhir if akhir > i else i + 1
+        elif ch == "'":
+            akhir = _akhir_literal_char_sql(teks, i)
+            i = akhir if akhir is not None else i + 1
+        else:
+            i += 1
+    return False
+
+
+def _temuan_sql_interpolasi_terbungkus(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_utuh: str,
+    teks_terblanko: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+) -> list[dict[str, object]]:
+    """Temuan sql_injection_sink atas interpolasi di baris lanjutan
+    panggilan sink yang terbungkus (issue #2120, residu #2094).
+
+    Tiap awalan sink (rawQuery/execSQL/query/delete/update, dengan
+    pengecualian deklarasi `fun query(`/`fun delete/`/`fun update/`
+    yang sama dengan regex aturan) dinilai argumennya lewat
+    _interpolasi_dalam_panggilan_sql atas teks asli — isi
+    string-lah yang dinilai. Awal panggilan wajib di kode (bukan
+    di dalam string/komentar — dicek lewat teks_terblanko seperti
+    lintasan ProcessBuilder). Dedupe lewat `seen` membuat bentuk
+    sebaris (sudah tertangkap lintasan per baris di baris yang
+    sama) tidak ganda; suppression mengikuti lintasan lain lewat
+    _tambah_temuan_di_offset (temuan dipetakan ke baris awal
+    panggilan).
+    """
+    temuan: list[dict[str, object]] = []
+    for cocok in _SQL_SINK_AWAL_RE.finditer(teks_utuh):
+        awal = cocok.start()
+        if teks_terblanko[awal] == " " and teks_utuh[awal] != " ":
+            continue
+        if not _interpolasi_dalam_panggilan_sql(teks_utuh, cocok.end() - 1):
+            continue
+        _tambah_temuan_di_offset(
+            relative_path, relative_posix, lines, teks_utuh,
+            rule, seen, temuan, awal,
+        )
+    return temuan
+
+
 def _blanko_literal_python(teks: str) -> str:
     """Salinan [teks] dengan isi literal string Python dan komentar `#`
     diblanko jadi spasi (issue #2025, residu #1996; issue #2048).
@@ -3074,6 +3454,24 @@ def scan_text(
             match = pattern.search(line)
             if not match:
                 continue
+            # Interpolasi konstanta di sink SQL (issue #2120):
+            # `r.query(uri, null, "${MediaStore.MediaColumns.X}
+            # = ?", ...)` sebaris dulu menembak lewat cabang `${`
+            # padahal yang diinterpolasi hanya nama kolom framework
+            # (konstanta, bukan input) — bentuk hidup yang sama
+            # dengan ketiga situs terbungkus di app code. Temuan
+            # yang HANYA ditopang interpolasi konstanta dilepas di
+            # sini: pola dicocokkan ulang atas salinan baris yang
+            # interpolasi konstantanya diblanko — bila masih
+            # cocok, temuan ditopang pemicu bukan-konstan dan tetap
+            # sah. Blanko harus atas SELURUH baris, bukan atas
+            # grup cocok: grup itu terpotong tepat di pemicu
+            # (`${` saja / `$MediaStore` saja) sehingga penilai
+            # konstanta tak melihat rantai lengkapnya.
+            if rule.rule_id == "sql_injection_sink" and pattern.search(
+                _tanpa_interpolasi_konstan_sql(line)
+            ) is None:
+                continue
             if rule.skip_in_strings and _in_string(line, match.start()):
                 continue
             # Sisa residu #1996 (issue #2048): baris yang seluruhnya
@@ -3397,6 +3795,27 @@ def scan_text(
             _temuan_split_literal(
                 relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
                 rule_split, seen,
+            )
+        )
+    # Lintasan khusus interpolasi SQL terbungkus (issue #2120,
+    # residu #2094): atom kutip pola rentang menelan isi string
+    # utuh, jadi lintasan multi-baris buta terhadap `$var`/`${...}`
+    # yang baru muncul di baris lanjutan panggilan sink yang
+    # terbungkus formatter — regex tak bisa membedakan isi string
+    # dari pemicu di luarnya. Lintasan ini menjalankan
+    # _temuan_sql_interpolasi_terbungkus atas teks asli (isi
+    # string-lah yang dinilai) untuk Kotlin/Java; dedupe lewat
+    # `seen` membuat bentuk sebaris (sudah tertangkap lintasan
+    # per baris di baris yang sama) tidak ganda.
+    rule_sql = next(
+        (rule for rule, _pattern in compiled if rule.rule_id == "sql_injection_sink"),
+        None,
+    )
+    if rule_sql is not None and language in ("kotlin", "java"):
+        findings.extend(
+            _temuan_sql_interpolasi_terbungkus(
+                relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
+                rule_sql, seen,
             )
         )
     # Lintasan sadar-impor (issue #2019): pola regex shell_true
@@ -3919,13 +4338,38 @@ def run_self_test() -> int:
             # dengan `$id`) plus `$user.name` (baris 33) dulu lolos
             # total — kini WAJIB menembak. Baris 29-30 (delete
             # terbungkus formatter dengan `$id` di baris lanjutan)
-            # WAJIB BERSIH sebagai residu yang dikunci: atom kutip
-            # pola rentang menelan isi string utuh sehingga
-            # interpolasi di baris lanjutan tak terlihat lintasan
-            # multi-baris — kelas yang sama dengan `${}` terbungkus.
-            # Baris 31-32 wajib bersih: dolar escape `\$id`
-            # (literal, bukan interpolasi) dan `$5` (dolar diikuti
-            # angka, bukan nama variabel).
+            # dulu WAJIB BERSIH sebagai residu yang dikunci, kini
+            # WAJIB MENEMBAK di baris awalnya (issue #2120):
+            # lintasan khusus _temuan_sql_interpolasi_terbungkus
+            # memindai argumen sadar-string, jadi atom kutip pola
+            # rentang tak lagi menelan interpolasi di baris
+            # lanjutan. Baris 31-32 wajib bersih: dolar escape
+            # `\$id` (literal, bukan interpolasi) dan `$5` (dolar
+            # diikuti angka, bukan nama variabel).
+            # Interpolasi terbungkus (issue #2120): skenario
+            # pemicu issue — rawQuery terbungkus dengan `$id`
+            # (baris 34-36) dan `${id}` (baris 37-39) di baris
+            # lanjutan — WAJIB menembak di baris awal panggilan.
+            # Baris 40-41 (delete terbungkus berparameter `?`),
+            # 42-44 (rawQuery terbungkus tanpa interpolasi),
+            # 45-46 (delete terbungkus dengan `\$id` escape), dan
+            # 47-48 (delete terbungkus dengan `$5`) wajib bersih.
+            # Baris 49-50 (execSQL terbungkus, string mentah
+            # tiga-kutip dengan `$id`) WAJIB menembak. Baris 51
+            # (delete sebaris dengan `\\$id` — backslash ganda
+            # lalu interpolasi) WAJIB menembak: residu lama #2094
+            # yang ditekan lookbehind regex ikut tertutup lintasan
+            # khusus ini. Rujukan konstanta (issue #2120): baris
+            # 52-53 (query terbungkus dengan
+            # `${MediaStore.MediaColumns.RELATIVE_PATH} = ?` —
+            # bentuk hidup di tiga situs app code), 54 (bentuk
+            # sebaris yang sama dengan `DATE_MODIFIED`), 55
+            # (`$LIMIT` telanjang), dan 56 (`$MediaStore...
+            # .DATE_MODIFIED` telanjang berantai) wajib bersih —
+            # yang diinterpolasi hanya nama konstanta framework.
+            # Baris 57-59 (rawQuery terbungkus dengan
+            # `${user.name}` — segmen akhir berhuruf kecil, bukan
+            # konstan) WAJIB menembak di baris awal panggilan.
             "    fun q(db: SQLiteDatabase, id: String) = db.rawQuery(\"SELECT * FROM t WHERE id=$id\", null)",
             "    fun r(db: SQLiteDatabase, id: String) = db.delete(\"t\", \"id=$id\", null)",
             "    fun s(db: SQLiteDatabase, id: String) = db.query(\"t\", null, \"id=$id\", null, null, null, null)",
@@ -3935,6 +4379,32 @@ def run_self_test() -> int:
             "    fun v(db: SQLiteDatabase, id: String) = db.delete(\"t\", \"id=\\$id\", null)",
             "    fun w(db: SQLiteDatabase) = db.delete(\"t\", \"harga=$5\", null)",
             "    fun y(db: SQLiteDatabase, user: User) = db.rawQuery(\"SELECT * FROM t WHERE u=$user.name\", null)",
+            "    fun z1(db: SQLiteDatabase, id: String) = db.rawQuery(",
+            "        \"SELECT * FROM t WHERE id=$id\",",
+            "        null)",
+            "    fun z2(db: SQLiteDatabase, id: String) = db.rawQuery(",
+            "        \"SELECT * FROM t WHERE id=${id}\",",
+            "        null)",
+            "    fun z3(db: SQLiteDatabase, id: String) = db.delete(",
+            "        \"t\", \"id=?\", arrayOf(id))",
+            "    fun z4(db: SQLiteDatabase) = db.rawQuery(",
+            "        \"SELECT * FROM t\",",
+            "        null)",
+            "    fun z5(db: SQLiteDatabase, id: String) = db.delete(",
+            "        \"t\", \"id=\\$id\", null)",
+            "    fun z6(db: SQLiteDatabase) = db.delete(",
+            "        \"t\", \"harga=$5\", null)",
+            "    fun z7(db: SQLiteDatabase, id: String) = db.execSQL(",
+            "        \"\"\"DELETE FROM t WHERE id=$id\"\"\")",
+            "    fun z8(db: SQLiteDatabase, id: String) = db.delete(\"t\", \"id=\\\\$id\", null)",
+            "    fun z9(r: ContentResolver, uri: Uri, folder: String) = r.query(",
+            "        uri, null, \"${MediaStore.MediaColumns.RELATIVE_PATH} = ?\", arrayOf(folder), null)",
+            "    fun zA(r: ContentResolver, uri: Uri) = r.query(uri, null, \"${MediaStore.MediaColumns.DATE_MODIFIED} = ?\", arrayOf(\"a\"), null)",
+            "    fun zB(db: SQLiteDatabase) = db.rawQuery(\"SELECT * FROM t LIMIT $LIMIT\", null)",
+            "    fun zC(db: SQLiteDatabase) = db.rawQuery(\"SELECT * FROM t ORDER BY $MediaStore.MediaColumns.DATE_MODIFIED\", null)",
+            "    fun zD(db: SQLiteDatabase, user: User) = db.rawQuery(",
+            "        \"SELECT * FROM t WHERE u=${user.name}\",",
+            "        null)",
             "}",
         ],
         Path("sample_strparen.kt"): [
@@ -5471,17 +5941,26 @@ def run_self_test() -> int:
     # keduanya sekaligus.
     # Interpolasi `$var` telanjang (issue #2094): baris 25-28 dan
     # 33 wajib menembak (keempat sink probe + `$user.name`);
-    # baris 29-30 (delete terbungkus, `$id` di baris lanjutan)
-    # wajib bersih sebagai residu yang dikunci — atom kutip pola
-    # rentang menelan isi string utuh; baris 31-32 wajib bersih
-    # (`\$id` escape dan `$5` angka) — asersi himpunan eksak yang
-    # sama mengunci ketiganya sekaligus.
+    # baris 29 (delete terbungkus, `$id` di baris lanjutan) yang
+    # dulu wajib bersih sebagai residu yang dikunci kini wajib
+    # menembak (issue #2120); baris 31-32 wajib bersih (`\$id`
+    # escape dan `$5` angka). Interpolasi terbungkus (issue
+    # #2120): baris 34 (`$id`), 37 (`${id}`), 49 (string mentah
+    # `$id`), dan 57 (`${user.name}` — segmen akhir berhuruf
+    # kecil, bukan konstan) wajib menembak di baris awal
+    # panggilan; baris 40 (`?` berparameter), 42 (tanpa
+    # interpolasi), 45 (`\$id` escape), 47 (`$5`), 52-53
+    # (`${MediaStore...}` terbungkus), 54 (konstan sebaris), 55
+    # (`$LIMIT` telanjang), dan 56 (rantai konstan telanjang)
+    # wajib bersih; baris 51 (`\\$id` sebaris — residu lama
+    # #2094) wajib menembak — asersi himpunan eksak yang sama
+    # mengunci ketiganya sekaligus.
     sql_query_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
-    } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 33}
+    } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57}
     if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not split_wrap_hit or not split_wrap_kt_hit:
         print(json.dumps(findings, indent=2))
         print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}")
