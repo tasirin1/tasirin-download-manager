@@ -415,6 +415,30 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - jumlah mirror dicap, 16 pertama dipertahankan (issue 2233)`() {
+        // 20 mirror sah dari blob hand-edit: hanya 16 pertama yang
+        // terbaca, sisanya dibuang — itemnya tetap terbaca utuh.
+        val mirrors = (1..20).joinToString(",") { "\"https://m$it.example/x\"" }
+        val decoded = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","mirrors":[$mirrors]}]"""
+        )
+        assertEquals(1, decoded.size)
+        assertEquals(DownloadItemCodec.MAX_MIRRORS_PER_ITEM, decoded[0].mirrors.size)
+        assertEquals(
+            (1..DownloadItemCodec.MAX_MIRRORS_PER_ITEM).map { "https://m$it.example/x" },
+            decoded[0].mirrors
+        )
+        // Tepat di plafon tetap utuh.
+        val edgeMirrors = (1..DownloadItemCodec.MAX_MIRRORS_PER_ITEM)
+            .joinToString(",") { "\"https://m$it.example/x\"" }
+        val edge = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","mirrors":[$edgeMirrors]}]"""
+        )
+        assertEquals(1, edge.size)
+        assertEquals(DownloadItemCodec.MAX_MIRRORS_PER_ITEM, edge[0].mirrors.size)
+    }
+
+    @Test
     fun `decode - etag raksasa dibuang, etag wajar dipertahankan (issue 2203)`() {
         // ETag dipangkas akan jadi validator yang tak pernah cocok —
         // jadi dibuang (dianggap tak ada ETag), bukan dipangkas.

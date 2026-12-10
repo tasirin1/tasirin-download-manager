@@ -790,10 +790,12 @@ class DownloadEngine(appContext: Context) {
         // cadangan opsional, jadi membuang yang lewat plafon URL tak
         // merusak penambahan — sejajar mirror non-http / literal
         // berbahaya yang sudah dibuang filter ini.
+        // Jumlah mirror dicap (issue #2233): filter dulu baru take —
+        // 16 mirror sah pertama dipertahankan, sisanya dibuang.
         val safeMirrors = mirrors.filter {
             it.length <= DownloadItemCodec.MAX_ADD_URL_CHARS &&
                 isHttpUrl(it) && !isBlockedLiteralHost(urlHostOf(it))
-        }
+        }.take(DownloadItemCodec.MAX_MIRRORS_PER_ITEM)
         val customName = fileName?.trim().orEmpty()
         // Nama + item dibuat dan disisipkan di DALAM monitor
         // (updateTransformed): membaca _items.value di luar kunci lalu
@@ -7703,7 +7705,11 @@ internal fun sanitizeLoadedQueue(items: List<DownloadItem>): SanitizedLoadedQueu
             dropped++
             continue
         }
+        // Jumlah mirror dicap (issue #2233, pola yang sama dengan
+        // admission): antrean lama/hand-edit yang lolos sebelum plafon
+        // dipangkas ke 16 mirror sah pertama saat dimuat.
         val safeMirrors = item.mirrors.filter { isHttpUrl(it) && !isBlockedLiteralHost(urlHostOf(it)) }
+            .take(DownloadItemCodec.MAX_MIRRORS_PER_ITEM)
         kept.add(if (safeMirrors.size == item.mirrors.size) item else item.copy(mirrors = safeMirrors))
     }
     return SanitizedLoadedQueue(kept, dropped)

@@ -22,6 +22,7 @@ import android.view.MenuItem
 import java.util.Locale
 import android.view.View
 import androidx.core.view.isVisible
+import com.tasirin.httpdownloadmanager.data.DownloadItemCodec
 import com.tasirin.httpdownloadmanager.download.AddDownloadResult
 import com.tasirin.httpdownloadmanager.download.AddRejection
 import com.tasirin.httpdownloadmanager.download.DownloadService
@@ -966,8 +967,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // mengedit URL — watcher di atas tetap mem-probe tiap editan.
         if (autoProbe) probeSocialQuality()
 
+        // Jumlah mirror dicap (issue #2233): tempelan ratusan URL ke
+        // kolom Mirrors dipangkas ke 16 pertama — produsen dialog
+        // native tanpa batas; admission + decode memangkas sisanya
+        // bila ada jalur lain yang lolos.
         fun parseMirrors(): List<String> =
             extractUrls(mirrorInput.text?.toString()?.trim().orEmpty())
+                .take(DownloadItemCodec.MAX_MIRRORS_PER_ITEM)
 
         // Penolakan admission dari dialog ini (issue #1960): dihitung
         // di sini agar submitDownload bisa memberi tahu pengguna dengan

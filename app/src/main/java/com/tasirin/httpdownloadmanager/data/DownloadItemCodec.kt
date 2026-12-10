@@ -53,6 +53,15 @@ object DownloadItemCodec {
     // biasanya < 200 char) — 512 char berarti >2x ruang kepala,
     // sementara header ETag MB-an dari server nakal/buggy tak lagi
     // tersimpan verbatim ke blob antrean.
+    // Jumlah mirror 16 (issue #2233, residu #2204): mirror adalah
+    // satu-satunya daftar tak berplafon — segmen dicap 64, failedUrls
+    // dicap 256, riwayat dicap 200. 16 = 4x lipat kebutuhan wajar
+    // (failover praktis memakai 1-3 mirror) namun worst-case per item
+    // hanya 16 x 2048 char = 32 KiB, ~30x lebih kecil dari contoh
+    // 500 mirror di issue. Kelebihan dibuang (bukan ditolak): mirror
+    // adalah cadangan opsional, jadi membuang yang lewat plafon tak
+    // merusak penambahan — sejajar mirror non-http / literal
+    // berbahaya yang sudah dibuang filter admission.
     // Admission MENOLAK (bukan memangkas): pemangkasan diam-diam
     // akan merusak permintaan (URL terpotong = resource lain, body
     // terpotong = POST gagal). Dipakai checkAddLengthLimits
@@ -62,6 +71,7 @@ object DownloadItemCodec {
     const val MAX_ADD_POST_BODY_CHARS = 65_536
     const val MAX_ADD_CHECKSUM_CHARS = 512
     const val MAX_ETAG_CHARS = 512
+    const val MAX_MIRRORS_PER_ITEM = 16
 
     // Nilai progres blob utama di luar 0..plafon pasti korup (issue
     // #1095, menyelaraskan parseItem dengan overlayProgress #1058):
@@ -301,7 +311,11 @@ object DownloadItemCodec {
                     // (issue #2169): mirror adalah cadangan opsional,
                     // jadi membuang yang lewat plafon tak merusak item
                     // — sejajar entri kosong yang dilewati di sini.
+                    // Jumlah mirror dicap (issue #2233): blob hand-edit
+                    // berisi ribuan mirror dipangkas ke 16 pertama yang
+                    // sah — sisanya dibuang, itemnya tetap terbaca.
                     if (v.isNotBlank() && v.length <= MAX_ADD_URL_CHARS) add(v)
+                    if (size >= MAX_MIRRORS_PER_ITEM) break
                 }
             }
         }.getOrDefault(emptyList())
