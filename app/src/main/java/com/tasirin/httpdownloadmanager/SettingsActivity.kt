@@ -2771,6 +2771,20 @@ class SettingsActivity : AppCompatActivity() {
                 return@launch
             }
             if (!resolved.isDir) {
+                // #2243: tautan putus tak pernah soal izin (pola #2210
+                // di jalur Simpan: planFolderSaveFeedback) — tawar
+                // "All files access" di sini sia-sia dan menyesatkan,
+                // karena izin apa pun takkan memperbaiki tautan yang
+                // targetnya tak ada. Jatuh ke dialog diagnostik seperti
+                // folder tak-terlihat di bawah, bukan tawaran izin.
+                // Dicek SEBELUM needsAllFilesAccess: isDir false untuk
+                // tautan putus (isDirectory mengikuti tautan) sementara
+                // admission bisa lolos karena canonicalPath tautan
+                // putus mengembalikan path tautan itu sendiri.
+                if (ServerSecurity.isDanglingSymlinkPath(resolved.path)) {
+                    showPickedFolderDiag(treeId ?: "unknown", resolved.path)
+                    return@launch
+                }
                 // #1849: pemilih sistem membuktikan foldernya ada (dan
                 // admission lolos), jadi isDirectory yang gagal di
                 // Android 11+ hampir pasti soal visibilitas: path volume

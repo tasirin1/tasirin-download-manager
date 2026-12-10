@@ -70,6 +70,26 @@ class PickedFolderDiagTest {
     }
 
     @Test
+    fun `tautan putus di pemilih jatuh ke dialog diagnostik, bukan tawaran izin (issue #2243)`() {
+        // Jalur Simpan sudah benar sejak #2210 (tautan putus "tak
+        // pernah soal izin"); cabang pemilih ini yang tertinggal —
+        // penjaga isDanglingSymlinkPath wajib duduk SEBELUM tawaran
+        // izin, dan jalurnya ke dialog diagnostik, bukan ke offer.
+        // Panggilan tawaran izin multi-baris (argumen di baris
+        // sendiri sejak #1849), jadi dicocokkan per bagian, bukan
+        // satu baris utuh.
+        val body = functionBody(settingsSource(), "private fun onExtraFolderPicked")
+        val dangling = body.indexOf("ServerSecurity.isDanglingSymlinkPath(resolved.path)")
+        assertTrue(dangling >= 0)
+        val offer = body.indexOf("offerSystemAllFilesAccess(", dangling)
+        assertTrue(offer > dangling)
+        val offerArg = body.indexOf("R.string.storage_pick_needs_all_files", offer)
+        assertTrue(offerArg in offer..offer + 120)
+        val diag = body.indexOf("showPickedFolderDiag(", dangling)
+        assertTrue(diag >= 0 && diag < offer)
+    }
+
+    @Test
     fun `dialog diagnostik menampilkan tree ID dan path hasil konversi`() {
         val body = functionBody(settingsSource(), "private fun showPickedFolderDiag")
         assertTrue(body.contains("R.string.storage_pick_diag_title"))
