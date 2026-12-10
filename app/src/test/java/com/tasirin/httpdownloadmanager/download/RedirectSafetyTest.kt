@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.download
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -522,6 +523,85 @@ class RedirectSafetyTest {
         } catch (e: IOException) {
             // diharapkan
         }
+    }
+
+    @Test
+    fun `pinnedTarget memakai alamat terusan tanpa resolve ulang (issue 2236)`() {
+        // Alamat terusan sudah hasil resolve+vonis pemanggil: pinnedTarget
+        // wajib memakainya apa adanya. Alamat TEST-NET 203.0.113.7 tak
+        // pernah jadi jawaban DNS example.com — bila kode me-resolve
+        // ulang, target memakai IP asli example.com dan tes ini gagal;
+        // tanpa jaringan pun resolve ulang melempar, bukan lolos.
+        val terusan = listOf(
+            java.net.InetAddress.getByAddress(
+                byteArrayOf(203.toByte(), 0.toByte(), 113.toByte(), 7.toByte())
+            )
+        )
+        val target = pinnedTarget(URL("http://example.com:8080/x"), terusan)
+        assertEquals("http://203.0.113.7:8080/x", target?.url)
+        assertEquals("example.com", target?.originalHost)
+        assertEquals("example.com:8080", target?.hostHeader)
+        // Alamat terusan kosong = DNS tanpa jawaban: tolak fail-closed,
+        // bukan crash NoSuchElementException di first().
+        try {
+            pinnedTarget(URL("http://example.com/x"), emptyList())
+            fail("daftar alamat terusan kosong harus ditolak")
+        } catch (e: IOException) {
+            // diharapkan
+        }
+    }
+
+    @Test
+    fun `loopbackVerdictWithAddresses membawa alamat yang sudah divonis (issue 2236)`() {
+        // Literal dilewati tanpa resolve: vonis OK + alamat null.
+        val literal = loopbackVerdictWithAddresses("127.0.0.1")
+        assertEquals(LoopbackVerdict.OK, literal.verdict)
+        assertNull(literal.addresses)
+        // Loopback hostname: vonis LOOPBACK + alamat null (tak ada
+        // alamat yang boleh diteruskan ke konek).
+        val loopback = loopbackVerdictWithAddresses("localhost")
+        assertEquals(LoopbackVerdict.LOOPBACK, loopback.verdict)
+        assertNull(loopback.addresses)
+        // Nama tak-ter-resolve: vonis DNS_FAILED + alamat null.
+        val unresolvable = ("a".repeat(63) + ".").repeat(4) + "invalid"
+        val dnsGagal = loopbackVerdictWithAddresses(unresolvable)
+        assertEquals(LoopbackVerdict.DNS_FAILED, dnsGagal.verdict)
+        assertNull(dnsGagal.addresses)
+        // Delegasi lama tetap sejalan dengan varian baru.
+        assertEquals(LoopbackVerdict.OK, loopbackVerdict("127.0.0.1"))
+        assertEquals(LoopbackVerdict.LOOPBACK, loopbackVerdict("localhost"))
+    }
+
+    @Test
+    fun `wiring 2236 - hop engine dan openTlsConn meneruskan alamat hasil vonis`() {
+        // Perilaku pinnedTarget di atas membuktikan alamat terusan
+        // dipakai tanpa resolve — tetapi hop engine dan openTlsConn
+        // ekstraktor harus benar-benar MENERUSKANNYA (bukan memvonis
+        // lalu membuang hasilnya seperti sebelum #2236). Dua situs
+        // konek itu butuh jaringan sehingga tak bisa dieksekusi di
+        // unit test JVM — yang dijaga adalah posisi dan bentuk
+        // pemakaiannya di sumber, mengikuti preseden
+        // PartialRenameNoFollowTest. String yang dicek adalah bentuk
+        // kode (dengan argumen), bukan sebutan di komentar.
+        val engine = source(
+            "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        )
+        assertTrue(engine.contains("openConn(current, hopAddrs)"))
+        assertTrue(engine.contains("loopbackVerdictWithAddresses(urlHostOf(current))"))
+        val extractor = source(
+            "src/main/java/com/tasirin/httpdownloadmanager/util/SocialMediaExtractor.kt"
+        )
+        assertTrue(extractor.contains("pinnedAddrs = tlsAddrs"))
+        assertTrue(extractor.contains("loopbackVerdictWithAddresses(host)"))
+    }
+
+    private fun source(rel: String): String {
+        val found = SourceLocator.findSource(rel)
+        assertTrue(
+            "$rel tidak ditemukan (user.dir=" + System.getProperty("user.dir") + ")",
+            found != null
+        )
+        return found!!.readText()
     }
 
     @Test

@@ -228,11 +228,18 @@ class DownloadEngine(appContext: Context) {
      *  [openPinnedConnection] me-resolve SEKALI, memvonis hasilnya, lalu
      *  membuka koneksi ke alamat yang sudah divonis itu, jadi jawaban DNS
      *  tak bisa berganti antara cek dan konek (TOCTOU DNS-rebinding).
+     *  Bila pemanggil sudah memvonis lewat [loopbackVerdictWithAddresses]
+     *  (issue #2236), alamat hasil vonis itu diteruskan lewat [pinnedAddrs]
+     *  supaya host yang sama tak di-resolve kedua kalinya — alamat
+     *  terusan sudah lolos vonis yang sama, jadi vonisnya tak melemah.
      *  Pemanggil tetap memakai URL hostname (Referer/origin/kredensial
      *  dinilai dari nama itu); penulisan ulang ke literal hanya terjadi
      *  di dalam koneksi ini. */
-    private fun openConn(url: String): HttpURLConnection {
-        return openPinnedConnection(url) { conn ->
+    private fun openConn(
+        url: String,
+        pinnedAddrs: List<java.net.InetAddress>? = null
+    ): HttpURLConnection {
+        return openPinnedConnection(url, pinnedAddrs = pinnedAddrs) { conn ->
             if (conn is HttpsURLConnection) TlsCompat.apply(conn, context)
         }
     }
@@ -1401,14 +1408,23 @@ class DownloadEngine(appContext: Context) {
             // tetap FAILED terminal. Pesan gabungan lama ("... loopback
             // or DNS failed ...") tak bisa diklasifikasi benar di
             // handleFailure.
-            when (loopbackVerdict(urlHostOf(current))) {
+            // Resolve SEKALI per hop (issue #2236): vonis di bawah sudah
+            // me-resolve + memvonis host ini — alamat hasilnya diteruskan
+            // ke openConn supaya openPinnedConnection tak me-resolve host
+            // yang sama kedua kalinya (biaya #2170 digandakan: sampai
+            // ~2x timeout DNS per hop). Alamat terusan sudah lolos vonis
+            // yang sama, jadi vonis fail-closed-nya tak melemah; literal
+            // mengembalikan null (tak perlu pinning) dan vonis gagal
+            // sudah dilempar di bawah sebelum konek.
+            val (hopVerdict, hopAddrs) = loopbackVerdictWithAddresses(urlHostOf(current))
+            when (hopVerdict) {
                 LoopbackVerdict.DNS_FAILED ->
                     throw IOException("DNS failed for host — refusing to connect")
                 LoopbackVerdict.LOOPBACK ->
                     throw IOException("Host resolves to loopback — refusing to connect")
                 LoopbackVerdict.OK -> {}
             }
-            val conn = openConn(current)
+            val conn = openConn(current, hopAddrs)
             conn.instanceFollowRedirects = false
             conn.requestMethod = effectiveMethod
             conn.connectTimeout = if (effectiveMethod == "HEAD") 8_000 else connectTimeoutMs
@@ -7993,28 +8009,56 @@ internal fun resolvePinnedAddresses(host: String): List<java.net.InetAddress>? {
  *  divonis PAUSED. */
 internal enum class LoopbackVerdict { OK, DNS_FAILED, LOOPBACK }
 
-/** Vonis resolve host (issue #2201): memanggil
- *  [resolvePinnedAddresses] lalu membedakan penyebab IOException-nya
- *  lewat pesan sintetis #2170 — satu-satunya tempat penyebab itu
- *  masih diketahui. IOException berpesan non-DNS (vonis loopback /
- *  link-local) jatuh ke LOOPBACK. Murni agar bisa di-unit-test
- *  (kecuali resolve-nya sendiri). */
-internal fun loopbackVerdict(host: String): LoopbackVerdict {
+/** Hasil [loopbackVerdictWithAddresses] (issue #2236): vonis + alamat
+ *  hasil resolve yang sudah lolos vonis itu. [addresses] null bila
+ *  host dilewati tanpa resolve (literal IP/kosong/sampah — lihat
+ *  [resolvableHostName]) atau bila vonis bukan OK; non-null berarti
+ *  tak-kosong (resolvePinnedAddresses melempar bila jawabannya kosong). */
+internal data class VerdictWithAddresses(
+    val verdict: LoopbackVerdict,
+    val addresses: List<java.net.InetAddress>?
+)
+
+/** Vonis resolve host BESERTA alamat hasilnya (issue #2201 + #2236):
+ *  memanggil [resolvePinnedAddresses] lalu membedakan penyebab
+ *  IOException-nya lewat pesan sintetis #2170 — satu-satunya tempat
+ *  penyebab itu masih diketahui. IOException berpesan non-DNS (vonis
+ *  loopback / link-local) jatuh ke LOOPBACK. Alamat kembalian HANYA
+ *  ada bila vonis OK — alamat itu sudah lolos vonis yang sama, jadi
+ *  pemanggil WAJIB memakainya untuk konek (diteruskan ke
+ *  [pinnedTarget]/[openPinnedConnection]) dan TAK BOLEH me-resolve
+ *  ulang host yang sama: resolve kedua adalah biaya #2236 (sampai
+ *  2x timeout DNS per hop) sekaligus TOCTOU yang ditutup #2001.
+ *  Murni agar bisa di-unit-test (kecuali resolve-nya sendiri). */
+internal fun loopbackVerdictWithAddresses(host: String): VerdictWithAddresses {
     return try {
-        resolvePinnedAddresses(host)
-        LoopbackVerdict.OK
+        val addrs = resolvePinnedAddresses(host)
+        VerdictWithAddresses(LoopbackVerdict.OK, addrs)
     } catch (e: IOException) {
-        if (isDnsFailureMessage(e.message)) LoopbackVerdict.DNS_FAILED
+        val verdict = if (isDnsFailureMessage(e.message)) LoopbackVerdict.DNS_FAILED
         else LoopbackVerdict.LOOPBACK
+        VerdictWithAddresses(verdict, null)
     }
 }
+
+/** Vonis resolve host (issue #2201): delegasi ke
+ *  [loopbackVerdictWithAddresses] — alamat hasil resolve-nya dibuang
+ *  di sini (pemakaian lama yang hanya butuh vonisnya). Pemanggil yang
+ *  lalu membuka koneksi WAJIB memakai varian WithAddresses (issue
+ *  #2236), bukan fungsi ini + resolve kedua. Murni agar bisa
+ *  di-unit-test (kecuali resolve-nya sendiri). */
+internal fun loopbackVerdict(host: String): LoopbackVerdict =
+    loopbackVerdictWithAddresses(host).verdict
 
 /** True bila hostname [host] saat ini me-resolve ke loopback/unspecified/
  *  link-local IPv4 (#1638, #1923, #1925): vonis segar milidetik sebelum konek.
  *  Sejak issue #2001 fungsi ini hanya gerbang fail-fast (defense in depth);
- *  PENEGAKAN sesungguhnya adalah pinning di [openPinnedConnection] — vonis
- *  di sini dan koneksi memakai DUA lookup terpisah, jadi tanpa pinning
- *  jawaban DNS masih bisa berganti di antaranya. DNS gagal DI SINI =
+ *  PENEGAKAN sesungguhnya adalah pinning di [openPinnedConnection] — pemanggil
+ *  yang hanya memakai fungsi ini lalu membuka koneksi tanpa meneruskan
+ *  alamat vonisnya akan memakai DUA lookup terpisah, jadi tanpa pinning
+ *  jawaban DNS masih bisa berganti di antaranya (sejak issue #2236 kedua
+ *  pemanggil konek — hop engine dan openTlsConn ekstraktor — meneruskan
+ *  alamat hasil [loopbackVerdictWithAddresses], bukan fungsi ini). DNS gagal DI SINI =
  *  diblokir (fail-closed): konek pun akan gagal sendiri dengan UnknownHost,
  *  jadi tak ada unduhan sah yang dikorbankan. Literal IP dilewati: literal
  *  tak bisa berubah antara cek dan konek, dan loopback literal yang diketik
@@ -8042,9 +8086,18 @@ internal data class PinnedTarget(
 /** Target ter-pin untuk [url], atau null bila host [url] sudah literal
  *  IP (tak perlu pinning — literal tak bisa berubah antara cek dan
  *  konek). Melempar IOException bila DNS gagal atau ada jawaban
- *  berbahaya (lihat [resolvePinnedAddresses]). */
-internal fun pinnedTarget(url: URL): PinnedTarget? {
-    val addrs = resolvePinnedAddresses(url.host) ?: return null
+ *  berbahaya (lihat [resolvePinnedAddresses]). [pinnedAddrs] (issue
+ *  #2236): alamat hasil resolve+vonis dari pemanggil — bila non-null
+ *  dipakai apa adanya TANPA resolve ulang; null = belum ada alamat
+ *  terusan, resolve + vonis di sini seperti sebelumnya. */
+internal fun pinnedTarget(
+    url: URL,
+    pinnedAddrs: List<java.net.InetAddress>? = null
+): PinnedTarget? {
+    val addrs = pinnedAddrs ?: resolvePinnedAddresses(url.host) ?: return null
+    if (addrs.isEmpty()) {
+        throw IOException("DNS returned no address — refusing to connect")
+    }
     return PinnedTarget(
         url = rewriteUrlHost(url, addrs.first()),
         originalHost = url.host,
@@ -8149,13 +8202,16 @@ internal fun assertLiteralHostAllowedAtConnect(host: String) {
  *  (RFC 6724), jadi yang pertama adalah pilihan sistem sendiri; retry
  *  engine/ekstraktor memvonis ulang dari nol. [applyTls] dipanggil
  *  pemanggil untuk trust anchor / factory TLS mereka sebelum
- *  pembungkus SNI dipasang. */
+ *  pembungkus SNI dipasang. [pinnedAddrs] (issue #2236): alamat hasil
+ *  resolve+vonis dari pemanggil ([loopbackVerdictWithAddresses]) —
+ *  bila non-null dipakai tanpa resolve kedua; null = resolve di sini. */
 internal fun openPinnedConnection(
     urlStr: String,
-    applyTls: (HttpURLConnection) -> Unit = {}
+    applyTls: (HttpURLConnection) -> Unit = {},
+    pinnedAddrs: List<java.net.InetAddress>? = null
 ): HttpURLConnection {
     val url = URL(urlStr)
-    val target = pinnedTarget(url)
+    val target = pinnedTarget(url, pinnedAddrs)
     if (target == null) assertLiteralHostAllowedAtConnect(url.host)
     val connUrl = if (target == null) url else URL(target.url)
     val conn = connUrl.openConnection() as HttpURLConnection

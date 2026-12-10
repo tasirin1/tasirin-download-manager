@@ -2,7 +2,7 @@ package com.tasirin.httpdownloadmanager.util
 
 import com.tasirin.httpdownloadmanager.data.DownloadItemCodec
 import com.tasirin.httpdownloadmanager.download.LoopbackVerdict
-import com.tasirin.httpdownloadmanager.download.loopbackVerdict
+import com.tasirin.httpdownloadmanager.download.loopbackVerdictWithAddresses
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -50,10 +50,11 @@ object SocialMediaExtractor {
      *  menggugurkan hop itu. DNS gagal = tolak (fail-closed): konek pun
      *  akan gagal sendiri dengan UnknownHost. Literal IP dilewati fungsi
      *  itu sendiri (urusannya admission, bukan koneksi). Pinning IP
-     *  (issue #2001): cek di atas dan konek adalah DUA lookup terpisah,
-     *  jadi tanpa pinning jawaban DNS masih bisa berganti di antaranya —
-     *  koneksi di bawah dibuka openPinnedConnection ke alamat hasil
-     *  resolve+vonis tunggal, dan TlsCompat.apply tetap di sini (context
+     *  (issue #2001): koneksi di bawah dibuka openPinnedConnection ke
+     *  alamat hasil resolve+vonis tunggal — dan sejak issue #2236 alamat
+     *  itu adalah hasil vonis di atas sendiri (diteruskan, bukan
+     *  resolve kedua), jadi cek dan konek memakai SATU lookup.
+     *  TlsCompat.apply tetap di sini (context
      *  ekstraktor bisa null) supaya pembungkus SNI dipasang sesudahnya
      *  di dalam helper. */
     private fun openTlsConn(urlStr: String): HttpURLConnection {
@@ -63,7 +64,11 @@ object SocialMediaExtractor {
         // lama tak bisa diklasifikasi benar bila sampai ke
         // handleFailure. Lemparan di sini ditelan pembungkus helper
         // (null/false), tetapi pesannya kini jujur soal penyebabnya.
-        when (loopbackVerdict(host)) {
+        // Resolve SEKALI (issue #2236, pola yang sama dengan hop
+        // engine): alamat hasil vonis diteruskan ke openPinnedConnection
+        // supaya host yang sama tak di-resolve kedua kalinya.
+        val (tlsVerdict, tlsAddrs) = loopbackVerdictWithAddresses(host)
+        when (tlsVerdict) {
             LoopbackVerdict.DNS_FAILED ->
                 throw java.io.IOException("DNS failed for host — refusing to connect")
             LoopbackVerdict.LOOPBACK ->
@@ -71,7 +76,7 @@ object SocialMediaExtractor {
             LoopbackVerdict.OK -> {}
         }
         val ctx = appContext
-        return com.tasirin.httpdownloadmanager.download.openPinnedConnection(urlStr) { conn ->
+        return com.tasirin.httpdownloadmanager.download.openPinnedConnection(urlStr, pinnedAddrs = tlsAddrs) { conn ->
             if (ctx != null && conn is HttpsURLConnection) {
                 runCatching { TlsCompat.apply(conn, ctx) }
             }
