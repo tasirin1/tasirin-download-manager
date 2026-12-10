@@ -787,6 +787,12 @@ def fast_checks() -> list[Result]:
             python_tool("guard i18n self-test", "scripts/prepare_remote.py", ["--self-test"]),
             python_tool("security audit", "scripts/security_audit.py"),
             verification_keys(),
+            # Port 1:1 tes pengunci Maraton 12/13 (issue #2229): run
+            # Build APK kedua maraton 0 job sehingga tes-tes itu belum
+            # pernah dieksekusi di CI; port ini menjalankan asersi yang
+            # sama atas fungsi murninya di gerbang lokal sampai ada CI
+            # hijau pertama yang mengeksekusi tes Kotlin-nya.
+            python_tool("kunci Maraton 12/13", "scripts/kunci_maraton1213.py", []),
         ]
     )
     results.append(changelog_guard())
