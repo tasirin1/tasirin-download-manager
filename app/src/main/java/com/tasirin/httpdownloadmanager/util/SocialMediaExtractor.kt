@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.util
 
 import com.tasirin.httpdownloadmanager.data.DownloadItemCodec
 import com.tasirin.httpdownloadmanager.download.LoopbackVerdict
+import com.tasirin.httpdownloadmanager.download.cookiePathMatches
 import com.tasirin.httpdownloadmanager.download.loopbackVerdictWithAddresses
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -421,10 +422,49 @@ object SocialMediaExtractor {
      *  yang butuh cookie hanyalah halaman/API platform itu sendiri
      *  (jalur fetch tetap memakai jar ter-scope). Cookie kosong atau
      *  URL hasil tak ter-parse menghasilkan "" (aman). Murni. */
-    internal fun scopedResultCookies(pageHost: String, resultUrl: String, cookies: String): String {
+    /** Buang pasangan cookie yang namanya ada di [names] dari satu nilai
+     *  header `Cookie` (issue #2239): dipakai [scopedResultCookies]
+     *  untuk mencopot cookie host-only saat URL hasil beda host dengan
+     *  halaman pemasang. Cermin [stripHttpsSetCookies] engine:
+     *  tiap pasangan di-trim, yang kosong dibuang, pasangan malformed
+     *  (tanpa '=') dipertahankan kecuali teksnya persis nama yang
+     *  dicopot. Murni agar bisa di-unit-test. */
+    internal fun stripNamedCookiePairs(cookies: String, names: Set<String>): String {
+        if (names.isEmpty() || cookies.isEmpty()) return cookies
+        val kept = ArrayList<String>()
+        for (pair in cookies.split(';')) {
+            val trimmed = pair.trim()
+            if (trimmed.isEmpty()) continue
+            val name = trimmed.substringBefore('=').trim()
+            if (name.isNotEmpty() && name in names) continue
+            kept += trimmed
+        }
+        return kept.joinToString("; ")
+    }
+
+    /** Cookie halaman hanya boleh ditempel ke Result yang host-nya satu
+     *  domain teregistrasi dengan halaman (issue #1871) — DAN (issue
+     *  #2239) cookie host-only di dalam [cookies] hanya boleh ikut
+     *  bila host hasil SAMA PERSIS dengan halaman pemasang: nama yang
+     *  tercantum di [hostOnlyNames] dicopot saat host hasil berbeda
+     *  (RFC 6265 §5.4), sementara cookie ber-`Domain` tetap boleh
+     *  mengikuti domain teregistrasi. Tanpa [hostOnlyNames] (pemanggil
+     *  lama / cookie yang tak tercatat) perilaku lama dipertahankan.
+     *  Murni. */
+    internal fun scopedResultCookies(
+        pageHost: String,
+        resultUrl: String,
+        cookies: String,
+        hostOnlyNames: Set<String> = emptySet()
+    ): String {
         if (cookies.isEmpty()) return ""
         val resultHost = runCatching { URL(resultUrl).host }.getOrNull().orEmpty()
-        return if (cookieJarVisible(pageHost, resultHost)) cookies else ""
+        if (!cookieJarVisible(pageHost, resultHost)) return ""
+        if (hostOnlyNames.isEmpty()) return cookies
+        val page = pageHost.trim().lowercase(Locale.ROOT).trimEnd('.')
+        val target = resultHost.trim().lowercase(Locale.ROOT).trimEnd('.')
+        if (page == target) return cookies
+        return stripNamedCookiePairs(cookies, hostOnlyNames)
     }
 
     /** Layanan AWS yang akhirannya multi-penyewa (#1961): tiap tenant
@@ -1432,10 +1472,11 @@ object SocialMediaExtractor {
         }
         val embedHtml = embedResult?.body
         val igCookies = embedResult?.cookies.orEmpty()
+        val igHostOnly = embedResult?.hostOnlyNames.orEmpty()
         if (embedHtml != null && embedHtml.length > 1000) {
             val media = extractContextJson(embedHtml)
             if (media != null) {
-                val all = extractAllFromMedia(media, shortcode, igCookies)
+                val all = extractAllFromMedia(media, shortcode, igCookies, igHostOnly)
                 if (all.isNotEmpty()) {
                     options.addAll(all)
                 }
@@ -1452,6 +1493,7 @@ object SocialMediaExtractor {
                 httpGetWithCookies("https://www.instagram.com/p/$shortcode/", IG_HEADERS + user)
             }
             val pageCookies = httpResult?.cookies.orEmpty()
+            val pageHostOnly = httpResult?.hostOnlyNames.orEmpty()
             val pageHtml = httpResult?.body
             if (pageHtml != null && pageHtml.length > 1000) {
                 // Konteks post pada halaman utama (bila ter-parse) menjadi
@@ -1463,12 +1505,12 @@ object SocialMediaExtractor {
                 val displayUrls = extractAllDisplayUrlsFromPage(pageHtml, contextIds)
                 displayUrls.forEachIndexed { idx, imgUrl ->
                     options.add(Result(imgUrl, "Instagram_${shortcode}_${idx+1}.jpg",
-                        "Instagram $shortcode", "Photo ${idx+1}", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", imgUrl, pageCookies)))
+                        "Instagram $shortcode", "Photo ${idx+1}", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", imgUrl, pageCookies, pageHostOnly)))
                 }
                 val videoUrl = extractVideoFromPage(pageHtml)
                 if (videoUrl != null && isExtractRedirectAllowed(videoUrl)) {
                     val videoResult = Result(videoUrl, "Instagram_${shortcode}.mp4",
-                        "Instagram $shortcode", "Video", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", videoUrl, pageCookies))
+                        "Instagram $shortcode", "Video", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", videoUrl, pageCookies, pageHostOnly))
                     // Video disisipkan di depan HANYA bila tak ada
                     // img_index (issue #1180): img_index menomori item
                     // carousel, dan sisipan di indeks 0 menggeser nomor
@@ -1700,7 +1742,12 @@ object SocialMediaExtractor {
         return null
     }
 
-    private fun extractAllFromMedia(media: JSONObject, shortcode: String, cookies: String): List<Result> {
+    private fun extractAllFromMedia(
+        media: JSONObject,
+        shortcode: String,
+        cookies: String,
+        hostOnlyNames: Set<String> = emptySet()
+    ): List<Result> {
         val results = mutableListOf<Result>()
         // Cek carousel dulu
         val sidecar = media.optJSONObject("edge_sidecar_to_children")
@@ -1714,12 +1761,12 @@ object SocialMediaExtractor {
                         // Berindeks seperti node foto di loop yang sama:
                         // carousel berisi >=2 video sebelumnya menghasilkan
                         // nama + label yang persis sama (issue #432).
-                        results.add(Result(cv, "Instagram_${shortcode}_${i+1}.mp4", "Instagram $shortcode", "Video ${i+1}", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", cv, cookies)))
+                        results.add(Result(cv, "Instagram_${shortcode}_${i+1}.mp4", "Instagram $shortcode", "Video ${i+1}", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", cv, cookies, hostOnlyNames)))
                     }
                 } else {
                     val img = node.optString("display_url", "")
                     if (isExtractRedirectAllowed(img)) {
-                        results.add(Result(img, "Instagram_${shortcode}_${i+1}.jpg", "Instagram $shortcode", "Photo ${i+1}", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", img, cookies)))
+                        results.add(Result(img, "Instagram_${shortcode}_${i+1}.jpg", "Instagram $shortcode", "Photo ${i+1}", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", img, cookies, hostOnlyNames)))
                     }
                 }
             }
@@ -1728,11 +1775,11 @@ object SocialMediaExtractor {
             // Single video atau foto
             val videoUrl = media.optString("video_url", "")
             if (isExtractRedirectAllowed(videoUrl)) {
-                results.add(Result(videoUrl, "Instagram_${shortcode}.mp4", "Instagram $shortcode", "Video", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", videoUrl, cookies)))
+                results.add(Result(videoUrl, "Instagram_${shortcode}.mp4", "Instagram $shortcode", "Video", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", videoUrl, cookies, hostOnlyNames)))
             }
             val displayUrl = media.optString("display_url", "")
             if (isExtractRedirectAllowed(displayUrl) && results.isEmpty()) {
-                results.add(Result(displayUrl, "Instagram_${shortcode}.jpg", "Instagram $shortcode", "Photo", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", displayUrl, cookies)))
+                results.add(Result(displayUrl, "Instagram_${shortcode}.jpg", "Instagram $shortcode", "Photo", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", displayUrl, cookies, hostOnlyNames)))
             }
         }
         return results
@@ -1836,6 +1883,7 @@ object SocialMediaExtractor {
         }
         val pageHtml = httpResult.body
         val ytCookies = httpResult.cookies
+        val ytHostOnly = httpResult.hostOnlyNames
         val playerJsonText = playerJson ?: return emptyList()
 
         try {
@@ -1866,7 +1914,7 @@ object SocialMediaExtractor {
                     val quality = fmt.optString("qualityLabel", "Unknown")
                     val mimeType = fmt.optString("mimeType", MIME_MP4)
                     val ext = if (mimeType.contains("webm")) "webm" else "mp4"
-                    options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies)))
+                    options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies, ytHostOnly)))
                 }
             }
             // Entri adaptiveFormats dinilai terpisah (issue #537):
@@ -1893,11 +1941,11 @@ object SocialMediaExtractor {
                         options.add(
                             Result(
                                 videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType,
-                                cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies), videoUrl = videoUrl, audioUrl = audioAd
+                                cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies, ytHostOnly), videoUrl = videoUrl, audioUrl = audioAd
                             )
                         )
                     } else if (!isAudioOnlyMime(mimeType)) {
-                        options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies)))
+                        options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies, ytHostOnly)))
                     }
                 }
             }
@@ -2014,7 +2062,9 @@ object SocialMediaExtractor {
     private data class VisionosPlayer(
         val streamingData: JSONObject?,
         val title: String,
-        val cookies: String
+        val cookies: String,
+        // Nama cookie host-only di dalam [cookies] (issue #2239).
+        val hostOnlyNames: Set<String> = emptySet()
     )
 
     /** Hasil fetch VISIONOS lengkap: player terparse (null bila strategi
@@ -2079,7 +2129,7 @@ object SocialMediaExtractor {
             }
             val title = obj.optJSONObject("videoDetails")?.optString("title")
                 ?: "YouTube_$videoId"
-            VisionosPlayer(obj.optJSONObject("streamingData"), title, page.cookies)
+            VisionosPlayer(obj.optJSONObject("streamingData"), title, page.cookies, page.hostOnlyNames)
         }.getOrNull()
         return VisionosFetch(player, page)
     }
@@ -2123,7 +2173,7 @@ object SocialMediaExtractor {
                     val ext = if (mime.contains("webm")) "webm" else "mp4"
                     return@runCatching Result(
                         url, "YouTube_${youtubeFileName(safeName, quality, ext)}", title, quality, mime,
-                        cookies = scopedResultCookies("www.youtube.com", url, player.cookies), videoUrl = url, audioUrl = audioAd
+                        cookies = scopedResultCookies("www.youtube.com", url, player.cookies, player.hostOnlyNames), videoUrl = url, audioUrl = audioAd
                     )
                 }
             }
@@ -2824,11 +2874,15 @@ object SocialMediaExtractor {
     private fun extractAllPornhub(url: String, user: Map<String, String> = emptyMap()): List<Result> {
         val result = httpGetWithCookies(url, PH_HEADERS + user, PAGE_TIMEOUT_MS) ?: return emptyList()
         if (result.body.length < 1000) return emptyList()
-        return parsePornhubPage(result.body, result.cookies)
+        return parsePornhubPage(result.body, result.cookies, result.hostOnlyNames)
     }
 
     /** Parser murni halaman watch Pornhub (tanpa I/O) agar bisa di-unit-test. */
-    internal fun parsePornhubPage(html: String, cookies: String = ""): List<Result> {
+    internal fun parsePornhubPage(
+        html: String,
+        cookies: String = "",
+        hostOnlyNames: Set<String> = emptySet()
+    ): List<Result> {
         var title = HP_OG_TITLE_RE.find(html)?.groupValues?.get(1)
             ?: HP_TITLE_TAG_RE.find(html)?.groupValues?.get(1)?.substringBefore(" - Pornhub")
             ?: "Pornhub_video"
@@ -2919,7 +2973,7 @@ object SocialMediaExtractor {
                 // dengan halaman (#1928, pola #1871): CDN/host asing
                 // yang dinominasikan halaman tak boleh menerima cookie
                 // sesi pengguna.
-                Result(url, "Pornhub_${safeName}_${label}.mp4", title, label, MIME_MP4, cookies = if (fromGenericFallback) "" else scopedResultCookies("www.pornhub.com", url, cookies))
+                Result(url, "Pornhub_${safeName}_${label}.mp4", title, label, MIME_MP4, cookies = if (fromGenericFallback) "" else scopedResultCookies("www.pornhub.com", url, cookies, hostOnlyNames))
             }
     }
 
@@ -3314,6 +3368,12 @@ object SocialMediaExtractor {
         // Kunci jar yang dipasang lewat https (issue #1924): cookie sesi
         // dari hop https tak boleh dikirim ulang lewat http polos.
         val secureJarKeys = mutableSetOf<Pair<String, String>>()
+        // Kunci jar yang dipasang TANPA atribut Domain (issue
+        // #2239): host-only, hanya ke host persis pemasangnya.
+        val hostOnlyJarKeys = mutableSetOf<Pair<String, String>>()
+        // Path tiap entri jar (issue #2239): tanpa atribut Path
+        // berarti "/" (pola acceptedResponseCookies engine).
+        val jarPaths = mutableMapOf<Pair<String, String>, String>()
         // Deadline total rantai hop (#246): 6 hop x 20 dtk bisa 120 dtk,
         // melampaui anggaran ekstraksi 60 dtk dan membuat tahap ini
         // ditinggal withTimeoutOrNull tanpa hasil. Hop berhenti di 45 dtk
@@ -3332,6 +3392,8 @@ object SocialMediaExtractor {
                     .getOrNull().orEmpty()
                 val currentScheme = runCatching { java.net.URI(current).scheme }
                     .getOrNull().orEmpty()
+                val currentPath = runCatching { java.net.URI(current).path }
+                    .getOrNull().orEmpty().ifEmpty { "/" }
                 // Pisahkan Cookie user (kunci huruf apa pun): cek
                 // containsKey("Cookie") yang peka huruf dulu membuat jar
                 // menimpa cookie: huruf kecil milik user.
@@ -3345,8 +3407,10 @@ object SocialMediaExtractor {
                     }
                 }
                 val jarVisible = cookieJar.entries
-                    .filter { cookieJarVisible(it.value.second, currentHost) &&
-                        isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                    .filter { isExtractJarEntryVisible(
+                        hostOnlyJarKeys.contains(it.key), it.value.second,
+                        currentHost, jarPaths[it.key] ?: "/", currentPath
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
                     .joinToString("; ") { "${it.key.first}=${it.value.first}" }
                 val effectiveCookie = mergeCookiePairs(userCookie, jarVisible)
                 if (effectiveCookie.isNotEmpty()) {
@@ -3361,32 +3425,51 @@ object SocialMediaExtractor {
                     .filter { it.key?.equals("set-cookie", ignoreCase = true) == true }
                     .flatMap { it.value }
                     .forEach { raw ->
-                        val pair = raw.substringBefore(';')
-                        val eq = pair.indexOf('=')
-                        if (eq > 0) {
-                            val name = pair.substring(0, eq).trim()
-                            val value = pair.substring(eq + 1).trim()
-                            // Set-Cookie penghapusan tidak boleh disimpan
-                            // lalu terkirim lagi sebagai 'nama=' (#359,
-                            // menyelaraskan jar Drive dengan #321).
-                            // Nilai raksasa (issue #2234) juga tak disimpan:
-                            // di atas 4096 char tak bisa jadi cookie sah
-                            // (RFC 6265 §6.1) — cabang else-if di bawah
-                            // hanya menyimpan nilai yang muat; entri lama
-                            // bernama sama dipertahankan, bukan ditimpa.
-                            if (value.isEmpty() ||
-                                raw.contains("max-age=0", ignoreCase = true)
-                            ) {
-                                cookieJar.remove(name to currentHost)
-                                secureJarKeys.remove(name to currentHost)
-                            } else if (value.length <= MAX_EXTRACT_COOKIE_VALUE_CHARS) {
-                                cookieJar[name to currentHost] = value to currentHost
-                                if (currentScheme.equals("https", ignoreCase = true)) {
-                                    secureJarKeys.add(name to currentHost)
-                                } else {
-                                    secureJarKeys.remove(name to currentHost)
-                                }
-                            }
+                        // Parse atribut Domain/Path/Secure/Max-Age
+                        // (issue #2239): tanpa Domain = host-only,
+                        // dengan Domain harus lolos gerbang scope
+                        // (suffix host peminta, bukan akhiran publik)
+                        // atau tak disimpan sama sekali (fail-closed,
+                        // pola acceptedResponseCookies engine).
+                        // Kunci jar memakai domain efektif (Domain
+                        // atau host pemasang) supaya pemasangan ulang
+                        // dari host se-domain menimpa entri yang sama.
+                        val parsed = parseExtractSetCookie(raw)
+                            ?: return@forEach
+                        val effectiveDomain = parsed.domain ?: currentHost
+                        val key = parsed.name to effectiveDomain
+                        if (parsed.delete) {
+                            cookieJar.remove(key)
+                            secureJarKeys.remove(key)
+                            hostOnlyJarKeys.remove(key)
+                            jarPaths.remove(key)
+                            return@forEach
+                        }
+                        // Nilai raksasa (issue #2234) tak disimpan:
+                        // di atas 4096 char tak bisa jadi cookie sah
+                        // (RFC 6265 §6.1) — entri lama bernama sama
+                        // dipertahankan, bukan ditimpa.
+                        if (parsed.value.length > MAX_EXTRACT_COOKIE_VALUE_CHARS) {
+                            return@forEach
+                        }
+                        if (parsed.domain != null &&
+                            !isDownloadCookieDomainAcceptable(
+                                currentHost, parsed.domain
+                            )
+                        ) return@forEach
+                        cookieJar[key] = parsed.value to effectiveDomain
+                        if (parsed.domain == null) {
+                            hostOnlyJarKeys.add(key)
+                        } else {
+                            hostOnlyJarKeys.remove(key)
+                        }
+                        jarPaths[key] = parsed.path ?: "/"
+                        if (currentScheme.equals("https", ignoreCase = true) ||
+                            parsed.secure
+                        ) {
+                            secureJarKeys.add(key)
+                        } else {
+                            secureJarKeys.remove(key)
                         }
                     }
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -3411,8 +3494,10 @@ object SocialMediaExtractor {
                 // merge/persist.
                 val cookiesStr = joinCookiePairsCapped(
                     cookieJar.entries
-                        .filter { cookieJarVisible(it.value.second, currentHost) &&
-                            isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                        .filter { isExtractJarEntryVisible(
+                            hostOnlyJarKeys.contains(it.key), it.value.second,
+                            currentHost, jarPaths[it.key] ?: "/", currentPath
+                        ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
                         .map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
                 )
@@ -3549,13 +3634,13 @@ object SocialMediaExtractor {
         // sehingga hasil strategi terakhir yang sah di dalam cap-nya
         // sendiri bisa dibuang timeout luar. Pola cadangan yang sama
         // dengan FALLBACK_RESERVE_MS jalur YouTube (#824).
-        val (html, cookies) = runStageCapped(20_000L) {
+        val (html, cookies, fbHostOnly) = runStageCapped(20_000L) {
             facebookPage(url, FB_HEADERS + user)
-        } ?: ("" to "")
+        } ?: Triple("", "", emptySet())
         val videoId = parseFacebookVideoId(url, html)
         val nameId = videoId ?: FB_SHARE_ID_RE.find(url)?.groupValues?.get(1) ?: "video"
         if (html.isNotEmpty()) {
-            val options = parseFacebookPage(html, nameId, cookies)
+            val options = parseFacebookPage(html, nameId, cookies, fbHostOnly)
             if (options.isNotEmpty()) return options
         }
         // Strategi 2: halaman plugin embed — sering memuat hd_src/sd_src
@@ -3577,7 +3662,8 @@ object SocialMediaExtractor {
             // sisanya diisi tahap 1 lewat mergeCookiePairs.
             val fromPlugin = parseFacebookPage(
                 plugin, nameId,
-                mergeCookiePairs(pluginRes?.cookies.orEmpty(), cookies)
+                mergeCookiePairs(pluginRes?.cookies.orEmpty(), cookies),
+                pluginRes?.hostOnlyNames.orEmpty() + fbHostOnly
             )
             if (fromPlugin.isNotEmpty()) return fromPlugin
         }
@@ -3595,7 +3681,8 @@ object SocialMediaExtractor {
                 // dengan cookie tahap 1, bukan menggantikannya.
                 val fromEmbed = parseFacebookPage(
                     embed, nameId,
-                    mergeCookiePairs(embedRes?.cookies.orEmpty(), cookies)
+                    mergeCookiePairs(embedRes?.cookies.orEmpty(), cookies),
+                    embedRes?.hostOnlyNames.orEmpty() + fbHostOnly
                 )
                 if (fromEmbed.isNotEmpty()) return fromEmbed
             }
@@ -3611,18 +3698,18 @@ object SocialMediaExtractor {
      *  Fallback bot SENGAJA tanpa header user dan hanya untuk konten
      *  publik: cookie pengguna tidak menolong video yang butuh login di
      *  jalur crawler dan tidak boleh tercampur ke sesi bot. */
-    private fun facebookPage(url: String, headers: Map<String, String>): Pair<String, String> {
+    private fun facebookPage(url: String, headers: Map<String, String>): Triple<String, String, Set<String>> {
         val page = httpGetWithCookies(url, headers, PAGE_TIMEOUT_MS)
         if (page != null && page.body.isNotEmpty()) {
-            return page.body to page.cookies
+            return Triple(page.body, page.cookies, page.hostOnlyNames)
         }
         val bot = httpGetWithCookies(url, IG_HEADERS, PAGE_TIMEOUT_MS)
         // Cookie sesi BOT tidak diteruskan (#279): cookie itu bukan
         // cookie halaman watch, jadi tidak boleh menempel ke Result
         // seolah cookie sesi pengguna. URL media dari tampilan crawler
         // adalah URL publik bertanda tangan yang tidak membutuhkannya.
-        if (bot != null) return bot.body to ""
-        return "" to ""
+        if (bot != null) return Triple(bot.body, "", emptySet())
+        return Triple("", "", emptySet())
     }
 
     /** ID video numerik dari URL (watch?v=, /videos/<id>, /reel/<id>) atau
@@ -3640,7 +3727,12 @@ object SocialMediaExtractor {
 
     /** Parse halaman Facebook menjadi opsi unduhan (HD dulu, lalu SD).
      *  Murni agar bisa di-unit-test. */
-    internal fun parseFacebookPage(html: String, videoId: String, cookies: String): List<Result> {
+    internal fun parseFacebookPage(
+        html: String,
+        videoId: String,
+        cookies: String,
+        hostOnlyNames: Set<String> = emptySet()
+    ): List<Result> {
         if (html.length < 200) return emptyList()
         val found = linkedMapOf<String, String>()
         val candidates = listOf(
@@ -3697,7 +3789,7 @@ object SocialMediaExtractor {
             // Cookie sesi hanya untuk hasil terstruktur (#1635) dan
             // hanya bila host hasil satu domain teregistrasi dengan
             // halaman (#1928, pola #1871).
-            Result(mediaUrl, names[i], "Facebook $videoId", quality, MIME_MP4, if (mediaUrl in genericUrls) "" else scopedResultCookies("www.facebook.com", mediaUrl, cookies))
+            Result(mediaUrl, names[i], "Facebook $videoId", quality, MIME_MP4, if (mediaUrl in genericUrls) "" else scopedResultCookies("www.facebook.com", mediaUrl, cookies, hostOnlyNames))
         }
     }
 
@@ -3828,7 +3920,15 @@ object SocialMediaExtractor {
 
     // ── HTTP ─────────────────────────────────────────────────────────────
 
-    data class HttpResult(val body: String, val cookies: String = "")
+    data class HttpResult(
+        val body: String,
+        val cookies: String = "",
+        // Nama cookie host-only di dalam [cookies] (issue #2239):
+        // nama yang dipasang TANPA atribut Domain oleh host final
+        // rantai ini — dipakai pemanggil (scopedResultCookies) untuk
+        // mencopotnya bila URL hasil beda host dengan halaman.
+        val hostOnlyNames: Set<String> = emptySet()
+    )
 
     /** Batas max body response (16 MB) supaya redirect ke HTML raksasa tidak OOM. */
     private const val MAX_RESPONSE_BYTES = 16L * 1024 * 1024
@@ -3921,6 +4021,82 @@ object SocialMediaExtractor {
         return !secure || !targetScheme.equals("http", ignoreCase = true)
     }
 
+    /** Hasil parse satu baris `Set-Cookie` (issue #2239): nama + nilai
+     *  + atribut `Domain`/`Path`/`Secure`/`Max-Age` yang selama ini
+     *  diabaikan (parse lama hanya `substringBefore(';')`). `domain`
+     *  null = tanpa atribut Domain → host-only (RFC 6265 §5.4);
+     *  `Domain=` kosong pun null (RFC 6265 §5.2.3: atribut kosong
+     *  diabaikan). `path` null = tanpa atribut Path, atau Path tak
+     *  berawalan `/` → default "/". `delete` = nilai kosong atau
+     *  Max-Age=0 — dulu `raw.contains("max-age=0")` mentah, kini
+     *  hanya atribut Max-Age yang dinilai (substring itu di dalam
+     *  nilai cookie tak lagi menghapus). Baris malformed (tanpa
+     *  '=') → null. Murni agar bisa di-unit-test. */
+    internal data class ExtractSetCookie(
+        val name: String,
+        val value: String,
+        val domain: String?,
+        val path: String?,
+        val secure: Boolean,
+        val delete: Boolean
+    )
+
+    internal fun parseExtractSetCookie(raw: String): ExtractSetCookie? {
+        val pair = raw.substringBefore(';')
+        val eq = pair.indexOf('=')
+        if (eq <= 0) return null
+        val name = pair.substring(0, eq).trim()
+        if (name.isEmpty()) return null
+        val value = pair.substring(eq + 1).trim()
+        var domain: String? = null
+        var path: String? = null
+        var secure = false
+        var delete = value.isEmpty()
+        for (attr in raw.substringAfter(';', "").split(';')) {
+            val a = attr.trim()
+            if (a.isEmpty()) continue
+            val aEq = a.indexOf('=')
+            val aName = (if (aEq >= 0) a.substring(0, aEq) else a)
+                .trim().lowercase(Locale.ROOT)
+            val aValue = if (aEq >= 0) a.substring(aEq + 1).trim() else ""
+            when (aName) {
+                "domain" -> domain = aValue.lowercase(Locale.ROOT)
+                    .trimStart('.').trimEnd('.').takeIf { it.isNotEmpty() }
+                "path" -> path = aValue.takeIf { it.startsWith("/") }
+                "secure" -> secure = true
+                "max-age" -> if (aValue.toLongOrNull() == 0L) delete = true
+            }
+        }
+        return ExtractSetCookie(name, value, domain, path, secure, delete)
+    }
+
+    /** Entri jar ekstraktor boleh dikirim ke hop [targetHost]/
+     *  [targetPath] (issue #2239, pola jar engine #2137): cookie
+     *  host-only (tanpa atribut `Domain`) hanya ke host persis
+     *  pemasangnya (RFC 6265 §5.4) — bukan ke subdomain satu domain
+     *  teregistrasi seperti cookie ber-`Domain`, yang tetap memakai
+     *  [cookieJarVisible]. `Path` dicocokkan batas segmen RFC 6265
+     *  §5.1.4 lewat [cookiePathMatches] (pola #2084): `Path=/admin`
+     *  tak ikut ke `/other` maupun `/application`. Murni agar bisa
+     *  di-unit-test. */
+    internal fun isExtractJarEntryVisible(
+        hostOnly: Boolean,
+        setHost: String,
+        targetHost: String,
+        cookiePath: String,
+        targetPath: String
+    ): Boolean {
+        val visible = if (hostOnly) {
+            val s = setHost.trim().lowercase(Locale.ROOT).trimEnd('.')
+            val t = targetHost.trim().lowercase(Locale.ROOT).trimEnd('.')
+            s.isNotEmpty() && s == t
+        } else {
+            cookieJarVisible(setHost, targetHost)
+        }
+        if (!visible) return false
+        return cookiePathMatches(targetPath.ifEmpty { "/" }, cookiePath.ifEmpty { "/" })
+    }
+
     /** Kredensial tontonan WebExtract (Cookie + Referer) hanya boleh
      *  dikirim bila host video SAMA PERSIS dengan host situs tontonan
      *  (issue #1651): cookie WebView (termasuk HttpOnly seperti
@@ -3997,6 +4173,12 @@ object SocialMediaExtractor {
         // Kunci jar yang dipasang lewat https (issue #1924): cookie sesi
         // dari hop https tak boleh dikirim ulang lewat http polos.
         val secureJarKeys = mutableSetOf<Pair<String, String>>()
+        // Kunci jar yang dipasang TANPA atribut Domain (issue
+        // #2239): host-only, hanya ke host persis pemasangnya.
+        val hostOnlyJarKeys = mutableSetOf<Pair<String, String>>()
+        // Path tiap entri jar (issue #2239): tanpa atribut Path
+        // berarti "/" (pola acceptedResponseCookies engine).
+        val jarPaths = mutableMapOf<Pair<String, String>, String>()
         // Deadline total rantai (#307, pola fetchDrive #246): timeout
         // per hop yang dipasang ulang PENUH membuat satu rantai 6 hop
         // bisa 90-120 dtk — jauh melampaui cap tahap pemanggil — dan
@@ -4026,6 +4208,8 @@ object SocialMediaExtractor {
                     .getOrNull().orEmpty()
                 val currentScheme = runCatching { java.net.URI(current).scheme }
                     .getOrNull().orEmpty()
+                val currentPath = runCatching { java.net.URI(current).path }
+                    .getOrNull().orEmpty().ifEmpty { "/" }
                 // Cookie jar WAJIB ikut dikirim ke hop berikutnya
                 // (pola fetchDrive): versi lama hanya MENGUMPULKAN
                 // Set-Cookie tiap hop untuk hasil akhir, tetapi tidak
@@ -4044,8 +4228,10 @@ object SocialMediaExtractor {
                     }
                 }
                 val jarVisible = cookieJar.entries
-                    .filter { cookieJarVisible(it.value.second, currentHost) &&
-                        isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                    .filter { isExtractJarEntryVisible(
+                        hostOnlyJarKeys.contains(it.key), it.value.second,
+                        currentHost, jarPaths[it.key] ?: "/", currentPath
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
                     .joinToString("; ") { "${it.key.first}=${it.value.first}" }
                 val effectiveCookie = mergeCookiePairs(userCookie, jarVisible)
                 if (effectiveCookie.isNotEmpty()) {
@@ -4061,33 +4247,51 @@ object SocialMediaExtractor {
                     .filter { it.key?.equals("set-cookie", ignoreCase = true) == true }
                     .flatMap { it.value }
                     .forEach { raw ->
-                        val pair = raw.substringBefore(';')
-                        val eq = pair.indexOf('=')
-                        if (eq > 0) {
-                            val name = pair.substring(0, eq).trim()
-                            val value = pair.substring(eq + 1).trim()
-                            // Set-Cookie penghapusan (nilai kosong /
-                            // Max-Age=0): entri dibuang, bukan disimpan
-                            // lalu terkirim sebagai 'nama=' (#321).
-                            // Nilai raksasa (issue #2234) juga tak disimpan:
-                            // di atas 4096 char tak bisa jadi cookie sah
-                            // (RFC 6265 §6.1) — cabang else-if di bawah
-                            // hanya menyimpan nilai yang muat; entri lama
-                            // bernama sama dipertahankan, bukan ditimpa.
-                            if (value.isEmpty() ||
-                                raw.contains("max-age=0", ignoreCase = true)
-                            ) {
-                                cookieJar.remove(name to currentHost)
-                                secureJarKeys.remove(name to currentHost)
-                            } else if (value.length <= MAX_EXTRACT_COOKIE_VALUE_CHARS) {
-                                cookieJar[name to currentHost] =
-                                    value to currentHost
-                                if (currentScheme.equals("https", ignoreCase = true)) {
-                                    secureJarKeys.add(name to currentHost)
-                                } else {
-                                    secureJarKeys.remove(name to currentHost)
-                                }
-                            }
+                        // Parse atribut Domain/Path/Secure/Max-Age
+                        // (issue #2239): tanpa Domain = host-only,
+                        // dengan Domain harus lolos gerbang scope
+                        // (suffix host peminta, bukan akhiran publik)
+                        // atau tak disimpan sama sekali (fail-closed,
+                        // pola acceptedResponseCookies engine).
+                        // Kunci jar memakai domain efektif (Domain
+                        // atau host pemasang) supaya pemasangan ulang
+                        // dari host se-domain menimpa entri yang sama.
+                        val parsed = parseExtractSetCookie(raw)
+                            ?: return@forEach
+                        val effectiveDomain = parsed.domain ?: currentHost
+                        val key = parsed.name to effectiveDomain
+                        if (parsed.delete) {
+                            cookieJar.remove(key)
+                            secureJarKeys.remove(key)
+                            hostOnlyJarKeys.remove(key)
+                            jarPaths.remove(key)
+                            return@forEach
+                        }
+                        // Nilai raksasa (issue #2234) tak disimpan:
+                        // di atas 4096 char tak bisa jadi cookie sah
+                        // (RFC 6265 §6.1) — entri lama bernama sama
+                        // dipertahankan, bukan ditimpa.
+                        if (parsed.value.length > MAX_EXTRACT_COOKIE_VALUE_CHARS) {
+                            return@forEach
+                        }
+                        if (parsed.domain != null &&
+                            !isDownloadCookieDomainAcceptable(
+                                currentHost, parsed.domain
+                            )
+                        ) return@forEach
+                        cookieJar[key] = parsed.value to effectiveDomain
+                        if (parsed.domain == null) {
+                            hostOnlyJarKeys.add(key)
+                        } else {
+                            hostOnlyJarKeys.remove(key)
+                        }
+                        jarPaths[key] = parsed.path ?: "/"
+                        if (currentScheme.equals("https", ignoreCase = true) ||
+                            parsed.secure
+                        ) {
+                            secureJarKeys.add(key)
+                        } else {
+                            secureJarKeys.remove(key)
                         }
                     }
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -4108,16 +4312,24 @@ object SocialMediaExtractor {
                 // lintas induk tidak (scoping cookieJarVisible #239).
                 // Gabungan dicap (issue #2234, pola yang sama dengan
                 // fetchDrive di atas).
+                val finalVisible = cookieJar.entries
+                    .filter { isExtractJarEntryVisible(
+                        hostOnlyJarKeys.contains(it.key), it.value.second,
+                        currentHost, jarPaths[it.key] ?: "/", currentPath
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
                 val cookies = joinCookiePairsCapped(
-                    cookieJar.entries
-                        .filter { cookieJarVisible(it.value.second, currentHost) &&
-                            isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
-                        .map { "${it.key.first}=${it.value.first}" },
+                    finalVisible.map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
                 )
+                // Nama host-only di antara yang terkirim (issue #2239):
+                // pemanggil (scopedResultCookies) mencopotnya bila URL
+                // hasil beda host dengan halaman pemasang.
+                val hostOnlyNames = finalVisible
+                    .filter { hostOnlyJarKeys.contains(it.key) }
+                    .map { it.key.first }.toSet()
                 // Baca terbatas: hindari OOM dari body redirect/HTML raksasa.
                 val body = readBodyLimited(conn.inputStream)
-                return HttpResult(body, cookies)
+                return HttpResult(body, cookies, hostOnlyNames)
             } catch (_: Exception) { return null } finally {
                 race?.unregister(conn)
                 conn.disconnect()

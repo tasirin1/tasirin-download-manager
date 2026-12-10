@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1792,6 +1793,186 @@ class SocialMediaExtractorTest {
         // Alamat IP hanya terlihat oleh dirinya sendiri (#285).
         assertFalse(SocialMediaExtractor.cookieJarVisible("10.0.0.7", "192.168.0.7"))
         assertTrue(SocialMediaExtractor.cookieJarVisible("10.0.0.7", "10.0.0.7"))
+    }
+
+    @Test
+    fun `parseExtractSetCookie - Domain Path Secure Max-Age diparse, malformed dilewati (issue 2239)`() {
+        assertEquals(
+            SocialMediaExtractor.ExtractSetCookie(
+                "sessionid", "XYZ", "example.com", "/admin", true, false
+            ),
+            SocialMediaExtractor.parseExtractSetCookie(
+                "sessionid=XYZ; Domain=example.com; Path=/admin; Secure"
+            )
+        )
+        // Tanpa Domain = host-only (domain null); Domain= kosong pun null.
+        assertEquals(
+            SocialMediaExtractor.ExtractSetCookie("a", "b", null, null, false, false),
+            SocialMediaExtractor.parseExtractSetCookie("a=b")
+        )
+        assertEquals(
+            SocialMediaExtractor.ExtractSetCookie("a", "b", null, null, false, false),
+            SocialMediaExtractor.parseExtractSetCookie("a=b; Domain=")
+        )
+        // Path tanpa garis miring awal diabaikan (default "/"); nama
+        // atribut tak peka huruf, nilai Domain dinormalisasi.
+        assertEquals(
+            SocialMediaExtractor.ExtractSetCookie("a", "b", null, null, false, false),
+            SocialMediaExtractor.parseExtractSetCookie("a=b; Path=admin")
+        )
+        assertEquals(
+            SocialMediaExtractor.ExtractSetCookie("a", "b", "example.com", "/A", false, false),
+            SocialMediaExtractor.parseExtractSetCookie("a=b; DOMAIN=EXAMPLE.COM; PATH=/A")
+        )
+        // Penghapusan: nilai kosong atau Max-Age=0 (termasuk ber-spasi).
+        assertEquals(
+            SocialMediaExtractor.ExtractSetCookie("a", "", null, "/x", false, true),
+            SocialMediaExtractor.parseExtractSetCookie("a=; Path=/x")
+        )
+        assertEquals(
+            SocialMediaExtractor.ExtractSetCookie("a", "b", null, null, false, true),
+            SocialMediaExtractor.parseExtractSetCookie("a=b; Max-Age=0")
+        )
+        assertEquals(
+            SocialMediaExtractor.ExtractSetCookie("a", "b", null, null, false, true),
+            SocialMediaExtractor.parseExtractSetCookie("a=b; Max-Age = 0")
+        )
+        // Substring "max-age=0" di DALAM nilai bukan penghapusan
+        // (dulu `raw.contains("max-age=0")` mentah ikut menghapus).
+        assertEquals(
+            SocialMediaExtractor.ExtractSetCookie("a", "max-age=0x", null, null, false, false),
+            SocialMediaExtractor.parseExtractSetCookie("a=max-age=0x")
+        )
+        assertNull(SocialMediaExtractor.parseExtractSetCookie("tanpa-sama-dengan"))
+        assertNull(SocialMediaExtractor.parseExtractSetCookie("=tanpa-nama"))
+    }
+
+    @Test
+    fun `isExtractJarEntryVisible - host-only hanya host persis, Path batas segmen (issue 2239)`() {
+        // Skenario pemicu issue: host-only dari login.example.com
+        // tak boleh ke cdn.example.com.
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "login.example.com", "login.example.com", "/", "/"))
+        assertFalse(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "login.example.com", "cdn.example.com", "/", "/"))
+        assertFalse(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "login.example.com", "evil.com", "/", "/"))
+        // Normalisasi huruf besar + titik akhir.
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "Login.Example.COM.", "login.example.com", "/", "/"))
+        // Cookie ber-Domain tetap mengikuti domain teregistrasi.
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisible(
+            false, "example.com", "cdn.example.com", "/", "/"))
+        assertFalse(SocialMediaExtractor.isExtractJarEntryVisible(
+            false, "example.com", "evil.com", "/", "/"))
+        // Path: cocok sama / di bawahnya, bukan prefiks mentah.
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "login.example.com", "login.example.com", "/admin", "/admin"))
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "login.example.com", "login.example.com", "/admin", "/admin/x"))
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "login.example.com", "login.example.com", "/admin/", "/admin/x"))
+        assertFalse(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "login.example.com", "login.example.com", "/admin", "/other"))
+        assertFalse(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "login.example.com", "login.example.com", "/admin", "/application"))
+        // Path default "/" berlaku ke semua path.
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "login.example.com", "login.example.com", "/", "/anything/deep"))
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisible(
+            true, "login.example.com", "login.example.com", "/", ""))
+    }
+
+    @Test
+    fun `scopedResultCookies - host-only dicopot bila host hasil beda (issue 2239)`() {
+        val cookies = "sessionid=XYZ; pref=1"
+        val hostOnly = setOf("sessionid")
+        // Host hasil sama persis: semua ikut.
+        assertEquals(
+            cookies,
+            SocialMediaExtractor.scopedResultCookies(
+                "login.example.com", "https://login.example.com/f.mp4", cookies, hostOnly
+            )
+        )
+        // Host hasil beda (satu domain teregistrasi): host-only
+        // dicopot, cookie ber-Domain tetap.
+        assertEquals(
+            "pref=1",
+            SocialMediaExtractor.scopedResultCookies(
+                "login.example.com", "https://cdn.example.com/f.mp4", cookies, hostOnly
+            )
+        )
+        // Tanpa jejak host-only: perilaku lama (semua ikut).
+        assertEquals(
+            cookies,
+            SocialMediaExtractor.scopedResultCookies(
+                "login.example.com", "https://cdn.example.com/f.mp4", cookies
+            )
+        )
+        // Domain teregistrasi beda: tetap "".
+        assertEquals(
+            "",
+            SocialMediaExtractor.scopedResultCookies(
+                "login.example.com", "https://evil.com/f.mp4", cookies, hostOnly
+            )
+        )
+        // stripNamedCookiePairs: nama dicopot, pasangan malformed
+        // dipertahankan, yang kosong dibuang.
+        assertEquals(
+            "a=1; c=3",
+            SocialMediaExtractor.stripNamedCookiePairs("a=1; b=2; c=3", setOf("b"))
+        )
+        assertEquals(
+            "aneh; a=1",
+            SocialMediaExtractor.stripNamedCookiePairs("b=2; aneh; a=1", setOf("b"))
+        )
+        assertEquals(
+            "a=1; b=2",
+            SocialMediaExtractor.stripNamedCookiePairs("a=1; b=2", emptySet())
+        )
+    }
+
+    @Test
+    fun `wiring 2239 - kedua jar memakai parse host-only dan Path`() {
+        val src = source(
+            "src/main/java/com/tasirin/httpdownloadmanager/util/SocialMediaExtractor.kt"
+        )
+        // Parse dipakai di kedua situs Set-Cookie (fetchDrive +
+        // httpGetWithCookies); Domain asing/akhiran publik ditolak.
+        assertEquals(
+            2, src.split("val parsed = parseExtractSetCookie(raw)").size - 1
+        )
+        assertEquals(
+            2, src.split("!isDownloadCookieDomainAcceptable(").size - 1
+        )
+        // Gerbang visibilitas baru di keempat situs filter
+        // (kirim + akhir, di kedua fungsi) + definisinya.
+        assertEquals(
+            5, src.split("isExtractJarEntryVisible(").size - 1
+        )
+        // Jejak host-only diteruskan ke HttpResult dan ke semua
+        // pemakaian scopedResultCookies.
+        assertTrue(src.contains("return HttpResult(body, cookies, hostOnlyNames)"))
+        assertTrue(src.contains(
+            "scopedResultCookies(\"www.instagram.com\", imgUrl, pageCookies, pageHostOnly)"
+        ))
+        assertTrue(src.contains(
+            "scopedResultCookies(\"www.youtube.com\", videoUrl, ytCookies, ytHostOnly)"
+        ))
+        assertTrue(src.contains(
+            "scopedResultCookies(\"www.pornhub.com\", url, cookies, hostOnlyNames)"
+        ))
+        // Gerbang skema lama tak dirusak.
+        assertTrue(src.contains("isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme)"))
+    }
+
+    private fun source(rel: String): String {
+        val found = SourceLocator.findSource(rel)
+        assertTrue(
+            "$rel tidak ditemukan (user.dir=" + System.getProperty("user.dir") + ")",
+            found != null
+        )
+        return found!!.readText()
     }
 
     @Test
