@@ -1660,6 +1660,26 @@ _PROCESS_BUILDER_SH_RE = re.compile(
 # Awalan `ProcessBuilder(` untuk lintasan variabel (issue #2103,
 # residu #2072) — lihat _tambah_temuan_pb dan pemakaian di scan_text.
 _PB_AWAL_RE = re.compile(r"\bProcessBuilder\s*\(")
+# Penugasan ProcessBuilder ke variabel + pemanggilan setter
+# `.command()` (issue #2151): setter mengganti perintah sesudah
+# konstruksi, jadi `ProcessBuilder("ls")` lalu
+# `pb.command("sh", "-c", "x")` sama berbahayanya dengan
+# `ProcessBuilder("sh", …)` — tetapi lintasan konstruktor tak
+# pernah melihat baris kedua. Pelacakan penerima tekstual: nama
+# sebelum `=` (anotasi tipe Kotlin opsional, `new` Java opsional)
+# yang penugasannya memanggil `ProcessBuilder(`. Residu yang
+# diakui: penerima dari parameter fungsi / hasil pemanggil
+# (`pb = buatPb()`) tak terlacak — penerimanya tak terbukti
+# ProcessBuilder — dan rantai langsung
+# `ProcessBuilder("ls").command("sh", …)` belum ditutup
+# (backstop CodeQL); penugasan ulang penerima ke non-PB sesudah
+# konstruksi tak dilacak (fail-closed).
+_PB_PENERIMA_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;\n]+)?=\s*(?:new\s+)?ProcessBuilder\s*\("
+)
+_PB_SETTER_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*command\s*\("
+)
 # Pembungkus daftar di argumen pertama ProcessBuilder — yang lama
 # (listOf/arrayOf/mutableListOf) ditambah List.of/Arrays.asList/
 # arrayListOf yang sama maknanya di Java/Kotlin.
@@ -1898,6 +1918,40 @@ def _argumen_pb_tak_dikenal(teks: str, pos: int) -> bool:
             pos += 1
             continue
         return False
+
+
+def _argumen_pb_adalah_shell(
+    teks_utuh: str,
+    pos: int,
+    peta_shell: dict[str, list[tuple[int, str | None]]],
+    teks_terblanko: str,
+    awal: int,
+) -> bool:
+    """True bila argumen pertama ProcessBuilder di [pos] adalah
+    peluncur shell — nilainya terhitung shell (`"sh"`,
+    `"/bin/sh"`, variabel memegang shell, sufiks pembersih yang
+    nilainya tetap shell) atau tak-dikenal sehingga fail-closed
+    (issue #2122). Dipakai lintasan konstruktor maupun setter
+    `.command()` (issue #2151) supaya vonis keduanya sama:
+    pembungkus daftar (listOf/arrayOf/…) dilewati, awal argumen
+    wajib di kode (penjaga teks_terblanko), dan posisi di luar
+    teks berarti bukan shell.
+    """
+    while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+        pos += 1
+    bungkus = _PB_WRAPPER_RE.match(teks_utuh, pos)
+    if bungkus is not None:
+        pos = bungkus.end()
+        while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+            pos += 1
+    if pos >= len(teks_utuh):
+        return False
+    if teks_terblanko[pos] == " " and teks_utuh[pos] != " ":
+        return False
+    nilai, _akhir = _nilai_ekspresi_string(teks_utuh, pos, peta_shell, awal)
+    if nilai is not None:
+        return _adalah_shell(nilai)
+    return _argumen_pb_tak_dikenal(teks_utuh, pos)
 
 
 def _peta_shell_variabel(
@@ -5220,29 +5274,47 @@ def scan_text(
                 awal_pb2 = cocok_awal.start()
                 if teks_terblanko[awal_pb2] == " " and teks_utuh[awal_pb2] != " ":
                     continue
-                pos = cocok_awal.end()
-                while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
-                    pos += 1
-                bungkus = _PB_WRAPPER_RE.match(teks_utuh, pos)
-                if bungkus is not None:
-                    pos = bungkus.end()
-                    while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
-                        pos += 1
-                if pos >= len(teks_utuh):
-                    continue
-                if teks_terblanko[pos] == " " and teks_utuh[pos] != " ":
-                    continue
-                nilai_pb, _akhir_pb = _nilai_ekspresi_string(
-                    teks_utuh, pos, peta_shell, awal_pb2
-                )
-                if nilai_pb is not None:
-                    if not _adalah_shell(nilai_pb):
-                        continue
-                elif not _argumen_pb_tak_dikenal(teks_utuh, pos):
+                if not _argumen_pb_adalah_shell(
+                    teks_utuh, cocok_awal.end(), peta_shell, teks_terblanko, awal_pb2
+                ):
                     continue
                 _tambah_temuan_pb(
                     relative_path, relative_posix, lines, teks_utuh,
                     rule_shell_pb, seen, findings, awal_pb2,
+                )
+            # Setter .command() (issue #2151): perintah diganti
+            # sesudah konstruksi — konstruktor yang tadinya aman
+            # (`"ls"`) menjadi shell lewat setter. Hanya penerima
+            # yang penugasannya terlacak sebagai ProcessBuilder yang
+            # dinilai (lihat _PB_PENERIMA_RE); argumen pertamanya
+            # dinilai penilai yang sama dengan konstruktor
+            # (_argumen_pb_adalah_shell) — literal/variabel/
+            # pembungkus daftar/tak-dikenal — supaya
+            # `pb.command(sh)` atas `sh = "sh"` dan
+            # `pb.command(cmd)` tak-dikenal ikut menembak,
+            # sementara `pb.command("ls")` tetap bersih. Awal
+            # setter wajib di kode, dedupe + suppression lewat
+            # _tambah_temuan_pb seperti konstruktor.
+            penerima_pb: dict[str, int] = {}
+            for tetapkan in _PB_PENERIMA_RE.finditer(teks_utuh):
+                awal_nama = tetapkan.start(1)
+                if teks_terblanko[awal_nama] == " " and teks_utuh[awal_nama] != " ":
+                    continue
+                penerima_pb[tetapkan.group(1)] = awal_nama
+            for cocok_set in _PB_SETTER_RE.finditer(teks_utuh):
+                awal_set = cocok_set.start()
+                if teks_terblanko[awal_set] == " " and teks_utuh[awal_set] != " ":
+                    continue
+                awal_penerima = penerima_pb.get(cocok_set.group(1))
+                if awal_penerima is None or awal_penerima > awal_set:
+                    continue
+                if not _argumen_pb_adalah_shell(
+                    teks_utuh, cocok_set.end(), peta_shell, teks_terblanko, awal_set
+                ):
+                    continue
+                _tambah_temuan_pb(
+                    relative_path, relative_posix, lines, teks_utuh,
+                    rule_shell_pb, seen, findings, awal_set,
                 )
     # Lintasan khusus literal terbelah (issue #2073, residu
     # #2049): pola regex aturan di atas hanya menilai satu baris
@@ -6636,6 +6708,43 @@ def run_self_test() -> int:
                 'val pb9 = ProcessBuilder(SH.lowercase(), "-c", cmd)',
                 'val pb10 = ProcessBuilder(" sh ".trim(), "-c", cmd)',
             ],
+            "extra_pb_2151.kt": [
+                # Setter .command() (issue #2151, residu #1980):
+                # perintah diganti sesudah konstruksi — konstruktor
+                # aman (`"ls"`) lalu setter shell dulu lolos total
+                # (probe 0 temuan). Kini wajib menembak: 2
+                # (literal `"sh"`), 6 (dibungkus listOf), 9
+                # (variabel memegang `"sh"`), 14 (pengenal `cmd`
+                # tak-dikenal — fail-closed seperti konstruktor),
+                # 20 (penerima beranotasi tipe), 22 (bentuk Java
+                # `new ProcessBuilder`). Wajib bersih: 1/3/5/8/
+                # 11/13/19/21 (baris konstruksi/penugasan saja),
+                # 4 (`"echo"`), 12 (variabel memegang `"ls"`),
+                # 16 (penerima bukan ProcessBuilder), 17-18 (di
+                # dalam komentar / string mentah).
+                'val pb = ProcessBuilder("ls")',
+                'pb.command("sh", "-c", "x")',
+                'val ok = ProcessBuilder("ls")',
+                'ok.command("echo", "hi")',
+                'val pb2 = ProcessBuilder("ls")',
+                'pb2.command(listOf("sh", "-c"))',
+                'val sh = "sh"',
+                'val pb3 = ProcessBuilder("ls")',
+                'pb3.command(sh, "-c")',
+                'val ls = "ls"',
+                'val pb4 = ProcessBuilder("ls")',
+                'pb4.command(ls, "-la")',
+                'val pb5 = ProcessBuilder("ls")',
+                'pb5.command(cmd, "-c")',
+                'val lain = Runtime.getRuntime()',
+                'lain.command("sh", "-c")',
+                '// pb.command("sh", "-c")',
+                'val s = """pb.command("sh", "-c")"""',
+                'val pb6: ProcessBuilder = ProcessBuilder("ls")',
+                'pb6.command("bash", "-c")',
+                'ProcessBuilder pb7 = new ProcessBuilder("ls");',
+                'pb7.command("sh", "-c");',
+            ],
             "extra_split_wrap.txt": [
                 # Literal terbelah terbungkus/berantai/bentuk ulang
                 # (issue #2073, residu #2049): baris 1-2 (`+` di
@@ -7396,6 +7505,15 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "shell_true" and item["path"] == "extra_pb_2122.kt"
     } == {2, 5, 6, 8, 9, 11, 12, 21, 22, 26, 27}
+    # Setter .command() (issue #2151, residu #1980): baris 2, 6,
+    # 9, 14, 20, 22 extra_pb_2151.kt wajib menembak; baris 1, 3,
+    # 4, 5, 7, 8, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21 wajib
+    # bersih — asersi himpunan eksak mengunci keduanya sekaligus.
+    shell_pb_2151_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "shell_true" and item["path"] == "extra_pb_2151.kt"
+    } == {2, 6, 9, 14, 20, 22}
     # Literal terbelah terbungkus/berantai/bentuk ulang (issue
     # #2073, residu #2049): baris 1, 3, 5, 6, 7, 8, 9, 13
     # extra_split_wrap.txt wajib menembak secret_split_literal
@@ -7895,9 +8013,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
