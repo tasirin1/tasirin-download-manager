@@ -476,12 +476,21 @@ gagal) + **unit test (selalu)** `testDebugUnitTest` (+ JaCoCo via
 `scripts/jacoco_summary.py`) → `assembleRelease` **bila `KEYSTORE_BASE64`
 terisi dan bukan PR** (versi dari `-P`, tanpa `sed`) → **verifikasi tanda
 tangan APK** (`keytool -printcert -jarfile` vs `c2785a61...`) → **cek batas
-ukuran** (APK maks 3,5 MB + `remote.html`) → **publish & audit rilis** (APK
-signed + **`mapping.txt`**; audit memvalidasi judul/status latest,
-versionCode, dan asset; publish gagal-cepat bila keystore kosong). Artifact
+ukuran** (APK maks 3,5 MB + `remote.html`). Artifact
 `app-release` hanya transit antar-job build → publish (retention 1 hari,
 issue #1720), bukan arsip rilis; hanya `app-debug` (PR) dan `lint-report`
 (saat lint gagal) yang dipertahankan sebagai artifact. Rilis lama tidak dihapus.
+
+**Job `publish`** (`name: Publish rilis`, `needs: build`, hanya di luar PR
+dan di `main`): satu-satunya job yang memegang `contents:write` (issue
+#1720) — ia mengunduh artifact `app-release`, menegakkan gerbang rilis
+(CodeQL + gitleaks + verify untuk SHA yang sama, lihat di atas), lalu
+**publish & audit rilis** (APK signed + **`mapping.txt`**; audit
+memvalidasi judul/status latest, versionCode, dan asset; publish
+gagal-cepat bila keystore kosong). Rilis dibuat/dikembalikan sebagai draft
+dulu dan baru diterbitkan lewat satu titik terbit sesudah audit lolos
+(issue #2107); bila re-run gagal/batal sesudah penurunan ke draft, rilis
+yang sebelumnya live dipulihkan (issue #2155).
 
 Catatan: workflow memakai `concurrency` (run lama di ref sama dibatalkan).
 Build hanya berjalan saat ada perubahan (push/PR) atau dipicu manual —
