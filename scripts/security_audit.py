@@ -252,6 +252,16 @@ RULES = [
         # ke luar alternasi sehingga berlaku sama untuk SEMUA
         # cabang — tanpa mengubah batas sufiks eksak maupun
         # lookahead batas kata di belakangnya.
+        # Kata sensitif di dalam literal string (issue #2095):
+        # `Log.d(TAG, "session started")` / `Log.d("auth", "ok")` /
+        # `Log.d("x", "token=<redacted>")` dulu menembak di level
+        # error padahal hanya label teks — lintasan per baris
+        # memindai baris mentah dan flag `skip_in_strings` tak
+        # menolong karena awal cocoknya sink `Log.`, bukan kata
+        # sensitifnya. Lintasan per baris kini mencocokkan ulang
+        # pola atas baris terblanko (lihat scan_text), jadi kata
+        # di dalam string/komentar tak lagi menuduh; pengenal
+        # asli dan interpolasi template tetap menembak.
         r"(?:\bLog\.(?:[vdiew]|wtf|println)|\bSystem\.(?:out|err)\.print(?:ln)?|(?<![.\w])\bprint(?:ln)?)\s*\([^;\n]*(?:token|pin|password|passwd|secret|credential|session|auth|api[-_]?key|access[-_]?key)(?![-_]?(?:counts?|sizes?|lengths?)(?![A-Za-z]))(?=(?-i:[A-Z0-9_=])|(?-i:s(?![A-Za-z]))|[^A-Za-z0-9_])",
         frozenset({"kotlin", "java"}),
         multiline=True,
@@ -2044,6 +2054,29 @@ def scan_text(
             # dengan penilai yang sama di _temuan_shell_alias).
             if rule.rule_id == "shell_true" and _cocok_shell_true_semu(match.group(0)):
                 continue
+            # Kata sensitif di dalam literal string (issue #2095):
+            # `Log.d(TAG, "session started")`, `Log.d("auth", "ok")`
+            # dan `Log.d("x", "token=<redacted>")` dulu menembak
+            # karena pola dicocokkan pada baris mentah — kata di
+            # dalam string tak dibedakan dari pengenal variabel.
+            # Flag `skip_in_strings` saja TIDAK menolong: awal cocok
+            # adalah sink `Log.` (kode), bukan kata sensitifnya.
+            # Karena itu pola dicocokkan ulang atas baris terblanko
+            # (pola yang sama dipakai shell_true di atas): isi
+            # string/komentar jadi spasi, jadi hanya kata sensitif
+            # yang benar-benar pengenal yang menembak — interpolasi
+            # template `$token`/`${token}` tetap menembak karena
+            # blank_literals mempertahankannya sebagai kode. Kolom
+            # temuan tak berubah: blanking 1:1 terhadap baris asli.
+            # Residu yang diakui: pengenal backtick-quoted
+            # (`` `token` ``) ikut diblanko blank_literals sebagai
+            # template literal JS, sehingga bentuk itu lolos — sangat
+            # jarang dan tak ada produsennya di app/src.
+            if rule.rule_id == "sensitive_log":
+                cocok_kode = pattern.search(baris_terblanko[index])
+                if cocok_kode is None:
+                    continue
+                match = cocok_kode
             key = (relative_path, index + 1, rule.rule_id)
             if key in seen:
                 continue
@@ -2604,6 +2637,29 @@ def run_self_test() -> int:
             "    fun z(s: String) = Log.d(\"x\", secretKey)",
             "    fun aa(s: String) = Log.d(\"x\", apiKey)",
             "    fun ab(s: String) = Log.d(\"x\", accessKeyId)",
+            "}",
+        ],
+        Path("sample_senslog_2095.kt"): [
+            # Kata sensitif di dalam literal string (issue #2095):
+            # label teks `"session started"` (baris 2), tag
+            # `"auth"` (3) dan `"token=<redacted>"` (4) bukan
+            # pengenal yang dibocorkan — WAJIB bersih. Penjaga
+            # regresi: interpolasi template `token=$token` (5)
+            # dan `token=${token}` (9) adalah kode dan WAJIB tetap
+            # menembak, begitu pula label string + variabel asli
+            # `"auth=" + authHeader` (6) dan `token` polos (7).
+            # `println("password salah")` (8) dan sink di dalam
+            # string `val s = "Log.d(x, token)"` (10) WAJIB bersih.
+            "class SensLog2095 {",
+            "    fun a() = Log.d(TAG, \"session started\")",
+            "    fun b() = Log.d(\"auth\", \"ok\")",
+            "    fun c() = Log.d(\"x\", \"token=<redacted>\")",
+            "    fun d(token: String) = Log.d(\"x\", \"token=$token\")",
+            "    fun e(authHeader: String) = Log.d(\"x\", \"auth=\" + authHeader)",
+            "    fun f(token: String) = Log.d(\"x\", token)",
+            "    fun g() = println(\"password salah\")",
+            "    fun h(token: String) = Log.d(\"x\", \"token=${token}\")",
+            "    val s = \"Log.d(x, token)\"",
             "}",
         ],
         Path("sample_webview_file.kt"): [
@@ -4031,6 +4087,17 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "sensitive_log" and item["path"] == "sample_senslog_2045.kt"
     } == {21, 22, 23, 24, 25, 26, 27, 28, 29}
+    # Kata sensitif di dalam literal string (issue #2095): baris
+    # 2-4, 8 dan 10 sampel sample_senslog_2095.kt wajib bersih
+    # (label/tag string dan sink di dalam string); baris 5-7 dan
+    # 9 wajib menembak (interpolasi template, label + variabel
+    # asli, dan pengenal polos) — asersi himpunan eksak mengunci
+    # keduanya sekaligus.
+    senslog_2095_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "sensitive_log" and item["path"] == "sample_senslog_2095.kt"
+    } == {5, 6, 7, 9}
     # Setelan file-access WebView (issue #1940): baris 2-6 sampel
     # wajib menembak (tiga properti + dua setter Java); baris 7-8
     # (= false eksplisit) wajib bersih; baris 9 (nilai terbungkus)
@@ -4093,9 +4160,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 33}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not split_wrap_hit or not split_wrap_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not split_wrap_hit or not split_wrap_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}")
         return 1
     print(f"SELF TEST OK: {len(required)} aturan representatif terdeteksi, suppression aktif ({len(SUPPRESSED)} temuan ditekan tercatat).")
     return 0
