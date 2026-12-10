@@ -17,6 +17,7 @@ import android.util.Log
 import com.tasirin.httpdownloadmanager.App
 import com.tasirin.httpdownloadmanager.util.CrashLog
 import com.tasirin.httpdownloadmanager.data.DownloadItem
+import com.tasirin.httpdownloadmanager.data.DownloadItemCodec
 import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.download.AddDownloadResult
 import com.tasirin.httpdownloadmanager.download.AddRejection
@@ -1425,6 +1426,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             "queue is full (max ${MAX_ACTIVE_QUEUE_ITEMS} downloads)"
                         AddRejection.BLOCKED_HOST -> "loopback or metadata host not allowed"
                         AddRejection.INVALID_URL -> "only http(s) URLs supported"
+                        AddRejection.VALUE_TOO_LONG -> "value too long (max url ${DownloadItemCodec.MAX_ADD_URL_CHARS}, " +
+                            "headers ${DownloadItemCodec.MAX_ADD_HEADERS_CHARS}, " +
+                            "post body ${DownloadItemCodec.MAX_ADD_POST_BODY_CHARS} chars)"
                     }
                 )
             )

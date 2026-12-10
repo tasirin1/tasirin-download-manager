@@ -127,4 +127,31 @@ class AddAdmissionTest {
         assertEquals(false, isActiveQueueState(DownloadState.FAILED))
         assertEquals(false, isActiveQueueState(DownloadState.CANCELLED))
     }
+
+    @Test
+    fun `nilai di atas plafon ditolak value too long`() {
+        // Issue #2169: "https://example.com/" = 20 char, jadi 2029
+        // 'a' = URL 2049 char (plafon 2048).
+        assertEquals(
+            AddRejection.VALUE_TOO_LONG,
+            checkAddLengthLimits("https://example.com/" + "a".repeat(2029))
+        )
+        assertEquals(
+            AddRejection.VALUE_TOO_LONG,
+            checkAddLengthLimits(url, headers = "x".repeat(8193))
+        )
+        assertEquals(
+            AddRejection.VALUE_TOO_LONG,
+            checkAddLengthLimits(url, postBody = "x".repeat(65537))
+        )
+    }
+
+    @Test
+    fun `nilai tepat di plafon lolos`() {
+        // Issue #2169: 2028 'a' = URL tepat 2048 char.
+        assertNull(checkAddLengthLimits("https://example.com/" + "a".repeat(2028)))
+        assertNull(checkAddLengthLimits(url, headers = "x".repeat(8192)))
+        assertNull(checkAddLengthLimits(url, postBody = "x".repeat(65536)))
+        assertNull(checkAddLengthLimits(url))
+    }
 }

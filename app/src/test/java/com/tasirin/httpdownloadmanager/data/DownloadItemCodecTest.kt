@@ -364,6 +364,43 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - entri url header postBody raksasa dilewati, mirror raksasa dibuang (issue 2169)`() {
+        // "https://example.com/" = 20 char, jadi 2029 'a' = 2049 char.
+        val longUrl = "https://example.com/" + "a".repeat(2029)
+        assertEquals(DownloadItemCodec.MAX_ADD_URL_CHARS + 1, longUrl.length)
+        assertTrue(
+            DownloadItemCodec.decode(
+                """[{"id":"1","url":"$longUrl","fileName":"x","state":"PAUSED"}]"""
+            ).isEmpty()
+        )
+        val longBody = "x".repeat(DownloadItemCodec.MAX_ADD_POST_BODY_CHARS + 1)
+        assertTrue(
+            DownloadItemCodec.decode(
+                """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","postBody":"$longBody"}]"""
+            ).isEmpty()
+        )
+        val longHeaders = "x".repeat(DownloadItemCodec.MAX_ADD_HEADERS_CHARS + 1)
+        assertTrue(
+            DownloadItemCodec.decode(
+                """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","headers":"$longHeaders"}]"""
+            ).isEmpty()
+        )
+        // Mirror raksasa dibuang per entri, itemnya tetap terbaca.
+        val kept = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","mirrors":["$longUrl","https://mirror.ok/x"]}]"""
+        )
+        assertEquals(1, kept.size)
+        assertEquals(listOf("https://mirror.ok/x"), kept[0].mirrors)
+        // Tepat di plafon tetap lolos.
+        val edgeUrl = "https://example.com/" + "a".repeat(2028)
+        assertEquals(DownloadItemCodec.MAX_ADD_URL_CHARS, edgeUrl.length)
+        val edge = DownloadItemCodec.decode(
+            """[{"id":"1","url":"$edgeUrl","fileName":"x","state":"PAUSED"}]"""
+        )
+        assertEquals(1, edge.size)
+    }
+
+    @Test
     fun `decode - rencana segmen wajib menutup total, underrun dan overrun dibuang`() {
         // Issue #1674: total 200 — rencana yang berhenti di 99 (underrun)
         // atau melampaui 199 (overrun) bukan partisi [0,total) dan dibuang

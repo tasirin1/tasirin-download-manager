@@ -1,6 +1,7 @@
 package com.tasirin.httpdownloadmanager.download
 
 import com.tasirin.httpdownloadmanager.data.DownloadItem
+import com.tasirin.httpdownloadmanager.data.DownloadItemCodec
 import com.tasirin.httpdownloadmanager.data.DownloadState
 import java.util.Locale
 
@@ -18,7 +19,8 @@ enum class AddRejection {
     INVALID_URL,
     BLOCKED_HOST,
     DUPLICATE,
-    QUEUE_FULL
+    QUEUE_FULL,
+    VALUE_TOO_LONG
 }
 
 /** Cap antrean aktif (issue #1960): jumlah item PENDING/DOWNLOADING/
@@ -58,6 +60,29 @@ internal fun normalizeUrlForDedup(url: String): String {
         "$scheme://$userPart$hostPart$portPart$path$queryPart"
     }.getOrDefault(clean)
 }
+
+/** Gerbang panjang admission tambah unduhan (issue #2169, murni,
+ *  bisa diuji JVM): URL/header/postBody di atas plafon codec
+ *  (DownloadItemCodec.MAX_ADD_*) ditolak sebagai VALUE_TOO_LONG.
+ *  Dipanggil di awal addDownloadDetailed — SEBELUM dedup/cap antrean
+ *  dan sebelum item dibuat — sehingga berlaku untuk semua jalur masuk
+ *  (remote /api/add, dialog native, share intent, WebExtract):
+ *  jalur native tak melewati readForm (plafon form 4 MB), jadi tanpa
+ *  gerbang ini ia tanpa batas sama sekali. Penolakan, bukan pemangkasan:
+ *  nilai yang dipangkas diam-diam akan merusak permintaan. */
+fun checkAddLengthLimits(
+    url: String,
+    headers: String = "",
+    postBody: String = ""
+): AddRejection? =
+    if (url.length > DownloadItemCodec.MAX_ADD_URL_CHARS ||
+        headers.length > DownloadItemCodec.MAX_ADD_HEADERS_CHARS ||
+        postBody.length > DownloadItemCodec.MAX_ADD_POST_BODY_CHARS
+    ) {
+        AddRejection.VALUE_TOO_LONG
+    } else {
+        null
+    }
 
 /** Gerbang admission tambah unduhan (issue #1960, murni, bisa diuji JVM):
  *  URL yang sama (sesudah normalisasi, lihat normalizeUrlForDedup)

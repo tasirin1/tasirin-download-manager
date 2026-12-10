@@ -738,6 +738,22 @@ class DownloadEngine(appContext: Context) {
         ) {
             return AddDownloadResult.Rejected(AddRejection.INVALID_URL)
         }
+        // Plafon panjang (issue #2169): URL/header/postBody raksasa
+        // dulu lolos admission lalu tersimpan verbatim di blob antrean
+        // (ditulis ulang tiap flushSave) dan dialokasi ulang tiap
+        // retry POST. Ditolak di sini — sebelum item dibuat — supaya
+        // berlaku untuk semua jalur masuk (remote, dialog, share
+        // intent, WebExtract); jalur native tak melewati readForm
+        // (plafon form 4 MB), jadi gerbang inilah satu-satunya batasnya.
+        // Log hanya panjangnya, bukan nilainya (bisa memuat token).
+        val tooLong = checkAddLengthLimits(cleanUrl, headers, postBody)
+        if (tooLong != null) {
+            App.logEvent(
+                "DOWNLOAD REJECTED: value too long " +
+                    "(url=${cleanUrl.length}, headers=${headers.length}, postBody=${postBody.length})"
+            )
+            return AddDownloadResult.Rejected(tooLong)
+        }
         // SSRF loopback/metadata (issue #1862): URL awal literal-IP
         // (127.x, 0.0.0.0, 169.254.169.254, bentuk numerik, [::1])
         // selama ini lolos admission — redirectTarget hanya menjaga
@@ -757,7 +773,14 @@ class DownloadEngine(appContext: Context) {
             App.logEvent("DOWNLOAD REJECTED: loopback or metadata host (${urlHostOf(cleanUrl)})")
             return AddDownloadResult.Rejected(AddRejection.BLOCKED_HOST)
         }
-        val safeMirrors = mirrors.filter { isHttpUrl(it) && !isBlockedLiteralHost(urlHostOf(it)) }
+        // Mirror raksasa ikut dibuang (issue #2169): mirror adalah
+        // cadangan opsional, jadi membuang yang lewat plafon URL tak
+        // merusak penambahan — sejajar mirror non-http / literal
+        // berbahaya yang sudah dibuang filter ini.
+        val safeMirrors = mirrors.filter {
+            it.length <= DownloadItemCodec.MAX_ADD_URL_CHARS &&
+                isHttpUrl(it) && !isBlockedLiteralHost(urlHostOf(it))
+        }
         val customName = fileName?.trim().orEmpty()
         // Nama + item dibuat dan disisipkan di DALAM monitor
         // (updateTransformed): membaca _items.value di luar kunci lalu
@@ -817,6 +840,9 @@ class DownloadEngine(appContext: Context) {
             val why = when (reason) {
                 AddRejection.DUPLICATE -> "duplicate URL already in queue"
                 AddRejection.QUEUE_FULL -> "queue full (max $MAX_ACTIVE_QUEUE_ITEMS active downloads)"
+                AddRejection.VALUE_TOO_LONG -> "value too long (max url ${DownloadItemCodec.MAX_ADD_URL_CHARS}, " +
+                    "headers ${DownloadItemCodec.MAX_ADD_HEADERS_CHARS}, " +
+                    "post body ${DownloadItemCodec.MAX_ADD_POST_BODY_CHARS} chars)"
                 else -> "rejected"
             }
             // URL penolakan dicatat teredaksi (issue #2039): URL mentah

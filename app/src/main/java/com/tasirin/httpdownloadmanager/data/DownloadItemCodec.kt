@@ -28,6 +28,28 @@ object DownloadItemCodec {
     // pemangkasan sadar-surrogate lewat FileNames.take.
     const val MAX_ERROR_CHARS = 500
 
+    // Plafon panjang admission tambah unduhan (issue #2169): URL/
+    // header/postBody raksasa dulu tersimpan verbatim di blob antrean
+    // dan ditulis ulang tiap flushSave; tiap retry POST mengalokasi
+    // ulang seluruh body di RAM (postBody.toByteArray di engine).
+    // Angka dipilih sejajar preseden repo (cap error 500 char #1675,
+    // cap nama file 200 char FileNames.kt:75) dan jauh di bawah
+    // langit-langit jalur remote (total form 4 MB, HttpBody.kt):
+    // URL 2048 char = batas praktis umum URL (server/browser), jauh
+    // di atas URL unduhan sah termasuk token tanda tangan CDN
+    // (ratusan char); header 8192 char total = ruang kepala besar
+    // untuk Cookie/Referer hasil ekstraksi (biasanya < 4 KiB);
+    // postBody 65536 char (64 KiB) = 10-100x body POST sah (form
+    // kecil), dan worst-case UTF-8 ~256 KiB byte — satu item tak
+    // pernah mendekati langit-langit form 4 MB sendirian.
+    // Admission MENOLAK (bukan memangkas): pemangkasan diam-diam
+    // akan merusak permintaan (URL terpotong = resource lain, body
+    // terpotong = POST gagal). Dipakai checkAddLengthLimits
+    // (QueueOrder.kt) dan baca defensif parseItem di bawah.
+    const val MAX_ADD_URL_CHARS = 2048
+    const val MAX_ADD_HEADERS_CHARS = 8_192
+    const val MAX_ADD_POST_BODY_CHARS = 65_536
+
     // Nilai progres blob utama di luar 0..plafon pasti korup (issue
     // #1095, menyelaraskan parseItem dengan overlayProgress #1058):
     // nolkan agar tak lolos ke tampilan/engine dan tak ikut ter-encode
@@ -163,6 +185,20 @@ object DownloadItemCodec {
             val id = o.optString("id")
             val url = o.optString("url")
             if (id.isBlank() || url.isBlank()) return null
+            // Nilai raksasa dari blob lama dilewati utuh (issue #2169):
+            // memangkas URL/header/postBody akan merusak permintaannya
+            // (URL terpotong = resource lain, body terpotong = POST
+            // gagal), jadi entri seperti itu diperlakukan sebagai korup
+            // dan dilewati — sejajar kebijakan entri korup di atas dan
+            // plafon error #1675. Admission baru mencegah nilai sebesar
+            // ini masuk lagi, jadi entri yang dilewati di sini hanya
+            // bisa berasal dari blob pra-perbaikan / hand-edit.
+            if (url.length > MAX_ADD_URL_CHARS) return null
+            val headers = o.optString("headers")
+            val postBody = o.optString("postBody")
+            if (headers.length > MAX_ADD_HEADERS_CHARS ||
+                postBody.length > MAX_ADD_POST_BODY_CHARS
+            ) return null
             // totalBytes dihitung dulu: parseSegments memakainya untuk
             // menilai ujung rencana (issue #1674).
             val totalBytes = plausibleProgress(o.optLong("totalBytes", 0))
@@ -196,7 +232,7 @@ object DownloadItemCodec {
                 autoResume = o.optBoolean("autoResume", false),
                 username = o.optString("username"),
                 password = o.optString("password"),
-                headers = o.optString("headers"),
+                headers = headers,
                 destination = o.optString("destination"),
                 folderPath = o.optString("folderPath"),
                 speedLimitKbps = o.optInt("speedLimitKbps", 0).coerceAtLeast(0),
@@ -205,7 +241,7 @@ object DownloadItemCodec {
                 checksumVerified = o.optBoolean("checksumVerified", false),
                 mirrors = parseStringList(o.optJSONArray("mirrors")),
                 method = o.optString("method", "GET"),
-                postBody = o.optString("postBody"),
+                postBody = postBody,
                 monitor = o.optBoolean("monitor", false),
                 replacesItemId = o.optString("replacesItemId", ""),
                 etag = o.optString("etag"),
@@ -229,7 +265,11 @@ object DownloadItemCodec {
             buildList {
                 for (j in 0 until arr.length()) {
                     val v = arr.optString(j)
-                    if (v.isNotBlank()) add(v)
+                    // Mirror raksasa dari blob lama dibuang per entri
+                    // (issue #2169): mirror adalah cadangan opsional,
+                    // jadi membuang yang lewat plafon tak merusak item
+                    // — sejajar entri kosong yang dilewati di sini.
+                    if (v.isNotBlank() && v.length <= MAX_ADD_URL_CHARS) add(v)
                 }
             }
         }.getOrDefault(emptyList())
