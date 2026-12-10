@@ -234,11 +234,17 @@ RULES = [
     # yang cocok, bukan potongan `sk-`-nya.
     # Rakit di luar rantai `+` — `+=`, StringBuilder, `.format`
     # / `String.format` — kini ikut dinilai lintasan yang sama
-    # (issue #2147). Residu yang diakui: rakit dua lompatan
-    # (`c = a + suffix; x = c + "AAA…"`) tetap buta; begitu pula
-    # `StringBuffer`, `buildString` Kotlin, dan format `{}` /
-    # `%d` Python; gabungan label/pesan biasa atas awalan yang
-    # sama ikut tertuduh (harga fail-closed — tekan dengan
+    # (issue #2147). Rakit dua lompatan bersufiks dikenal
+    # (`c = a + "x"; x = c + "AAA…"`, issue #2182) kini ikut
+    # dilacak sebagai pemegang awalan (seperti alias #2146),
+    # termasuk rantai turunan; yang tetap buta: turunan
+    # bersufiks tak-dikenal (`c = a + suffix` — barisnya sendiri
+    # sudah tertuduh fail-closed #2123, tetapi `c` tak tercatat
+    # sebagai pemegang awalan) dan turunan bersumber
+    # tak-dikenal; begitu pula `StringBuffer`, `buildString`
+    # Kotlin, dan format `{}` / `%d` Python; gabungan
+    # label/pesan biasa atas awalan yang sama ikut tertuduh
+    # (harga fail-closed — tekan dengan
     # `audit-ignore: secret_split_literal` bila terbukti aman).
     Rule(
         "secret_split_literal",
@@ -3533,6 +3539,70 @@ def _lewati_akses_bukan_string(teks: str, pos: int) -> int | None:
     return None
 
 
+def _rincian_turunan(
+    teks_utuh: str, teks_terblanko: str, pos: int
+) -> tuple[str, tuple] | None:
+    """Rincian rakit turunan mulai [pos] (`sumber + sufiks`,
+    issue #2182): (sumber, sufiks) atau None bila sisi kanannya
+    bukan rakit satu `+` yang terbaca.
+
+    Sufiks berupa literal string (panjang efektifnya termasuk
+    bentuk ulang dan rantai `+` sesudahnya, seperti penugasan
+    literal) atau pengenal telanjang (panjangnya dibaca dari
+    peta saat penyelesaian, ditambah rantai literal sesudahnya);
+    akses anggota/pemanggil/indeks — `b.length`, `b[0]`,
+    `f()` — bukan sufiks string dan mengembalikan None. Awal
+    awalan di dalam literal sufiks ikut dicatat: turunan yang
+    sumbernya bukan pemegang awalan tetapi sufiksnya mengandung
+    awalan tetap mewarisi awalan bila awalan itu jatuh <=16
+    karakter dari awal rakitan (cerminan batas 16 penugasan
+    literal langsung).
+    """
+    sumber = _IDENT_RE.match(teks_utuh, pos)
+    if sumber is None:
+        return None
+    if teks_terblanko[sumber.start()] == " " and teks_utuh[sumber.start()] != " ":
+        return None
+    pos = sumber.end()
+    while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+        pos += 1
+    if pos >= len(teks_utuh) or teks_utuh[pos] != "+":
+        return None
+    pos += 1
+    if pos < len(teks_utuh) and teks_utuh[pos] == "+":
+        return None
+    while pos < len(teks_utuh) and teks_utuh[pos] in " \t\r\n":
+        pos += 1
+    literal = _LITERAL_RE.match(teks_utuh, pos)
+    if literal is not None:
+        if teks_terblanko[literal.start()] == " " and teks_utuh[literal.start()] != " ":
+            return None
+        isi = literal.group(0)[1:-1]
+        _faktor, pos = _pengali_ulang(teks_utuh, literal.end())
+        panjang = len(re.sub(r"\\.", "X", isi)) * _faktor
+        tambahan, _akhir = _jumlah_rantai(
+            teks_utuh, teks_terblanko, pos, literal.start()
+        )
+        panjang += tambahan
+        awalan = _SECRET_SPLIT_PREFIX_RE.search(isi)
+        awal_awalan = awalan.start() if awalan is not None else None
+        return sumber.group(0), ("literal", panjang, awal_awalan)
+    ident = _IDENT_RE.match(teks_utuh, pos)
+    if ident is None:
+        return None
+    if teks_terblanko[ident.start()] == " " and teks_utuh[ident.start()] != " ":
+        return None
+    sesudah = ident.end()
+    while sesudah < len(teks_utuh) and teks_utuh[sesudah] in " \t":
+        sesudah += 1
+    if sesudah < len(teks_utuh) and teks_utuh[sesudah] in ".[(":
+        return None
+    tambahan, _akhir = _jumlah_rantai(
+        teks_utuh, teks_terblanko, sesudah, ident.start()
+    )
+    return sumber.group(0), ("ident", ident.group(0), tambahan)
+
+
 def _peta_tetapan(
     teks_utuh: str, teks_terblanko: str
 ) -> dict[str, list[tuple[int, int, bool]]]:
@@ -3551,10 +3621,25 @@ def _peta_tetapan(
     (dibatasi jumlah alias + 1 putaran, jadi siklus `a = b;
     b = a` berhenti tanpa entri); daftar tiap nama diurutkan
     offset agar pemakaian "penugasan terakhir sebelum titik
-    ini" di pemanggil tetap benar. Bukan alias: `c = a + …`
-    (rakit dua lompatan, tetap residu), `c = a.length` /
-    `c = a[0]` (bukan string), dan `c = c` (penugasan ke diri
-    sendiri).
+    ini" di pemanggil tetap benar. Rakit turunan (issue #2182)
+    `c = a + "x"` / `c = a + b` mewarisi dengan cara yang sama:
+    panjangnya = panjang sumber + panjang sufiks, awalan
+    diwarisi dari sumber (atau dari literal sufiks yang
+    mengandung awalan, bila <=16 karakter dari awal rakitan) —
+    jadi rakit dua lompatan (`c = a + "x"; x = c + "AAA…"`)
+    kini tertutup, termasuk rantai turunan (`d = c + "y"`).
+    Entri turunan dicatat juga bila hasilnya BUKAN pemegang
+    awalan (seperti penugasan literal non-awalan): tanpanya,
+    penugasan ulang atas pemegang awalan lewat rakitan
+    (`c = label + "x"` sesudah `c = "ghp_"`) akan membiarkan
+    entri awalan lama tetap berlaku. Bukan alias/turunan:
+    `c = a.length` / `c = a[0]` (bukan string), `c = c`
+    (penugasan ke diri sendiri — kecuali bentuk rakit
+    `c = c + "x"`, yang sah menambah isi `c`), dan rakit
+    bersufiks tak-dikenal (`c = a + suffix`: panjang sufiks
+    tak terbaca, jadi tak tercatat — barisnya sendiri sudah
+    tertuduh fail-closed #2123) maupun bersumber tak-dikenal
+    (`c = unknown + "ghp_"`: panjang sumber tak terbaca).
     """
     # nama -> [(offset_penugasan, panjang_efektif, punya_awalan)]
     tetapan: dict[str, list[tuple[int, int, bool]]] = {}
@@ -3562,6 +3647,10 @@ def _peta_tetapan(
     # semua literal terkumpul (alias bisa menunjuk ke depan
     # secara tekstual? tidak: sumber harus mendahului alias).
     alias: list[tuple[int, str, str]] = []
+    # [(offset, target, sumber, sufiks)] — rakit turunan, issue
+    # #2182; sufiks ("literal", panjang, awal_awalan) atau
+    # ("ident", nama, rantai_lanjutan).
+    turunan: list[tuple[int, str, str, tuple]] = []
     for tetapkan in _ASSIGN_RE.finditer(teks_utuh):
         nama = tetapkan.group(1)
         awal_nama = tetapkan.start(1)
@@ -3582,11 +3671,19 @@ def _peta_tetapan(
             if teks_terblanko[ident.start()] == " " and teks_utuh[ident.start()] != " ":
                 continue
             sisa = teks_utuh[ident.end():].split("\n", 1)[0].strip()
-            if sisa != "" and not sisa.startswith(";") and not sisa.startswith("//"):
+            if sisa == "" or sisa.startswith(";") or sisa.startswith("//"):
+                if ident.group(0) == nama:
+                    continue
+                alias.append((awal_nama, nama, ident.group(0)))
                 continue
-            if ident.group(0) == nama:
-                continue
-            alias.append((awal_nama, nama, ident.group(0)))
+            # Rakit turunan (issue #2182): `c = a + "x"` /
+            # `c = a + b` — sisi kanan bukan literal langsung
+            # maupun alias, tetapi rakit satu `+` atas pemegang
+            # awalan; dicatat sebagai kandidat dan diselesaikan
+            # di titik-tetap di bawah (seperti alias).
+            rincian = _rincian_turunan(teks_utuh, teks_terblanko, pos)
+            if rincian is not None:
+                turunan.append((awal_nama, nama, rincian[0], rincian[1]))
             continue
         if teks_terblanko[literal.start()] == " " and teks_utuh[literal.start()] != " ":
             continue
@@ -3607,7 +3704,7 @@ def _peta_tetapan(
     # literal) akan memutus terlalu dini bila tak diurutkan.
     for daftar in tetapan.values():
         daftar.sort(key=lambda entri: entri[0])
-    for _putaran in range(len(alias) + 1):
+    for _putaran in range(len(alias) + len(turunan) + 1):
         berubah = False
         for offset_alias, target, sumber in alias:
             entri_sumber = None
@@ -3619,6 +3716,41 @@ def _peta_tetapan(
             if entri_sumber is None:
                 continue
             baru = (offset_alias, entri_sumber[1], entri_sumber[2])
+            daftar = tetapan.setdefault(target, [])
+            if baru not in daftar:
+                daftar.append(baru)
+                daftar.sort(key=lambda entri: entri[0])
+                berubah = True
+        for offset_turunan, target, sumber, sufiks in turunan:
+            entri_sumber = None
+            for entri in tetapan.get(sumber, []):
+                if entri[0] < offset_turunan:
+                    entri_sumber = entri
+                else:
+                    break
+            if entri_sumber is None:
+                continue
+            panjang_sumber = entri_sumber[1]
+            if sufiks[0] == "literal":
+                _jenis, panjang_sufiks, awal_awalan = sufiks
+                panjang = panjang_sumber + panjang_sufiks
+                punya_awalan = entri_sumber[2] or (
+                    awal_awalan is not None
+                    and panjang_sumber + awal_awalan <= 16
+                )
+            else:
+                _jenis, nama_sufiks, rantai = sufiks
+                entri_sufiks = None
+                for entri in tetapan.get(nama_sufiks, []):
+                    if entri[0] < offset_turunan:
+                        entri_sufiks = entri
+                    else:
+                        break
+                if entri_sufiks is None:
+                    continue
+                panjang = panjang_sumber + entri_sufiks[1] + rantai
+                punya_awalan = entri_sumber[2]
+            baru = (offset_turunan, panjang, punya_awalan)
             daftar = tetapan.setdefault(target, [])
             if baru not in daftar:
                 daftar.append(baru)
@@ -3673,11 +3805,16 @@ def _temuan_split_variabel(
     ditekan `audit-ignore: secret_split_literal`. Awal pemakaian
     wajib di kode (bukan string/komentar), sama seperti
     lintasan literal; suppression dan dedupe mengikuti
-    _tambah_temuan_split. Residu yang diakui: rakit dua
-    lompatan (`c = a + suffix; x = c + "AAA…"`, `c` tak
-    tercatat karena sisi kanannya bukan literal langsung)
-    tetap buta; `.length.toString()` (angka yang di-string-kan
-    lagi) hanya dinilai dari rantai literal sesudahnya.
+    _tambah_temuan_split. Rakit dua lompatan bersufiks dikenal
+    (`c = a + "x"; x = c + "AAA…"`, issue #2182) kini DITUTUP:
+    `c` tercatat sebagai pemegang awalan lewat _peta_tetapan
+    (termasuk rantai turunan `d = c + "y"` dan turunan yang
+    sufiks literanya sendiri mengandung awalan); yang tetap
+    buta: turunan bersufiks tak-dikenal (`c = a + suffix` —
+    barisnya sendiri sudah tertuduh fail-closed #2123, tetapi
+    `c` tak tercatat) dan turunan bersumber tak-dikenal.
+    `.length.toString()` (angka yang di-string-kan lagi) hanya
+    dinilai dari rantai literal sesudahnya.
     Alias murni (`c = a`, issue #2146) kini DITUTUP — termasuk
     rantai alias (`d = c`); alias yang ditimpa literal
     non-awalan sesudahnya tetap bersih lewat aturan penugasan
@@ -7391,6 +7528,112 @@ def run_self_test() -> int:
                 'val k5 = "sk-proj-" + "abc"',
                 'val k6 = "mask-" + "' + "A" * 36 + '"',
             ],
+            "extra_split_2182.txt": [
+                # Rakit dua lompatan bersufiks dikenal (issue
+                # #2182): baris 3 (pemicu issue, `c = a + "x"`
+                # lalu `c + …`), 4 (kontrol 2123d, sufiks dikenal
+                # >=10), 5 (turunan bersufiks >=10 ikut jadi
+                # pemegang awalan), 9 (rantai tiga lompatan), 18
+                # (fail-closed #2123, barisnya sendiri), 24
+                # (awalan datang dari literal sufiks), 28 (rakit
+                # ke diri sendiri), 34 (fail-closed #2123), dan
+                # 39 (turunan bersufiks pendek dikenal) wajib
+                # menembak secret_split_literal; baris 12
+                # (lanjutan pendek), 16 (turunan ditimpa
+                # non-awalan), 21 (sumber non-awalan), 32 (sumber
+                # sudah ditimpa non-awalan sebelum turunan), 35
+                # (turunan bersufiks tak-dikenal tak tercatat —
+                # residu), dan 38 (turunan bersufiks pendek,
+                # barisnya sendiri) wajib bersih. Tiap kasus
+                # memakai nama sendiri: peta tetapan berlaku
+                # se-berkas.
+                'a1 = "ghp_"',
+                'c1 = a1 + "x"',
+                'x1 = c1 + "' + "A" * 36 + '"',
+                'a2 = "ghp_"; b2 = "AAAAAAAAAAAAAAAAAAAA"; c2 = a2 + b2',
+                'x2 = c2 + "' + "A" * 36 + '"',
+                'a3 = "ghp_"',
+                'c3 = a3 + "x"',
+                'd3 = c3 + "y"',
+                'x3 = d3 + "' + "A" * 36 + '"',
+                'a4 = "ghp_"',
+                'c4 = a4 + "x"',
+                'x4 = c4 + "abc"',
+                'a5 = "ghp_"',
+                'c5 = a5 + "x"',
+                'c5 = "label-"',
+                'x5 = c5 + "' + "A" * 36 + '"',
+                'a6 = "ghp_"',
+                'c6 = a6 + suffix',
+                'a7 = "label-"',
+                'c7 = a7 + "x"',
+                'x7 = c7 + "' + "A" * 36 + '"',
+                'a8 = "label-"',
+                'c8 = a8 + "ghp_"',
+                'x8 = c8 + "' + "A" * 36 + '"',
+                'a9 = "ghp_"',
+                'c9 = a9',
+                'c9 = c9 + "x"',
+                'x9 = c9 + "' + "A" * 36 + '"',
+                'a10 = "ghp_"',
+                'a10 = "label-"',
+                'c10 = a10 + "x"',
+                'x10 = c10 + "' + "A" * 36 + '"',
+                'a11 = "ghp_"',
+                'c11 = a11 + suffix',
+                'x11 = c11 + "' + "A" * 36 + '"',
+                'a12 = "ghp_"',
+                'b12 = "ab"',
+                'c12 = a12 + b12',
+                'x12 = c12 + "' + "A" * 36 + '"',
+            ],
+            "extra_split_2182.kt": [
+                # Bentuk yang sama di Kotlin (issue #2182):
+                # baris 3, 6, 7, 11, 20, 26, 30, 36, 41 wajib
+                # menembak secret_split_literal; semua baris lain
+                # wajib bersih.
+                'val a1 = "ghp_"',
+                'val c1 = a1 + "x"',
+                'val x1 = c1 + "' + "A" * 36 + '"',
+                'val a2 = "ghp_"',
+                'val b2 = "AAAAAAAAAAAAAAAAAAAA"',
+                'val c2 = a2 + b2',
+                'val x2 = c2 + "' + "A" * 36 + '"',
+                'val a3 = "ghp_"',
+                'val c3 = a3 + "x"',
+                'val d3 = c3 + "y"',
+                'val x3 = d3 + "' + "A" * 36 + '"',
+                'val a4 = "ghp_"',
+                'val c4 = a4 + "x"',
+                'val x4 = c4 + "abc"',
+                'val a5 = "ghp_"',
+                'val c5 = a5 + "x"',
+                'c5 = "label-"',
+                'val x5 = c5 + "' + "A" * 36 + '"',
+                'val a6 = "ghp_"',
+                'val c6 = a6 + suffix',
+                'val a7 = "label-"',
+                'val c7 = a7 + "x"',
+                'val x7 = c7 + "' + "A" * 36 + '"',
+                'val a8 = "label-"',
+                'val c8 = a8 + "ghp_"',
+                'val x8 = c8 + "' + "A" * 36 + '"',
+                'val a9 = "ghp_"',
+                'val c9 = a9',
+                'c9 = c9 + "x"',
+                'val x9 = c9 + "' + "A" * 36 + '"',
+                'val a10 = "ghp_"',
+                'a10 = "label-"',
+                'val c10 = a10 + "x"',
+                'val x10 = c10 + "' + "A" * 36 + '"',
+                'val a11 = "ghp_"',
+                'val c11 = a11 + suffix',
+                'val x11 = c11 + "' + "A" * 36 + '"',
+                'val a12 = "ghp_"',
+                'val b12 = "ab"',
+                'val c12 = a12 + b12',
+                'val x12 = c12 + "' + "A" * 36 + '"',
+            ],
             "extra.xml": [
                 '<application android:allowBackup="true">',
                 '<base-config cleartextTrafficPermitted="true"/>',
@@ -8212,6 +8455,22 @@ def run_self_test() -> int:
         and {int(item["line"]) for item in findings
          if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2181.kt"} == {1, 2, 3, 4}
     )
+    # Rakit dua lompatan bersufiks dikenal (issue #2182):
+    # baris 3, 4, 5, 9, 18, 24, 28, 34, 39
+    # extra_split_2182.txt wajib menembak secret_split_literal;
+    # baris lain wajib bersih. Bentuk yang sama di Kotlin
+    # (extra_split_2182.kt): baris 3, 6, 7, 11, 20, 26, 30, 36,
+    # 41 wajib menembak; semua baris lain wajib bersih.
+    split_2182_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2182.txt"
+    } == {3, 4, 5, 9, 18, 24, 28, 34, 39}
+    split_2182_kt_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2182.kt"
+    } == {3, 6, 7, 11, 20, 26, 30, 36, 41}
     # Ke-13 aturan yang sebelumnya tanpa sampel (#427) wajib menembak,
     # ditambah 3 aturan rahasia baru (#847).
     extra_rules_hit = {
@@ -8440,9 +8699,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not split_2182_hit or not split_2182_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
