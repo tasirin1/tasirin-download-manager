@@ -439,6 +439,26 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - username password raksasa dibuang, tepat plafon dipertahankan (issue 2235)`() {
+        // Kredensial terpotong tak pernah mengautentikasi — dibuang
+        // (dianggap tak ada kredensial), bukan dipangkas (pola #2203).
+        val longAuth = "x".repeat(DownloadItemCodec.MAX_ADD_AUTH_CHARS + 1)
+        val dropped = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","username":"$longAuth","password":"$longAuth"}]"""
+        )
+        assertEquals(1, dropped.size)
+        assertEquals("", dropped[0].username)
+        assertEquals("", dropped[0].password)
+        val edgeAuth = "x".repeat(DownloadItemCodec.MAX_ADD_AUTH_CHARS)
+        val kept = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","username":"$edgeAuth","password":"$edgeAuth"}]"""
+        )
+        assertEquals(1, kept.size)
+        assertEquals(edgeAuth, kept[0].username)
+        assertEquals(edgeAuth, kept[0].password)
+    }
+
+    @Test
     fun `decode - etag raksasa dibuang, etag wajar dipertahankan (issue 2203)`() {
         // ETag dipangkas akan jadi validator yang tak pernah cocok —
         // jadi dibuang (dianggap tak ada ETag), bukan dipangkas.

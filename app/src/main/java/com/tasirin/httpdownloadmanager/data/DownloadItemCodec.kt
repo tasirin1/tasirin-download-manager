@@ -62,6 +62,11 @@ object DownloadItemCodec {
     // adalah cadangan opsional, jadi membuang yang lewat plafon tak
     // merusak penambahan — sejajar mirror non-http / literal
     // berbahaya yang sudah dibuang filter admission.
+    // Username/password 256 char (issue #2235, pola #2169/#2202):
+    // kredensial sah pendek (nama pengguna + token < 100 char) —
+    // 256 berarti >2x ruang kepala, sementara tempelan MB-an tak
+    // lagi bisa menggembungkan blob (keduanya ikut dienkripsi
+    // ≈ 4/3x di blob, dan di-encode Base64 tiap attempt).
     // Admission MENOLAK (bukan memangkas): pemangkasan diam-diam
     // akan merusak permintaan (URL terpotong = resource lain, body
     // terpotong = POST gagal). Dipakai checkAddLengthLimits
@@ -70,6 +75,7 @@ object DownloadItemCodec {
     const val MAX_ADD_HEADERS_CHARS = 8_192
     const val MAX_ADD_POST_BODY_CHARS = 65_536
     const val MAX_ADD_CHECKSUM_CHARS = 512
+    const val MAX_ADD_AUTH_CHARS = 256
     const val MAX_ETAG_CHARS = 512
     const val MAX_MIRRORS_PER_ITEM = 16
 
@@ -263,8 +269,14 @@ object DownloadItemCodec {
                 finishedAt = o.optLong("finishedAt", 0).coerceAtLeast(0),
                 nameIsCustom = o.optBoolean("nameIsCustom", false),
                 autoResume = o.optBoolean("autoResume", false),
-                username = o.optString("username"),
-                password = o.optString("password"),
+                // Username/password raksasa dari blob lama dibuang
+                // (issue #2235, pola buang #2203): kredensial terpotong
+                // tak pernah mengautentikasi, jadi dibuang = dianggap
+                // tak ada kredensial — bukan dipangkas.
+                username = o.optString("username")
+                    .takeIf { it.length <= MAX_ADD_AUTH_CHARS }.orEmpty(),
+                password = o.optString("password")
+                    .takeIf { it.length <= MAX_ADD_AUTH_CHARS }.orEmpty(),
                 headers = headers,
                 destination = o.optString("destination"),
                 folderPath = o.optString("folderPath"),

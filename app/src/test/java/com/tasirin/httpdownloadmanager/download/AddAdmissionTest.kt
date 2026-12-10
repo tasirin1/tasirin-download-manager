@@ -148,6 +148,15 @@ class AddAdmissionTest {
             AddRejection.VALUE_TOO_LONG,
             checkAddLengthLimits(url, checksum = "x".repeat(513))
         )
+        // Issue #2235: username/password di atas 256 char ditolak.
+        assertEquals(
+            AddRejection.VALUE_TOO_LONG,
+            checkAddLengthLimits(url, username = "x".repeat(257))
+        )
+        assertEquals(
+            AddRejection.VALUE_TOO_LONG,
+            checkAddLengthLimits(url, password = "x".repeat(257))
+        )
     }
 
     @Test
@@ -160,6 +169,9 @@ class AddAdmissionTest {
         // jauh di bawah plafon 512.
         assertNull(checkAddLengthLimits(url, checksum = "x".repeat(512)))
         assertNull(checkAddLengthLimits(url, checksum = "sha256:" + "a".repeat(64)))
+        // Issue #2235: username/password tepat 256 char lolos.
+        assertNull(checkAddLengthLimits(url, username = "x".repeat(256)))
+        assertNull(checkAddLengthLimits(url, password = "x".repeat(256)))
         assertNull(checkAddLengthLimits(url))
     }
 }

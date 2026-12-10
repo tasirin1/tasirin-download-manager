@@ -229,6 +229,7 @@
             android:focusableInTouchMode="true"
             android:hint="@string/username_hint_optional"
             android:inputType="text"
+            android:maxLength="256"
             android:textSize="14sp" />
 
         <EditText
@@ -242,6 +243,7 @@
             android:focusableInTouchMode="true"
             android:hint="@string/password_hint_optional"
             android:inputType="textPassword"
+            android:maxLength="256"
             android:textSize="14sp" />
 
         <!-- File -->

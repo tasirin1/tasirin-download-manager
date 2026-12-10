@@ -751,7 +751,8 @@ class DownloadEngine(appContext: Context) {
         ) {
             return AddDownloadResult.Rejected(AddRejection.INVALID_URL)
         }
-        // Plafon panjang (issue #2169, checksum #2202): URL/header/postBody/checksum raksasa
+        // Plafon panjang (issue #2169, checksum #2202, username/password
+        // #2235): URL/header/postBody/checksum/kredensial raksasa
         // dulu lolos admission lalu tersimpan verbatim di blob antrean
         // (ditulis ulang tiap flushSave) dan dialokasi ulang tiap
         // retry POST. Ditolak di sini — sebelum item dibuat — supaya
@@ -759,11 +760,14 @@ class DownloadEngine(appContext: Context) {
         // intent, WebExtract); jalur native tak melewati readForm
         // (plafon form 4 MB), jadi gerbang inilah satu-satunya batasnya.
         // Log hanya panjangnya, bukan nilainya (bisa memuat token).
-        val tooLong = checkAddLengthLimits(cleanUrl, headers, postBody, checksum)
+        val tooLong = checkAddLengthLimits(
+            cleanUrl, headers, postBody, checksum,
+            username = username, password = password
+        )
         if (tooLong != null) {
             App.logEvent(
                 "DOWNLOAD REJECTED: value too long " +
-                    "(url=${cleanUrl.length}, headers=${headers.length}, postBody=${postBody.length}, checksum=${checksum.length})"
+                    "(url=${cleanUrl.length}, headers=${headers.length}, postBody=${postBody.length}, checksum=${checksum.length}, username=${username.length}, password=${password.length})"
             )
             return AddDownloadResult.Rejected(tooLong)
         }
@@ -857,7 +861,8 @@ class DownloadEngine(appContext: Context) {
                 AddRejection.QUEUE_FULL -> "queue full (max $MAX_ACTIVE_QUEUE_ITEMS active downloads)"
                 AddRejection.VALUE_TOO_LONG -> "value too long (max url ${DownloadItemCodec.MAX_ADD_URL_CHARS}, " +
                     "headers ${DownloadItemCodec.MAX_ADD_HEADERS_CHARS}, " +
-                    "post body ${DownloadItemCodec.MAX_ADD_POST_BODY_CHARS} chars)"
+                    "post body ${DownloadItemCodec.MAX_ADD_POST_BODY_CHARS}, " +
+                    "username/password ${DownloadItemCodec.MAX_ADD_AUTH_CHARS} chars)"
                 else -> "rejected"
             }
             // URL penolakan dicatat teredaksi (issue #2039): URL mentah
