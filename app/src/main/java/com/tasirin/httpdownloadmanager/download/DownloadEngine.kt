@@ -7694,8 +7694,13 @@ internal fun isBlockedRedirectHost(host: String): Boolean {
         } else {
             toResolve = ascii
         }
-        val addrs = runCatching { java.net.InetAddress.getAllByName(toResolve) }.getOrNull()
-            ?: return false
+        // Resolve berbatas waktu (issue #2170): gerbang ini juga
+        // memanggil getAllByName tanpa batas — klien remote / penawaran
+        // ekstraktor ikut tertahan saat DNS menggantung. Timeout tetap
+        // fail-open di sini (return false) seperti DNS gagal — semantik
+        // fail-open #1638 tak berubah; penegakan fail-closed-nya di
+        // titik konek (#2001).
+        val addrs = resolveWithTimeout(toResolve) ?: return false
         // Prefiks NAT64 perangkat (issue #2064, #2116): hanya hasil
         // sukses yang di-cache; gagal dicoba lagi sesudah jeda minimum
         // — di sini DNS sudah sukses, jadi satu lookup tambahan
@@ -7738,6 +7743,64 @@ internal fun resolvableHostName(host: String): String? {
     return ascii
 }
 
+/** Batas waktu satu resolve DNS di jalur konek (issue #2170): 10 detik.
+ *  Dipilih di antara konstanta timeout yang sudah ada di codebase —
+ *  HEAD 8 detik, default connectTimeout 15 detik (StoragePrefs,
+ *  rentang 5-120 detik), discovery NAT64 3 detik: DNS sah menjawab
+ *  dalam milidetik-2 detik, jadi 10 detik memberi ruang kepala besar
+ *  untuk DNS lambat tanpa membiarkan satu attempt membayar resolve
+ *  tak berbatas (dulu: sampai resolver OS menyerah, per hop redirect
+ *  — sampai ~10 resolve per attempt). Sengaja plafon TETAP, bukan
+ *  mengikuti connectTimeoutMs pengguna: pengguna yang menyetel 120
+ *  detik akan membuka lagi jendela 20 menit per attempt. Murni
+ *  kecuali resolve-nya sendiri. */
+internal const val DNS_RESOLVE_TIMEOUT_MS = 10_000L
+
+/** Resolve [host] dengan batas waktu (issue #2170): `getAllByName`
+ *  dijalankan di thread daemon terpisah lalu ditunggu `join(timeoutMs)`
+ *  — pola yang sama dengan discovery NAT64 (#2131). Batas ditegakkan
+ *  SISI PEMANGGIL (join habis = gagal): resolver platform boleh
+ *  mengabaikan interupsi (#2131), jadi `interrupt()` di bawah hanya
+ *  pengaman terbaik, bukan yang diandalkan. Timeout / gagal resolve /
+ *  jawaban kosong = null (pemanggil yang fail-closed melempar, yang
+ *  fail-open lolos — semantik masing-masing tak berubah). Thread
+ *  pekerja dibuat per resolve dan daemon: resolve berjalan berurutan
+ *  per attempt (tiap hop: fail-fast + pinning), jadi thread yang
+ *  tertinggal menggantung paling banyak sejumlah unduhan aktif
+ *  bersamaan, dan tak pernah menahan keluarnya proses. [lookup] bisa
+ *  diinjeksi untuk unit test (mensimulasikan resolve menggantung
+ *  tanpa jaringan). Murni kecuali resolve-nya sendiri. */
+internal fun resolveWithTimeout(
+    host: String,
+    timeoutMs: Long = DNS_RESOLVE_TIMEOUT_MS,
+    lookup: (String) -> Array<java.net.InetAddress> = { java.net.InetAddress.getAllByName(it) }
+): Array<java.net.InetAddress>? {
+    var hasil: Array<java.net.InetAddress>? = null
+    var gagal: Throwable? = null
+    val pekerja = Thread({
+        runCatching { lookup(host) }
+            .onSuccess { hasil = it }
+            .onFailure { gagal = it }
+    }, "dns-resolve")
+    pekerja.isDaemon = true
+    pekerja.start()
+    // join(0) = tunggu selamanya: jepit ke >= 1 ms supaya timeout
+    // non-positif tak pernah membuka lagi jendela tak berbatas.
+    runCatching { pekerja.join(timeoutMs.coerceAtLeast(1L)) }
+    if (pekerja.isAlive) {
+        // Batas habis tapi pekerja masih jalan (DNS menggantung,
+        // issue #2170): interupsi supaya thread daemon tak tertinggal
+        // menumpuk — satu per resolve yang timeout. Interupsi tak
+        // menjamin getAllByName berhenti (resolver platform boleh
+        // mengabaikannya, #2131), tapi batas untuk pemanggil sudah
+        // ditegakkan di sini: null, bukan menunggu pekerja.
+        pekerja.interrupt()
+        return null
+    }
+    if (gagal != null) return null
+    return hasil
+}
+
 /** Resolve [host] SEKALI dan vonis SEMUA jawabannya (issue #2001) —
  *  separuh pinning DNS-rebinding. DNS gagal = lempar (fail-closed:
  *  konek pun akan gagal UnknownHost, jadi tak ada unduhan sah yang
@@ -7751,7 +7814,16 @@ internal fun resolvableHostName(host: String): String? {
  *  Murni agar bisa di-unit-test (kecuali resolve-nya sendiri). */
 internal fun resolvePinnedAddresses(host: String): List<java.net.InetAddress>? {
     val toResolve = resolvableHostName(host) ?: return null
-    val addrs = runCatching { java.net.InetAddress.getAllByName(toResolve) }.getOrNull()
+    // Resolve berbatas waktu (issue #2170): dulu getAllByName di sini
+    // menggantung tanpa batas saat DNS mati — pause/cancel tak bisa
+    // menyela karena belum ada koneksi yang bisa diputus
+    // (disconnectActive) dan pembatalan coroutine tak menginterupsi
+    // getAllByName yang blokir. Kini pemanggil menunggu paling lama
+    // DNS_RESOLVE_TIMEOUT_MS; sesudah itu IOException dilempar dan
+    // penanganan attempt (openAttemptConnection) mengubahnya menjadi
+    // CancellationException bila job sudah dibatalkan — jeda/batal
+    // akhirnya direspons, paling lambat sesudah satu timeout resolve.
+    val addrs = resolveWithTimeout(toResolve)
         ?: throw IOException("DNS failed for host — refusing to connect")
     if (addrs.isEmpty()) {
         throw IOException("DNS returned no address — refusing to connect")
