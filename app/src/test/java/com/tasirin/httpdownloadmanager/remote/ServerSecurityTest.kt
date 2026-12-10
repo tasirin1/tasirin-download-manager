@@ -478,6 +478,61 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_tokenTelegram2134TerenkodeSebagianDisamarkan_jinakTampil() {
+        // Issue #2134: digit id bot Telegram yang terenkode SEBAGIAN
+        // (sebagian literal, sebagian %XX) lolos penuh bila run
+        // literal <5 DAN run terenkode <5 sekaligus — cabang lama
+        // hanya menutup digit-literal-saja dan digit-terenkode-
+        // penuh-saja. Cabang campuran kini menutup run digit yang
+        // tiap digitnya boleh literal atau %XX (total 5–16 digit).
+        val botCampur = "12%33%34%35%36%3A" + "Z".repeat(35)
+        val botCampurTitikDua = "12%33%34%35%36:" + "Z".repeat(35)
+        val botAwalanTerenkode = "%31%323456%3A" + "Z".repeat(35)
+        val botTigaDigitTampilDulu = "123%34%35%36%37%38%39%3A" + "Z".repeat(35)
+        val botEmpatDigitTampilDulu = "1234%35%36%37%38%39%3A" + "Z".repeat(35)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$botCampur")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$botCampurTitikDua")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$botAwalanTerenkode")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $botTigaDigitTampilDulu di pesan")
+        )
+        assertEquals(
+            "https://host/files/<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://host/files/$botEmpatDigitTampilDulu/f.mp4")
+        )
+        // Bentuk aman: id <5 digit, rahasia <35 karakter, dan jam
+        // pendek tetap tampil.
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=12%33:abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=12%33:abc")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=1234%35:abc",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=1234%35:abc")
+        )
+        val botIdPendekCampur = "1234%3A" + "Q".repeat(35)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$botIdPendekCampur",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$botIdPendekCampur")
+        )
+        val botRahasiaPendekCampur = "12345%3A" + "R".repeat(34)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$botRahasiaPendekCampur",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$botRahasiaPendekCampur")
+        )
+    }
+
+    @Test
     fun redactLogTextForExport_urlDanTokenPathDisamarkan_jinakTampil() {
         // URL bertanda tangan di dalam baris log: query rahasia
         // disamarkan, host + path + param jinak tetap tampil.
