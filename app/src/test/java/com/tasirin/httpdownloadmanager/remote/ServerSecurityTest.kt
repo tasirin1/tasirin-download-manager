@@ -1968,9 +1968,93 @@ class ServerSecurityTest {
         assertEquals("?clientid=abc", ServerSecurity.redactQueryForLog("?clientid=abc"))
         assertEquals("?publickey=abc", ServerSecurity.redactQueryForLog("?publickey=abc"))
         assertEquals("?userapi=abc", ServerSecurity.redactQueryForLog("?userapi=abc"))
-        assertEquals("?secret2=abc", ServerSecurity.redactQueryForLog("?secret2=abc"))
+        // Issue #2238: `secret2` dulu tampil, kini tersamar — generalisasi
+        // sufiks digit sistematis menutup batang kunci + digit apa pun
+        // (dulu inkonsisten: `password2` tersamar, `secret2` tampil).
+        assertEquals("?secret2=<redacted>", ServerSecurity.redactQueryForLog("?secret2=abc"))
         assertEquals("?bypass=abc", ServerSecurity.redactQueryForLog("?bypass=abc"))
         assertEquals("?compass=abc", ServerSecurity.redactQueryForLog("?compass=abc"))
+    }
+
+    @Test
+    fun redactQuery_sufiksDigitValueHash2238Disamarkan_kataHitungTampil() {
+        // Issue #2238: tiga pola sistematis yang dibuktikan lolos oleh
+        // port Python 1:1 — (a) sufiks digit sesudah batang kunci,
+        // (b) sufiks value/hash huruf kecil sesudah batang kunci,
+        // (c) sembilan nama fused lain — kini ditutup generalisasi,
+        // bukan daftar satu-per-satu untuk (a)/(b).
+        val digit = listOf(
+            "authtoken2", "sessiontoken2", "refreshtoken2", "accesstoken3",
+            "clientkey2", "serverkey2", "secretkey2", "privatekey2", "userkey2",
+            "adminkey2", "tokenid2", "keyid2", "secretid2", "apikey3", "password3",
+            "otpcode3", "passcode3", "userpwd3", "dbpass3"
+        )
+        val valueHash = listOf(
+            "tokenvalue", "secretvalue", "keyvalue", "passwordvalue", "apikeyvalue",
+            "accesstokenvalue", "sessionvalue", "otpvalue", "passvalue", "passwordhash",
+            "passhash", "tokenhash", "keyhash", "secrethash", "authvalue", "authhash",
+            "pinvalue", "pinhash", "totpvalue", "mysecretvalue", "userpasswordvalue",
+            "dbpasswordvalue"
+        )
+        val fusedBaru = listOf(
+            "mykey", "thekey", "devicekey", "accountkey", "paymentkey", "stripekey",
+            "githubtoken", "gitlabtoken", "bearer"
+        )
+        assertEquals(19, digit.size)
+        assertEquals(22, valueHash.size)
+        assertEquals(9, fusedBaru.size)
+        for (name in digit + valueHash + fusedBaru) {
+            assertEquals(
+                "?$name=<redacted>",
+                ServerSecurity.redactQueryForLog("?$name=VALOR123456&ok=1")
+            )
+        }
+        // Generalisasi melampaui daftar issue: digit berapa pun,
+        // kombinasi digit + value/hash, dan digit di belakangnya.
+        for (name in listOf(
+            "token2", "key9", "secret99", "auth0", "authtoken10", "password123",
+            "apikey2value", "token2value", "token2hash", "keyvalue2", "tokenhash9",
+            "mykey2", "githubtokenvalue", "bearer2", "stripekey9", "tokenvalue2",
+            "passwordhash123", "sessiontoken2value", "userkey2hash", "dbpass3value"
+        )) {
+            assertEquals(
+                "?$name=<redacted>",
+                ServerSecurity.redactQueryForLog("?$name=VALOR123456&ok=1")
+            )
+        }
+        // Bentuk camelCase fused+digit pun tertutup (cabang kelima).
+        assertEquals("?authtoken2Value=<redacted>", ServerSecurity.redactQueryForLog("?authtoken2Value=abc123"))
+        assertEquals("?apikey3Hash=<redacted>", ServerSecurity.redactQueryForLog("?apikey3Hash=abc123"))
+        assertEquals("?token2Value=<redacted>", ServerSecurity.redactQueryForLog("?token2Value=abc123"))
+        // Skenario pemicu issue: URL unduhan ber-`?authtoken2=`.
+        assertEquals(
+            "https://h/x?authtoken2=<redacted>&ok=1",
+            ServerSecurity.redactUrlForLog("https://h/x?authtoken2=RAHASIA&ok=1")
+        )
+        // Penjaga hitung tetap tampil — termasuk dengan sufiks baru.
+        for (name in listOf(
+            "userpin_count", "dbpass_count", "password_count", "apikey_count",
+            "token_count", "session_count", "password2_count", "apikey2_count",
+            "tokenvalue_count", "tokenvalue2_count", "token2_count",
+            "userpassword_count"
+        )) {
+            assertEquals("?$name=3", ServerSecurity.redactQueryForLog("?$name=3"))
+        }
+        assertEquals("?userpinCount=3", ServerSecurity.redactQueryForLog("?userpinCount=3"))
+        assertEquals("?tokenCount=3", ServerSecurity.redactQueryForLog("?tokenCount=3"))
+        assertEquals("?token2Count=3", ServerSecurity.redactQueryForLog("?token2Count=3"))
+        assertEquals("?userpin2Count=3", ServerSecurity.redactQueryForLog("?userpin2Count=3"))
+        // Kontrol jinak tak berubah (sengaja tampil).
+        assertEquals("?mytoken=abc", ServerSecurity.redactQueryForLog("?mytoken=abc"))
+        assertEquals("?mytokenValue=abc", ServerSecurity.redactQueryForLog("?mytokenValue=abc"))
+        assertEquals("?mytoken2=abc", ServerSecurity.redactQueryForLog("?mytoken2=abc"))
+        assertEquals("?mytoken2Value=abc", ServerSecurity.redactQueryForLog("?mytoken2Value=abc"))
+        assertEquals("?client_id=abc", ServerSecurity.redactQueryForLog("?client_id=abc"))
+        assertEquals("?clientid=abc", ServerSecurity.redactQueryForLog("?clientid=abc"))
+        assertEquals("?publickey=abc", ServerSecurity.redactQueryForLog("?publickey=abc"))
+        assertEquals("?userapi=abc", ServerSecurity.redactQueryForLog("?userapi=abc"))
+        assertEquals("?2fa=abc", ServerSecurity.redactQueryForLog("?2fa=abc"))
+        assertEquals("?twofactor=abc", ServerSecurity.redactQueryForLog("?twofactor=abc"))
     }
 
     @Test
