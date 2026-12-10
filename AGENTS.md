@@ -325,9 +325,14 @@ kuat dan tanpa diskusi:
     versi sekaligus; tiap langkah lewat CI dulu. Versi dipusatkan di
     `gradle/libs.versions.toml` (version catalog) — update cukup di satu
     tempat, Dependabot ikut membacanya.
-15. **Changelog wajib per perubahan kode** — commit yang mengubah `app/src/main`,
-    `remote.src.html`, `app/build.gradle.kts`, atau `scripts/` wajib menyertakan
-    entri `CHANGELOG.md`. Untuk PR, sebut nomor PR di isi entri setelah dibuat.
+15. **Changelog wajib per perubahan kode** — commit yang mengubah `app/src/main/`,
+    `app/src/test/`, `app/src/androidTest/`, `scripts/`, `tools/`, `gradle/`,
+    `.github/`, `.githooks/`, `docs/`, `remote.src.html`, `app/build.gradle.kts`,
+    `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, atau
+    `app/proguard-rules.pro` wajib menyertakan entri `CHANGELOG.md` — cakupan
+    persis `CODE_PREFIXES` + `CODE_EXACT` di `scripts/check_changelog.py`
+    (sumber kebenaran cakupannya adalah skrip itu; bila skrip berubah,
+    perbarui daftar ini). Untuk PR, sebut nomor PR di isi entri setelah dibuat.
     **Dijaga gerbang lokal (`check_repo.py`, mode `--kerja`, issue #1935) dan
     otomatis CI** berdasarkan diff push/PR. Satu commit/PR = satu tujuan;
     jangan campur fitur + refactor besar + docs.
