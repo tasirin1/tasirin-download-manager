@@ -2660,43 +2660,48 @@ class SettingsActivity : AppCompatActivity() {
             setFolderRowsEnabled(false)
             lifecycleScope.launch {
                 try {
-                    // Issue #2056 (residu #2041): tunggu semua hasil
-                    // pemilih folder Extra yang masih resolving
-                    // SEBELUM snapshot folder dibaca di saveSettings.
-                    // Tanpa ini, Simpan yang ditekan selama hop IO
-                    // pemilih (canonicalPath + StorageManager, bisa
-                    // ratusan ms di STB Android 6) membaca nilai lama
-                    // baris tujuan, lalu setText hasil pilih mendarat
-                    // sesudah snapshot — prefs berisi nilai lama
-                    // sementara layar + toast berkata tersimpan.
-                    // join() hanya menangguhkan coroutine Simpan, bukan
-                    // memblokir main thread: hop IO pemilih jalan di
-                    // Dispatchers.IO dan setText-nya tetap bisa mendarat
-                    // di main selama menunggu. Pemilih baru tak bisa
-                    // mulai selama Simpan (baris sudah dibekukan di atas
-                    // + savingSettings menahan ketuk Simpan kedua; dan
-                    // pemilih yang sudah telanjur memuat volume di IO
-                    // saat Simpan ditekan sudah dibatalkan di atas
-                    // (issue #2117), jadi dialognya tak muncul di
-                    // tengah Simpan), jadi daftar job di sini sudah
-                    // lengkap dan join tak menunggu job yang belum ada.
-                    // Menunggu di sini
-                    // — sebelum withContext(NonCancellable) — juga
-                    // menutup arah sebaliknya: hasil pilih yang kembali
-                    // selama Simpan berjalan tak lagi bisa mendarat
-                    // sesudah snapshot, karena hasil pilih itu pasti
-                    // berasal dari job yang sudah ada sebelum Simpan
-                    // ditekan. Job selesai dibersihkan dari daftar
-                    // supaya daftar tak menumpuk job mati.
-                    for (job in extraFolderPickerJobs.toList()) job.join()
-                    extraFolderPickerJobs.removeAll { it.isCompleted }
                     // Simpan adalah satu rangkaian konsekuensi yang
                     // sudah dimulai pengguna (issue #902, kelas #823):
                     // tanpa NonCancellable, Back di tengah proses
                     // membatalkan segmen folder->PIN->port di titik
                     // suspensi berikutnya sehingga sebagian tersimpan
                     // diam-diam dan sebagian hilang tanpa sinyal.
+                    // #2178: join() pemilih ikut DI DALAM perlindungan
+                    // ini — dulu ia berada sebelum withContext, jadi
+                    // rotasi tepat selama join membatalkan seluruh
+                    // Simpan diam-diam (editan tetap tampil di kolom
+                    // sesudah rotasi, settingsSaveEpoch tak naik).
                     withContext(NonCancellable) {
+                        // Issue #2056 (residu #2041): tunggu semua hasil
+                        // pemilih folder Extra yang masih resolving
+                        // SEBELUM snapshot folder dibaca di saveSettings.
+                        // Tanpa ini, Simpan yang ditekan selama hop IO
+                        // pemilih (canonicalPath + StorageManager, bisa
+                        // ratusan ms di STB Android 6) membaca nilai lama
+                        // baris tujuan, lalu setText hasil pilih mendarat
+                        // sesudah snapshot — prefs berisi nilai lama
+                        // sementara layar + toast berkata tersimpan.
+                        // join() hanya menangguhkan coroutine Simpan, bukan
+                        // memblokir main thread: hop IO pemilih jalan di
+                        // Dispatchers.IO dan setText-nya tetap bisa mendarat
+                        // di main selama menunggu. Pemilih baru tak bisa
+                        // mulai selama Simpan (baris sudah dibekukan di atas
+                        // + savingSettings menahan ketuk Simpan kedua; dan
+                        // pemilih yang sudah telanjur memuat volume di IO
+                        // saat Simpan ditekan sudah dibatalkan di atas
+                        // (issue #2117), jadi dialognya tak muncul di
+                        // tengah Simpan), jadi daftar job di sini sudah
+                        // lengkap dan join tak menunggu job yang belum ada.
+                        // Menunggu di sini — sebelum snapshot di
+                        // saveSettings — juga menutup arah sebaliknya:
+                        // hasil pilih yang kembali selama Simpan berjalan
+                        // tak lagi bisa mendarat sesudah snapshot, karena
+                        // hasil pilih itu pasti berasal dari job yang sudah
+                        // ada sebelum Simpan ditekan. Job selesai
+                        // dibersihkan dari daftar supaya daftar tak
+                        // menumpuk job mati.
+                        for (job in extraFolderPickerJobs.toList()) job.join()
+                        extraFolderPickerJobs.removeAll { it.isCompleted }
                         // Port + PIN dibekukan saat ketuk (issue
                         // #1663, pola yang sama): saveSettings berjalan
                         // lewat hop IO dengan kolom tetap bisa diketik
@@ -2716,10 +2721,10 @@ class SettingsActivity : AppCompatActivity() {
                     // pilih yang kembali selama Simpan berjalan masih
                     // ditunggu join #2056 dan mendarat sebelum snapshot,
                     // jadi ia sah dan tak boleh ditolak; Simpan yang
-                    // batal (Back selama menunggu join) atau gagal pun
-                    // tak menaikkan generasi, supaya hasil pilih yang
-                    // lalu mendarat tetap diterima dan cukup disimpan
-                    // ulang oleh Simpan berikutnya.
+                    // gagal pun tak menaikkan generasi (#2178: rotasi
+                    // selama join tak lagi membatalkannya), supaya hasil
+                    // pilih yang lalu mendarat tetap diterima dan cukup
+                    // disimpan ulang oleh Simpan berikutnya.
                     settingsSaveEpoch++
                 } finally {
                     savingSettings = false

@@ -66,11 +66,19 @@ class SaveWaitsForPickerTest {
     }
 
     @Test
-    fun `menunggu terjadi sebelum NonCancellable supaya Back saat menunggu tetap membatalkan Simpan`() {
+    fun `menunggu terjadi di dalam NonCancellable supaya rotasi selama menunggu tak membatalkan Simpan`() {
+        // #2178: dulu join berada SEBELUM withContext(NonCancellable)
+        // — rotasi tepat selama join membatalkan seluruh Simpan
+        // diam-diam (editan tetap tampil di kolom sesudah rotasi,
+        // settingsSaveEpoch tak naik). Kini join ikut di dalam
+        // perlindungan NonCancellable, tetap sebelum saveSettings
+        // membaca snapshot.
         val body = functionBody(settingsSource(), "private fun wireSave")
         val join = body.indexOf("job.join()")
+        val save = body.indexOf("saveSettings(")
         val nonCancellable = body.indexOf("withContext(NonCancellable)")
-        assertTrue("join harus ada sebelum NonCancellable", join >= 0 && nonCancellable > join)
+        assertTrue("join harus ada di dalam NonCancellable", join >= 0 && nonCancellable >= 0 && join > nonCancellable)
+        assertTrue("join harus terjadi sebelum saveSettings membaca snapshot", save >= 0 && join < save)
     }
 
     @Test
