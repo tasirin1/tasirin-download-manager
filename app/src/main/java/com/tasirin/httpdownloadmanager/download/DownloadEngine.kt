@@ -7203,7 +7203,7 @@ internal fun isBlockedLiteralHost(host: String, nat64Prefix: Nat64Prefix? = cach
     if (h.isEmpty()) return true
     if (h == "localhost" || h.endsWith(".localhost")) return true
     if (h == "0.0.0.0" || h == "::" || h == "::1" || h == "[::1]" || h == "[::]") return true
-    if (h == "169.254.169.254" || h == "metadata.google.internal") return true
+    if (h == "169.254.169.254" || h == "metadata.google.internal" || h == "100.100.100.200") return true
     if (h.startsWith("127.")) return true
     if (h.startsWith("[::ffff:127.")) return true
     // Bentuk numerik IPv4 (desimal penuh/okt/heks, mis. 2130706433 = 127.0.0.1):
@@ -7266,6 +7266,12 @@ internal fun isBlockedLiteralHost(host: String, nat64Prefix: Nat64Prefix? = cach
         if (nat64 != null) return isDangerousEmbeddedIpv4(nat64)
         val addr = runCatching { java.net.InetAddress.getByName(numeric) }.getOrNull()
         if (addr != null && (addr.isLoopbackAddress || addr.isAnyLocalAddress)) return true
+        // Metadata IPv6 AWS fd00:ec2::254 (issue #2140, defensif —
+        // keterjangkauannya dari perangkat belum dibuktikan, tapi
+        // alamat ini khusus metadata dan tak ada unduhan sah yang
+        // menujunya): bandingkan byte hasil parse supaya bentuk
+        // penuh maupun ringkas tertangkap.
+        if (addr != null && addr.address.contentEquals(AWS_EC2_METADATA_IPV6_BYTES)) return true
     }
     val parts = numeric.split('.')
     if (parts.size == 4) {
@@ -7273,6 +7279,12 @@ internal fun isBlockedLiteralHost(host: String, nat64Prefix: Nat64Prefix? = cach
         val second = parseIpv4Part(parts[1])
         if (first == 127) return true
         if (first == 169 && second == 254) return true
+        // Metadata Alibaba 100.100.100.200 (issue #2140): setara
+        // 169.254.169.254 untuk AWS/GCP/Azure — tolak persis alamat
+        // itu (bentuk dotted biasa; bentuk numerik lain di bawah).
+        if (first == 100 && second == 100 &&
+            parseIpv4Part(parts[2]) == 100 && parseIpv4Part(parts[3]) == 200
+        ) return true
         // 0.0.0.0/8 ("this host" di kernel Linux — konek ke 0.1.2.3
         // berperilaku seperti loopback, issue #1962/#2011): tolak bila
         // oktet pertama 0, bukan hanya 0.0.0.0 persis/tersamar.
@@ -7286,12 +7298,18 @@ internal fun isBlockedLiteralHost(host: String, nat64Prefix: Nat64Prefix? = cach
         if (first == 169 && second == 254) return true
         // 0/8: oktet pertama 0 sudah cukup (0.0.1 = 0.0.0.1).
         if (first == 0) return true
+        // Metadata Alibaba sebagai a.b.c (c 16-bit: 100.100.25800
+        // = 100.100.100.200, issue #2140).
+        if (first == 100 && second == 100 && parseIpv4Part(parts[2]) == 25800) return true
     } else if (parts.size == 2) {
         // Bentuk ringkas a.b (b 24-bit, mis. 127.1 = 127.0.0.1).
         val first = parseIpv4Part(parts[0])
         if (first == 127) return true
         // 0/8: oktet pertama 0 sudah cukup (0.1 = 0.0.0.1).
         if (first == 0) return true
+        // Metadata Alibaba sebagai a.b (b 24-bit: 100.6579400
+        // = 100.100.100.200, issue #2140).
+        if (first == 100 && parseIpv4Part(parts[1]) == 6579400) return true
         if (first == 169) {
             // 169.254.0.0/16 sebagai satu angka 24-bit di bagian kedua.
             val second = parseIpv4Part(parts[1])
@@ -7306,6 +7324,9 @@ internal fun isBlockedLiteralHost(host: String, nat64Prefix: Nat64Prefix? = cach
             if ((long ushr 24) == 0) return true
             if ((long ushr 24) == 127) return true
             if ((long ushr 16) == ((169 shl 8) or 254)) return true
+            // Metadata Alibaba sebagai angka tunggal (1684301000
+            // = 100.100.100.200, issue #2140).
+            if (long == 1684301000) return true
         }
     }
     return false
@@ -7389,9 +7410,17 @@ internal fun isDangerousResolvedAddress(
         // isAnyLocalAddress di atas; 0.1.2.3 dan kawan-kawan lolos
         // padahal kernel memperlakukannya sebagai this-host.
         if (first == 0) return true
+        // Metadata Alibaba 100.100.100.200 (issue #2140).
+        if (first == 100 && (bytes[1].toInt() and 0xFF) == 100 &&
+            (bytes[2].toInt() and 0xFF) == 100 && (bytes[3].toInt() and 0xFF) == 200
+        ) return true
         return first == 169 && (bytes[1].toInt() and 0xFF) == 254
     }
     if (bytes.size == 16) {
+        // Metadata IPv6 AWS fd00:ec2::254 (issue #2140, defensif):
+        // dicek sebelum vonis embedded — alamat ini tak membungkus
+        // IPv4, jadi tanpa cek ini ia jatuh ke `return false`.
+        if (bytes.contentEquals(AWS_EC2_METADATA_IPV6_BYTES)) return true
         // IPv4 tertanam (mapped/compatible): vonis dengan aturan IPv4
         // yang sama — isDangerousEmbeddedIpv4 kini mengenal 0/8
         // (issue #2011), jadi baris berikut hanya penahan ganda.
@@ -7786,6 +7815,14 @@ internal fun parseIpv4Part(part: String): Int? {
  *  agar hostname/sampah tak memicu lookup DNS. */
 internal val IPV6_LITERAL_RE = Regex(
     "^([0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F:.]{0,45}$|^::[0-9a-fA-F:.]{0,45}$"
+)
+
+/** Byte alamat metadata IPv6 AWS `fd00:ec2::254` (issue #2140):
+ *  fd00:0ec2:0000:0000:0000:0000:0000:0254. Dibandingkan per-byte
+ *  supaya bentuk penuh maupun ringkas tertangkap. */
+internal val AWS_EC2_METADATA_IPV6_BYTES = byteArrayOf(
+    0xfd.toByte(), 0x00, 0x0e.toByte(), 0xc2.toByte(),
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54.toByte()
 )
 
 /** Urai literal IPv6 menjadi 8 grup 16-bit; null bila tak valid.
@@ -8197,6 +8234,13 @@ internal fun isDangerousEmbeddedIpv4(v: Int): Boolean {
     // 0.0.0.0 persis.
     if (first == 0) return true
     if (first == 169 && ((v ushr 16) and 0xFF) == 254) return true
+    // Metadata Alibaba 100.100.100.200 (issue #2140): tolak persis
+    // alamat itu — menutup bentuk mapped/compatible/NAT64-nya
+    // (mis. ::ffff:100.100.100.200, 64:ff9b::6464:64c8) di semua
+    // gerbang yang memakai fungsi ini.
+    if (first == 100 && ((v ushr 16) and 0xFF) == 100 &&
+        ((v ushr 8) and 0xFF) == 100 && (v and 0xFF) == 200
+    ) return true
     return false
 }
 

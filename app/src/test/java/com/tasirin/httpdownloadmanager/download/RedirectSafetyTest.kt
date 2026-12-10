@@ -53,6 +53,44 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `metadata alibaba dan aws ipv6 diblokir semua gerbang`() {
+        // Issue #2140: 100.100.100.200 (metadata Alibaba, setara
+        // 169.254.169.254) lolos gerbang literal + resolve; fd00:ec2::254
+        // (metadata IPv6 AWS) juga lolos — keduanya kini ditolak di
+        // semua lapis, termasuk bentuk numerik/samaran.
+        // Gerbang literal: dotted biasa + bentuk numerik + mapped/NAT64.
+        for (blocked in listOf(
+            "100.100.100.200",
+            "100.100.25800", // a.b.c, c 16-bit
+            "100.6579400", // a.b, b 24-bit
+            "1684301000", // angka tunggal
+            "0x64.0x64.0x64.0xc8", // heks
+            "[::ffff:100.100.100.200]", // mapped
+            "[64:ff9b::6464:64c8]", // NAT64 well-known
+            "[fd00:ec2::254]", // metadata IPv6 AWS, ringkas
+            "[fd00:ec2:0:0:0:0:0:254]" // metadata IPv6 AWS, penuh
+        )) {
+            assertTrue(blocked, isBlockedLiteralHost(blocked))
+            assertTrue(blocked, isBlockedRedirectHost(urlHostOf("http://$blocked/x")))
+        }
+        // Jalur resolve: A 100.100.100.200 + AAAA fd00:ec2::254 +
+        // mapped/compatible/NAT64 yang membungkusnya.
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("100.100.100.200")))
+        assertTrue(isDangerousResolvedAddress(java.net.InetAddress.getByName("fd00:ec2::254")))
+        assertTrue(isDangerousResolvedAddress(mappedAddress(100, 100, 100, 200)))
+        assertTrue(isDangerousResolvedAddress(compatibleAddress(100, 100, 100, 200)))
+        assertTrue(isDangerousResolvedAddress(nat64Address(100, 100, 100, 200)))
+        // Kontrol: tetangga + publik tetap lolos.
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("100.100.100.201")))
+        assertFalse(isDangerousResolvedAddress(java.net.InetAddress.getByName("100.100.100.199")))
+        assertFalse(isBlockedLiteralHost("100.100.100.201"))
+        assertFalse(isBlockedLiteralHost("[fd00:ec2::253]"))
+        // Redirect ke keduanya ditolak.
+        assertNull(redirectTarget("https://example.com/a", "http://100.100.100.200/latest/meta-data/"))
+        assertNull(redirectTarget("https://example.com/a", "http://[fd00:ec2::254]/latest/meta-data/"))
+    }
+
+    @Test
     fun `url awal api-add memakai gerbang host yang sama dengan redirect`() {
         // Issue #1576: /api/add kini menolak URL awal ke loopback/metadata
         // dengan gerbang yang sama seperti redirect (urlHostOf +
