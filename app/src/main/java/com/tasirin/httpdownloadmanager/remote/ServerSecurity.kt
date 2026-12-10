@@ -212,46 +212,96 @@ object ServerSecurity {
     private val LOG_URL_RUN_RE =
         Regex("((?:%3A%2F%2F)|(?:://))([^&\\s]+)", RegexOption.IGNORE_CASE)
 
-    /** Pola NILAI token modern (issue #2086): redaktor lama hanya
-     *  mengenal NAMA parameter, sehingga token yang menumpang di
-     *  parameter bernama generik (`?q=`, `?id=`, `?v=`) atau di
-     *  segmen path URL (`/files/sk-proj-…/f.mp4`) lolos mentah ke
-     *  log dan ekspor TXT. Pola ini menyamarkan nilai berbentuk
-     *  token walau nama kuncinya tidak sensitif — dipakai di
-     *  [redactQueryForLog] (nilai query), [redactUrlForLog]
-     *  (segmen path), dan [redactLogTextForExport] (token telanjang
-     *  di teks bebas log). Kurasi meniru aturan secret
-     *  `security_audit.py` (awalan khas + panjang minimum) supaya
-     *  prosa/nama berkas biasa tak ikut tersensor: `AIza` + 35
-     *  karakter (kunci API Google), `xox[baprse]-` + 10 karakter
-     *  (token Slack, termasuk `xoxe-`), `(sk|rk)_(live|test)_` +
-     *  16 karakter (Stripe/OpenAI), `sk-proj-` + 20 karakter
-     *  (kunci proyek OpenAI), `npm_` + 20 karakter, `glpat-` +
-     *  20 karakter, `whsec_` + 32 karakter. `AIza` memakai
-     *  `{35,}` terbuka (bukan `{35}` eksak seperti aturan audit):
-     *  di log, fail-closed lebih aman — kunci yang lebih panjang
-     *  dari 39 karakter ikut tersamar penuh, bukan lolos karena
-     *  batas kata akhir gagal. `\b` di depan menjaga awalan yang
-     *  menempel pada kata lain (`myAIza…`, `prefixsk-proj-…`)
-     *  tetap tampil. SENGAJA tanpa nama parameter `sk`: nilai
-     *  berbentuk token sudah tertutup pola ini, sementara `?sk=`
-     *  jinak (mis. kode bahasa) tetap tampil. Residu: nilai
-     *  terenkode-persen (`%41iza…`) dan bentuk token di luar
-     *  daftar issue (token bot Telegram, `ghp_`/`github_pat_`)
-     *  tidak ditutup di sini. Pola ditulis SATU literal (tanpa
-     *  konkatenasi `+` antar-literal) supaya aturan
-     *  `secret_split_literal` di `security_audit.py` tak menuduh
-     *  berkas ini sendiri. */
+    /** Pola NILAI token modern (issue #2086, diperluas #2112):
+     *  redaktor lama hanya mengenal NAMA parameter, sehingga token
+     *  yang menumpang di parameter bernama generik (`?q=`, `?id=`,
+     *  `?v=`) atau di segmen path URL (`/files/sk-proj-…/f.mp4`)
+     *  lolos mentah ke log dan ekspor TXT. Pola ini menyamarkan
+     *  nilai berbentuk token walau nama kuncinya tidak sensitif —
+     *  dipakai di [redactQueryForLog] (nilai query),
+     *  [redactUrlForLog] (segmen path), dan
+     *  [redactLogTextForExport] (token telanjang di teks bebas
+     *  log). Kurasi meniru aturan secret `security_audit.py`
+     *  (awalan khas + panjang minimum) supaya prosa/nama berkas
+     *  biasa tak ikut tersensor: `AIza` + 35 karakter (kunci API
+     *  Google), `xox[baprse]-` + 10 karakter (token Slack,
+     *  termasuk `xoxe-`), `(sk|rk)_(live|test)_` + 16 karakter
+     *  (Stripe/OpenAI), `sk-proj-` + 20 karakter (kunci proyek
+     *  OpenAI), `npm_` + 20 karakter, `glpat-` + 20 karakter,
+     *  `whsec_` + 32 karakter. Perluasan #2112: `ghp_` + 36
+     *  karakter (token klasik GitHub) dan `github_pat_` + 22
+     *  karakter (token fine-grained GitHub — bentuk aslinya 22 +
+     *  garis bawah + 59, batas 22 sengaja longgar supaya bentuk
+     *  terpotong di log ikut tersamar), token bot Telegram (id
+     *  numerik 5–16 digit + titik dua + 35 karakter — sama dengan
+     *  aturan linter, kecuali batas bawah rahasianya 35 di sini
+     *  mengikuti format Bot API, bukan 34), `sk-` + 48 karakter
+     *  (kunci OpenAI lawas), dan `sk-ant-api03-` + 93 karakter
+     *  (kunci Anthropic lawas). `AIza` memakai `{35,}` terbuka
+     *  (bukan `{35}` eksak seperti aturan audit): di log,
+     *  fail-closed lebih aman — kunci yang lebih panjang dari 39
+     *  karakter ikut tersamar penuh, bukan lolos karena batas kata
+     *  akhir gagal. `\b` di depan menjaga awalan yang menempel
+     *  pada kata lain (`myAIza…`, `prefixsk-proj-…`) tetap tampil.
+     *  SENGAJA tanpa nama parameter `sk`: nilai berbentuk token
+     *  sudah tertutup pola ini, sementara `?sk=` jinak (mis. kode
+     *  bahasa) tetap tampil. Bentuk terenkode-persen ditutup pola
+     *  kedua [LOG_TOKEN_VALUE_ENCODED_RE] di bawah. Pola ditulis
+     *  SATU literal (tanpa konkatenasi `+` antar-literal) supaya
+     *  aturan `secret_split_literal` di `security_audit.py` tak
+     *  menuduh berkas ini sendiri. */
+    /** Pola NILAI token terenkode-persen (issue #2112): pasangan
+     *  [LOG_TOKEN_VALUE_RE] untuk nilai yang tiap karakternya
+     *  boleh literal atau terenkode `%XX` — pengode URL mengubah
+     *  `-` jadi `%2D`, `_` jadi `%5F`, dan `:` jadi `%3A`
+     *  (huruf/angka tak berubah), sementara pengode agresif
+     *  mengodekan tiap byte. Tiap awalan ditulis per karakter
+     *  literal-atau-`%XX` (heksadesimal huruf besar/kecil
+     *  diterima), dan ekornya campuran karakter literal + grup
+     *  `%XX` dengan batas panjang yang sama dengan bentuk
+     *  polosnya — satu grup `%XX` dihitung satu karakter, jadi
+     *  token yang terenkode penuh tetap dikenali dari panjang
+     *  aslinya. Dua keluarga cabang: yang berawalan `\b` untuk
+     *  token yang karakter pertamanya literal (termasuk bentuk
+     *  `sk%2D…` yang ekornya tercampur), dan yang tanpa `\b`
+     *  untuk token yang karakter pertamanya terenkode (`%41…`,
+     *  `%73…`) — `\b` gagal di depan `%` karena `%` bukan
+     *  karakter kata, jadi cabang itu tak boleh memakainya. Tanpa
+     *  `\b`, cabang berawalan `%` bisa cocok di tengah rangkaian
+     *  terenkode yang lebih panjang (`%78%41…` = `xAIza…`): yang
+     *  tersamar hanya bagian berbentuk tokennya, dan itu
+     *  fail-closed yang diterima — sama seperti pola polos yang
+     *  menyamar `sk-proj-…` sesudah `-`. Token bot Telegram
+     *  terenkode ditutup dua cabang: digit literal + `%3A`, dan
+     *  digit terenkode penuh (`%31%32…`) + `%3A`. Residu: bentuk
+     *  terenkode `npm_`/`glpat-`/`whsec_`/`xox[baprse]-` dan digit
+     *  Telegram yang terenkode SEBAGIAN (sebagian literal,
+     *  sebagian `%XX`) tidak ditutup — tak ada produsennya yang
+     *  diketahui dan pola tambahannya tak sebanding dengan risiko
+     *  false-positive-nya. Seperti pola polosnya, ditulis SATU
+     *  literal. */
     private val LOG_TOKEN_VALUE_RE =
-        Regex("\\b(?:AIza[0-9A-Za-z_-]{35,}|xox[baprse]-[0-9A-Za-z-]{10,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}|sk-proj-[0-9A-Za-z_-]{20,}|npm_[0-9A-Za-z]{20,}|glpat-[0-9A-Za-z_-]{20,}|whsec_[A-Za-z0-9]{32,})")
+        Regex("\\b(?:AIza[0-9A-Za-z_-]{35,}|xox[baprse]-[0-9A-Za-z-]{10,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}|sk-ant-api03-[0-9A-Za-z_-]{93,}|sk-proj-[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{48,}|npm_[0-9A-Za-z]{20,}|glpat-[0-9A-Za-z_-]{20,}|whsec_[A-Za-z0-9]{32,}|ghp_[0-9A-Za-z]{36,}|github_pat_[0-9A-Za-z_]{22,}|[0-9]{5,16}:[0-9A-Za-z_-]{35,})")
+
+    private val LOG_TOKEN_VALUE_ENCODED_RE =
+        Regex("\\b(?:A|%41)(?:I|%49)(?:z|%7[Aa])(?:a|%61)(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}|\\b(?:s|%73)(?:k|%6[Bb])(?:-|%2[Dd])(?:p|%70)(?:r|%72)(?:o|%6[Ff])(?:j|%6[Aa])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){20,}|\\b(?:s|%73)(?:k|%6[Bb])(?:-|%2[Dd])(?:a|%61)(?:n|%6[Ee])(?:t|%74)(?:-|%2[Dd])(?:a|%61)(?:p|%70)(?:i|%69)(?:0|%30)(?:3|%33)(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){93,}|\\b(?:g|%67)(?:h|%68)(?:p|%70)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|\\b(?:g|%67)(?:i|%69)(?:t|%74)(?:h|%68)(?:u|%75)(?:b|%62)(?:_|%5[Ff])(?:p|%70)(?:a|%61)(?:t|%74)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_]){22,}|\\b(?:s|%73)(?:k|%6[Bb])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){48,}|\\b[0-9]{5,16}(?:%3[Aa]|:)(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}|%41(?:I|%49)(?:z|%7[Aa])(?:a|%61)(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}|%73(?:k|%6[Bb])(?:-|%2[Dd])(?:p|%70)(?:r|%72)(?:o|%6[Ff])(?:j|%6[Aa])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){20,}|%73(?:k|%6[Bb])(?:-|%2[Dd])(?:a|%61)(?:n|%6[Ee])(?:t|%74)(?:-|%2[Dd])(?:a|%61)(?:p|%70)(?:i|%69)(?:0|%30)(?:3|%33)(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){93,}|%67(?:h|%68)(?:p|%70)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){36,}|%67(?:i|%69)(?:t|%74)(?:h|%68)(?:u|%75)(?:b|%62)(?:_|%5[Ff])(?:p|%70)(?:a|%61)(?:t|%74)(?:_|%5[Ff])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_]){22,}|%73(?:k|%6[Bb])(?:-|%2[Dd])(?:%[0-9A-Fa-f]{2}|[0-9A-Za-z]){48,}|(?:%[0-9A-Fa-f]{2}){5,16}%3[Aa](?:%[0-9A-Fa-f]{2}|[0-9A-Za-z_-]){35,}")
 
     /** Samarkan nilai berbentuk token modern di teks apa pun (issue
-     *  #2086): ganti tiap kecocokan [LOG_TOKEN_VALUE_RE] dengan
+     *  #2086, diperluas #2112): ganti tiap kecocokan
+     *  [LOG_TOKEN_VALUE_RE] dan [LOG_TOKEN_VALUE_ENCODED_RE] dengan
      *  `<redacted>`. Pola berbatas (awalan + panjang) sehingga aman
      *  dipakai pada teks bebas — tidak seperti LOG_SECRET_RE yang
-     *  nilainya berjalan sampai `&` berikut. */
+     *  nilainya berjalan sampai `&` berikut. URUTAN PENTING:
+     *  terenkode dulu — pola polos bisa cocok sebagian pada token
+     *  campuran (awalan literal + ekor `%XX`, mis. `sk-proj-` +
+     *  25 karakter lalu `%42…`) dan menyisakan ekor terenkode yang
+     *  masih rahasia; pola terenkode mencocokkan token campuran
+     *  itu utuh karena ekornya menerima grup `%XX`. */
     private fun redactTokenValues(text: String): String =
-        LOG_TOKEN_VALUE_RE.replace(text, "<redacted>")
+        LOG_TOKEN_VALUE_RE.replace(
+            LOG_TOKEN_VALUE_ENCODED_RE.replace(text, "<redacted>"),
+            "<redacted>"
+        )
 
     fun redactQueryForLog(query: String?): String {
         if (query.isNullOrEmpty()) return ""

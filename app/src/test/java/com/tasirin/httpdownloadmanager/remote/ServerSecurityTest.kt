@@ -165,6 +165,152 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_tokenBaru2112DiQueryDanPathDisamarkan_jinakTampil() {
+        // Issue #2112: token GitHub, token bot Telegram, dan kunci
+        // lawas OpenAI/Anthropic yang lolos dari pola #2086 kini
+        // tersamar di query generik maupun segmen path. Token contoh
+        // dirakit runtime (awalan + repeat) supaya sumber tes tak
+        // memuat literal token utuh yang memicu security_audit.
+        val githubClassic = "ghp_" + "A".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val githubFine = "github_pat_" + "A".repeat(22) + "_" + "B".repeat(59)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val botToken = "123456789:" + "C".repeat(35)
+        val openaiLawas = "sk-" + "E".repeat(48)
+        val anthropicLawas = "sk-ant-api03-" + "F".repeat(93)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$githubClassic")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$githubFine")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$botToken")
+        )
+        assertEquals(
+            "https://host/files/<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://host/files/$openaiLawas/f.mp4")
+        )
+        assertEquals(
+            "https://cdn.example.com/<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/$anthropicLawas")
+        )
+        // Bentuk terenkode-persen di query dan path ikut tersamar.
+        val googleTerenkode = "%41%49%7A%61" + "%41".repeat(35)
+        val projTerenkode = "sk%2Dproj%2D" + "H".repeat(20)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=<redacted>",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$googleTerenkode")
+        )
+        assertEquals(
+            "https://host/files/<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://host/files/$projTerenkode/f.mp4")
+        )
+        // Bentuk pendek / id terlalu pendek bukan token: tetap tampil.
+        val ghpPendek = "ghp_" + "S".repeat(20)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val botIdPendek = "1234:" + "Q".repeat(35)
+        val botRahasiaPendek = "123456789:" + "R".repeat(34)
+        val skPendek = "sk-" + "U".repeat(47)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$ghpPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$ghpPendek")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$botIdPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$botIdPendek")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$botRahasiaPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$botRahasiaPendek")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$skPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$skPendek")
+        )
+        // `sk-` di tengah kata (`task-…`) bukan kunci: tetap tampil.
+        val tugasHash = "task-" + "Y".repeat(48)
+        assertEquals(
+            "https://cdn.example.com/files/$tugasHash/f.mp4",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/files/$tugasHash/f.mp4")
+        )
+    }
+
+    @Test
+    fun redactQuery_tokenBaru2112Disamarkan_bentukAmanTampil() {
+        // Issue #2112: keluarga token baru di parameter generik.
+        val githubClassic = "ghp_" + "A".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val botToken = "123456789:" + "C".repeat(35)
+        val openaiLawas = "sk-" + "E".repeat(48)
+        val anthropicLawas = "sk-ant-api03-" + "F".repeat(93)
+        assertEquals("?q=<redacted>", ServerSecurity.redactQueryForLog("?q=$githubClassic"))
+        assertEquals("?x=<redacted>", ServerSecurity.redactQueryForLog("?x=$botToken"))
+        assertEquals("?k=<redacted>", ServerSecurity.redactQueryForLog("?k=$openaiLawas"))
+        assertEquals("?k=<redacted>", ServerSecurity.redactQueryForLog("?k=$anthropicLawas"))
+        // Bentuk aman: jam, id pendek, dan `sk-` pendek tetap tampil.
+        assertEquals("?q=123:abc", ServerSecurity.redactQueryForLog("?q=123:abc"))
+        assertEquals("?q=12:34", ServerSecurity.redactQueryForLog("?q=12:34"))
+        assertEquals("?q=sk-abc", ServerSecurity.redactQueryForLog("?q=sk-abc"))
+    }
+
+    @Test
+    fun redactLogTextForExport_tokenBaru2112DanTerenkodeDisamarkan() {
+        // Issue #2112: token baru + bentuk terenkode-persen di teks
+        // bebas log (pesan error/crash di luar URL) ikut tersamar.
+        val githubClassic = "ghp_" + "A".repeat(36)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val botToken = "123456789:" + "C".repeat(35)
+        val googleTerenkode = "%41%49%7A%61" + "%41".repeat(35)
+        val projTerenkode = "sk%2Dproj%2D" + "H".repeat(20)
+        val ghpTerenkode = "ghp%5F" + "I".repeat(36)
+        val botTerenkode = "123456789%3A" + "L".repeat(35)
+        val skLawasTerenkode = "sk%2D" + "M".repeat(48)
+        val anthropicLawas = "sk-ant-api03-" + "F".repeat(93)
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $githubClassic di pesan")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $botToken di pesan")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $googleTerenkode di pesan")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $projTerenkode di pesan")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $ghpTerenkode di pesan")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $botTerenkode di pesan")
+        )
+        assertEquals(
+            "ERROR token lepas <redacted> di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $skLawasTerenkode di pesan")
+        )
+        // Skenario issue: token Anthropic lawas sebagai nama berkas.
+        assertEquals(
+            "DOWNLOAD FAILED: <redacted>",
+            ServerSecurity.redactLogTextForExport("DOWNLOAD FAILED: $anthropicLawas")
+        )
+        // Bentuk aman tetap tampil.
+        assertEquals(
+            "ERROR token lepas 123:abc di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas 123:abc di pesan")
+        )
+        val tugasHash = "task-" + "Y".repeat(48)
+        assertEquals(
+            "ERROR token lepas $tugasHash di pesan",
+            ServerSecurity.redactLogTextForExport("ERROR token lepas $tugasHash di pesan")
+        )
+    }
+
+    @Test
     fun redactLogTextForExport_urlDanTokenPathDisamarkan_jinakTampil() {
         // URL bertanda tangan di dalam baris log: query rahasia
         // disamarkan, host + path + param jinak tetap tampil.
