@@ -517,6 +517,10 @@ class SettingsActivity : AppCompatActivity() {
      *  sebelumnya berkata folder belum tersimpan. */
     private suspend fun retryPendingFolderSaveAfterGrant() {
         val mainRaw = findViewById<EditText>(R.id.input_storage_path).text?.toString()?.trim().orEmpty()
+        // #2142: reset penanda gagal path utama dari Simpan sebelumnya —
+        // retry menilai ulang; tanpa reset, sukses retry tetap terbaca
+        // gagal (dan penanda basi bisa menutupi sukses).
+        mainPathSaveFailed = false
         applyStoragePathRaw(mainRaw)
         val extraRaws = folderInputValues(R.id.extra_folders_container)
         val galleryRaws = folderInputValues(R.id.gallery_folders_container)
@@ -564,6 +568,20 @@ class SettingsActivity : AppCompatActivity() {
             } else {
                 Toast.makeText(this, R.string.storage_text_folder_invalid, Toast.LENGTH_LONG).show()
             }
+        } else if (mainPathSaveFailed) {
+            // #2142: hanya path utama yang gagal (Extra+Galeri sah) —
+            // toast akhir Simpan sebelumnya berkata folder belum
+            // tersimpan, jadi retry tak boleh menutupinya dengan
+            // "Settings saved"; toast sebab spesifiknya sudah tampil
+            // dari applyStoragePathRaw di atas. Cermin rantai akhir
+            // saveSettings (foldersNotSaved). Cache root tetap
+            // dibuang seperti cabang sukses: Extra/Galeri yang baru
+            // tersimpan di retry harus berlaku untuk server.
+            clearInvalidFolderRowErrors(R.id.extra_folders_container)
+            clearInvalidFolderRowErrors(R.id.gallery_folders_container)
+            App.httpServer.invalidateFsRootsCache()
+            App.httpServer.invalidateStatusCache()
+            Toast.makeText(this, R.string.settings_folders_not_saved, Toast.LENGTH_LONG).show()
         } else {
             clearInvalidFolderRowErrors(R.id.extra_folders_container)
             clearInvalidFolderRowErrors(R.id.gallery_folders_container)
@@ -3212,7 +3230,14 @@ class SettingsActivity : AppCompatActivity() {
             // #1930 (residu #1907): dialog/Toast sesudah hop IO —
             // lewati bila activity sudah finishing; di cabang gagal
             // ini tak ada yang perlu disimpan.
-            if (isSecondaryVolumePath(raw) && !isFinishing && !isDestroyed && Permissions.needsAllFilesAccess(this)) {
+            // #2142: tawaran izin hanya bila path lolos admission
+            // dengan akses penuh (cek murni yang sama dengan
+            // planFolderSaveFeedback): subtree Android/ di volume
+            // sekunder ditolak apa pun izinnya, jadi dialog untuknya
+            // hanya memutar pengguna ke halaman sistem tanpa hasil.
+            if (isSecondaryVolumePath(raw) && !isFinishing && !isDestroyed && Permissions.needsAllFilesAccess(this) &&
+                ServerSecurity.isUserFolderPathAllowed(VolumePaths.normalizeLexically(raw.trim()), fullAccess = true)
+            ) {
                 // #2141: catat tawaran ini — bila hanya path utama yang
                 // gagal, feedback cabang folder tak pernah dihitung dan
                 // inilah satu-satunya jejak untuk onResume.

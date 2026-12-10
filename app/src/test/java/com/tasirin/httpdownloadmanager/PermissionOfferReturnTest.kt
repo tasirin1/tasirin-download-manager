@@ -212,6 +212,39 @@ class PermissionOfferReturnTest {
     }
 
     @Test
+    fun `simpan ulang tidak mengklaim Settings saved bila hanya path utama yang gagal`() {
+        // #2142: cabang sukses retry dulu menampilkan settings_saved
+        // tanpa memeriksa mainPathSaveFailed yang dinaikkan
+        // applyStoragePathRaw — dua toast bertentangan, pengguna
+        // mengira semua tersimpan. Kini penanda direset sebelum retry
+        // menilai ulang, dan kegagalan path utama menutup retry dengan
+        // toast folders-not-saved seperti rantai akhir saveSettings.
+        val body = memberBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant()")
+        assertTrue(body.contains("mainPathSaveFailed = false"))
+        assertTrue(body.contains("R.string.settings_folders_not_saved"))
+        val foldersIdx = body.indexOf("settings_folders_not_saved")
+        val savedIdx = body.indexOf("R.string.settings_saved")
+        assertTrue(foldersIdx >= 0 && savedIdx >= 0 && foldersIdx < savedIdx)
+        val resetIdx = body.indexOf("mainPathSaveFailed = false")
+        val applyIdx = body.indexOf("applyStoragePathRaw(")
+        assertTrue(resetIdx >= 0 && applyIdx >= 0 && resetIdx < applyIdx)
+    }
+
+    @Test
+    fun `tawaran izin path utama hanya bila admission lolos dengan akses penuh`() {
+        // #2142: dialog izin dulu ditawarkan untuk path apa pun di
+        // volume sekunder — termasuk subtree Android/ yang ditolak
+        // admission apa pun izinnya, sehingga pengguna memutar ke
+        // halaman sistem tanpa hasil lalu retry tetap gagal. Kini
+        // tawaran memakai cek murni yang sama dengan
+        // planFolderSaveFeedback: admission dengan akses penuh.
+        val body = memberBody(settingsSource(), "private suspend fun applyStoragePathRaw")
+        assertTrue(body.contains("ServerSecurity.isUserFolderPathAllowed("))
+        assertTrue(body.contains("VolumePaths.normalizeLexically("))
+        assertTrue(body.contains("fullAccess = true"))
+    }
+
+    @Test
     fun `simpan ulang menandai baris yang tetap gagal lewat penilai yang sama`() {
         val body = memberBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant()")
         // Penilai yang sama dengan Simpan (planFolderSaveFeedback) —
