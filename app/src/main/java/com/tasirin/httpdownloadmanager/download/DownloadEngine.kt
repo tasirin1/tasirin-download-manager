@@ -478,9 +478,21 @@ class DownloadEngine(appContext: Context) {
                 // resumeInterrupted dan checkForUpdates hanya melihat
                 // _items, jadi sesudah ini tak ada lagi item loopback
                 // yang bisa diunduh/diprobe dari antrean tersimpan.
-                val (loaded, droppedLoopback) = sanitizeLoadedQueue(loadedRaw)
+                val (sanitized, droppedLoopback) = sanitizeLoadedQueue(loadedRaw)
                 if (droppedLoopback > 0) {
                     App.logEvent("LOAD: dropped $droppedLoopback loopback/metadata item(s) from stored queue (#1896)")
+                }
+                // Plafon riwayat (issue #2204): blob pra-perbaikan bisa
+                // memuat riwayat tanpa batas — pangkas ke 200 terbaru
+                // saat muat supaya blob menyusut pada save berikutnya
+                // (kondisi `loaded != loadedRaw` di bawah sudah memicu
+                // flush itu). Item aktif + termonitor tak tersentuh.
+                val loaded = pruneHistory(sanitized)
+                if (loaded.size < sanitized.size) {
+                    App.logEvent(
+                        "LOAD: pruned ${sanitized.size - loaded.size} oldest history item(s) " +
+                            "over cap $MAX_HISTORY_ITEMS (#2204)"
+                    )
                 }
                 runCatching { loadPersistedCookies() }
                 // Item yang ditambahkan selama jendela muat tidak hilang:
@@ -4212,7 +4224,34 @@ class DownloadEngine(appContext: Context) {
         // entri item adaptif COMPLETED menetap seumur proses. Pola
         // synchronized yang sama dengan clearSegProgress.
         synchronized(throttleTotals) { throttleTotals.remove(item.id) }
-        val finished = updateItem(item.id, transform = buildCompleted)
+        // Muatan mati dibersihkan saat COMPLETED (issue #2204):
+        // postBody hanya dipakai saat attempt berjalan (tulis body
+        // POST) dan checksum hanya dipakai verifyChecksum — keduanya
+        // sudah lewat saat corong ini dipanggil (verifikasi berjalan
+        // di publishCommitOrganize SEBELUM ini), jadi menyimpannya di
+        // riwayat hanya membengkakkan blob (postBody sampai 64 KiB/
+        // item, base64 4/3×) tanpa guna. Pengecualian: item termonitor
+        // MEMPERTAHANKAN postBody — suksesor monitor mewarisinya
+        // untuk POST ulang versi baru; checksum tak diwarisi suksesor
+        // (#512), jadi selalu dibuang. Lencana checksumVerified tetap
+        // (bukti verifikasi, bukan nilainya).
+        val finished = updateItem(item.id, transform = { current ->
+            val completed = buildCompleted(current)
+            completed.copy(
+                postBody = if (completed.monitor) completed.postBody else "",
+                checksum = ""
+            )
+        })
+        // Plafon riwayat (issue #2204): riwayat bertambah tepat di
+        // sini (item baru COMPLETED) — pangkas kelebihan tertua
+        // supaya blob tak tumbuh tanpa batas di dalam satu sesi
+        // (prune saat load hanya menutup blob pra-perbaikan).
+        val sizeBeforePrune = _items.value.size
+        updateTransformed { pruneHistory(it) }
+        val pruned = sizeBeforePrune - _items.value.size
+        if (pruned > 0) {
+            App.logEvent("HISTORY: pruned $pruned oldest item(s) over cap $MAX_HISTORY_ITEMS (#2204)")
+        }
         flushSave()
         // Cookie sesi dari unduhan yang selesai ikut dipersists
         // (issue #391): semua jalur finalisasi wajib mencapainya.

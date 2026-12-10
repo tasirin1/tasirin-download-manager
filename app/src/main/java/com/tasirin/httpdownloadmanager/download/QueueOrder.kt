@@ -30,6 +30,43 @@ enum class AddRejection {
  *  dihitung — pengguna dengan riwayat panjang tetap bisa menambah. */
 internal const val MAX_ACTIVE_QUEUE_ITEMS = 200
 
+/** Cap riwayat antrean (issue #2204): jumlah item COMPLETED/FAILED/
+ *  CANCELLED yang dipertahankan. 200 sejajar cap antrean aktif di
+ *  atas: riwayat lebih panjang tak lagi menambah guna — pengguna
+ *  membersihkannya manual via clearCompleted/clearFailed — tetapi
+ *  tanpa plafon, postBody 64 KiB per item (yang tak pernah dibersihkan
+ *  saat COMPLETED sebelum #2204) + header/URL menumpuk blob sampai
+ *  belasan MB, dan encode + commit SharedPreferences tiap transisi
+ *  menjadi beban detik-an. Hitungan kasar plafon: item riwayat
+ *  terburuk ~12 KiB (URL 2048 + header 8192 + error 500 +
+ *  lain-lain) → 200 item ≈ 2,4 MB UTF-8, ≈ 3,2 MB sesudah base64
+ *  4/3× — kecil dibanding antrean aktif yang plafon #2169-nya
+ *  sendiri ~17 MB worst-case, jadi total blob kini berbatas, bukan
+ *  tak berbatas. */
+internal const val MAX_HISTORY_ITEMS = 200
+
+/** Pangkas riwayat ke [maxHistory] entri terbaru (issue #2204,
+ *  murni, bisa diuji JVM): semua item aktif dipertahankan; item
+ *  riwayat yang dimonitor dipertahankan dan tak dihitung — memangkasnya
+ *  mematikan monitor diam-diam; sisanya hanya [maxHistory] yang
+ *  terbaru — kunci keterkinian finishedAt (COMPLETED) jatuh ke
+ *  addedAt (FAILED/CANCELLED tak selalu mengisi finishedAt). Urutan
+ *  daftar dipertahankan (issue #1060: urutan blob adalah urutan
+ *  pengguna). Tanpa efek bila riwayat sudah di bawah plafon. */
+internal fun pruneHistory(
+    items: List<DownloadItem>,
+    maxHistory: Int = MAX_HISTORY_ITEMS
+): List<DownloadItem> {
+    val history = items.filter { !isActiveQueueState(it.state) && !it.monitor }
+    if (history.size <= maxHistory) return items
+    val keepIds = history
+        .sortedByDescending { if (it.finishedAt > 0) it.finishedAt else it.addedAt }
+        .take(maxHistory)
+        .map { it.id }
+        .toSet()
+    return items.filter { isActiveQueueState(it.state) || it.monitor || it.id in keepIds }
+}
+
 /** Status yang dihitung sebagai "masih antre/aktif" (issue #1960). */
 internal fun isActiveQueueState(state: DownloadState): Boolean =
     state == DownloadState.PENDING ||
