@@ -2630,6 +2630,60 @@ def _nilai_xss_alias(
     cocok = _XSS_IDENT_RE.fullmatch(rhs)
     if cocok is not None:
         return _alias_tercemar_sebelum(peta, cocok.group(0), batas)
+    # Literal array (issue #2185): `const a = [it.name]` — elemen
+    # array adalah NILAI, jadi field/alias tercemar di dalamnya
+    # mencemari `a` sebagai array; pemakaian `a[0]` di sink dinilai
+    # lewat peta (lintasan sink sudah menganggap `a[0]` mengalir
+    # bila `a` tercemar — lihat _rhs_xss_tercemar). Loop field di
+    # bawah memakai cabang_saja=True sehingga `[`/` ,` di depannya
+    # mem-veto — di sini dipakai varian longgar (alias=True,
+    # cabang_saja=False) supaya elemen mengalir; kunci subskrip
+    # (`[arr[it.token]]` — `[` berpenerima) tetap tertolak lewat
+    # _telusur_mundur_nilai, begitu pula `.length`/kondisi lewat
+    # veto maju. Pengenal telanjang penerima server (`[it]`) SENGAJA
+    # tak dihitung: objek utuh dicoerce jadi "[object Object]",
+    # bukan string server — selaras alias `const n = it` yang juga
+    # bersih. Spread (`[...it.names]`) ikut mengalir: elemennya
+    # adalah isi array string itu sendiri. Bila tak ada elemen yang
+    # mengalir, penilaian lanjut ke bawah (`[getName(it)]` ditutup
+    # cabang pemanggil tak dikenal).
+    inti = rhs[1:].lstrip() if rhs.startswith("(") else rhs
+    if inti.startswith("["):
+        for pola in (_XSS_FIELD_TITIK_RE, _XSS_FIELD_KURUNG_RE):
+            for cocok in pola.finditer(rhs):
+                if rhs[max(0, cocok.start() - 3) : cocok.start()] == "...":
+                    if _cek_maju_nilai(rhs, cocok.end(), True, False):
+                        return True
+                    continue
+                if _nilai_mengalir(rhs, cocok.start(), cocok.end(), True, False):
+                    return True
+        for cocok in _XSS_IDENT_RE.finditer(rhs):
+            nama = cocok.group(0)
+            sebelum = cocok.start() - 1
+            if sebelum >= 0 and rhs[sebelum] == ".":
+                continue  # nama properti (`x.n`), bukan pengenal nilai
+            sesudah = cocok.end()
+            while sesudah < len(rhs) and rhs[sesudah] in " \t\r\n":
+                sesudah += 1
+            if sesudah < len(rhs) and rhs[sesudah] == "(":
+                continue  # nama pemanggil (`foo(`), bukan nilai
+            if sesudah < len(rhs) and rhs[sesudah] == ".":
+                continue  # penerima akses field — sudah dinilai di atas
+            if rhs.startswith("?.", sesudah):
+                continue  # penerima `?.` — sudah dinilai di atas
+            if sesudah < len(rhs) and rhs[sesudah] == "[":
+                continue  # penerima subskrip (`arr[0]`) — bukan nilai
+            if rhs.startswith(("==", "!=", ">=", "<=", "&&"), sesudah):
+                continue  # kondisi/perbandingan — nilainya tak mengalir
+            if sesudah < len(rhs) and rhs[sesudah] in "><":
+                continue
+            if sesudah < len(rhs) and rhs[sesudah] == "?":
+                if not rhs.startswith("??", sesudah):
+                    continue  # kondisi ternary — bukan nilai
+            if not _alias_tercemar_sebelum(peta, nama, geser + cocok.start()):
+                continue
+            if _nilai_mengalir(rhs, cocok.start(), cocok.end(), True, False):
+                return True
     for pola in (_XSS_FIELD_TITIK_RE, _XSS_FIELD_KURUNG_RE):
         for cocok in pola.finditer(rhs):
             if _nilai_mengalir(rhs, cocok.start(), cocok.end(), True, True):
@@ -3220,6 +3274,226 @@ def _rhs_xss_tercemar(
     return False
 
 
+# Definisi fungsi JS (issue #2185): deklarasi `function nama(...)`,
+# `const nama = function(...)`, dan panah `const nama = (...) =>` —
+# dipakai melacak parameter yang diisi argumen sumber di situs
+# panggil lalu dipakai sebagai innerHTML di badan fungsi.
+_XSS_FUNGSI_RE = re.compile(
+    r"(?:function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\))"
+    r"|(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?"
+    r"function\s*\(([^)]*)\))"
+    r"|(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?"
+    r"\(([^)]*)\)\s*=>)"
+)
+# Grup 1/2 terisi untuk deklarasi `function`, grup 3/4 untuk
+# `const f = function`, grup 5/6 untuk panah — lihat
+# _analisis_fungsi_param.
+
+
+def _daftar_param(mentah: str) -> list:
+    """Nama parameter tiap posisi (None untuk pola destructuring/
+    rest — indeks harus tetap sejajar argumen situs panggil).
+    Default (`html = ''`) mengikat nama sebelum `=`.
+    """
+    hasil: list = []
+    for bagian in mentah.split(","):
+        bagian = bagian.strip()
+        if not bagian or bagian.startswith("..."):
+            hasil.append(None)
+            continue
+        nama = bagian.split("=", 1)[0].strip()
+        hasil.append(
+            nama if _XSS_IDENT_RE.fullmatch(nama) is not None else None
+        )
+    return hasil
+
+
+def _akhir_kurung_biasa(teks: str, buka: int) -> int | None:
+    """Posisi `)` pasangan dari `(` di [buka], atau None."""
+    dalam = 0
+    for i in range(buka, len(teks)):
+        if teks[i] == "(":
+            dalam += 1
+        elif teks[i] == ")":
+            dalam -= 1
+            if dalam == 0:
+                return i
+    return None
+
+
+def _akhir_kurung_kurawal(teks: str, buka: int) -> int | None:
+    """Posisi sesudah `}` pasangan dari `{` di [buka], atau None."""
+    dalam = 0
+    for i in range(buka, len(teks)):
+        if teks[i] == "{":
+            dalam += 1
+        elif teks[i] == "}":
+            dalam -= 1
+            if dalam == 0:
+                return i + 1
+    return None
+
+
+def _pisah_argumen_xss(isi: str) -> list[tuple[str, int]]:
+    """[(argumen, geser_di_dalam_isi)] — pisah koma tingkat-atas
+    (kurung/kurawal/siku sadar; teks sudah terblanko sehingga koma
+    di dalam string tak ada).
+    """
+    hasil: list[tuple[str, int]] = []
+    dalam = 0
+    awal = 0
+    for i, ch in enumerate(isi):
+        if ch in "([{":
+            dalam += 1
+        elif ch in ")]}":
+            dalam -= 1
+        elif ch == "," and dalam == 0:
+            hasil.append((isi[awal:i], awal))
+            awal = i + 1
+    hasil.append((isi[awal:], awal))
+    return hasil
+
+
+def _analisis_fungsi_param(
+    teks: str, peta: dict[str, list[tuple[int, bool, int]]]
+) -> list[tuple[int, int, dict[str, bool]]]:
+    """[(awal_badan, akhir_badan, {param: tercemar})] tiap definisi
+    fungsi (issue #2185). Parameter tercemar bila ADA situs panggil
+    yang mengisi posisi itu dengan argumen berisi data server
+    (lihat _argumen_mengandung_data — field yang mengalir,
+    penerima server, atau alias tercemar). Kepala definisi sendiri,
+    panggilan metode (`obj.isi(`), dan `new isi(` bukan situs
+    panggil. Badan panah tanpa blok (`=> el.innerHTML = html`)
+    ikut dihitung (sampai `;` pertama).
+    """
+    hasil: list[tuple[int, int, dict[str, bool]]] = []
+    definisi: list[tuple[int, int, str, list, int, int]] = []
+    for cocok in _XSS_FUNGSI_RE.finditer(teks):
+        if cocok.group(1) is not None:
+            nama, mentah_param = cocok.group(1), cocok.group(2)
+        elif cocok.group(3) is not None:
+            nama, mentah_param = cocok.group(3), cocok.group(4)
+        elif cocok.group(5) is not None:
+            nama, mentah_param = cocok.group(5), cocok.group(6)
+        else:
+            continue
+        params = _daftar_param(mentah_param)
+        if not params or all(param is None for param in params):
+            continue
+        sesudah = cocok.end()
+        titik_koma = teks.find(";", sesudah)
+        buka_kurawal = teks.find("{", sesudah, sesudah + 200)
+        if buka_kurawal >= 0 and (titik_koma < 0 or buka_kurawal < titik_koma):
+            akhir = _akhir_kurung_kurawal(teks, buka_kurawal)
+            if akhir is None:
+                continue
+            awal_badan, akhir_badan = buka_kurawal, akhir
+        else:
+            if titik_koma < 0:
+                continue
+            awal_badan, akhir_badan = sesudah, titik_koma
+        definisi.append(
+            (cocok.start(), cocok.end(), nama, params, awal_badan, akhir_badan)
+        )
+    for awal_def, akhir_def, nama, params, awal_badan, akhir_badan in definisi:
+        tercemar = {param: False for param in params if param is not None}
+        if not tercemar:
+            continue
+        for panggil in re.finditer(
+            r"\b" + re.escape(nama) + r"\s*\(", teks
+        ):
+            if awal_def <= panggil.start() < akhir_def:
+                continue  # kepala definisi itu sendiri
+            sebelum = _pos_nonspasi_mundur(teks, panggil.start() - 1)
+            if sebelum >= 0 and teks[sebelum] == ".":
+                continue  # panggilan metode, bukan fungsi itu
+            if sebelum >= 0 and _karakter_ident(teks[sebelum]):
+                awal_kata = sebelum
+                while awal_kata >= 0 and _karakter_ident(teks[awal_kata]):
+                    awal_kata -= 1
+                if teks[awal_kata + 1 : sebelum + 1] == "new":
+                    continue  # konstruktor, bukan pemanggilan fungsi itu
+            buka = teks.find("(", panggil.end() - 1)
+            tutup = _akhir_kurung_biasa(teks, buka) if buka >= 0 else None
+            if tutup is None:
+                continue
+            isi_arg = teks[buka + 1 : tutup]
+            for idx, (arg, geser_arg) in enumerate(_pisah_argumen_xss(isi_arg)):
+                if idx >= len(params) or params[idx] is None:
+                    continue
+                if _argumen_mengandung_data(arg, peta, buka + 1 + geser_arg):
+                    tercemar[params[idx]] = True
+        if any(tercemar.values()):
+            hasil.append((awal_badan, akhir_badan, tercemar))
+    return hasil
+
+
+def _sink_param_tercemar(
+    teks: str,
+    rhs: str,
+    geser: int,
+    peta: dict[str, list[tuple[int, bool, int]]],
+    awal_sink: int,
+    fungsi: list[tuple[int, int, dict[str, bool]]],
+) -> bool:
+    """Apakah sink di [awal_sink] memakai parameter fungsi yang
+    tercemar (issue #2185): sink harus berada di dalam badan fungsi
+    yang salah satu parameternya diisi argumen sumber di situs
+    panggil. Penilaian memakai peta yang diperkaya: parameter
+    tercemar dibenihi di awal badan, lalu penugasan di dalam badan
+    sebelum sink dinilai berurutan (penimpa bersih membersihkan
+    lewat aturan kedalaman #2148, alias lokal `const x = html`
+    ikut tercemar) — cerminan _peta_xss_alias yang dibatasi ke
+    badan fungsi, supaya cemaran parameter tak bocor ke sink di
+    luar fungsi itu (variabel global bernama sama tetap bersih).
+    """
+    for awal_badan, akhir_badan, tercemar in fungsi:
+        if not (awal_badan <= awal_sink < akhir_badan):
+            continue
+        param_tercemar = [param for param, nilai in tercemar.items() if nilai]
+        if not param_tercemar:
+            continue
+        tugas = []
+        for tetapkan in _XSS_ASSIGN_RE.finditer(teks, awal_badan, awal_sink):
+            if tetapkan.group(1) in ("innerHTML", "outerHTML"):
+                continue
+            tugas.append(tetapkan)
+        offset_nama = [awal_badan] * len(param_tercemar)
+        offset_nama.extend(tetapkan.start(1) for tetapkan in tugas)
+        kedalaman = _kedalaman_pada(teks, sorted(set(offset_nama)))
+        diperkaya = {kunci: list(riwayat) for kunci, riwayat in peta.items()}
+        # Benih berkedalaman ISI badan (kedalaman di `{` + 1): penimpa
+        # bersih di tingkat atas badan (kedalaman yang sama) harus
+        # membersihkan, sementara penimpa di blok bersarang (lebih
+        # dalam) tetap tak membersihkan — aturan kedalaman #2148.
+        dalam_badan = kedalaman.get(awal_badan, 0) + 1
+        for param in param_tercemar:
+            diperkaya.setdefault(param, []).append(
+                (awal_badan, True, dalam_badan)
+            )
+        # Riwayat WAJIB terurut offset menaik SEBELUM penugasan
+        # badan dinilai: _alias_tercemar_sebelum berhenti di entri
+        # pertama yang offset-nya >= batas, jadi benih yang
+        # menempel di belakang entri dasar tak pernah terbaca
+        # (dulu `const x = html` di badan dinilai bersih).
+        for riwayat in diperkaya.values():
+            riwayat.sort(key=lambda e: e[0])
+        for tetapkan in tugas:
+            nama = tetapkan.group(1)
+            awal_nama = tetapkan.start(1)
+            nilai = _nilai_xss_alias(
+                teks, tetapkan.end(), diperkaya, awal_nama
+            )
+            diperkaya.setdefault(nama, []).append(
+                (awal_nama, nilai, kedalaman.get(awal_nama, 0))
+            )
+        for riwayat in diperkaya.values():
+            riwayat.sort(key=lambda e: e[0])
+        if _rhs_xss_tercemar(rhs, geser, diperkaya):
+            return True
+    return False
+
+
 def _temuan_xss_ternary_alias(
     relative_path: Path,
     relative_posix: str,
@@ -3248,6 +3522,11 @@ def _temuan_xss_ternary_alias(
     ):
         return temuan
     peta_alias = _peta_xss_alias(teks_terblanko)
+    # Parameter fungsi yang tercemar (issue #2185): sink di dalam
+    # badan fungsi yang parameternya diisi argumen sumber di situs
+    # panggil — dinilai sesudah jalur biasa (lihat
+    # _sink_param_tercemar).
+    fungsi_param = _analisis_fungsi_param(teks_terblanko, peta_alias)
     for sink in _XSS_SINK_RE.finditer(teks_terblanko):
         awal_sink = sink.start()
         pos_rhs = sink.end()
@@ -3255,7 +3534,9 @@ def _temuan_xss_ternary_alias(
         if akhir < 0:
             akhir = min(len(teks_terblanko), pos_rhs + 1200)
         rhs = teks_terblanko[pos_rhs:akhir]
-        if _rhs_xss_tercemar(rhs, pos_rhs, peta_alias):
+        if _rhs_xss_tercemar(rhs, pos_rhs, peta_alias) or _sink_param_tercemar(
+            teks_terblanko, rhs, pos_rhs, peta_alias, awal_sink, fungsi_param
+        ):
             _tambah_temuan_di_offset(
                 relative_path,
                 relative_posix,
@@ -3276,7 +3557,9 @@ def _temuan_xss_ternary_alias(
         if akhir < 0:
             akhir = min(len(teks_terblanko), pos_rhs + 1200)
         rhs = teks_terblanko[pos_rhs:akhir]
-        if _rhs_xss_tercemar(rhs, pos_rhs, peta_alias):
+        if _rhs_xss_tercemar(rhs, pos_rhs, peta_alias) or _sink_param_tercemar(
+            teks_terblanko, rhs, pos_rhs, peta_alias, awal_sink, fungsi_param
+        ):
             _tambah_temuan_di_offset(
                 relative_path,
                 relative_posix,
@@ -7019,6 +7302,50 @@ def run_self_test() -> int:
             "el.innerHTML = it['isEnabled'];",
             "el.innerHTML = getName(it.isActive);",
         ],
+        Path("sample_xss_2185.js"): [
+            # Alias array + parameter fungsi (issue #2185): baris
+            # 2, 3, 15, 16, 20, 25, 26, 29 WAJIB menembak
+            # dom_xss_source — alias lewat indeks array (`a[0]`
+            # dari `a = [it.name]`, termasuk elemen alias dan
+            # spread) dan parameter fungsi yang diisi argumen sumber
+            # di situs panggil (langsung, via alias lokal, cabang
+            # ternary, panah); baris lain wajib bersih — elemen
+            # numerik, `.length`/`.join` atas array tercemar, kunci
+            # subskrip di dalam array, argumen `String(e)`, param
+            # yang ditimpa bersih sebelum sink, dan variabel global
+            # bernama sama dengan parameter.
+            "const a = [it.name];",
+            "el.innerHTML = a[0];",
+            "function isi(el, html) { el.innerHTML = html; }",
+            "isi(el, it.name);",
+            "const b = [it.count];",
+            "el.innerHTML = b[0];",
+            "function isi2(el, html) { el.innerHTML = html; }",
+            "isi2(el, String(e));",
+            "const c = [it.name];",
+            "el.innerHTML = c.length;",
+            "const d = [it.name];",
+            "el.innerHTML = d.join(',');",
+            "const n = it.name;",
+            "const e = [n];",
+            "el.innerHTML = e[0];",
+            "function isi3(el, html) { const x = html; el.innerHTML = x; }",
+            "isi3(el, it.name);",
+            "function isi4(el, html) { html = ''; el.innerHTML = html; }",
+            "isi4(el, it.name);",
+            "function isi5(el, html) { el.innerHTML = cond ? html : ''; }",
+            "isi5(el, it.name);",
+            "const f = [arr[it.token]];",
+            "el.innerHTML = f[0];",
+            "const h = [...it.names];",
+            "el.innerHTML = h[0];",
+            "const isi6 = (el, html) => { el.innerHTML = html; };",
+            "isi6(el, it.name);",
+            "let html = '';",
+            "function isi9(el, html) { el.innerHTML = html; }",
+            "isi9(el, it.name);",
+            "el.innerHTML = html;",
+        ],
         Path("sample_xss_entity.js"): [
             # Entitas HTML di dalam string kutip-tunggal (issue
             # #1806): ';' milik &nbsp; dulu memutus rentang pola
@@ -8450,6 +8777,16 @@ def run_self_test() -> int:
         if item["rule_id"] == "dom_xss_source"
         and item["path"] == "sample_xss_2184.js"
     } == {1, 2, 3, 4}
+    # Alias array + parameter fungsi (issue #2185): baris 2, 3,
+    # 15, 16, 20, 25, 26, 29 sample_xss_2185.js wajib menembak
+    # dom_xss_source; baris lain wajib bersih — asersi himpunan
+    # eksak mengunci keduanya sekaligus.
+    xss_2185_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "dom_xss_source"
+        and item["path"] == "sample_xss_2185.js"
+    } == {2, 3, 15, 16, 20, 25, 26, 29}
     dyn_2150_hit = {
         int(item["line"])
         for item in findings
@@ -9120,9 +9457,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_query.kt"
     } == {2, 3, 4, 5, 10, 11, 12, 13, 14, 25, 26, 27, 28, 29, 33, 34, 37, 49, 51, 57}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not dyn_2150_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, dyn_2150_hit={dyn_2150_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
