@@ -113,6 +113,7 @@ class SettingsActivity : AppCompatActivity() {
     // tawaran lain (pemilih folder, saklar full-access) tak
     // menyentuhnya. Direset di awal tiap Simpan seperti dua penanda
     // di atas, dan dikonsumsi sekali jalan di onResume.
+    private var permissionOfferAccepted = false
     // #2031: penanda path utama gagal tersimpan — applyStoragePathRaw
     // menaikkannya bila normalisasi path utama gagal (tak sah, atau
     // ditawari izin karena volume sekunder tanpa "All files access"),
