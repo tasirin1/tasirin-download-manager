@@ -622,6 +622,101 @@ KASUS_SELF_TEST_I18N = (
 )
 
 
+# Kasus self-test _maskir_js (issue #2121): (nama, cuplikan JS,
+# harap_utuh). harap_utuh True = maskiran harus sama persis dengan
+# masukan (tak ada literal yang diblanko — pembagian sesudah `)`
+# pemanggilan/grup); False = kurung kurawal di dalam literal regex
+# sesudah `)` kondisi if/for/while/switch/catch harus terblanko,
+# supaya pencocok kurung di check_upload_call tak terkecoh.
+# Cuplikan di sini sengaja tanpa kurung kurawal sah di luar regex,
+# agar vonisnya hanya membaca isi regex.
+KASUS_SELF_TEST_MASKIR = (
+    ("regex-{ sesudah ) kondisi if",
+     "if (c) /a{b/.test(x);", False),
+    ("regex-} sesudah ) kondisi if",
+     "if (c) /a}b/.test(x);", False),
+    ("regex berisi kedua kurung kurawal sesudah ) kondisi if",
+     "if (c) /a{b}c/.test(x);", False),
+    ("regex-{ sesudah ) kondisi if bersarang pemanggilan",
+     "if (f(x)) /a{b/.test(y);", False),
+    ("regex-{ sesudah ) kondisi if bersarang grup",
+     "if (a && (b)) /a{b/.test(y);", False),
+    ("regex-{ sesudah ) kondisi for",
+     "for (let i = 0; i < 3; i++) /a{b/.test(y);", False),
+    ("regex-{ sesudah ) kondisi while",
+     "while (x) /a{b/.test(y);", False),
+    ("regex-{ sesudah ) kondisi switch",
+     "switch (x) /a{b/.test(y);", False),
+    ("regex-{ sesudah ) kondisi catch",
+     "catch (e) /a{b/.test(y);", False),
+    ("regex-{ sesudah return tetap termaskir",
+     "return /a{b/.test(s);", False),
+    ("regex-{ sesudah = tetap termaskir",
+     "const re = /a{b/;", False),
+    ("pembagian sesudah ) pemanggilan tetap utuh",
+     "const q = f(x) / y;", True),
+    ("pembagian sesudah ) grup tetap utuh",
+     "const q = (a + b) / c;", True),
+    ("pembagian sesudah nama tetap utuh",
+     "const q = a / b;", True),
+)
+
+# Badan startFsUpload minimal untuk self-test check_upload_call
+# (issue #2121): argumen ke-8 = callback done, ke-9 =
+# fsProgressList — urutan sah; varian tertukar membalik keduanya.
+_BADAN_UPLOAD_SAH = (
+    "function startFsUpload(jobs) {\n"
+    "  uploadFiles(jobs, fsPath, fsStatus, a, b, c, d,\n"
+    "    function (ok, failed) { done(); },\n"
+    "    document.getElementById('fsProgressList'));\n"
+    "}\n"
+)
+_BADAN_UPLOAD_TUKAR = (
+    "function startFsUpload(jobs) {\n"
+    "  uploadFiles(jobs, fsPath, fsStatus, a, b, c, d,\n"
+    "    document.getElementById('fsProgressList'),\n"
+    "    function (ok, failed) { done(); });\n"
+    "}\n"
+)
+# Varian sah yang diawali regex berisi `{` sesudah `)` kondisi.
+_BADAN_UPLOAD_SAH_REGEX = _BADAN_UPLOAD_SAH.replace(
+    "  uploadFiles(",
+    "  if (c) /a{b/.test(x);\n  uploadFiles(", 1)
+# Varian di atas ditambah panggilan ke-2 berargumen tertukar.
+_BADAN_UPLOAD_REGEX_TUKAR_KE2 = (
+    _BADAN_UPLOAD_SAH_REGEX[:-2]
+    + "  uploadFiles(jobs, fsPath, fsStatus, a, b, c, d,\n"
+    "    document.getElementById('fsProgressList'),\n"
+    "    function (ok, failed) { done(); });\n"
+    "}\n"
+)
+
+
+# Kasus self-test check_upload_call (issue #2121): (nama, badan
+# startFsUpload, harap_problems). Regex berisi kurung kurawal
+# sesudah `)` kondisi tak boleh lagi mengacaukan penguraian tubuh
+# atau menyembunyikan argumen tertukar.
+KASUS_SELF_TEST_UPLOAD = (
+    ("panggilan sah tanpa regex",
+     _BADAN_UPLOAD_SAH, []),
+    ("panggilan tertukar tanpa regex",
+     _BADAN_UPLOAD_TUKAR,
+     ["uploadFiles() ke-1: argumen done/listEl tertukar "
+      "- callback harus sebelum fsProgressList"]),
+    ("regex-{ sebelum panggilan sah",
+     _BADAN_UPLOAD_SAH_REGEX, []),
+    ("regex-} sebelum panggilan sah",
+     _BADAN_UPLOAD_SAH.replace(
+         "  uploadFiles(",
+         "  if (c) /a}b/.test(x);\n  uploadFiles(", 1),
+     []),
+    ("regex-{ + panggilan ke-2 tertukar",
+     _BADAN_UPLOAD_REGEX_TUKAR_KE2,
+     ["uploadFiles() ke-2: argumen done/listEl tertukar "
+      "- callback harus sebelum fsProgressList"]),
+)
+
+
 def _self_test() -> int:
     """Jalankan probe guard i18n; keluar 1 bila ada yang meleset."""
     gagal = 0
@@ -633,11 +728,26 @@ def _self_test() -> int:
                   % (nama, "kena" if dapat else "lolos",
                      "kena" if harap else "lolos"))
             gagal += 1
+    for nama, kode, harap_utuh in KASUS_SELF_TEST_MASKIR:
+        masked = _maskir_js(kode)
+        lolos = (masked == kode) if harap_utuh else (
+            "{" not in masked and "}" not in masked)
+        if not lolos:
+            print("GAGAL: %s -> %r" % (nama, masked))
+            gagal += 1
+    for nama, badan, harap in KASUS_SELF_TEST_UPLOAD:
+        dapat = check_upload_call(badan)
+        if dapat != harap:
+            print("GAGAL: %s -> %s (harap %s)"
+                  % (nama, dapat, harap))
+            gagal += 1
+    total = (len(KASUS_SELF_TEST_I18N) + len(KASUS_SELF_TEST_MASKIR)
+             + len(KASUS_SELF_TEST_UPLOAD))
     if gagal:
         print("SELF TEST GAGAL: %d dari %d kasus meleset"
-              % (gagal, len(KASUS_SELF_TEST_I18N)))
+              % (gagal, total))
         return 1
-    print("SELF TEST LOLOS: %d kasus" % len(KASUS_SELF_TEST_I18N))
+    print("SELF TEST LOLOS: %d kasus" % total)
     return 0
 
 
@@ -908,7 +1018,10 @@ def _maskir_js(teks: str, blanko_string: bool = True) -> str:
 
     Pemindai ini saudara _buang_komentar_js_src dan memakai heuristik
     token-sebelumnya yang sama untuk membedakan '/' pembuka regex dari
-    '/' pembagian. Batas heuristik yang diterima: pembagian langsung
+    '/' pembagian. Penutup `)` dibedakan lewat tumpukan kurung (issue
+    #2121, diport dari saudara itu): `)` yang menutup kondisi
+    if/for/while/switch/catch membuka regex, `)` lain
+    (pemanggilan/grup) tetap pembagian. Batas heuristik yang diterima: pembagian langsung
     sesudah '++'/'--' bisa terbaca sebagai regex; template literal
     diblanko utuh termasuk isi ${...} (kode sah selalu berimbang di
     dalamnya, jadi pencocok kurung/kurawal di luarnya tak terganggu).
@@ -916,6 +1029,8 @@ def _maskir_js(teks: str, blanko_string: bool = True) -> str:
     out = []
     i, n = 0, len(teks)
     prev = ""  # "" awal | "op" operator | "val" nilai
+    kata_terakhir = None  # identifier terakhir (None bila token lain)
+    tumpukan_kurung = []  # True bila '(' membuka kondisi pernyataan
 
     def blanko(j0: int, j1: int) -> None:
         for k in range(j0, j1):
@@ -945,6 +1060,7 @@ def _maskir_js(teks: str, blanko_string: bool = True) -> str:
                 out.append(teks[i:j])
             i = j
             prev = "val"
+            kata_terakhir = None
             continue
         if c == "/" and i + 1 < n and teks[i + 1] == "/":
             j = teks.find("\n", i)
@@ -990,10 +1106,12 @@ def _maskir_js(teks: str, blanko_string: bool = True) -> str:
                     out.append(teks[i:j])
                 i = j
                 prev = "val"
+                kata_terakhir = None
                 continue
             out.append(c)
             i += 1
             prev = "op"
+            kata_terakhir = None
             continue
         if c.isalnum() or c in "_$":
             j = i
@@ -1002,13 +1120,37 @@ def _maskir_js(teks: str, blanko_string: bool = True) -> str:
             kata = teks[i:j]
             out.append(kata)
             prev = "op" if kata in _JS_KATA_EKSPRESI else "val"
+            # Kata terakhir diingat apa adanya (termasuk spasi/
+            # komentar sesudahnya yang tak meresetnya): '(' berikut
+            # memakainya untuk vonis kondisi pernyataan.
+            kata_terakhir = kata
             i = j
             continue
         out.append(c)
-        if c in ")]":
+        if c == "(":
+            # Ingat apakah kurung ini membuka kondisi pernyataan:
+            # hanya kata kunci if/for/while/switch/catch tepat
+            # sebelumnya yang menandainya.
+            tumpukan_kurung.append(kata_terakhir in _JS_KATA_KONDISI)
+            kata_terakhir = None
+            prev = "op"
+        elif c == ")":
+            # Penutup kondisi pernyataan -> pernyataan baru boleh
+            # diawali regex; penutup lain (pemanggilan/grup, atau
+            # ')' yatim tanpa pasangan) -> nilai selesai, '/'
+            # sesudahnya pembagian. Tumpukan menjamin kurung
+            # bersarang dinilai per pasangannya sendiri:
+            # `if (f(x)) /re/` memakai pasangan luar (if), bukan
+            # pasangan dalam (pemanggilan f).
+            kondisi = tumpukan_kurung.pop() if tumpukan_kurung else False
+            prev = "op" if kondisi else "val"
+            kata_terakhir = None
+        elif c == "]":
             prev = "val"
+            kata_terakhir = None
         elif not c.isspace():
             prev = "op"
+            kata_terakhir = None
         i += 1
     return "".join(out)
 
