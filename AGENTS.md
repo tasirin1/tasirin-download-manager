@@ -697,12 +697,16 @@ jangan digabung dengan PR fitur lain.
 
 ### Verifikasi perubahan
 
-18. **`python3 scripts/check_repo.py`** — jalankan sebelum commit. Cek 13
-    guard: SDK lokal, struktur repo, kelengkapan AGENTS.md, admin konsisten
-    (stale/CODEOWNERS/labeler/toolchain), remote web (sinkron + upload
-    smoke), verifikasi path, cek cepat, README sync, audit self-test,
-    security audit, guard CHANGELOG (mode `--kerja`, issue #1935),
-    sintaks perkakas, whitespace.
+18. **`python3 scripts/check_repo.py`** — jalankan sebelum commit. Cek 17
+    guard (nama seperti yang dicetak gerbang, sesuai urutan jalan):
+    no local SDK, struktur repo, kelengkapan AGENTS.md, admin konsisten
+    (stale/CODEOWNERS/labeler/toolchain), pin hook, remote web (sinkron +
+    upload smoke), verifikasi path, cek cepat, audit self-test, kupas
+    fmtDate self-test, guard i18n self-test, security audit, kunci
+    verifikasi (gerbang PGP, issue #1990), kunci Maraton 12/13 (port tes
+    pengunci, issue #2229), guard CHANGELOG (mode `--kerja`, issue #1935),
+    sintaks perkakas, whitespace. "README sync" bukan guard sendiri —
+    ia sub-langkah di dalam cek cepat.
 19. **`python3 scripts/prepare_remote.py --check`** — wajib setelah mengubah
     `remote.src.html`. Cek sinkron, node --check, larangan kata Indonesia.
 20. **`python3 scripts/security_audit.py`** — audit statis otomatis di CI.
