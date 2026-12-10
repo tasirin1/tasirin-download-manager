@@ -87,6 +87,124 @@ class CookiePinScopeTest {
     }
 
     @Test
+    fun `kirim - cookie host-only tidak terkirim ke subdomain (issue 2137)`() {
+        // Skenario issue: server victim.example.com memasang sess
+        // TANPA Domain (host-only, RFC 6265 §5.4) — cookie itu
+        // sebelumnya tersimpan dengan domain victim.example.com dan
+        // suffix-match mengirimnya ke evil.victim.example.com.
+        // Dengan jejak host-only, subdomain ditolak, host persis
+        // tetap menerima, dan cookie ber-Domain tetap boleh ke
+        // subdomain (kontrol: perilaku #2028 tak berubah).
+        val hostOnly = mapOf(
+            cookieOriginKey("sess", "victim.example.com") to true
+        )
+        val cookies = listOf(cookie("sess", "abc", "victim.example.com"))
+        assertEquals(
+            "",
+            jarCookieHeaderFor(cookies, "evil.victim.example.com", "https", "/", emptyMap(), hostOnly)
+        )
+        assertEquals(
+            "sess=abc",
+            jarCookieHeaderFor(cookies, "victim.example.com", "https", "/", emptyMap(), hostOnly)
+        )
+        assertEquals(
+            "sess=abc",
+            jarCookieHeaderFor(
+                cookies, "api.victim.example.com", "https", "/", emptyMap(),
+                mapOf(cookieOriginKey("sess", "victim.example.com") to false)
+            )
+        )
+        // Tanpa jejak (pemanggil lama): perilaku lama dipertahankan.
+        assertEquals(
+            "sess=abc",
+            jarCookieHeaderFor(cookies, "api.victim.example.com", "https", "/", emptyMap())
+        )
+    }
+
+    @Test
+    fun `kirim - cookie host-only host tanpa titik tetap terkirim ke host itu (issue 2137)`() {
+        // Bentuk `host.local` (host tanpa titik) adalah host itu
+        // sendiri, bukan subdomain — jangan sampai gerbang host-only
+        // membuang cookie sesi host dotless yang sah.
+        val hostOnly = mapOf(cookieOriginKey("sess", "nas.local") to true)
+        assertEquals(
+            "sess=abc",
+            jarCookieHeaderFor(
+                listOf(cookie("sess", "abc", "nas.local")),
+                "nas", "https", "/", emptyMap(), hostOnly
+            )
+        )
+    }
+
+    @Test
+    fun `panen - cookie tanpa Domain tercatat host-only, cookie ber-Domain tidak (issue 2137)`() {
+        val hostOnlyKeys = hostOnlyResponseCookieKeys(
+            "victim.example.com",
+            mapOf(
+                "Set-Cookie" to listOf(
+                    "sess=abc123",
+                    "pref=dark; Domain=.example.com; Path=/",
+                    "bad=1; Domain=.evil.com"
+                )
+            )
+        )
+        assertEquals(
+            setOf(cookieOriginKey("sess", "victim.example.com")),
+            hostOnlyKeys
+        )
+        // Sepakat dengan acceptedResponseCookies: yang diterima hanya
+        // sess (host-only) dan pref (Domain sah); bad ditolak.
+        val accepted = acceptedResponseCookies(
+            "victim.example.com",
+            mapOf(
+                "Set-Cookie" to listOf(
+                    "sess=abc123",
+                    "pref=dark; Domain=.example.com; Path=/",
+                    "bad=1; Domain=.evil.com"
+                )
+            )
+        )
+        assertEquals(2, accepted.size)
+    }
+
+    @Test
+    fun `saring host-only - nama cookie host-only yang bocor ke subdomain diambil untuk get() (issue 2137)`() {
+        val hostOnly = mapOf(
+            cookieOriginKey("sess", "victim.example.com") to true,
+            cookieOriginKey("pref", "victim.example.com") to false
+        )
+        // Subdomain: hanya sess (host-only) yang bocor lewat
+        // suffix-match platform — pref ber-Domain bukan urusan
+        // saringan ini.
+        assertEquals(
+            setOf("sess"),
+            hostOnlyCookieNamesFor("evil.victim.example.com", hostOnly)
+        )
+        // Host persis: tak ada yang bocor, tak ada yang disaring.
+        assertEquals(
+            emptySet<String>(),
+            hostOnlyCookieNamesFor("victim.example.com", hostOnly)
+        )
+        // Host lain yang tak se-suffix: tak ada yang bocor.
+        assertEquals(
+            emptySet<String>(),
+            hostOnlyCookieNamesFor("example.com", hostOnly)
+        )
+    }
+
+    @Test
+    fun `muat - jejak host-only blob lama dipulihkan gagal-tertutup (issue 2137)`() {
+        // Blob baru: nilai tersimpan dipakai apa adanya.
+        assertTrue(restoredCookieHostOnly(true, true, "example.com", "www.example.com"))
+        assertFalse(restoredCookieHostOnly(true, false, "example.com", "www.example.com"))
+        // Blob lama tanpa kunci: domain==origin tak bisa dibedakan
+        // dari host-only → host-only (fail-closed); domain!=origin
+        // sudah pasti cookie ber-Domain → bukan host-only.
+        assertTrue(restoredCookieHostOnly(false, false, "example.com", "example.com"))
+        assertFalse(restoredCookieHostOnly(false, false, "example.com", "www.example.com"))
+    }
+
+    @Test
     fun `kirim - cookie host-only IP literal tetap terkirim ke IP yang sama persis (issue 2063)`() {
         val header = jarCookieHeaderFor(
             listOf(cookie("sess", "abc", "192.168.1.1")),
