@@ -66,7 +66,11 @@ class DownloadFolderWriteProbeTest {
         val body = functionBody(settingsSource(), "private fun normalizeFolderPaths")
         assertTrue(body.contains("probeWritable: Boolean = false"))
         assertTrue(body.contains("if (probeWritable && !isFolderWritable(dir))"))
-        assertTrue(body.contains("FolderPathsResult(null, path, notWritableRaw = path)"))
+        // Bentuk multilini + failedCanonical dari perbaikan
+        // umpan balik folder: yang dikunci adalah notWritableRaw
+        // terisi path yang gagal probe, bukan tata letaknya.
+        assertTrue(body.contains("notWritableRaw = path,"))
+        assertTrue(body.contains("failedCanonical = normalized,"))
         val probe = functionBody(settingsSource(), "private fun isFolderWritable")
         assertTrue(probe.contains("createTempFile"))
         assertTrue(probe.contains(".write-test-"))
