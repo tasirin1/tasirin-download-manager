@@ -106,12 +106,12 @@ class DownloadFolderWriteProbeTest {
     @Test
     fun `Extra dan Galeri tidak ikut di-probe tulis`() {
         val save = functionBody(settingsSource(), "private suspend fun saveSettings")
-        assertTrue(save.contains("normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess)"))
-        assertTrue(save.contains("normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess)"))
+        assertTrue(save.contains("normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess, rejectNewline = true)"))
+        assertTrue(save.contains("normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess, rejectNewline = true)"))
         assertFalse(save.contains("probeWritable"))
         val retry = functionBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant")
-        assertTrue(retry.contains("normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess)"))
-        assertTrue(retry.contains("normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess)"))
+        assertTrue(retry.contains("normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess, rejectNewline = true)"))
+        assertTrue(retry.contains("normalizeFolderPaths(galleryRaws, createMissing = false, fullAccess = fullAccess, rejectNewline = true)"))
         assertFalse(retry.contains("probeWritable"))
     }
 
