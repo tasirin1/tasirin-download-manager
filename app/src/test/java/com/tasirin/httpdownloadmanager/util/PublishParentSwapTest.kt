@@ -234,9 +234,11 @@ class PublishParentSwapTest {
             "publishFileIntoDir harus memakai jalur kanonikal tepercaya dari validasi, bukan kanonik ulang",
             2, countOccurrences(body, "dir.absolutePath")
         )
+        // Delapan: definisi lokal + sesudah klaim + tiga per cabang
+        // (sesudah salinan, sebelum rename, sebelum jalan terakhir).
         assertEquals(
-            "publishFileIntoDir harus memeriksa induk sesudah klaim, sesudah tiap salinan, dan sebelum salinan jalan terakhir di kedua cabang (termasuk definisi lokalnya)",
-            6, countOccurrences(body, "requireDirStable()")
+            "publishFileIntoDir harus memeriksa induk sesudah klaim, sesudah tiap salinan, sebelum rename, dan sebelum salinan jalan terakhir di kedua cabang (termasuk definisi lokalnya)",
+            8, countOccurrences(body, "requireDirStable()")
         )
         assertEquals(
             "publishFileIntoDir harus menilai penjaga lewat dirStillCanonical",
