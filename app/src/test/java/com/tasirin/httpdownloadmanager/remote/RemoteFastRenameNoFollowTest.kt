@@ -146,9 +146,13 @@ class RemoteFastRenameNoFollowTest {
             "fsActionFiles tak boleh lagi renameTo langsung (tautan berkas tunggal ikut pindah, #2161)",
             0, countOccurrences(body, ".renameTo(")
         )
+        // Empat situs: percobaan pertama + coba ulang sesudah klaim
+        // kosong milik sendiri dihapus, di masing-masing cabang
+        // rename dan move (pola klaim target). Semuanya wajib lewat
+        // renameRegularFile, tak satu pun renameTo langsung di atas.
         assertEquals(
             "kedua jalur cepat (rename + move) harus lewat renameRegularFile (#2161)",
-            2, countOccurrences(body, "renameRegularFile(file, target)")
+            4, countOccurrences(body, "renameRegularFile(file, target)")
         )
     }
 
