@@ -72,7 +72,9 @@ class NormalizeFolderTwoPhaseTest {
         assertTrue(body.contains("rollbackCreatedDirs(created)"))
         // Dua situs rollback: kegagalan mkdirs dan kegagalan probe.
         assertEquals(2, body.split("rollbackCreatedDirs(created)").size - 1)
-        assertTrue(body.contains("FolderPathsResult(null, path, notWritableRaw = path)"))
+        // Hasil gagal probe kini multilini + failedCanonical;
+        // yang dikunci tetap notWritableRaw terisi path gagal.
+        assertTrue(body.contains("notWritableRaw = path,"))
     }
 
     @Test
