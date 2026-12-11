@@ -23,7 +23,8 @@ import org.junit.Test
  *
  * Yang dijaga di sini: kedua bendera kotor + kedua teks kolom ikut
  * disimpan ke bundle, dibaca kembali di onCreate, dan diterapkan di
- * wireStorageSection/wireDownloadSettings — teks hanya dipakai bila
+ * wireStorageSection/wireServerChecks (kolom port adalah bagian
+ * server, bukan unduhan) — teks hanya dipakai bila
  * benderanya kotor, supaya bila bersih onResume tetap menyegarkan
  * dari prefs seperti biasa.
  */
@@ -99,8 +100,12 @@ class DirtyFormRestoreTest {
     }
 
     @Test
-    fun `wireDownloadSettings memulihkan ketikan port yang kotor`() {
-        val body = functionBody(settingsSource(), "private fun wireDownloadSettings()")
+    fun `wireServerChecks memulihkan ketikan port yang kotor`() {
+        // Kolom port di-wire di wireServerChecks (bagian server),
+        // bukan wireDownloadSettings — asersi lama menunjuk fungsi
+        // yang salah sehingga pemulihan yang sebenarnya ada tak
+        // pernah terverifikasi.
+        val body = functionBody(settingsSource(), "private fun wireServerChecks()")
         assertTrue(body.contains("formEdited = restoredFormEdited"))
         assertTrue(body.contains("if (restoredFormEdited && restoredPortText != null)"))
         assertTrue(body.contains("binding.inputPort.setText(restoredPortText)"))
