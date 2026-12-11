@@ -1,0 +1,463 @@
+#!/usr/bin/env bash
+# Publish & audit rilis — isi langkah "Publish & audit rilis" di
+# .github/workflows/build.yml, dipindah ke berkas ini (issue #2260).
+#
+# Alasan dipindah: GitHub menolak build.yml sebagai "Invalid workflow
+# file ... Exceeded max expression length 21000" karena skrip run:
+# langkah itu mencapai 23.165 karakter — nilai run: dinilai GitHub
+# sebagai satu ekspresi templat dengan batas 21.000 karakter. Di
+# berkas terpisah batas itu tidak berlaku.
+#
+# Kontrak lingkungan (diisi langkah pemanggil di build.yml):
+#   GH_TOKEN        token untuk gh CLI
+#   GH_EVENT_BEFORE github.event.before (kosong pada workflow_dispatch)
+#   GH_REPOSITORY   github.repository (owner/repo)
+#   GH_RUN_NUMBER   github.run_number
+#   VER_NAME/VER_CODE dari langkah "Siapkan nomor versi" (GITHUB_ENV)
+#
+# set -eo pipefail menyamai shell bawaan langkah run: GitHub Actions
+# (bash --noprofile --norc -eo pipefail) yang selama ini menjalankan
+# skrip ini — semantik kegagalannya tidak berubah.
+set -eo pipefail
+
+VER="$VER_NAME"
+CODE="$VER_CODE"
+OUT="tasirin-download-manager-v${VER}.apk"
+# (issue #1720) Cek secret signing TIDAK lagi di sini: gerbang
+# ketiadaan APK ada di langkah "Pastikan APK release tersedia"
+# di atas (gagal dengan pesan yang sama seperti dulu).
+# (issue #1911) Verifikasi ulang integritas artefak sesudah
+# transit antar-job, SEBELUM upload: SHA-256 APK yang diunduh
+# harus sama dengan yang dicatat job build di integrity.txt,
+# dan fingerprint sertifikatnya harus sama dengan kunci resmi
+# yang di-hardcode di sini — manifest ikut transit bersama
+# artefak sehingga ia hanya jangkar isi, bukan jangkar
+# penanda tangan; jangkar penanda tangan adalah konstanta ini.
+# Artefak yang berubah di transit digagalkan (::error:: +
+# exit 1), bukan diterbitkan.
+MANIFEST="publish-pkg/integrity.txt"
+EXPECT="c2785a618082683755eeae867e0a2e01f450b1fd448859d1ec21cf854c5713d1"
+[ -f "$MANIFEST" ] || { echo "::error::Manifest integritas publish-pkg/integrity.txt tidak ada - rilis dibatalkan."; exit 1; }
+EXPECT_SHA=$(awk '$1 == "sha256" {print $2}' "$MANIFEST")
+[ -n "$EXPECT_SHA" ] || { echo "::error::Manifest integritas tanpa entri sha256 - rilis dibatalkan."; exit 1; }
+ACTUAL_SHA=$(sha256sum publish-pkg/app-release.apk | awk '{print $1}')
+[ "$ACTUAL_SHA" = "$EXPECT_SHA" ] || { echo "::error::SHA-256 APK transit tidak cocok dengan manifest build (expected $EXPECT_SHA, got ${ACTUAL_SHA:-<tidak terbaca>}) - rilis dibatalkan."; exit 1; }
+ACTUAL_FP=$(keytool -printcert -jarfile publish-pkg/app-release.apk 2>/dev/null | awk '/^[[:space:]]*SHA256:/ {gsub(":", "", $2); print tolower($2)}' | head -1)
+[ -n "$ACTUAL_FP" ] && [ "$ACTUAL_FP" = "$EXPECT" ] || { echo "::error::Fingerprint sertifikat APK transit bukan kunci resmi (expected $EXPECT, got ${ACTUAL_FP:-<tidak terbaca>}) - rilis dibatalkan."; exit 1; }
+echo "Integritas artefak transit terverifikasi: sha256=$ACTUAL_SHA fingerprint=$ACTUAL_FP"
+cp publish-pkg/app-release.apk "$OUT"
+NOTES=""
+# Catatan rilis = entri CHANGELOG yang ditambah push ini saja (maks 15
+# baris), bukan seluruh seksi [Unreleased] yang menumpuk. Push tanpa
+# entri baru (mis. chore metadata) memakai teks generik.
+BASE="$GH_EVENT_BEFORE"
+if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+  # workflow_dispatch tak punya event.before (issue #1843):
+  # basis cadangan = tag rilis terakhir yang terjangkau dari
+  # HEAD, agar catatan rilis dispatch tetap berasal dari
+  # entri CHANGELOG sesudah rilis sebelumnya, bukan teks
+  # generik. Checkout fetch-depth 0 sudah menarik semua tag;
+  # fetch ulang di sini hanya pengaman dan kegagalannya tak
+  # membunuh langkah (|| true, pola #786) — tag tak ketemu
+  # berarti BASE kosong dan teks generik dipakai seperti dulu.
+  git fetch --tags --quiet 2>/dev/null || true
+  BASE=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+fi
+if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
+  # || true WAJIB (issue #786): run: memakai bash -eo pipefail —
+  # grep yang tak menemukan bullet (push sah tanpa entri baru)
+  # atau git diff yang gagal membuat pipa berstatus 1 dan
+  # set -e membunuh langkah ini sebelum teks generik tercapai.
+  NOTES=$(git diff "$BASE" HEAD -- CHANGELOG.md 2>/dev/null | grep -E '^\+- ' | sed 's/^+//' | head -n 15 || true)
+fi
+if [ -z "$NOTES" ]; then
+  NOTES="APK rilis terbaru (build ${CODE}), ditandatangani dengan kunci release resmi (bukan debug). Unduh lalu pasang di HP/TV box."
+fi
+# --latest hanya bila nomor build ini >= latest saat ini: re-run
+# manual run lama tidak boleh menurunkan rilis yang lebih baru
+# menjadi sekadar riwayat (issue #153).
+LATEST_ARGS="--latest"
+CURRENT_LATEST=$(gh api repos/$GH_REPOSITORY/releases/latest --jq '.tag_name' 2>/dev/null || true)
+if [ -n "$CURRENT_LATEST" ]; then
+  # Nomor lari latest saat ini dari tag-nya: skema baru
+  # v1.<minor>.<patch> -> minor*1000+patch; tag lama
+  # v1.0.<n> (n bisa >999) terpetakan benar oleh rumus sama.
+  CUR_VER="${CURRENT_LATEST#v}"
+  CUR_MINOR="${CUR_VER#*.}"; CUR_MINOR="${CUR_MINOR%%.*}"
+  CUR_PATCH="${CUR_VER##*.}"
+  case "$CUR_MINOR" in *[!0-9]*|"") CUR_MINOR=0 ;; esac
+  case "$CUR_PATCH" in *[!0-9]*|"") CUR_PATCH=0 ;; esac
+  # Paksa basis-10 (10#): komponen tag manual ber-nol-di-depan
+  # (mis. v1.08.1) ditafsir bash sebagai oktal dan melempar
+  # "value too great for base" yang mematikan langkah ini
+  # sebelum rilis dibuat (issue #354). Penjaga case di atas
+  # sudah memastikan keduanya murni digit sebelum baris ini.
+  CUR_NUM=$((10#$CUR_MINOR * 1000 + 10#$CUR_PATCH))
+  if [ "$GH_RUN_NUMBER" -lt "$CUR_NUM" ]; then
+    LATEST_ARGS=""
+    echo "Build $GH_RUN_NUMBER lebih lama dari latest saat ini ($CURRENT_LATEST) - rilis dibuat TANPA --latest."
+  fi
+else
+  # Fail-closed (issue #1910): CURRENT_LATEST kosong berarti
+  # `gh api releases/latest` gagal (bukan "belum ada rilis
+  # latest") — guard #153 dilewati diam-diam bila dibiarkan,
+  # dan re-run run lama bisa menobatkan rilis lamanya menjadi
+  # latest. Gagalkan langkah, sejajar gerbang CodeQL di atas
+  # (gh api gagal -> exit 1).
+  echo "::error::Gagal membaca rilis latest saat ini - rilis dibatalkan."
+  exit 1
+fi
+# Lampirkan mapping.txt (deobfuscation R8) bila ada — tidak masuk APK.
+MAPPING_ARGS=""
+# (issue #2050) Hash lokal mapping.txt dicatat sebelum upload
+# sebagai pembanding audit pasca-publish (integrity.txt hanya
+# mencatat hash APK).
+MAPPING_SHA=""
+if [ -f publish-pkg/mapping.txt ]; then
+  MAPPING_ARGS="publish-pkg/mapping.txt"
+  MAPPING_SHA=$(sha256sum publish-pkg/mapping.txt | awk '{print $1}')
+fi
+# Tag unik per build (v<VER_NAME>) -- rilis lama dipertahankan
+# sebagai riwayat. Upsert TANPA delete (issue #589): pasangan
+# delete->create warisan #355 tetap menyisakan jendela yang
+# bisa dimakan pembatalan run oleh push baru (concurrency
+# cancel-in-progress) di antara keduanya — rilis versi ini
+# hilang permanen tanpa pengganti. Kini (issue #2107):
+# rilis dibuat/dikembalikan sebagai DRAFT dulu, aset
+# diunggah, diaudit lengkap (judul, aset, hash SHA-256),
+# dan BARU diterbitkan lewat satu titik terbit di bawah —
+# yang belum ada dibuat sebagai draft, yang sudah ada
+# (job rerun) dikembalikan ke draft lalu diunggahi ulang
+# asetnya (--clobber); judul/catatan/latest disegarkan
+# saat menerbitkan, bukan sebelumnya. Bila run gagal/batal
+# sesudah penurunan itu, rilis yang sebelumnya live
+# dipulihkan (issue #2155) — bukan tertinggal draft.
+# Tak ada operasi destruktif atas rilis itu sendiri. Koreksi
+# cakupan (issue #855): pembatalan di tengah langkah ini bisa
+# meninggalkan rilis versi run ITU sebagai draft (tanpa atau
+# dengan aset yang belum diaudit), dan push
+# berikutnya (nomor lari baru -> versi baru) TIDAK pernah
+# memperbaikinya — klaim "diperbaiki run berikutnya" hanya
+# benar untuk re-run run yang sama. Karena itu audit di bawah
+# turut meneriaki rilis sebelumnya yang tanpa aset. Bendera
+# --latest untuk edit hanya diteruskan
+# bila memang dimaksudkan: mengosongkannya berarti latest
+# tak berubah, yang tepat untuk rerun.
+# (issue #1986, diperluas #2051) Satu pintu kegagalan publish:
+# rilis yang gagal dibuat, diunggah, atau diaudit TIDAK lagi
+# dibiarkan terbit. Bila rilis ini dibuat segar oleh run ini,
+# hapus rilis + tag-nya (rollback) agar tak ada rilis
+# setengah-sehat yang live; bila ia sudah ada sebelum run ini
+# (jalur re-run), JANGAN hapus — rilis itu milik run
+# sebelumnya (#589).
+# (issue #2155) Bila rilis yang sudah ada itu sebelumnya
+# LIVE, kegagalan sesudah penurunan ke draft HARUS
+# mengembalikannya ke live: tanpa itu re-run yang gagal
+# audit / dibatalkan meninggalkan rilis live sebagai draft
+# dan tautan unduhnya mati sampai diterbitkan manual.
+# Pengembalian ini sadar menukar risiko: aset yang sudah
+# ditimpa --clobber ikut terbit lagi — tetapi aset itu
+# dibangun run ini dan SHA-nya sudah terverifikasi
+# pra-upload, dan alasan gagal audit dicetak sebagai error
+# di atas, jadi pemilik tahu untuk re-run ulang; yang
+# dipulihkan adalah ketersediaan, bukan vonis sehat.
+# Rilis yang sebelumnya sudah draft TIDAK dipulihkan (ia
+# tak pernah live; menerbitkannya berarti meloloskan aset
+# yang belum diaudit, persis yang dicegah #2107).
+# Penghapusan yang gagal pun hanya dicatat: vonis tetap
+# gagal (exit 1). Definisi ini HARUS di atas blok publish:
+# dulu fungsi baru didefinisikan sesudah perintah publish,
+# sehingga kegagalan upload/edit/create mematikan langkah
+# lewat bash -eo pipefail sebelum rollback terjangkau dan
+# rilis tertinggal tanpa APK.
+BARU_DIBUAT="false"
+RILIS_LIVE_SEBELUMNYA="false"
+DITERBITKAN="false"
+DIPULIHKAN="false"
+pulihkan_rilis_live() {
+  if [ "${RILIS_LIVE_SEBELUMNYA:-false}" = "true" ] \
+    && [ "${DITERBITKAN:-false}" != "true" ] \
+    && [ "${DIPULIHKAN:-false}" != "true" ]; then
+    if gh release edit "v${VER}" --draft=false; then
+      DIPULIHKAN="true"
+      echo "Rilis v${VER} yang sebelumnya live dipulihkan (terbit lagi) — audit ulang lewat re-run."
+    else
+      echo "::warning::Gagal memulihkan rilis v${VER} ke live — terbitkan manual (saat ini draft)."
+    fi
+  fi
+}
+# (issue #2155) Jaring pengaman pembatalan: trap EXIT
+# berjalan di semua jalan keluar langkah ini, trap TERM
+# saat run dibatalkan (push baru / batal manual) — keduanya
+# memulihkan rilis yang sebelumnya live bila langkah ini
+# mati sesudah penurunan ke draft dan sebelum titik terbit.
+# Penjaga di pulihkan_rilis_live membuatnya no-op di jalan
+# sukses (DITERBITKAN) dan di rilis segar/draft. Batas yang
+# disadari: pembunuhan paksa (SIGKILL / runner mati) tak
+# memberi kesempatan trap berjalan — rilis itu tetap draft
+# dan diteriaki cek yatim di bawah.
+trap 'pulihkan_rilis_live' EXIT
+trap 'pulihkan_rilis_live; exit 143' TERM
+gagal_audit() {
+  echo "::error::$1"
+  # (issue #2196) Sesudah titik terbit (DITERBITKAN=true),
+  # rilis sudah lolos seluruh audit dan sudah terbit — gagal
+  # apa pun sesudah ini (mis. cek latest gagal baca) hanya
+  # boleh menggagalkan job, TIDAK BOLEH menghapus rilis atau
+  # menurunkannya jadi draft. Sebelum titik terbit perilaku
+  # lama tetap berlaku (hapus rilis segar yang belum terbit).
+  if [ "${DITERBITKAN:-false}" = "true" ]; then
+    echo "Rilis v${VER} sudah terbit - tidak dihapus/diturunkan; kegagalan ini hanya menggagalkan job."
+    exit 1
+  fi
+  if [ "${BARU_DIBUAT:-false}" = "true" ]; then
+    echo "Gagal - rollback: hapus rilis v${VER} buatan run ini..."
+    gh release delete "v${VER}" --yes --cleanup-tag \
+      && echo "Rollback selesai: rilis v${VER} + tag dihapus." \
+      || echo "::warning::Rollback GAGAL: rilis v${VER} masih terbit - hapus manual."
+  elif [ "${RILIS_LIVE_SEBELUMNYA:-false}" = "true" ]; then
+    pulihkan_rilis_live
+  else
+    echo "::warning::Rilis v${VER} sudah ada sebelum run ini - tidak di-rollback otomatis, hapus/perbaiki manual."
+  fi
+  exit 1
+}
+
+# (issue #2051) Cek keberadaan tahan-transien: `gh release
+# view` sekali yang gagal sesaat (API berkedip) padahal rilis
+# sudah ada akan menjatuhkan run ke jalur create, dan create
+# yang gagal "already exists" kini masuk gagal_audit — dengan
+# BARU_DIBUAT=true rollback akan menghapus rilis milik run
+# sebelumnya (#589). Tiga percobaan berjeda 10 detik (pola
+# yang sama dengan bacaan audit di bawah) menyerap gangguan
+# sesaat; 404 berarti rilis memang belum ada, langsung jatuh
+# ke jalur create tanpa menunggu.
+RILIS_ADA="false"
+for PERCOBAAN in 1 2 3; do
+  if VIEW_OUT=$(gh release view "v${VER}" --json isDraft --jq '.isDraft' 2>&1); then
+    RILIS_ADA="true"
+    # (issue #2155) Status live dicatat SEBELUM penurunan
+    # ke draft: `isDraft=false` berarti rilis ini sedang
+    # live dan wajib dipulihkan bila run ini gagal/batal
+    # sesudahnya. Bacaan yang gagal (VIEW_OUT bukan
+    # true/false) jatuh ke "bukan live" — fail-closed ke
+    # arah tak-menerbitkan: draft yang diterbitkan tanpa
+    # audit lebih buruk daripada live yang tertinggal draft.
+    [ "$VIEW_OUT" = "false" ] && RILIS_LIVE_SEBELUMNYA="true"
+    break
+  fi
+  VIEW_ERR="$VIEW_OUT"
+  case "$VIEW_ERR" in
+    *404*)
+      # Rilis memang belum ada — bukan gangguan transien.
+      break
+      ;;
+    *)
+      echo "Cek rilis v${VER} gagal (percobaan $PERCOBAAN/3)."
+      [ "$PERCOBAAN" -lt 3 ] && sleep 10
+      ;;
+  esac
+done
+if [ "$RILIS_ADA" = "true" ]; then
+  # (issue #1986) Rilis sudah ada sebelum run ini (jalur
+  # re-run): gagal audit di bawah TIDAK boleh menghapusnya —
+  # ia milik run sebelumnya (#589).
+  BARU_DIBUAT="false"
+  # (issue #2107) Kembalikan dulu ke DRAFT sebelum aset
+  # ditimpa: rilis yang sudah terbit bila di-upload ulang
+  # --clobber selagi live lalu run dibatalkan sebelum audit
+  # meninggalkan aset live yang belum diaudit ulang — jendela
+  # yang sama seperti jalur create. Sebagai draft, gagal
+  # audit di bawah / pembatalan (trap TERM/EXIT, issue
+  # #2155) memulihkan rilis yang sebelumnya live; hanya
+  # pembunuhan paksa (SIGKILL / runner mati) yang masih
+  # bisa meninggalkannya draft, dan itu diteriaki cek yatim
+  # (#870). Penerbitan ulang menunggu audit lolos di bawah.
+  # Untuk draft sisa run lama ini no-op.
+  gh release edit "v${VER}" --draft \
+    || gagal_audit "Kembalikan rilis v${VER} ke draft gagal."
+  gh release upload "v${VER}" "$OUT" $MAPPING_ARGS --clobber \
+    || gagal_audit "Upload aset ke rilis v${VER} gagal."
+  # Judul/catatan/latest TIDAK disegarkan di sini lagi
+  # (dulu: edit --draft=false, issue #871): rilis baru
+  # diterbitkan sesudah audit lolos, lewat satu titik
+  # terbit di bawah — edit di sini akan menerbitkannya
+  # sebelum audit.
+else
+  # (issue #1986) Rilis dibuat segar oleh run ini: gagal audit
+  # di bawah boleh me-rollback-nya (hapus rilis + tag).
+  BARU_DIBUAT="true"
+  # (issue #2107) Rilis dibuat sebagai DRAFT dulu (--draft,
+  # --latest=false): audit hash di bawah berjalan SEBELUM
+  # rilis terlihat publik. Dulu create langsung menerbitkan,
+  # sehingga pembatalan run oleh push baru (concurrency
+  # cancel-in-progress) di antara upload dan audit
+  # meninggalkan rilis live tanpa satu pun pemeriksaan
+  # pasca-publish — dan cek yatim run berikut memvonisnya
+  # "sehat" dari jumlah aset saja. Kini pembatalan di titik
+  # mana pun sebelum titik terbit hanya meninggalkan draft
+  # (ditangkap cek yatim #870); --latest baru dipasang saat
+  # menerbitkan di bawah. Rilis segar tak punya status live
+  # sebelumnya yang perlu dipulihkan (bandingkan jalur
+  # re-run di atas, issue #2155).
+  gh release create "v${VER}" "$OUT" $MAPPING_ARGS \
+    --title "Tasirin Download Manager v${VER} (build ${CODE})" \
+    --notes "$NOTES" \
+    --draft --latest=false || gagal_audit "Buat rilis v${VER} gagal."
+fi
+
+echo "--- Audit rilis v${VER} ---"
+EXPECTED_APK="$OUT"
+# (issue #1986) Bacaan audit tahan-transien: API GitHub yang
+# berkedip sesaat sesudah publish sebelumnya membunuh langkah
+# ini di bawah bash -eo pipefail dan meninggalkan rilis
+# terbit tanpa rollback. Tiga percobaan berjeda 10 detik
+# menyerap gangguan sesaat; hanya kegagalan menetap yang
+# masuk gagal_audit di atas.
+# (issue #2107) Bacaan latest TIDAK lagi di sini: selama
+# audit rilis masih draft sehingga latest mustahil sama
+# dengan v${VER} — cek latest pindah ke sesudah titik
+# terbit di bawah, saat perbandingan itu bermakna.
+RELEASE=""
+for PERCOBAAN in 1 2 3; do
+  RELEASE=$(gh release view "v${VER}" --json name,assets 2>/dev/null || true)
+  [ -n "$RELEASE" ] && break
+  echo "Bacaan rilis v${VER} gagal (percobaan $PERCOBAAN/3)."
+  [ "$PERCOBAAN" -lt 3 ] && sleep 10
+done
+[ -n "$RELEASE" ] \
+  || gagal_audit "Audit rilis v${VER} tidak bisa dibaca sesudah 3 percobaan."
+
+EXPECTED_NAME="Tasirin Download Manager v${VER} (build ${CODE})"
+echo "$RELEASE" | jq -e --arg name "${EXPECTED_NAME}" '.name == $name' >/dev/null \
+  || gagal_audit "Judul release v${VER} tidak sesuai build ${CODE}"
+echo "$RELEASE" | jq -e --arg apk "${EXPECTED_APK}" --argjson maxapk "$MAX_APK_BYTES" \
+  '[.assets[] | select(.name == $apk)] | length == 1 and .[0].size > 0 and .[0].size <= $maxapk' >/dev/null \
+  || gagal_audit "Asset ${EXPECTED_APK} tidak ada, duplikat, kosong, atau melebihi batas"
+echo "$RELEASE" | jq -e '.assets[] | select(.name == "mapping.txt") | .size > 0' >/dev/null \
+  || gagal_audit "mapping.txt tidak ada atau kosong pada release v${VER}"
+# (issue #2050) Verifikasi hash sebelum terbit: ukuran saja
+# tidak membuktikan isi — aset yang terpotong/tertukar tetapi
+# tetap berukuran > 0 dan <= batas lolos cek ukuran di atas.
+# Unduh ulang aset (masih draft) lalu bandingkan SHA-256-nya
+# dengan hash artefak yang dibangun (APK: $ACTUAL_SHA yang
+# sudah terverifikasi pra-upload terhadap integrity.txt;
+# mapping.txt: $MAPPING_SHA yang dicatat sebelum upload).
+# Unduhan yang gagal sesudah 3 percobaan = gagal audit
+# (fail-closed, seperti bacaan rilis di atas): rilis yang
+# hash-nya tak bisa dibuktikan tidak dinyatakan sehat.
+DL_DIR=$(mktemp -d)
+for PERCOBAAN in 1 2 3; do
+  gh release download "v${VER}" --pattern "$EXPECTED_APK" --dir "$DL_DIR" --clobber >/dev/null 2>&1 && [ -f "$DL_DIR/$EXPECTED_APK" ] && break
+  echo "Unduh ulang ${EXPECTED_APK} gagal (percobaan $PERCOBAAN/3)."
+  [ "$PERCOBAAN" -lt 3 ] && sleep 10
+done
+[ -f "$DL_DIR/$EXPECTED_APK" ] \
+  || gagal_audit "Aset ${EXPECTED_APK} tidak bisa diunduh ulang sesudah upload (3 percobaan)"
+DL_SHA=$(sha256sum "$DL_DIR/$EXPECTED_APK" | awk '{print $1}')
+[ "$DL_SHA" = "$ACTUAL_SHA" ] \
+  || gagal_audit "SHA-256 aset ${EXPECTED_APK} (${DL_SHA:-<tidak terbaca>}) tidak cocok dengan APK yang dibangun ($ACTUAL_SHA)"
+echo "Hash ${EXPECTED_APK} cocok: sha256=$DL_SHA"
+if [ -n "$MAPPING_SHA" ]; then
+  for PERCOBAAN in 1 2 3; do
+    gh release download "v${VER}" --pattern "mapping.txt" --dir "$DL_DIR" --clobber >/dev/null 2>&1 && [ -f "$DL_DIR/mapping.txt" ] && break
+    echo "Unduh ulang mapping.txt gagal (percobaan $PERCOBAAN/3)."
+    [ "$PERCOBAAN" -lt 3 ] && sleep 10
+  done
+  [ -f "$DL_DIR/mapping.txt" ] \
+    || gagal_audit "mapping.txt tidak bisa diunduh ulang sesudah upload (3 percobaan)"
+  DL_MAPPING_SHA=$(sha256sum "$DL_DIR/mapping.txt" | awk '{print $1}')
+  [ "$DL_MAPPING_SHA" = "$MAPPING_SHA" ] \
+    || gagal_audit "SHA-256 mapping.txt (${DL_MAPPING_SHA:-<tidak terbaca>}) tidak cocok dengan mapping.txt yang dibangun ($MAPPING_SHA)"
+  echo "Hash mapping.txt cocok: sha256=$DL_MAPPING_SHA"
+fi
+rm -rf "$DL_DIR"
+echo "Audit rilis v${VER} lolos: asset ${EXPECTED_APK} + mapping.txt sehat (hash SHA-256 terverifikasi) — lanjut terbitkan."
+
+echo "--- Terbitkan rilis v${VER} ---"
+# (issue #2107) SATU-SATUNYA titik terbit: rilis baru
+# diterbitkan sesudah SELURUH audit lolos (judul, aset,
+# hash SHA-256). --draft=false di sini sekaligus memenuhi
+# #871 (draft sisa run lama ikut terbit saat re-run hijau).
+# Bila langkah ini gagal, gagal_audit me-rollback rilis
+# segar (hapus rilis + tag) seperti dulu.
+gh release edit "v${VER}" \
+  --title "Tasirin Download Manager v${VER} (build ${CODE})" \
+  --notes "$NOTES" \
+  --draft=false \
+  $LATEST_ARGS || gagal_audit "Terbitkan rilis v${VER} gagal."
+# (issue #2155, diperkuat #2196) Titik ini tercapai berarti rilis sudah
+# terbit lewat jalur resmi — trap EXIT di atas tak boleh
+# lagi memulihkannya, dan gagal_audit sesudah ini (cek
+# latest) tak boleh menurunkannya kembali jadi draft, juga
+# tak boleh menghapusnya: kegagalan sesudah terbit hanya
+# menggagalkan job (exit 1) dengan pesan error.
+DITERBITKAN="true"
+# Cek latest ada di sini (dulu di blok audit): rilis yang
+# baru diterbitkan harus menjadi latest bila diminta.
+LATEST_TAG=""
+for PERCOBAAN in 1 2 3; do
+  LATEST_TAG=$(gh api repos/$GH_REPOSITORY/releases/latest --jq '.tag_name' 2>/dev/null || true)
+  [ -n "$LATEST_TAG" ] && break
+  echo "Bacaan latest gagal (percobaan $PERCOBAAN/3)."
+  [ "$PERCOBAAN" -lt 3 ] && sleep 10
+done
+[ -n "$LATEST_TAG" ] \
+  || gagal_audit "Rilis v${VER} sudah terbit tetapi latest tidak bisa dibaca sesudah 3 percobaan."
+
+if [ -n "$LATEST_ARGS" ]; then
+  [ "${LATEST_TAG}" = "v${VER}" ] \
+    || gagal_audit "Release v${VER} bukan release terbaru (latest: ${LATEST_TAG})"
+else
+  echo "Audit latest dilewati: build lama di-re-run, latest tetap ${LATEST_TAG}."
+fi
+echo "Rilis v${VER} terbit (latest: ${LATEST_TAG})."
+
+echo "--- Cek rilis sebelumnya (yatim pembatalan, issue #855) ---"
+# Rilis terbaru selain versi ini = pendahulu langsung (versi
+# monoton mengikuti urutan buat). Bila ia tanpa aset APK, ia
+# hampir pasti yatim dari run yang terbatalkan di tengah
+# publish; teriaki sebagai peringatan bernama + ringkasan
+# langkah agar terlihat (bukan error: run ini sendiri sehat).
+PREV=$(gh release list --limit 5 --json tagName --jq '.[].tagName' | grep -v -x "v${VER}" | head -n 1 || true)
+if [ -n "$PREV" ]; then
+  # Status terbit dinilai SEBELUM aset (issue #870): daftar
+  # rilis memuat draft, dan draft beraset lengkap (sisa create
+  # yang mati di tengah, mis. HTTP 500) TIDAK pernah terbit —
+  # menilainya dari aset saja meloloskan kelas yatim ini
+  # sebagai 'sehat'.
+  PREV_IS_DRAFT=$(gh release view "$PREV" --json isDraft --jq '.isDraft' || true)
+  # `|| true` WAJIB (pelajaran #786, issue #862): tanpa itu
+  # kegagalan sesaat gh release view (rilis pendahulu terhapus
+  # di antara list dan view, API berkedip) membunuh langkah
+  # publish yang sudah sehat di bawah bash -eo pipefail. Hasil
+  # kosong = tidak bisa dinilai: blok peringatan ini dilewati
+  # tanpa cabang sehat maupun warning.
+  PREV_HAS_APK=$(gh release view "$PREV" --json assets --jq '[.assets[] | select(.name | endswith(".apk"))] | length' || true)
+  if [ -z "$PREV_IS_DRAFT" ] || [ -z "$PREV_HAS_APK" ]; then
+    # Salah satu bacaan gh kosong = tidak bisa dinilai (pola
+    # #862, diperluas issue #883): tanpa cabang ini status
+    # draft yang gagal dibaca jatuh ke penilaian aset dan
+    # draft beraset lengkap kembali divonis 'sehat'.
+    echo "Rilis sebelumnya ($PREV) tidak bisa dinilai; cek yatim dilewati."
+  elif [ "$PREV_IS_DRAFT" = "true" ]; then
+    echo "::warning::Rilis sebelumnya $PREV masih DRAFT dan tidak pernah terbit (kemungkinan yatim akibat run gagal di tengah publish, issue #870) — terbitkan atau hapus manual."
+    echo "⚠️ Rilis $PREV masih DRAFT, tidak terbit (yatim publish gagal, issue #870)." >> "$GITHUB_STEP_SUMMARY"
+  elif [ "$PREV_HAS_APK" = "0" ]; then
+    echo "::warning::Rilis sebelumnya $PREV tanpa aset APK (kemungkinan yatim akibat run terbatalkan di tengah publish, issue #855) — periksa/hapus manual."
+    echo "⚠️ Rilis $PREV tanpa aset APK (yatim pembatalan publish, issue #855)." >> "$GITHUB_STEP_SUMMARY"
+  else
+    echo "Rilis sebelumnya $PREV sehat ($PREV_HAS_APK aset APK)."
+  fi
+fi
+# Inventaris draft menyeluruh (issue #872): penilaian di atas
+# hanya menyentuh satu pendahulu, sedangkan draft yatim dari
+# kegagalan transien menumpuk diam-diam tanpa mekanisme
+# pembersih di repo. Daftarkan SEMUA draft yang ada di
+# ringkasan langkah agar penumpukannya terlihat; penghapusan
+# tetap keputusan manual, tidak otomatis.
+ALL_DRAFTS=$(gh release list --limit 50 --json tagName,isDraft --jq '[.[] | select(.isDraft) | .tagName] | join(", ")' || true)
+if [ -n "$ALL_DRAFTS" ]; then
+  echo "Draft yang ada saat ini: $ALL_DRAFTS"
+  echo "📝 Draft terdaftar: $ALL_DRAFTS" >> "$GITHUB_STEP_SUMMARY"
+fi
