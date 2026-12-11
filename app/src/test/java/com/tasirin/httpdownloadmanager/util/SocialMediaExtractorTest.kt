@@ -1916,6 +1916,25 @@ class SocialMediaExtractorTest {
                 "login.example.com", "https://evil.com/f.mp4", cookies, hostOnly
             )
         )
+        // Drive (issue #2253): host-only drive.google.com dicopot
+        // bila hasil ke drive.usercontent.google.com (satu domain
+        // teregistrasi, host beda), tetapi tetap ikut bila hasil
+        // tetap di drive.google.com.
+        assertEquals(
+            "pref=1",
+            SocialMediaExtractor.scopedResultCookies(
+                "drive.google.com",
+                "https://drive.usercontent.google.com/download?id=x&confirm=y",
+                cookies, hostOnly
+            )
+        )
+        assertEquals(
+            cookies,
+            SocialMediaExtractor.scopedResultCookies(
+                "drive.google.com", "https://drive.google.com/uc?export=download&id=x",
+                cookies, hostOnly
+            )
+        )
         // stripNamedCookiePairs: nama dicopot, pasangan malformed
         // dipertahankan, yang kosong dibuang.
         assertEquals(
@@ -1961,6 +1980,14 @@ class SocialMediaExtractorTest {
         ))
         assertTrue(src.contains(
             "scopedResultCookies(\"www.pornhub.com\", url, cookies, hostOnlyNames)"
+        ))
+        // Drive (issue #2253): jejak host-only diteruskan DriveFetch
+        // dan cabang konfirmasi memakai scopedResultCookies.
+        assertTrue(src.contains(
+            "return DriveFetch(current, type, cd, cookiesStr, html, hostOnlyNames)"
+        ))
+        assertTrue(src.contains(
+            "scopedResultCookies(finalHost, confirmUrl, first.cookies, first.hostOnlyNames)"
         ))
         // Gerbang skema lama tak dirusak.
         assertTrue(src.contains("isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme)"))

@@ -3390,7 +3390,13 @@ object SocialMediaExtractor {
         val contentType: String,
         val contentDisposition: String?,
         val cookies: String,
-        val html: String?
+        val html: String?,
+        // Nama cookie host-only di dalam [cookies] (issue #2253,
+        // pola #2239): nama yang dipasang TANPA atribut Domain oleh
+        // host final rantai ini — dipakai pemanggil
+        // (scopedResultCookies) untuk mencopotnya bila URL hasil
+        // beda host dengan halaman pemasang.
+        val hostOnlyNames: Set<String> = emptySet()
     )
 
     /** GET URL Drive mengikuti redirect manual dengan aturan redirect
@@ -3541,21 +3547,28 @@ object SocialMediaExtractor {
                 // (issue #2234): pasangan yang tak muat dibuang utuh,
                 // bukan dipangkas — string raksasa tak pernah lolos ke
                 // merge/persist.
+                val finalVisible = cookieJar.entries
+                    .filter { isExtractJarEntryVisible(
+                        hostOnlyJarKeys.contains(it.key), it.value.second,
+                        currentHost, jarPaths[it.key] ?: "/", currentPath
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
                 val cookiesStr = joinCookiePairsCapped(
-                    cookieJar.entries
-                        .filter { isExtractJarEntryVisible(
-                            hostOnlyJarKeys.contains(it.key), it.value.second,
-                            currentHost, jarPaths[it.key] ?: "/", currentPath
-                        ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
-                        .map { "${it.key.first}=${it.value.first}" },
+                    finalVisible.map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
                 )
+                // Nama host-only di antara yang terkirim (issue #2253,
+                // pola #2239): pemanggil (scopedResultCookies)
+                // mencopotnya bila URL hasil beda host dengan halaman
+                // pemasang.
+                val hostOnlyNames = finalVisible
+                    .filter { hostOnlyJarKeys.contains(it.key) }
+                    .map { it.key.first }.toSet()
                 val html = if (type.contains("text/html", ignoreCase = true)) {
                     readBodyLimited(conn.inputStream)
                 } else {
                     null
                 }
-                return DriveFetch(current, type, cd, cookiesStr, html)
+                return DriveFetch(current, type, cd, cookiesStr, html, hostOnlyNames)
             } catch (_: Exception) { return null } finally { conn.disconnect() }
         }
         return null
@@ -3591,7 +3604,20 @@ object SocialMediaExtractor {
             // ini lapis keduanya.
             if (!isExtractRedirectAllowed(confirmUrl)) return emptyList()
             val name = parseDriveDisplayName(html)
-            return listOf(Result(confirmUrl, name, name, "Original", "", first.cookies))
+            // Cookie host-only halaman final tak boleh ikut ke host
+            // konfirmasi (issue #2253, pola #2239): host hasil
+            // (drive.usercontent.google.com) beda dengan host final
+            // pemasang (drive.google.com), jadi scopedResultCookies
+            // mencopotnya; cookie ber-Domain tetap mengikuti domain
+            // teregistrasi. Dua cabang langsung di atas aman tanpa ini:
+            // host hasilnya = host final itu sendiri.
+            val finalHost = runCatching { URL(first.finalUrl).host }.getOrNull().orEmpty()
+            return listOf(
+                Result(
+                    confirmUrl, name, name, "Original", "",
+                    scopedResultCookies(finalHost, confirmUrl, first.cookies, first.hostOnlyNames)
+                )
+            )
         }
         val mime = first.contentType.substringBefore(';').trim()
         val name = parseContentDispositionFileName(first.contentDisposition)
