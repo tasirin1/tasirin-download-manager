@@ -81,7 +81,12 @@ RULES = [
         "secret_aws_access_key",
         "error",
         "Possible AWS access key committed",
-        r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+        # Perluasan (issue #2259): 9 keluarga ID-kunci AWS dari
+        # #2230 (ABIA/ACCA/AIDA/AROA/AGPA/AIPA/ANPA/ANVA/APKA)
+        # yang sudah dikenal redaktor runtime
+        # (ServerSecurity.kt:537) kini ikut — sebelumnya hanya
+        # AKIA|ASIA, kesembilan ini lolos total.
+        r"\b(?:AKIA|ASIA|ABIA|ACCA|AIDA|AROA|AGPA|AIPA|ANPA|ANVA|APKA)[0-9A-Z]{16}\b",
         frozenset({"text"}),
     ),
     Rule(
@@ -303,11 +308,11 @@ RULES = [
     # ditutup dengan ekor 43 karakter sebagai penambat
     # kekhasan, seperti runtime #2230. `pat` bentuk 14
     # karakter + `.` + 64 heks (Airtable). 9 keluarga ID-kunci
-    # AWS (ABIA/ACCA/AIDA/AROA/AGPA/AIPA/ANPA/ANVA/APKA) TIDAK
-    # ikut — di luar daftar issue #2257, aturan
-    # secret_aws_access_key masih AKIA|ASIA saja (calon issue
-    # susulan, bukan digugurkan karena formatnya — formatnya
-    # terverifikasi di runtime).
+    # AWS (ABIA/ACCA/AIDA/AROA/AGPA/AIPA/ANPA/ANVA/APKA) dulu
+    # TIDAK ikut — di luar daftar issue #2257; kini ditutup
+    # issue #2259 (perluasan secret_aws_access_key di atas),
+    # bukan digugurkan karena formatnya — formatnya
+    # terverifikasi di runtime.
     Rule(
         "secret_openrouter_key",
         "error",
@@ -490,6 +495,63 @@ RULES = [
         r"\bkey-[0-9a-fA-F]{32,}",
         frozenset({"text"}),
     ),
+    # 15 keluarga token runtime (issue #2259): 6 dari #2252
+    # (DeepSeek `sk-` + 32 heks, Square `sq0csp-` + 40,
+    # DigitalOcean `doo_v1_`/`dor_v1_` + 64 heks, token bot
+    # Discord 24.6.27 berawalan [MN], URL webhook Slack
+    # `https://hooks.slack.com/services/T…/B…/…`) + 9
+    # ID-kunci AWS dari #2230 (perluasan
+    # secret_aws_access_key di atas). Scanner buta total
+    # terhadap ke-15-nya — probe audit 15/15 utuh dan 13/15
+    # belah 0 temuan. Pola diselaraskan dengan redaktor
+    # runtime (ServerSecurity.kt:537): panjang ekor dan
+    # charset diambil dari sana. DeepSeek BUKAN duplikat
+    # cabang generik `sk-` + 48: kunci 32-heks lolos dari
+    # cabang itu (dibuktikan probe: secret_openai_key tak
+    # menembak `sk-` + 32 heks); `sk-ant-`/`sk-proj-`/
+    # `sk-or-v1-`/`sk-svcacct-`/`sk-admin-` tak tertelan
+    # aturan DeepSeek karena huruf kedua/ketiganya bukan
+    # heks (`n`/`p`/`o`/`s`/`m`). Discord memakai
+    # `(?-i:...)` seperti `SK`/`AC` #2257: segmen pertama
+    # token bot asli berawalan `M`/`N` huruf besar, seperti
+    # runtime yang case-sensitive — `m` kecil (mis. kata
+    # biasa) tak tertuduh. Webhook Slack ditulis dengan
+    # titik yang di-escape, bukan titik bebas.
+    Rule(
+        "secret_deepseek_key",
+        "error",
+        "Possible DeepSeek API key committed",
+        r"\bsk-[0-9a-fA-F]{32,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_square_oauth_token",
+        "error",
+        "Possible Square OAuth secret committed",
+        r"\bsq0csp-[0-9A-Za-z_-]{40,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_digitalocean_oauth_token",
+        "error",
+        "Possible DigitalOcean OAuth token committed",
+        r"\b(?:doo|dor)_v1_[0-9a-fA-F]{64,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_discord_bot_token",
+        "error",
+        "Possible Discord bot token committed",
+        r"\b(?-i:[MN])[0-9A-Za-z_-]{23}\.[0-9A-Za-z_-]{6}\.[0-9A-Za-z_-]{27}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_slack_webhook_url",
+        "error",
+        "Possible Slack webhook URL committed",
+        r"\bhttps://hooks\.slack\.com/services/T[0-9A-Za-z_]{8}/B[0-9A-Za-z_]{8}/[0-9A-Za-z_]{24,}",
+        frozenset({"text"}),
+    ),
     # Token bot Telegram + webhook Stripe + literal terbelah
     # (issue #1985, residu #1937): ketiganya dulu lolos total —
     # probe audit membuktikan pola lama 0/4 atas bentuk-bentuk ini.
@@ -594,6 +656,27 @@ RULES = [
     # sendiri (`github_pat_` + fragmen `["']` di lookahead +
     # lanjutan >=10) — dibuktikan: baris pola menembak
     # sebelum perubahan ini, bersih sesudahnya.
+    # 15 keluarga token runtime (issue #2259): kesembilan
+    # ID-kunci AWS (ABIA/ACCA/AIDA/AROA/AGPA/AIPA/ANPA/ANVA/
+    # APKA) memakai lookbehind negatif — polos seperti
+    # AKIA|ASIA terbukti menembak kata Indonesia `tanpa`
+    # (`ANPA` case-insensitive di tengah kata, lalu literal
+    # lanjutan: `check_changelog.py:512` menembak sebelum
+    # lookbehind ini, bersih sesudahnya); AKIA|ASIA
+    # dibiarkan seperti semula (bukan bagian issue ini).
+    # Begitu pula `sq0csp-`, `doo_v1_`/`dor_v1_`, dan URL
+    # webhook Slack `https://hooks.slack.com/services/`
+    # (khas, tak butuh lookbehind — titik di-escape). Token bot Discord
+    # memakai lookahead penambat seperti keluarga
+    # generik-pendek #2257: `(?-i:[MN])` hanya bila sisa
+    # literalnya 23 karakter + `.` + 0-6 karakter lalu
+    # akhir literal (belahan segmen-1 saja, atau segmen-1 +
+    # segmen-2) — kata 23-huruf berawalan `M`/`N` gugur,
+    # begitu pula `m` kecil. `sk-` telanjang yang sudah ada
+    # menutup DeepSeek (dibuktikan probe: belah DeepSeek
+    # tertangkap sebelum perbaikan ini) — tak ditambah
+    # duplikat. Lookahead Discord memakai `["\x27]` seperti
+    # #2257, bukan `["']`, dengan alasan yang sama.
     # Rakit di luar rantai `+` — `+=`, StringBuilder, `.format`
     # / `String.format` — kini ikut dinilai lintasan yang sama
     # (issue #2147). Rakit dua lompatan bersufiks dikenal
@@ -616,7 +699,7 @@ RULES = [
         "secret_split_literal",
         "error",
         "Possible secret committed as split string literals",
-        r"""["'][^"'\n]{0,16}(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_|sk-proj-|sk-ant-api03-|sk-ant-oat01-|sk-svcacct-|sk-admin-|sk-or-v1-|sk-ant-admin01-|(?<![A-Za-z0-9])sk-|(?<![A-Za-z0-9])dop_v1_|(?<![A-Za-z0-9])shpat_|(?<![A-Za-z0-9])sq0atp-|(?<![A-Za-z0-9])hf_|(?<![A-Za-z0-9])gsk_|(?<![A-Za-z0-9])SG\.|(?<![A-Za-z0-9])xai-|(?<![A-Za-z0-9])pplx-|(?<![A-Za-z0-9])ya29\.|(?<![A-Za-z0-9])GOCSPX-|(?<![A-Za-z0-9])1//|(?<![A-Za-z0-9])eyJ|(?<![A-Za-z0-9])r8_|(?<![A-Za-z0-9])pypi-|(?<![A-Za-z0-9])dckr_pat_|(?<![A-Za-z0-9])(?:gldt|glrt|glcbt|glptt|gloas)-|(?<![A-Za-z0-9])xapp-|(?<![A-Za-z0-9])xoxo-|(?<![A-Za-z0-9])sbp_|(?<![A-Za-z0-9])lin_api_|(?<![A-Za-z0-9])(?:shppa|shpca|shpss)_|(?<![A-Za-z0-9])ntn_|(?<![A-Za-z0-9])dapi(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])ATATT3|(?<![A-Za-z0-9])(?:glsa|glc)_|(?<![A-Za-z0-9])tvly-|(?<![A-Za-z0-9])fw_(?=(?:[0-9A-Za-z]{10,})?["\x27])|(?<![A-Za-z0-9])dp\.pt\.|(?<![A-Za-z0-9])(?-i:SK)(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])(?-i:AC)(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])xkeysib-(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])PMAK-|(?<![A-Za-z0-9])pscale_tkn_|(?<![A-Za-z0-9])fo1_|(?<![A-Za-z0-9])tskey-(?:api|auth)-|(?<![A-Za-z0-9])secret_(?=(?:[0-9A-Za-z]{20,})?["\x27])|(?<![A-Za-z0-9])pat(?=[0-9A-Za-z]{14}(?:\.[0-9A-Fa-f]*)?["\x27]|["\x27])|(?<![A-Za-z0-9])key-(?=[0-9A-Fa-f]*["\x27]))[^"'\n]*["']\s*\+?\s*["'][^"'\n]{10,}["']""",
+        r"""["'][^"'\n]{0,16}(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|(?<![A-Za-z0-9])(?:ABIA|ACCA|AIDA|AROA|AGPA|AIPA|ANPA|ANVA|APKA)|AIza|xox[baprse]-|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_|sk-proj-|sk-ant-api03-|sk-ant-oat01-|sk-svcacct-|sk-admin-|sk-or-v1-|sk-ant-admin01-|(?<![A-Za-z0-9])sk-|(?<![A-Za-z0-9])dop_v1_|(?<![A-Za-z0-9])shpat_|(?<![A-Za-z0-9])sq0atp-|(?<![A-Za-z0-9])hf_|(?<![A-Za-z0-9])gsk_|(?<![A-Za-z0-9])SG\.|(?<![A-Za-z0-9])xai-|(?<![A-Za-z0-9])pplx-|(?<![A-Za-z0-9])ya29\.|(?<![A-Za-z0-9])GOCSPX-|(?<![A-Za-z0-9])1//|(?<![A-Za-z0-9])eyJ|(?<![A-Za-z0-9])r8_|(?<![A-Za-z0-9])pypi-|(?<![A-Za-z0-9])dckr_pat_|(?<![A-Za-z0-9])(?:gldt|glrt|glcbt|glptt|gloas)-|(?<![A-Za-z0-9])xapp-|(?<![A-Za-z0-9])xoxo-|(?<![A-Za-z0-9])sbp_|(?<![A-Za-z0-9])lin_api_|(?<![A-Za-z0-9])(?:shppa|shpca|shpss)_|(?<![A-Za-z0-9])ntn_|(?<![A-Za-z0-9])dapi(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])ATATT3|(?<![A-Za-z0-9])(?:glsa|glc)_|(?<![A-Za-z0-9])tvly-|(?<![A-Za-z0-9])fw_(?=(?:[0-9A-Za-z]{10,})?["\x27])|(?<![A-Za-z0-9])dp\.pt\.|(?<![A-Za-z0-9])(?-i:SK)(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])(?-i:AC)(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])xkeysib-(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])PMAK-|(?<![A-Za-z0-9])pscale_tkn_|(?<![A-Za-z0-9])fo1_|(?<![A-Za-z0-9])tskey-(?:api|auth)-|(?<![A-Za-z0-9])secret_(?=(?:[0-9A-Za-z]{20,})?["\x27])|(?<![A-Za-z0-9])pat(?=[0-9A-Za-z]{14}(?:\.[0-9A-Fa-f]*)?["\x27]|["\x27])|(?<![A-Za-z0-9])key-(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])sq0csp-|(?<![A-Za-z0-9])(?:doo|dor)_v1_|(?<![A-Za-z0-9])(?-i:[MN])(?=[0-9A-Za-z_-]{23}(?:\.[0-9A-Za-z_-]{0,6})?["\x27])|(?<![A-Za-z0-9])https://hooks\.slack\.com/services/)[^"'\n]*["']\s*\+?\s*["'][^"'\n]{10,}["']""",
         frozenset({"text"}),
     ),
     Rule(
@@ -5489,7 +5572,7 @@ def _temuan_xss_ternary_alias(
 # — cerminan `[^"'\n]{0,16}` pola aturan (mis. `"TOKEN=ghp_"` sah,
 # awalan yang terkubur jauh di dalam literal panjang bukan).
 _SECRET_SPLIT_PREFIX_RE = re.compile(
-    r"(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-"
+    r"(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|(?<![A-Za-z0-9])(?:ABIA|ACCA|AIDA|AROA|AGPA|AIPA|ANPA|ANVA|APKA)|AIza|xox[baprse]-"
     r"|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_"
     r"|sk-proj-|sk-ant-api03-|sk-ant-oat01-|sk-svcacct-|sk-admin-|sk-or-v1-|sk-ant-admin01-"
     # `sk-` telanjang: lookbehind menolak kata yang menempel
@@ -5524,6 +5607,18 @@ _SECRET_SPLIT_PREFIX_RE = re.compile(
     # sisa, diterima); `fw_` menuntut sisa kosong atau >=10
     # alfanumerik (`fw_update`/`fw_version` gugur). `SK`/
     # `AC` memakai `(?-i:...)` seperti aturan whole-form-nya.
+    # 15 keluarga token runtime (issue #2259): pola yang sama
+    # untuk awalan khas (`sq0csp-`, `doo_v1_`/`dor_v1_`,
+    # URL webhook Slack) dan kesembilan ID-kunci AWS di
+    # atas (lookbehind seperti di aturan split: `ANPA`
+    # menembak kata `tanpa` bila polos — lihat komentar di
+    # sana). Token bot Discord memakai lookahead penambat
+    # seperti `pat` #2257: `(?-i:[MN])` hanya bila sisanya
+    # 23 karakter + `.` + 0-6 karakter lalu akhir literal
+    # (belahan segmen-1 saja, atau segmen-1 + segmen-2) —
+    # kata 23-huruf berawalan `M`/`N` gugur, begitu pula
+    # `m` kecil. `sk-` telanjang yang sudah ada menutup
+    # DeepSeek — tak ditambah duplikat.
     r"|(?<![A-Za-z0-9])sk-(?=[0-9A-Za-z_-]*$)"
     r"|(?<![A-Za-z0-9])dop_v1_(?=[0-9A-Za-z_.-/]*$)"
     r"|(?<![A-Za-z0-9])shpat_(?=[0-9A-Za-z_.-/]*$)"
@@ -5562,7 +5657,11 @@ _SECRET_SPLIT_PREFIX_RE = re.compile(
     r"|(?<![A-Za-z0-9])tskey-(?:api|auth)-(?=[0-9A-Za-z_.-/]*$)"
     r"|(?<![A-Za-z0-9])secret_(?=(?:[0-9A-Za-z]{20,})?$)"
     r"|(?<![A-Za-z0-9])pat(?=(?:[0-9A-Za-z]{14}(?:\.[0-9A-Fa-f]*)?)?$)"
-    r"|(?<![A-Za-z0-9])key-(?=[0-9A-Fa-f]*$))",
+    r"|(?<![A-Za-z0-9])key-(?=[0-9A-Fa-f]*$)"
+    r"|(?<![A-Za-z0-9])sq0csp-(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])(?:doo|dor)_v1_(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])(?-i:[MN])(?=[0-9A-Za-z_-]{23}(?:\.[0-9A-Za-z_-]{0,6})?$)"
+    r"|(?<![A-Za-z0-9])https://hooks\.slack\.com/services/(?=[0-9A-Za-z_.-/]*$))",
     re.IGNORECASE,
 )
 # Literal string satu baris berkutip-ganda/-tunggal, sadar escape
@@ -11797,6 +11896,34 @@ def run_self_test() -> int:
                 "secret_" + "A" * 43,  # audit-ignore: secret_split_literal
                 "pat" + "A" * 14 + "." + "a" * 64,  # audit-ignore: secret_split_literal
                 "key-" + "a" * 32,  # audit-ignore: secret_split_literal
+                # 15 keluarga token runtime utuh (issue #2259):
+                # 6 dari #2252 (DeepSeek `sk-` + 32 heks,
+                # Square `sq0csp-`, DigitalOcean `doo_v1_`/
+                # `dor_v1_`, token bot Discord, URL webhook
+                # Slack) + 9 ID-kunci AWS dari #2230 (ABIA/
+                # ACCA/AIDA/AROA/AGPA/AIPA/ANPA/ANVA/APKA) —
+                # runtime sudah mengenalnya
+                # (ServerSecurity.kt:537), scanner buta total
+                # — ke-15 bentuk ini wajib menembak aturan
+                # barunya masing-masing (baris 69-83).
+                # DeepSeek memakai heks seperti runtime;
+                # Discord segmen 24.6.27 berawalan [MN];
+                # webhook Slack bentuk T(8)/B(8)/(24+).
+                "sk-" + "a" * 32,  # audit-ignore: secret_split_literal
+                "sq0csp-" + "A" * 40,  # audit-ignore: secret_split_literal
+                "doo_v1_" + "a" * 64,  # audit-ignore: secret_split_literal
+                "dor_v1_" + "a" * 64,  # audit-ignore: secret_split_literal
+                "M" + "A" * 23 + "." + "B" * 6 + "." + "C" * 27,  # audit-ignore: secret_split_literal
+                "https://hooks.slack.com/services/T" + "A" * 8 + "/B" + "B" * 8 + "/" + "C" * 24,  # audit-ignore: secret_split_literal
+                "ABIA" + "A" * 16,  # audit-ignore: secret_split_literal
+                "ACCA" + "A" * 16,  # audit-ignore: secret_split_literal
+                "AIDA" + "A" * 16,  # audit-ignore: secret_split_literal
+                "AROA" + "A" * 16,  # audit-ignore: secret_split_literal
+                "AGPA" + "A" * 16,  # audit-ignore: secret_split_literal
+                "AIPA" + "A" * 16,  # audit-ignore: secret_split_literal
+                "ANPA" + "A" * 16,  # audit-ignore: secret_split_literal
+                "ANVA" + "A" * 16,  # audit-ignore: secret_split_literal
+                "APKA" + "A" * 16,  # audit-ignore: secret_split_literal
             ],
             # Cakupan ekstensi baru (#847): token di berkas .env dan di
             # berkas tanpa ekstensi wajib tertangkap aturan secret.
@@ -11949,6 +12076,44 @@ def run_self_test() -> int:
                 '"key-value" + " pair is required here"',
                 '"fw_update" + " is available now"',
                 '"fw_version" + " 1.2.3 is ready"',
+                # Positif palsu 15 keluarga runtime (issue
+                # #2259): kunci utuh di bawah ambang (DeepSeek
+                # 31 heks, sq0csp- 39, doo_/dor_v1_ 63 heks,
+                # Discord segmen ketiga 26, webhook Slack
+                # segmen ketiga 23, ID-kunci AWS 19 karakter)
+                # dan token Discord huruf-kecil / segmen
+                # pertama 23 karakter wajib bersih. Belahan
+                # di bawah ambang tetap membawa marker belah
+                # karena bentuk terbelahnya menembak aturan
+                # split; ketiga baris Discord tak membawa
+                # marker karena literal pertamanya (`"M"` /
+                # `"m"` saja) tak mengandung awalan belah.
+                "sk-" + "a" * 31,  # audit-ignore: secret_split_literal
+                "sq0csp-" + "A" * 39,  # audit-ignore: secret_split_literal
+                "doo_v1_" + "a" * 63,  # audit-ignore: secret_split_literal
+                "dor_v1_" + "a" * 63,  # audit-ignore: secret_split_literal
+                "M" + "A" * 23 + "." + "B" * 6 + "." + "C" * 26,
+                "m" + "A" * 23 + "." + "B" * 6 + "." + "C" * 27,
+                "M" + "A" * 22 + "." + "B" * 6 + "." + "C" * 27,
+                "https://hooks.slack.com/services/T" + "A" * 8 + "/B" + "B" * 8 + "/" + "C" * 23,  # audit-ignore: secret_split_literal
+                "ABIA" + "A" * 15,  # audit-ignore: secret_split_literal
+                "ACCA" + "A" * 15,  # audit-ignore: secret_split_literal
+                "AIDA" + "A" * 15,  # audit-ignore: secret_split_literal
+                "AROA" + "A" * 15,  # audit-ignore: secret_split_literal
+                "AGPA" + "A" * 15,  # audit-ignore: secret_split_literal
+                "AIPA" + "A" * 15,  # audit-ignore: secret_split_literal
+                "ANPA" + "A" * 15,  # audit-ignore: secret_split_literal
+                "ANVA" + "A" * 15,  # audit-ignore: secret_split_literal
+                "APKA" + "A" * 15,  # audit-ignore: secret_split_literal
+                '"MessageNotification1234" + " is ready for review"',
+                # Kata `tanpa` (issue #2259): mengandung `ANPA`
+                # case-insensitive — lookbehind negatif atas
+                # kesembilan AWS baru wajib menggugurkannya,
+                # baik bentuk `+` maupun bersebelahan tanpa
+                # `+` (bentuk yang menembak di
+                # `check_changelog.py:512` sebelum lookbehind).
+                '"tanpa" + " menyertakan CHANGELOG.md di sini"',
+                '"tanpa menyertakan" "CHANGELOG.md di sini"',
             ],
             "extra.kt": [
                 'webView.addJavascriptInterface(bridge, "x")',
@@ -12782,6 +12947,59 @@ def run_self_test() -> int:
                 'val k44 = "key-value" + "' + "A" * 20 + '"',
                 'val k45 = "fw_update" + "' + "A" * 20 + '"',
                 'val k46 = "mask-" + "' + "A" * 36 + '"',
+            ],
+            "extra_split_2259.txt": [
+                # Bentuk belah 15 keluarga token runtime (issue
+                # #2259): baris 1-15 (satu per keluarga, lanjutan
+                # 20 karakter; Discord belah segmen-1 | sisa,
+                # Slack belah .../Txxxxxxxx | /Bxxxxxxxx/...)
+                # wajib menembak secret_split_literal; baris 16
+                # (belahan lanjutan pendek) dan 17-19 (kata
+                # 23-huruf berawalan `M`, token Discord huruf
+                # kecil, `mask-`) wajib bersih.
+                'k1 = "sk-" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k2 = "sq0csp-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k3 = "doo_v1_" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k4 = "dor_v1_" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k5 = "M' + "A" * 23 + '" + ".' + "B" * 6 + "." + "C" * 27 + '"',  # audit-ignore: secret_split_literal
+                'k6 = "https://hooks.slack.com/services/T' + "A" * 8 + '" + "/B' + "B" * 8 + "/" + "C" * 24 + '"',  # audit-ignore: secret_split_literal
+                'k7 = "ABIA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k8 = "ACCA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k9 = "AIDA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k10 = "AROA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k11 = "AGPA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k12 = "AIPA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k13 = "ANPA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k14 = "ANVA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k15 = "APKA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k16 = "sq0csp-" + "abc"',
+                'k17 = "MessageNotification1234" + "' + "A" * 20 + '"',
+                'k18 = "m' + "A" * 23 + "." + "B" * 6 + '" + ".' + "C" * 27 + '"',
+                'k19 = "mask-" + "' + "A" * 36 + '"',
+            ],
+            "extra_split_2259.kt": [
+                # Bentuk yang sama di Kotlin (issue #2259):
+                # baris 1-15 wajib menembak
+                # secret_split_literal; baris 16-19 wajib bersih.
+                'val k1 = "sk-" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k2 = "sq0csp-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k3 = "doo_v1_" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k4 = "dor_v1_" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k5 = "M' + "A" * 23 + '" + ".' + "B" * 6 + "." + "C" * 27 + '"',  # audit-ignore: secret_split_literal
+                'val k6 = "https://hooks.slack.com/services/T' + "A" * 8 + '" + "/B' + "B" * 8 + "/" + "C" * 24 + '"',  # audit-ignore: secret_split_literal
+                'val k7 = "ABIA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k8 = "ACCA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k9 = "AIDA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k10 = "AROA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k11 = "AGPA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k12 = "AIPA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k13 = "ANPA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k14 = "ANVA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k15 = "APKA" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k16 = "sq0csp-" + "abc"',
+                'val k17 = "MessageNotification1234" + "' + "A" * 20 + '"',
+                'val k18 = "m' + "A" * 23 + "." + "B" * 6 + '" + ".' + "C" * 27 + '"',
+                'val k19 = "mask-" + "' + "A" * 36 + '"',
             ],
             "extra_split_2212.txt": [
                 # Interpolasi string Kotlin (issue #2212): baris
@@ -14160,6 +14378,10 @@ def run_self_test() -> int:
     # runtime baru + perluasan OpenAI/Anthropic (kunci utuh di
     # bawah ambang, belahan pendek, kata biasa berawalan
     # generik-pendek).
+    # Perluasan (issue #2259): begitu pula 5 aturan token
+    # runtime baru + perluasan AWS (kunci utuh di bawah
+    # ambang, token Discord huruf-kecil / segmen pertama
+    # 23 karakter, kata 23-huruf berawalan `M`).
     secret_fp_clean = not any(
         item["rule_id"] in ("secret_npm_token", "secret_gitlab_token", "secret_stripe_key",
                             "secret_telegram_token", "secret_stripe_webhook",
@@ -14183,7 +14405,12 @@ def run_self_test() -> int:
                             "secret_brevo_key", "secret_postman_key",
                             "secret_planetscale_token", "secret_fly_token",
                             "secret_tailscale_key", "secret_notion_legacy_token",
-                            "secret_airtable_token", "secret_mailgun_key")
+                            "secret_airtable_token", "secret_mailgun_key",
+                            "secret_deepseek_key", "secret_square_oauth_token",
+                            "secret_digitalocean_oauth_token",
+                            "secret_discord_bot_token",
+                            "secret_slack_webhook_url",
+                            "secret_aws_access_key")
         and item["path"] == "extra_secret_fp.txt"
         for item in findings
     )
@@ -14335,6 +14562,40 @@ def run_self_test() -> int:
         and {int(item["line"]) for item in findings
          if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2257.kt"} == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38}
     )
+    # 15 keluarga token runtime (issue #2259): baris sampel
+    # extra.txt wajib menembak aturan barunya masing-masing —
+    # DeepSeek baris 69, sq0csp- 70, doo_/dor_v1_ 71-72,
+    # Discord 73, webhook Slack 74, ABIA/ACCA/AIDA/AROA/
+    # AGPA/AIPA/ANPA/ANVA/APKA 75-83 (secret_aws_access_key
+    # yang diperluas); DeepSeek ikut menembak baris 18
+    # (`sk-` + 48 huruf `E` — ekor heks 48 karakter juga
+    # memenuhi ambang 32 DeepSeek, jadi satu baris itu
+    # dituduh dua aturan — bukan bentrok, melainkan dua
+    # bentuk kunci yang tumpang-tindih); AWS ikut menembak
+    # baris 1 (contoh AKIA lama — marker audit-ignore di
+    # sampingnya adalah komentar Python, bukan isi berkas
+    # virtual, jadi temuannya tetap muncul di self-test);
+    # bentuk belah di
+    # extra_split_2259.txt/.kt (baris 1-15) wajib menembak
+    # secret_split_literal, baris 16-19 wajib bersih.
+    secret_2259_hit = (
+        {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_deepseek_key" and item["path"] == "extra.txt"} == {18, 69}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_square_oauth_token" and item["path"] == "extra.txt"} == {70}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_digitalocean_oauth_token" and item["path"] == "extra.txt"} == {71, 72}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_discord_bot_token" and item["path"] == "extra.txt"} == {73}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_slack_webhook_url" and item["path"] == "extra.txt"} == {74}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_aws_access_key" and item["path"] == "extra.txt"} == {1, 75, 76, 77, 78, 79, 80, 81, 82, 83}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2259.txt"} == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2259.kt"} == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+    )
     # Interpolasi string Kotlin (issue #2212): baris 2-7
     # extra_split_2212.txt wajib menembak secret_split_literal;
     # baris lain wajib bersih. Bentuk yang sama di Kotlin
@@ -14455,6 +14716,9 @@ def run_self_test() -> int:
         "secret_planetscale_token", "secret_fly_token",
         "secret_tailscale_key", "secret_notion_legacy_token",
         "secret_airtable_token", "secret_mailgun_key",
+        "secret_deepseek_key", "secret_square_oauth_token",
+        "secret_digitalocean_oauth_token", "secret_discord_bot_token",
+        "secret_slack_webhook_url",
     } <= by_rule
     # Bentuk properti Kotlin (issue #1707): `javaScriptEnabled = true`
     # di extra.kt baris 3 wajib menembak aturan yang sama dengan
@@ -14724,9 +14988,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_2215.py"
     } == {1, 3, 4, 8}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not secret_2259_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, secret_2259_hit={secret_2259_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
