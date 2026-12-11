@@ -303,9 +303,12 @@ class ParentSwapServerTest {
             "cabang move dan rename harus memeriksa ulang induk sumber",
             body.contains("dirStillCanonical(parent, parentCanon)")
         )
-        val renameAt = body.indexOf("file.renameTo(target)")
+        // Jalur cepat kini lewat renameRegularFile (penjaga symlink
+        // berkas tunggal), bukan renameTo langsung — urutan yang
+        // dikunci tetap: verifikasi ulang induk sebelum rename.
+        val renameAt = body.indexOf("renameRegularFile(file, target)")
         assertTrue(
-            "verifikasi ulang harus berdiri sebelum renameTo",
+            "verifikasi ulang harus berdiri sebelum renameRegularFile",
             renameAt >= 0 && firstCheck < renameAt
         )
     }
