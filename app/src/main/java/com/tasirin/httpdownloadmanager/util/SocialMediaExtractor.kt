@@ -807,10 +807,35 @@ object SocialMediaExtractor {
         // `THREE_LEVEL_PUBLIC_SUFFIXES` (alasan yang sama seperti
         // `my.canva.site` #2030). Yang SENGAJA tak dientri (bukan
         // entri PSL / di luar daftar final issue): `fastly.net`
-        // telanjang dan `akamai.net` (hanya subdomain Fastly/Akamai
-        // di bawah ini yang masuk PSL); ketujuh entri Fastly itu
-        // TIGA lapis, jadi tempatnya `THREE_LEVEL_PUBLIC_SUFFIXES`.
+        // telanjang saja — klaim #2139 bahwa `akamai.net` juga bukan
+        // entri PSL SALAH (ia entri PSL, L11357); koreksinya di
+        // #2254 di bawah. Ketujuh entri Fastly itu TIGA lapis, jadi
+        // tempatnya `THREE_LEVEL_PUBLIC_SUFFIXES`.
         "edgekey.net", "edgesuite.net",
+        // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
+        // Suffix List (#2254, susulan #2139, diverifikasi terhadap
+        // daftar resmi versi 2026-12-08): Akamai + Fastly — tiap
+        // subdomain langsung adalah pelanggan CDN berbeda, jadi domain
+        // teregistrasinya tiga label. Komentar #2139 yang menyebut
+        // `akamai.net` "bukan entri PSL" SALAH: ia entri PSL (L11357),
+        // begitu pula empat entri Akamai lain (L11359-L11365) dan
+        // `fastly-edge.com`/`fastly-terrarium.com`/`fastlylb.net`
+        // (L13812-L13821) — kesembilan entri itu kini dientri di
+        // sini. Lima varian staging Akamai (`*-staging.net`) juga
+        // entri PSL dan ikut dientri (keputusan maraton: lubang yang
+        // sama bentuknya; over-blocking-nya jinak, staging bukan
+        // konten pengguna). `fastly.net` telanjang tetap SENGAJA tak
+        // dientri: bagian klaim #2139 itu benar, ia memang bukan
+        // entri PSL. Ke-13-nya DUA label, jadi tempatnya di sini,
+        // BUKAN `THREE_LEVEL_PUBLIC_SUFFIXES` (alasan yang sama
+        // seperti `my.canva.site` #2030). `map.fastlylb.net` tiga
+        // lapis, jadi tempatnya `THREE_LEVEL_PUBLIC_SUFFIXES`.
+        "akamai.net", "akamaiedge.net", "akamaihd.net",
+        "akamaiorigin.net", "akamaized.net",
+        "akamai-staging.net", "akamaiedge-staging.net",
+        "akamaihd-staging.net", "akamaiorigin-staging.net",
+        "akamaized-staging.net",
+        "fastly-edge.com", "fastly-terrarium.com", "fastlylb.net",
         // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
         // Suffix List (#2208, susulan #2174/#2139, diverifikasi
         // terhadap daftar resmi yang diambil 2026-12-10 — blok
@@ -959,6 +984,15 @@ object SocialMediaExtractor {
         // `fastly.net` telanjang SENGAJA tak dientri: ia bukan entri
         // PSL (hanya ketujuh subdomain ini yang masuk PSL).
         "freetls.fastly.net", "map.fastly.net",
+        // Akhiran tiga lapis multi-penyewa (#2254, susulan #2139,
+        // entri persis PSL, diverifikasi terhadap daftar resmi versi
+        // 2026-12-08 — L13822): `map.fastlylb.net` — tiap tenant di
+        // bawahnya pelanggan CDN berbeda, jadi domain teregistrasinya
+        // empat label. TIGA lapis, jadi tempatnya di sini, BUKAN
+        // `TWO_LEVEL_PUBLIC_SUFFIXES` (alasan yang sama seperti
+        // `my.canva.site` #2030). Induk dua lapisnya (`fastlylb.net`)
+        // ikut dientri #2254 di daftar dua lapis.
+        "map.fastlylb.net",
         // Akhiran tiga lapis multi-penyewa (#2174, susulan #2139,
         // entri persis PSL, diverifikasi terhadap daftar resmi
         // versi 2026-12-08 — COMMIT

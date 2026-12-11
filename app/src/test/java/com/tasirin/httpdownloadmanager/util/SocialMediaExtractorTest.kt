@@ -2652,10 +2652,88 @@ class SocialMediaExtractorTest {
         assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
             "x.a.ssl.fastly.net", ".x.a.ssl.fastly.net"))
         // Yang SENGAJA tak dientri tetap BUKAN akhiran publik:
-        // `fastly.net` telanjang dan `akamai.net` bukan entri PSL
-        // (hanya subdomain di atas yang masuk PSL).
+        // `fastly.net` telanjang bukan entri PSL. `akamai.net` DULU
+        // diasersi di sini bukan entri PSL mengikuti komentar #2139
+        // yang salah — koreksi #2254: ia entri PSL (L11357) dan kini
+        // dientri, jadi asersinya pindah ke tes issue 2254 di bawah.
         assertFalse(SocialMediaExtractor.isPublicSuffix("fastly.net"))
-        assertFalse(SocialMediaExtractor.isPublicSuffix("akamai.net"))
+    }
+
+    @Test
+    fun `suffix PSL Akamai-Fastly susulan - 9 entri + 5 staging dientri, tenant tak saling melihat cookie (issue 2254)`() {
+        // Issue #2254 (susulan #2139): komentar #2139 yang menyebut
+        // `akamai.net` "bukan entri PSL" salah terhadap PSL resmi
+        // versi 2026-12-08 — `akamai.net` ADA di PSL (L11357),
+        // begitu pula 4 entri Akamai lain dan 3 entri Fastly
+        // (`fastly-edge.com`, `fastly-terrarium.com`, `fastlylb.net`),
+        // plus `map.fastlylb.net` tiga lapis. Kelima varian staging
+        // Akamai (`*-staging.net`) juga entri PSL dan ikut dientri
+        // (keputusan maraton). Pola yang sama dengan #2139: tenant
+        // berbeda tak saling melihat cookie, subdomain satu tenant
+        // tetap berbagi cookie, dan jar menolak Domain suffix di
+        // pintu masuk.
+        for (suffix in listOf(
+            "akamai.net", "akamaiedge.net", "akamaihd.net",
+            "akamaiorigin.net", "akamaized.net",
+            "akamai-staging.net", "akamaiedge-staging.net",
+            "akamaihd-staging.net", "akamaiorigin-staging.net",
+            "akamaized-staging.net",
+            "fastly-edge.com", "fastly-terrarium.com", "fastlylb.net"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".$suffix"))
+            assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".a.$suffix"))
+        }
+        // Tiga lapis Fastly: tenant berbeda di bawahnya adalah
+        // pemilik berbeda; satu tenant tetap berbagi cookie dengan
+        // subdomainnya sendiri.
+        for (suffix in listOf("map.fastlylb.net")) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".$suffix"))
+        }
+        // Skenario issue: penyerang di a.akamaihd.net menanam
+        // Domain=.akamaihd.net — jar engine kini menolaknya di pintu
+        // masuk, dan cookie itu tak terlihat tenant korban di
+        // b.akamaihd.net. Pola yang sama untuk staging dan Fastly.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.akamaihd.net", ".akamaihd.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.akamaihd.net", "b.akamaihd.net"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.akamai-staging.net", ".akamai-staging.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.fastlylb.net", "b.fastlylb.net"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.map.fastlylb.net", ".map.fastlylb.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.map.fastlylb.net", "b.map.fastlylb.net"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.akamaihd.net", ".a.akamaihd.net"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.map.fastlylb.net", ".a.map.fastlylb.net"))
+        // Kontrol: `fastly.net` telanjang tetap BUKAN akhiran publik
+        // (bagian klaim #2139 itu benar — ia memang bukan entri PSL),
+        // dan entri #2139 tak berubah.
+        assertFalse(SocialMediaExtractor.isPublicSuffix("fastly.net"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("edgekey.net"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("edgesuite.net"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("map.fastly.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.edgekey.net", "b.edgekey.net"))
     }
 
     @Test
