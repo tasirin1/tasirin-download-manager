@@ -152,18 +152,27 @@ RULES = [
     # runtime. `sk-` generik tak menelan kedua keluarga khusus:
     # sesudah `sk-`, `proj`/`ant` hanya 3-4 huruf lalu `-`,
     # jadi butuh 48 alfanumerik beruntun yang tak ada di sana.
+    # Perluasan (issue #2257): `sk-svcacct-`/`sk-admin-` + 40
+    # (OpenAI, format terverifikasi `sk-(proj|svcacct|admin)-`
+    # dari #2205) ikut di cabang OpenAI, `sk-ant-admin01-` + 93
+    # (Anthropic admin) di cabang Anthropic; `sk-or-v1-`
+    # (OpenRouter) punya aturan sendiri di bawah karena
+    # vendornya berbeda. `sk-` generik tetap tak menelan
+    # keempatnya: sesudah `sk-`, `svcacct`/`admin`/`or`/`ant`
+    # hanya 2-7 huruf lalu `-`, jadi butuh 48 alfanumerik
+    # beruntun yang tak ada di sana (dibuktikan probe 0/38).
     Rule(
         "secret_openai_key",
         "error",
         "Possible OpenAI API key committed",
-        r"\b(?:sk-proj-[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{48,})",
+        r"\b(?:sk-proj-[0-9A-Za-z_-]{20,}|sk-svcacct-[0-9A-Za-z_-]{40,}|sk-admin-[0-9A-Za-z_-]{40,}|sk-[0-9A-Za-z]{48,})",
         frozenset({"text"}),
     ),
     Rule(
         "secret_anthropic_key",
         "error",
         "Possible Anthropic API key committed",
-        r"\bsk-ant-(?:api03|oat01)-[0-9A-Za-z_-]{93,}",
+        r"\bsk-ant-(?:api03|oat01|admin01)-[0-9A-Za-z_-]{93,}",
         frozenset({"text"}),
     ),
     # 12 keluarga token modern (issue #2211): runtime sudah
@@ -178,8 +187,10 @@ RULES = [
     # depan menjaga awalan yang menempel pada kata lain tetap
     # bersih, seperti runtime; `dop_v1_` dibatasi heksadesimal
     # sesuai format resminya. Keluarga lain di redaktor runtime
-    # (sk-svcacct-, r8_, pypi-, dsb.) di luar cakupan issue ini
-    # — sengaja tidak ikut ditambah di sini.
+    # (sk-svcacct-, r8_, pypi-, dsb.) dulu di luar cakupan
+    # issue ini — kini ditutup issue #2257 (aturan baru di
+    # bawah + perluasan secret_openai_key/secret_anthropic_key
+    # di atas); pengecualian itu tak berlaku lagi.
     Rule(
         "secret_digitalocean_token",
         "error",
@@ -264,6 +275,221 @@ RULES = [
         r"\beyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}",
         frozenset({"text"}),
     ),
+    # 38 keluarga token runtime (issue #2257): 29 dari #2205
+    # (OpenAI `sk-svcacct-`/`sk-admin-`, OpenRouter `sk-or-v1-`,
+    # Anthropic admin `sk-ant-admin01-` — ketiganya di aturan
+    # OpenAI/Anthropic di atas — plus Replicate `r8_`, PyPI
+    # `pypi-`, Docker `dckr_pat_`, GitLab `gldt-`/`glrt-`/
+    # `glcbt-`/`glptt-`/`gloas-`, Slack `xapp-`/`xoxo-`,
+    # Supabase `sbp_`, Linear `lin_api_`, Shopify `shppa_`/
+    # `shpca_`/`shpss_`, Notion `ntn_`, Databricks `dapi`,
+    # Atlassian `ATATT3`, Grafana `glsa_`/`glc_`, Tavily
+    # `tvly-`, Fireworks `fw_`, Doppler `dp.pt.`) dan 9 dari
+    # #2230 (Twilio `SK`/`AC`, Brevo `xkeysib-`, Postman
+    # `PMAK-`, PlanetScale `pscale_tkn_`, Fly.io `fo1_`,
+    # Tailscale `tskey-api-`/`tskey-auth-`, Notion lama
+    # `secret_`, Airtable `pat`, Mailgun `key-`). Scanner buta
+    # total terhadap semuanya — probe audit 38/38 utuh dan
+    # 34/38 belah 0 temuan. Pola diselaraskan dengan redaktor
+    # runtime (ServerSecurity.kt:518): panjang ekor dan
+    # charset diambil dari sana; `sk-` generik tak menelan
+    # keempat keluarga `sk-*` (tanda `-` memutus run 48
+    # karakter), `xox[baprse]-` tak memuat `o` sehingga
+    # `xoxo-` cabangnya sendiri. `SK`/`AC` memakai
+    # `(?-i:...)`: ekor heks + IGNORECASE bawaan Rule akan
+    # menuduh run heks huruf-kecil berawalan "ac" (mis. SHA
+    # commit di CHANGELOG/komentar) — SID Twilio asli huruf
+    # besar, seperti runtime yang case-sensitive. `secret_`
+    # ditutup dengan ekor 43 karakter sebagai penambat
+    # kekhasan, seperti runtime #2230. `pat` bentuk 14
+    # karakter + `.` + 64 heks (Airtable). 9 keluarga ID-kunci
+    # AWS (ABIA/ACCA/AIDA/AROA/AGPA/AIPA/ANPA/ANVA/APKA) TIDAK
+    # ikut — di luar daftar issue #2257, aturan
+    # secret_aws_access_key masih AKIA|ASIA saja (calon issue
+    # susulan, bukan digugurkan karena formatnya — formatnya
+    # terverifikasi di runtime).
+    Rule(
+        "secret_openrouter_key",
+        "error",
+        "Possible OpenRouter API key committed",
+        r"\bsk-or-v1-[0-9a-fA-F]{64,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_replicate_token",
+        "error",
+        "Possible Replicate API token committed",
+        r"\br8_[0-9A-Za-z]{37,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_pypi_token",
+        "error",
+        "Possible PyPI API token committed",
+        r"\bpypi-[A-Za-z0-9_-]{85,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_docker_token",
+        "error",
+        "Possible Docker personal access token committed",
+        r"\bdckr_pat_[0-9A-Za-z]{27,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_gitlab_group_token",
+        "error",
+        "Possible GitLab group token committed",
+        r"\b(?:gldt|glrt|glcbt|glptt|gloas)-[0-9A-Za-z_-]{20,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_slack_app_token",
+        "error",
+        "Possible Slack app-level token committed",
+        r"\bxapp-[0-9A-Za-z-]{48,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_slack_oauth_token",
+        "error",
+        "Possible Slack OAuth token committed",
+        r"\bxoxo-[0-9A-Za-z-]{20,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_supabase_token",
+        "error",
+        "Possible Supabase token committed",
+        r"\bsbp_[0-9A-Za-z]{40,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_linear_token",
+        "error",
+        "Possible Linear API key committed",
+        r"\blin_api_[0-9A-Za-z]{40,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_shopify_app_token",
+        "error",
+        "Possible Shopify app token committed",
+        r"\b(?:shppa|shpca|shpss)_[0-9A-Za-z]{32,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_notion_token",
+        "error",
+        "Possible Notion API token committed",
+        r"\bntn_[0-9A-Za-z]{43,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_databricks_token",
+        "error",
+        "Possible Databricks API token committed",
+        r"\bdapi[0-9a-fA-F]{32,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_atlassian_token",
+        "error",
+        "Possible Atlassian API token committed",
+        r"\bATATT3[0-9A-Za-z]{40,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_grafana_token",
+        "error",
+        "Possible Grafana token committed",
+        r"\b(?:glsa|glc)_[0-9A-Za-z]{32,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_tavily_key",
+        "error",
+        "Possible Tavily API key committed",
+        r"\btvly-[0-9A-Za-z_-]{48,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_fireworks_key",
+        "error",
+        "Possible Fireworks API key committed",
+        r"\bfw_[0-9A-Za-z]{36,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_doppler_token",
+        "error",
+        "Possible Doppler personal token committed",
+        r"\bdp\.pt\.[0-9A-Za-z]{43,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_twilio_sid",
+        "error",
+        "Possible Twilio SID committed",
+        r"\b(?-i:SK|AC)[0-9a-fA-F]{32,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_brevo_key",
+        "error",
+        "Possible Brevo API key committed",
+        r"\bxkeysib-[0-9a-fA-F]{64,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_postman_key",
+        "error",
+        "Possible Postman API key committed",
+        r"\bPMAK-[0-9A-Za-z]{24,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_planetscale_token",
+        "error",
+        "Possible PlanetScale API token committed",
+        r"\bpscale_tkn_[0-9A-Za-z]{32,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_fly_token",
+        "error",
+        "Possible Fly.io API token committed",
+        r"\bfo1_[0-9A-Za-z]{32,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_tailscale_key",
+        "error",
+        "Possible Tailscale API key committed",
+        r"\btskey-(?:api|auth)-[0-9A-Za-z_-]{40,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_notion_legacy_token",
+        "error",
+        "Possible Notion API token (legacy secret_ format) committed",
+        r"\bsecret_[0-9A-Za-z]{43,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_airtable_token",
+        "error",
+        "Possible Airtable personal access token committed",
+        r"\bpat[0-9A-Za-z]{14}\.[0-9a-fA-F]{64,}",
+        frozenset({"text"}),
+    ),
+    Rule(
+        "secret_mailgun_key",
+        "error",
+        "Possible Mailgun API key committed",
+        r"\bkey-[0-9a-fA-F]{32,}",
+        frozenset({"text"}),
+    ),
     # Token bot Telegram + webhook Stripe + literal terbelah
     # (issue #1985, residu #1937): ketiganya dulu lolos total —
     # probe audit membuktikan pola lama 0/4 atas bentuk-bentuk ini.
@@ -339,6 +565,35 @@ RULES = [
     # mengandungnya (`msg.` untuk `SG.`, `a1//`, `KeyJ`,
     # `shf_`) tak tertuduh; `SG.`/`ya29.` ditulis dengan titik
     # yang di-escape (`SG\.`, `ya29\.`), bukan titik bebas.
+    # 38 keluarga token runtime (issue #2257): keempat `sk-*`
+    # baru (`sk-svcacct-`, `sk-admin-`, `sk-or-v1-`,
+    # `sk-ant-admin01-`) ditulis polos seperti `sk-proj-`
+    # (khas, tak butuh lookbehind), begitu pula `r8_`,
+    # `pypi-`, `dckr_pat_`, kelima GitLab, `xapp-`/`xoxo-`,
+    # `sbp_`, `lin_api_`, ketiga Shopify, `ntn_`, `ATATT3`,
+    # kedua Grafana, `tvly-`, `dp.pt.`, `PMAK-`,
+    # `pscale_tkn_`, `fo1_`, dan kedua Tailscale. Keluarga
+    # generik-pendek memakai lookahead penambat ke akhir
+    # literal supaya kata biasa tak tertuduh: `SK`/`AC`/
+    # `dapi`/`key-`/`xkeysib-` hanya bila sisa literalnya
+    # heksadesimal (ekor mereka heks — `SKILL`, `ACCESS`,
+    # `key-value` gugur karena `I`/`S`/`v` bukan heks);
+    # `secret_` hanya bila sisanya kosong atau >=20
+    # alfanumerik (`secret_key`/`secret_value` gugur);
+    # `pat` hanya bila sisanya kosong atau 14 alfanumerik +
+    # `.` + heks opsional (`pattern`/`path` gugur);
+    # `fw_` hanya bila sisanya kosong atau >=10 alfanumerik
+    # (`fw_update`/`fw_version` gugur). `SK`/`AC` memakai
+    # `(?-i:...)` seperti aturan whole-form-nya (SID Twilio
+    # huruf besar; `sk` kecil — kode bahasa Slovakia — tak
+    # tertuduh). `dp.pt.` ditulis dengan titik yang
+    # di-escape (`dp\.pt\.`), bukan titik bebas. Lookahead
+    # memakai `["\x27]` (bukan `["']`): `\x27` adalah `'`
+    # yang sama bagi regex, tetapi pasangan `["']` di dalam
+    # pola membuat aturan ini menuduh baris definisinya
+    # sendiri (`github_pat_` + fragmen `["']` di lookahead +
+    # lanjutan >=10) — dibuktikan: baris pola menembak
+    # sebelum perubahan ini, bersih sesudahnya.
     # Rakit di luar rantai `+` — `+=`, StringBuilder, `.format`
     # / `String.format` — kini ikut dinilai lintasan yang sama
     # (issue #2147). Rakit dua lompatan bersufiks dikenal
@@ -361,7 +616,7 @@ RULES = [
         "secret_split_literal",
         "error",
         "Possible secret committed as split string literals",
-        r"""["'][^"'\n]{0,16}(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_|sk-proj-|sk-ant-api03-|sk-ant-oat01-|(?<![A-Za-z0-9])sk-|(?<![A-Za-z0-9])dop_v1_|(?<![A-Za-z0-9])shpat_|(?<![A-Za-z0-9])sq0atp-|(?<![A-Za-z0-9])hf_|(?<![A-Za-z0-9])gsk_|(?<![A-Za-z0-9])SG\.|(?<![A-Za-z0-9])xai-|(?<![A-Za-z0-9])pplx-|(?<![A-Za-z0-9])ya29\.|(?<![A-Za-z0-9])GOCSPX-|(?<![A-Za-z0-9])1//|(?<![A-Za-z0-9])eyJ)[^"'\n]*["']\s*\+?\s*["'][^"'\n]{10,}["']""",
+        r"""["'][^"'\n]{0,16}(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_|sk-proj-|sk-ant-api03-|sk-ant-oat01-|sk-svcacct-|sk-admin-|sk-or-v1-|sk-ant-admin01-|(?<![A-Za-z0-9])sk-|(?<![A-Za-z0-9])dop_v1_|(?<![A-Za-z0-9])shpat_|(?<![A-Za-z0-9])sq0atp-|(?<![A-Za-z0-9])hf_|(?<![A-Za-z0-9])gsk_|(?<![A-Za-z0-9])SG\.|(?<![A-Za-z0-9])xai-|(?<![A-Za-z0-9])pplx-|(?<![A-Za-z0-9])ya29\.|(?<![A-Za-z0-9])GOCSPX-|(?<![A-Za-z0-9])1//|(?<![A-Za-z0-9])eyJ|(?<![A-Za-z0-9])r8_|(?<![A-Za-z0-9])pypi-|(?<![A-Za-z0-9])dckr_pat_|(?<![A-Za-z0-9])(?:gldt|glrt|glcbt|glptt|gloas)-|(?<![A-Za-z0-9])xapp-|(?<![A-Za-z0-9])xoxo-|(?<![A-Za-z0-9])sbp_|(?<![A-Za-z0-9])lin_api_|(?<![A-Za-z0-9])(?:shppa|shpca|shpss)_|(?<![A-Za-z0-9])ntn_|(?<![A-Za-z0-9])dapi(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])ATATT3|(?<![A-Za-z0-9])(?:glsa|glc)_|(?<![A-Za-z0-9])tvly-|(?<![A-Za-z0-9])fw_(?=(?:[0-9A-Za-z]{10,})?["\x27])|(?<![A-Za-z0-9])dp\.pt\.|(?<![A-Za-z0-9])(?-i:SK)(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])(?-i:AC)(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])xkeysib-(?=[0-9A-Fa-f]*["\x27])|(?<![A-Za-z0-9])PMAK-|(?<![A-Za-z0-9])pscale_tkn_|(?<![A-Za-z0-9])fo1_|(?<![A-Za-z0-9])tskey-(?:api|auth)-|(?<![A-Za-z0-9])secret_(?=(?:[0-9A-Za-z]{20,})?["\x27])|(?<![A-Za-z0-9])pat(?=[0-9A-Za-z]{14}(?:\.[0-9A-Fa-f]*)?["\x27]|["\x27])|(?<![A-Za-z0-9])key-(?=[0-9A-Fa-f]*["\x27]))[^"'\n]*["']\s*\+?\s*["'][^"'\n]{10,}["']""",
         frozenset({"text"}),
     ),
     Rule(
@@ -5236,7 +5491,7 @@ def _temuan_xss_ternary_alias(
 _SECRET_SPLIT_PREFIX_RE = re.compile(
     r"(?:github_pat_|ghp_|gho_|ghu_|ghs_|ghr_|AKIA|ASIA|AIza|xox[baprse]-"
     r"|(?:sk|rk)_(?:live|test)_|npm_|glpat-|whsec_"
-    r"|sk-proj-|sk-ant-api03-|sk-ant-oat01-"
+    r"|sk-proj-|sk-ant-api03-|sk-ant-oat01-|sk-svcacct-|sk-admin-|sk-or-v1-|sk-ant-admin01-"
     # `sk-` telanjang: lookbehind menolak kata yang menempel
     # (`mask-`), DAN lookahead menuntut sisa literal hanya berisi
     # karakter token sampai akhir literal — awalan di tengah
@@ -5251,6 +5506,24 @@ _SECRET_SPLIT_PREFIX_RE = re.compile(
     # untuk `SG.`/JWT dan `/` untuk `1//`) sampai akhir
     # literal, supaya awalan yang jadi kata di tengah prosa
     # tak tertuduh begitu disambung ke literal lanjutan.
+    # 38 keluarga token runtime (issue #2257): pola yang sama
+    # untuk awalan khas (`r8_`, `pypi-`, `dckr_pat_`, kelima
+    # GitLab, `xapp-`/`xoxo-`, `sbp_`, `lin_api_`, ketiga
+    # Shopify, `ntn_`, `ATATT3`, kedua Grafana, `tvly-`,
+    # `dp.pt.`, `PMAK-`, `pscale_tkn_`, `fo1_`, kedua
+    # Tailscale). Keluarga generik-pendek memakai lookahead
+    # yang lebih ketat dari pola #2211, karena lookahead
+    # token-char saja tak membedakan mereka dari kata biasa:
+    # `SK`/`AC`/`dapi`/`key-`/`xkeysib-` menuntut sisa heks
+    # (`SKILL`, `ACCESS`, `key-value` gugur); `secret_`
+    # menuntut sisa kosong atau >=20 alfanumerik
+    # (`secret_key`/`secret_value` gugur); `pat` menuntut
+    # sisa kosong atau 14 alfanumerik + `.` + heks opsional
+    # (`pattern`/`path` gugur — kata 17-huruf berawalan `pat`
+    # yang ekornya persis 14 huruf adalah satu-satunya celah
+    # sisa, diterima); `fw_` menuntut sisa kosong atau >=10
+    # alfanumerik (`fw_update`/`fw_version` gugur). `SK`/
+    # `AC` memakai `(?-i:...)` seperti aturan whole-form-nya.
     r"|(?<![A-Za-z0-9])sk-(?=[0-9A-Za-z_-]*$)"
     r"|(?<![A-Za-z0-9])dop_v1_(?=[0-9A-Za-z_.-/]*$)"
     r"|(?<![A-Za-z0-9])shpat_(?=[0-9A-Za-z_.-/]*$)"
@@ -5263,7 +5536,33 @@ _SECRET_SPLIT_PREFIX_RE = re.compile(
     r"|(?<![A-Za-z0-9])ya29\.(?=[0-9A-Za-z_.-/]*$)"
     r"|(?<![A-Za-z0-9])GOCSPX-(?=[0-9A-Za-z_.-/]*$)"
     r"|(?<![A-Za-z0-9])1//(?=[0-9A-Za-z_.-/]*$)"
-    r"|(?<![A-Za-z0-9])eyJ(?=[0-9A-Za-z_.-/]*$))",
+    r"|(?<![A-Za-z0-9])eyJ(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])r8_(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])pypi-(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])dckr_pat_(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])(?:gldt|glrt|glcbt|glptt|gloas)-(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])xapp-(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])xoxo-(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])sbp_(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])lin_api_(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])(?:shppa|shpca|shpss)_(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])ntn_(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])dapi(?=[0-9A-Fa-f]*$)"
+    r"|(?<![A-Za-z0-9])ATATT3(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])(?:glsa|glc)_(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])tvly-(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])fw_(?=(?:[0-9A-Za-z]{10,})?$)"
+    r"|(?<![A-Za-z0-9])dp\.pt\.(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])(?-i:SK)(?=[0-9A-Fa-f]*$)"
+    r"|(?<![A-Za-z0-9])(?-i:AC)(?=[0-9A-Fa-f]*$)"
+    r"|(?<![A-Za-z0-9])xkeysib-(?=[0-9A-Fa-f]*$)"
+    r"|(?<![A-Za-z0-9])PMAK-(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])pscale_tkn_(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])fo1_(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])tskey-(?:api|auth)-(?=[0-9A-Za-z_.-/]*$)"
+    r"|(?<![A-Za-z0-9])secret_(?=(?:[0-9A-Za-z]{20,})?$)"
+    r"|(?<![A-Za-z0-9])pat(?=(?:[0-9A-Za-z]{14}(?:\.[0-9A-Fa-f]*)?)?$)"
+    r"|(?<![A-Za-z0-9])key-(?=[0-9A-Fa-f]*$))",
     re.IGNORECASE,
 )
 # Literal string satu baris berkutip-ganda/-tunggal, sadar escape
@@ -11453,6 +11752,51 @@ def run_self_test() -> int:
                 "GOCSPX-" + "k" * 28,  # audit-ignore: secret_split_literal
                 "1//" + "l" * 40,  # audit-ignore: secret_split_literal
                 "eyJ" + "m" * 20 + "." + "n" * 20 + "." + "o" * 20,  # audit-ignore: secret_split_literal
+                # 38 keluarga token runtime utuh (issue #2257):
+                # runtime sudah mengenalnya sejak #2205/#2230,
+                # scanner buta total — ke-38 bentuk ini wajib
+                # menembak aturan barunya masing-masing (baris
+                # 31-68). `sk-or-v1-` memakai heks seperti
+                # runtime; `dapi`/`SK`/`AC`/`xkeysib-`/`key-`
+                # juga heks, `pat` bentuk 14 + `.` + 64 heks.
+                "sk-svcacct-" + "B" * 40,  # audit-ignore: secret_split_literal
+                "sk-admin-" + "B" * 40,  # audit-ignore: secret_split_literal
+                "sk-or-v1-" + "a" * 64,  # audit-ignore: secret_split_literal
+                "sk-ant-admin01-" + "F" * 93,  # audit-ignore: secret_split_literal
+                "r8_" + "A" * 37,  # audit-ignore: secret_split_literal
+                "pypi-" + "A" * 85,  # audit-ignore: secret_split_literal
+                "dckr_pat_" + "A" * 27,  # audit-ignore: secret_split_literal
+                "gldt-" + "A" * 20,  # audit-ignore: secret_split_literal
+                "glrt-" + "A" * 20,  # audit-ignore: secret_split_literal
+                "glcbt-" + "A" * 20,  # audit-ignore: secret_split_literal
+                "glptt-" + "A" * 20,  # audit-ignore: secret_split_literal
+                "gloas-" + "A" * 20,  # audit-ignore: secret_split_literal
+                "xapp-" + "A" * 48,  # audit-ignore: secret_split_literal
+                "xoxo-" + "A" * 20,  # audit-ignore: secret_split_literal
+                "sbp_" + "A" * 40,  # audit-ignore: secret_split_literal
+                "lin_api_" + "A" * 40,  # audit-ignore: secret_split_literal
+                "shppa_" + "A" * 32,  # audit-ignore: secret_split_literal
+                "shpca_" + "A" * 32,  # audit-ignore: secret_split_literal
+                "shpss_" + "A" * 32,  # audit-ignore: secret_split_literal
+                "ntn_" + "A" * 43,  # audit-ignore: secret_split_literal
+                "dapi" + "a" * 32,  # audit-ignore: secret_split_literal
+                "ATATT3" + "A" * 40,  # audit-ignore: secret_split_literal
+                "glsa_" + "A" * 32,  # audit-ignore: secret_split_literal
+                "glc_" + "A" * 32,  # audit-ignore: secret_split_literal
+                "tvly-" + "A" * 48,  # audit-ignore: secret_split_literal
+                "fw_" + "A" * 36,  # audit-ignore: secret_split_literal
+                "dp.pt." + "A" * 43,  # audit-ignore: secret_split_literal
+                "SK" + "a" * 32,  # audit-ignore: secret_split_literal
+                "AC" + "a" * 32,  # audit-ignore: secret_split_literal
+                "xkeysib-" + "a" * 64,  # audit-ignore: secret_split_literal
+                "PMAK-" + "A" * 24,  # audit-ignore: secret_split_literal
+                "pscale_tkn_" + "A" * 32,  # audit-ignore: secret_split_literal
+                "fo1_" + "A" * 32,  # audit-ignore: secret_split_literal
+                "tskey-api-" + "A" * 40,  # audit-ignore: secret_split_literal
+                "tskey-auth-" + "A" * 40,  # audit-ignore: secret_split_literal
+                "secret_" + "A" * 43,  # audit-ignore: secret_split_literal
+                "pat" + "A" * 14 + "." + "a" * 64,  # audit-ignore: secret_split_literal
+                "key-" + "a" * 32,  # audit-ignore: secret_split_literal
             ],
             # Cakupan ekstensi baru (#847): token di berkas .env dan di
             # berkas tanpa ekstensi wajib tertangkap aturan secret.
@@ -11542,6 +11886,69 @@ def run_self_test() -> int:
                 '"a1//" + "AAAAAAAAAAAAAAAAAAAA"',
                 '"KeyJ" + "AAAAAAAAAAAAAAAAAAAA"',
                 '"shf_" + "AAAAAAAAAAAAAAAAAAAA"',
+                # Positif palsu 38 keluarga runtime (issue
+                # #2257): kunci utuh di bawah ambang (ekor
+                # min-1 tiap keluarga) dan kata biasa yang
+                # kebetulan berawalan generik-pendek wajib
+                # bersih — `pattern`/`path` (pat), `secret_key`/
+                # `secret_value` (secret_), `ACCESS`/`ACCOUNT`
+                # (AC), `SKILL`/`SKIP` (SK), `key-value`
+                # (key-), `fw_update`/`fw_version` (fw_) yang
+                # disambung `+` ke literal lanjutan panjang.
+                # Belahan di bawah ambang tetap membawa marker
+                # belah karena bentuk terbelahnya menembak
+                # aturan split; kata biasa tak membawa marker
+                # karena lookahead penambatnya menggugurkan
+                # mereka di sumber ini juga.
+                "sk-svcacct-" + "B" * 39,  # audit-ignore: secret_split_literal
+                "sk-admin-" + "B" * 39,  # audit-ignore: secret_split_literal
+                "sk-or-v1-" + "a" * 63,  # audit-ignore: secret_split_literal
+                "sk-ant-admin01-" + "F" * 92,  # audit-ignore: secret_split_literal
+                "r8_" + "A" * 36,  # audit-ignore: secret_split_literal
+                "pypi-" + "A" * 84,  # audit-ignore: secret_split_literal
+                "dckr_pat_" + "A" * 26,  # audit-ignore: secret_split_literal
+                "gldt-" + "A" * 19,  # audit-ignore: secret_split_literal
+                "glrt-" + "A" * 19,  # audit-ignore: secret_split_literal
+                "glcbt-" + "A" * 19,  # audit-ignore: secret_split_literal
+                "glptt-" + "A" * 19,  # audit-ignore: secret_split_literal
+                "gloas-" + "A" * 19,  # audit-ignore: secret_split_literal
+                "xapp-" + "A" * 47,  # audit-ignore: secret_split_literal
+                "xoxo-" + "A" * 19,  # audit-ignore: secret_split_literal
+                "sbp_" + "A" * 39,  # audit-ignore: secret_split_literal
+                "lin_api_" + "A" * 39,  # audit-ignore: secret_split_literal
+                "shppa_" + "A" * 31,  # audit-ignore: secret_split_literal
+                "shpca_" + "A" * 31,  # audit-ignore: secret_split_literal
+                "shpss_" + "A" * 31,  # audit-ignore: secret_split_literal
+                "ntn_" + "A" * 42,  # audit-ignore: secret_split_literal
+                "dapi" + "a" * 31,  # audit-ignore: secret_split_literal
+                "ATATT3" + "A" * 39,  # audit-ignore: secret_split_literal
+                "glsa_" + "A" * 31,  # audit-ignore: secret_split_literal
+                "glc_" + "A" * 31,  # audit-ignore: secret_split_literal
+                "tvly-" + "A" * 47,  # audit-ignore: secret_split_literal
+                "fw_" + "A" * 35,  # audit-ignore: secret_split_literal
+                "dp.pt." + "A" * 42,  # audit-ignore: secret_split_literal
+                "SK" + "a" * 31,  # audit-ignore: secret_split_literal
+                "AC" + "a" * 31,  # audit-ignore: secret_split_literal
+                "xkeysib-" + "a" * 63,  # audit-ignore: secret_split_literal
+                "PMAK-" + "A" * 23,  # audit-ignore: secret_split_literal
+                "pscale_tkn_" + "A" * 31,  # audit-ignore: secret_split_literal
+                "fo1_" + "A" * 31,  # audit-ignore: secret_split_literal
+                "tskey-api-" + "A" * 39,  # audit-ignore: secret_split_literal
+                "tskey-auth-" + "A" * 39,  # audit-ignore: secret_split_literal
+                "secret_" + "A" * 42,  # audit-ignore: secret_split_literal
+                "pat" + "A" * 14 + "." + "a" * 63,  # audit-ignore: secret_split_literal
+                "key-" + "a" * 31,  # audit-ignore: secret_split_literal
+                '"pattern" + " matched successfully"',
+                '"path" + " to the config file here"',
+                '"secret_key" + " is not set, please configure it"',
+                '"secret_value" + " must be configured first"',
+                '"ACCESS" + " granted to the user now"',
+                '"ACCOUNT" + " identifier for billing"',
+                '"SKILL" + " points added to profile"',
+                '"SKIP" + " this step for now please"',
+                '"key-value" + " pair is required here"',
+                '"fw_update" + " is available now"',
+                '"fw_version" + " 1.2.3 is ready"',
             ],
             "extra.kt": [
                 'webView.addJavascriptInterface(bridge, "x")',
@@ -12268,6 +12675,113 @@ def run_self_test() -> int:
                 'val k15 = "a1//" + "' + "A" * 20 + '"',
                 'val k16 = "KeyJ" + "' + "A" * 20 + '"',
                 'val k17 = "shf_" + "' + "A" * 20 + '"',
+            ],
+            "extra_split_2257.txt": [
+                # Bentuk belah 38 keluarga token runtime (issue
+                # #2257): baris 1-38 (satu per keluarga, lanjutan
+                # 20 karakter; `pat` lanjutan 14 + `.` + 20)
+                # wajib menembak secret_split_literal; baris 39
+                # (belahan lanjutan pendek) dan 40-46 (kata
+                # biasa berawalan generik-pendek: `pattern`,
+                # `secret_key`, `ACCESS`, `SKILL`, `key-value`,
+                # `fw_update`, `mask-`) wajib bersih.
+                'k1 = "sk-svcacct-" + "' + "B" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k2 = "sk-admin-" + "' + "B" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k3 = "sk-or-v1-" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k4 = "sk-ant-admin01-" + "' + "B" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k5 = "r8_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k6 = "pypi-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k7 = "dckr_pat_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k8 = "gldt-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k9 = "glrt-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k10 = "glcbt-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k11 = "glptt-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k12 = "gloas-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k13 = "xapp-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k14 = "xoxo-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k15 = "sbp_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k16 = "lin_api_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k17 = "shppa_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k18 = "shpca_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k19 = "shpss_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k20 = "ntn_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k21 = "dapi" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k22 = "ATATT3" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k23 = "glsa_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k24 = "glc_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k25 = "tvly-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k26 = "fw_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k27 = "dp.pt." + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k28 = "SK" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k29 = "AC" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k30 = "xkeysib-" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k31 = "PMAK-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k32 = "pscale_tkn_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k33 = "fo1_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k34 = "tskey-api-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k35 = "tskey-auth-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k36 = "secret_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k37 = "pat" + "' + "A" * 14 + "." + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k38 = "key-" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'k39 = "sk-svcacct-" + "abc"',
+                'k40 = "pattern" + "' + "A" * 20 + '"',
+                'k41 = "secret_key" + "' + "A" * 20 + '"',
+                'k42 = "ACCESS" + "' + "A" * 20 + '"',
+                'k43 = "SKILL" + "' + "A" * 20 + '"',
+                'k44 = "key-value" + "' + "A" * 20 + '"',
+                'k45 = "fw_update" + "' + "A" * 20 + '"',
+                'k46 = "mask-" + "' + "A" * 36 + '"',
+            ],
+            "extra_split_2257.kt": [
+                # Bentuk yang sama di Kotlin (issue #2257):
+                # baris 1-38 wajib menembak
+                # secret_split_literal; baris 39-46 wajib bersih.
+                'val k1 = "sk-svcacct-" + "' + "B" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k2 = "sk-admin-" + "' + "B" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k3 = "sk-or-v1-" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k4 = "sk-ant-admin01-" + "' + "B" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k5 = "r8_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k6 = "pypi-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k7 = "dckr_pat_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k8 = "gldt-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k9 = "glrt-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k10 = "glcbt-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k11 = "glptt-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k12 = "gloas-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k13 = "xapp-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k14 = "xoxo-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k15 = "sbp_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k16 = "lin_api_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k17 = "shppa_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k18 = "shpca_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k19 = "shpss_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k20 = "ntn_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k21 = "dapi" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k22 = "ATATT3" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k23 = "glsa_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k24 = "glc_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k25 = "tvly-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k26 = "fw_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k27 = "dp.pt." + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k28 = "SK" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k29 = "AC" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k30 = "xkeysib-" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k31 = "PMAK-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k32 = "pscale_tkn_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k33 = "fo1_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k34 = "tskey-api-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k35 = "tskey-auth-" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k36 = "secret_" + "' + "A" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k37 = "pat" + "' + "A" * 14 + "." + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k38 = "key-" + "' + "a" * 20 + '"',  # audit-ignore: secret_split_literal
+                'val k39 = "sk-svcacct-" + "abc"',
+                'val k40 = "pattern" + "' + "A" * 20 + '"',
+                'val k41 = "secret_key" + "' + "A" * 20 + '"',
+                'val k42 = "ACCESS" + "' + "A" * 20 + '"',
+                'val k43 = "SKILL" + "' + "A" * 20 + '"',
+                'val k44 = "key-value" + "' + "A" * 20 + '"',
+                'val k45 = "fw_update" + "' + "A" * 20 + '"',
+                'val k46 = "mask-" + "' + "A" * 36 + '"',
             ],
             "extra_split_2212.txt": [
                 # Interpolasi string Kotlin (issue #2212): baris
@@ -13642,6 +14156,10 @@ def run_self_test() -> int:
     # Perluasan (issue #2211): begitu pula 12 aturan token
     # modern (kunci utuh di bawah ambang, belahan pendek, kata
     # yang kebetulan mengandung awalan).
+    # Perluasan (issue #2257): begitu pula 26 aturan token
+    # runtime baru + perluasan OpenAI/Anthropic (kunci utuh di
+    # bawah ambang, belahan pendek, kata biasa berawalan
+    # generik-pendek).
     secret_fp_clean = not any(
         item["rule_id"] in ("secret_npm_token", "secret_gitlab_token", "secret_stripe_key",
                             "secret_telegram_token", "secret_stripe_webhook",
@@ -13652,7 +14170,20 @@ def run_self_test() -> int:
                             "secret_groq_key", "secret_sendgrid_key",
                             "secret_xai_key", "secret_perplexity_key",
                             "secret_google_oauth_token", "secret_google_client_secret",
-                            "secret_google_refresh_token", "secret_jwt")
+                            "secret_google_refresh_token", "secret_jwt",
+                            "secret_openrouter_key", "secret_replicate_token",
+                            "secret_pypi_token", "secret_docker_token",
+                            "secret_gitlab_group_token", "secret_slack_app_token",
+                            "secret_slack_oauth_token", "secret_supabase_token",
+                            "secret_linear_token", "secret_shopify_app_token",
+                            "secret_notion_token", "secret_databricks_token",
+                            "secret_atlassian_token", "secret_grafana_token",
+                            "secret_tavily_key", "secret_fireworks_key",
+                            "secret_doppler_token", "secret_twilio_sid",
+                            "secret_brevo_key", "secret_postman_key",
+                            "secret_planetscale_token", "secret_fly_token",
+                            "secret_tailscale_key", "secret_notion_legacy_token",
+                            "secret_airtable_token", "secret_mailgun_key")
         and item["path"] == "extra_secret_fp.txt"
         for item in findings
     )
@@ -13681,11 +14212,15 @@ def run_self_test() -> int:
     # (secret_anthropic_key); bentuk belah di
     # extra_split_2181.txt/.kt (baris 1-4) wajib menembak
     # secret_split_literal, baris 5-6 wajib bersih.
+    # Perluasan (issue #2257): sk-svcacct- baris 31 dan
+    # sk-admin- baris 32 ikut menembak secret_openai_key,
+    # sk-ant-admin01- baris 34 ikut menembak
+    # secret_anthropic_key.
     secret_2181_hit = (
         {int(item["line"]) for item in findings
-         if item["rule_id"] == "secret_openai_key" and item["path"] == "extra.txt"} == {15, 18}
+         if item["rule_id"] == "secret_openai_key" and item["path"] == "extra.txt"} == {15, 18, 31, 32}
         and {int(item["line"]) for item in findings
-         if item["rule_id"] == "secret_anthropic_key" and item["path"] == "extra.txt"} == {16, 17}
+         if item["rule_id"] == "secret_anthropic_key" and item["path"] == "extra.txt"} == {16, 17, 34}
         and {int(item["line"]) for item in findings
          if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2181.txt"} == {1, 2, 3, 4}
         and {int(item["line"]) for item in findings
@@ -13727,6 +14262,78 @@ def run_self_test() -> int:
          if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2211.txt"} == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
         and {int(item["line"]) for item in findings
          if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2211.kt"} == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+    )
+    # 38 keluarga token runtime (issue #2257): baris sampel
+    # extra.txt wajib menembak aturan barunya masing-masing —
+    # sk-or-v1- baris 33, r8_ 35, pypi- 36, dckr_pat_ 37,
+    # gldt-/glrt-/glcbt-/glptt-/gloas- 38-42, xapp- 43,
+    # xoxo- 44, sbp_ 45, lin_api_ 46, shppa-/shpca-/shpss_
+    # 47-49, ntn_ 50, dapi 51, ATATT3 52, glsa-/glc_ 53-54,
+    # tvly- 55, fw_ 56, dp.pt. 57, SK/AC 58-59, xkeysib- 60,
+    # PMAK- 61, pscale_tkn_ 62, fo1_ 63, tskey-api-/auth-
+    # 64-65, secret_ 66, pat 67, key- 68 (sk-svcacct-/
+    # sk-admin- 31-32 dan sk-ant-admin01- 34 diasersi di
+    # secret_2181_hit karena memperluas aturan lama);
+    # bentuk belah di extra_split_2257.txt/.kt (baris 1-38)
+    # wajib menembak secret_split_literal, baris 39-46
+    # wajib bersih.
+    secret_2257_hit = (
+        {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_openrouter_key" and item["path"] == "extra.txt"} == {33}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_replicate_token" and item["path"] == "extra.txt"} == {35}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_pypi_token" and item["path"] == "extra.txt"} == {36}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_docker_token" and item["path"] == "extra.txt"} == {37}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_gitlab_group_token" and item["path"] == "extra.txt"} == {38, 39, 40, 41, 42}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_slack_app_token" and item["path"] == "extra.txt"} == {43}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_slack_oauth_token" and item["path"] == "extra.txt"} == {44}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_supabase_token" and item["path"] == "extra.txt"} == {45}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_linear_token" and item["path"] == "extra.txt"} == {46}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_shopify_app_token" and item["path"] == "extra.txt"} == {47, 48, 49}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_notion_token" and item["path"] == "extra.txt"} == {50}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_databricks_token" and item["path"] == "extra.txt"} == {51}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_atlassian_token" and item["path"] == "extra.txt"} == {52}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_grafana_token" and item["path"] == "extra.txt"} == {53, 54}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_tavily_key" and item["path"] == "extra.txt"} == {55}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_fireworks_key" and item["path"] == "extra.txt"} == {56}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_doppler_token" and item["path"] == "extra.txt"} == {57}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_twilio_sid" and item["path"] == "extra.txt"} == {58, 59}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_brevo_key" and item["path"] == "extra.txt"} == {60}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_postman_key" and item["path"] == "extra.txt"} == {61}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_planetscale_token" and item["path"] == "extra.txt"} == {62}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_fly_token" and item["path"] == "extra.txt"} == {63}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_tailscale_key" and item["path"] == "extra.txt"} == {64, 65}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_notion_legacy_token" and item["path"] == "extra.txt"} == {66}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_airtable_token" and item["path"] == "extra.txt"} == {67}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_mailgun_key" and item["path"] == "extra.txt"} == {68}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2257.txt"} == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38}
+        and {int(item["line"]) for item in findings
+         if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2257.kt"} == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38}
     )
     # Interpolasi string Kotlin (issue #2212): baris 2-7
     # extra_split_2212.txt wajib menembak secret_split_literal;
@@ -13835,6 +14442,19 @@ def run_self_test() -> int:
         "secret_xai_key", "secret_perplexity_key",
         "secret_google_oauth_token", "secret_google_client_secret",
         "secret_google_refresh_token", "secret_jwt",
+        "secret_openrouter_key", "secret_replicate_token",
+        "secret_pypi_token", "secret_docker_token",
+        "secret_gitlab_group_token", "secret_slack_app_token",
+        "secret_slack_oauth_token", "secret_supabase_token",
+        "secret_linear_token", "secret_shopify_app_token",
+        "secret_notion_token", "secret_databricks_token",
+        "secret_atlassian_token", "secret_grafana_token",
+        "secret_tavily_key", "secret_fireworks_key",
+        "secret_doppler_token", "secret_twilio_sid",
+        "secret_brevo_key", "secret_postman_key",
+        "secret_planetscale_token", "secret_fly_token",
+        "secret_tailscale_key", "secret_notion_legacy_token",
+        "secret_airtable_token", "secret_mailgun_key",
     } <= by_rule
     # Bentuk properti Kotlin (issue #1707): `javaScriptEnabled = true`
     # di extra.kt baris 3 wajib menembak aturan yang sama dengan
@@ -14104,9 +14724,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_2215.py"
     } == {1, 3, 4, 8}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
