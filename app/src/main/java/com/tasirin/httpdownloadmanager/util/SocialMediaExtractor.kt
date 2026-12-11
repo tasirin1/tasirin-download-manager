@@ -631,6 +631,17 @@ object SocialMediaExtractor {
         // Suffix host peminta tetapi akhiran publik (`.co.uk`,
         // `.github.io`, ...) → milik semua tenant, bukan penyetel. Tolak.
         if (isPublicSuffix(domain)) return false
+        // Domain lebih lebar dari domain teregistrasi host juga
+        // ditolak (issue #2240): induk dasar wildcard (mis.
+        // `appwrite.run` dari `*.appwrite.run`) BUKAN akhiran publik,
+        // jadi cek di atas meloloskannya, padahal cookie
+        // `Domain=.appwrite.run` dari satu tenant terkirim ke semua
+        // tenant di bawah dasar itu. Domain wajib selebar domain
+        // teregistrasi host atau lebih sempit; keduanya suffix host
+        // peminta, jadi cukup bandingkan jumlah labelnya.
+        if (domain.count { it == '.' } <
+            registrableDomainOf(host).count { it == '.' }
+        ) return false
         return true
     }
 
