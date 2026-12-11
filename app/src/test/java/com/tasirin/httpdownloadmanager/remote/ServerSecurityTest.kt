@@ -2094,7 +2094,7 @@ class ServerSecurityTest {
         assertEquals(9, fusedBaru.size)
         for (name in digit + valueHash + fusedBaru) {
             assertEquals(
-                "?$name=<redacted>",
+                "?$name=<redacted>&ok=1",
                 ServerSecurity.redactQueryForLog("?$name=VALOR123456&ok=1")
             )
         }
@@ -2107,7 +2107,7 @@ class ServerSecurityTest {
             "passwordhash123", "sessiontoken2value", "userkey2hash", "dbpass3value"
         )) {
             assertEquals(
-                "?$name=<redacted>",
+                "?$name=<redacted>&ok=1",
                 ServerSecurity.redactQueryForLog("?$name=VALOR123456&ok=1")
             )
         }
