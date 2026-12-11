@@ -871,7 +871,25 @@ object SocialMediaExtractor {
         "appwrite.global", "appwrite.network", "val.run",
         "claudeusercontent.com", "claude.app", "canva.run",
         "canva-apps.com", "canvacode.com", "canva-hosted-embed.com",
-        "clerk.app", "clerkstage.app"
+        "clerk.app", "clerkstage.app",
+        // Akhiran multi-penyewa di bawah gTLD dari Mozilla Public
+        // Suffix List (#2255, batch populer, diverifikasi terhadap
+        // daftar resmi versi 2026-12-08): AI-builder/PaaS/konten
+        // pengguna — Figma, Framer, Mocha, Same, Magic Patterns,
+        // Puter, Retool, Wix, STACKIT, Replit, GitHub, Expo,
+        // Observable, Fleek, Aiven, Beget, Magento — tiap
+        // proyek/aplikasi di bawahnya tenant berbeda, jadi domain
+        // teregistrasinya tiga label. Ke-18-nya DUA label, jadi
+        // tempatnya di sini, BUKAN `THREE_LEVEL_PUBLIC_SUFFIXES`
+        // (alasan yang sama seperti `my.canva.site` #2030).
+        // Tak satu pun tertutup cabang fail-closed #1900 (semua di
+        // bawah gTLD `.site`/`.app`/`.com`/`.run`/`.dev`/`.cloud`).
+        "figma.site", "frmr.app", "mocha.app", "same-app.com",
+        "same-preview.com", "magicpatterns.app", "puter.app",
+        "retool.app", "wixstudio.com", "stackit.run", "repl.run",
+        "githubpreview.dev", "expo.app", "observablehq.cloud",
+        "on-fleek.app", "aivencloud.com", "beget.app",
+        "magentosite.cloud"
     )
 
     /** Akhiran publik TIGA lapis yang multi-penyewa (#1637):
@@ -1023,7 +1041,14 @@ object SocialMediaExtractor {
         // sama seperti `my.canva.site` #2030). `claudeusercontent.com`
         // dan `val.run` sendiri ada di daftar dua lapis.
         "frame.claudeusercontent.com", "web.val.run",
-        "runs.onstackit.cloud", "web.erp.dev"
+        "runs.onstackit.cloud", "web.erp.dev",
+        // Akhiran tiga lapis multi-penyewa (#2255, batch populer,
+        // entri persis PSL, diverifikasi terhadap daftar resmi versi
+        // 2026-12-08): Mistral AI dan Render — tiap deployment di
+        // bawahnya tenant berbeda, jadi domain teregistrasinya empat
+        // label. Keduanya TIGA label, jadi tempatnya di sini (alasan
+        // yang sama seperti `my.canva.site` #2030).
+        "apps.mistral.run", "app.render.com"
     )
 
     /** Dasar dua lapis yang akhiran publiknya tiga lapis (#1961):
@@ -1068,7 +1093,21 @@ object SocialMediaExtractor {
         // `<x>.snowflake.app` adalah akhiran publik tiga lapis, jadi
         // domain teregistrasinya empat label. Dasarnya sendiri BUKAN
         // akhiran.
-        "appwrite.run", "cursorusercontent.com", "snowflake.app"
+        "appwrite.run", "cursorusercontent.com", "snowflake.app",
+        // Wildcard PSL (#2255, batch populer, entri persis
+        // `*.oaiusercontent.com`, `*.metaaiusercontent.com`,
+        // `*.usercontent.goog`, `*.awsapprunner.com`,
+        // `*.oraclecloudapps.com`, `*.platformsh.site`, `*.upsun.app`,
+        // `*.northflank.app`, `*.build.run`, `*.code.run`,
+        // `*.zerops.app`, `*.telebit.xyz`, diverifikasi terhadap
+        // daftar resmi versi 2026-12-08): tiap `<x>.<dasar>` adalah
+        // akhiran publik tiga lapis, jadi domain teregistrasinya
+        // empat label. Dasarnya sendiri BUKAN akhiran. Tak satu pun
+        // tertutup cabang fail-closed #1900 (semua di bawah gTLD).
+        "oaiusercontent.com", "metaaiusercontent.com",
+        "usercontent.goog", "awsapprunner.com", "oraclecloudapps.com",
+        "platformsh.site", "upsun.app", "northflank.app",
+        "build.run", "code.run", "zerops.app", "telebit.xyz"
     )
 
     /** Dasar tiga lapis yang akhiran publiknya empat lapis lewat

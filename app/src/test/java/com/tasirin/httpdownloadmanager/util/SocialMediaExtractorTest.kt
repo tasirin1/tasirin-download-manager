@@ -2986,6 +2986,102 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `suffix PSL batch populer - 32 entri AI-builder-PaaS-konten-pengguna, tenant tak saling melihat cookie (issue 2255)`() {
+        // Issue #2255: diff terhadap PSL resmi 2026-12-08 menemukan
+        // 32 suffix populer yang belum dientri — semuanya multi-tenant
+        // (tiap subdomain = pemilik berbeda) dan semuanya bolong di
+        // ketiga gerbang cookie. Pola yang sama dengan #2240: tenant
+        // berbeda tak saling melihat cookie, subdomain satu tenant
+        // tetap berbagi cookie, dan jar menolak Domain suffix di
+        // pintu masuk.
+        for (suffix in listOf(
+            "figma.site", "frmr.app", "mocha.app", "same-app.com",
+            "same-preview.com", "magicpatterns.app", "puter.app",
+            "retool.app", "wixstudio.com", "stackit.run", "repl.run",
+            "githubpreview.dev", "expo.app", "observablehq.cloud",
+            "on-fleek.app", "aivencloud.com", "beget.app",
+            "magentosite.cloud"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".$suffix"))
+            assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".a.$suffix"))
+        }
+        // Akhiran tiga lapis: domain teregistrasi empat label; dua
+        // deployment berbeda tak saling melihat cookie.
+        for (suffix in listOf("apps.mistral.run", "app.render.com")) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix(suffix))
+            assertFalse(SocialMediaExtractor.isPublicSuffix("a.$suffix"))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.$suffix", "b.$suffix"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "www.a.$suffix", "a.$suffix"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".$suffix"))
+            assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.$suffix", ".a.$suffix"))
+        }
+        // Dasar wildcard dua lapis (`*.oaiusercontent.com` dan
+        // kawan-kawan): tiap `<x>.<dasar>` adalah akhiran publik tiga
+        // lapis, jadi domain teregistrasi empat label; dasarnya
+        // sendiri BUKAN akhiran.
+        for (base in listOf(
+            "oaiusercontent.com", "metaaiusercontent.com",
+            "usercontent.goog", "awsapprunner.com", "oraclecloudapps.com",
+            "platformsh.site", "upsun.app", "northflank.app",
+            "build.run", "code.run", "zerops.app", "telebit.xyz"
+        )) {
+            assertTrue(SocialMediaExtractor.isPublicSuffix("tenant.$base"))
+            assertFalse(SocialMediaExtractor.isPublicSuffix(base))
+            assertFalse(SocialMediaExtractor.cookieJarVisible(
+                "a.tenant.$base", "b.tenant.$base"))
+            assertTrue(SocialMediaExtractor.cookieJarVisible(
+                "x.a.tenant.$base", "a.tenant.$base"))
+            assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.tenant.$base", ".tenant.$base"))
+            assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+                "a.tenant.$base", ".a.tenant.$base"))
+        }
+        // Skenario issue: penyerang di evil.figma.site menanam
+        // Domain=.figma.site — jar kini menolaknya di pintu masuk
+        // dan cookie itu tak terlihat tenant korban di
+        // korban.figma.site. Bentuk wildcard sama: penyerang di
+        // evil.t.oaiusercontent.com menanam Domain=.t.oaiusercontent.com.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.figma.site", ".figma.site"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.figma.site", "korban.figma.site"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.t.oaiusercontent.com", ".t.oaiusercontent.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.t.oaiusercontent.com", "korban.t.oaiusercontent.com"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "evil.app.render.com", ".app.render.com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "evil.app.render.com", "korban.app.render.com"))
+        // Cookie untuk domain teregistrasi sendiri tetap sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.figma.site", ".a.figma.site"))
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "a.t.oaiusercontent.com", ".a.t.oaiusercontent.com"))
+        // Kontrol: entri lama dan wildcard lama tak berubah.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("vercel.app"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("supabase.co"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("replit.app"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.run.app"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.replit.dev"))
+        assertTrue(SocialMediaExtractor.isPublicSuffix("x.gateway.dev"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.vercel.app", "b.vercel.app"))
+    }
+
+    @Test
     fun `isDownloadCookieDomainAcceptable - host-only dan domain sah diterima, tanam lintas-domain dan PSL ditolak (issue 1956)`() {
         // Cookie sah: host-only (dengan/tanpa Domain) dan Domain yang
         // suffix host peminta — termasuk multi-level gaya RFC 6265.
