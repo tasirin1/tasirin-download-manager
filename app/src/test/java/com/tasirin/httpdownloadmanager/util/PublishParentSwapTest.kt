@@ -276,9 +276,11 @@ class PublishParentSwapTest {
     @Test
     fun `writePlainFileStaged memeriksa kestabilan induk sebelum tulis dan sebelum terbit`() {
         val body = bodyOf(fileSaverStripped(), "fun writePlainFileStaged(")
+        // Lima: definisi lokal + sebelum bukaan staging, sesudah
+        // tulis, sebelum rename, dan sebelum jalan terakhir.
         assertEquals(
-            "writePlainFileStaged harus memeriksa induk sebelum bukaan staging, sesudah tulis, dan sebelum salinan jalan terakhir (termasuk definisi lokalnya)",
-            4, countOccurrences(body, "requireDirStable()")
+            "writePlainFileStaged harus memeriksa induk sebelum bukaan staging, sesudah tulis, sebelum rename, dan sebelum salinan jalan terakhir (termasuk definisi lokalnya)",
+            5, countOccurrences(body, "requireDirStable()")
         )
         assertEquals(
             "writePlainFileStaged harus menilai penjaga lewat dirStillCanonical",
