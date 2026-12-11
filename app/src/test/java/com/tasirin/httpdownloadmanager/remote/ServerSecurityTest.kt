@@ -948,6 +948,95 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactUrl_tokenBaru2252DiQueryPathDanTeksDisamarkan_jinakTampil() {
+        // Issue #2252 (residu #2211): 6 keluarga token modern yang
+        // dibuktikan lolos oleh port Python 1:1 kini tersamar di ketiga
+        // permukaan — query generik, segmen path, dan teks bebas —
+        // termasuk bentuk terenkode-persennya (penuh + realistis).
+        // Token contoh dirakit runtime supaya sumber tes tak memuat
+        // literal token utuh yang memicu security_audit.
+        val deepSeek = "sk-" + "a1".repeat(16)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val square40 = "sq0csp-" + "A".repeat(40)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val square43 = "sq0csp-" + "A".repeat(43)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val doo = "doo_v1_" + "ab".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val dor = "dor_v1_" + "cd".repeat(32)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val discord = "M" + "x".repeat(23) + "." + "y".repeat(6) + "." + "z".repeat(27)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val slack = "https://hooks.slack.com/services/T" + "A".repeat(8) + "/B" + "B".repeat(8) + "/" + "C".repeat(24)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val tokens = listOf(deepSeek, square40, square43, doo, dor, discord, slack)
+        assertEquals(7, tokens.size)
+        for (token in tokens) {
+            assertEquals(
+                "?q=<redacted>",
+                ServerSecurity.redactQueryForLog("?q=$token")
+            )
+            assertEquals(
+                "https://host/files/<redacted>/f.mp4",
+                ServerSecurity.redactUrlForLog("https://host/files/$token/f.mp4")
+            )
+            assertEquals(
+                "ERROR token lepas <redacted> di pesan",
+                ServerSecurity.redactLogTextForExport("ERROR token lepas $token di pesan")
+            )
+        }
+        // Bentuk terenkode-persen: awalan terenkode penuh (DeepSeek,
+        // Square, DigitalOcean, Discord) dan realistis (Slack, hanya
+        // `:`/`/` yang dikodekan seperti `?url=` biasa) ikut tersamar.
+        val deepSeekTerenkode = "sk%2D" + "%61".repeat(32)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val squareTerenkode = "sq0csp%2D" + "%41".repeat(40)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val dooTerenkode = "doo%5Fv1%5F" + "%61".repeat(64)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val dorTerenkode = "dor%5Fv1%5F" + "%63".repeat(64)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val discordTerenkode = "%4D" + "%78".repeat(23) + "%2E" + "%79".repeat(6) + "%2E" + "%7A".repeat(27)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        val slackTerenkode = "https%3A%2F%2Fhooks.slack.com%2Fservices%2FT" + "A".repeat(8) + "%2FB" + "B".repeat(8) + "%2F" + "C".repeat(24)  // audit-ignore: secret_split_literal (token contoh terenkode untuk uji redaksi, bukan secret asli)
+        for (token in listOf(
+            deepSeekTerenkode, squareTerenkode, dooTerenkode,
+            dorTerenkode, discordTerenkode, slackTerenkode
+        )) {
+            assertEquals(
+                "?q=<redacted>",
+                ServerSecurity.redactQueryForLog("?q=$token")
+            )
+        }
+        // Bentuk pendek / segmen salah bukan token: tetap tampil.
+        val deepSeekPendek = "sk-" + "a1".repeat(15) + "a"  // audit-ignore: secret_split_literal (token contoh pendek untuk uji redaksi, bukan secret asli)
+        val squarePendek = "sq0csp-" + "A".repeat(39)  // audit-ignore: secret_split_literal (token contoh pendek untuk uji redaksi, bukan secret asli)
+        val dooPendek = "doo_v1_" + "ab".repeat(31) + "a"  // audit-ignore: secret_split_literal (token contoh pendek untuk uji redaksi, bukan secret asli)
+        val discordSalah = "X" + "x".repeat(23) + "." + "y".repeat(6) + "." + "z".repeat(27)  // audit-ignore: secret_split_literal (token contoh pendek untuk uji redaksi, bukan secret asli)
+        val slackPendek = "https://hooks.slack.com/services/T" + "A".repeat(8) + "/B" + "B".repeat(8) + "/" + "C".repeat(23)  // audit-ignore: secret_split_literal (token contoh pendek untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$deepSeekPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$deepSeekPendek")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$squarePendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$squarePendek")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$dooPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$dooPendek")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$discordSalah",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$discordSalah")
+        )
+        assertEquals(
+            "https://cdn.example.com/v.mp4?q=$slackPendek",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/v.mp4?q=$slackPendek")
+        )
+        // Kontrol regresi: cabang generik `sk-` + 48 tetap tersamar,
+        // dan `sk-` + 47 non-heks tetap tampil (negatif lama #2112).
+        val openaiLawas = "sk-" + "E".repeat(48)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        val skPendek = "sk-" + "U".repeat(47)  // audit-ignore: secret_split_literal (token contoh dari satu karakter berulang untuk uji redaksi, bukan secret asli)
+        assertEquals(
+            "?q=<redacted>",
+            ServerSecurity.redactQueryForLog("?q=$openaiLawas")
+        )
+        assertEquals(
+            "?q=$skPendek",
+            ServerSecurity.redactQueryForLog("?q=$skPendek")
+        )
+    }
+
+    @Test
     fun redactUrl_tokenCampur2228DiQueryPathDanTeksDisamarkan_jinakTampil() {
         // Issue #2228: 12 cabang terenkode warisan #2173 tertulis
         // `\b` 1-backslash di string Kotlin biasa — di Kotlin itu
