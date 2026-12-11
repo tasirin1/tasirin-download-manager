@@ -57,7 +57,7 @@ class FolderListNewlineTest {
         // Trim jalan dulu: newline yang menempel di ujung bukan bagian
         // nama folder, jadi entri selamat — hanya newline di TENGAH
         // yang dibuang.
-        assertEquals(listOf(folder), StoragePrefs.cleanFolderList(listOf("$folder\n", "  $other  ")))
+        assertEquals(listOf(folder, other), StoragePrefs.cleanFolderList(listOf("$folder\n", "  $other  ")))
     }
 
     @Test
