@@ -2326,9 +2326,13 @@ class SocialMediaExtractorTest {
         // Cookie untuk domain teregistrasi sendiri tetap sah.
         assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
             "a.azurefd.net", ".a.azurefd.net"))
-        // `usgovcloudapp.net` (juga entri PSL) SENGAJA tak dientri —
-        // di luar daftar final issue — jadi tetap BUKAN akhiran publik.
-        assertFalse(SocialMediaExtractor.isPublicSuffix("usgovcloudapp.net"))
+        // `usgovcloudapp.net` dulu di luar daftar final issue ini,
+        // tetapi susulan berikutnya mengentrinya sebagai akhiran
+        // publik dua lapis yang sama — kini dikenali, bukan lagi
+        // pengecualian.
+        assertTrue(SocialMediaExtractor.isPublicSuffix("usgovcloudapp.net"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "a.usgovcloudapp.net", "b.usgovcloudapp.net"))
     }
 
 
