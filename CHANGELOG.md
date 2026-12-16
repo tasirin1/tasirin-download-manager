@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(prefs): saklar keamanan ditulis commit sinkron (issue #2374)** -- setPinEnforced, setFsFullAccessEnabled, dan setServerReadOnly memakai edit(commit = true) agar nilai longgar lama tak hidup lagi sesudah proses mati paksa.
 - **fix(codec): sapuan array mirror dan segmen invalid dibatasi (issue #2373)** -- Decode hanya menyapu 256 entri mirror dan 1024 entri segmen pertama, jadi blob invalid raksasa tak lagi diiterasi penuh tiap muat.
 - **fix(extract): Domain host.local eksplisit diperlakukan host-only (issue #2372)** -- Jar ekstraktor tak lagi menyimpan Domain=<host>.local dari host tanpa titik sebagai cookie ber-Domain yang terlihat subdomain mDNS.
 - **fix(extract): JSON bersarang dalam tak lagi crash StackOverflow (issue #2371)** -- Penjaga kedalaman JSON sebelum parse org.json rekursif di situs tak berpenjaga, plus catch StackOverflowError di corong extract/extractAll.

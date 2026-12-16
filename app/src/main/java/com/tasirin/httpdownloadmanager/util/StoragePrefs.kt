@@ -650,7 +650,10 @@ object StoragePrefs {
             .safeBoolean(KEY_PIN_ENFORCED, true)
 
     fun setPinEnforced(context: Context, enabled: Boolean) {
-        prefs(context).edit {
+        // Saklar keamanan ditulis commit sinkron (issue #2374):
+        // apply() asinkron bisa hilang bila proses mati paksa
+        // sebelum flush, menghidupkan nilai lama yang lebih longgar.
+        prefs(context).edit(commit = true) {
             putBoolean(KEY_PIN_ENFORCED, enabled)
         }
     }
@@ -660,7 +663,10 @@ object StoragePrefs {
             .safeBoolean(KEY_FS_FULL_ACCESS, false)
 
     fun setFsFullAccessEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit {
+        // Saklar keamanan ditulis commit sinkron (issue #2374):
+        // apply() asinkron bisa hilang bila proses mati paksa
+        // sebelum flush, menghidupkan nilai lama yang lebih longgar.
+        prefs(context).edit(commit = true) {
             putBoolean(KEY_FS_FULL_ACCESS, enabled)
         }
     }
@@ -682,7 +688,10 @@ object StoragePrefs {
             .safeBoolean(KEY_SERVER_READ_ONLY, false)
 
     fun setServerReadOnly(context: Context, enabled: Boolean) {
-        prefs(context).edit {
+        // Saklar keamanan ditulis commit sinkron (issue #2374):
+        // apply() asinkron bisa hilang bila proses mati paksa
+        // sebelum flush, menghidupkan nilai lama yang lebih longgar.
+        prefs(context).edit(commit = true) {
             putBoolean(KEY_SERVER_READ_ONLY, enabled)
         }
     }
