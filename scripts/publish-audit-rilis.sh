@@ -27,7 +27,7 @@ set -eo pipefail
 # dibuat (rollback menghapus draft+tag segar, pesan menuduh
 # aset); GITHUB_STEP_SUMMARY kosong membunuh skrip SESUDAH
 # rilis live. Semua env wajib dinilai di sini, bernama.
-for NAMA_ENV in GH_TOKEN GH_REPOSITORY VER_NAME VER_CODE MAX_APK_BYTES GITHUB_STEP_SUMMARY; do
+for NAMA_ENV in GH_TOKEN GH_REPOSITORY GH_RUN_NUMBER VER_NAME VER_CODE MAX_APK_BYTES GITHUB_STEP_SUMMARY; do
   eval "NILAI_ENV=\${$NAMA_ENV:-}"
   if [ -z "$NILAI_ENV" ]; then
     echo "::error::Env wajib $NAMA_ENV kosong - rilis dibatalkan sebelum mutasi apa pun (issue #2331)."
@@ -37,6 +37,15 @@ done
 case "$MAX_APK_BYTES" in
   *[!0-9]*)
     echo "::error::MAX_APK_BYTES bukan angka murni: $MAX_APK_BYTES - rilis dibatalkan (issue #2331)."
+    exit 1
+    ;;
+esac
+# GH_RUN_NUMBER kosong/bukan angka (issue #2332): perbandingan
+# -lt di bawah keluar 2 di dalam if dan terbaca false, sehingga
+# re-run lama menobatkan dirinya --latest.
+case "$GH_RUN_NUMBER" in
+  *[!0-9]*)
+    echo "::error::GH_RUN_NUMBER bukan angka murni: $GH_RUN_NUMBER - rilis dibatalkan (issue #2332)."
     exit 1
     ;;
 esac
