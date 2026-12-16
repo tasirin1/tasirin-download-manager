@@ -1815,7 +1815,7 @@ openFsSheet(it);
 });
 }
 row._it = it;
-fsRowCache[it.name] = row;
+fsRowCache[(fsPath || '') + '\n' + it.name] = row;
 box.appendChild(row);
 fsApplySearch(row);
 }
@@ -1944,21 +1944,23 @@ const set = fsNewBadges[fsPath];
 return !!(set && set.has(name));
 }
 let fsRowCache = {};
-function fsFindFsRow(name) {
-const hit = fsRowCache[name];
+function fsFindFsRow(name, path) {
+if (path && fsPath !== path) return null;
+const key = (path || fsPath || '') + '\n' + name;
+const hit = fsRowCache[key];
 if (hit && hit._it && hit._it.name === name && hit.parentNode) return hit;
 const rows = fsList.querySelectorAll('.fs-row');
 for (let i = 0; i < rows.length; i++) {
 const it = rows[i]._it;
 if (it && it.name === name) {
-fsRowCache[name] = rows[i];
+fsRowCache[key] = rows[i];
 return rows[i];
 }
 }
 return null;
 }
-function fsRowUploadProgress(name, pct) {
-const row = fsFindFsRow(name);
+function fsRowUploadProgress(name, pct, path) {
+const row = fsFindFsRow(name, path);
 if (!row) return;
 let bar = row.querySelector('.fs-row-progress');
 if (!bar) {
@@ -1969,8 +1971,8 @@ row.appendChild(bar);
 }
 bar.querySelector('.fill').style.width = Math.max(3, Math.min(100, pct)) + '%';
 }
-function fsRowUploadDone(name) {
-const row = fsFindFsRow(name);
+function fsRowUploadDone(name, path) {
+const row = fsFindFsRow(name, path);
 if (!row) return;
 const bar = row.querySelector('.fs-row-progress');
 if (bar) {
@@ -1978,8 +1980,8 @@ bar.querySelector('.fill').style.width = '100%';
 setTimeout(function () { bar.remove(); }, 500);
 }
 }
-function fsRowUploadFail(name) {
-const row = fsFindFsRow(name);
+function fsRowUploadFail(name, path) {
+const row = fsFindFsRow(name, path);
 if (!row) return;
 const bar = row.querySelector('.fs-row-progress');
 if (bar) bar.remove();
@@ -2934,8 +2936,8 @@ const row = entry.row;
 row.classList.remove('ok', 'err', 'run');
 if (cls) row.classList.add(cls);
 }
-function ulFail(id) { ulSet(id, '\u2717', 'err'); if (jobMeta[id]) fsRowUploadFail(jobMeta[id].name); }
-function ulOk(id) { ulSet(id, '\u2713', 'ok'); if (jobMeta[id]) { fsRowUploadDone(jobMeta[id].name); fsMarkNew(jobMeta[id].path, jobMeta[id].name); } }
+function ulFail(id) { ulSet(id, '\u2717', 'err'); if (jobMeta[id]) fsRowUploadFail(jobMeta[id].name, jobMeta[id].path); }
+function ulOk(id) { ulSet(id, '\u2713', 'ok'); if (jobMeta[id]) { fsRowUploadDone(jobMeta[id].name, jobMeta[id].path); fsMarkNew(jobMeta[id].path, jobMeta[id].name); } }
 let idx = 0;
 let sentBytes = 0;
 let totalBytes = 0;
@@ -3009,7 +3011,7 @@ const etaSec = speed > 0 && totalBytes > bestDone
 progressPct.textContent = pct + '% \u00b7 ' + fmtSpeed(speed) +
 (etaSec > 0 ? ' \u00b7 ETA ~' + fmtEta(etaSec) : '');
 ulSet(job.id, filePct + '%', 'run');
-fsRowUploadProgress(file.name, filePct);
+fsRowUploadProgress(file.name, filePct, target);
 }
 xhr.upload.onprogress = function (e) {
 if (!e.lengthComputable || e.loaded < chunkBest) return;
