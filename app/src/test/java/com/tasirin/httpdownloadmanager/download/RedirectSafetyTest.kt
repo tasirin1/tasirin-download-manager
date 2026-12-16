@@ -25,6 +25,12 @@ class RedirectSafetyTest {
             "http://192.168.1.5:5000/",
             originRefererOf("http://192.168.1.5:5000/a/b?x=1")
         )
+        // #2347: host IPv6 wajib berkurung siku di Referer.
+        assertEquals(
+            "http://[2001:db8::1]:8080/",
+            originRefererOf("http://[2001:db8::1]:8080/file")
+        )
+        assertEquals("http://[::1]/", originRefererOf("http://[::1]/file"))
         assertNull(originRefererOf("bukan-url"))
         assertNull(originRefererOf(""))
     }

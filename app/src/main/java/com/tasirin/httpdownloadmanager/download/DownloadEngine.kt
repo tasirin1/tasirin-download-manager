@@ -8962,7 +8962,10 @@ internal fun originRefererOf(url: String): String? = runCatching {
     if (u.host.isNullOrEmpty()) return@runCatching null
     val defaultPort = if (u.protocol == "https") 443 else 80
     val portPart = if (u.port >= 0 && u.port != defaultPort) ":${u.port}" else ""
-    "${u.protocol}://${u.host}$portPart/"
+    // #2347: URL.host membuang kurung siku IPv6 — pasang lagi
+    // agar Referer tak malformed (http://::1/).
+    val hostPart = if (u.host.contains(':')) "[${u.host}]" else u.host
+    "${u.protocol}://$hostPart$portPart/"
 }.getOrNull()
 
 internal fun isSameOrigin(first: String, second: String): Boolean = runCatching {
