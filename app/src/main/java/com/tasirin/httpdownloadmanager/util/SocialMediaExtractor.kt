@@ -1423,6 +1423,7 @@ object SocialMediaExtractor {
                 else -> null
             }
         } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; null }
+        catch (_: StackOverflowError) { null }
         }
     }
 
@@ -1450,8 +1451,42 @@ object SocialMediaExtractor {
                     else -> emptyList()
                 }
             } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; emptyList() }
+            catch (_: StackOverflowError) { emptyList() }
         } ?: emptyList()
     }
+
+    /** JSON bersarang lebih dalam dari [maxDepth] (issue #2371)?
+     *  Parser org.json rekursif: array/objek puluhan ribu tingkat
+     *  melempar StackOverflowError (Error, lolos catch Exception).
+     *  Pindai sadar-string agar kurung di dalam string tak terhitung.
+     *  Murni agar bisa di-unit-test. */
+    internal fun jsonNestingTooDeep(text: String, maxDepth: Int = 512): Boolean {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (c in text) {
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> inString = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '{', '[' -> if (++depth > maxDepth) return true
+                '}', ']' -> if (depth > 0) depth--
+            }
+        }
+        return false
+    }
+
+    /** Parse JSONObject yang gagal-tertutup untuk JSON terlalu
+     *  dalam / tak sah (issue #2371). */
+    internal fun parseJsonObjectOrNull(text: String): JSONObject? =
+        if (jsonNestingTooDeep(text)) null
+        else runCatching { JSONObject(text) }.getOrNull()
 
     // ── TikTok ───────────────────────────────────────────────────────────
 
@@ -1865,11 +1900,11 @@ object SocialMediaExtractor {
             if (i > start && i < html.length) {
                 val token = unescapeJsToken(html.substring(start, i)).replace("\\\\", "\\")
                 try {
-                    val obj = JSONObject(token)
-                    val gql = obj.optJSONObject("gql_data")
+                    val obj = parseJsonObjectOrNull(token)
+                    val gql = obj?.optJSONObject("gql_data")
                     val media = gql?.optJSONObject("shortcode_media")
                     if (media != null) return media
-                    val context = obj.optJSONObject("context")
+                    val context = obj?.optJSONObject("context")
                     val ctxMedia = context?.optJSONObject("media")
                     if (ctxMedia != null) return ctxMedia
                 } catch (_: Exception) { /* lanjut */ } // audit-ignore: file_scoped_catch_all, kotlin_empty_catch (kandidat media tak ter-parse: lanjut ke kandidat berikut)
@@ -1928,13 +1963,13 @@ object SocialMediaExtractor {
         if (raw == null) return null
         val token = unescapeJsToken(raw)
         try {
-            val obj = JSONObject(token)
-            val gql = obj.optJSONObject("gql_data")
+            val obj = parseJsonObjectOrNull(token)
+            val gql = obj?.optJSONObject("gql_data")
             if (gql != null) {
                 val media = gql.optJSONObject("shortcode_media")
                 if (media != null) return media
             }
-            val context = obj.optJSONObject("context")
+            val context = obj?.optJSONObject("context")
             if (context != null) {
                 val media = context.optJSONObject("media")
                 if (media != null) return media
@@ -2090,7 +2125,7 @@ object SocialMediaExtractor {
         val playerJsonText = playerJson ?: return emptyList()
 
         try {
-            val data = JSONObject(playerJsonText)
+            val data = parseJsonObjectOrNull(playerJsonText) ?: return emptyList()
             // Judul TIDAK ada di level atas player response — ia di
             // videoDetails (atau microformat); membaca "title" di level
             // atas selalu jatuh ke nama generik (issue #433).
@@ -3370,7 +3405,7 @@ object SocialMediaExtractor {
             .replace("https://x.com/", "https://twitter.com/")
         val path = URL(cleanUrl).path
         val json = httpGet("https://api.vxtwitter.com/twitter$path") ?: return emptyList()
-        val obj = JSONObject(json)
+        val obj = parseJsonObjectOrNull(json) ?: return emptyList()
         val tweet = obj.optJSONObject("tweet") ?: return emptyList()
         val user = tweet.optJSONObject("user")?.optString("name") ?: "Twitter"
         val text = tweet.optString("text", "")

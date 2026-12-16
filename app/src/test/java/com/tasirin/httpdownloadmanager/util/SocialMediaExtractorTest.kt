@@ -1957,6 +1957,13 @@ class SocialMediaExtractorTest {
             "https://www.youtube.com/x", "s=1"))
         assertEquals("", SocialMediaExtractor.probeCookiesForUrl(
             "http://www.youtube.com/x", "s=1"))
+        // JSON bersarang dalam (#2371) ditolak sebelum parse rekursif.
+        assertEquals(true, SocialMediaExtractor.jsonNestingTooDeep(
+            "[".repeat(600)))
+        assertEquals(false, SocialMediaExtractor.jsonNestingTooDeep(
+            "{\"a\":\"[[[[[[[[[[\"}"))
+        assertNull(SocialMediaExtractor.parseJsonObjectOrNull(
+            "{\"a\":" + "[".repeat(600) + "]".repeat(600) + "}"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("tanpa-sama-dengan"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("=tanpa-nama"))
     }
