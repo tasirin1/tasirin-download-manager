@@ -76,9 +76,11 @@ EXPECT="c2785a618082683755eeae867e0a2e01f450b1fd448859d1ec21cf854c5713d1"
 [ -f "$MANIFEST" ] || { echo "::error::Manifest integritas publish-pkg/integrity.txt tidak ada - rilis dibatalkan."; exit 1; }
 EXPECT_SHA=$(awk '$1 == "sha256" {print $2}' "$MANIFEST")
 [ -n "$EXPECT_SHA" ] || { echo "::error::Manifest integritas tanpa entri sha256 - rilis dibatalkan."; exit 1; }
-ACTUAL_SHA=$(sha256sum publish-pkg/app-release.apk | awk '{print $1}')
+ACTUAL_SHA=$(sha256sum publish-pkg/app-release.apk 2>/dev/null | awk '{print $1}') \
+  || { echo "::error::sha256sum gagal membaca publish-pkg/app-release.apk (APK transit hilang/rusak?) - rilis dibatalkan."; exit 1; }
 [ "$ACTUAL_SHA" = "$EXPECT_SHA" ] || { echo "::error::SHA-256 APK transit tidak cocok dengan manifest build (expected $EXPECT_SHA, got ${ACTUAL_SHA:-<tidak terbaca>}) - rilis dibatalkan."; exit 1; }
-ACTUAL_FP=$(keytool -printcert -jarfile publish-pkg/app-release.apk 2>/dev/null | awk '/^[[:space:]]*SHA256:/ {gsub(":", "", $2); print tolower($2)}' | head -1)
+ACTUAL_FP=$(keytool -printcert -jarfile publish-pkg/app-release.apk 2>/dev/null | awk '/^[[:space:]]*SHA256:/ {gsub(":", "", $2); print tolower($2)}' | head -1) \
+  || { echo "::error::keytool gagal membaca sertifikat publish-pkg/app-release.apk - rilis dibatalkan."; exit 1; }
 [ -n "$ACTUAL_FP" ] && [ "$ACTUAL_FP" = "$EXPECT" ] || { echo "::error::Fingerprint sertifikat APK transit bukan kunci resmi (expected $EXPECT, got ${ACTUAL_FP:-<tidak terbaca>}) - rilis dibatalkan."; exit 1; }
 echo "Integritas artefak transit terverifikasi: sha256=$ACTUAL_SHA fingerprint=$ACTUAL_FP"
 cp publish-pkg/app-release.apk "$OUT"
