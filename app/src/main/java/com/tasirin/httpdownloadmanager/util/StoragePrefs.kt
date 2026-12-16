@@ -881,13 +881,46 @@ object StoragePrefs {
             ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
             ?: emptyList()
 
-    fun noteFinalClaim(context: Context, path: String) {
+    /** Bentuk entri klaim final berjangkar (issue #2290):
+     *  "<len>:<indukKanonikal>|<path>|<epochMs>". Awalan panjang
+     *  membuat induk yang memuat '|' atau ':' tetap terurai persis,
+     *  dan path yang memuat '|' tetap utuh (pemisahan epoch pada
+     *  '|' terakhir, issue #1140). Entri warisan "path|epochMs"
+     *  (path absolut diawali '/') terurai dengan induk null. */
+    internal fun makeFinalClaimEntry(path: String, parentCanon: String, epochMs: Long): String =
+        parentCanon.length.toString() + ":" + parentCanon + "|" + path + "|" + epochMs
+
+    /** Path dari entri klaim final, bentuk baru maupun warisan. */
+    internal fun finalClaimPathOf(entry: String): String {
+        val rest = entry.substringBeforeLast('|')
+        val colon = rest.indexOf(':')
+        if (colon > 0) {
+            val len = rest.substring(0, colon).toIntOrNull()
+            if (len != null && colon + 1 + len < rest.length &&
+                rest[colon + 1 + len] == '|'
+            ) {
+                return rest.substring(colon + 2 + len)
+            }
+        }
+        return rest
+    }
+
+    /** Jangkar kanonikal induk dari entri klaim final; null untuk
+     *  entri warisan tanpa jangkar (issue #2290). */
+    internal fun finalClaimParentCanonOf(entry: String): String? {
+        val rest = entry.substringBeforeLast('|')
+        val colon = rest.indexOf(':')
+        if (colon <= 0) return null
+        val len = rest.substring(0, colon).toIntOrNull() ?: return null
+        if (colon + 1 + len >= rest.length || rest[colon + 1 + len] != '|') return null
+        return rest.substring(colon + 1, colon + 1 + len)
+    }
+
+    fun noteFinalClaim(context: Context, path: String, parentCanon: String) {
         synchronized(prefsLock) {
-            // Pemisahan entri selalu pada '|' terakhir (issue #1140):
-            // path boleh memuat '|', stempel waktu di akhir tidak.
             val kept = finalClaimEntries(context)
-                .filterNot { it.substringBeforeLast('|') == path }
-            val entry = path + "|" + System.currentTimeMillis()
+                .filterNot { finalClaimPathOf(it) == path }
+            val entry = makeFinalClaimEntry(path, parentCanon, System.currentTimeMillis())
             prefs(context).edit {
                 putString(KEY_PENDING_FINAL_CLAIMS, (kept + entry).joinToString("\n"))
             }
@@ -897,7 +930,7 @@ object StoragePrefs {
     fun forgetFinalClaim(context: Context, path: String) {
         synchronized(prefsLock) {
             val entries = finalClaimEntries(context)
-            val kept = entries.filterNot { it.substringBeforeLast('|') == path }
+            val kept = entries.filterNot { finalClaimPathOf(it) == path }
             if (kept.size == entries.size) return
             prefs(context).edit {
                 putString(KEY_PENDING_FINAL_CLAIMS, kept.joinToString("\n"))

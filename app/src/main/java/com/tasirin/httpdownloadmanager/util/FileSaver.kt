@@ -518,7 +518,7 @@ class FileSaver(context: Context) {
         // catatan pending MediaStore #734). Catatan dilupakan di
         // finally: klaim yang terbit menjadi berkas sungguhan tak boleh
         // tersapu, yang gagal sudah terhapus di cabang catch.
-        StoragePrefs.noteFinalClaim(appContext, target.absolutePath)
+        StoragePrefs.noteFinalClaim(appContext, target.absolutePath, trustedDir)
         // Cermin path staging aktual untuk finally (issue #1682):
         // uniqueTargetFile bisa mengembalikan nama bersufiks bila
         // "<final>.part" sudah ada, jadi rekonstruksi
@@ -653,10 +653,26 @@ class FileSaver(context: Context) {
             // memotong path di tengah sehingga sapuan menilai berkas
             // lain (bisa menghapus berkas kosong tak terkait) dan
             // klaim yatim yang sebenarnya tak pernah tersapu.
-            val path = entry.substringBeforeLast('|')
+            val path = StoragePrefs.finalClaimPathOf(entry)
             val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
             if (now - notedAt < 2L * 60 * 60 * 1000) return@forEach
             val f = File(path)
+            // Jangkar kanonikal induk (issue #2290): induk yang
+            // ditukar symlink sesudah klaim dicatat membuat path ini
+            // menunjuk berkas kosong senama milik korban. Entri
+            // warisan tanpa jangkar hanya boleh disapu bila induknya
+            // masih kanonikal persis seperti string path-nya;
+            // komponen akhir symlink tak pernah dihapus sapuan ini.
+            val parentCanon = StoragePrefs.finalClaimParentCanonOf(entry)
+            val parent = f.parentFile
+            val parentStable = parent != null && !isPlantedSymlink(f) &&
+                dirStillCanonical(parent, parentCanon ?: parent.absolutePath)
+            if (!parentStable) {
+                // Induk berubah/tak terbukti: jangan hapus apa pun;
+                // lupakan catatan agar tak dinilai ulang selamanya.
+                StoragePrefs.forgetFinalClaim(appContext, path)
+                return@forEach
+            }
             when {
                 !f.exists() || f.length() > 0L ->
                     StoragePrefs.forgetFinalClaim(appContext, path)
