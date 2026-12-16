@@ -15,6 +15,12 @@ object DownloadItemCodec {
     private const val MAX_DECODED_SEGMENT_INDEX = 64
     private const val MAX_DECODED_SEGMENTS = 64
 
+    // Plafon entri yang DISAPU saat decode (issue #2373): plafon
+    // hasil saja tak membatasi kerja — array invalid raksasa tetap
+    // diiterasi penuh tiap muat. Sapu paling banyak 16x plafon hasil.
+    private const val MAX_SCANNED_MIRRORS = 256
+    private const val MAX_SCANNED_SEGMENTS = 1024
+
     // Plafon kelayakan byte progres tersimpan (issue #1058): 2^40.
     private const val MAX_PLAUSIBLE_PROGRESS_BYTES = 1L shl 40
 
@@ -334,7 +340,7 @@ object DownloadItemCodec {
         if (arr == null) return emptyList()
         return runCatching {
             buildList {
-                for (j in 0 until arr.length()) {
+                for (j in 0 until minOf(arr.length(), MAX_SCANNED_MIRRORS)) {
                     val v = arr.optString(j)
                     // Mirror raksasa dari blob lama dibuang per entri
                     // (issue #2169): mirror adalah cadangan opsional,
@@ -387,7 +393,7 @@ object DownloadItemCodec {
         val parsed = runCatching {
             val segArr = o.getJSONArray("segments")
             buildList {
-                for (j in 0 until segArr.length()) {
+                for (j in 0 until minOf(segArr.length(), MAX_SCANNED_SEGMENTS)) {
                     if (size >= MAX_DECODED_SEGMENTS) break
                     // runCatching PER ENTRI (issue #1057): getJSONObject/
                     // getInt/getLong melempar pada kesalahan tipe, dan

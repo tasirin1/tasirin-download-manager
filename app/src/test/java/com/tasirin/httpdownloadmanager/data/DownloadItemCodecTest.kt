@@ -296,6 +296,20 @@ class DownloadItemCodecTest {
         assertEquals(987654L, kept.networkPauseBytes)
     }
 
+    @Test
+    fun `decode - sapuan mirror invalid dibatasi, mirror sah awal tetap terbaca`() {
+        // #2373: mirror sah sesudah 10000 entri kosong tak disapu.
+        val kosong = List(10_000) { "\"\"" }.joinToString(",")
+        val raw = "[{\"id\":\"1\",\"url\":\"https://a/x\",\"fileName\":\"x\"," +
+            "\"state\":\"PAUSED\",\"mirrors\":[$kosong,\"https://m/x\"]}]"
+        assertEquals(emptyList<String>(),
+            DownloadItemCodec.decode(raw)[0].mirrors)
+        val raw2 = "[{\"id\":\"1\",\"url\":\"https://a/x\",\"fileName\":\"x\"," +
+            "\"state\":\"PAUSED\",\"mirrors\":[\"\",\"https://m/x\"]}]"
+        assertEquals(listOf("https://m/x"),
+            DownloadItemCodec.decode(raw2)[0].mirrors)
+    }
+
     private fun decodeSegments(segmentsJson: String): List<DownloadSegment> {
         val raw = """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED",""" +
             """"bytesDownloaded":0,"totalBytes":200,"segments":$segmentsJson}]"""
