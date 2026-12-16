@@ -6,6 +6,12 @@
 if [ "${1:-}" = "--self-test" ]; then
     [ -f tools/verifikasi-path.py ] || exit 3
     [ -f scripts/cek-cepat.sh ] || exit 3
+    # Rantai sungguhan (issue #2405): python3 + bash wajib ada,
+    # target Python lolos kompilasi, target shell lolos bash -n.
+    command -v python3 >/dev/null 2>&1 || exit 4
+    command -v bash >/dev/null 2>&1 || exit 4
+    python3 -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' tools/verifikasi-path.py 2>/dev/null || exit 5
+    bash -n scripts/cek-cepat.sh 2>/dev/null || exit 5
     exit 0
 fi
 if ! python3 tools/verifikasi-path.py; then exit 1; fi

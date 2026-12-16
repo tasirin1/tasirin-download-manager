@@ -11,6 +11,11 @@ if [ "${1:-}" = "--self-test" ]; then
     # muatan kait yang hilang membuat commit sungguhan gagal total,
     # jadi keberadaannya ikut diuji di sini.
     [ -f scripts/check_repo.py ] || exit 3
+    # Rantai sungguhan ikut dibuktikan (issue #2405): python3
+    # wajib ada dan skrip target wajib lolos kompilasi sintaks —
+    # dulu self-test lolos walau python3 hilang / target rusak.
+    command -v python3 >/dev/null 2>&1 || exit 4
+    python3 -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' scripts/check_repo.py 2>/dev/null || exit 5
     exit 0
 fi
 

@@ -21,8 +21,8 @@ cd "$(git rev-parse --show-toplevel)"
 # .githooks/pre-commit .githooks/pre-push`); perubahan pin tanpa
 # perubahan kait adalah sinyal untuk meninjau diff kait itu dulu.
 # Gagal verifikasi = pemasangan GAGAL sebelum core.hooksPath diubah.
-PIN_PRE_COMMIT="0cb193a5967051b1b22d4cdad2e0be5927723f3cbe83534a793374e33410c626"
-PIN_PRE_PUSH="eb22271ef1755f43617e70f2a0431bbb1de4dbab1699c684173b1c153fcef85d"
+PIN_PRE_COMMIT="2e2006ac09e03c740ea1bfd3252d28ed032c4437bb72552dcbf94a8af41b0b4b"
+PIN_PRE_PUSH="0dd09c91bbc6ac975f410a190b4442080762a251b8a9ea7d9997dc49accae216"
 if command -v sha256sum >/dev/null 2>&1; then
     SHA256="sha256sum"
 elif command -v shasum >/dev/null 2>&1; then
@@ -72,7 +72,7 @@ if ./.githooks/pre-commit --self-test >/dev/null 2>&1 && ./.githooks/pre-push --
         rm "$LEGACY"
         echo "Kait lama $LEGACY (pemasangan gaya lama) dibersihkan."
     fi
-    echo "Kait terpasang dan TERBUKTI bisa dieksekusi via core.hooksPath=.githooks:"
+    echo "Kait terpasang dan TERBUKTI bisa dieksekusi beserta rantai python3/bash-nya via core.hooksPath=.githooks:"
     echo "  pre-commit -> python3 scripts/check_repo.py --pre-commit"
     echo "  pre-push   -> python3 tools/verifikasi-path.py + bash scripts/cek-cepat.sh"
 else
