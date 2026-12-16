@@ -1802,9 +1802,14 @@ object SocialMediaExtractor {
      *  di extractContextJson — regex tangkap seperti (.+?)" tidak bisa
      *  dipakai di sini karena berhenti di kutip ter-escape pertama
      *  (issue #635). internal agar bisa di-unit-test. */
-    internal fun scanEscapedJsString(html: String, from: Int): String? {
+    internal fun scanEscapedJsString(
+        html: String,
+        from: Int,
+        maxChars: Int = Int.MAX_VALUE
+    ): String? {
         var i = from
-        while (i < html.length) {
+        val limit = minOf(html.length.toLong(), from.toLong() + maxChars).toInt()
+        while (i < limit) {
             val c = html[i]
             if (c == '\\' && i + 1 < html.length) { i += 2; continue }
             if (c == '"') return html.substring(from, i)
@@ -1815,24 +1820,34 @@ object SocialMediaExtractor {
 
     // internal agar bisa di-unit-test (pola yang sama dengan scanEscapedJsString).
     internal fun extractContextJson(html: String): JSONObject? {
+        // Plafon kerja (issue #2295): kandidat contextJSON/token tak
+        // terbatas dan tiap kandidat memindai+menyalin sisa dokumen
+        // membuat halaman jahat kuadratik. Jumlah kandidat yang
+        // dicoba dan total char yang dipindai dibatasi; token sah
+        // Instagram jauh di bawah plafon ini.
+        var candidatesLeft = 64
+        var scanBudget = 16_000_000
         // Format 1 (embed page): contextJSON":"{escaped JSON}"
         val embedKey = "contextJSON\":\""
         // Semua kemunculan dicoba (issue #666): kemunculan pertama yang
         // rusak/decoy tidak lagi membatalkan seluruh format 1 — pola yang
         // sama dengan iterasi findAll format 2/3 pada issue #652.
         var searchFrom = 0
-        while (true) {
+        while (candidatesLeft > 0 && scanBudget > 0) {
             val embedIdx = html.indexOf(embedKey, searchFrom)
             if (embedIdx < 0) break
+            candidatesLeft--
             val start = embedIdx + embedKey.length
             var i = start
-            while (i < html.length) {
+            val scanLimit = minOf(html.length, start + scanBudget)
+            while (i < scanLimit) {
                 val c = html[i]
                 if (c == '\\' && i + 1 < html.length) { i += 2; continue }
                 if (c == '"') break
                 i++
             }
-            if (i > start) {
+            scanBudget -= (i - start)
+            if (i > start && i < html.length) {
                 val token = unescapeJsToken(html.substring(start, i)).replace("\\\\", "\\")
                 try {
                     val obj = JSONObject(token)
@@ -1860,13 +1875,23 @@ object SocialMediaExtractor {
         val tokenCandidates = mutableListOf<MatchResult>()
         for (match in IG_CONTEXT_OR_TOKEN_RE.findAll(html)) {
             if (match.value.startsWith("contextJSON")) {
-                igTokenMedia(html, match)?.let { return it }
-            } else {
+                if (candidatesLeft <= 0 || scanBudget <= 0) break
+                candidatesLeft--
+                val budget = intArrayOf(scanBudget)
+                val media = igTokenMedia(html, match, budget)
+                scanBudget = budget[0]
+                media?.let { return it }
+            } else if (tokenCandidates.size < 64) {
                 tokenCandidates.add(match)
             }
         }
         for (match in tokenCandidates) {
-            igTokenMedia(html, match)?.let { return it }
+            if (candidatesLeft <= 0 || scanBudget <= 0) break
+            candidatesLeft--
+            val budget = intArrayOf(scanBudget)
+            val media = igTokenMedia(html, match, budget)
+            scanBudget = budget[0]
+            media?.let { return it }
         }
         return null
     }
@@ -1875,8 +1900,17 @@ object SocialMediaExtractor {
      *  pembuka; isi token dipindai sadar-escape (issue #635) — tangkapan
      *  regex berhenti di kutip ter-escape pertama dan tak pernah lolos
      *  parse JSON. Mengembalikan objek media bila token memuatnya. */
-    private fun igTokenMedia(html: String, match: MatchResult): JSONObject? {
-        val raw = scanEscapedJsString(html, match.range.last + 1) ?: return null
+    private fun igTokenMedia(
+        html: String,
+        match: MatchResult,
+        scanBudget: IntArray
+    ): JSONObject? {
+        val from = match.range.last + 1
+        val raw = scanEscapedJsString(html, from, scanBudget[0])
+        // Kurangi anggaran sebesar yang benar-benar dipindai
+        // (kandidat gagal pindai menghabiskan sisanya).
+        scanBudget[0] -= raw?.length ?: minOf(scanBudget[0], html.length - from)
+        if (raw == null) return null
         val token = unescapeJsToken(raw)
         try {
             val obj = JSONObject(token)

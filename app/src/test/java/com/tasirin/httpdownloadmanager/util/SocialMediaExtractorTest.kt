@@ -1068,6 +1068,20 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `extractContextJson - kandidat token banyak tetap terbatas dan valid ditemukan`() {
+        // Issue #2295: kandidat tak terbatas membuat parse kuadratik;
+        // plafon kandidat/anggaran pindai tak boleh membuang token
+        // sah yang masih dalam batas wajar.
+        val decoys = "\"token\": \"bukan json\" ".repeat(20)
+        val html = decoys +
+            "\"token\": \"{\\\"gql_data\\\":{\\\"shortcode_media\\\":{\\\"id\\\":\\\"42\\\"}}}\""
+        assertEquals("42", SocialMediaExtractor.extractContextJson(html)?.getString("id"))
+        // Pindai berplafon: penutup di luar plafon = null.
+        assertNull(SocialMediaExtractor.scanEscapedJsString("\"abcdef\"", 1, 3))
+        assertEquals("abc", SocialMediaExtractor.scanEscapedJsString("\"abc\"", 1, 3))
+    }
+
+    @Test
     fun `isSocialMediaUrl - URL kosong dan bukan HTTP`() {
         assertFalse(SocialMediaExtractor.isSocialMediaUrl(""))
         assertFalse(SocialMediaExtractor.isSocialMediaUrl("ftp://youtube.com/watch"))
