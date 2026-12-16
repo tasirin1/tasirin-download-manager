@@ -4520,7 +4520,8 @@ async function fsLoadMore() {
     // menyuruh Load more sesudah semua halaman termuat.
     if (fsSearchInput.value) fsSetSearch(fsSearchInput.value);
   } catch (e) {
-    fsMsg('Failed to load more: ' + e, true);
+    // #2356: error folder lama jangan tampil di folder baru.
+    if (seq === fsLoadSeq) fsMsg('Failed to load more: ' + e, true);
   } finally {
     fsLoadingMore = false;
     if (btn) {

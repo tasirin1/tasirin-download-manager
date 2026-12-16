@@ -1849,7 +1849,7 @@ more.forEach(function (it) { fsAppendRow(fsList, it); });
 fsUpdateLoadMore();
 if (fsSearchInput.value) fsSetSearch(fsSearchInput.value);
 } catch (e) {
-fsMsg('Failed to load more: ' + e, true);
+if (seq === fsLoadSeq) fsMsg('Failed to load more: ' + e, true);
 } finally {
 fsLoadingMore = false;
 if (btn) {
