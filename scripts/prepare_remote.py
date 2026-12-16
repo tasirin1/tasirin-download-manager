@@ -1024,10 +1024,24 @@ def _self_test() -> int:
         if dapat != harap:
             print("GAGAL: %s -> %r (harap %r)" % (nama, dapat, harap))
             gagal += 1
+    kasus_blok = (
+        ("<script>var a=1;</script>", [("", "var a=1;")]),
+        ('<script type="module">import x from "y";</script>',
+         [("module", 'import x from "y";')]),
+        ('<script type="application/json">{"a":1}</script>',
+         [("application/json", '{"a":1}')]),
+        ("<script type='text/javascript'>var b=2;</script>",
+         [("text/javascript", "var b=2;")]),
+    )
+    for html_blok, harap_blok in kasus_blok:
+        if script_blocks(html_blok) != harap_blok:
+            print("GAGAL: script_blocks %r -> %r (harap %r)"
+                  % (html_blok, script_blocks(html_blok), harap_blok))
+            gagal += 1
     total = (len(KASUS_SELF_TEST_I18N) + len(KASUS_SELF_TEST_MASKIR)
              + len(KASUS_SELF_TEST_UPLOAD) + len(KASUS_SELF_TEST_CSS)
              + len(KASUS_SELF_TEST_MINIFY)
-             + len(KASUS_SELF_TEST_CONTENT))
+             + len(KASUS_SELF_TEST_CONTENT) + len(kasus_blok))
     if gagal:
         print("SELF TEST GAGAL: %d dari %d kasus meleset"
               % (gagal, total))
@@ -1074,8 +1088,9 @@ def _hits_content_css(block: str, html: str) -> list:
     return hits
 
 
-def scan_remote() -> list:
-    html = read_utf8(OUT)
+def scan_remote(html=None) -> list:
+    if html is None:
+        html = read_utf8(OUT)
     # Nilai properti content: di dalam blok style ikut dipindai
     # (issue #536): teks itu ter-render sebagai UI (lencana/label).
     # Dibatasi ke content: saja (issue #540): mengekstrak SEMUA
@@ -1289,12 +1304,38 @@ def scan_kotlin() -> list:
                 hits.append(f"extract.js:{word}")
     return hits
 
-def node_check() -> list:
+def script_blocks(html: str) -> list:
+    """(tipe, isi) tiap blok <script> inline (issue #2394).
+
+    Atribut type menentukan cara menilai: tanpa type / JavaScript
+    klasik dinilai sebagai .js, module sebagai .mjs (import/export
+    sah di sana tetapi ditolak node --check atas .js), dan tipe
+    non-JS (application/json, text/plain, ...) bukan kode sehingga
+    dilewati node_check — dulu semua blok dipaksa .js dan bentuk
+    sah itu jadi positif palsu. Blok ber-src eksternal ber-isi
+    kosong tak dinilai (isinya tak ada di berkas ini)."""
+    blocks = []
+    for m in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.S | re.I):
+        attrs, body = m.group(1), m.group(2)
+        tm = re.search(r"""type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""",
+                       attrs, re.I)
+        tipe = ""
+        if tm:
+            tipe = (tm.group(1) or tm.group(2) or tm.group(3) or "").strip().lower()
+        blocks.append((tipe, body))
+    return blocks
+
+
+def node_check(html=None) -> list:
     errors = []
-    html = read_utf8(OUT)
-    scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
-    for i, script in enumerate(scripts):
-        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+    if html is None:
+        html = read_utf8(OUT)
+    scripts = [(tipe, body) for tipe, body in script_blocks(html)
+               if tipe in ("", "text/javascript", "application/javascript",
+                           "module") and body.strip()]
+    for i, (tipe, script) in enumerate(scripts):
+        suffix = ".mjs" if tipe == "module" else ".js"
+        with tempfile.NamedTemporaryFile("w", suffix=suffix, delete=False, encoding="utf-8") as f:
             f.write(script)
             name = f.name
         try:
@@ -1760,7 +1801,18 @@ def main() -> int:
         # #687): glob atas direktori yang tak ada menghasilkan daftar
         # kosong yang terbaca "0 kata terlarang" sehingga gerbang lolos
         # hampa — kelas yang sama dengan OUT hilang (#626), sisi sumber.
-        for scan_dir in (VALUES_DIR, LAYOUT_DIR, MENU_DIR, JAVA_DIR):
+        for scan_dir, pola in ((VALUES_DIR, "*.xml"), (LAYOUT_DIR, "*.xml"),
+                               (MENU_DIR, "*.xml"), (JAVA_DIR, "**/*.kt")):
+            if scan_dir.is_dir() and not any(scan_dir.glob(pola)):
+                # Ada tetapi kosong = pindaian hampa yang sama
+                # (issue #2394): is_dir saja dulu meloloskannya.
+                problems.append(
+                    "direktori sumber pindaian kosong: "
+                    + str(scan_dir.relative_to(ROOT))
+                    + f" — tak ada berkas {pola} yang dinilai; "
+                    "kembalikan isinya atau perbarui jalur pindaian "
+                    "di prepare_remote.py"
+                )
             if not scan_dir.is_dir():
                 problems.append(
                     "direktori sumber pindaian hilang: "
@@ -1787,7 +1839,20 @@ def main() -> int:
         problems.extend(check_upload_call(src_text))
         problems.extend(check_minify_assumptions(src_text))
 
-        if os.environ.get("DM_SKIP_UPLOAD_SMOKE") == "1":
+        if os.environ.get("DM_SKIP_UPLOAD_SMOKE") == "1" and not (
+                os.environ.get("CI") in ("true", "1")
+                and os.environ.get("GITHUB_EVENT_NAME") == "pull_request_target"):
+            # Saklar bocor ke lokal / event lain (issue #2394): dulu
+            # hanya peringatan, sehingga lingkungan lokal yang
+            # mewarisi variabel ini melewati smoke diam-diam.
+            # Satu-satunya pemakai sah adalah job verify
+            # pull_request_target di CI; di luar itu gagal bernama.
+            problems.append(
+                "DM_SKIP_UPLOAD_SMOKE=1 di luar job verify "
+                "pull_request_target — smoke test upload wajib "
+                "berjalan; hapus variabel itu dari lingkungan"
+            )
+        elif os.environ.get("DM_SKIP_UPLOAD_SMOKE") == "1":
             # Saklar resmi (issue #1809): smoke test menjalankan skrip
             # halaman remote.src.html di node (vm.runInNewContext di
             # upload_smoke_test.js) — di job verify atas PR, skrip itu
@@ -1815,14 +1880,37 @@ def main() -> int:
         )
         return 0
 
+    # Mode tulis menjalankan guard yang sama atas hasil minify
+    # SEBELUM menulis (issue #2394): dulu OUT bisa terbit sinkron
+    # tetapi melanggar guard banned/upload/node sampai --check
+    # berikutnya, dan penulisannya tak atomik (putus di tengah =
+    # remote.html setengah). Kini pelanggaran = tak menulis sama
+    # sekali, dan tulisan lewat berkas sementara + os.replace.
     asumsi = check_minify_assumptions(src_text)
+    asumsi.extend(check_upload_call(src_text))
+    remote_hits = scan_remote(minified)
+    if remote_hits:
+        asumsi.append(
+            "remote.html memuat kata Indonesia: "
+            + ", ".join(sorted({w for w, _ in remote_hits})))
+    js_errors = node_check(minified)
+    if js_errors:
+        asumsi.append("node --check gagal: " + " | ".join(js_errors))
     if asumsi:
-        print("ERROR: asumsi minify dilanggar — remote.html TIDAK ditulis:")
+        print("ERROR: guard dilanggar — remote.html TIDAK ditulis:")
         for p_ in asumsi:
             print(" -", p_)
         return 1
     try:
-        OUT.write_text(minified, encoding="utf-8")
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(OUT.parent), prefix=".remote-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(minified)
+            os.replace(tmp_name, OUT)
+        except BaseException:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
     except OSError as exc:
         # Direktori assets hilang/ter-rename di clone lokal (issue
         # #758): vonis bernama + petunjuk, bukan traceback mentah —

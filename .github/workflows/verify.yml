@@ -30,6 +30,11 @@ on:
       - "LICENSE"
       - ".gitignore"
   workflow_dispatch:
+    inputs:
+      base_sha:
+        description: "Base SHA untuk guard CHANGELOG + rentang verifikasi-path (kosong = hanya commit HEAD dinilai)"
+        required: false
+        type: string
 
 # Untuk pull_request_target, github.ref adalah branch base (main) —
 # grup wajib membedakan per PR agar run satu PR tak membatalkan PR lain.
@@ -116,11 +121,26 @@ jobs:
         env:
           # Verifikasi API untuk pengecualian bot (#290) butuh token.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_INPUT: ${{ inputs.base_sha }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            # Dispatch manual tak punya base by-design: mode darurat
-            # eksplisit --tanpa-base-ok (issue #1765), bukan fallback
-            # diam-diam — tanpa flag, guard kini gagal-tertutup.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$BASE_INPUT" ]; then
+            # Issue #2394: dispatch atas ref multi-commit dulu hanya
+            # menilai HEAD. Base eksplisit dari input membuat guard
+            # menilai rentang penuh; bentuknya divalidasi hex dan
+            # keberadaannya di repo sebelum dipakai (input tak
+            # pernah disisipkan mentah ke shell).
+            case "$BASE_INPUT" in
+              *[!0-9a-fA-F]*|"")
+                echo "::error::base_sha bukan SHA hex: $BASE_INPUT"; exit 1 ;;
+            esac
+            git rev-parse --verify --quiet "$BASE_INPUT^{commit}" >/dev/null || {
+              echo "::error::base_sha tak ditemukan di repo: $BASE_INPUT"; exit 1; }
+            python3 scripts/check_changelog.py "$BASE_INPUT" ""
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            # Dispatch manual tanpa base: mode darurat eksplisit
+            # --tanpa-base-ok (issue #1765) — HANYA commit HEAD yang
+            # dinilai; isi input base_sha untuk rentang penuh.
+            echo "::warning::workflow_dispatch tanpa base_sha — guard CHANGELOG hanya menilai commit HEAD (issue #2394)"
             python3 scripts/check_changelog.py --tanpa-base-ok "" ""
           else
             python3 scripts/check_changelog.py "${{ github.event.pull_request.base.sha }}" "${{ github.event.before }}"
@@ -144,6 +164,7 @@ jobs:
         # pull_request_target adalah kepala PR (github.sha di event
         # ini adalah sha base, BUKAN kepala PR).
         env:
+          BASE_INPUT: ${{ inputs.base_sha }}
           # Smoke test upload mengeksekusi skrip halaman PR (issue
           # #1809): lewati HANYA untuk pull_request_target; push dan
           # dispatch (kode tepercaya) membiarkannya berjalan.
@@ -151,6 +172,7 @@ jobs:
         run: |
           BASE="${{ github.event.pull_request.base.sha }}"
           if [ -z "$BASE" ]; then BASE="${{ github.event.before }}"; fi
+          if [ -z "$BASE" ] && [ -n "$BASE_INPUT" ]; then BASE="$BASE_INPUT"; fi
           if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
             export VERIFIKASI_PATH_RENTANG="$BASE...${{ github.event.pull_request.head.sha || github.sha }}"
           fi

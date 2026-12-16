@@ -79,6 +79,17 @@ jobs:
           # Catatan rilis memakai git diff CHANGELOG — history penuh.
           fetch-depth: 0
 
+      - name: Guard konsistensi repo (check_repo.py)
+        # Issue #2394: build dulu tak menjalankan check_repo sama
+        # sekali — push yang verify-nya merah tetap membangun APK
+        # sampai publish menolaknya. Suite yang sama kini jalan di
+        # awal job build (sebelum JDK/SDK/keystore) agar kegagalan
+        # gerbang cepat berhenti dalam hitungan detik. Ini BUKAN
+        # pengganti verify.yml (definisi dari base untuk PR): di
+        # sini skripnya versi checkout yang dinilai, jadi ia hanya
+        # umpan balik dini; gerbang rilis tetap check-run verify.
+        run: python3 scripts/check_repo.py
+
       - name: Siapkan nomor versi (env VER_CODE/VER_NAME)
         # Ekspresi GitHub tak mendukung aritmetika `+` di sini (run gagal
         # startup 0-job) — hitung di shell, teruskan via GITHUB_ENV.
