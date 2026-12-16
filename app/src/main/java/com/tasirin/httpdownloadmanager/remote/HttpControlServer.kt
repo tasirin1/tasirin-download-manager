@@ -4035,7 +4035,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         val dir = File(path)
         if (!dir.isDirectory) return null
-        val entries = runCatching { dir.listFiles() }.getOrNull()
+        var seenEntries = 0
+        val entries = runCatching {
+            dir.listFiles { _, _ -> ++seenEntries <= FS_LISTING_MAX }
+        }.getOrNull()
             ?.sortedWith(
                 // Kelompok folder = isDirectory (bukan !isFile): harus sama
                 // dengan field kind dan predikat kursor keyset, kalau tidak
@@ -4052,6 +4055,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     a.name.compareTo(b.name)
                 }
             ) ?: return null
+        if (seenEntries > FS_LISTING_MAX) {
+            App.logEvent("FS LISTING TRUNCATED: $seenEntries entries over cap $FS_LISTING_MAX (#2351)")
+        }
         if (entries.size <= FS_LISTING_CACHE_MAX) {
             fsFileListingCache = now to FsFileListing(normalized, entries, entries.size)
         } else {
@@ -4468,7 +4474,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                     val iMod = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
                     val iRel = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
+                    var scannedRows = 0
                     while (c.moveToNext()) {
+                        // Plafon full-scan (issue #2351): berhenti
+                        // mematerialkan sesudah FS_LISTING_MAX entri/
+                        // baris terpindai — fallback ini justru jalan
+                        // saat provider bermasalah.
+                        if (found.size + dirs.size >= FS_LISTING_MAX) break
+                        if (++scannedRows > FS_LISTING_MAX * 4) break
                         val relPath = c.getString(iRel) ?: continue
                         if (folder.isNotEmpty() && !relPath.startsWith(folder)) continue
                         val rest = relPath.removePrefix(folder).trim('/')
@@ -4629,7 +4642,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             if (!frame.expanded) {
                 frame.expanded = true
                 if (truncated) continue
-                val children = runCatching { frame.dir.listFiles() }.getOrNull()
+                // Plafon alokasi anak (issue #2351): filter hanya
+                // menerima sisa anggaran entri; kelebihan menandai
+                // truncated seperti plafon hitung di bawah.
+                var seenChildren = 0
+                val childBudget = (FS_STATS_MAX_ENTRIES - itemCount).coerceAtLeast(0)
+                val children = runCatching {
+                    frame.dir.listFiles { _, _ -> ++seenChildren <= childBudget }
+                }.getOrNull()
+                if (children != null && seenChildren > children.size) truncated = true
                 if (children == null) {
                     // listFiles gagal (folder terhapus bersamaan, izin
                     // berubah, I/O error): frame ini selesai dengan
@@ -6713,6 +6734,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         private const val GALLERY_PAGE_SIZE = 100
         private const val FS_LISTING_TTL_MS = 3_000L
         private const val FS_LISTING_CACHE_MAX = 5_000
+        // Plafon entri listing/full-scan (issue #2351): folder raksasa
+        // tak mengalokasi+mengurutkan ratusan ribu entri per request;
+        // total yang dilaporkan ikut terplafon agar paginasi jujur.
+        private const val FS_LISTING_MAX = 50_000
         // Listing file manager di-paginate: maks 1000 entri per request, klien
         // memuat halaman berikutnya lewat tombol "Load more". Folder raksasa
         // tidak lagi membangun JSON semua entri + statistik semua subfolder
