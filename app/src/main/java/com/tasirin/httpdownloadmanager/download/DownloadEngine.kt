@@ -8978,9 +8978,12 @@ internal fun originRefererOf(url: String): String? = runCatching {
     if (u.host.isNullOrEmpty()) return@runCatching null
     val defaultPort = if (u.protocol == "https") 443 else 80
     val portPart = if (u.port >= 0 && u.port != defaultPort) ":${u.port}" else ""
-    // #2347: URL.host membuang kurung siku IPv6 — pasang lagi
-    // agar Referer tak malformed (http://::1/).
-    val hostPart = if (u.host.contains(':')) "[${u.host}]" else u.host
+    // #2347: host IPv6 wajib berkurung siku agar Referer tak
+    // malformed (http://::1/). URL.host di JVM sudah membawa
+    // kurungnya, jadi kupas dulu sebelum memasang — tanpa itu
+    // hasilnya kurung ganda ([[::1]]).
+    val bareHost = u.host.removeSurrounding("[", "]")
+    val hostPart = if (bareHost.contains(':')) "[$bareHost]" else bareHost
     "${u.protocol}://$hostPart$portPart/"
 }.getOrNull()
 
