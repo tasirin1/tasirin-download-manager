@@ -6194,6 +6194,13 @@ class DownloadEngine(appContext: Context) {
             val liveKeys = HashSet<String>()
             cookieManager.cookieStore.cookies.forEach { c ->
                 if (c.hasExpired()) return@forEach
+                // Kunci hidup = SEMUA cookie belum kedaluwarsa di
+                // store, termasuk cookie sesi (issue #2281):
+                // retainAll di bawah dulu hanya memakai kunci
+                // cookie ter-persist sehingga jejak host-only
+                // cookie sesi terbuang tengah sesi dan gerbang
+                // #2137 mati selagi cookie-nya masih hidup.
+                liveKeys.add(cookieOriginKey(c.name, c.domain.orEmpty()))
                 // Cookie sesi tak dipersist (issue #1855): cookie tanpa
                 // maxAge (<= 0) semestinya mati bersama proses — memberi
                 // TTL fallback 7 hari justru menghidupkannya sampai
@@ -6209,7 +6216,6 @@ class DownloadEngine(appContext: Context) {
                 // dicatat agar peta asal tak menumpuk entri cookie
                 // yang sudah kedaluwarsa/dihapus.
                 val originKey = cookieOriginKey(c.name, c.domain.orEmpty())
-                liveKeys.add(originKey)
                 val origin = cookieOrigins[originKey]
                 arr.put(JSONObject().apply {
                     put("name", c.name)
@@ -6239,6 +6245,9 @@ class DownloadEngine(appContext: Context) {
             }
             cookieOrigins.keys.retainAll(liveKeys)
             cookieHostOnly.keys.retainAll(liveKeys)
+            // cookieSetHttps ikut dipangkas (issue #2281): dulu
+            // tak pernah di-retainAll sehingga tumbuh tak terbatas.
+            cookieSetHttps.keys.retainAll(liveKeys)
             // Cookie (termasuk cookie sesi) dienkripsi seperti kredensial
             // item — bukan plaintext di SharedPreferences (issue #204).
             // Blob yang ditulis dicatat kelemahannya (issue #1873):
