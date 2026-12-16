@@ -161,7 +161,18 @@ class FileSaver(context: Context) {
         val dir = partialDir(item)
         val file = File(dir, partialName(fileName, segment))
         if (dir != downloadDir) {
-            StoragePrefs.noteExternalStagingClaim(appContext, file.absolutePath)
+            // Klaim hanya untuk .part yang belum ada (akan kita
+            // buat) atau yang klaimnya sudah tercatat (issue
+            // #2286): menghitung path saja dulu mencatat .part
+            // ASING senama yang sudah ada di folder pengguna
+            // sebagai milik aplikasi, sehingga sapuan/penghapusan
+            // item ikut menghapus berkas asing itu.
+            val alreadyClaimed = StoragePrefs
+                .externalStagingClaimEntries(appContext)
+                .any { stagingClaimKey(it) == file.absolutePath }
+            if (alreadyClaimed || !file.exists()) {
+                StoragePrefs.noteExternalStagingClaim(appContext, file.absolutePath)
+            }
         }
         return file
     }
