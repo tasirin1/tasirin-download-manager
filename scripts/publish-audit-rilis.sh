@@ -381,8 +381,30 @@ echo "$RELEASE" | jq -e --arg name "${EXPECTED_NAME}" '.name == $name' >/dev/nul
 echo "$RELEASE" | jq -e --arg apk "${EXPECTED_APK}" --argjson maxapk "$MAX_APK_BYTES" \
   '[.assets[] | select(.name == $apk)] | length == 1 and .[0].size > 0 and .[0].size <= $maxapk' >/dev/null \
   || gagal_audit "Asset ${EXPECTED_APK} tidak ada, duplikat, kosong, atau melebihi batas"
-echo "$RELEASE" | jq -e '.assets[] | select(.name == "mapping.txt") | .size > 0' >/dev/null \
-  || gagal_audit "mapping.txt tidak ada atau kosong pada release v${VER}"
+echo "$RELEASE" | jq -e '[.assets[] | select(.name == "mapping.txt")] | length == 1 and .[0].size > 0' >/dev/null \
+  || gagal_audit "mapping.txt tidak ada, duplikat, atau kosong pada release v${VER}"
+# Himpunan aset persis (issue #2333): aset lain pada rilis yang
+# sudah ada dulu ikut diterbitkan tanpa dinilai (evil.apk,
+# mapping duplikat lolos). Yang sah hanya APK versi ini +
+# mapping.txt, masing-masing tepat satu.
+echo "$RELEASE" | jq -e --arg apk "${EXPECTED_APK}" \
+  '([.assets[].name] | sort) == ([$apk, "mapping.txt"] | sort)' >/dev/null \
+  || gagal_audit "Himpunan aset release v${VER} bukan persis ${EXPECTED_APK} + mapping.txt"
+# Tag rilis yang sudah ada wajib menunjuk commit run ini
+# (issue #2333): tag lama menunjuk commit lain berarti aset
+# diunggah ke rilis milik kode lain. Rilis segar dilewati —
+# tag draft belum tentu ada sebelum titik terbit.
+if [ "$RILIS_ADA" = "true" ]; then
+  TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.sha' 2>/dev/null || true)
+  TAG_TYPE=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.type' 2>/dev/null || true)
+  if [ "$TAG_TYPE" = "tag" ] && [ -n "$TAG_SHA" ]; then
+    TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha' 2>/dev/null || true)
+  fi
+  HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || true)
+  if [ -z "$TAG_SHA" ] || [ -z "$HEAD_SHA" ] || [ "$TAG_SHA" != "$HEAD_SHA" ]; then
+    gagal_audit "Tag v${VER} menunjuk ${TAG_SHA:-<tak terbaca>}, bukan commit run ini ${HEAD_SHA:-<tak terbaca>}"
+  fi
+fi
 # (issue #2050) Verifikasi hash sebelum terbit: ukuran saja
 # tidak membuktikan isi — aset yang terpotong/tertukar tetapi
 # tetap berukuran > 0 dan <= batas lolos cek ukuran di atas.
