@@ -1208,6 +1208,13 @@ class SettingsActivity : AppCompatActivity() {
             if (rejectNewline && (path.contains('\n') || path.contains('\r'))) {
                 return FolderPathsResult(null, path)
             }
+            // Karakter kontrol (termasuk newline) ditolak di SEMUA
+            // permukaan (issue #2385): path utama dulu menerima
+            // tempelan ber-newline dan menciptakan direktori aneh,
+            // padahal daftar folder menolaknya.
+            if (path.any { it.isISOControl() }) {
+                return FolderPathsResult(null, path)
+            }
             val normalized = runCatching { java.io.File(path).canonicalPath }.getOrNull()
             // #2210: kanonik tak diketahui (canonicalPath melempar —
             // mis. tautan putus di tengah jalan, atau folder yang belum

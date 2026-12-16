@@ -2,7 +2,6 @@ package com.tasirin.httpdownloadmanager.util
 
 import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -124,10 +123,11 @@ class FolderListNewlineTest {
     }
 
     @Test
-    fun `kolom path utama tak memakai rejectNewline`() {
-        // Path utama disimpan sebagai satu string (bukan gabung
-        // newline), jadi penolakan ini sengaja tak berlaku untuknya.
-        val body = functionBody(settingsSource(), "private suspend fun applyStoragePathRaw")
-        assertFalse(body.contains("rejectNewline"))
+    fun `karakter kontrol ditolak semua permukaan termasuk path utama`() {
+        // #2385: penolakan kontrol ada di normalizeFolderPaths
+        // sendiri, jadi path utama ikut tertolak walau tak memakai
+        // rejectNewline.
+        val body = functionBody(settingsSource(), "private fun normalizeFolderPaths")
+        assertTrue(body.contains("isISOControl"))
     }
 }
