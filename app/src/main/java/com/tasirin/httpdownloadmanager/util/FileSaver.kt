@@ -126,10 +126,17 @@ class FileSaver(context: Context) {
         }
         if (create && (!destDir.isDirectory || !destDir.canWrite())) return downloadDir
         val name = FileNames.safe(item.fileName)
+        // Kelengketan warisan memeriksa .part gabungan DAN segmen
+        // (issue #2287): item bersegmen warisan hanya punya
+        // .part.N di internal — cek gabungan saja membuatnya
+        // pindah ke folder tujuan dan progres segmen yatim.
+        fun anyPartialExists(dir: File): Boolean =
+            File(dir, "$name.part").exists() ||
+                item.segments.any { File(dir, "$name.part.${it.index}").exists() }
         val resolved = resolvePartialFolder(
             destFolder = destDir.absolutePath,
-            destUnifiedExists = File(destDir, "$name.part").exists(),
-            internalUnifiedExists = File(downloadDir, "$name.part").exists()
+            destUnifiedExists = anyPartialExists(destDir),
+            internalUnifiedExists = anyPartialExists(downloadDir)
         )
         return resolved?.let { File(it) } ?: downloadDir
     }
