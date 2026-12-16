@@ -352,7 +352,14 @@ if [ "$RILIS_ADA" = "true" ]; then
   # bisa meninggalkannya draft, dan itu diteriaki cek yatim
   # (#870). Penerbitan ulang menunggu audit lolos di bawah.
   # Untuk draft sisa run lama ini no-op.
+  # Judul/catatan disegarkan SAAT kembali ke draft (issue
+  # #2418): audit judul di bawah mendahului titik terbit yang
+  # menyegarkan judul, jadi draft/rilis lama berjudul
+  # menyimpang tak pernah bisa sembuh lewat re-run. Edit ini
+  # tetap draft — tak menerbitkan apa pun sebelum audit.
   gh release edit "v${VER}" --draft \
+    --title "Tasirin Download Manager v${VER} (build ${CODE})" \
+    --notes "$NOTES" \
     || gagal_audit "Kembalikan rilis v${VER} ke draft gagal."
   gh release upload "v${VER}" "$OUT" $MAPPING_ARGS --clobber \
     || gagal_audit "Upload aset ke rilis v${VER} gagal."

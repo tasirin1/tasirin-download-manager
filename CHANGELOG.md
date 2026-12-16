@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(publish): segarkan judul saat kembali ke draft (issue #2418)** -- Judul dan catatan rilis lama disegarkan pada edit kembali-ke-draft sebelum audit, sehingga re-run dapat menyembuhkan draft berjudul menyimpang tanpa menerbitkan apa pun sebelum audit lolos.
 - **fix(ci): label ci/security mencakup permukaan rilis (issue #2417)** -- scripts/publish-audit-rilis.sh, scripts/check_verification_keys.py, dan app/proguard-rules.pro ditambah ke label ci dan security agar PR-nya mendapat pengecualian stale.
 - **fix(ci): dispatch pendamping terpin SHA via tag sementara (issue #2416)** -- Workflow pendamping didispatch lewat tag sementara yang menunjuk persis SHA yang dinilai gerbang, bukan ref_name yang bisa bergerak; saringan suite menerima run dispatch dan tetap menyaring event PR.
 - **fix(ci): auto-merge pin SHA kepala event (issue #2415)** -- Merge dipin ke head.sha event yang check-nya dinilai, kepala bergerak selama penantian membatalkan run, dan concurrency per PR membatalkan run lama.
