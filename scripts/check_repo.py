@@ -675,9 +675,14 @@ def _hook_shell(hook: Path) -> bool:
         tokens = first[2:].split()
         if not tokens:
             return False
-        interp = tokens[0].rsplit("/", 1)[-1]
-        if interp == "env" and len(tokens) > 1:
-            interp = tokens[1].rsplit("/", 1)[-1]
+        interp = tokens[0].rsplit("/", 1)[-1].lower()
+        if interp == "env":
+            # Bentuk env -S bash -e / env VAR=1 bash (issue #2329):
+            # lewati opsi dan penugasan env sampai interpreter-nya.
+            sisa = tokens[1:]
+            while sisa and (sisa[0].startswith("-") or "=" in sisa[0]):
+                sisa = sisa[1:]
+            interp = sisa[0].rsplit("/", 1)[-1].lower() if sisa else ""
         return interp in ("sh", "bash", "dash")
     return "." not in hook.name
 
@@ -701,7 +706,13 @@ def tool_syntax() -> Result:
     berguna sebagai penangkap sintaks bila langkah itu dilewati di CI."""
     started = time.monotonic()
     problems: list[str] = []
-    for rel_py in ("scripts/jacoco_summary.py", "scripts/check_changelog.py"):
+    # Semua skrip Python gerbang dikompilasi (issue #2329): yang
+    # hanya jalan di jalur khusus (mis. --uji-mutasi) dulu tak
+    # pernah disentuh gerbang mana pun.
+    for rel_py in sorted(
+            str(p.relative_to(ROOT))
+            for p in list((ROOT / "scripts").glob("*.py"))
+            + list((ROOT / "tools").glob("*.py"))):
         try:
             compile((ROOT / rel_py).read_text(encoding="utf-8"), rel_py, "exec")
         except (OSError, UnicodeDecodeError, SyntaxError) as exc:
@@ -757,12 +768,20 @@ def tool_syntax() -> Result:
         for yf in yaml_files:
             rel = str(yf.relative_to(ROOT))
             try:
-                _yaml.safe_load(yf.read_text(encoding="utf-8"))
+                data_yaml = _yaml.safe_load(yf.read_text(encoding="utf-8"))
+                # Isi wajib (issue #2329): berkas kosong 0 byte
+                # ter-parse sebagai None dan dulu lolos.
+                if not isinstance(data_yaml, dict) or not data_yaml:
+                    problems.append(f"{rel}: YAML kosong/bukan mapping")
+                elif yf.parent.name == "workflows" and not (
+                        isinstance(data_yaml.get("jobs"), dict)
+                        and data_yaml["jobs"]):
+                    problems.append(f"{rel}: workflow tanpa jobs")
             except _yaml.YAMLError as exc:
                 problems.append(f"{rel}: YAML tak ter-parse: {exc}")
     except ImportError:
         problems.append("modul yaml tak tersedia untuk validasi YAML .github")
-    detail = ("jacoco_summary.py + check_changelog.py + pasang-hook.sh + hook .githooks + YAML .github valid."
+    detail = ("skrip Python scripts/+tools/ + pasang-hook.sh + hook .githooks + YAML .github valid."
               if not problems else "; ".join(problems))
     return Result("sintaks perkakas", not problems,
                   time.monotonic() - started, detail)
