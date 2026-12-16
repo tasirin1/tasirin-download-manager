@@ -593,49 +593,88 @@ def hapus_kt(diff):
 
 
 def kupas_kotlin(isi):
+    """Buang komentar + isi string/char/raw, sisakan kode.
+
+    Sadar template (issue #2410): string bisa bersarang di dalam
+    ekspresi ${...} — pemindai lama menutup string luar pada
+    kutip string dalam sehingga kurung di dalamnya (mis.
+    "${"}"}") salah hitung dan cek_kurung memvonis palsu.
+    Ekspresi template adalah kode: kurungnya disalin berpasangan
+    (${ sebagai { dan penutupnya }), isi string di dalamnya
+    tetap dibuang. Literal char dibuang utuh ('{' bukan kurung).
+    """
     keluar = []
     i, n = 0, len(isi)
+    konteks = []  # (mode, tpl) yang dipulihkan sesudah template/string
+    mode = "kode"  # 'kode' | 'string' | 'raw'
+    tpl = 0
     while i < n:
         dua = isi[i:i + 2]
         tiga = isi[i:i + 3]
-        if tiga == '"""':
-            i += 3
-            while i < n and isi[i:i + 3] != '"""':
-                i += 1
-            i += 3
-        elif dua == '//':
-            while i < n and isi[i] != '\n':
-                i += 1
-        elif dua == '/*':
-            # Komentar blok Kotlin bisa BERSARANG (issue #482): berhenti
-            # di */ yang menyeimbangkan /* terluar, bukan */ pertama.
-            i += 2
-            kedalaman = 1
-            while i < n and kedalaman:
-                if isi[i:i + 2] == '/*':
-                    kedalaman += 1
-                    i += 2
-                elif isi[i:i + 2] == '*/':
-                    kedalaman -= 1
-                    i += 2
-                else:
+        if mode == "kode":
+            if dua == "//":
+                while i < n and isi[i] != "\n":
                     i += 1
-        elif isi[i] in ('"', "'"):
-            kutip = isi[i]
-            i += 1
-            while i < n:
-                if isi[i] == '\\':
-                    i += 2
-                    continue
-                if isi[i] == kutip:
-                    i += 1
-                    break
-                if kutip == '"' and isi[i] == '\n':
-                    break
+            elif dua == "/*":
+                i += 2
+                kedalaman = 1
+                while i < n and kedalaman:
+                    if isi[i:i + 2] == "/*":
+                        kedalaman += 1
+                        i += 2
+                    elif isi[i:i + 2] == "*/":
+                        kedalaman -= 1
+                        i += 2
+                    else:
+                        i += 1
+            elif tiga == '"""':
+                konteks.append((mode, tpl))
+                mode = "raw"
+                i += 3
+            elif isi[i] == '"':
+                konteks.append((mode, tpl))
+                mode = "string"
                 i += 1
-        else:
-            keluar.append(isi[i])
-            i += 1
+            elif isi[i] == "'":
+                i += 1
+                while i < n:
+                    if isi[i] == "\\":
+                        i += 2
+                        continue
+                    if isi[i] == "'" or isi[i] == "\n":
+                        i += 1
+                        break
+                    i += 1
+            elif isi[i] == "{" and tpl > 0:
+                tpl += 1
+                keluar.append("{")
+                i += 1
+            elif isi[i] == "}" and tpl > 0:
+                tpl -= 1
+                keluar.append("}")
+                i += 1
+                if tpl == 0 and konteks:
+                    mode, tpl = konteks.pop()
+            else:
+                keluar.append(isi[i])
+                i += 1
+        else:  # string / raw: isi dibuang, template = kode
+            if mode == "raw" and tiga == '"""':
+                i += 3
+                mode, tpl = konteks.pop() if konteks else ("kode", 0)
+            elif mode == "string" and isi[i] == "\\":
+                i += 2
+            elif mode == "string" and (isi[i] == '"' or isi[i] == "\n"):
+                i += 1
+                mode, tpl = konteks.pop() if konteks else ("kode", 0)
+            elif dua == "${":
+                konteks.append((mode, tpl))
+                mode = "kode"
+                tpl = 1
+                keluar.append("{")
+                i += 2
+            else:
+                i += 1
     return "".join(keluar)
 
 
