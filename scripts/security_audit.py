@@ -10186,6 +10186,254 @@ def _dalam_string_kutip_tunggal_js(baris: str, posisi: int) -> bool:
     return bingkai[-1][0] == "tunggal"
 
 
+# --- Lintasan unsafe_blank_window (issue #2316) ---
+# Pola regex aturan hanya kenal ejaan persis `window.open(` dengan
+# rentang argumen <=2000 dan substring noopener: penerima tetangga
+# (globalThis/self/bare open), bracket, spasi/komentar di tengah,
+# escape unicode pada pengenal, dan padding >2000 lolos; sebaliknya
+# 'xnoopenerx'/'noopener=false' terbaca aman dan fitur template/
+# gabungan literal yang sah tertuduh. Lintasan ini mengurai
+# panggilan sungguhan: penerima + ejaan tetangga dikenali, argumen
+# diurai sadar string/template/komentar/kurung tanpa cap panjang,
+# dan argumen fitur dinilai per token eksak.
+_SPASI_KOMENTAR_JS = r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))*"
+
+
+def _pola_ident_js(nama: str) -> str:
+    """Pola pengenal JS [nama] yang mengakui escape \\uXXXX/\\u{...}
+    pada tiap hurufnya (pengenal sah JS boleh memuat escape)."""
+    bagian = []
+    for huruf in nama:
+        kode = ord(huruf)
+        bagian.append(
+            rf"(?:{re.escape(huruf)}|\\u{kode:04x}|\\u{kode:04X}"
+            rf"|\\u\{{0*{kode:x}\}}|\\u\{{0*{kode:X}\}})"
+        )
+    return "".join(bagian)
+
+
+def _lewati_spasi_komentar_js(teks: str, i: int) -> int:
+    n = len(teks)
+    while i < n:
+        if teks[i].isspace():
+            i += 1
+        elif teks.startswith("/*", i):
+            j = teks.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        elif teks.startswith("//", i):
+            j = teks.find("\n", i)
+            i = n if j < 0 else j
+        else:
+            break
+    return i
+
+
+def _akhir_literal_js(teks: str, i: int) -> int:
+    """Offset sesudah literal string/template yang mulai di [i]."""
+    kutip = teks[i]
+    n = len(teks)
+    i += 1
+    while i < n:
+        char = teks[i]
+        if char == "\\":
+            i += 2
+            continue
+        if kutip == "`" and teks.startswith("${", i):
+            i = _akhir_kurung_js(teks, i + 1)
+            continue
+        if char == kutip:
+            return i + 1
+        if char == "\n" and kutip != "`":
+            return i
+        i += 1
+    return i
+
+
+def _akhir_kurung_js(teks: str, i: int) -> int:
+    """Offset sesudah kurung tutup penyeimbang kurung buka di [i]
+    (sadar string/template/komentar); len(teks) bila tak tertutup."""
+    pasangan = {"(": ")", "[": "]", "{": "}"}
+    tumpuk = [pasangan[teks[i]]]
+    n = len(teks)
+    i += 1
+    while i < n and tumpuk:
+        if teks.startswith("/*", i) or teks.startswith("//", i):
+            i = _lewati_spasi_komentar_js(teks, i)
+            continue
+        char = teks[i]
+        if char in "\"'`":
+            i = _akhir_literal_js(teks, i)
+            continue
+        if char in pasangan:
+            tumpuk.append(pasangan[char])
+        elif char == tumpuk[-1]:
+            tumpuk.pop()
+        i += 1
+    return i
+
+
+def _urai_argumen_js(teks: str, i: int) -> tuple[list[str], int]:
+    """Argumen panggilan yang '(' -nya tepat sebelum [i]: daftar
+    teks argumen tingkat-atas + offset sesudah ')' penutup."""
+    argumen: list[str] = []
+    awal = i
+    n = len(teks)
+    while i < n:
+        if teks.startswith("/*", i) or teks.startswith("//", i):
+            i = _lewati_spasi_komentar_js(teks, i)
+            continue
+        char = teks[i]
+        if char in "\"'`":
+            i = _akhir_literal_js(teks, i)
+            continue
+        if char in "([{":
+            i = _akhir_kurung_js(teks, i)
+            continue
+        if char == ",":
+            argumen.append(teks[awal:i])
+            i += 1
+            awal = i
+            continue
+        if char == ")":
+            argumen.append(teks[awal:i])
+            return argumen, i + 1
+        i += 1
+    argumen.append(teks[awal:i])
+    return argumen, i
+
+
+def _nilai_literal_js(arg: str) -> str | None:
+    """Nilai string [arg] bila ia literal/gabungan literal `+`
+    (termasuk template tanpa interpolasi dan kurung pembungkus);
+    None bila ada bagian non-literal."""
+    arg = arg.strip()
+    while arg.startswith("(") and _akhir_kurung_js(arg, 0) == len(arg):
+        arg = arg[1:-1].strip()
+    bagian: list[str] = []
+    i = 0
+    n = len(arg)
+    while True:
+        i = _lewati_spasi_komentar_js(arg, i)
+        if i >= n or arg[i] not in "\"'`":
+            return None
+        akhir = _akhir_literal_js(arg, i)
+        isi = arg[i + 1:akhir - 1] if akhir > i + 1 else ""
+        if arg[i] == "`" and "${" in isi:
+            return None
+        isi = re.sub(r"\\u\{([0-9a-fA-F]+)\}",
+                     lambda m: chr(int(m.group(1), 16)), isi)
+        isi = re.sub(r"\\u([0-9a-fA-F]{4})",
+                     lambda m: chr(int(m.group(1), 16)), isi)
+        isi = re.sub(r"\\x([0-9a-fA-F]{2})",
+                     lambda m: chr(int(m.group(1), 16)), isi)
+        isi = re.sub(r"\\(.)", r"\1", isi, flags=re.S)
+        bagian.append(isi)
+        i = _lewati_spasi_komentar_js(arg, akhir)
+        if i >= n:
+            return "".join(bagian)
+        if arg[i] != "+":
+            return None
+        i += 1
+
+
+def _fitur_noopener_aman(arg: str) -> bool:
+    """Argumen fitur window.open aman hanya bila token eksak
+    noopener/noreferrer hadir bernilai bukan false/no/0/off —
+    substring ('xnoopenerx') dan 'noopener=false' tak mengisolasi
+    opener di browser. Fitur non-literal tak terbukti aman."""
+    nilai = _nilai_literal_js(arg)
+    if nilai is None:
+        return False
+    for token in re.split(r"[,\s]+", nilai.strip()):
+        nama, _, isi = token.partition("=")
+        if nama.lower() in ("noopener", "noreferrer") and \
+                isi.lower() not in ("false", "no", "0", "off"):
+            return True
+    return False
+
+
+_PENERIMA_OPEN_JS = ("window", "globalThis", "self", "top", "parent", "frames")
+
+
+def _panggilan_window_open(teks: str) -> list[tuple[int, bool]]:
+    """Semua panggilan window.open (termasuk ejaan/penerima
+    tetangga + alias satu lompatan) sebagai (offset awal, aman)."""
+    penerima = "|".join(_pola_ident_js(n) for n in _PENERIMA_OPEN_JS)
+    buka = _pola_ident_js("open")
+    s = _SPASI_KOMENTAR_JS
+    pola_panggilan = re.compile(
+        rf"(?<![\w$.])(?:(?P<penerima>{penerima}){s}(?:\?\.|\.){s}{buka}"
+        rf"|(?P<penerima2>{penerima}){s}\[(?P<kunci>[^\]]*)\]"
+        rf"|(?P<telanjang>{buka}))(?![\w$]){s}(?:\?\.)?{s}\(",
+        re.S,
+    )
+    # Alias satu lompatan: const w = window; w.open(...) dan
+    # const o = window.open; o(...).
+    alias_penerima = set()
+    for cocok in re.finditer(
+            rf"(?<![\w$.])([A-Za-z_$][\w$]*){s}=(?![=>]){s}"
+            rf"(?:{penerima})(?![\w$]){s}(?:;|,|\)|\n|$)", teks, re.S):
+        alias_penerima.add(cocok.group(1))
+    alias_fungsi = set()
+    for cocok in re.finditer(
+            rf"(?<![\w$.])([A-Za-z_$][\w$]*){s}=(?![=>]){s}"
+            rf"(?:{penerima}){s}(?:\.|\?\.){s}{buka}(?![\w$])", teks, re.S):
+        alias_fungsi.add(cocok.group(1))
+    hasil: list[tuple[int, bool]] = []
+    awal_terlihat: set[int] = set()
+
+    def catat(awal: int, sesudah_kurung: int) -> None:
+        if awal in awal_terlihat:
+            return
+        awal_terlihat.add(awal)
+        argumen, _ = _urai_argumen_js(teks, sesudah_kurung)
+        aman = len(argumen) >= 3 and _fitur_noopener_aman(argumen[2])
+        hasil.append((awal, aman))
+
+    for cocok in pola_panggilan.finditer(teks):
+        if cocok.group("kunci") is not None and \
+                _nilai_literal_js(cocok.group("kunci")) != "open":
+            continue
+        if cocok.group("telanjang") is not None:
+            # Deklarasi `function open(` bukan panggilan.
+            sebelum = teks[max(0, cocok.start() - 20):cocok.start()]
+            if re.search(r"\bfunction\s*\*?\s*$", sebelum):
+                continue
+            # Definisi metode kelas/objek `open(m, u) { ... }`
+            # (mis. FakeXHR.open di smoke test) bukan panggilan
+            # window.open: awalan baris hanya indentasi/modifier
+            # dan sesudah kurung argumen langsung badan `{`.
+            awal_baris = teks.rfind("\n", 0, cocok.start()) + 1
+            awalan = teks[awal_baris:cocok.start()]
+            if re.fullmatch(
+                    r"(?:\s*|.*[{,]\s*)(?:(?:async|static|get|set)\s+)*\*?\s*",
+                    awalan):
+                _, sesudah = _urai_argumen_js(teks, cocok.end())
+                j = _lewati_spasi_komentar_js(teks, sesudah)
+                if j < len(teks) and teks[j] == "{":
+                    continue
+        catat(cocok.start(), cocok.end())
+    for nama in alias_penerima:
+        pola = re.compile(
+            rf"(?<![\w$.]){re.escape(nama)}(?![\w$]){s}(?:\?\.|\.){s}"
+            rf"{buka}(?![\w$]){s}(?:\?\.)?{s}\(", re.S)
+        for cocok in pola.finditer(teks):
+            catat(cocok.start(), cocok.end())
+        pola_kurung = re.compile(
+            rf"(?<![\w$.]){re.escape(nama)}(?![\w$]){s}\[([^\]]*)\]"
+            rf"{s}(?:\?\.)?{s}\(", re.S)
+        for cocok in pola_kurung.finditer(teks):
+            if _nilai_literal_js(cocok.group(1)) == "open":
+                catat(cocok.start(), cocok.end())
+    for nama in alias_fungsi:
+        pola = re.compile(
+            rf"(?<![\w$.]){re.escape(nama)}(?![\w$]){s}(?:\?\.)?{s}\(",
+            re.S)
+        for cocok in pola.finditer(teks):
+            catat(cocok.start(), cocok.end())
+    return hasil
+
+
 def scan_text(
     relative_path: Path,
     lines: list[str],
@@ -10225,6 +10473,19 @@ def scan_text(
     else:
         teks_terblanko = blank_literals(teks_utuh, language)
     baris_terblanko = teks_terblanko.split("\n") if lines else []
+    # Panggilan window.open terurai (issue #2316): awal panggilan
+    # yang terbukti aman menekan FP regex (fitur template/gabungan),
+    # yang tak aman ditambah lintasan sesudah loop utama.
+    panggilan_open = (
+        _panggilan_window_open(teks_utuh)
+        if language in ("javascript", "html") else []
+    )
+    open_aman = {awal for awal, aman in panggilan_open if aman}
+    offset_baris = []
+    _pos = 0
+    for _baris in lines:
+        offset_baris.append(_pos)
+        _pos += len(_baris) + 1
 
     for index, line in enumerate(lines):
         previous = lines[index - 1] if index else None
@@ -10236,6 +10497,9 @@ def scan_text(
         for rule, pattern in compiled:
             match = pattern.search(line)
             if not match:
+                continue
+            if rule.rule_id == "unsafe_blank_window" and \
+                    offset_baris[index] + match.start() in open_aman:
                 continue
             # Interpolasi konstanta di sink SQL (issue #2120):
             # `r.query(uri, null, "${MediaStore.MediaColumns.X}
@@ -10459,6 +10723,9 @@ def scan_text(
         )
         for match in long_pattern.finditer(full):
             start_index = full.count("\n", 0, match.start())
+            if rule.rule_id == "unsafe_blank_window" and \
+                    match.start() in open_aman:
+                continue
             line = lines[start_index]
             previous = lines[start_index - 1] if start_index else None
             line_start = full.rfind("\n", 0, match.start()) + 1
@@ -10677,6 +10944,25 @@ def scan_text(
                     relative_path, relative_posix, lines, teks_utuh,
                     rule_shell_pb, seen, findings, awal_set,
                 )
+    # Lintasan unsafe_blank_window (issue #2316): panggilan tak
+    # aman yang regex tak jangkau (penerima/ejaan tetangga, padding
+    # >2000, token fitur semu) ditambah di sini; awal di dalam
+    # string/komentar dilepas lewat teks_terblanko.
+    rule_open = next(
+        (rule for rule, _pattern in compiled
+         if rule.rule_id == "unsafe_blank_window"),
+        None,
+    )
+    if rule_open is not None:
+        for awal_open, aman_open in panggilan_open:
+            if aman_open:
+                continue
+            if teks_terblanko[awal_open] == " " and teks_utuh[awal_open] != " ":
+                continue
+            _tambah_temuan_di_offset(
+                relative_path, relative_posix, lines, teks_utuh,
+                rule_open, seen, findings, awal_open,
+            )
     # Lintasan khusus literal terbelah (issue #2073, residu
     # #2049): pola regex aturan di atas hanya menilai satu baris
     # dan satu literal lanjutan, sehingga belahan terbungkus,
@@ -12377,6 +12663,27 @@ def run_self_test() -> int:
             "window.open(url, 'noopener');",
             "window.open(url, '_blank', 'noreferrer');",
             "window.open(`https://x.co/a`, '_blank', 'noopener');",
+        ],
+        Path("sample_blank_2316.js"): [
+            # Penerima/ejaan tetangga (issue #2316): baris 1-11
+            # WAJIB menembak; baris 12-14 (fitur template/gabungan/
+            # token eksak) + 15-16 definisi metode wajib bersih.
+            "window['open'](u, '_blank');",
+            "globalThis.open(u, '_blank');",
+            "self.open(u, '_blank');",
+            "open(u, '_blank');",
+            "window . open(u, '_blank');",
+            "window/*c*/.open(u, '_blank');",
+            r"window.op\u0065n(u, '_blank');",
+            "window.open(u, '_blank', 'xnoopenerx');",
+            "window.open(u, '_blank', 'noopener=false');",
+            "const w = window; w.open(u, '_blank');",
+            "window?.open(u, '_blank');",
+            "window.open(u, '_blank', `noopener`);",
+            "window.open(u, '_blank', 'noop' + 'ener');",
+            "globalThis.open(u, '_blank', 'width=800,noopener=yes');",
+            "class X { open(m, u) { this.u = u; } }",
+            "const o = { open(m, u) { return u; } };",
         ],
         Path("sample.txt"): [
             f"GITHUB_TOKEN={github_token}",
@@ -14942,6 +15249,11 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "unsafe_blank_window" and item["path"] == "sample_blank_arg.js"
     } == {1, 2}
+    blank_2316_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "unsafe_blank_window" and item["path"] == "sample_blank_2316.js"
+    } == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
     trust_all_hit = {
         int(item["line"])
         for item in findings
@@ -15687,9 +15999,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_2277.kt"
     } == {1}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not secret_2259_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit or not xss_2270_hit or not xss_2271_hit or not trust_2272_hit or not shell_2273_hit or not supp_2274_hit or not skipped_2275_hit or not excerpt_2276_hit or not sql_2277_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not blank_2316_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not secret_2259_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit or not xss_2270_hit or not xss_2271_hit or not trust_2272_hit or not shell_2273_hit or not supp_2274_hit or not skipped_2275_hit or not excerpt_2276_hit or not sql_2277_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, secret_2259_hit={secret_2259_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}, xss_2270_hit={xss_2270_hit}, xss_2271_hit={xss_2271_hit}, trust_2272_hit={trust_2272_hit}, shell_2273_hit={shell_2273_hit}, supp_2274_hit={supp_2274_hit}, skipped_2275_hit={skipped_2275_hit}, excerpt_2276_hit={excerpt_2276_hit}, sql_2277_hit={sql_2277_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, blank_2316_hit={blank_2316_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, secret_2259_hit={secret_2259_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}, xss_2270_hit={xss_2270_hit}, xss_2271_hit={xss_2271_hit}, trust_2272_hit={trust_2272_hit}, shell_2273_hit={shell_2273_hit}, supp_2274_hit={supp_2274_hit}, skipped_2275_hit={skipped_2275_hit}, excerpt_2276_hit={excerpt_2276_hit}, sql_2277_hit={sql_2277_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
