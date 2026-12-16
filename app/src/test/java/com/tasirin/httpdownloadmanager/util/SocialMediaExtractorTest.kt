@@ -1865,6 +1865,21 @@ class SocialMediaExtractorTest {
             false, "example.com", "cdn.example.com", "/", "/"))
         assertFalse(SocialMediaExtractor.isExtractJarEntryVisible(
             false, "example.com", "evil.com", "/", "/"))
+        // Domain sempit tak diperlebar ke sibling/parent (issue #2268).
+        assertFalse(SocialMediaExtractor.isExtractJarEntryVisible(
+            false, "sub.example.com", "other.example.com", "/", "/"))
+        assertFalse(SocialMediaExtractor.isExtractJarEntryVisible(
+            false, "sub.example.com", "example.com", "/", "/"))
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisible(
+            false, "sub.example.com", "x.sub.example.com", "/", "/"))
+        assertEquals(
+            "b=2",
+            SocialMediaExtractor.scopedResultCookies(
+                "www.example.com", "https://other.example.com/v",
+                "a=1; b=2", emptySet(),
+                mapOf("a" to "www.example.com", "b" to "example.com")
+            )
+        )
         // Path: cocok sama / di bawahnya, bukan prefiks mentah.
         assertTrue(SocialMediaExtractor.isExtractJarEntryVisible(
             true, "login.example.com", "login.example.com", "/admin", "/admin"))

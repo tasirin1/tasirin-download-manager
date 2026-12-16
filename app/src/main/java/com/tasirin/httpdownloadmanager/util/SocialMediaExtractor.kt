@@ -451,20 +451,37 @@ object SocialMediaExtractor {
      *  mengikuti domain teregistrasi. Tanpa [hostOnlyNames] (pemanggil
      *  lama / cookie yang tak tercatat) perilaku lama dipertahankan.
      *  Murni. */
+    /** Domain-match RFC 6265: [targetHost] sama dengan atribut
+     *  Domain [domain] atau subdomainnya. Domain sempit
+     *  (sub.example.com) TIDAK terlihat dari sibling/parent
+     *  (issue #2268) — kesetaraan domain teregistrasi terlalu lebar.
+     *  Murni. */
+    internal fun cookieDomainMatches(domain: String, targetHost: String): Boolean {
+        val d = domain.trim().lowercase(Locale.ROOT).trim('.')
+        val target = targetHost.trim().lowercase(Locale.ROOT).trimEnd('.')
+        if (d.isEmpty() || target.isEmpty()) return false
+        return target == d || target.endsWith(".$d")
+    }
+
     internal fun scopedResultCookies(
         pageHost: String,
         resultUrl: String,
         cookies: String,
-        hostOnlyNames: Set<String> = emptySet()
+        hostOnlyNames: Set<String> = emptySet(),
+        cookieDomains: Map<String, String> = emptyMap()
     ): String {
         if (cookies.isEmpty()) return ""
         val resultHost = runCatching { URL(resultUrl).host }.getOrNull().orEmpty()
         if (!cookieJarVisible(pageHost, resultHost)) return ""
-        if (hostOnlyNames.isEmpty()) return cookies
         val page = pageHost.trim().lowercase(Locale.ROOT).trimEnd('.')
         val target = resultHost.trim().lowercase(Locale.ROOT).trimEnd('.')
         if (page == target) return cookies
-        return stripNamedCookiePairs(cookies, hostOnlyNames)
+        // Host hasil berbeda: copot host-only DAN cookie ber-Domain
+        // sempit yang tak domain-match host hasil (issue #2268).
+        val strip = hostOnlyNames + cookieDomains
+            .filterValues { !cookieDomainMatches(it, target) }.keys
+        if (strip.isEmpty()) return cookies
+        return stripNamedCookiePairs(cookies, strip)
     }
 
     /** Layanan AWS yang akhirannya multi-penyewa (#1961): tiap tenant
@@ -1606,10 +1623,11 @@ object SocialMediaExtractor {
         val embedHtml = embedResult?.body
         val igCookies = embedResult?.cookies.orEmpty()
         val igHostOnly = embedResult?.hostOnlyNames.orEmpty()
+        val igDomains = embedResult?.cookieDomains.orEmpty()
         if (embedHtml != null && embedHtml.length > 1000) {
             val media = extractContextJson(embedHtml)
             if (media != null) {
-                val all = extractAllFromMedia(media, shortcode, igCookies, igHostOnly)
+                val all = extractAllFromMedia(media, shortcode, igCookies, igHostOnly, igDomains)
                 if (all.isNotEmpty()) {
                     options.addAll(all)
                 }
@@ -1627,6 +1645,7 @@ object SocialMediaExtractor {
             }
             val pageCookies = httpResult?.cookies.orEmpty()
             val pageHostOnly = httpResult?.hostOnlyNames.orEmpty()
+            val pageDomains = httpResult?.cookieDomains.orEmpty()
             val pageHtml = httpResult?.body
             if (pageHtml != null && pageHtml.length > 1000) {
                 // Konteks post pada halaman utama (bila ter-parse) menjadi
@@ -1638,12 +1657,12 @@ object SocialMediaExtractor {
                 val displayUrls = extractAllDisplayUrlsFromPage(pageHtml, contextIds)
                 displayUrls.forEachIndexed { idx, imgUrl ->
                     options.add(Result(imgUrl, "Instagram_${shortcode}_${idx+1}.jpg",
-                        "Instagram $shortcode", "Photo ${idx+1}", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", imgUrl, pageCookies, pageHostOnly)))
+                        "Instagram $shortcode", "Photo ${idx+1}", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", imgUrl, pageCookies, pageHostOnly, pageDomains)))
                 }
                 val videoUrl = extractVideoFromPage(pageHtml)
                 if (videoUrl != null && isExtractRedirectAllowed(videoUrl)) {
                     val videoResult = Result(videoUrl, "Instagram_${shortcode}.mp4",
-                        "Instagram $shortcode", "Video", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", videoUrl, pageCookies, pageHostOnly))
+                        "Instagram $shortcode", "Video", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", videoUrl, pageCookies, pageHostOnly, pageDomains))
                     // Video disisipkan di depan HANYA bila tak ada
                     // img_index (issue #1180): img_index menomori item
                     // carousel, dan sisipan di indeks 0 menggeser nomor
@@ -1879,7 +1898,8 @@ object SocialMediaExtractor {
         media: JSONObject,
         shortcode: String,
         cookies: String,
-        hostOnlyNames: Set<String> = emptySet()
+        hostOnlyNames: Set<String> = emptySet(),
+        cookieDomains: Map<String, String> = emptyMap()
     ): List<Result> {
         val results = mutableListOf<Result>()
         // Cek carousel dulu
@@ -1894,12 +1914,12 @@ object SocialMediaExtractor {
                         // Berindeks seperti node foto di loop yang sama:
                         // carousel berisi >=2 video sebelumnya menghasilkan
                         // nama + label yang persis sama (issue #432).
-                        results.add(Result(cv, "Instagram_${shortcode}_${i+1}.mp4", "Instagram $shortcode", "Video ${i+1}", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", cv, cookies, hostOnlyNames)))
+                        results.add(Result(cv, "Instagram_${shortcode}_${i+1}.mp4", "Instagram $shortcode", "Video ${i+1}", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", cv, cookies, hostOnlyNames, cookieDomains)))
                     }
                 } else {
                     val img = node.optString("display_url", "")
                     if (isExtractRedirectAllowed(img)) {
-                        results.add(Result(img, "Instagram_${shortcode}_${i+1}.jpg", "Instagram $shortcode", "Photo ${i+1}", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", img, cookies, hostOnlyNames)))
+                        results.add(Result(img, "Instagram_${shortcode}_${i+1}.jpg", "Instagram $shortcode", "Photo ${i+1}", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", img, cookies, hostOnlyNames, cookieDomains)))
                     }
                 }
             }
@@ -1908,11 +1928,11 @@ object SocialMediaExtractor {
             // Single video atau foto
             val videoUrl = media.optString("video_url", "")
             if (isExtractRedirectAllowed(videoUrl)) {
-                results.add(Result(videoUrl, "Instagram_${shortcode}.mp4", "Instagram $shortcode", "Video", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", videoUrl, cookies, hostOnlyNames)))
+                results.add(Result(videoUrl, "Instagram_${shortcode}.mp4", "Instagram $shortcode", "Video", MIME_MP4, cookies = scopedResultCookies("www.instagram.com", videoUrl, cookies, hostOnlyNames, cookieDomains)))
             }
             val displayUrl = media.optString("display_url", "")
             if (isExtractRedirectAllowed(displayUrl) && results.isEmpty()) {
-                results.add(Result(displayUrl, "Instagram_${shortcode}.jpg", "Instagram $shortcode", "Photo", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", displayUrl, cookies, hostOnlyNames)))
+                results.add(Result(displayUrl, "Instagram_${shortcode}.jpg", "Instagram $shortcode", "Photo", "image/jpeg", cookies = scopedResultCookies("www.instagram.com", displayUrl, cookies, hostOnlyNames, cookieDomains)))
             }
         }
         return results
@@ -2017,6 +2037,7 @@ object SocialMediaExtractor {
         val pageHtml = httpResult.body
         val ytCookies = httpResult.cookies
         val ytHostOnly = httpResult.hostOnlyNames
+        val ytDomains = httpResult.cookieDomains
         val playerJsonText = playerJson ?: return emptyList()
 
         try {
@@ -2047,7 +2068,7 @@ object SocialMediaExtractor {
                     val quality = fmt.optString("qualityLabel", "Unknown")
                     val mimeType = fmt.optString("mimeType", MIME_MP4)
                     val ext = if (mimeType.contains("webm")) "webm" else "mp4"
-                    options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies, ytHostOnly)))
+                    options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies, ytHostOnly, ytDomains)))
                 }
             }
             // Entri adaptiveFormats dinilai terpisah (issue #537):
@@ -2074,11 +2095,11 @@ object SocialMediaExtractor {
                         options.add(
                             Result(
                                 videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType,
-                                cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies, ytHostOnly), videoUrl = videoUrl, audioUrl = audioAd
+                                cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies, ytHostOnly, ytDomains), videoUrl = videoUrl, audioUrl = audioAd
                             )
                         )
                     } else if (!isAudioOnlyMime(mimeType)) {
-                        options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies, ytHostOnly)))
+                        options.add(Result(videoUrl, youtubeFileName(safeName, quality, ext), title, quality, mimeType, cookies = scopedResultCookies("www.youtube.com", videoUrl, ytCookies, ytHostOnly, ytDomains)))
                     }
                 }
             }
@@ -2197,7 +2218,8 @@ object SocialMediaExtractor {
         val title: String,
         val cookies: String,
         // Nama cookie host-only di dalam [cookies] (issue #2239).
-        val hostOnlyNames: Set<String> = emptySet()
+        val hostOnlyNames: Set<String> = emptySet(),
+        val cookieDomains: Map<String, String> = emptyMap()
     )
 
     /** Hasil fetch VISIONOS lengkap: player terparse (null bila strategi
@@ -2262,7 +2284,7 @@ object SocialMediaExtractor {
             }
             val title = obj.optJSONObject("videoDetails")?.optString("title")
                 ?: "YouTube_$videoId"
-            VisionosPlayer(obj.optJSONObject("streamingData"), title, page.cookies, page.hostOnlyNames)
+            VisionosPlayer(obj.optJSONObject("streamingData"), title, page.cookies, page.hostOnlyNames, page.cookieDomains)
         }.getOrNull()
         return VisionosFetch(player, page)
     }
@@ -2306,7 +2328,7 @@ object SocialMediaExtractor {
                     val ext = if (mime.contains("webm")) "webm" else "mp4"
                     return@runCatching Result(
                         url, "YouTube_${youtubeFileName(safeName, quality, ext)}", title, quality, mime,
-                        cookies = scopedResultCookies("www.youtube.com", url, player.cookies, player.hostOnlyNames), videoUrl = url, audioUrl = audioAd
+                        cookies = scopedResultCookies("www.youtube.com", url, player.cookies, player.hostOnlyNames, player.cookieDomains), videoUrl = url, audioUrl = audioAd
                     )
                 }
             }
@@ -3007,14 +3029,15 @@ object SocialMediaExtractor {
     private fun extractAllPornhub(url: String, user: Map<String, String> = emptyMap()): List<Result> {
         val result = httpGetWithCookies(url, PH_HEADERS + user, PAGE_TIMEOUT_MS) ?: return emptyList()
         if (result.body.length < 1000) return emptyList()
-        return parsePornhubPage(result.body, result.cookies, result.hostOnlyNames)
+        return parsePornhubPage(result.body, result.cookies, result.hostOnlyNames, result.cookieDomains)
     }
 
     /** Parser murni halaman watch Pornhub (tanpa I/O) agar bisa di-unit-test. */
     internal fun parsePornhubPage(
         html: String,
         cookies: String = "",
-        hostOnlyNames: Set<String> = emptySet()
+        hostOnlyNames: Set<String> = emptySet(),
+        cookieDomains: Map<String, String> = emptyMap()
     ): List<Result> {
         var title = HP_OG_TITLE_RE.find(html)?.groupValues?.get(1)
             ?: HP_TITLE_TAG_RE.find(html)?.groupValues?.get(1)?.substringBefore(" - Pornhub")
@@ -3106,7 +3129,7 @@ object SocialMediaExtractor {
                 // dengan halaman (#1928, pola #1871): CDN/host asing
                 // yang dinominasikan halaman tak boleh menerima cookie
                 // sesi pengguna.
-                Result(url, "Pornhub_${safeName}_${label}.mp4", title, label, MIME_MP4, cookies = if (fromGenericFallback) "" else scopedResultCookies("www.pornhub.com", url, cookies, hostOnlyNames))
+                Result(url, "Pornhub_${safeName}_${label}.mp4", title, label, MIME_MP4, cookies = if (fromGenericFallback) "" else scopedResultCookies("www.pornhub.com", url, cookies, hostOnlyNames, cookieDomains))
             }
     }
 
@@ -3480,7 +3503,8 @@ object SocialMediaExtractor {
         // host final rantai ini — dipakai pemanggil
         // (scopedResultCookies) untuk mencopotnya bila URL hasil
         // beda host dengan halaman pemasang.
-        val hostOnlyNames: Set<String> = emptySet()
+        val hostOnlyNames: Set<String> = emptySet(),
+        val cookieDomains: Map<String, String> = emptyMap()
     )
 
     /** GET URL Drive mengikuti redirect manual dengan aturan redirect
@@ -3647,12 +3671,15 @@ object SocialMediaExtractor {
                 val hostOnlyNames = finalVisible
                     .filter { hostOnlyJarKeys.contains(it.key) }
                     .map { it.key.first }.toSet()
+                val cookieDomains = finalVisible
+                    .filter { !hostOnlyJarKeys.contains(it.key) }
+                    .associate { it.key.first to it.value.second }
                 val html = if (type.contains("text/html", ignoreCase = true)) {
                     readBodyLimited(conn.inputStream)
                 } else {
                     null
                 }
-                return DriveFetch(current, type, cd, cookiesStr, html, hostOnlyNames)
+                return DriveFetch(current, type, cd, cookiesStr, html, hostOnlyNames, cookieDomains)
             } catch (_: Exception) { return null } finally { conn.disconnect() }
         }
         return null
@@ -3699,7 +3726,7 @@ object SocialMediaExtractor {
             return listOf(
                 Result(
                     confirmUrl, name, name, "Original", "",
-                    scopedResultCookies(finalHost, confirmUrl, first.cookies, first.hostOnlyNames)
+                    scopedResultCookies(finalHost, confirmUrl, first.cookies, first.hostOnlyNames, first.cookieDomains)
                 )
             )
         }
@@ -3793,13 +3820,17 @@ object SocialMediaExtractor {
         // sehingga hasil strategi terakhir yang sah di dalam cap-nya
         // sendiri bisa dibuang timeout luar. Pola cadangan yang sama
         // dengan FALLBACK_RESERVE_MS jalur YouTube (#824).
-        val (html, cookies, fbHostOnly) = runStageCapped(20_000L) {
+        val fbPage = runStageCapped(20_000L) {
             facebookPage(url, FB_HEADERS + user)
-        } ?: Triple("", "", emptySet())
+        } ?: HttpResult("")
+        val html = fbPage.body
+        val cookies = fbPage.cookies
+        val fbHostOnly = fbPage.hostOnlyNames
+        val fbDomains = fbPage.cookieDomains
         val videoId = parseFacebookVideoId(url, html)
         val nameId = videoId ?: FB_SHARE_ID_RE.find(url)?.groupValues?.get(1) ?: "video"
         if (html.isNotEmpty()) {
-            val options = parseFacebookPage(html, nameId, cookies, fbHostOnly)
+            val options = parseFacebookPage(html, nameId, cookies, fbHostOnly, fbDomains)
             if (options.isNotEmpty()) return options
         }
         // Strategi 2: halaman plugin embed — sering memuat hd_src/sd_src
@@ -3822,7 +3853,8 @@ object SocialMediaExtractor {
             val fromPlugin = parseFacebookPage(
                 plugin, nameId,
                 mergeCookiePairs(pluginRes?.cookies.orEmpty(), cookies),
-                pluginRes?.hostOnlyNames.orEmpty() + fbHostOnly
+                pluginRes?.hostOnlyNames.orEmpty() + fbHostOnly,
+                fbDomains + pluginRes?.cookieDomains.orEmpty()
             )
             if (fromPlugin.isNotEmpty()) return fromPlugin
         }
@@ -3841,7 +3873,8 @@ object SocialMediaExtractor {
                 val fromEmbed = parseFacebookPage(
                     embed, nameId,
                     mergeCookiePairs(embedRes?.cookies.orEmpty(), cookies),
-                    embedRes?.hostOnlyNames.orEmpty() + fbHostOnly
+                    embedRes?.hostOnlyNames.orEmpty() + fbHostOnly,
+                    fbDomains + embedRes?.cookieDomains.orEmpty()
                 )
                 if (fromEmbed.isNotEmpty()) return fromEmbed
             }
@@ -3857,18 +3890,18 @@ object SocialMediaExtractor {
      *  Fallback bot SENGAJA tanpa header user dan hanya untuk konten
      *  publik: cookie pengguna tidak menolong video yang butuh login di
      *  jalur crawler dan tidak boleh tercampur ke sesi bot. */
-    private fun facebookPage(url: String, headers: Map<String, String>): Triple<String, String, Set<String>> {
+    private fun facebookPage(url: String, headers: Map<String, String>): HttpResult {
         val page = httpGetWithCookies(url, headers, PAGE_TIMEOUT_MS)
         if (page != null && page.body.isNotEmpty()) {
-            return Triple(page.body, page.cookies, page.hostOnlyNames)
+            return page
         }
         val bot = httpGetWithCookies(url, IG_HEADERS, PAGE_TIMEOUT_MS)
         // Cookie sesi BOT tidak diteruskan (#279): cookie itu bukan
         // cookie halaman watch, jadi tidak boleh menempel ke Result
         // seolah cookie sesi pengguna. URL media dari tampilan crawler
         // adalah URL publik bertanda tangan yang tidak membutuhkannya.
-        if (bot != null) return Triple(bot.body, "", emptySet())
-        return Triple("", "", emptySet())
+        if (bot != null) return HttpResult(bot.body, "", emptySet())
+        return HttpResult("")
     }
 
     /** ID video numerik dari URL (watch?v=, /videos/<id>, /reel/<id>) atau
@@ -3890,7 +3923,8 @@ object SocialMediaExtractor {
         html: String,
         videoId: String,
         cookies: String,
-        hostOnlyNames: Set<String> = emptySet()
+        hostOnlyNames: Set<String> = emptySet(),
+        cookieDomains: Map<String, String> = emptyMap()
     ): List<Result> {
         if (html.length < 200) return emptyList()
         val found = linkedMapOf<String, String>()
@@ -3948,7 +3982,7 @@ object SocialMediaExtractor {
             // Cookie sesi hanya untuk hasil terstruktur (#1635) dan
             // hanya bila host hasil satu domain teregistrasi dengan
             // halaman (#1928, pola #1871).
-            Result(mediaUrl, names[i], "Facebook $videoId", quality, MIME_MP4, if (mediaUrl in genericUrls) "" else scopedResultCookies("www.facebook.com", mediaUrl, cookies, hostOnlyNames))
+            Result(mediaUrl, names[i], "Facebook $videoId", quality, MIME_MP4, if (mediaUrl in genericUrls) "" else scopedResultCookies("www.facebook.com", mediaUrl, cookies, hostOnlyNames, cookieDomains))
         }
     }
 
@@ -4086,7 +4120,8 @@ object SocialMediaExtractor {
         // nama yang dipasang TANPA atribut Domain oleh host final
         // rantai ini — dipakai pemanggil (scopedResultCookies) untuk
         // mencopotnya bila URL hasil beda host dengan halaman.
-        val hostOnlyNames: Set<String> = emptySet()
+        val hostOnlyNames: Set<String> = emptySet(),
+        val cookieDomains: Map<String, String> = emptyMap()
     )
 
     /** Batas max body response (16 MB) supaya redirect ke HTML raksasa tidak OOM. */
@@ -4250,7 +4285,10 @@ object SocialMediaExtractor {
             val t = targetHost.trim().lowercase(Locale.ROOT).trimEnd('.')
             s.isNotEmpty() && s == t
         } else {
-            cookieJarVisible(setHost, targetHost)
+            // setHost di sini adalah Domain efektif entri jar:
+            // wajib domain-match, bukan sekadar satu registrable
+            // (issue #2268).
+            cookieDomainMatches(setHost, targetHost)
         }
         if (!visible) return false
         return cookiePathMatches(targetPath.ifEmpty { "/" }, cookiePath.ifEmpty { "/" })
@@ -4486,9 +4524,12 @@ object SocialMediaExtractor {
                 val hostOnlyNames = finalVisible
                     .filter { hostOnlyJarKeys.contains(it.key) }
                     .map { it.key.first }.toSet()
+                val cookieDomains = finalVisible
+                    .filter { !hostOnlyJarKeys.contains(it.key) }
+                    .associate { it.key.first to it.value.second }
                 // Baca terbatas: hindari OOM dari body redirect/HTML raksasa.
                 val body = readBodyLimited(conn.inputStream)
-                return HttpResult(body, cookies, hostOnlyNames)
+                return HttpResult(body, cookies, hostOnlyNames, cookieDomains)
             } catch (_: Exception) { return null } finally {
                 race?.unregister(conn)
                 conn.disconnect()
