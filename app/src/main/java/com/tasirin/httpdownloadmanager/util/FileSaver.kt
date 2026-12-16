@@ -415,11 +415,14 @@ class FileSaver(context: Context) {
                 if (Build.VERSION.SDK_INT >= 29) {
                     // Validasi-ulang saat tulis (#1639): segmen `..`
                     // tersimpan tak boleh lolos ke RELATIVE_PATH.
-                    val relative = cleanFolder.substring(2)
+                    // #2367: normalkan seperti publishToPath —
+                    // relative mentah kosong/ber-spasi menghasilkan
+                    // RELATIVE_PATH="/" atau folder ber-spasi.
+                    val relative = cleanFolder.substring(2).trim().trim('/')
                     if (!isValidatedMediaRelative(relative)) {
                         throw IOException("Destination folder is invalid or not writable: $cleanFolder")
                     }
-                    return saveToMediaStore(fileName, relative, writer)
+                    return saveToMediaStore(fileName, relative.ifEmpty { null }, writer)
                 }
                 // Jatuh ke publik/internal di API <29 (#1643): m: yang
                 // diminta tak bisa dipenuhi (kompromi #470 yang sama
@@ -2353,7 +2356,17 @@ class FileSaver(context: Context) {
                             if (ok) PublishResult(contentUri = item.contentUri, fileName = finalName) else null
                         }
                     } else {
-                        val newUri = DocumentsContract.renameDocument(appContext.contentResolver, uri, clean)
+                        // #2367: unikkkan nama terhadap saudara kandung
+                        // di induk SAF (sejajar cabang MediaStore/berkas)
+                        // di dalam kunci nama — perilaku provider atas
+                        // nama tabrakan tak boleh menimpa dokumen asing.
+                        val parentDoc = runCatching {
+                            DocumentFile.fromSingleUri(appContext, uri)?.parentFile
+                        }.getOrNull()
+                        val finalName = synchronized(mergeLockFor(FileNames.safe(clean))) {
+                            parentDoc?.let { uniqueDocumentName(it, clean) } ?: clean
+                        }
+                        val newUri = DocumentsContract.renameDocument(appContext.contentResolver, uri, finalName)
                         if (newUri != null) {
                             // Nama AKTUAL yang ditetapkan provider
                             // (issue #469): kontrak renameDocument tak
@@ -2363,7 +2376,7 @@ class FileSaver(context: Context) {
                             // hasil; jatuh ke clean hanya bila gagal.
                             val actual = runCatching {
                                 DocumentFile.fromSingleUri(appContext, newUri)?.name
-                            }.getOrNull()?.takeIf { it.isNotBlank() } ?: clean
+                            }.getOrNull()?.takeIf { it.isNotBlank() } ?: finalName
                             // Rename SAF mengganti URI dokumen itu
                             // sendiri: scanCache galeri yang memuat URI
                             // lama bisa gagal diputar, bukan sekadar nama

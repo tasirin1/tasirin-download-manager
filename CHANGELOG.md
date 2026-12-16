@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(filesaver): rename SAF unik dan relative m: dinormalkan (issue #2367)** -- Rename SAF memilih nama unik terhadap saudara kandung di dalam kunci nama; saveStream menormalkan relative m: (trim, trim slash, kosong jadi null) seperti publishToPath.
 - **fix(filesaver): sidecar move terlewat masuk sidecarFailed (issue #2366)** -- Sidecar jumbo yang dilewati dan sidecar tak terjangkau karena destDir null kini menandai sidecarFailed, bukan hanya Log.w.
 - **fix(filesaver): parentCanon organize dari preparedWriteDir (issue #2365)** -- Jangkar induk tujuan memakai subDir.absolutePath hasil validasi preparedWriteDir, bukan kanonikal segar target sesudah rename.
 - **fix(filesaver): subfolder organize baru dibersihkan di semua jalan gagal (issue #2364)** -- Cabang berkas (uniqueTargetFile melempar, rename gagal) dan SAF (staging/klaim/salin/hapus sumber gagal) kini menghapus subfolder jenis yang baru dibuat bila kosong.
