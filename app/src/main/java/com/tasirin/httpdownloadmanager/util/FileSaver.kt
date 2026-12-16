@@ -2884,19 +2884,32 @@ class FileSaver(context: Context) {
                     } else {
                         val doc = DocumentFile.fromSingleUri(appContext, uri) ?: return result
                         val parent = doc.parentFile ?: return result
-                        val subDir = parent.findFile(sub)
+                        val existingSubDir = parent.findFile(sub)
+                        val subDir = existingSubDir
                             ?: parent.createDirectory(sub)
                             ?: return result
+                        // #2364: subfolder yang BARU dibuat panggilan ini
+                        // dibersihkan di semua jalan gagal bila kosong.
+                        fun cleanupNewSubDir() {
+                            if (existingSubDir == null) runCatching {
+                                if (subDir.listFiles().isEmpty()) subDir.delete()
+                            }
+                        }
                         // Staging SAF (issue #746): salin ke
                         // `<nama>.part` di subfolder lalu rename, pola
                         // writeCustomFolder (#734) — proses mati di tengah
                         // salin tak lagi meninggalkan dokumen terpotong
                         // bernama final. Nama unik dipilih di dalam kunci
                         // nama TANPA membuat dokumen final lebih dulu.
-                        val staged = copyToStagingDoc(subDir, fileName) { out ->
-                            val input = appContext.contentResolver.openInputStream(uri)
-                                ?: throw java.io.IOException("Failed to open organize source")
-                            input.use { src -> src.copyTo(out, IO_BUF) }
+                        val staged = try {
+                            copyToStagingDoc(subDir, fileName) { out ->
+                                val input = appContext.contentResolver.openInputStream(uri)
+                                    ?: throw java.io.IOException("Failed to open organize source")
+                                input.use { src -> src.copyTo(out, IO_BUF) }
+                            }
+                        } catch (e: Exception) {
+                            cleanupNewSubDir()
+                            throw e
                         }
                         if (staged != null) {
                             val (stagedDoc, stagedUnique) = staged
@@ -2908,6 +2921,7 @@ class FileSaver(context: Context) {
                                 runCatching {
                                     appContext.contentResolver.delete(stagedDoc.uri, null, null)
                                 }
+                                cleanupNewSubDir()
                                 return result
                             }
                             // Nama hasil staging ikut dikembalikan
@@ -2925,7 +2939,7 @@ class FileSaver(context: Context) {
                         // terpisah yang bisa tabrakan dengan klaim paralel
                         // senama.
                         val (target, unique, createdDoc) = claimCustomDoc(subDir, fileName)
-                            ?: return result
+                            ?: run { cleanupNewSubDir(); return result }
                         val input = appContext.contentResolver.openInputStream(uri)
                             ?: run {
                                 // Target kosong yang BARU dibuat di atas
@@ -2934,6 +2948,7 @@ class FileSaver(context: Context) {
                                 if (createdDoc) {
                                     runCatching { appContext.contentResolver.delete(target.uri, null, null) }
                                 }
+                                cleanupNewSubDir()
                                 return result
                             }
                         try {
@@ -2946,6 +2961,7 @@ class FileSaver(context: Context) {
                             if (createdDoc) {
                                 runCatching { appContext.contentResolver.delete(target.uri, null, null) }
                             }
+                            cleanupNewSubDir()
                             throw e
                         }
                         // Hapus sumber WAJIB terkonfirmasi (issue #492):
@@ -2958,6 +2974,7 @@ class FileSaver(context: Context) {
                             if (createdDoc) {
                                 runCatching { appContext.contentResolver.delete(target.uri, null, null) }
                             }
+                            cleanupNewSubDir()
                             return result
                         }
                         // Nama hasil klaim ikut dikembalikan: nama unik
@@ -3012,7 +3029,21 @@ class FileSaver(context: Context) {
                     // Folder yang sudah ada sebelumnya tak disentuh.
                     val subDirExisted = File(parent, sub).isDirectory
                     val subDir = preparedWriteDir(File(parent, sub)) ?: return result
-                    val target = uniqueTargetFile(File(subDir, file.name))
+                    // #2364: pembersihan subfolder-baru-kosong untuk
+                    // SEMUA jalan gagal, bukan hanya pasca-cek.
+                    fun cleanupNewSubDir() {
+                        runCatching {
+                            if (!subDirExisted && subDir.isDirectory &&
+                                subDir.list()?.isEmpty() == true
+                            ) subDir.delete()
+                        }
+                    }
+                    val target = try {
+                        uniqueTargetFile(File(subDir, file.name))
+                    } catch (e: Exception) {
+                        cleanupNewSubDir()
+                        throw e
+                    }
                     // Klaim nama final dicatat (issue #2288).
                     StoragePrefs.noteFinalClaim(appContext, target.absolutePath)
                     // Pasca-cek induk sumber (issue #2200): I/O di atas
@@ -3022,11 +3053,7 @@ class FileSaver(context: Context) {
                     if (trustedSourceCanon == null || !dirStillCanonical(parent, trustedSourceCanon)) {
                         App.logEvent("ORGANIZE SKIPPED: source parent directory changed for ${result.filePath}")
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
-                        runCatching {
-                            if (!subDirExisted && subDir.isDirectory &&
-                                subDir.list()?.isEmpty() == true
-                            ) subDir.delete()
-                        }
+                        cleanupNewSubDir()
                         StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
                         return result
                     }
@@ -3079,6 +3106,7 @@ class FileSaver(context: Context) {
                         // Klaim kosong uniqueTargetFile tertinggal bila rename
                         // gagal: hapus bila masih kosong seperti rename().
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        cleanupNewSubDir()
                         StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
                         result
                     }
