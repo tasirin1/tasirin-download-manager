@@ -2,6 +2,14 @@
 # Cek cepat pra-push tanpa toolchain Android (contek vaultwarden-host).
 # Gagal cepat sebelum push agar hemat menit CI.
 set -euo pipefail
+# Semua path di bawah relatif akar repo (issue #2399): dulu
+# pemanggilan dari subdirektori memberi vonis menyesatkan
+# ("drawable hilang", pengecualian raw/*.pem tak cocok).
+# Pindah ke akar dari lokasi skrip ini sendiri, bukan cwd
+# pemanggil; gagal pindah = vonis bernama fail-closed.
+AKAR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/.." && pwd) \
+  || { echo "GAGAL: tak bisa menentukan akar repo dari lokasi cek-cepat.sh"; exit 1; }
+cd -- "$AKAR" || { echo "GAGAL: tak bisa masuk akar repo $AKAR"; exit 1; }
 gagal=0
 if rg --version >/dev/null 2>&1; then ADA_RG=1; else ADA_RG=0; fi
 # 1. Path vektor harus 0.x (lint InvalidVectorPath menggagalkan build).

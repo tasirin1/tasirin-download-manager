@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(cek-cepat): jalan dari subdirektori menilai akar repo (issue #2399)** -- Skrip pindah ke akar repo dari lokasinya sendiri sebelum menilai path relatif dan git ls-files; pemanggilan dari subdir tak lagi memberi vonis menyesatkan.
 - **fix(cek-cepat): templat .env.example/sample/template dikecualikan (issue #2398)** -- Tiga nama templat env persis dikecualikan eksplisit dan terdokumentasi; .env, .env.local, .env.example.bak dan .env.examples tetap tertangkap.
 - **fix(publish): urai latest sadar mayor dan format tag (issue #2397)** -- Perbandingan latest memakai (mayor, minor*1000+patch): v2.0.5 tak lagi terpetakan 5, tag legacy v1.0.1500 tetap benar, dan tag bukan x.y.z numerik tak direbut --latest-nya.
 - **fix(publish): kegagalan sha256sum/keytool beranotasi error (issue #2396)** -- Assignment ACTUAL_SHA/ACTUAL_FP kini menangkap kegagalan alatnya dengan pesan ::error:: bernama, bukan keluar diam di bawah set -e/pipefail.
