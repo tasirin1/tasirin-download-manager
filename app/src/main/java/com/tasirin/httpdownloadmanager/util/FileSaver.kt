@@ -533,6 +533,7 @@ class FileSaver(context: Context) {
             // jadi berkas .part asing senama tak lagi ikut terhapus.
             val staging = uniqueTargetFile(File(dir, target.name + ".part"))
             stagingPath = staging.absolutePath
+            inFlightStagingNames.add(staging.absolutePath)
             StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
             // Induk bisa ditukar di antara klaim dan bukaan —
             // periksa sebelum byte upload ditulis (#2006).
@@ -630,7 +631,10 @@ class FileSaver(context: Context) {
             // cabang gagal) — lupakan klaimnya (issue #1682); bila proses
             // mati sebelum finally ini, klaim menetap dan sapuan folder
             // luar membuang staging yatimnya berdasar catatan ini.
-            stagingPath?.let { StoragePrefs.forgetExternalStagingClaim(appContext, it) }
+            stagingPath?.let {
+                inFlightStagingNames.remove(it)
+                StoragePrefs.forgetExternalStagingClaim(appContext, it)
+            }
         }
     }
 
@@ -1290,6 +1294,10 @@ class FileSaver(context: Context) {
                 }
             }
             downloadDir.listFiles()?.forEach { f ->
+                // Staging polos yang sedang ditulis bukan yatim
+                // (issue #2289, asimetri SAF #1249): stall >2 jam
+                // dulu membuat sapuan menghapusnya tengah tulis.
+                if (f.absolutePath in inFlightStagingNames) return@forEach
                 val name = f.name
                 if (isSweepablePartial(name) && !isProtectedPartialName(name, expected)) {
                     // Hapus file .part yang sudah tua (>2jam) supaya tidak menghapus
@@ -1486,6 +1494,8 @@ class FileSaver(context: Context) {
                     // protectedPaths di atas (dikanonikkan saat dibangun,
                     // #2009, agar tetap cocok dengan path kanonikal di sini).
                     if (f.absolutePath in protectedPaths) return@forEach
+                    // Staging polos in-flight (issue #2289).
+                    if (f.absolutePath in inFlightStagingNames) return@forEach
                     val age = System.currentTimeMillis() - f.lastModified()
                     // Klaim dibandingkan APA ADANYA seperti saat dicatat
                     // (#2009): klaim dicatat kanonikal saat tulis (dir
@@ -1670,6 +1680,7 @@ class FileSaver(context: Context) {
                     val staging = uniqueTargetFile(File(dir, target.name + ".part"))
                     // Catat staging milik aplikasi (issue #1682) — lihat
                     // writePlainFileStaged untuk alasannya.
+                    inFlightStagingNames.add(staging.absolutePath)
                     StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
                     try {
                         // Buka TANPA mengikuti symlink (#1892); sumber
@@ -1722,6 +1733,7 @@ class FileSaver(context: Context) {
                         }
                     } finally {
                         runCatching { staging.delete() }
+                        inFlightStagingNames.remove(staging.absolutePath)
                         StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
                     }
                     partial.delete()
@@ -1730,6 +1742,7 @@ class FileSaver(context: Context) {
                 val staging = uniqueTargetFile(File(dir, target.name + ".part"))
                 // Catat staging milik aplikasi (issue #1682) — lihat
                 // writePlainFileStaged untuk alasannya.
+                inFlightStagingNames.add(staging.absolutePath)
                 StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
                 try {
                     // Buka TANPA mengikuti symlink (#1892); sumber
@@ -1785,6 +1798,7 @@ class FileSaver(context: Context) {
                     // Sesudah rename berhasil path staging sudah tidak ada;
                     // sesudah salinan fallback staging dibuang di sini.
                     runCatching { staging.delete() }
+                    inFlightStagingNames.remove(staging.absolutePath)
                     StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
                 }
                 partial.delete()
