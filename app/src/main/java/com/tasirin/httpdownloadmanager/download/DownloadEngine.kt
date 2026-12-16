@@ -2372,6 +2372,12 @@ class DownloadEngine(appContext: Context) {
     }
 
     private fun launchItem(item: DownloadItem): Boolean {
+        // Nilai ulang state SEGAR (issue #2282): snapshot antrean
+        // bisa basi — pause/cancel yang mendarat sebelum job
+        // terdaftar dulu ditimpa DOWNLOADING oleh coroutine di
+        // bawah sehingga unduhan jalan lagi melawan perintah user.
+        val fresh = _items.value.find { it.id == item.id } ?: return false
+        if (fresh.state != DownloadState.PENDING) return false
         cancelledConns.remove(item.id)
         synchronized(jobs) {
             if (jobs[item.id]?.isActive == true) return false
@@ -2380,9 +2386,22 @@ class DownloadEngine(appContext: Context) {
             }
             val job = scope.launch {
                 try {
-                    updateItem(item.id) { it.copy(state = DownloadState.DOWNLOADING) }
-                    App.logEvent("DOWNLOAD STARTED: ${item.fileName}")
-                    runDownload(item)
+                    // Transisi bersyarat di dalam kunci updateItem
+                    // (issue #2282): pause/cancel sesudah job
+                    // terdaftar tetapi sebelum coroutine jalan tak
+                    // boleh ditimpa DOWNLOADING.
+                    val started = updateItem(item.id) {
+                        if (it.state == DownloadState.PENDING) {
+                            it.copy(state = DownloadState.DOWNLOADING)
+                        } else {
+                            it
+                        }
+                    }
+                    if (started?.state != DownloadState.DOWNLOADING) {
+                        return@launch
+                    }
+                    App.logEvent("DOWNLOAD STARTED: ${started.fileName}")
+                    runDownload(started)
                 } catch (e: CancellationException) {
                     // Attempt mati terbatalkan: parkiran penggantian yang
                     // belum commit tak boleh yatim (issue #908) — jalur ini
