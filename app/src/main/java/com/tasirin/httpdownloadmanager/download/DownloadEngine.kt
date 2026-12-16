@@ -5403,7 +5403,12 @@ class DownloadEngine(appContext: Context) {
             // N item aktif x flush 500ms); byte/segmen tetap update tiap flush.
             val nowMs = monotonicNow()
             val prev = lastSpeedSample[id]
-            val (speed, eta) = if (prev != null && nowMs - prev.first < 1000) {
+            // #2344: segmen yang tuntas bersamaan pause/gagal tetap
+            // mencatat byte (bahan resume) tetapi tak boleh menempelkan
+            // speed/ETA non-nol ke item yang sudah berhenti.
+            val (speed, eta) = if (!isProgressTickState(item.state)) {
+                0L to 0L
+            } else if (prev != null && nowMs - prev.first < 1000) {
                 prev.second
             } else {
                 val sampled = speedTracker.sample(id, totalDone, item.totalBytes)

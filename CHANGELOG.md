@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(engine): updateSegment tak menempelkan speed/ETA basi (issue #2344)** -- Segmen yang tuntas bersamaan pause/gagal tetap mencatat byte untuk resume, tetapi speedBps/etaSeconds ditulis nol bila item tak lagi DOWNLOADING.
 - **fix(engine): tick progres tak menimpa state berhenti (issue #2343)** -- Empat situs tick (single-stream + mux) menilai isProgressTickState di dalam transform updateItem; PAUSED/FAILED yang menang balapan tak lagi bangkit jadi DOWNLOADING zombie tanpa job.
 - **fix(settings): pemulihan UA kustom memasang debounce eksplisit (issue #2342)** -- Posisi Custom dilacak variabel sendiri karena selectedItemPosition masih -1 sebelum layout pertama, dan pemulihan memasang bendera kotor + debounce langsung agar ketikan UA selamat proses mati benar-benar tertulis ke prefs.
 - **fix(check-repo): publish-audit-rilis di-bash-n dan kontrak env terkunci (issue #2341)** -- tool_syntax men-bash-n semua skrip shell gerbang; admin_consistency mengunci env langkah publish, MAX_APK_BYTES, dan produsen VER_NAME/VER_CODE di build.yml. Keduanya hijau.
