@@ -185,11 +185,12 @@ class MoveSidecarNoFollowTest {
     @Test
     fun `sidecar lewat batas saat dibaca dilewati seperti jumbo bukan gagal`() {
         val sidecar = moveBodyStripped()
-        // Dua penanda dilewati: saringan length() di atas, dan cabang
-        // null dari baca berbatas di bawah (TOCTOU).
+        // Tiga penanda dilewati: tujuan tak terjangkau (issue
+        // #2366), saringan length() di atas, dan cabang null dari
+        // baca berbatas di bawah (TOCTOU).
         assertEquals(
-            "sidecar lewat batas harus dicatat dilewati di dua tempat",
-            2, countOccurrences(sidecar, "skippedSidecars.add(ext)")
+            "sidecar yang dilewati harus dicatat di tiga tempat",
+            3, countOccurrences(sidecar, "skippedSidecars.add(ext)")
         )
     }
 }
