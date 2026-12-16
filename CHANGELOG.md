@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(extract): Domain host.local eksplisit diperlakukan host-only (issue #2372)** -- Jar ekstraktor tak lagi menyimpan Domain=<host>.local dari host tanpa titik sebagai cookie ber-Domain yang terlihat subdomain mDNS.
 - **fix(extract): JSON bersarang dalam tak lagi crash StackOverflow (issue #2371)** -- Penjaga kedalaman JSON sebelum parse org.json rekursif di situs tak berpenjaga, plus catch StackOverflowError di corong extract/extractAll.
 - **fix(extract): probe 403 tak mengirim cookie ke URL http (issue #2370)** -- Cookie halaman YouTube hanya dipasang pada probe HEAD berskema https; URL hasil http polos tak lagi menerima cookie sesi plaintext.
 - **fix(extract): Max-Age negatif dan Expires lampau menghapus cookie (issue #2369)** -- Parser Set-Cookie ekstraktor kini menilai Max-Age <= 0 dan Expires yang sudah lewat sebagai penghapusan, dengan Max-Age mengalahkan Expires.

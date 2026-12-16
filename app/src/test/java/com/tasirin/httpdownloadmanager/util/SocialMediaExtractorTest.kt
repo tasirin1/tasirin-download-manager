@@ -1964,6 +1964,13 @@ class SocialMediaExtractorTest {
             "{\"a\":\"[[[[[[[[[[\"}"))
         assertNull(SocialMediaExtractor.parseJsonObjectOrNull(
             "{\"a\":" + "[".repeat(600) + "]".repeat(600) + "}"))
+        // Domain=<host>.local eksplisit = host-only (#2372).
+        assertEquals(true, SocialMediaExtractor
+            .isDotlessLocalCookieDomain("nas", "nas.local"))
+        assertEquals(false, SocialMediaExtractor
+            .isDotlessLocalCookieDomain("nas.example.com", "nas.local"))
+        assertEquals(false, SocialMediaExtractor
+            .isDotlessLocalCookieDomain("nas", "other.local"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("tanpa-sama-dengan"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("=tanpa-nama"))
     }

@@ -669,6 +669,20 @@ object SocialMediaExtractor {
         return true
     }
 
+    /** Domain eksplisit `<host>.local` dari host tanpa titik
+     *  (issue #2372): bentuk ini tak bisa dibedakan dari default
+     *  platform untuk cookie host-only, jadi jar ekstraktor wajib
+     *  memperlakukannya host-only (kunci = host pemasang), bukan
+     *  cookie ber-Domain yang terlihat subdomain mDNS
+     *  `sub.<host>.local`. Murni. */
+    internal fun isDotlessLocalCookieDomain(
+        host: String,
+        domain: String?
+    ): Boolean {
+        val h = host.trim().lowercase(Locale.ROOT).trimEnd('.')
+        return domain != null && !h.contains('.') && domain == "$h.local"
+    }
+
     /** Akhiran publik dua lapis yang umum: di bawah akhiran ini domain
      *  teregistrasi adalah TIGA label (a.co.uk dan b.co.uk adalah dua
      *  pemilik berbeda; example.co.uk satu pemilik). Daftar kurasi
@@ -3707,7 +3721,16 @@ object SocialMediaExtractor {
                         // dari host se-domain menimpa entri yang sama.
                         val parsed = parseExtractSetCookie(raw)
                             ?: return@forEach
-                        val effectiveDomain = parsed.domain ?: currentHost
+                        // Domain=<host>.local eksplisit dari host
+                        // tanpa titik = host-only (#2372), bukan
+                        // cookie ber-Domain untuk subdomain mDNS.
+                        val hostOnlyCookie = parsed.domain == null ||
+                            isDotlessLocalCookieDomain(
+                                currentHost, parsed.domain
+                            )
+                        val effectiveDomain =
+                            if (hostOnlyCookie) currentHost
+                            else parsed.domain!!
                         val key = parsed.name to effectiveDomain
                         if (parsed.delete) {
                             if (!isExtractCookieDeleteAllowed(
@@ -3744,7 +3767,7 @@ object SocialMediaExtractor {
                             )
                         ) return@forEach
                         cookieJar[key] = parsed.value to effectiveDomain
-                        if (parsed.domain == null) {
+                        if (hostOnlyCookie) {
                             hostOnlyJarKeys.add(key)
                         } else {
                             hostOnlyJarKeys.remove(key)
@@ -4655,7 +4678,16 @@ object SocialMediaExtractor {
                         // dari host se-domain menimpa entri yang sama.
                         val parsed = parseExtractSetCookie(raw)
                             ?: return@forEach
-                        val effectiveDomain = parsed.domain ?: currentHost
+                        // Domain=<host>.local eksplisit dari host
+                        // tanpa titik = host-only (#2372), bukan
+                        // cookie ber-Domain untuk subdomain mDNS.
+                        val hostOnlyCookie = parsed.domain == null ||
+                            isDotlessLocalCookieDomain(
+                                currentHost, parsed.domain
+                            )
+                        val effectiveDomain =
+                            if (hostOnlyCookie) currentHost
+                            else parsed.domain!!
                         val key = parsed.name to effectiveDomain
                         if (parsed.delete) {
                             if (!isExtractCookieDeleteAllowed(
@@ -4692,7 +4724,7 @@ object SocialMediaExtractor {
                             )
                         ) return@forEach
                         cookieJar[key] = parsed.value to effectiveDomain
-                        if (parsed.domain == null) {
+                        if (hostOnlyCookie) {
                             hostOnlyJarKeys.add(key)
                         } else {
                             hostOnlyJarKeys.remove(key)
