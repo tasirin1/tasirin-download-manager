@@ -77,4 +77,12 @@ class WebExtractGrabGateTest {
         assertTrue("jalur manual hilang dari runGrabScript", manual >= 0)
         assertTrue("jalur manual harus sesudah kondisi gerbang", manual > gate)
     }
+
+    @Test
+    fun `plafon payload grab url dan judul`() {
+        // Issue #2312.
+        assertTrue(capGrabUrl("x".repeat(8192)).isNotEmpty())
+        assertTrue(capGrabUrl("x".repeat(8193)).isEmpty())
+        assertTrue(capGrabTitle("y".repeat(999)).length == 512)
+    }
 }

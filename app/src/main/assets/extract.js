@@ -11,7 +11,7 @@ function abs(u){try{if(u.indexOf('//')===0)return location.protocol+u;
 return new URL(u,location.href).href;}catch(e){return u;}}
 var mp4=[],hasVideo=false;
 window.__hhBlob=false;
-function collect(u){u=(u||'').trim();if(!u)return;
+function collect(u){u=(u||'').trim();if(!u||u.length>8192)return;
 // Penanda blob dicek PERTAMA dari nilai mentah (issue #1520): blob:
 // bukan http, dan abs() atasnya tidak boleh mengubah penanda ini.
 if(u.indexOf('blob:')===0){window.__hhBlob=true;return;}
@@ -48,7 +48,7 @@ for(var k=0;k<ls.length;k++){var hr=ls[k].getAttribute('href')||'';
 if(/\.mp4/i.test(hr))collect(abs(hr));}
 }catch(e){}});
 var mp42=[];
-function bucket2(u){u=abs((u||'').trim());if(u.indexOf('http')!==0)return;
+function bucket2(u){u=abs((u||'').trim());if(u.length>8192||u.indexOf('http')!==0)return;
 if(/\.m3u8/i.test(u))return;
 if(mp42.indexOf(u)<0)mp42.push(u);}
 // Serialisasi innerHTML penuh (s.d. 1 MB) + replace global + 2 regex
@@ -91,15 +91,15 @@ docs.forEach(function(doc){try{
 var links=doc.getElementsByTagName('a');
 for(var n=0;n<links.length&&eps.length<50;n++){
 var a=links[n];var href=a.getAttribute('href')||'';if(!href)continue;
-var u=abs(href.trim());if(u.indexOf('http')!==0)continue;
+var u=abs(href.trim());if(u.length>8192||u.indexOf('http')!==0)continue;
 var host='';try{host=new URL(u).hostname;}catch(e){continue;}
 if(host!==location.hostname)continue;
 if(u===location.href)continue;
 if(u.indexOf('/watch/')<0)continue;
 if(seenEps[u])continue;seenEps[u]=1;
-var t=((a.textContent||'').trim().replace(/\s+/g,' ').slice(0,80))||u.split('/').filter(Boolean).pop();
+var t=(((a.textContent||'').trim().replace(/\s+/g,' ').slice(0,80))||u.split('/').filter(Boolean).pop()||'').slice(0,512);
 eps.push({url:u,title:t});}
 }catch(e){}});
-return JSON.stringify({src:src,title:document.title||'',
+return JSON.stringify({src:src,title:(document.title||'').slice(0,512),
 hasVideo:(hasVideo||window.__hhBlob===true),hasBlob:(window.__hhBlob===true),episodes:eps});
 }catch(e){return JSON.stringify({src:'',title:'',hasVideo:false,hasBlob:false,episodes:[]});}})()

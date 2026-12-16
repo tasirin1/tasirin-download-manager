@@ -45,6 +45,13 @@ class WebExtractActivity : AppCompatActivity() {
         private const val GRAB_INTERVAL_MS = 1500L
         private const val MAX_GRAB_TRIES = 40
         private const val MAX_EPISODES = 50
+        // Plafon payload titipan halaman (issue #2312): extract.js
+        // memangkas lebih dulu, batas yang sama ditegakkan ulang di
+        // sini agar halaman yang mengutak-atik hasil skrip tetap tak
+        // bisa membebani parse/intent.
+        private const val MAX_GRAB_URL_CHARS = 8192
+        private const val MAX_GRAB_TITLE_CHARS = 512
+        private const val MAX_EPISODES_JSON_CHARS = 400_000
     }
 
     private lateinit var webView: WebView
@@ -379,13 +386,18 @@ class WebExtractActivity : AppCompatActivity() {
             // urutan replace lama merusak nilai yang memuat backslash
             // tepat sebelum tanda kutip, sehingga JSONObject di bawah
             // gagal dan hasil grab terbuang diam-diam.
+            // Payload raksasa tak di-parse di main thread sama
+            // sekali (issue #2312).
+            if ((raw?.length ?: 0) > MAX_EPISODES_JSON_CHARS + 65_536) {
+                return@evaluateJavascript
+            }
             val payload = raw?.let {
                 runCatching { JSONArray("[$it]").getString(0) }.getOrNull()
             }.orEmpty()
             val obj = runCatching { JSONObject(payload) }.getOrNull() ?: return@evaluateJavascript
             val episodesJson = trimEpisodes(obj.optJSONArray("episodes"))
             if (episodesJson.isNotBlank() && episodesJson != "[]") lastEpisodesJson = episodesJson
-            val src = obj.optString("src").replace("\\/", "/")
+            val src = capGrabUrl(obj.optString("src").replace("\\/", "/"))
             // Gerbang host hasil grab (issue #1899): URL video dari DOM
             // wajib lolos gerbang yang sama dengan semua jalur ekstraktor
             // lain (#1559) — loopback/metadata ditolak di sini, bukan
@@ -398,10 +410,10 @@ class WebExtractActivity : AppCompatActivity() {
                 // tick awal lalu hilang dari DOM saat player termuat —
                 // jalur kehabisan rantai di bawah sudah memakai
                 // lastEpisodesJson untuk alasan yang sama.
-                onVideoFound(src, obj.optString("title"), lastEpisodesJson)
+                onVideoFound(src, capGrabTitle(obj.optString("title")), lastEpisodesJson)
             } else if (manual) {
                 if (lastEpisodesJson.isNotBlank() && lastEpisodesJson != "[]") {
-                    onEpisodesOnly(lastEpisodesJson, obj.optString("title"))
+                    onEpisodesOnly(lastEpisodesJson, capGrabTitle(obj.optString("title")))
                 } else {
                     statusText.text = getString(R.string.web_extract_failed)
                 }
@@ -457,14 +469,25 @@ class WebExtractActivity : AppCompatActivity() {
             ?: cm.getCookie(watchUrl)
     }.getOrNull().orEmpty()
 
-    /** Batasi daftar episode titipan JS agar intent hasil tetap ringan. */
+    /** Batasi daftar episode titipan JS agar intent hasil tetap
+     *  ringan (issue #2312): jumlah, panjang URL/judul per entri,
+     *  dan total serialisasi semuanya berplafon; entri dibangun
+     *  ulang hanya dari url+title agar field titipan lain tak ikut. */
     private fun trimEpisodes(arr: JSONArray?): String {
-        // Terima array langsung: pemanggil sebelumnya me-serialize ke String
-        // lalu fungsi ini parse ulang tiap tick grab 1 detik (boros ganda).
         if (arr == null) return ""
-        if (arr.length() <= MAX_EPISODES) return arr.toString()
         val out = JSONArray()
-        for (i in 0 until MAX_EPISODES) out.put(arr.optJSONObject(i) ?: continue)
+        var total = 2
+        for (i in 0 until arr.length()) {
+            if (out.length() >= MAX_EPISODES) break
+            val ep = arr.optJSONObject(i) ?: continue
+            val url = ep.optString("url")
+            if (url.isEmpty() || url.length > MAX_GRAB_URL_CHARS) continue
+            val title = capGrabTitle(ep.optString("title"))
+            val entryChars = url.length + title.length + 24
+            if (total + entryChars > MAX_EPISODES_JSON_CHARS) break
+            total += entryChars
+            out.put(JSONObject().put("url", url).put("title", title))
+        }
         return out.toString()
     }
 
@@ -481,3 +504,11 @@ class WebExtractActivity : AppCompatActivity() {
     }
 
 }
+
+/** URL hasil grab berplafon (issue #2312): yang melewati plafon
+ *  dibuang utuh, bukan dipangkas jadi URL rusak. Murni. */
+internal fun capGrabUrl(url: String): String =
+    if (url.length <= 8192) url else ""
+
+/** Judul hasil grab berplafon (issue #2312). Murni. */
+internal fun capGrabTitle(title: String): String = title.take(512)
