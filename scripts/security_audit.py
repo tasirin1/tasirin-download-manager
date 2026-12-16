@@ -7697,7 +7697,8 @@ def _temuan_split_format(
         awal = cocok.start()
         if teks_terblanko[awal] == " " and teks_utuh[awal] != " ":
             continue
-        isi = cocok.group(0)[1:-1]
+        isi_mentah = cocok.group(0)[1:-1]
+        isi = _lipat_escape(isi_mentah)
         awalan = _SECRET_SPLIT_PREFIX_RE.search(isi)
         if awalan is None or awalan.start() > 16:
             continue
@@ -7757,20 +7758,48 @@ def _temuan_split_format(
     return temuan
 
 
+def _dekode_escape_di(isi: str, i: int) -> tuple[str, int]:
+    """Satu escape yang mulai di backslash [i]: (karakter hasil,
+    offset sesudahnya). Escape berkode yang ter-decode runtime
+    ikut dinilai (issue #2317): \\uXXXX, \\u{...}, \\UXXXXXXXX,
+    \\xXX, dan oktal \\ooo — tanpa ini "\\u0067hp_..." lolos
+    karena awalannya tak pernah terlihat utuh."""
+    if i + 1 >= len(isi):
+        return "\\", i + 1
+    c = isi[i + 1]
+    sisa = isi[i + 2:]
+    if c == "u" and sisa.startswith("{"):
+        tutup = sisa.find("}")
+        if 1 < tutup <= 7 and all(ch in "0123456789abcdefABCDEF" for ch in sisa[1:tutup]):
+            try:
+                return chr(int(sisa[1:tutup], 16)), i + 3 + tutup
+            except ValueError:
+                pass
+    for awalan, panjang in (("u", 4), ("U", 8), ("x", 2)):
+        if c == awalan and len(sisa) >= panjang and all(
+                ch in "0123456789abcdefABCDEF" for ch in sisa[:panjang]):
+            try:
+                return chr(int(sisa[:panjang], 16)), i + 2 + panjang
+            except ValueError:
+                break
+    if c in "01234567":
+        j = i + 1
+        while j < len(isi) and j < i + 4 and isi[j] in "01234567":
+            j += 1
+        return chr(int(isi[i + 1:j], 8)), j
+    ganti = {"n": "\n", "t": "\t", "r": "\r"}.get(c, c)
+    return ganti, i + 2
+
+
 def _lipat_escape(isi: str) -> str:
     """Lipat tiap pasangan escape di [isi] menjadi satu karakter
-    isi (cerminan `re.sub(r"\\\\.", "X", ...)` di _jumlah_rantai,
-    tetapi mempertahankan karakternya supaya pencarian awalan di
-    atas teks lipatan tetap bermakna: `\\"` -> `"`, `\\\\` ->
-    `\\`, `\\n` -> newline asli, `\\$` -> `$`).
-    """
+    isi, termasuk escape berkode \\u/\\x/oktal (issue #2317)."""
     keluar: list[str] = []
     i = 0
     while i < len(isi):
-        if isi[i] == "\\" and i + 1 < len(isi):
-            ganti = {"n": "\n", "t": "\t", "r": "\r"}.get(isi[i + 1], isi[i + 1])
-            keluar.append(ganti)
-            i += 2
+        if isi[i] == "\\":
+            hasil, i = _dekode_escape_di(isi, i)
+            keluar.append(hasil)
         else:
             keluar.append(isi[i])
             i += 1
@@ -7813,15 +7842,8 @@ def _segmen_interpolasi(
     while i < n:
         c = teks_utuh[i]
         if c == "\\":
-            if i + 1 < n:
-                ganti = {"n": "\n", "t": "\t", "r": "\r"}.get(
-                    teks_utuh[i + 1], teks_utuh[i + 1]
-                )
-                buf.append(ganti)
-                i += 2
-            else:
-                buf.append("\\")
-                i += 1
+            hasil, i = _dekode_escape_di(teks_utuh, i)
+            buf.append(hasil)
             continue
         if c == kutip:
             _buang_buf()
@@ -8296,6 +8318,264 @@ def _temuan_split_join(
     return temuan
 
 
+
+def _rakitan_menembak(nilai: str) -> bool:
+    """Rakit string utuh [nilai] memuat awalan rahasia (posisi
+    <=16) + lanjutan >=10 karakter (ambang rantai `+`)."""
+    awalan = _SECRET_SPLIT_PREFIX_RE.search(nilai)
+    return (
+        awalan is not None
+        and awalan.start() <= 16
+        and len(nilai) - awalan.end() >= 10
+        and re.match(r"[A-Za-z0-9_.\-/]{10}", nilai[awalan.end():])
+        is not None
+    )
+
+
+def _nilai_rakit_expr(expr: str, tetapan_nilai: dict[str, str]) -> str | None:
+    """Nilai string ekspresi rakit sederhana, atau None bila ada
+    bagian tak terbaca: literal/gabungan `+`, chr(N)/*M,
+    String.fromCharCode(...), sep.join([...]), pengenal yang
+    memegang literal, dan kurung pembungkus."""
+    expr = expr.strip()
+    if not expr:
+        return None
+    # Gabungan tingkat-atas dengan + (di luar kurung/string).
+    bagian = []
+    awal = 0
+    i = 0
+    while i < len(expr):
+        char = expr[i]
+        if char in "\"'`":
+            i = _akhir_literal_js(expr, i)
+            continue
+        if char in "([{":
+            i = _akhir_kurung_js(expr, i)
+            continue
+        if char == "+":
+            bagian.append(expr[awal:i])
+            i += 1
+            awal = i
+            continue
+        i += 1
+    if bagian:
+        bagian.append(expr[awal:])
+        nilai_bagian = [_nilai_rakit_expr(b, tetapan_nilai) for b in bagian]
+        if any(v is None for v in nilai_bagian):
+            return None
+        return "".join(v for v in nilai_bagian if v is not None)
+    # Pengulangan *M di tingkat atas (Python chr/literal).
+    cocok_ulang = re.match(r"^(.+?)\s*\*\s*(\d+)$", expr, re.S)
+    if cocok_ulang and not expr.startswith(("\"", "'")):
+        dasar = _nilai_rakit_expr(cocok_ulang.group(1), tetapan_nilai)
+        if dasar is not None and len(dasar) * int(cocok_ulang.group(2)) <= 10000:
+            return dasar * int(cocok_ulang.group(2))
+        return None
+    if expr.startswith("(") and _akhir_kurung_js(expr, 0) == len(expr):
+        return _nilai_rakit_expr(expr[1:-1], tetapan_nilai)
+    nilai = _nilai_literal_js(expr)
+    if nilai is not None:
+        return _lipat_escape(nilai) if "\\" in expr else nilai
+    cocok_chr = re.fullmatch(r"chr\(\s*(0[xX][0-9a-fA-F]+|\d+)\s*\)", expr)
+    if cocok_chr:
+        try:
+            return chr(int(cocok_chr.group(1), 0))
+        except (ValueError, OverflowError):
+            return None
+    cocok_fcc = re.fullmatch(r"String\.fromCharCode\(([^()]*)\)", expr)
+    if cocok_fcc:
+        keluar = []
+        for potong in cocok_fcc.group(1).split(","):
+            potong = potong.strip()
+            if not re.fullmatch(r"0[xX][0-9a-fA-F]+|\d+", potong):
+                return None
+            try:
+                keluar.append(chr(int(potong, 0)))
+            except (ValueError, OverflowError):
+                return None
+        return "".join(keluar)
+    cocok_join = re.match(
+        r"^([\"'])(?:\\.|(?!\1).)*\1\s*\.\s*join\s*\((.*)\)$", expr, re.S)
+    if cocok_join:
+        sep = _nilai_literal_js(expr[:expr.index(".join")].strip()) or ""
+        dalam = cocok_join.group(2).strip()
+        if dalam.startswith(("[", "(")) and \
+                _akhir_kurung_js(dalam, 0) == len(dalam):
+            dalam = dalam[1:-1]
+        elemen = []
+        for potong in _pisah_koma_atas(dalam):
+            potong = potong.strip()
+            if not potong:
+                continue
+            ulang = re.fullmatch(r"(.+?)\s*\*\s*(\d+)", potong, re.S)
+            if ulang and potong.startswith(("[", "(")):
+                isi_dalam = ulang.group(1).strip()[1:-1]
+                sub = [_nilai_rakit_expr(s, tetapan_nilai)
+                       for s in _pisah_koma_atas(isi_dalam) if s.strip()]
+                if any(v is None for v in sub):
+                    return None
+                elemen.extend(sub * int(ulang.group(2)))
+                continue
+            v = _nilai_rakit_expr(potong, tetapan_nilai)
+            if v is None:
+                return None
+            elemen.append(v)
+        return sep.join(elemen)
+    if re.fullmatch(r"[A-Za-z_$][\w$]*", expr):
+        return tetapan_nilai.get(expr)
+    return None
+
+
+def _pisah_koma_atas(teks: str) -> list[str]:
+    """Pisah [teks] pada koma tingkat-atas (sadar string/kurung)."""
+    bagian = []
+    awal = 0
+    i = 0
+    while i < len(teks):
+        char = teks[i]
+        if char in "\"'`":
+            i = _akhir_literal_js(teks, i)
+            continue
+        if char in "([{":
+            i = _akhir_kurung_js(teks, i)
+            continue
+        if char == ",":
+            bagian.append(teks[awal:i])
+            i += 1
+            awal = i
+            continue
+        i += 1
+    bagian.append(teks[awal:])
+    return bagian
+
+
+def _temuan_split_rakit2317(
+    relative_path: Path,
+    relative_posix: str,
+    lines: list[str],
+    teks_utuh: str,
+    teks_terblanko: str,
+    rule: Rule,
+    seen: set[tuple[Path, int, str]],
+) -> list[dict[str, object]]:
+    """Rakit secret di luar rantai literal `+` (issue #2317):
+    ''.join([...]) Python, chr(N)*M / String.fromCharCode sebagai
+    lanjutan, %-format Python, dan interpolasi f-string/template/
+    Kotlin yang awalannya dipegang variabel (a="ghp_"; f"{a}AAA…")
+    — bentuk-bentuk yang menghasilkan token utuh saat runtime
+    tetapi tak terlihat lintasan rantai/interpolasi lama."""
+    temuan: list[dict[str, object]] = []
+    # Peta nama -> nilai literal terakhir (per berkas, urutan teks).
+    tetapan_nilai: dict[str, str] = {}
+    for cocok in re.finditer(
+            r"(?<![\w$.])(?:val|var|let|const)?\s*([A-Za-z_$][\w$]*)\s*"
+            r"=(?![=>])\s*((\"|')(?:\\.|(?!\3)[^\\\n])*\3"
+            r"(?:\s*\+\s*(\"|')(?:\\.|(?!\4)[^\\\n])*\4)*)",
+            teks_utuh):
+        if teks_terblanko[cocok.start()] == " " and \
+                teks_utuh[cocok.start()] != " ":
+            continue
+        nilai = _nilai_literal_js(cocok.group(2))
+        if nilai is not None:
+            tetapan_nilai[cocok.group(1)] = _lipat_escape(nilai)
+
+    def nilai_expr(expr: str) -> str | None:
+        return _nilai_rakit_expr(expr, tetapan_nilai)
+
+    def catat(awal: int, nilai: str | None) -> None:
+        if nilai is None or not _rakitan_menembak(nilai):
+            return
+        if teks_terblanko[awal] == " " and teks_utuh[awal] != " ":
+            return
+        _tambah_temuan_split(
+            relative_path, relative_posix, lines, teks_utuh, rule,
+            seen, temuan, awal,
+        )
+
+    # ''.join([...]) dan lanjutan chr/fromCharCode sesudah literal
+    # awalan (juga sebagai elemen join).
+    for cocok in re.finditer(r"[\"'](?:\\.|[^\"'\\\n])*[\"']\s*\.\s*join\s*\(",
+                             teks_utuh):
+        akhir = _akhir_kurung_js(teks_utuh, cocok.end() - 1)
+        catat(cocok.start(), nilai_expr(teks_utuh[cocok.start():akhir]))
+    for cocok in _LITERAL_RE.finditer(teks_utuh):
+        isi = _lipat_escape(cocok.group(0)[1:-1])
+        if not _SECRET_SPLIT_PREFIX_RE.search(isi):
+            continue
+        sisa = teks_utuh[cocok.end():cocok.end() + 400]
+        cocok_lanjut = re.match(
+            r"\s*\+\s*((?:chr\(\s*(?:0[xX][0-9a-fA-F]+|\d+)\s*\)"
+            r"|String\.fromCharCode\([^()]*\)"
+            r"|[\"'](?:\\.|[^\"'\\\n])*[\"']\s*\.\s*join\s*\([^()]*\))"
+            r"(?:\s*\*\s*\d+)?)", sisa)
+        if cocok_lanjut:
+            lanjut = nilai_expr(cocok_lanjut.group(1))
+            if lanjut is not None:
+                catat(cocok.start(), isi + lanjut)
+    # %-format Python: "%s%s" % (a, b) / "ghp_%s" % suffix-literal.
+    for cocok in _LITERAL_RE.finditer(teks_utuh):
+        isi = _lipat_escape(cocok.group(0)[1:-1])
+        if "%" not in isi:
+            continue
+        sisa = teks_utuh[cocok.end():]
+        cocok_persen = re.match(r"\s*%\s*", sisa)
+        if not cocok_persen:
+            continue
+        awal_arg = cocok.end() + cocok_persen.end()
+        if awal_arg < len(teks_utuh) and teks_utuh[awal_arg] == "(":
+            akhir = _akhir_kurung_js(teks_utuh, awal_arg)
+            arg_teks = teks_utuh[awal_arg + 1:akhir - 1]
+            argumen = [nilai_expr(a) for a in _pisah_koma_atas(arg_teks)
+                       if a.strip()]
+        else:
+            akhir_baris = teks_utuh.find("\n", awal_arg)
+            argumen = [nilai_expr(teks_utuh[awal_arg:akhir_baris])]
+        if any(a is None for a in argumen):
+            continue
+        rakitan = isi.replace("%%", "\x00")
+        for arg in argumen:
+            rakitan = re.sub(r"%[#0\- +]*\d*(?:\.\d+)?[srd]",
+                             lambda _m, a=arg: a or "", rakitan, count=1)
+        catat(cocok.start(), rakitan.replace("\x00", "%"))
+    # Interpolasi berawalan variabel: f"{a}AAA", `${a}AAA`,
+    # "$aAAA", "${a}AAA" dengan a memegang awalan (atau sebaliknya
+    # literal awalan + variabel suffix — yang terakhir sudah
+    # ditangkap lintasan interpolasi lama, dedupe menjaga).
+    pola_template = re.compile(
+        r"(?:[fF]([\"'])(?:\\.|(?!\1)[^\\\n])*\1"
+        r"|`(?:\\.|[^`\\])*`"
+        r"|[\"'](?:\\.|[^\"'\\\n])*[\"'])")
+    for cocok in pola_template.finditer(teks_utuh):
+        mentah = cocok.group(0)
+        if "$" not in mentah and "{" not in mentah:
+            continue
+        isi = mentah[1:-1] if mentah[0] in "\"'`" else mentah[2:-1]
+        # Rakit segmen: teks biasa + interpolasi yang nilainya tahu.
+        rakitan = ""
+        i = 0
+        utuh = True
+        while i < len(isi):
+            if isi[i] == "\\":
+                hasil, i = _dekode_escape_di(isi, i)
+                rakitan += hasil
+                continue
+            cocok_interp = re.match(
+                r"(?:\$\{|\{|\$)([A-Za-z_$][\w$]*)\}?", isi[i:])
+            if cocok_interp and ("$" in cocok_interp.group(0)
+                                 or mentah[0] in "fF"):
+                nilai = tetapan_nilai.get(cocok_interp.group(1))
+                if nilai is None:
+                    utuh = False
+                    break
+                rakitan += nilai
+                i += cocok_interp.end()
+                continue
+            rakitan += isi[i]
+            i += 1
+        if utuh:
+            catat(cocok.start(), rakitan)
+    return temuan
+
 def _temuan_split_literal(
     relative_path: Path,
     relative_posix: str,
@@ -8371,9 +8651,23 @@ def _temuan_split_literal(
         awal = cocok.start()
         if teks_terblanko[awal] == " " and teks_utuh[awal] != " ":
             continue
-        isi = cocok.group(0)[1:-1]
+        isi_mentah = cocok.group(0)[1:-1]
+        isi = _lipat_escape(isi_mentah)
         awalan = _SECRET_SPLIT_PREFIX_RE.search(isi)
         if awalan is None or awalan.start() > 16:
+            continue
+        # Token utuh yang disamarkan escape berkode dalam satu
+        # literal (issue #2317): sesudah decode, sisa sesudah
+        # awalan >=10 berarti tokennya sudah utuh di literal ini.
+        if re.search(r"\\(?:u\{|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}"
+                     r"|x[0-9a-fA-F]{2}|[0-7]{2,3})", isi_mentah) \
+                and len(isi) - awalan.end() >= 10 \
+                and re.fullmatch(r"[A-Za-z0-9_.\-/]+",
+                                 isi[awalan.end():]):
+            _tambah_temuan_split(
+                relative_path, relative_posix, lines, teks_utuh, rule,
+                seen, temuan, awal,
+            )
             continue
         pos = cocok.end()
         # Sufiks ulang pada literal awalan sendiri
@@ -8424,6 +8718,12 @@ def _temuan_split_literal(
     )
     temuan.extend(
         _temuan_split_join(
+            relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
+            rule, seen,
+        )
+    )
+    temuan.extend(
+        _temuan_split_rakit2317(
             relative_path, relative_posix, lines, teks_utuh, teks_terblanko,
             rule, seen,
         )
@@ -12685,6 +12985,21 @@ def run_self_test() -> int:
             "class X { open(m, u) { this.u = u; } }",
             "const o = { open(m, u) { return u; } };",
         ],
+        Path("extra_split_2317.txt"): [
+            # Rakit berkode/join/chr/format/template (issue #2317):
+            # baris 1-9 WAJIB menembak; 10-11 bersih.
+            r'"\u0067hp_' + "A" * 36 + r'"',  # audit-ignore: secret_split_literal
+            r'"\x67hp_' + "A" * 36 + r'"',  # audit-ignore: secret_split_literal
+            r'"\147hp_' + "A" * 36 + r'"',  # audit-ignore: secret_split_literal
+            "''.join(['ghp_', '" + "A" * 36 + "'])",  # audit-ignore: secret_split_literal
+            "'ghp_' + chr(65) * 36",  # audit-ignore: secret_split_literal
+            '"%s%s" % ("ghp_", "' + "A" * 36 + '")',  # audit-ignore: secret_split_literal
+            'a = "ghp_"; x = f"{a}' + "A" * 36 + '"',  # audit-ignore: secret_split_literal
+            "const a = 'ghp_'; const x = `${a}" + "A" * 36 + "`;",  # audit-ignore: secret_split_literal
+            "'ghp_' + ''.join(['A'] * 36)",  # audit-ignore: secret_split_literal
+            "''.join(['ghp_', 'abc'])",  # audit-ignore: secret_split_literal
+            '"hello %s" % "world"',
+        ],
         Path("sample.txt"): [
             f"GITHUB_TOKEN={github_token}",
             "TODO: validate this flow",  # audit-ignore: maintenance_marker
@@ -15249,6 +15564,11 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "unsafe_blank_window" and item["path"] == "sample_blank_arg.js"
     } == {1, 2}
+    split_2317_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "secret_split_literal" and item["path"] == "extra_split_2317.txt"
+    } == {1, 2, 3, 4, 5, 6, 7, 8, 9}
     blank_2316_hit = {
         int(item["line"])
         for item in findings
@@ -15999,9 +16319,9 @@ def run_self_test() -> int:
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_2277.kt"
     } == {1}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not blank_2316_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not secret_2259_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit or not xss_2270_hit or not xss_2271_hit or not trust_2272_hit or not shell_2273_hit or not supp_2274_hit or not skipped_2275_hit or not excerpt_2276_hit or not sql_2277_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not blank_2316_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not secret_2259_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit or not xss_2270_hit or not xss_2271_hit or not trust_2272_hit or not shell_2273_hit or not supp_2274_hit or not skipped_2275_hit or not excerpt_2276_hit or not sql_2277_hit or not split_2317_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, blank_2316_hit={blank_2316_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, secret_2259_hit={secret_2259_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}, xss_2270_hit={xss_2270_hit}, xss_2271_hit={xss_2271_hit}, trust_2272_hit={trust_2272_hit}, shell_2273_hit={shell_2273_hit}, supp_2274_hit={supp_2274_hit}, skipped_2275_hit={skipped_2275_hit}, excerpt_2276_hit={excerpt_2276_hit}, sql_2277_hit={sql_2277_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, blank_2316_hit={blank_2316_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, secret_2259_hit={secret_2259_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}, xss_2270_hit={xss_2270_hit}, xss_2271_hit={xss_2271_hit}, trust_2272_hit={trust_2272_hit}, shell_2273_hit={shell_2273_hit}, supp_2274_hit={supp_2274_hit}, skipped_2275_hit={skipped_2275_hit}, excerpt_2276_hit={excerpt_2276_hit}, sql_2277_hit={sql_2277_hit}, split_2317_hit={split_2317_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT
