@@ -777,6 +777,19 @@ def tool_syntax() -> Result:
                         isinstance(data_yaml.get("jobs"), dict)
                         and data_yaml["jobs"]):
                     problems.append(f"{rel}: workflow tanpa jobs")
+                elif yf.parent.name == "workflows":
+                    # Panjang run: (issue #2340): GitHub menolak
+                    # workflow utuh (0 job) bila nilai run: melewati
+                    # batas ekspresi 21.000 karakter; gagal di
+                    # 20.000 agar ada margin sebelum mepet.
+                    for langkah in _langkah_workflow(data_yaml):
+                        run_teks = langkah.get("run")
+                        if isinstance(run_teks, str) and len(run_teks) > 20000:
+                            problems.append(
+                                f"{rel}: langkah run: {len(run_teks)} "
+                                "karakter melewati ambang 20000 "
+                                "(batas GitHub 21000) — pindahkan ke "
+                                "berkas skrip")
             except _yaml.YAMLError as exc:
                 problems.append(f"{rel}: YAML tak ter-parse: {exc}")
     except ImportError:
