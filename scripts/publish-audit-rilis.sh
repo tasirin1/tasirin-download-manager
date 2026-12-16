@@ -316,8 +316,11 @@ for PERCOBAAN in 1 2 3; do
   fi
   VIEW_ERR="$VIEW_OUT"
   case "$VIEW_ERR" in
-    *404*)
+    *404*|*"release not found"*)
       # Rilis memang belum ada — bukan gangguan transien.
+      # gh CLI menulis "release not found" tanpa angka 404;
+      # pola 404 saja tak pernah cocok dan dulu tertutup
+      # jalur jatuh-ke-create (issue #2264).
       RILIS_BELUM_ADA="true"
       break
       ;;
