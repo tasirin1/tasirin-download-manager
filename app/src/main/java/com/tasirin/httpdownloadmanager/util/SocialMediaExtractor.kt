@@ -403,7 +403,7 @@ object SocialMediaExtractor {
         // Trailing dot (#1927): host FQDN root (mis. a.com.) dinormalisasi
         // dulu — tanpa ini registrableDomainOf memetakan semua host
         // *.com. ke "com." yang sama dan cookie tenant A terkirim ke
-        // tenant B; IP bertitik pun lolos dari gerbang isIpv4Literal
+        // tenant B; IP bertitik pun lolos dari gerbang IP-like
         // (lima label) lalu dipetakan ke "7." yang sama. Satu sumber
         // kebenaran di sini: kesetaraan, gerbang IP, dan pemetaan domain
         // semuanya menerima host yang sudah ternormalisasi.
@@ -414,7 +414,7 @@ object SocialMediaExtractor {
         // Alamat IP tidak punya domain induk (#285): dua IP berbeda yang
         // dua oktet terakhirnya sama (10.0.0.7 vs 192.168.0.7) dulu
         // dianggap satu induk oleh potongan dua label.
-        if (isIpv4Literal(s) || isIpv4Literal(t)) return false
+        if (isIpLikeHost(s) || isIpLikeHost(t)) return false
         val sd = registrableDomainOf(s)
         val td = registrableDomainOf(t)
         return sd == td && sd.contains('.')
@@ -646,8 +646,7 @@ object SocialMediaExtractor {
         // sama, mengikuti `cookieJarVisible` yang memeriksa kedua
         // sisi. Kecocokan persis di atas sudah lolos, jadi yang
         // ditolak di sini hanya domain IP yang bukan host peminta.
-        if (isIpv4Literal(domain) || domain.contains(':')) return false
-        if (isIpv4Literal(host) || host.contains(':')) return false
+        if (isIpLikeHost(domain) || isIpLikeHost(host)) return false
         // Bukan suffix host peminta (tanam lintas-domain, `.com` tanpa
         // embedded dot, `Domain=` host asing) → tolak.
         if (!host.endsWith(".$domain")) return false
@@ -1337,12 +1336,20 @@ object SocialMediaExtractor {
         }
     }
 
-    private fun isIpv4Literal(host: String): Boolean {
-        val parts = host.split('.')
-        return parts.size == 4 && parts.all { part ->
-            part.isNotEmpty() && part.length <= 3 &&
-                part.all { c -> c.isDigit() } && part.toInt() <= 255
-        }
+    /** Host IP-like (issue #2368): literal IPv6 (mengandung ':',
+     *  termasuk bentuk mapped `::ffff:127.0.0.1`) atau label terakhir
+     *  numerik desimal/heksa (`x.192.168.1.1`, `127.1`, `0x7f.0.0.1`,
+     *  Domain parsial `168.1.1`). Host semacam itu tak punya domain
+     *  induk: hanya kecocokan persis yang boleh berbagi cookie,
+     *  karena pemetaan registrable memotong label titik dan membuat
+     *  alamat berbeda berbagi dua label terakhir yang sama. Murni. */
+    private fun isIpLikeHost(host: String): Boolean {
+        if (host.contains(':')) return true
+        val last = host.substringAfterLast('.')
+        if (last.isEmpty()) return false
+        if (last.all { it.isDigit() }) return true
+        return last.length > 2 && last.startsWith("0x") &&
+            last.substring(2).all { it.isDigit() || it in 'a'..'f' }
     }
 
     fun isSocialMediaUrl(url: String): Boolean {

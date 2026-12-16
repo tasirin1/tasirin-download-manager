@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(extract): host IP-like tak berbagi cookie lintas alamat (issue #2368)** -- IPv6 mapped dan host bersufiks numerik kini hanya cocok persis di cookieJarVisible dan gerbang Domain, menutup Domain numerik parsial yang diterima sebagai suffix.
 - **fix(filesaver): rename SAF unik dan relative m: dinormalkan (issue #2367)** -- Rename SAF memilih nama unik terhadap saudara kandung di dalam kunci nama; saveStream menormalkan relative m: (trim, trim slash, kosong jadi null) seperti publishToPath.
 - **fix(filesaver): sidecar move terlewat masuk sidecarFailed (issue #2366)** -- Sidecar jumbo yang dilewati dan sidecar tak terjangkau karena destDir null kini menandai sidecarFailed, bukan hanya Log.w.
 - **fix(filesaver): parentCanon organize dari preparedWriteDir (issue #2365)** -- Jangkar induk tujuan memakai subDir.absolutePath hasil validasi preparedWriteDir, bukan kanonikal segar target sesudah rename.

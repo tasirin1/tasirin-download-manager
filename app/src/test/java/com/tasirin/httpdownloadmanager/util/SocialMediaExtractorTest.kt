@@ -1746,6 +1746,14 @@ class SocialMediaExtractorTest {
             "drive.google.com", "evil.com"))
         assertFalse(SocialMediaExtractor.cookieJarVisible(
             "google.com", "google.com.evil.com"))
+        // Host IP-like (#2368): IPv6 mapped dan sufiks numerik beda
+        // alamat tak saling terlihat walau dua label terakhir sama.
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "::ffff:127.0.0.1", "::ffff:10.0.0.1"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible(
+            "x.192.168.1.1", "y.192.168.1.1"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible(
+            "::ffff:127.0.0.1", "::ffff:127.0.0.1"))
         assertFalse(SocialMediaExtractor.cookieJarVisible("", "x.com"))
         assertFalse(SocialMediaExtractor.cookieJarVisible("x.com", ""))
         // Akhiran publik dua lapis (#285): a.co.uk dan b.co.uk adalah
@@ -2190,6 +2198,11 @@ class SocialMediaExtractorTest {
         // Cookie untuk domain teregistrasi sendiri tetap sah.
         assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
             "a.trycloudflare.com", ".a.trycloudflare.com"))
+        // Domain numerik parsial (#2368) ditolak walau suffix host.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "x.192.168.1.1", "168.1.1"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "0x7f.0.0.1", "0.0.1"))
         // Wildcard tiga lapis (`*.run.app`, `*.replit.dev`,
         // `*.azurecontainer.io`): lapis ketiga mana pun adalah akhiran;
         // bentuk regional 4-label `<svc>.<region>.run.app` adalah
