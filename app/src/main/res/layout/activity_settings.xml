@@ -31,8 +31,10 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="6dp">
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp">
 
                 <TextView
                     android:id="@+id/nav_server"
@@ -47,8 +49,10 @@
                     android:gravity="center"
                     android:layout_marginEnd="6dp"
                     android:minHeight="40dp"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="6dp"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
                     android:text="@string/settings_section_server"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp"
@@ -67,8 +71,10 @@
                     android:gravity="center"
                     android:layout_marginEnd="6dp"
                     android:minHeight="40dp"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="6dp"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
                     android:text="@string/settings_section_download"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp"
@@ -87,8 +93,10 @@
                     android:gravity="center"
                     android:layout_marginEnd="6dp"
                     android:minHeight="40dp"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="6dp"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
                     android:text="@string/settings_section_storage"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp"
@@ -107,8 +115,10 @@
                     android:gravity="center"
                     android:layout_marginEnd="6dp"
                     android:minHeight="40dp"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="6dp"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
                     android:text="@string/settings_nav_other"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp"
@@ -129,7 +139,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingHorizontal="12dp"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
                 android:paddingBottom="80dp">
 
                 <!-- ===== SEKSI: SERVER ===== -->
@@ -152,8 +163,10 @@
                         android:gravity="center_vertical"
                         android:minHeight="40dp"
                         android:orientation="horizontal"
-                        android:paddingHorizontal="14dp"
-                        android:paddingVertical="8dp">
+                        android:paddingLeft="14dp"
+                        android:paddingRight="14dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <View
                             android:layout_width="4dp"
@@ -203,7 +216,8 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:paddingHorizontal="14dp"
+                        android:paddingLeft="14dp"
+                        android:paddingRight="14dp"
                         android:paddingBottom="12dp">
 
                         <TextView
@@ -278,7 +292,8 @@
                         <View
                             android:layout_width="match_parent"
                             android:layout_height="1dp"
-                            android:layout_marginVertical="8dp"
+                            android:layout_marginTop="8dp"
+                            android:layout_marginBottom="8dp"
                             android:background="@color/line" />
 
                         <TextView
@@ -312,7 +327,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_server_autostart"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -341,7 +357,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_pin_remove"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -356,7 +373,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_pin_enforced"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -370,7 +388,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_server_read_only"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -384,7 +403,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_fs_full_access"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -412,8 +432,10 @@
                         android:gravity="center_vertical"
                         android:minHeight="40dp"
                         android:orientation="horizontal"
-                        android:paddingHorizontal="14dp"
-                        android:paddingVertical="8dp">
+                        android:paddingLeft="14dp"
+                        android:paddingRight="14dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <View
                             android:layout_width="4dp"
@@ -451,7 +473,8 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:paddingHorizontal="14dp"
+                        android:paddingLeft="14dp"
+                        android:paddingRight="14dp"
                         android:paddingBottom="12dp">
 
                         <Button
@@ -462,7 +485,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_background"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -476,7 +500,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_autostart"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -490,7 +515,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_battery"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -508,7 +534,8 @@
 <View
                             android:layout_width="match_parent"
                             android:layout_height="1dp"
-                            android:layout_marginVertical="8dp"
+                            android:layout_marginTop="8dp"
+                            android:layout_marginBottom="8dp"
                             android:background="@color/line" />
 
 <Button
@@ -519,7 +546,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_auto_open"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -533,7 +561,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_small_first"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -547,7 +576,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_auto_sort"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -561,7 +591,8 @@
                             android:layout_marginTop="4dp"
                             android:minHeight="40dp"
                             android:gravity="start|center_vertical"
-                            android:paddingHorizontal="10dp"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
                             android:text="@string/settings_delete_partial_on_cancel"
                             android:maxLines="2"
                             android:ellipsize="end"
@@ -570,7 +601,8 @@
 <View
                             android:layout_width="match_parent"
                             android:layout_height="1dp"
-                            android:layout_marginVertical="8dp"
+                            android:layout_marginTop="8dp"
+                            android:layout_marginBottom="8dp"
                             android:background="@color/line" />
 
 <TextView
@@ -587,7 +619,8 @@
                             android:layout_marginTop="4dp"
                             android:background="@drawable/bg_input_tv"
                             android:minHeight="40dp"
-                            android:paddingHorizontal="10dp" />
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp" />
 
 <TextView
                             android:layout_width="match_parent"
@@ -604,7 +637,8 @@
                             android:layout_marginTop="4dp"
                             android:background="@drawable/bg_input_tv"
                             android:minHeight="40dp"
-                            android:paddingHorizontal="10dp" />
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp" />
 
 <TextView
                             android:layout_width="match_parent"
@@ -621,12 +655,14 @@
                             android:layout_marginTop="4dp"
                             android:background="@drawable/bg_input_tv"
                             android:minHeight="40dp"
-                            android:paddingHorizontal="10dp" />
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp" />
 
 <View
                             android:layout_width="match_parent"
                             android:layout_height="1dp"
-                            android:layout_marginVertical="8dp"
+                            android:layout_marginTop="8dp"
+                            android:layout_marginBottom="8dp"
                             android:background="@color/line" />
 
 <TextView
@@ -643,7 +679,8 @@
                             android:layout_marginTop="4dp"
                             android:background="@drawable/bg_input_tv"
                             android:minHeight="40dp"
-                            android:paddingHorizontal="10dp" />
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp" />
 
 <TextView
                             android:layout_width="match_parent"
@@ -660,7 +697,8 @@
                             android:layout_marginTop="4dp"
                             android:background="@drawable/bg_input_tv"
                             android:minHeight="40dp"
-                            android:paddingHorizontal="10dp" />
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp" />
 
 <TextView
                             android:layout_width="match_parent"
@@ -677,12 +715,14 @@
                             android:layout_marginTop="4dp"
                             android:background="@drawable/bg_input_tv"
                             android:minHeight="40dp"
-                            android:paddingHorizontal="10dp" />
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp" />
 
 <View
                             android:layout_width="match_parent"
                             android:layout_height="1dp"
-                            android:layout_marginVertical="8dp"
+                            android:layout_marginTop="8dp"
+                            android:layout_marginBottom="8dp"
                             android:background="@color/line" />
 
 <TextView
@@ -699,7 +739,8 @@
                             android:layout_marginTop="4dp"
                             android:background="@drawable/bg_input_tv"
                             android:minHeight="40dp"
-                            android:paddingHorizontal="10dp" />
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp" />
 
 <EditText
                             android:id="@+id/edit_user_agent"
@@ -736,8 +777,10 @@
                         android:gravity="center_vertical"
                         android:minHeight="40dp"
                         android:orientation="horizontal"
-                        android:paddingHorizontal="14dp"
-                        android:paddingVertical="8dp">
+                        android:paddingLeft="14dp"
+                        android:paddingRight="14dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <View
                             android:layout_width="4dp"
@@ -775,7 +818,8 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:paddingHorizontal="14dp"
+                        android:paddingLeft="14dp"
+                        android:paddingRight="14dp"
                         android:paddingBottom="12dp">
 
                         <Button
@@ -809,7 +853,8 @@
                         <View
                             android:layout_width="match_parent"
                             android:layout_height="1dp"
-                            android:layout_marginVertical="10dp"
+                            android:layout_marginTop="10dp"
+                            android:layout_marginBottom="10dp"
                             android:background="@color/line" />
 
                         <TextView
@@ -865,8 +910,10 @@
                         android:gravity="center_vertical"
                         android:minHeight="40dp"
                         android:orientation="horizontal"
-                        android:paddingHorizontal="14dp"
-                        android:paddingVertical="8dp">
+                        android:paddingLeft="14dp"
+                        android:paddingRight="14dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <View
                             android:layout_width="4dp"
@@ -904,7 +951,8 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:paddingHorizontal="14dp"
+                        android:paddingLeft="14dp"
+                        android:paddingRight="14dp"
                         android:paddingBottom="12dp">
 
                         <Button
@@ -942,7 +990,8 @@
                         <View
                             android:layout_width="match_parent"
                             android:layout_height="1dp"
-                            android:layout_marginVertical="10dp"
+                            android:layout_marginTop="10dp"
+                            android:layout_marginBottom="10dp"
                             android:background="@color/line" />
 
                         <Button

@@ -29,7 +29,8 @@
         android:id="@+id/text_weak_storage_warning"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginHorizontal="12dp"
+        android:layout_marginLeft="12dp"
+        android:layout_marginRight="12dp"
         android:layout_marginTop="10dp"
         android:background="@drawable/bg_home_glass_strip"
         android:padding="10dp"
@@ -44,14 +45,17 @@
         android:id="@+id/summary_card"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginHorizontal="12dp"
+        android:layout_marginLeft="12dp"
+        android:layout_marginRight="12dp"
         android:layout_marginTop="10dp"
         android:layout_marginBottom="2dp"
         android:background="@drawable/bg_home_glass_strip"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="4dp"
-        android:paddingVertical="8dp"
+        android:paddingLeft="4dp"
+        android:paddingRight="4dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
         android:visibility="gone">
 
         <LinearLayout
@@ -259,7 +263,8 @@
                 android:layout_marginTop="24dp"
                 android:background="@drawable/bg_home_btn_primary"
                 android:minHeight="40dp"
-                android:paddingHorizontal="24dp"
+                android:paddingLeft="24dp"
+                android:paddingRight="24dp"
                 android:text="@string/add_download"
                 android:textSize="13sp" />
 
@@ -279,7 +284,8 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:minHeight="40dp"
-                    android:paddingHorizontal="12dp"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
                     android:text="@string/paste_clipboard"
                     android:textSize="13sp" />
 
@@ -293,7 +299,8 @@
                     android:layout_marginStart="8dp"
                     android:layout_weight="1"
                     android:minHeight="40dp"
-                    android:paddingHorizontal="12dp"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
                     android:text="@string/open_remote"
                     android:textSize="13sp" />
             </LinearLayout>
