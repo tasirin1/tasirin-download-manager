@@ -779,6 +779,17 @@ KASUS_SELF_TEST_UPLOAD = (
     # di slot itu terbaca sebagai callback, jadi tanpa vonis
     # berbasis indeks panggilan ini lolos diam-diam. Kini wajib
     # fail-loud "pola tidak ditemukan".
+    # Definisi palsu di komentar blok / template string tak boleh
+    # membajak jangkar (issue #2279): panggilan nyata tertukar di
+    # belakangnya wajib tetap vonis tertukar.
+    ("definisi palsu komentar + nyata tertukar",
+     "/*\n" + _BADAN_UPLOAD_SAH + "*/\n" + _BADAN_UPLOAD_TUKAR,
+     ["uploadFiles() ke-1: argumen done/listEl tertukar "
+      "- callback harus sebelum fsProgressList"]),
+    ("definisi palsu template + nyata tertukar",
+     "const s = `\n" + _BADAN_UPLOAD_SAH + "`;\n" + _BADAN_UPLOAD_TUKAR,
+     ["uploadFiles() ke-1: argumen done/listEl tertukar "
+      "- callback harus sebelum fsProgressList"]),
     ("callback hilang",
      _BADAN_UPLOAD_SAH.replace(
          "    function (ok, failed) { done(); },\n", ""),
@@ -1329,7 +1340,14 @@ def check_upload_call(text: str) -> list:
     # polos bisa dibajak kemunculan lebih awal di komentar sehingga
     # jangkar bergeser ke sebelum definisi uploadFiles dan guard
     # menilai daftar parameter definisi (lolos vakum).
-    m_def = re.search(r"(?m)^\s*function startFsUpload\s*\(", text)
+    # Jangkar dicari di maskiran SELURUH teks (issue #2279):
+    # definisi palsu di dalam komentar blok/string/template yang
+    # diawali baris `function startFsUpload(` dulu membajak
+    # jangkar sehingga panggilan nyata yang tertukar tak pernah
+    # dinilai. Maskiran sepanjang teks asli, posisi sejajar.
+    m_def = re.search(
+        r"(?m)^\s*function startFsUpload\s*\(", _maskir_js(text)
+    )
     start = m_def.start() if m_def else -1
     if start < 0:
         # Fail-closed (issue #194): jangkar hilang/berganti nama tidak

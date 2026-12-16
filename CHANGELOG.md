@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(prepare): jangkar check_upload_call tak dibajak komentar (issue #2279)** -- Definisi startFsUpload dicari pada maskiran seluruh teks sehingga definisi palsu di komentar blok/template tak membajak jangkar; self-test 54 kasus hijau.
 - **fix(prepare): minify_css tak mengubah semantik CSS sah (issue #2278)** -- Spasi sebelum kolon dipertahankan (a :hover beda a:hover), fungsi matematika min/max/clamp dkk diperisai seperti calc, komentar antar-token menyisipkan spasi (0/**/auto). Self-test 52 kasus + prepare --check hijau.
 - **fix(audit): sql_injection StringBuilder/buildString tertangkap (issue #2277)** -- Lintasan builder melacak StringBuilder/StringBuffer/buildString yang append-nya menerima nilai non-literal sampai sink query; append literal saja tetap bersih.
 - **fix(audit): excerpt temuan secret teredaksi (issue #2276)** -- Semua excerpt temuan/suppressed melewati _excerpt_aman: aturan secret menyamarkan isi string berkutip dan token panjang, aturan lain menyamarkan awalan secret dikenal.
