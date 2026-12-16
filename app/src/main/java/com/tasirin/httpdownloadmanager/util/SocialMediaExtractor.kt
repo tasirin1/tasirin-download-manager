@@ -277,11 +277,17 @@ object SocialMediaExtractor {
      *  byte per cookie — nilai di atas itu tak pernah bisa jadi cookie
      *  sah, hanya beban yang diteruskan ke header hasil merge. Nilai
      *  raksasa dibuang saat parse (entri lama bernama sama dipertahankan,
-     *  bukan ditimpa). Jumlah entri jar sendiri tetap tanpa cap eksplisit
-     *  — jar hidup hanya selama satu ekstraksi (maks 6 hop, deadline
-     *  45 dtk) dan yang lolos ke luar hanyalah gabungan yang dicap
-     *  [joinCookiePairsCapped] + gerbang [mergeCookiesIntoHeaders]. */
+     *  bukan ditimpa). */
     internal const val MAX_EXTRACT_COOKIE_VALUE_CHARS = 4096
+
+    /** Plafon jumlah entri jar ekstraksi (issue #2296): satu respons
+     *  dengan ribuan Set-Cookie tak boleh membengkakkan jar/header
+     *  hop berikutnya tanpa batas. Entri yang sudah ada tetap boleh
+     *  ditimpa saat plafon penuh. */
+    internal const val MAX_EXTRACT_JAR_ENTRIES = 256
+
+    internal fun isExtractJarEntryCapAllowed(existing: Boolean, size: Int): Boolean =
+        existing || size < MAX_EXTRACT_JAR_ENTRIES
 
     /** Gabung pasangan cookie "nama=nilai" dengan plafon panjang total
      *  (issue #2234): pasangan yang tak muat dibuang utuh, bukan
@@ -3615,12 +3621,15 @@ object SocialMediaExtractor {
                         sendHeaders[k] = v
                     }
                 }
-                val jarVisible = cookieJar.entries
+                val jarVisible = joinCookiePairsCapped(
+                    cookieJar.entries
                     .filter { isExtractJarEntryVisible(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
                         currentHost, jarPaths[it.key] ?: "/", currentPath
                     ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
-                    .joinToString("; ") { "${it.key.first}=${it.value.first}" }
+                    .map { "${it.key.first}=${it.value.first}" },
+                    DownloadItemCodec.MAX_ADD_HEADERS_CHARS
+                )
                 val effectiveCookie = mergeCookiePairs(userCookie, jarVisible)
                 if (effectiveCookie.isNotEmpty()) {
                     sendHeaders["Cookie"] = effectiveCookie
@@ -3675,6 +3684,10 @@ object SocialMediaExtractor {
                                 parsed.name, parsed.domain, parsed.path,
                                 parsed.secure, secureJarKeys.contains(key),
                                 currentScheme
+                            )
+                        ) return@forEach
+                        if (!isExtractJarEntryCapAllowed(
+                                cookieJar.containsKey(key), cookieJar.size
                             )
                         ) return@forEach
                         cookieJar[key] = parsed.value to effectiveDomain
@@ -4525,12 +4538,15 @@ object SocialMediaExtractor {
                         sendHeaders[k] = v
                     }
                 }
-                val jarVisible = cookieJar.entries
+                val jarVisible = joinCookiePairsCapped(
+                    cookieJar.entries
                     .filter { isExtractJarEntryVisible(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
                         currentHost, jarPaths[it.key] ?: "/", currentPath
                     ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
-                    .joinToString("; ") { "${it.key.first}=${it.value.first}" }
+                    .map { "${it.key.first}=${it.value.first}" },
+                    DownloadItemCodec.MAX_ADD_HEADERS_CHARS
+                )
                 val effectiveCookie = mergeCookiePairs(userCookie, jarVisible)
                 if (effectiveCookie.isNotEmpty()) {
                     sendHeaders["Cookie"] = effectiveCookie
@@ -4586,6 +4602,10 @@ object SocialMediaExtractor {
                                 parsed.name, parsed.domain, parsed.path,
                                 parsed.secure, secureJarKeys.contains(key),
                                 currentScheme
+                            )
+                        ) return@forEach
+                        if (!isExtractJarEntryCapAllowed(
+                                cookieJar.containsKey(key), cookieJar.size
                             )
                         ) return@forEach
                         cookieJar[key] = parsed.value to effectiveDomain

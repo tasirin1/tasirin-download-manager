@@ -857,6 +857,14 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `isExtractJarEntryCapAllowed - plafon entri jar`() {
+        // Issue #2296.
+        assertTrue(SocialMediaExtractor.isExtractJarEntryCapAllowed(false, 255))
+        assertFalse(SocialMediaExtractor.isExtractJarEntryCapAllowed(false, 256))
+        assertTrue(SocialMediaExtractor.isExtractJarEntryCapAllowed(true, 256))
+    }
+
+    @Test
     fun `isExtractRedirectAllowed - hanya http dan bukan loopback`() {
         assertTrue(SocialMediaExtractor.isExtractRedirectAllowed("https://cdn.example.com/v.mp4"))
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("http://127.0.0.1:8080/api/snapshot"))
