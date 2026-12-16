@@ -6083,7 +6083,15 @@ class DownloadEngine(appContext: Context) {
         saveJob?.cancel()
         saveJob = scope.launch {
             delay(SAVE_DEBOUNCE_MS)
-            repository.save(_items.value)
+            // #2349: baca snapshot + tulis di dalam monitor engine
+            // yang sama dengan flushSave/update. Tanpa ini job yang
+            // membaca v1 lalu terblokir di kunci repository bisa
+            // meng-encode v1 SESUDAH flushSave menulis v2 — nomor
+            // urut repository ditetapkan saat encode, jadi snapshot
+            // basi itu justru mendapat seq terbaru dan menimpa v2.
+            synchronized(this@DownloadEngine) {
+                repository.save(_items.value)
+            }
             logEncryptFallbackIfUsed()
         }
     }
