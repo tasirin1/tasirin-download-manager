@@ -2937,6 +2937,7 @@ let galleryCache = null; // {items, total, hasMore, at}
 // menimpa data terbaru dan reset tidak ter-skip oleh flag boolean.
 let gallerySeq = 0;
 let galleryLoading = false;
+let galleryLoadQueued = false;
 let galleryLoadTicket = 0;
 let galSelectMode = false;
 // Generasi sesi mode pilih (issue #877/#878): bertambah tiap mode
@@ -3280,13 +3281,25 @@ async function loadGallery(reset) {
   // yang di-drop ikut menaikkan tiket sehingga (1) flag loading dibersihkan
   // prematur oleh panggilan yang tidak jalan, lalu (2) dua fetch halaman sama
   // berjalan paralel dan hasil concat ganda (galeri duplikat).
-  if (!reset && galleryLoading) return;
+  if (!reset && galleryLoading) {
+    // #2355: permintaan halaman berikut dari render di tengah fetch
+    // jangan ditelan guard — antrekan, dijalankan sesudah fetch ini.
+    galleryLoadQueued = true;
+    return;
+  }
+  if (reset) galleryLoadQueued = false;
   const ticket = ++galleryLoadTicket;
   galleryLoading = true;
   try {
     await loadGalleryRequest(reset);
   } finally {
-    if (ticket === galleryLoadTicket) galleryLoading = false;
+    if (ticket === galleryLoadTicket) {
+      galleryLoading = false;
+      if (galleryLoadQueued) {
+        galleryLoadQueued = false;
+        loadGallery(false);
+      }
+    }
   }
 }
 

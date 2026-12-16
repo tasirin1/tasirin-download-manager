@@ -535,6 +535,7 @@ thumbPending.clear();
 })();
 let gallerySeq = 0;
 let galleryLoading = false;
+let galleryLoadQueued = false;
 let galleryLoadTicket = 0;
 let galSelectMode = false;
 let galSelectSession = 0;
@@ -827,13 +828,23 @@ mmUnlockOrientation();
 }
 });
 async function loadGallery(reset) {
-if (!reset && galleryLoading) return;
+if (!reset && galleryLoading) {
+galleryLoadQueued = true;
+return;
+}
+if (reset) galleryLoadQueued = false;
 const ticket = ++galleryLoadTicket;
 galleryLoading = true;
 try {
 await loadGalleryRequest(reset);
 } finally {
-if (ticket === galleryLoadTicket) galleryLoading = false;
+if (ticket === galleryLoadTicket) {
+galleryLoading = false;
+if (galleryLoadQueued) {
+galleryLoadQueued = false;
+loadGallery(false);
+}
+}
 }
 }
 function galleryCacheFresh() {
