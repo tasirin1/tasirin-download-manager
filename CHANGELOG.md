@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(streams): karakter non-ASCII mentah tak dipotong di decode persen (issue #2377)** -- decodePercentEncoded meng-encode ulang karakter non-ASCII dengan charset label (sadar pasangan surrogate) alih-alih memotongnya ke byte rendah.
 - **fix(updater): cache basi dibersihkan saat rilis terbukti tanpa APK (issue #2376)** -- Bila daftar rilis dan endpoint latest sama-sama sukses dibaca tanpa APK valid, cache update 24 jam dibersihkan agar tak disajikan lagi saat jaringan gagal.
 - **fix(prefs): server otomatis hanya start dengan PIN modern (issue #2375)** -- isServerStartAllowed kini menuntut format PIN PBKDF2 modern; PIN warisan yang ditolak login tak lagi menghidupkan server yang tak bisa dimasuki.
 - **fix(prefs): saklar keamanan ditulis commit sinkron (issue #2374)** -- setPinEnforced, setFsFullAccessEnabled, dan setServerReadOnly memakai edit(commit = true) agar nilai longgar lama tak hidup lagi sesudah proses mati paksa.

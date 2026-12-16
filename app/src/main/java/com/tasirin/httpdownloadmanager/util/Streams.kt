@@ -33,8 +33,24 @@ fun decodePercentEncoded(encoded: String, charsetName: String): String? =
                     continue
                 }
             }
-            bytes.write(c.code and 0xFF)
-            i++
+            if (c.code < 128) {
+                bytes.write(c.code)
+                i++
+            } else {
+                // Karakter mentah non-ASCII (issue #2377): encode
+                // ulang dengan charset label, jangan potong ke byte
+                // rendahnya (euro U+20AC dulu jadi 0xAC mojibake).
+                // Pasangan surrogate di-encode sebagai satu titik kode.
+                val end = if (c.isHighSurrogate() &&
+                    i + 1 < encoded.length &&
+                    encoded[i + 1].isLowSurrogate()
+                ) i + 2 else i + 1
+                bytes.write(
+                    encoded.substring(i, end)
+                        .toByteArray(charset(charsetName))
+                )
+                i = end
+            }
         }
         String(bytes.toByteArray(), charset(charsetName))
     }.getOrNull()

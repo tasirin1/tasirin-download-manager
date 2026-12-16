@@ -54,6 +54,9 @@ class StreamsTest {
         assertEquals("a%-1b", decodePercentEncoded("a%-1b", "UTF-8"))
         assertEquals("a%+2b", decodePercentEncoded("a%+2b", "UTF-8"))
         assertEquals("a+b", decodePercentEncoded("a%2Bb", "UTF-8"))
+        // Karakter mentah non-ASCII tak dipotong byte rendah (#2377).
+        assertEquals("harga\u20ACx.mp4",
+            decodePercentEncoded("harga\u20ACx.mp4", "UTF-8"))
     }
 
     @Test
