@@ -48,17 +48,30 @@ if [ "$ACT_PRE_PUSH" != "$PIN_PRE_PUSH" ]; then
     exit 1
 fi
 echo "Isi kait terverifikasi cocok dengan pin (pre-commit + pre-push)."
-git config core.hooksPath .githooks
-LEGACY=".git/hooks/pre-push"
-if [ -f "$LEGACY" ] && grep -q "dipasang tools/pasang-hook.sh" "$LEGACY"; then
-    rm "$LEGACY"
-    echo "Kait lama $LEGACY (pemasangan gaya lama) dibersihkan."
+# hooksPath asing tak dimatikan diam-diam (issue #2337): nilai
+# lama dicadangkan ke konfigurasi lokal + diberitahukan cara
+# memulihkannya sebelum ditimpa.
+HOOKSPATH_LAMA=$(git config --local --get core.hooksPath || true)
+if [ -n "$HOOKSPATH_LAMA" ] && [ "$HOOKSPATH_LAMA" != ".githooks" ]; then
+    git config --local tasirin.hookspath-sebelumnya "$HOOKSPATH_LAMA"
+    echo "PERINGATAN: core.hooksPath lama ($HOOKSPATH_LAMA) diganti .githooks;"
+    echo "  nilai lama dicadangkan: git config --local tasirin.hookspath-sebelumnya"
+    echo "  pulihkan dengan: git config core.hooksPath $HOOKSPATH_LAMA"
 fi
 chmod +x .githooks/pre-commit .githooks/pre-push
 # Bukti EKSEKUSI nyata, bukan sekadar bit izin (#296): [ -x ] hanya
 # membaca bit, sedangkan mount noexec menolak execve dan git lalu
 # mengabaikan kait diam-diam — jalankan uji-diri tiap kait sungguhan.
+# Uji eksekusi SEBELUM core.hooksPath diubah (issue #2337):
+# kegagalan tak lagi meninggalkan hooksPath menunjuk kait yang
+# tak bisa dieksekusi.
 if ./.githooks/pre-commit --self-test >/dev/null 2>&1 && ./.githooks/pre-push --self-test >/dev/null 2>&1; then
+    git config --local core.hooksPath .githooks
+    LEGACY=".git/hooks/pre-push"
+    if [ -f "$LEGACY" ] && grep -q "dipasang tools/pasang-hook.sh" "$LEGACY"; then
+        rm "$LEGACY"
+        echo "Kait lama $LEGACY (pemasangan gaya lama) dibersihkan."
+    fi
     echo "Kait terpasang dan TERBUKTI bisa dieksekusi via core.hooksPath=.githooks:"
     echo "  pre-commit -> python3 scripts/check_repo.py --pre-commit"
     echo "  pre-push   -> python3 tools/verifikasi-path.py + bash scripts/cek-cepat.sh"
