@@ -192,14 +192,12 @@ class App : Application() {
             // tanpa penilaian ulang ini, perubahan pref di antaranya
             // (mis. penegakan PIN) bisa menyalakan server melawan pref
             // terakhir. Semantik situs panggil tak berubah.
-            if (!StoragePrefs.isServerBackgroundEnabled(this@App) ||
-                !StoragePrefs.isServerStartAllowed(this@App)
-            ) return@Thread
-            // Wajib lewat helper berkunci yang sama dengan jalur
-            // lain (#286): start langsung bisa menyela
-            // restartHttpServer yang sedang menukar instance,
-            // server berakhir menyala pada instance yang salah.
-            startHttpServer()
+            // Gerbang pref dinilai ulang DI DALAM kunci siklus
+            // hidup (issue #2313): menilai di badan utas saja
+            // menyisakan jendela — pengguna mematikan server/PIN
+            // (pref ditulis, stop antre di kunci) lalu start latar
+            // ini tetap menyalakan sesudah stop selesai.
+            if (!startHttpServerIfAllowed(this@App)) return@Thread
             // Mode background: service-lah yang menjaga proses
             // (dan server ini) tetap hidup di latar (issue #1028).
             DownloadService.ensureRunning(this@App)
@@ -382,22 +380,51 @@ class App : Application() {
         fun startHttpServer(): Boolean {
             serverStartOps.incrementAndGet()
             try {
+                return synchronized(restartServerLock) { startHttpServerLocked() }
+            } finally {
+                serverStartOps.decrementAndGet()
+            }
+        }
+
+        /** Start khusus autostart latar (issue #2313): gerbang pref
+         *  background + PIN dinilai DI DALAM kunci yang sama dengan
+         *  stop, jadi urutan terhadap aksi mematikan pengguna
+         *  menentukan hasil akhir — pref yang sudah mati saat kunci
+         *  didapat berarti tak start. Start manual Settings tetap
+         *  lewat startHttpServer (boleh menyala walau background
+         *  mati). True bila gerbang lolos dan start dicoba. */
+        fun startHttpServerIfAllowed(context: Context): Boolean {
+            serverStartOps.incrementAndGet()
+            try {
                 return synchronized(restartServerLock) {
-                    val ok = runCatching { httpServer.startServer() }.isSuccess
-                    // Kembalikan tautan share yang disimpan stop manual
-                    // sebelumnya (issue #1166); restoreShares membuang
-                    // yang sudah kedaluwarsa.
-                    if (ok && sharesKeptAcrossStop.isNotEmpty()) {
-                        val kept = sharesKeptAcrossStop
-                        sharesKeptAcrossStop = emptyMap()
-                        runCatching { httpServer.restoreShares(kept) }
-                        logEvent("SERVER START: kept ${kept.size} share links across stop")
+                    if (!StoragePrefs.isServerBackgroundEnabled(context) ||
+                        !StoragePrefs.isServerStartAllowed(context)
+                    ) {
+                        false
+                    } else {
+                        startHttpServerLocked()
+                        true
                     }
-                    ok
                 }
             } finally {
                 serverStartOps.decrementAndGet()
             }
+        }
+
+        /** Badan start bersama; pemanggil wajib memegang
+         *  restartServerLock. */
+        private fun startHttpServerLocked(): Boolean {
+            val ok = runCatching { httpServer.startServer() }.isSuccess
+            // Kembalikan tautan share yang disimpan stop manual
+            // sebelumnya (issue #1166); restoreShares membuang
+            // yang sudah kedaluwarsa.
+            if (ok && sharesKeptAcrossStop.isNotEmpty()) {
+                val kept = sharesKeptAcrossStop
+                sharesKeptAcrossStop = emptyMap()
+                runCatching { httpServer.restoreShares(kept) }
+                logEvent("SERVER START: kept ${kept.size} share links across stop")
+            }
+            return ok
         }
 
         /** Stop server di bawah kunci siklus hidup yang sama (#286). */
