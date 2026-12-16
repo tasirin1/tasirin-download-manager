@@ -1931,6 +1931,40 @@ class DownloadEngine(appContext: Context) {
      *  folder custom `f:` bisa beda volume dengan penyimpanan internal). */
     fun freeSpaceBytesFor(folderPath: String): Long = fileSaver.destinationFreeBytes(folderPath)
 
+    /** Nama AKTUAL hasil rename/move diunikkkan FileSaver terhadap
+     *  berkas di disk, bukan terhadap fileName item lain (issue
+     *  #2346): nama aktual bisa sama dengan item terdaftar lain di
+     *  folder berbeda, membuat penjaga nama-sama deleteFiles salah
+     *  vonis dan kunci partial berbagi. Bila tabrakan, rename sekali
+     *  lagi ke nama unik-daftar; gagal rename kedua = catat nama
+     *  aktual apa adanya (jujur soal berkas di disk). */
+    private fun uniquifyActualName(
+        id: String,
+        item: DownloadItem,
+        result: FileSaver.PublishResult
+    ): FileSaver.PublishResult {
+        var current = result
+        repeat(3) {
+            val actual = current.fileName ?: return current
+            val others = _items.value.filter { it.id != id }.map { it.fileName }.toSet()
+            if (actual !in others) return current
+            val target = FileNames.unique(actual) { n -> n != actual && n in others }
+            val probe = item.copy(
+                fileName = actual,
+                contentUri = current.contentUri ?: item.contentUri,
+                filePath = current.filePath ?: item.filePath
+            )
+            val renamed = fileSaver.rename(probe, target) ?: return current
+            current = renamed.copy(
+                contentUri = renamed.contentUri ?: current.contentUri,
+                filePath = renamed.filePath ?: current.filePath,
+                sourceLeft = current.sourceLeft || renamed.sourceLeft,
+                sidecarFailed = current.sidecarFailed || renamed.sidecarFailed
+            )
+        }
+        return current
+    }
+
     @Synchronized
     fun rename(id: String, newName: String): Boolean {
         val item = _items.value.find { it.id == id } ?: return false
@@ -1948,7 +1982,8 @@ class DownloadEngine(appContext: Context) {
         // Satu definisi nama untuk semua jalur: tolak di sini juga.
         if (!ServerSecurity.isFileNameValid(clean)) return false
         if (clean.isBlank() || clean == item.fileName) return false
-        val renamed = fileSaver.rename(item, clean)
+        val renamedRaw = fileSaver.rename(item, clean)
+        val renamed = renamedRaw?.let { uniquifyActualName(id, item, it) }
         if (renamed != null) {
             // FileSaver.rename mengembalikan URI untuk item MediaStore/SAF dan
             // path untuk file: salah kolom membuat serveFile gagal (File("content://…")
@@ -2324,7 +2359,8 @@ class DownloadEngine(appContext: Context) {
     fun move(id: String, destTreeUri: Uri): MoveOutcome {
         val item = _items.value.find { it.id == id } ?: return MoveOutcome.FAILED
         if (item.state != DownloadState.COMPLETED) return MoveOutcome.FAILED
-        val result = fileSaver.move(item, destTreeUri) ?: return MoveOutcome.FAILED
+        val moved = fileSaver.move(item, destTreeUri) ?: return MoveOutcome.FAILED
+        val result = uniquifyActualName(id, item, moved)
         updateItem(id) {
             it.copy(
                 contentUri = result.contentUri,
