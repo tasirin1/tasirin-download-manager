@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(audit): sql_injection StringBuilder/buildString tertangkap (issue #2277)** -- Lintasan builder melacak StringBuilder/StringBuffer/buildString yang append-nya menerima nilai non-literal sampai sink query; append literal saja tetap bersih.
 - **fix(audit): excerpt temuan secret teredaksi (issue #2276)** -- Semua excerpt temuan/suppressed melewati _excerpt_aman: aturan secret menyamarkan isi string berkutip dan token panjang, aturan lain menyamarkan awalan secret dikenal.
 - **fix(audit): berkas terlewat dilaporkan file_unscanned (issue #2275)** -- Folder build/node_modules dan symlink keluar root kini dilaporkan file_unscanned (bukan senyap), dan berkas berekstensi teks ber-NUL ditolak read_lines; repo sendiri 0 terlewat.
 - **fix(audit): penanda suppression di string tak menekan (issue #2274)** -- audit-ignore/audit-ignore-next hanya sah di dalam komentar (pencarian pembuka sadar-string); penanda di literal string tak lagi menekan temuan nyata. Sampel self-test ditambah.
