@@ -49,6 +49,16 @@ class PauseResumeStateTest {
     }
 
     @Test
+    fun `progressTick - hanya DOWNLOADING (issue #2343)`() {
+        assertTrue(isProgressTickState(DownloadState.DOWNLOADING))
+        assertFalse(isProgressTickState(DownloadState.PAUSED))
+        assertFalse(isProgressTickState(DownloadState.FAILED))
+        assertFalse(isProgressTickState(DownloadState.PENDING))
+        assertFalse(isProgressTickState(DownloadState.COMPLETED))
+        assertFalse(isProgressTickState(DownloadState.CANCELLED))
+    }
+
+    @Test
     fun `cancellable - semua kecuali COMPLETED`() {
         assertTrue(isCancellableState(DownloadState.DOWNLOADING))
         assertTrue(isCancellableState(DownloadState.PENDING))

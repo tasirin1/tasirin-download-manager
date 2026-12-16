@@ -4193,7 +4193,7 @@ class DownloadEngine(appContext: Context) {
             }
             val (speed, eta) = speedTracker.sample(item.id, totalNow, effTotal)
             updateItem(item.id, persist = false) {
-                it.copy(
+                if (!isProgressTickState(it.state)) it else it.copy(
                     state = DownloadState.DOWNLOADING,
                     bytesDownloaded = totalNow,
                     totalBytes = effTotal,
@@ -4229,7 +4229,7 @@ class DownloadEngine(appContext: Context) {
         }
         val (speed, eta) = speedTracker.sample(item.id, downloaded, effTotal)
         updateItem(item.id, persist = false) {
-            it.copy(
+            if (!isProgressTickState(it.state)) it else it.copy(
                 state = DownloadState.DOWNLOADING,
                 bytesDownloaded = downloaded,
                 totalBytes = effTotal,
@@ -4263,7 +4263,7 @@ class DownloadEngine(appContext: Context) {
         if (now - lastSeen < 500) return
         if (!progress.lastMergeNotify.compareAndSet(lastSeen, now)) return
         updateItem(item.id, persist = false) {
-            it.copy(
+            if (!isProgressTickState(it.state)) it else it.copy(
                 state = DownloadState.DOWNLOADING,
                 progressPercentOverride = muxMergePercent(copiedBytes, totalBytes, startPercent),
                 speedBps = 0,
@@ -4661,7 +4661,7 @@ class DownloadEngine(appContext: Context) {
                     // emit ke UI & SSE (in-place mutation tanpa copy tidak
                     // trigger emission karena StateFlow pakai equals-based dedup).
                     updateItem(item.id, persist = false) {
-                        it.copy(
+                        if (!isProgressTickState(it.state)) it else it.copy(
                             state = DownloadState.DOWNLOADING,
                             bytesDownloaded = downloaded,
                             totalBytes = total,
@@ -7397,6 +7397,14 @@ internal fun nextNetworkPauseCycles(bytesNow: Long, bytesAtLastPause: Long, cycl
  *  copy PAUSED. */
 internal fun isPausableState(state: DownloadState): Boolean =
     state == DownloadState.DOWNLOADING || state == DownloadState.PENDING
+
+/** Tick progres hanya boleh menulis item yang masih DOWNLOADING
+ *  (issue #2343): pause yang mendarat antara ensureActive dan
+ *  updateItem tak boleh ditimpa kembali DOWNLOADING (zombie tanpa
+ *  job). Penjaga dinilai di dalam transform updateItem yang
+ *  berjalan di bawah kunci engine, jadi atomik terhadap pause. */
+internal fun isProgressTickState(state: DownloadState): Boolean =
+    state == DownloadState.DOWNLOADING
 
 /** Status yang boleh ditimpa penulisan kegagalan (issue #1769, pola
  *  #1616): hanya antrean aktif. handleFailure berjalan sinkron di
