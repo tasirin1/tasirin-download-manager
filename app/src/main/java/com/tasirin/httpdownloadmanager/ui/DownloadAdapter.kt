@@ -122,7 +122,10 @@ class DownloadAdapter(private val listener: Listener) :
             // Selesai: 100% + ukuran riil. Jangan tampilkan "100% x / y" saat
             // totalBytes server lebih besar dari byte yang diterima (CDN
             // Instagram kerap melaporkan Content-Length berlebih).
-            val size = if (item.totalBytes > 0) item.totalBytes else item.bytesDownloaded
+            // Ukuran riil = byte diterima (issue #2382); totalBytes
+            // server hanya cadangan bila byte diterima tak tercatat.
+            val size = if (item.bytesDownloaded > 0) item.bytesDownloaded
+                else item.totalBytes
             "100%  " + Formats.bytes(size)
         } else if (item.totalBytes > 0) {
             // Unduhan termux: totalBytes bisa berupa estimasi —
