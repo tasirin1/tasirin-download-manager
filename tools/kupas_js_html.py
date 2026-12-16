@@ -124,7 +124,6 @@ POLA_DEFINISI_FMTDATE = (
 # Residu yang diakui: kunci lewat variabel (`window[k]` dengan
 # `k` memegang "fmtDate") dan escape unicode di dalam kunci
 # (`"fmt\u0044ate"`) tak terbaca — backstop CodeQL.
-_TARGET_GLOBAL_FMTDATE = r"(?:window|globalThis|self|this)"
 # Kunci `fmtDate` di dalam literal objek (issue #2187): kunci
 # boleh berkutip atau telanjang dan boleh bukan kunci pertama
 # (`{other: 1, fmtDate: ...}`); kunci WAJIB di posisi kunci —
@@ -154,7 +153,6 @@ def _pola_fmtdate_subskrip(target: str) -> "re.Pattern":
     )
 
 
-_POLA_FMTDATE_SUBSKRIP_RE = _pola_fmtdate_subskrip(_TARGET_GLOBAL_FMTDATE)
 # Ikatan alias objek global (issue #2218): `const target = window`
 # mengikat nama lain atas sasaran global yang sama — definisi
 # `Object.assign(target, {fmtDate: ...})` sama berbahayanya dengan
@@ -166,7 +164,7 @@ _POLA_FMTDATE_SUBSKRIP_RE = _pola_fmtdate_subskrip(_TARGET_GLOBAL_FMTDATE)
 # diikuti `.`/`[`/`(` (mis. `t = window.foo`, `t = {}`, `t = f()`)
 # bukan alias — dinilai di _alias_target_global.
 _ALIAS_GLOBAL_BIND_RE = re.compile(
-    r"(?:^|[;{}\n])[ \t]*(?:(?:const|let|var)[ \t]+)?"
+    r"(?:^|[;{}\n,(])[ \t]*(?:(?:const|let|var)[ \t]+)?"
     r"([A-Za-z_$][\w$]*)[ \t]*=(?!=)(?!>)[ \t]*"
     r"([A-Za-z_$][\w$]*)?",
     re.MULTILINE,
@@ -174,39 +172,70 @@ _ALIAS_GLOBAL_BIND_RE = re.compile(
 _GLOBAL_ASLI = frozenset({"window", "globalThis", "self", "this"})
 
 
-def _alias_target_global(teks_kupas: str) -> set[str]:
-    """Himpunan nama alias objek global di [teks_kupas] (issue
-    #2218): nama yang ikatan TERAKHIRnya menunjuk global asli atau
-    alias lain (fixpoint menutup rantai `const a = window;
-    const b = a;`); nama yang terakhir diikat ulang ke non-global
-    (`t = {};`) dikeluarkan."""
-    ikatan: dict[str, str | None] = {}
+def _blok_kurawal(teks_kupas: str):
+    """Rentang (awal, akhir) tiap blok {...} di kupasan.
+
+    Dipakai menilai ruang lingkup alias (issue #2413): ikatan di
+    dalam blok fungsi hanya berlaku untuk pemakaian di dalam
+    blok yang sama (atau bersarang di dalamnya), bukan sesudah
+    blok itu tertutup / di blok saudara."""
+    blok = []
+    tumpukan = []
+    for i, c in enumerate(teks_kupas):
+        if c == "{":
+            tumpukan.append(i)
+        elif c == "}" and tumpukan:
+            blok.append((tumpukan.pop(), i))
+    for awal in tumpukan:  # blok tak tertutup: sampai akhir teks
+        blok.append((awal, len(teks_kupas)))
+    return blok
+
+
+def _ikatan_alias(teks_kupas: str):
+    """Daftar ikatan (nama, target|None, posisi) dari kupasan."""
+    ikatan = []
     for cocok in _ALIAS_GLOBAL_BIND_RE.finditer(teks_kupas):
         nama = cocok.group(1)
         target = cocok.group(2)
-        if target is None:
-            ikatan[nama] = None
+        if target is not None:
+            sesudah = cocok.end(2)
+            while sesudah < len(teks_kupas) and teks_kupas[sesudah] in " \t\r\n":
+                sesudah += 1
+            if sesudah < len(teks_kupas) and teks_kupas[sesudah] in ".[(":
+                target = None
+        ikatan.append((nama, target, cocok.start(1)))
+    return ikatan
+
+
+def _alias_pada(ikatan, blok, nama, posisi, terlihat=()):
+    """True bila [nama] alias objek global PADA [posisi] (#2413).
+
+    Ikatan yang berlaku adalah ikatan terakhir SEBELUM posisi
+    yang bloknya memuat posisi (ikatan luar berlaku di dalam,
+    ikatan dalam fungsi tak membatalkan alias luar sesudahnya,
+    dan alias yang baru diikat sesudah pemakaian tak berlaku
+    mundur). Rantai alias dinilai pada posisi ikatannya."""
+    if nama in _GLOBAL_ASLI:
+        return True
+    if nama in terlihat:
+        return False
+    berlaku = None
+    for ik_nama, target, ik_posisi in ikatan:
+        if ik_nama != nama or ik_posisi >= posisi:
             continue
-        sesudah = cocok.end(2)
-        while sesudah < len(teks_kupas) and teks_kupas[sesudah] in " \t\r\n":
-            sesudah += 1
-        if sesudah < len(teks_kupas) and teks_kupas[sesudah] in ".[(":
-            ikatan[nama] = None
-            continue
-        ikatan[nama] = target
-    alias: set[str] = set()
-    berubah = True
-    while berubah:
-        berubah = False
-        for nama, target in ikatan.items():
-            if nama in alias:
+        # Blok terkecil yang memuat ikatan harus memuat posisi
+        # juga; ikatan akar (tanpa blok) berlaku di mana pun.
+        wadah = [(a, b) for a, b in blok if a < ik_posisi < b]
+        if wadah:
+            a, b = min(wadah, key=lambda r: r[1] - r[0])
+            if not (a < posisi < b):
                 continue
-            if target is not None and (
-                target in _GLOBAL_ASLI or target in alias
-            ):
-                alias.add(nama)
-                berubah = True
-    return alias
+        if berlaku is None or ik_posisi > berlaku[2]:
+            berlaku = (ik_nama, target, ik_posisi)
+    if berlaku is None or berlaku[1] is None:
+        return False
+    return _alias_pada(ikatan, blok, berlaku[1], berlaku[2],
+                       terlihat + (nama,))
 
 
 def _kupas_js(teks, i, n, keluar, tutup=None):
@@ -638,29 +667,28 @@ def hitung_definisi_fmt_date(teks):
     escape di dalam string yang dikupas tak boleh jadi definisi.
     Bentuk kurung/defineProperty (issue #2153) dihitung terpisah
     dari teks mentah dengan penjaga posisi-di-kode atas kupasan
-    (lihat _POLA_FMTDATE_SUBSKRIP_RE): kupasan mempertahankan
+    (lihat _pola_fmtdate_subskrip): kupasan mempertahankan
     posisi 1:1, jadi awal kandidat yang jatuh di string/komentar
     sudah berupa spasi dan dilewati. Alias objek global (issue
-    #2218): pola subskrip dibangun dinamis per pemanggilan dengan
-    alternasi sasaran yang diperluas nama alias dari kupasan
+    #2218/#2413): kandidat atas pengenal apa pun dinilai
+    sasarannya per posisi + ruang lingkup dari kupasan
     (`const target = window` → `Object.assign(target, {fmtDate})`
-    ikut terhitung); tanpa alias, pola statis yang sama dipakai."""
+    sesudah ikatan itu ikut terhitung)."""
     kupas = kupas_js_html(teks)
     bersih = _normalkan_escape_unicode(kupas)
     jumlah = len(re.findall(POLA_DEFINISI_FMTDATE, bersih))
-    alias = _alias_target_global(kupas)
-    if alias:
-        target = (
-            r"(?:window|globalThis|self|this|"
-            + "|".join(re.escape(a) for a in sorted(alias))
-            + ")"
-        )
-        pola = _pola_fmtdate_subskrip(target)
-    else:
-        pola = _POLA_FMTDATE_SUBSKRIP_RE
+    # Kandidat subskrip/assign atas pengenal apa pun; sasaran
+    # dinilai per posisi+ruang lingkup (issue #2413), bukan
+    # himpunan alias global tanpa urutan seperti dulu.
+    pola = _pola_fmtdate_subskrip(r"([A-Za-z_$][\w$]*)")
+    ikatan = _ikatan_alias(kupas)
+    blok = _blok_kurawal(kupas)
     for cocok in pola.finditer(teks):
         awal = cocok.start()
-        if awal < len(kupas) and kupas[awal] != " ":
+        if awal >= len(kupas) or kupas[awal] == " ":
+            continue
+        target = next((g for g in cocok.groups() if g), None)
+        if target and _alias_pada(ikatan, blok, target, awal):
             jumlah += 1
     return jumlah
 
@@ -927,6 +955,27 @@ KASUS_SELF_TEST = (
      "<script>window.fmtDate = x;</script>\n", 1),
     ("atribut script ber-> dalam kutip (issue #2412)",
      '<script data-x="a>b">function fmtDate(a) { return a; }</script>\n', 1),
+    # Alias per urutan/ruang lingkup (issue #2413).
+    ("assign sebelum ikatan alias bukan definisi (issue #2413)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "Object.assign(t, {fmtDate: 1}); const t = window;</script>\n", 1),
+    ("ikatan ulang di fungsi tak membatalkan alias luar (issue #2413)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "const t = window; function f() { t = {}; }\n"
+     "Object.assign(t, {fmtDate: 1});</script>\n", 2),
+    ("alias lewat koma deklarasi (issue #2413)",
+     "<script>let a = 1, t = window;\n"
+     "Object.assign(t, {fmtDate: 1});</script>\n", 1),
+    ("alias lewat kurung (issue #2413)",
+     "<script>(t = window);\n"
+     "Object.assign(t, {fmtDate: 1});</script>\n", 1),
+    ("alias blok saudara bukan definisi (issue #2413)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "function f() { const t = window; }\n"
+     "function g() { Object.assign(t, {fmtDate: 1}); }</script>\n", 1),
+    ("alias dalam fungsi dipakai di fungsi sama (issue #2413)",
+     "<script>function f() { const t = window;\n"
+     "Object.assign(t, {fmtDate: 1}); }</script>\n", 1),
 )
 
 
