@@ -132,6 +132,11 @@ function cookieValue(header, name) {
   }
   return null;
 }
+// Injeksi galat jalur upload (issue #2336): antrean mode gagal
+// yang dikonsumsi POST upload non-probe berikutnya — onerror,
+// ontimeout, onabort, 500, respons non-JSON, dan onprogress.
+const faultQueue = [];
+let progressFired = 0;
 const issuedVerify = {}; // id -> token verify chunk terakhir yang sukses
 const seenChunks = {}; // id -> { chunkIdx: true } (chunk sukses)
 const uploadState = {}; // id -> { name, path, chunks, total, sizes, offsets } (issue #1800)
@@ -169,7 +174,10 @@ function stubFetch(url) {
   if (u.indexOf('/api/downloads') >= 0) {
     return new Promise((resolve) => { downloadsResolvers.push(resolve); });
   }
-  return new Promise(() => {});
+  // URL tak dikenal: 404 JSON, bukan menggantung selamanya (#2336).
+  return Promise.resolve({ ok: false, status: 404,
+    json: () => Promise.resolve({ ok: false }),
+    text: () => Promise.resolve('{"ok":false}') });
 }
 
 class FakeXHR {
@@ -191,6 +199,38 @@ class FakeXHR {
       probe: !!this._probe
     });
     const u = new URL(this.url, 'http://x');
+    if (!this._probe && this.method === 'POST' && faultQueue.length) {
+      const mode = faultQueue.shift();
+      requests[requests.length - 1].fault = mode;
+      const selfF = this;
+      if (mode === 'progress') {
+        // Progres lalu lanjut normal di bawah.
+        queueMicrotask(() => {
+          if (selfF.upload && selfF.upload.onprogress) {
+            progressFired++;
+            selfF.upload.onprogress({ lengthComputable: true,
+              loaded: Math.floor((body && body.size ? body.size : 0) / 2),
+              total: body && body.size ? body.size : 0 });
+          }
+        });
+      } else {
+        queueMicrotask(() => {
+          if (mode === 'error' && selfF.onerror) selfF.onerror();
+          else if (mode === 'timeout' && selfF.ontimeout) selfF.ontimeout();
+          else if (mode === 'abort' && selfF.onabort) selfF.onabort();
+          else if (mode === '500') {
+            selfF.status = 500;
+            selfF.responseText = JSON.stringify({ ok: false, error: 'boom' });
+            if (selfF.onload) selfF.onload();
+          } else if (mode === 'nonjson') {
+            selfF.status = 200;
+            selfF.responseText = 'bukan json';
+            if (selfF.onload) selfF.onload();
+          }
+        });
+        return;
+      }
+    }
     const id = u.searchParams.get('id');
     const verify = u.searchParams.get('verify');
     const self = this;
@@ -455,6 +495,17 @@ async function runSnapshotTests() {
   await new Promise(function (r) { setTimeout(r, 20); });
   names = vm.runInContext('lastItems.map(function (i) { return i.fileName; }).join(",")', sandbox);
   fsExpect(names === 'sse-newer.mp4', 'snapshot basi tidak menimpa state SSE terbaru (dapat: ' + names + ')');
+  // SSE onerror (issue #2336): tiga galat beruntun memunculkan
+  // banner realtime; onopen mereset penghitung.
+  fsExpect(typeof es.onerror === 'function', 'EventSource onerror terpasang');
+  es.onerror(); es.onerror(); es.onerror();
+  fsExpect(vm.runInContext('sseFailCount', sandbox) > 2,
+    'SSE onerror menaikkan sseFailCount');
+  fsExpect(elements['connBannerText'].textContent.indexOf('Realtime connection lost') >= 0,
+    'SSE onerror memunculkan banner realtime');
+  if (es.onopen) es.onopen();
+  fsExpect(vm.runInContext('sseFailCount', sandbox) === 0,
+    'SSE onopen mereset sseFailCount');
   snapshotDone = true;
 }
 runSnapshotTests().catch(function (e) {
@@ -545,6 +596,10 @@ const testFiles = {
 };
 
 function startUploadFlow() {
+  // Jalur error (issue #2336): progres+putus jaringan pada chunk
+  // pertama a.txt, timeout pada b.bin chunk 0, 500 lalu non-JSON
+  // pada chunk berikutnya — semua wajib di-retry sampai selesai.
+  faultQueue.push('progress', 'error', 'timeout', '500', 'nonjson', 'abort');
   const jobs = sandbox.fsUploadJobsFrom([testFiles['a.txt'], testFiles['b.bin']]);
 
   try {
@@ -558,7 +613,7 @@ function startUploadFlow() {
 // #1091): polling singkat menilai begitu pesan Done muncul, dengan
 // batas keras 5 detik untuk vonis gagal — runner CI yang terbebani
 // tak lagi gagal palsu, dan runner cepat tak membayar 200 ms penuh.
-const verdictDeadline = Date.now() + 5000;
+const verdictDeadline = Date.now() + 15000;
 const verdictTimer = setInterval(() => {
   const doneMsg = msgs.some((m) => m.text.indexOf('Done: 2 files uploaded') === 0);
   if (!(doneMsg && snapshotDone) && Date.now() < verdictDeadline) return;
@@ -579,7 +634,13 @@ function verdict() {
     console.error('FAIL: tes snapshot/SSE belum selesai dalam batas waktu');
     process.exit(1);
   }
-  const uploads = requests.filter((r) => r.method === 'POST' && r.url.includes('/api/upload') && !r.probe);
+  const faultReqs = requests.filter((r) => r.fault && r.fault !== 'progress');
+  if (faultReqs.length !== 5 || progressFired < 1) {
+    console.error('FAIL: jalur error tak tereksekusi (fault=' + faultReqs.length +
+      ', progress=' + progressFired + ')');
+    process.exit(1);
+  }
+  const uploads = requests.filter((r) => r.method === 'POST' && r.url.includes('/api/upload') && !r.probe && (!r.fault || r.fault === 'progress'));
   const csrfReady = uploads.every((r) => r.headers['X-Requested-With'] === 'XMLHttpRequest');
   // Auth (issue #1712): tiap POST upload WAJIB membawa cookie sesi
   // dm_pin yang valid — browser melampirkannya otomatis; vonis lama
@@ -695,6 +756,6 @@ function verdict() {
       process.exit(1);
     }
   }
-  console.log('SMOKE OK: upload 2 file selesai (' + uploads.length + ' chunk POST terotentikasi dm_pin, isi byte terverifikasi)');
+  console.log('SMOKE OK: upload 2 file selesai (' + uploads.length + ' chunk POST terotentikasi dm_pin, isi byte terverifikasi; jalur error/retry/progres/SSE-onerror ikut dinilai)');
   process.exit(0);
 }
