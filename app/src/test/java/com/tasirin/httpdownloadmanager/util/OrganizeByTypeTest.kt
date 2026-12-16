@@ -176,19 +176,26 @@ class OrganizeByTypeTest {
             "organizeByType harus mencatat keberadaan subfolder sebelum preparedWriteDir (issue #2249)",
             body.contains("val subDirExisted = File(parent, sub).isDirectory")
         )
+        // Dua helper pembersihan (issue #2364): cabang SAF dan
+        // cabang filePath, masing-masing hanya menghapus subfolder
+        // yang baru dibuat panggilan ini dan masih kosong.
         assertEquals(
-            "organizeByType hanya boleh menghapus subfolder tujuan di satu tempat (cabang gagal pasca-cek)",
-            1, countOccurrences(body, "subDir.delete()")
+            "organizeByType hanya boleh menghapus subfolder tujuan di dua helper pembersihan",
+            2, countOccurrences(body, "subDir.delete()")
         )
         assertTrue(
             "subfolder hanya dihapus bila baru dibuat dan kosong",
             body.contains("!subDirExisted") && body.contains("subDir.list()?.isEmpty() == true")
         )
-        val claimAt = body.indexOf("target.delete()")
-        val subDirAt = body.indexOf("subDir.delete()")
         assertTrue(
-            "pembersihan subfolder harus sesudah klaim target kosong dibuang",
-            claimAt >= 0 && subDirAt >= 0 && claimAt < subDirAt
+            "cabang SAF hanya menghapus subfolder yang baru dibuatnya",
+            body.contains("existingSubDir == null")
+        )
+        val claimAt = body.indexOf("target.delete()")
+        val cleanupAt = body.lastIndexOf("cleanupNewSubDir()")
+        assertTrue(
+            "pembersihan subfolder harus dipanggil sesudah klaim target kosong dibuang",
+            claimAt >= 0 && cleanupAt >= 0 && claimAt < cleanupAt
         )
     }
 
