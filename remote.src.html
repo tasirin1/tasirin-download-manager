@@ -6778,10 +6778,10 @@ mmVideo.addEventListener('error', function () {
   // memuat dengan baik. Catat sumber saat error, tunggu 300 ms,
   // lalu toast hanya bila sumber tak berubah, modal masih terbuka,
   // dan elemen masih dalam keadaan error.
-  const srcSaatError = mmVideo.currentSrc;
+  const srcAtError = mmVideo.currentSrc;
   setTimeout(function () {
     if (!mediaModal.classList.contains('open')) return;
-    if (mmVideo.currentSrc !== srcSaatError) return;
+    if (mmVideo.currentSrc !== srcAtError) return;
     if (!mmVideo.error) return;
     mmSpinner.classList.add('hidden');
     mmShowToast('Failed to load video \u2014 format may not be supported on this device', 2600);

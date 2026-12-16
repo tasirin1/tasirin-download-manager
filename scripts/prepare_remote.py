@@ -78,6 +78,10 @@ BANNED_ID = [
     "menolak", "melanjutkan", "dilanjutkan", "dibatalkan", "dipause", "menyimpan",
     "bersihkan", "dibersihkan", "memperbarui", "sisa",
     "bagikan", "berbagi", "tautan", "cek",
+    # Kata umum/fungsi (issue #2323): kalimat UI Indonesia utuh
+    # bisa lolos hanya karena kata-katanya terlalu umum.
+    "yang", "ini", "itu", "adalah", "nama", "ukuran", "jumlah",
+    "waktu", "tanggal", "semua", "atur", "sandi",
 ]
 
 
@@ -397,6 +401,13 @@ _BANNED_PATTERNS = [
 ]
 
 
+def _chr_guard(kode: int) -> str:
+    # NUL hasil decode diberi penanda sendiri (issue
+    # #2323): \x00 sudah dipakai penanda backslash
+    # harfiah, mencampurnya memecah kata hasil decode.
+    return "\x02" if kode == 0 else chr(kode)
+
+
 def _dekode_escape_satu_lintasan(text: str) -> str:
     # Pemindai escape SATU lintasan (issue #1835): teks dipindai
     # sekali dari kiri; tiap backslash ditafsirkan sebagai TEPAT
@@ -430,7 +441,7 @@ def _dekode_escape_satu_lintasan(text: str) -> str:
             if (j > 0 and 1 <= len(hexs) <= 6
                     and all(c in hexdigit for c in hexs)):
                 try:
-                    out.append(chr(int(hexs, 16)))
+                    out.append(_chr_guard(int(hexs, 16)))
                 except ValueError:
                     # Di luar jangkauan chr(): biarkan teks aslinya.
                     out.append(text[i:j + 1])
@@ -440,22 +451,65 @@ def _dekode_escape_satu_lintasan(text: str) -> str:
                 i += 1
         elif (nxt == "u" and len(text[i + 2:i + 6]) == 4
               and all(c in hexdigit for c in text[i + 2:i + 6])):
-            out.append(chr(int(text[i + 2:i + 6], 16)))
+            out.append(_chr_guard(int(text[i + 2:i + 6], 16)))
             i += 6
         elif (nxt == "x" and len(text[i + 2:i + 4]) == 2
               and all(c in hexdigit for c in text[i + 2:i + 4])):
-            out.append(chr(int(text[i + 2:i + 4], 16)))
+            out.append(_chr_guard(int(text[i + 2:i + 4], 16)))
             i += 4
         elif nxt in "01234567":
             j = i + 1
             while j < n and j < i + 4 and text[j] in "01234567":
                 j += 1
-            out.append(chr(int(text[i + 1:j], 8)))
+            out.append(_chr_guard(int(text[i + 1:j], 8)))
             i = j
         else:
             out.append(char)
             i += 1
     return "".join(out)
+
+
+_HOMOGLYPH_KE_LATIN = {
+    0x0430: "a", 0x0435: "e", 0x043E: "o", 0x0440: "p",
+    0x0441: "c", 0x0443: "y", 0x0445: "x", 0x0456: "i",
+    0x0458: "j", 0x0455: "s", 0x04BB: "h", 0x0410: "A",
+    0x0412: "B", 0x0415: "E", 0x041A: "K", 0x041C: "M",
+    0x041D: "H", 0x041E: "O", 0x0420: "P", 0x0421: "C",
+    0x0422: "T", 0x0425: "X", 0x0391: "A", 0x0392: "B",
+    0x0395: "E", 0x0397: "H", 0x0399: "I", 0x039A: "K",
+    0x039C: "M", 0x039D: "N", 0x039F: "O", 0x03A1: "P",
+    0x03A4: "T", 0x03A7: "X", 0x03B1: "a", 0x03BF: "o",
+    0x03C1: "p", 0x03C4: "t", 0x03C7: "x",
+}
+
+
+def _dekode_atob_fromcharcode(text: str) -> str:
+    """Decode atob('base64') dan String.fromCharCode(n,...) yang
+    hasilnya teks tercetak, agar kata terlarang di dalamnya
+    terlihat guard (issue #2323). Yang tak ter-decode dibiarkan."""
+    import base64 as _b64
+
+    def ganti_atob(cocok):
+        try:
+            teks = _b64.b64decode(
+                cocok.group(1), validate=True).decode("utf-8")
+        except Exception:
+            return cocok.group(0)
+        return teks if teks.isprintable() else cocok.group(0)
+
+    text = re.sub(r"atob\(\s*['\"]([A-Za-z0-9+/=]+)['\"]\s*\)",
+                  ganti_atob, text)
+
+    def ganti_fcc(cocok):
+        try:
+            return "".join(
+                chr(int(n.strip(), 0))
+                for n in cocok.group(1).split(",") if n.strip())
+        except (ValueError, OverflowError):
+            return cocok.group(0)
+
+    return re.sub(r"String\.fromCharCode\(([0-9xXa-fA-F,\s]+)\)",
+                  ganti_fcc, text)
 
 
 def _normalisasi_guard(text: str) -> str:
@@ -476,11 +530,33 @@ def _normalisasi_guard(text: str) -> str:
     # sesudah semua decode, karena escape yang ter-decode pun bisa
     # menghasilkan karakter ini (\\u200b dsb.).
     text = re.sub("[\\u200b\\u200c\\u200d\\ufeff]", "", text)
+    # Karakter format pemecah kata (issue #2323): soft
+    # hyphen/word joiner dibuang, homoglyph Kiril/Yunani
+    # dipetakan ke Latin, atob/fromCharCode ter-decode,
+    # penanda NUL hasil decode dibuang.
+    text = re.sub("[\u00ad\u2060-\u2064\u180e\x02]", "", text)
+    text = text.translate(_HOMOGLYPH_KE_LATIN)
+    text = _dekode_atob_fromcharcode(text)
     text = re.sub(r"""["']\s*\+\s*["']""", "", text)
     return text.replace("\x00", "\\\\")
 
 def banned_hits(text: str) -> list:
     text = _normalisasi_guard(text)
+    # Bentuk nempel (issue #2323): hapusItem/hapus_item terbaca
+    # dua kata, ha-pus/ha.pus terbaca menyatu — nilai varian
+    # terpisah dan menyatu di samping teks aslinya.
+    terpisah = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
+    terpisah = re.sub(r"(?<=[A-Za-z])[_\-.](?=[A-Za-z])", " ", terpisah)
+    menyatu = re.sub(r"(?<=[A-Za-z])[_\-.](?=[A-Za-z])", "", text)
+    hasil = _banned_hits_varian(text)
+    if terpisah != text:
+        hasil += _banned_hits_varian(terpisah)
+    if menyatu != text:
+        hasil += _banned_hits_varian(menyatu)
+    return hasil
+
+
+def _banned_hits_varian(text: str) -> list:
     # Kata utuh ATAU bentuk berimbuhan Indonesia (meN-/di-/ter-/ber-/peN- + kata
     # dasar), mis. "Mengunggah" = meng + unggah. Awalan opsional + akar kata
     # dengan batas kata: "sizing" tidak tertangkap oleh akar "izin".
