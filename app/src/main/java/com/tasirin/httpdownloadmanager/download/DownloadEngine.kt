@@ -1306,7 +1306,12 @@ class DownloadEngine(appContext: Context) {
             publishedToFallback = published.fellBack,
             finishedAt = System.currentTimeMillis()
         )
-        updateTransformed { cur -> ArrayList<DownloadItem>(cur.size + 1).apply { add(item); addAll(cur) } }
+        // #2345: upload remote menambah item COMPLETED sama seperti
+        // completePublished — plafon riwayat #2204 wajib berlaku di
+        // sini juga, bukan menunggu restart/unduhan berikutnya.
+        updateTransformed { cur ->
+            pruneHistory(ArrayList<DownloadItem>(cur.size + 1).apply { add(item); addAll(cur) })
+        }
         flushSave()
         return published
     }
