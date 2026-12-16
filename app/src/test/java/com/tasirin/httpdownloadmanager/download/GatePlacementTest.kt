@@ -256,8 +256,16 @@ class GatePlacementTest {
             0,
             countOccurrences(src, "FileNames.unique(resolveFinalName")
         )
-        // Tepat tiga kemunculan: definisi + dua titik panggil.
-        assertEquals(3, countOccurrences(src, "claimUniqueFileName("))
+        // Nama hasil ekstraksi sosial juga diklaim atomik di
+        // runDownload (issue #2280): jalur adaptif memakai nama itu
+        // langsung tanpa klaim runSingle.
+        assertGateInside(
+            src,
+            "fun runDownload(",
+            "claimUniqueFileName(item.id, newName)"
+        )
+        // Tepat empat kemunculan: definisi + tiga titik panggil.
+        assertEquals(4, countOccurrences(src, "claimUniqueFileName("))
         // Definisi helper memakai kunci yang sama dengan updateItem.
         val decl = src.indexOf("fun claimUniqueFileName(")
         assertTrue("deklarasi fun claimUniqueFileName( tidak ditemukan", decl >= 0)
