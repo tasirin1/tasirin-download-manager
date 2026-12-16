@@ -336,6 +336,9 @@ def _rujukan_issue(line: str) -> set:
     Nomor dinormalkan ke int agar #01 dan #1 rujukan yang sama.
     Token angka murni 6/8 digit tetap disaring sebagai warna hex
     numerik (issue #1833, diterima sadar)."""
+    # Rujukan di span kode backtick bukan rujukan issue
+    # (issue #2390): contoh `#1` di prosa tak mengonsumsi ambang.
+    line = re.sub(r"(`+).*?\1", " ", line)
     refs = set()
     for token in re.findall(r"#([0-9A-Fa-f]+)(?![0-9A-Za-z])", line):
         cocok = re.match(r"\d+", token)
@@ -343,7 +346,7 @@ def _rujukan_issue(line: str) -> set:
             continue
         digits = cocok.group(0)
         if token.isdigit():
-            if len(token) not in (6, 8):
+            if len(token) not in (6, 8) and int(token) > 0:
                 refs.add(int(token))
         elif len(token) not in (3, 4, 6, 8):
             refs.add(int(digits))
@@ -379,6 +382,7 @@ def check_unreleased_bullets(lines) -> str | None:
                     ") — satu bullet wajib satu entri; entri "
                     "menyatu terdeteksi (issue #1531)")
         return None
+
 
     for lineno, line in enumerate(lines, 1):
         if re.match(r"##\s", line):

@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(guard): penghitung changelog bebas FP nol-depan dan backtick (issue #2390)** -- Rujukan dinormalisasi ke int (issue 0 dibuang, issue 01 sama dengan issue 1), span kode backtick tak dihitung, dan subjudul mengakhiri blok bullet.
 - **fix(res): domain external dikecualikan dan atribut layout API 23 (issue #2389)** -- data_extraction_rules mengecualikan domain external di cloud-backup dan device-transfer; atribut padding/margin Horizontal/Vertical API 26 diekspansi ke Left/Right/Top/Bottom yang setara di minSdk 23.
 - **fix(log): ekspor API 23-28 tak menimpa berkas senama (issue #2388)** -- Target ekspor di Download publik diberi sufiks unik bila nama cap waktunya sudah ada, sejajar perilaku MediaStore API 29+.
 - **fix(settings): dialog asinkron tak menumpuk dialog modal (issue #2386)** -- Penjaga satu dialog Settings pada satu waktu untuk semua AlertDialog; pemanggil yang butuh tindak lanjut menangani hasil null.
