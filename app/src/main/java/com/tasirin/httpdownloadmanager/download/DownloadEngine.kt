@@ -3357,15 +3357,21 @@ class DownloadEngine(appContext: Context) {
                 val mergedHeaders = SocialMediaExtractor.mergeCookiesIntoHeaders(
                     item.headers, result.cookies
                 )
+                // Nama hasil ekstraksi diklaim unik atomik (issue
+                // #2280): menimpakannya mentah ke fileName membuat
+                // dua item hasil ekstraksi bernama sama berbagi satu
+                // .part (byte tercampur) — jalur adaptif memakai
+                // nama ini langsung tanpa klaim runSingle.
+                val effectiveName = if (!item.nameIsCustom) {
+                    claimUniqueFileName(item.id, newName)
+                } else {
+                    item.fileName
+                }
                 updateItem(item.id) { it.copy(
                     url = result.directUrl,
-                    fileName = if (!item.nameIsCustom) newName else item.fileName,
+                    fileName = effectiveName,
                     headers = mergedHeaders
                 ) }
-                // resultItem wajib memakai nama yang sama dengan updateItem di
-                // atas (kustom user menang) — sebelumnya file terpublish memakai
-                // nama ekstraksi walau user mengetik nama sendiri.
-                val effectiveName = if (!item.nameIsCustom) newName else item.fileName
                 val resultItem = item.copy(url = result.directUrl, fileName = effectiveName, headers = mergedHeaders)
                 if (result.audioUrl.isNotEmpty()) {
                     App.logEvent("SOCIAL: adaptive pair → merging video+audio into MP4")
