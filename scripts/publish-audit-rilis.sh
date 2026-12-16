@@ -132,23 +132,42 @@ else
 fi
 rm -f "$LATEST_ERR"
 if [ -n "$CURRENT_LATEST" ]; then
-  # Nomor lari latest saat ini dari tag-nya: skema baru
-  # v1.<minor>.<patch> -> minor*1000+patch; tag lama
-  # v1.0.<n> (n bisa >999) terpetakan benar oleh rumus sama.
-  CUR_VER="${CURRENT_LATEST#v}"
-  CUR_MINOR="${CUR_VER#*.}"; CUR_MINOR="${CUR_MINOR%%.*}"
-  CUR_PATCH="${CUR_VER##*.}"
-  case "$CUR_MINOR" in *[!0-9]*|"") CUR_MINOR=0 ;; esac
-  case "$CUR_PATCH" in *[!0-9]*|"") CUR_PATCH=0 ;; esac
-  # Paksa basis-10 (10#): komponen tag manual ber-nol-di-depan
-  # (mis. v1.08.1) ditafsir bash sebagai oktal dan melempar
-  # "value too great for base" yang mematikan langkah ini
-  # sebelum rilis dibuat (issue #354). Penjaga case di atas
-  # sudah memastikan keduanya murni digit sebelum baris ini.
-  CUR_NUM=$((10#$CUR_MINOR * 1000 + 10#$CUR_PATCH))
-  if [ "$GH_RUN_NUMBER" -lt "$CUR_NUM" ]; then
+  # Bandingkan versi latest vs versi ini sebagai (mayor, nomor
+  # lari ekuivalen) — issue #2397: uraian lama membuang mayor,
+  # sehingga latest v2.0.5 terpetakan nomor 5 dan re-run lama
+  # bisa menimpanya dengan --latest; tag dua komponen v1.2
+  # terpetakan 2002. Kini: mayor lebih besar = lebih baru apa
+  # pun minor/patch-nya; mayor sama memakai minor*1000+patch
+  # (tag lama v1.0.<n> dengan n>999 tetap terpetakan benar).
+  # Format tak persis tiga komponen numerik = tak dikenal:
+  # jangan rebut --latest (peringatan, bukan tebakan angka).
+  # Paksa basis-10 (10#) agar nol di depan tak jadi oktal (#354).
+  urai_versi() {
+    case "$1" in
+      *[!0-9.]*|.*|*.|*..*) return 1 ;;
+    esac
+    _sisa="$1"; _mayor="${_sisa%%.*}"; _sisa="${_sisa#*.}"
+    case "$_sisa" in *.*) ;; *) return 1 ;; esac
+    _minor="${_sisa%%.*}"; _patch="${_sisa#*.}"
+    case "$_patch" in *.*|"") return 1 ;; esac
+    [ -n "$_mayor" ] && [ -n "$_minor" ] || return 1
+    echo "$((10#$_mayor)) $((10#$_minor * 1000 + 10#$_patch))"
+  }
+  if ! VER_KUNCI=$(urai_versi "$VER"); then
+    echo "::error::VER_NAME bukan skema x.y.z numerik: $VER - rilis dibatalkan."
+    exit 1
+  fi
+  if CUR_KUNCI=$(urai_versi "${CURRENT_LATEST#v}"); then
+    VER_MAYOR="${VER_KUNCI%% *}"; VER_NUM="${VER_KUNCI##* }"
+    CUR_MAYOR="${CUR_KUNCI%% *}"; CUR_NUM="${CUR_KUNCI##* }"
+    if [ "$CUR_MAYOR" -gt "$VER_MAYOR" ] || \
+       { [ "$CUR_MAYOR" -eq "$VER_MAYOR" ] && [ "$CUR_NUM" -gt "$VER_NUM" ]; }; then
+      LATEST_ARGS=""
+      echo "Latest saat ini ($CURRENT_LATEST) lebih baru dari v$VER - rilis dibuat TANPA --latest."
+    fi
+  else
     LATEST_ARGS=""
-    echo "Build $GH_RUN_NUMBER lebih lama dari latest saat ini ($CURRENT_LATEST) - rilis dibuat TANPA --latest."
+    echo "::warning::Tag latest $CURRENT_LATEST bukan skema x.y.z numerik - rilis dibuat TANPA --latest agar tak menurunkannya."
   fi
 fi
 # CURRENT_LATEST kosong di sini hanya dari jalur 404 di atas
