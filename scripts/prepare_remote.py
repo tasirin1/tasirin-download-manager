@@ -261,6 +261,48 @@ def check_minify_assumptions(src_text: str) -> list:
     return problems
 
 
+def _padatkan_spasi_antar_tag(html: str) -> str:
+    """Padatkan whitespace antar-tag jadi satu spasi (issue #2322).
+
+    Menghapusnya total mengubah render elemen inline
+    (<span>a</span> <span>b</span> menyatu), dan regex lama
+    `>\\s+<` menembus nilai atribut (title='a>  <b'). Pemindai
+    ini sadar kutip: hanya whitespace di antara '>' penutup tag
+    dan '<' pembuka tag berikutnya yang dipadatkan, jadi spasi
+    render inline dipertahankan sebagai satu spasi."""
+    keluar = []
+    i, n = 0, len(html)
+    while i < n:
+        if html[i] == "<":
+            # Salin satu tag utuh, sadar kutip atribut.
+            j = i + 1
+            kutip = None
+            while j < n:
+                c = html[j]
+                if kutip is not None:
+                    if c == kutip:
+                        kutip = None
+                elif c in "\"'":
+                    kutip = c
+                elif c == ">":
+                    j += 1
+                    break
+                j += 1
+            keluar.append(html[i:j])
+            i = j
+            # Whitespace sesudah tag, sebelum tag berikutnya.
+            j = i
+            while j < n and html[j].isspace():
+                j += 1
+            if j > i and j < n and html[j] == "<":
+                keluar.append(" ")
+                i = j
+            continue
+        keluar.append(html[i])
+        i += 1
+    return "".join(keluar)
+
+
 def minify_html(html: str) -> str:
     scripts = []
 
@@ -268,7 +310,16 @@ def minify_html(html: str) -> str:
         block = match.group(0)
         inner = re.match(r"(<script[^>]*>)(.*)</script>", block, re.S)
         if inner:
-            block = inner.group(1) + minify_js(inner.group(2)) + "</script>"
+            # Hanya script JS yang di-minify (issue #2322): blok
+            # type=application/json dkk isinya data, baris
+            # diawali // di dalamnya bukan komentar.
+            tipe = re.search(
+                r"type\s*=\s*[\"']?([^\"'\s>]+)", inner.group(1), re.I)
+            tipe_js = tipe is None or tipe.group(1).lower() in (
+                "text/javascript", "application/javascript",
+                "module", "text/ecmascript", "application/ecmascript")
+            if tipe_js:
+                block = inner.group(1) + minify_js(inner.group(2)) + "</script>"
         scripts.append(block)
         return "\x01%d\x01" % (len(scripts) - 1)
 
@@ -283,30 +334,41 @@ def minify_html(html: str) -> str:
     html = re.sub(r"<script[^>]*>.*?</script>", shield_script, html, flags=re.S)
     # Blok <pre>/<textarea> ikut diperisai (issue #1784): isi keduanya
     # whitespace-signifikan (teks pra-format / nilai awal textarea),
-    # jadi pemadatan `>\s+<` dan strip di bawah tak boleh menyentuhnya
-    # — ekstrak utuh sebelum pemadatan, pulihkan sesudah, persis
-    # perlakuan script. Dipasang sebelum pembuangan komentar agar
-    # teks <!-- di dalam pre (konten literal, bukan komentar) utuh.
+    # jadi pemadatan antar-tag dan strip di bawah tak boleh
+    # menyentuhnya — ekstrak utuh sebelum pemadatan, pulihkan
+    # sesudah, persis perlakuan script. Dipasang sebelum pembuangan
+    # komentar agar teks <!-- di dalam pre (konten literal, bukan
+    # komentar) utuh.
     def shield_verbatim(match):
         scripts.append(match.group(0))
         return "\x01%d\x01" % (len(scripts) - 1)
 
     html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1>", shield_verbatim, html, flags=re.S)
+    # Blok <style> diperisai sebelum komentar dibuang (issue
+    # #2322): string CSS yang memuat <!--...--> dulu ikut terbuang
+    # sebagai komentar HTML. Isinya di-minify_css dulu di dalam
+    # perisai.
+    def shield_style(match):
+        scripts.append(match.group(1) + minify_css(match.group(2)) + "</style>")
+        return "\x01%d\x01" % (len(scripts) - 1)
+
+    html = re.sub(r"(<style[^>]*>)(.*?)</style>", shield_style, html, flags=re.S)
     # Komentar HTML dibuang (sumber readable tetap di remote.src.html).
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
-
-    def css_repl(match):
-        return match.group(1) + minify_css(match.group(2)) + "</style>"
-
-    html = re.sub(r"(<style[^>]*>)(.*?)</style>", css_repl, html, flags=re.S)
-    html = re.sub(r">\s+<", "><", html)
+    html = _padatkan_spasi_antar_tag(html)
 
     def unshield(match):
         return scripts[int(match.group(1))]
 
-    html = re.sub(r"\x01(\d+)\x01", unshield, html)
+    # Pulihkan berulang (issue #2322): placeholder bisa bersarang
+    # (script di dalam pre) — satu lintasan re.sub tak memindai
+    # ulang teks pengganti sehingga byte kontrol bocor ke aset.
+    for _ in range(len(scripts) + 1):
+        baru = re.sub(r"\x01(\d+)\x01", unshield, html)
+        if baru == html:
+            break
+        html = baru
     return html.strip()
-
 
 AFFIXES = "me|men|mem|meng|di|ter|ber|ke|pe|peng|se|dip|memp|meny|memper|menge"
 
@@ -816,6 +878,28 @@ KASUS_SELF_TEST_CSS = (
 )
 
 
+KASUS_SELF_TEST_MINIFY = (
+    ("spasi inline dipertahankan",
+     "<p><span>a</span> <span>b</span></p>",
+     "<p><span>a</span> <span>b</span></p>"),
+    ("placeholder bersarang script di pre",
+     "<pre><script>var x=1;</script></pre>",
+     "<pre><script>var x=1;</script></pre>"),
+    ("komentar di string CSS utuh",
+     "<style>.a{content:'<!--hapus-->'}</style>",
+     "<style>.a{content:'<!--hapus-->'}</style>"),
+    ("atribut memuat > < utuh",
+     "<p title='a>  <b'>x</p>",
+     "<p title='a>  <b'>x</p>"),
+    ("script JSON tak di-minify JS",
+     "<script type='application/json'>{\"a\":1}\n//bukan\n</script>",
+     "<script type='application/json'>{\"a\":1}\n//bukan\n</script>"),
+    ("spasi antar blok dipadatkan satu",
+     "<div>\n  <p>x</p>\n</div>",
+     "<div> <p>x</p> </div>"),
+)
+
+
 def _self_test() -> int:
     """Jalankan probe guard i18n; keluar 1 bila ada yang meleset."""
     gagal = 0
@@ -845,8 +929,14 @@ def _self_test() -> int:
         if dapat != harap:
             print("GAGAL: %s -> %r (harap %r)" % (nama, dapat, harap))
             gagal += 1
+    for nama, masukan, harap in KASUS_SELF_TEST_MINIFY:
+        dapat = minify_html(masukan)
+        if dapat != harap:
+            print("GAGAL: %s -> %r (harap %r)" % (nama, dapat, harap))
+            gagal += 1
     total = (len(KASUS_SELF_TEST_I18N) + len(KASUS_SELF_TEST_MASKIR)
-             + len(KASUS_SELF_TEST_UPLOAD) + len(KASUS_SELF_TEST_CSS))
+             + len(KASUS_SELF_TEST_UPLOAD) + len(KASUS_SELF_TEST_CSS)
+             + len(KASUS_SELF_TEST_MINIFY))
     if gagal:
         print("SELF TEST GAGAL: %d dari %d kasus meleset"
               % (gagal, total))
