@@ -542,10 +542,34 @@ _HEADER_DIFF_RE = re.compile(
 def path_dari_header_diff(baris):
     """Path sisi-b dari baris header 'diff --git'; "" bila tak terurai."""
     m = _HEADER_DIFF_RE.match(baris)
-    if not m:
+    if m:
+        path = _urai_path_git(m.group(2))
+        return path[2:] if path.startswith("b/") else path
+    # Path ber-spasi tak dikutip git (issue #2408):
+    # "diff --git a/My File.kt b/My File.kt" — regex dua token
+    # di atas gagal dan seluruh isi berkas itu lolos cek diff.
+    # Pisah pada kemunculan " b/": utamakan pisahan yang sisi-a
+    # dan sisi-b-nya sama (bukan rename); rename ber-spasi di
+    # kedua sisi ambigu secara inheren, ambil pisahan terakhir.
+    if not baris.startswith("diff --git "):
         return ""
-    path = _urai_path_git(m.group(2))
-    return path[2:] if path.startswith("b/") else path
+    sisa = baris[len("diff --git "):].rstrip()
+    kandidat = []
+    awal = 0
+    while True:
+        i = sisa.find(" b/", awal)
+        if i < 0:
+            break
+        kiri, kanan = sisa[:i], sisa[i + 3:]
+        if kiri.startswith("a/") and kanan:
+            kandidat.append((kiri[2:], kanan))
+        awal = i + 1
+    if not kandidat:
+        return ""
+    for kiri, kanan in kandidat:
+        if kiri == kanan:
+            return kanan
+    return kandidat[-1][1]
 
 
 def tambah_kt(diff):
