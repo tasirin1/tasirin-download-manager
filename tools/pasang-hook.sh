@@ -22,7 +22,7 @@ cd "$(git rev-parse --show-toplevel)"
 # perubahan kait adalah sinyal untuk meninjau diff kait itu dulu.
 # Gagal verifikasi = pemasangan GAGAL sebelum core.hooksPath diubah.
 PIN_PRE_COMMIT="2e2006ac09e03c740ea1bfd3252d28ed032c4437bb72552dcbf94a8af41b0b4b"
-PIN_PRE_PUSH="0dd09c91bbc6ac975f410a190b4442080762a251b8a9ea7d9997dc49accae216"
+PIN_PRE_PUSH="4d94a9963cd4e2932939ba819d9721e650a3a8d0c32a544934579c2c6cd461e3"
 if command -v sha256sum >/dev/null 2>&1; then
     SHA256="sha256sum"
 elif command -v shasum >/dev/null 2>&1; then

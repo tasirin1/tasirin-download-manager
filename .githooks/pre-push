@@ -3,7 +3,10 @@
 # verifikasi path + cek cepat yang akan di-push. Keluar bukan-nol = push
 # dibatalkan.
 # Uji-diri pemasang (#296): lihat pre-commit.
-if [ "${1:-}" = "--self-test" ]; then
+# Uji-diri HANYA bentuk satu argumen pemasang (issue #2406):
+# push sungguhan selalu menerima $1=nama remote + $2=url, jadi
+# remote yang BERNAMA --self-test tak lagi melewati cek.
+if [ $# -eq 1 ] && [ "${1:-}" = "--self-test" ]; then
     [ -f tools/verifikasi-path.py ] || exit 3
     [ -f scripts/cek-cepat.sh ] || exit 3
     # Rantai sungguhan (issue #2405): python3 + bash wajib ada,
@@ -14,5 +17,48 @@ if [ "${1:-}" = "--self-test" ]; then
     bash -n scripts/cek-cepat.sh 2>/dev/null || exit 5
     exit 0
 fi
+# Nilai ref yang BENAR-BENAR di-push (issue #2406), bukan
+# HEAD/pohon kerja: git memberi daftar ref di stdin
+# ("<ref lokal> <sha lokal> <ref remote> <sha remote>").
+# Tiap ref dinilai di worktree sementara pada sha lokalnya
+# dengan rentang sha-remote...sha-lokal, sehingga cabang lain
+# yang buruk tak lolos dari HEAD bersih dan WIP kotor tak
+# memblokir push bersih. Penghapusan ref tak dinilai.
+ada_baris=0
+ada_ref=0
+while read -r ref_lokal sha_lokal ref_remote sha_remote; do
+    [ -n "${sha_lokal:-}" ] || continue
+    ada_baris=1
+    case "$sha_lokal" in *[!0]*) ;; *) continue ;; esac
+    ada_ref=1
+    case "${sha_remote:-}" in
+        *[!0]*) basis="$sha_remote" ;;
+        *)
+            basis=$(git merge-base "$sha_lokal" HEAD 2>/dev/null || echo "$sha_lokal~1")
+            [ "$basis" = "$sha_lokal" ] && basis="$sha_lokal~1"
+            ;;
+    esac
+    tmp=$(mktemp -d) || { echo "GAGAL: mktemp untuk worktree pre-push"; exit 1; }
+    if ! git worktree add --detach -q "$tmp/wt" "$sha_lokal" 2>/dev/null; then
+        echo "GAGAL: tak bisa membuat worktree untuk ref ter-push $ref_lokal ($sha_lokal)"
+        rm -rf "$tmp"
+        exit 1
+    fi
+    (cd "$tmp/wt" && python3 tools/verifikasi-path.py --rentang "$basis...$sha_lokal" && bash scripts/cek-cepat.sh)
+    status=$?
+    git worktree remove --force "$tmp/wt" >/dev/null 2>&1
+    rm -rf "$tmp"
+    if [ $status -ne 0 ]; then
+        echo "GAGAL: ref ter-push $ref_lokal tidak lolos verifikasi"
+        exit 1
+    fi
+done
+if [ $ada_baris -eq 1 ]; then
+    # Ada daftar ref dari git: selesai (ada_ref=0 berarti hanya
+    # penghapusan ref — tak ada yang perlu dinilai).
+    exit 0
+fi
+# Tanpa stdin ref (pemanggilan manual): perilaku lama menilai
+# pohon kerja saat ini.
 if ! python3 tools/verifikasi-path.py; then exit 1; fi
 exec bash scripts/cek-cepat.sh

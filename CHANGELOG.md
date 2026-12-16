@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(hook): pre-push menilai ref ter-push di worktree (issue #2406)** -- Daftar ref stdin git dinilai per sha lokal di worktree sementara dengan rentang remote...lokal; penghapusan ref dilewati, pemanggilan manual tetap perilaku lama, dan remote bernama --self-test tak lagi melewati cek. Pin kait diperbarui.
 - **fix(hook): self-test membuktikan rantai python3/bash (issue #2405)** -- Self-test pre-commit/pre-push kini memeriksa keberadaan python3/bash dan sintaks skrip target; pin SHA-256 kait diperbarui pada commit yang sama.
 - **fix(smoke): semua blok script inline dieksekusi berurutan (issue #2404)** -- Smoke menjalankan seluruh blok script klasik inline sesuai urutan dokumen dalam satu konteks; blok src eksternal/module gagal bernama, tipe non-JS dilewati.
 - **fix(smoke): pesan error fsMsg menggagalkan vonis (issue #2403)** -- Vonis memeriksa seluruh spy fsMsg: pesan isErr apa pun (bukan hanya awalan Upload failed to start) menggagalkan smoke walau pesan Done muncul.
