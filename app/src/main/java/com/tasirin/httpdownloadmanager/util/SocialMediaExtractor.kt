@@ -3625,6 +3625,12 @@ object SocialMediaExtractor {
                                 currentHost, parsed.domain
                             )
                         ) return@forEach
+                        if (!isExtractCookieStoreAllowed(
+                                parsed.name, parsed.domain, parsed.path,
+                                parsed.secure, secureJarKeys.contains(key),
+                                currentScheme
+                            )
+                        ) return@forEach
                         cookieJar[key] = parsed.value to effectiveDomain
                         if (parsed.domain == null) {
                             hostOnlyJarKeys.add(key)
@@ -4240,6 +4246,30 @@ object SocialMediaExtractor {
         return true
     }
 
+    /** Penanaman/penimpaan cookie jar dari hop ini (issue #2293):
+     *  entri Secure yang sudah ada tak boleh ditimpa hop http polos
+     *  (session fixation), atribut Secure tak diterima dari http,
+     *  dan awalan __Secure-/__Host- ditegakkan (Secure+https;
+     *  __Host- juga host-only + Path=/). Murni. */
+    internal fun isExtractCookieStoreAllowed(
+        name: String,
+        parsedDomain: String?,
+        parsedPath: String?,
+        parsedSecure: Boolean,
+        existingSecure: Boolean,
+        currentScheme: String
+    ): Boolean {
+        val https = currentScheme.equals("https", ignoreCase = true)
+        if (existingSecure && !https) return false
+        if (parsedSecure && !https) return false
+        val lower = name.lowercase(Locale.ROOT)
+        if (lower.startsWith("__secure-") && !(parsedSecure && https)) return false
+        if (lower.startsWith("__host-") &&
+            !(parsedSecure && https && parsedDomain == null && parsedPath == "/")
+        ) return false
+        return true
+    }
+
     /** Hasil parse satu baris `Set-Cookie` (issue #2239): nama + nilai
      *  + atribut `Domain`/`Path`/`Secure`/`Max-Age` yang selama ini
      *  diabaikan (parse lama hanya `substringBefore(';')`). `domain`
@@ -4504,6 +4534,12 @@ object SocialMediaExtractor {
                         if (parsed.domain != null &&
                             !isDownloadCookieDomainAcceptable(
                                 currentHost, parsed.domain
+                            )
+                        ) return@forEach
+                        if (!isExtractCookieStoreAllowed(
+                                parsed.name, parsed.domain, parsed.path,
+                                parsed.secure, secureJarKeys.contains(key),
+                                currentScheme
                             )
                         ) return@forEach
                         cookieJar[key] = parsed.value to effectiveDomain

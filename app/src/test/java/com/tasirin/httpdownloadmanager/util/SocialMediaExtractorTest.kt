@@ -823,6 +823,29 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `isExtractCookieStoreAllowed - Secure tak ditimpa http dan awalan ditegakkan`() {
+        // Issue #2293.
+        assertFalse(SocialMediaExtractor.isExtractCookieStoreAllowed(
+            "session", "example.com", "/", false, true, "http"))
+        assertTrue(SocialMediaExtractor.isExtractCookieStoreAllowed(
+            "session", "example.com", "/", true, true, "https"))
+        assertFalse(SocialMediaExtractor.isExtractCookieStoreAllowed(
+            "__Host-s", "example.com", "/", true, false, "https"))
+        assertTrue(SocialMediaExtractor.isExtractCookieStoreAllowed(
+            "__Host-s", null, "/", true, false, "https"))
+        assertFalse(SocialMediaExtractor.isExtractCookieStoreAllowed(
+            "__Host-s", null, null, true, false, "https"))
+        assertFalse(SocialMediaExtractor.isExtractCookieStoreAllowed(
+            "__Secure-s", null, "/", false, false, "https"))
+        assertFalse(SocialMediaExtractor.isExtractCookieStoreAllowed(
+            "__Secure-s", null, "/", true, false, "http"))
+        assertTrue(SocialMediaExtractor.isExtractCookieStoreAllowed(
+            "__Secure-s", "example.com", "/", true, false, "https"))
+        assertTrue(SocialMediaExtractor.isExtractCookieStoreAllowed(
+            "plain", null, null, false, false, "http"))
+    }
+
+    @Test
     fun `isExtractRedirectAllowed - hanya http dan bukan loopback`() {
         assertTrue(SocialMediaExtractor.isExtractRedirectAllowed("https://cdn.example.com/v.mp4"))
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("http://127.0.0.1:8080/api/snapshot"))
