@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(audit): alias akumulasi h+= dan push+join tertangkap (issue #2271)** -- Peta alias XSS kini melacak peristiwa += dan push() sebagai pencemar alias, dan join atas alias tercemar di RHS sink menembak; sampel self-test ditambah, remote.src.html tetap 0 temuan.
 - **fix(audit): dom_xss_source sink tetangga tertangkap (issue #2270)** -- Lintasan sink tetangga menangkap kurung siku/gabungan nama/escape unicode/||=/setHTML/Object.assign/Reflect.set dengan penilai cemaran yang sama; sampel self-test ditambah.
 - **fix(main): cookie WebExtract terikat host video asal (issue #2269)** -- Cookie sesi disimpan bersama URL video pemiliknya dan hanya digabung per target ber-host sama persis (addAll per-URL, opsi sosial per directUrl); URL host lain tak lagi membawa kredensial sesi.
 - **fix(extract): domain cookie sempit tak diperlebar (issue #2268)** -- Gerbang kirim jar memakai cookieDomainMatches (suffix-match Domain RFC 6265); peta Domain per cookie diteruskan HttpResult/DriveFetch/parser ke scopedResultCookies untuk mencopot cookie sempit di host sibling. Unit test ditambah, port Python membuktikan ekspektasi.
