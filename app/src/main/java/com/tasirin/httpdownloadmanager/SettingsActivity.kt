@@ -3341,6 +3341,7 @@ class SettingsActivity : AppCompatActivity() {
                 stopServiceIfIdle()
             }
             val newPort = requestedPort
+            var restartFailed = false
             if (!portInvalid && newPort != null) {
                 val oldPort = StoragePrefs.serverPort(this)
                 if (newPort != oldPort) {
@@ -3352,7 +3353,7 @@ class SettingsActivity : AppCompatActivity() {
                     // restart tak boleh hilang karena coroutine lepas
                     // keburu batal — pref port sudah berubah.
                     // NonCancellable untuk alasan yang sama (#823).
-                    withContext(NonCancellable + Dispatchers.IO) {
+                    restartFailed = !withContext(NonCancellable + Dispatchers.IO) {
                         App.restartHttpServer(applicationContext)
                     }
                 }
@@ -3393,6 +3394,18 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.makeText(this, R.string.settings_pin_too_short, Toast.LENGTH_LONG).show()
                 } else if (pinSaveFailed) {
                     Toast.makeText(this, R.string.settings_pin_save_failed, Toast.LENGTH_LONG).show()
+                } else if (restartFailed) {
+                    // Restart gagal sesudah ganti port (issue #2309):
+                    // jangan laporkan "Settings saved" seolah server
+                    // pindah port padahal ia mati.
+                    Toast.makeText(
+                        this,
+                        getString(
+                            R.string.remote_start_failed,
+                            App.httpServer.lastError ?: "start failed"
+                        ),
+                        Toast.LENGTH_LONG
+                    ).show()
                 } else if (foldersNotSaved) {
                     Toast.makeText(this, R.string.settings_folders_not_saved, Toast.LENGTH_LONG).show()
                 } else {

@@ -328,7 +328,10 @@ class App : Application() {
          *  Server tetap hidup bila sebelumnya hidup. Seluruh rangkaian
          *  snapshot -> stop -> tukar -> restore -> start berjalan di bawah
          *  satu kunci agar restart paralel terserialisasi (#260). */
-        fun restartHttpServer(context: Context) {
+        /** True bila server yang sebelumnya hidup berhasil hidup
+         *  lagi (atau memang mati); false bila start ulang gagal
+         *  (issue #2309) agar pemanggil tak melaporkan sukses. */
+        fun restartHttpServer(context: Context): Boolean {
             serverStartOps.incrementAndGet()
             var startFailed = false
             try {
@@ -368,6 +371,7 @@ class App : Application() {
             // SESUDAH penghitung operasi turun agar serverStartInProgress
             // tak lagi menutupi kegagalan ini sebagai "sedang start".
             if (startFailed) DownloadService.requestReevaluate()
+            return !startFailed
         }
 
         /** Start server di bawah kunci siklus hidup yang sama (#286):
