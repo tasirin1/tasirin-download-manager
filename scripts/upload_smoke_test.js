@@ -174,6 +174,14 @@ function stubFetch(url) {
   if (u.indexOf('/api/downloads') >= 0) {
     return new Promise((resolve) => { downloadsResolvers.push(resolve); });
   }
+  // Listing FS + status PIN dijawab seperti server nyata agar
+  // loadFs awal tak memicu fsMsg error (issue #2403).
+  if (u.indexOf('/api/fs?') >= 0) {
+    return Promise.resolve(jsonRes({ items: [], total: 0 }));
+  }
+  if (u.indexOf('/api/pin_enabled') >= 0) {
+    return Promise.resolve(jsonRes({ enabled: false }));
+  }
   // URL tak dikenal: 404 JSON, bukan menggantung selamanya (#2336).
   return Promise.resolve({ ok: false, status: 404,
     json: () => Promise.resolve({ ok: false }),
@@ -708,6 +716,16 @@ function verdict() {
   const authReady = uploads.every((r) => cookieValue(r.headers['Cookie'], 'dm_pin') === 'smoke-test-secret');
   const okDone = msgs.some((m) => m.text.indexOf('Done: 2 files uploaded') === 0);
   const failMsg = msgs.find((m) => m.text.indexOf('Upload failed to start') === 0);
+  // Pesan error fsMsg apa pun menggagalkan vonis (issue #2403):
+  // dulu spy mencatat isErr tetapi vonis hanya memeriksa awalan
+  // Done/Upload failed to start, jadi error di tengah (mis. satu
+  // berkas gagal) yang muncul bersama Done tetap hijau.
+  const errMsgs = msgs.filter((m) => m.isErr);
+  if (errMsgs.length) {
+    console.error('FAIL: pesan error fsMsg muncul: ' +
+      errMsgs.map((m) => m.text).join(' | '));
+    process.exit(1);
+  }
   if (!uploads.length) {
     console.error('FAIL: tidak ada request /api/upload' + (failMsg ? ' — ' + failMsg.text : ''));
     process.exit(1);

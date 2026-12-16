@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(smoke): pesan error fsMsg menggagalkan vonis (issue #2403)** -- Vonis memeriksa seluruh spy fsMsg: pesan isErr apa pun (bukan hanya awalan Upload failed to start) menggagalkan smoke walau pesan Done muncul.
 - **fix(smoke): isi berkas uji non-periodik via LCG (issue #2402)** -- Pola byte 33+(i%94) berperiode 94 diganti LCG deterministik agar geser slice kelipatan 94 tertangkap vonis isi.
 - **fix(smoke): server palsu menilai rute persis dan chunk -1 (issue #2401)** -- FakeXHR hanya menerima POST /api/upload dan GET /api/upload_verify (rute membelok 404), chunk -1 single-shot wajib body non-kosong tanpa token verify, vonis memakai pathname persis, probe negatif path/chunks/verify-dini ditambah.
 - **fix(cek-cepat): kegagalan alat pindai vektor fail-closed (issue #2400)** -- Status rg/grep pindai path vektor dinilai eksplisit: exit >=2 menjadi vonis GAGAL bernama, bukan keluaran kosong yang terbaca bersih.
