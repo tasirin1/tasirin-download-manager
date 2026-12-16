@@ -113,7 +113,22 @@ fi
 # manual run lama tidak boleh menurunkan rilis yang lebih baru
 # menjadi sekadar riwayat (issue #153).
 LATEST_ARGS="--latest"
-CURRENT_LATEST=$(gh api repos/$GH_REPOSITORY/releases/latest --jq '.tag_name' 2>/dev/null || true)
+# Stderr ditangkap terpisah (issue #2395): 404 dari releases/latest
+# adalah jawaban SAH untuk repo yang belum punya rilis terbit
+# (rilis pertama / semua masih draft) dan harus dibedakan dari
+# kegagalan API lain yang tetap fail-closed (#1910).
+LATEST_ERR=$(mktemp)
+if CURRENT_LATEST=$(gh api repos/$GH_REPOSITORY/releases/latest --jq '.tag_name' 2>"$LATEST_ERR"); then
+  :
+elif grep -qE 'HTTP 404|Not Found' "$LATEST_ERR"; then
+  CURRENT_LATEST=""
+  echo "Belum ada rilis latest (404) - rilis ini menjadi rilis pertama/latest."
+else
+  echo "::error::Gagal membaca rilis latest saat ini - rilis dibatalkan. ($(head -c 300 "$LATEST_ERR" | tr '\n' ' '))"
+  rm -f "$LATEST_ERR"
+  exit 1
+fi
+rm -f "$LATEST_ERR"
 if [ -n "$CURRENT_LATEST" ]; then
   # Nomor lari latest saat ini dari tag-nya: skema baru
   # v1.<minor>.<patch> -> minor*1000+patch; tag lama
@@ -133,16 +148,11 @@ if [ -n "$CURRENT_LATEST" ]; then
     LATEST_ARGS=""
     echo "Build $GH_RUN_NUMBER lebih lama dari latest saat ini ($CURRENT_LATEST) - rilis dibuat TANPA --latest."
   fi
-else
-  # Fail-closed (issue #1910): CURRENT_LATEST kosong berarti
-  # `gh api releases/latest` gagal (bukan "belum ada rilis
-  # latest") — guard #153 dilewati diam-diam bila dibiarkan,
-  # dan re-run run lama bisa menobatkan rilis lamanya menjadi
-  # latest. Gagalkan langkah, sejajar gerbang CodeQL di atas
-  # (gh api gagal -> exit 1).
-  echo "::error::Gagal membaca rilis latest saat ini - rilis dibatalkan."
-  exit 1
 fi
+# CURRENT_LATEST kosong di sini hanya dari jalur 404 di atas
+# (issue #2395): tak ada latest yang bisa diturunkan, jadi
+# --latest dipertahankan. Kegagalan API non-404 sudah exit 1
+# sebelum titik ini (fail-closed #1910 tetap berlaku).
 # Lampirkan mapping.txt (deobfuscation R8) bila ada — tidak masuk APK.
 MAPPING_ARGS=""
 # (issue #2050) Hash lokal mapping.txt dicatat sebelum upload
