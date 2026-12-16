@@ -37,6 +37,16 @@ class PinUtilTest {
     }
 
     @Test
+    fun isServerStartAllowedFor_pinWarisanDitolak() {
+        // #2375: PIN warisan tak boleh menghidupkan server otomatis.
+        assertFalse(StoragePrefs.isServerStartAllowedFor(true, "1234"))
+        assertFalse(StoragePrefs.isServerStartAllowedFor(true, null))
+        assertTrue(StoragePrefs.isServerStartAllowedFor(
+            true, PinHash.hash("123456")))
+        assertTrue(StoragePrefs.isServerStartAllowedFor(false, null))
+    }
+
+    @Test
     fun constantEquals_sama_true() {
         assertTrue(StoragePrefs.constantEquals("abc", "abc"))
     }

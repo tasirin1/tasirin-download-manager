@@ -700,9 +700,18 @@ object StoragePrefs {
         prefs(context)
             .safeBoolean(KEY_SERVER_AUTOSTART, false)
 
-    /** Server hanya boleh start otomatis bila PIN wajib sudah disetel. */
+    /** Server hanya boleh start otomatis bila PIN wajib sudah
+     *  disetel dalam format modern (issue #2375): PIN warisan
+     *  plaintext/SHA-256 ditolak login (#1678), jadi server yang
+     *  bangkit dengannya tak bisa dimasuki siapa pun. */
     fun isServerStartAllowed(context: Context): Boolean =
-        !isPinEnforced(context) || !getServerPin(context).isNullOrEmpty()
+        isServerStartAllowedFor(isPinEnforced(context), getServerPin(context))
+
+    internal fun isServerStartAllowedFor(
+        pinEnforced: Boolean,
+        storedPin: String?
+    ): Boolean =
+        !pinEnforced || (storedPin != null && PinHash.isModern(storedPin))
 
     fun setServerAutoStartEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit {
