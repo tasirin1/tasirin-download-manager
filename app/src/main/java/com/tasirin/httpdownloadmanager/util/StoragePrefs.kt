@@ -442,6 +442,15 @@ object StoragePrefs {
         return true
     }
 
+    /** Secret tersimpan kuat = bentuk persis hasil newRandomSecret:
+     *  32 byte Base64 URL-safe tanpa padding (43 char). Nilai pendek/
+     *  berformat lain dari restore/hand-edit/warisan ditolak dan
+     *  dirotasi saat dibaca (issue #2302) — token sesi/stream tak
+     *  boleh ditempa dengan menebak secret lemah. Murni. */
+    internal fun isStrongStoredSecret(value: String?): Boolean =
+        value != null && value.length == 43 &&
+            value.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
+
     /** Cache in-memory secret stream parsial (issue #1456), pola yang
      *  sama dengan sessionSecretCache di bawah. Aman di-cache karena
      *  SEMUA penulisan lewat fungsi ini sendiri (tulis pertama, hanya
@@ -454,7 +463,8 @@ object StoragePrefs {
     @Synchronized
     fun partialStreamSecret(context: Context): String {
         partialSecretCache?.let { return it }
-        prefs(context).safeString(KEY_PARTIAL_STREAM_SECRET, null)?.takeIf { it.isNotEmpty() }?.let {
+        prefs(context).safeString(KEY_PARTIAL_STREAM_SECRET, null)
+            ?.takeIf { isStrongStoredSecret(it) }?.let {
             partialSecretCache = it
             return it
         }
@@ -509,8 +519,9 @@ object StoragePrefs {
         context: Context,
         generated: String
     ): String {
-        cache?.let { return it }
-        prefs(context).safeString(key, null)?.takeIf { it.isNotEmpty() }?.let { return it }
+        cache?.takeIf { isStrongStoredSecret(it) }?.let { return it }
+        prefs(context).safeString(key, null)
+            ?.takeIf { isStrongStoredSecret(it) }?.let { return it }
         return generated
     }
 
@@ -537,7 +548,8 @@ object StoragePrefs {
         sessionSecretCache?.let { return it }
         synchronized(this) {
             sessionSecretCache?.let { return it }
-            prefs(context).safeString(KEY_SERVER_SESSION_SECRET, null)?.takeIf { it.isNotEmpty() }?.let {
+            prefs(context).safeString(KEY_SERVER_SESSION_SECRET, null)
+                ?.takeIf { isStrongStoredSecret(it) }?.let {
                 sessionSecretCache = it
                 return it
             }

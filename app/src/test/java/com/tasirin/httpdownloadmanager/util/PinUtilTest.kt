@@ -25,6 +25,18 @@ class PinUtilTest {
     }
 
     @Test
+    fun isStrongStoredSecret_bentukPersisSaja() {
+        // Issue #2302.
+        assertTrue(StoragePrefs.isStrongStoredSecret("A".repeat(43)))
+        assertTrue(StoragePrefs.isStrongStoredSecret("aB3-_x".repeat(7) + "Z"))
+        assertFalse(StoragePrefs.isStrongStoredSecret("abc"))
+        assertFalse(StoragePrefs.isStrongStoredSecret("A".repeat(42)))
+        assertFalse(StoragePrefs.isStrongStoredSecret("A".repeat(44)))
+        assertFalse(StoragePrefs.isStrongStoredSecret("A".repeat(42) + "="))
+        assertFalse(StoragePrefs.isStrongStoredSecret(null))
+    }
+
+    @Test
     fun constantEquals_sama_true() {
         assertTrue(StoragePrefs.constantEquals("abc", "abc"))
     }
