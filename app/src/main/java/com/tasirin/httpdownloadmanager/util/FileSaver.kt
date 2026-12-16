@@ -374,8 +374,20 @@ class FileSaver(context: Context) {
         fileName: String,
         destination: String = "",
         folderPath: String = "",
-        writer: (OutputStream) -> Unit
+        writerMentah: (OutputStream) -> Unit
     ): PublishResult {
+        // Writer sekali-pakai (issue #2267): body upload terkonsumsi
+        // pada panggilan pertama; kaskade fallback yang memanggilnya
+        // lagi menerbitkan berkas 0 byte/terpotong sebagai sukses
+        // (chunked langsung EOF). Panggilan kedua wajib gagal jujur.
+        var writerDipakai = false
+        val writer: (OutputStream) -> Unit = { out ->
+            if (writerDipakai) {
+                throw IOException("Upload stream already consumed; refusing to publish a truncated file")
+            }
+            writerDipakai = true
+            writerMentah(out)
+        }
         val cleanFolder = folderPath.trim().removePrefix("f:")
         if (cleanFolder.isNotBlank()) {
             if (cleanFolder.startsWith("m:")) {
@@ -834,6 +846,13 @@ class FileSaver(context: Context) {
     ): Pair<DocumentFile, String>? =
         when (val r = stageIntoDoc(tree, fileName, copy)) {
             is StageResult.Ok -> r.doc to r.unique
+            // Salinan publish bisa diputar ulang dari berkas sumber:
+            // staging utuh dibuang di sini agar jalan terakhir
+            // (tulis langsung) tak meninggalkan .part yatim.
+            is StageResult.RenameFailed -> {
+                runCatching { r.doc.delete() }
+                null
+            }
             else -> null
         }
 
@@ -845,6 +864,10 @@ class FileSaver(context: Context) {
         class Ok(val doc: DocumentFile, val unique: String) : StageResult()
         object OpenFailed : StageResult()
         object Unavailable : StageResult()
+        // Rename ditolak SESUDAH writer terkonsumsi penuh (issue
+        // #2267): staging berisi data utuh dipertahankan, bukan
+        // dihapus lalu writer dipanggil ulang.
+        class RenameFailed(val doc: DocumentFile) : StageResult()
     }
 
     /** Tarian staging SAF bersama (issue #1301): klaim nama unik + buat
@@ -875,6 +898,7 @@ class FileSaver(context: Context) {
                 null
             }
         } ?: return StageResult.Unavailable
+        var stagingDipertahankan = false
         val stagingKey = tree.uri.toString() + "|" + "$unique.part"
         inFlightStagingNames.add(stagingKey)
         // Catat staging milik aplikasi (issue #1682) — sapuan folder luar
@@ -903,8 +927,10 @@ class FileSaver(context: Context) {
                 throw e
             }
             if (!runCatching { stagingDoc.renameTo(unique) }.getOrDefault(false)) {
-                runCatching { stagingDoc.delete() }
-                return StageResult.Unavailable
+                // (issue #2267) Writer sudah terkonsumsi: staging
+                // utuh dipertahankan untuk pemulihan manual.
+                stagingDipertahankan = true
+                return StageResult.RenameFailed(stagingDoc)
             }
         } finally {
             inFlightStagingNames.remove(stagingKey)
@@ -912,7 +938,9 @@ class FileSaver(context: Context) {
             // di cabang gagal) — lupakan klaimnya (issue #1682); bila
             // proses mati sebelum finally ini, klaim menetap dan sapuan
             // folder luar membuang staging yatimnya berdasar catatan ini.
-            StoragePrefs.forgetExternalStagingClaim(appContext, stagingKey)
+            if (!stagingDipertahankan) {
+                StoragePrefs.forgetExternalStagingClaim(appContext, stagingKey)
+            }
         }
         // URI otoritatif dari pohon: objek hasil rename bisa menyimpan
         // URI lama di sebagian provider.
@@ -944,6 +972,11 @@ class FileSaver(context: Context) {
                 fileName = r.unique
             )
             StageResult.OpenFailed -> return null
+            // (issue #2267) Writer terkonsumsi + staging utuh
+            // dipertahankan: jangan tulis langsung (0 byte sukses);
+            // null membuat kaskade saveStream mencoba langkah
+            // berikut dan penjaga sekali-pakai menggagalkannya jujur.
+            is StageResult.RenameFailed -> return null
             StageResult.Unavailable -> writeCustomFolderDirect(tree, fileName, writer)
         }
     }.getOrNull().also {
