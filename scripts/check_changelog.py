@@ -52,7 +52,40 @@ CODE_EXACT = (
     # CODE_PREFIXES di atas: perubahan uji adalah perubahan kode.
     "gradle.properties",
     "app/proguard-rules.pro",
+    # Konfigurasi berdampak perilaku di luar awalan kode (issue
+    # #2326): google-services.json mengubah layanan Firebase
+    # aplikasi, .editorconfig mengubah format kode repo.
+    "app/google-services.json",
+    ".editorconfig",
 )
+# Skrip build Gradle di mana pun (issue #2326): baru.kts di akar
+# dulu di luar cakupan karena hanya dua nama persis yang dikenal.
+CODE_SUFFIXES = (".kts", ".gradle")
+
+
+def _butuh_changelog(path: str) -> bool:
+    return (path.startswith(CODE_PREFIXES) or path in CODE_EXACT
+            or path.endswith(CODE_SUFFIXES))
+
+
+def _changelog_substantif(*diff_args) -> bool:
+    """CHANGELOG berubah secara substantif (issue #2326)?
+
+    Dulu keberadaan CHANGELOG.md di daftar berubah cukup —
+    menambah satu baris kosong meloloskan perubahan kode tanpa
+    entri apa pun. Kini wajib ada baris TAMBAHAN tak-kosong pada
+    diff CHANGELOG. Gagal membaca diff = tidak substantif
+    (gagal-tertutup)."""
+    proc = subprocess.run(
+        ["git", "diff", *diff_args, "--", "CHANGELOG.md"],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        return False
+    for line in proc.stdout.splitlines():
+        if line.startswith("+") and not line.startswith("+++") \
+                and line[1:].strip():
+            return True
+    return False
 
 
 def api_verified_bot(base):
@@ -387,6 +420,16 @@ def check_unreleased_bullets(lines) -> str | None:
             block_start = lineno
         block_refs |= _rujukan_issue(line)
     return vonis_blok()
+
+
+def induk_pertama_head():
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", "HEAD^"],
+        capture_output=True)
+    return "HEAD^" if proc.returncode == 0 else \
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
 def head_commit_files():
     # Berkas yang diubah commit HEAD terhadap induk pertamanya
     # (issue #1991): satu-satunya diff yang bisa dinilai mode
@@ -394,12 +437,7 @@ def head_commit_files():
     # terhadap induk pertama, jadi isi cabang yang digabung ikut
     # terhitung; commit akar tanpa induk dibandingkan terhadap
     # pohon kosong. Mengembalikan None bila git gagal (fail-closed).
-    proc = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", "HEAD^"],
-        capture_output=True)
-    induk = "HEAD^" if proc.returncode == 0 else \
-        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-    return git_status_paths(induk, "HEAD")
+    return git_status_paths(induk_pertama_head(), "HEAD")
 
 
 def main():
@@ -426,6 +464,15 @@ def main():
     kerja = "--kerja" in raw_argv
     argv = [a for a in raw_argv
             if a not in ("--tanpa-base-ok", "--kerja")]
+    # Argumen asing/berlebih tak lagi diabaikan diam-diam (issue
+    # #2326): salah ketik flag membuat guard menilai mode yang
+    # salah sambil tampak hijau.
+    asing = [a for a in argv if a.startswith("-")]
+    if asing or len(argv) > 2:
+        print("::error::Argumen tak dikenal/berlebih: "
+              + " ".join(asing or argv[2:])
+              + " — guard CHANGELOG gagal-tertutup (issue #2326).")
+        return 1
     if kerja:
         # Mode kerja (issue #1935): gerbang lokal berjalan SEBELUM
         # commit, jadi diff berbasis base (HEAD~1/upstream) tak melihat
@@ -451,9 +498,9 @@ def main():
                   "gagal-tertutup.")
             return 1
         changed = changed + [f for f in baru if f not in changed]
-        needs = [f for f in changed
-                 if f.startswith(CODE_PREFIXES) or f in CODE_EXACT]
-        if needs and "CHANGELOG.md" not in changed:
+        needs = [f for f in changed if _butuh_changelog(f)]
+        if needs and ("CHANGELOG.md" not in changed
+                      or not _changelog_substantif("HEAD")):
             print("::error::Perubahan kode di working tree (app/src/main/, "
                   "app/src/test/, app/src/androidTest/, remote.src.html, "
                   "berkas Gradle, gradle.properties, proguard-rules.pro, "
@@ -503,9 +550,10 @@ def main():
             print("::error::Base commit tidak tersedia (mode --tanpa-base-ok) dan "
                   "diff commit HEAD gagal dibaca — guard CHANGELOG gagal-tertutup.")
             return 1
-        butuh_head = [f for f in berubah_head
-                      if f.startswith(CODE_PREFIXES) or f in CODE_EXACT]
-        if butuh_head and "CHANGELOG.md" not in berubah_head:
+        butuh_head = [f for f in berubah_head if _butuh_changelog(f)]
+        if butuh_head and ("CHANGELOG.md" not in berubah_head
+                           or not _changelog_substantif(
+                               induk_pertama_head(), "HEAD")):
             print("::error::Base commit tidak tersedia (mode --tanpa-base-ok): commit HEAD "
                   "mengubah kode tanpa menyertakan CHANGELOG.md — guard CHANGELOG "
                   "gagal-tertutup (bullet [Unreleased] lama tak lagi dihitung, issue #1991).")
@@ -522,14 +570,26 @@ def main():
         print("::error::Base commit tidak terverifikasi (" + base + ") - "
               "guard CHANGELOG gagal-tertutup, bukan fallback HEAD~1.")
         return 1
+    # Base persis HEAD = rentang kosong (issue #2326): dulu
+    # lolos "OK" tanpa menilai apa pun.
+    sha_base = subprocess.run(
+        ["git", "rev-parse", base], capture_output=True, text=True)
+    sha_head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, text=True)
+    if (sha_base.returncode == 0 and sha_head.returncode == 0
+            and sha_base.stdout.strip() == sha_head.stdout.strip()):
+        print("::error::Base sama dengan HEAD — rentang kosong tak "
+              "bisa dinilai, guard CHANGELOG gagal-tertutup "
+              "(issue #2326).")
+        return 1
     changed = changed_files(base)
     if changed is None:
         print("::error::git diff gagal untuk base " + base +
               " - guard CHANGELOG gagal-tertutup.")
         return 1
-    needs = [f for f in changed
-             if f.startswith(CODE_PREFIXES) or f in CODE_EXACT]
-    if needs and "CHANGELOG.md" not in changed:
+    needs = [f for f in changed if _butuh_changelog(f)]
+    if needs and ("CHANGELOG.md" not in changed
+                  or not _changelog_substantif(base, "HEAD")):
         if all_dependabot(base):
             print("Guard CHANGELOG: dilewati - seluruh commit non-merge "
                   "pada rentang ini authored dependabot[bot] (PR bot murni, "
