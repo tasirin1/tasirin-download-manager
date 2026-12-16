@@ -58,4 +58,11 @@ class RepositoryCredsTest {
         assertFalse(isWeakCredentialQuad(DownloadRepository.Quad("v1:u:1", "v1:p:2", "v1:h:3", "v1:b:4")))
         assertFalse(isWeakCredentialQuad(DownloadRepository.Quad("", "", "", "")))
     }
+
+    @Test
+    fun `cache kredensial dibuang saat generasi kunci berubah`() {
+        // Issue #2301.
+        assertTrue(shouldClearCredCache(1L, 2L))
+        assertFalse(shouldClearCredCache(2L, 2L))
+    }
 }

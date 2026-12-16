@@ -22,6 +22,9 @@ class DownloadRepository(context: Context) {
     // + IV acak diulang tiap kali save penuh (hot path download aktif).
     // synchronizedMap: save bisa dipanggil dari thread UI (flush) dan IO (job).
     private val credCache = Collections.synchronizedMap(HashMap<String, Quad>())
+    // Generasi kunci Keystore terakhir yang dilihat cache di atas
+    // (issue #2301); berubah = seluruh ciphertext cache basi.
+    @Volatile private var credCacheKeyGeneration = Crypto.keyGeneration
 
     // True bila load terakhir terdegradasi (blob ada tapi tak terbaca):
     // SEMUA save diblokir agar tak menimpa blob mentah secara permanen.
@@ -347,13 +350,35 @@ class DownloadRepository(context: Context) {
         // jadi ikut dienkripsi. Kunci cache adalah hash SHA-256 agar plaintext
         // kredensial tidak tertahan lama di memori sebagai kunci HashMap.
         val cacheKey = cacheKeyOf(item.username, item.password, item.headers, item.postBody)
+        // Kunci Keystore terinvalidasi sesudah cache terisi (issue
+        // #2301): ciphertext lama tak akan pernah bisa didekripsi
+        // lagi — buang seluruh cache sebelum menilai, bukan
+        // menyajikannya selamanya untuk kredensial yang sama.
+        if (shouldClearCredCache(credCacheKeyGeneration, Crypto.keyGeneration)) {
+            synchronized(credCache) { credCache.clear() }
+            credCacheKeyGeneration = Crypto.keyGeneration
+        }
         credCache[cacheKey]?.let { return it }
-        val pair = Quad(
+        val generationAtStart = Crypto.keyGeneration
+        var pair = Quad(
             Crypto.encrypt(item.username),
             Crypto.encrypt(item.password),
             Crypto.encrypt(item.headers),
             Crypto.encrypt(item.postBody)
         )
+        if (shouldClearCredCache(generationAtStart, Crypto.keyGeneration)) {
+            // Invalidasi terjadi di tengah Quad: field awal bisa
+            // terenkripsi kunci lama — enkripsi ulang utuh sekali
+            // dengan kunci baru dan buang cache lama.
+            synchronized(credCache) { credCache.clear() }
+            credCacheKeyGeneration = Crypto.keyGeneration
+            pair = Quad(
+                Crypto.encrypt(item.username),
+                Crypto.encrypt(item.password),
+                Crypto.encrypt(item.headers),
+                Crypto.encrypt(item.postBody)
+            )
+        }
         // Hasil fallback plaintext TIDAK ikut ter-cache, issue #353:
         // satu glitch Keystore sesaat tidak boleh membuat Quad plain:
         // dipakai ulang seluruh sesi proses; tanpa cache, save
@@ -470,3 +495,8 @@ internal fun shouldApplyPreparedState(
     commitOk: Boolean,
     stale: Boolean
 ): Boolean = !stale && (commitOk || !blocking)
+
+/** Cache kredensial wajib dibuang bila generasi kunci Keystore
+ *  berubah (issue #2301). Murni. */
+internal fun shouldClearCredCache(seenGeneration: Long, currentGeneration: Long): Boolean =
+    seenGeneration != currentGeneration

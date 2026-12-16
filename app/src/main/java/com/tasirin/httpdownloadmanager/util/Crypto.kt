@@ -22,6 +22,11 @@ object Crypto {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private val KEY_LOCK = Any()
     @Volatile private var cachedKey: SecretKey? = null
+    // Generasi kunci (issue #2301): naik tiap kunci lama dibuang
+    // karena invalidasi, agar cache ciphertext di repository tahu
+    // entri lamanya tak lagi bisa didekripsi dan membuangnya.
+    @Volatile var keyGeneration: Long = 0L
+        private set
 
     /** True bila enkripsi terakhir jatuh ke plaintext. Pemanggil bisa
      *  memutar ulang enkripsi setelah kunci pulih agar kredensial tak
@@ -100,6 +105,7 @@ object Crypto {
             cachedKey = null
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS)
+            keyGeneration++
         }
         true
     }.getOrDefault(false)
