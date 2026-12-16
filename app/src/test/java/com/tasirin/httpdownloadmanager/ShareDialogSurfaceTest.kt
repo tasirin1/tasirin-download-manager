@@ -32,4 +32,13 @@ class ShareDialogSurfaceTest {
         assertTrue(!src.contains("App.engine.addDownload("))
         assertTrue(src.contains("result is AddDownloadResult.Added"))
     }
+
+    @Test
+    fun `shortcut add selalu ditangani sesudah proses mati`() {
+        // Issue #2307.
+        assertTrue(shouldHandleIncomingIntent(true, true, null, "x"))
+        assertTrue(shouldHandleIncomingIntent(false, false, null, null))
+        assertTrue(!shouldHandleIncomingIntent(true, false, "a", "a"))
+        assertTrue(shouldHandleIncomingIntent(true, false, "b", "a"))
+    }
 }

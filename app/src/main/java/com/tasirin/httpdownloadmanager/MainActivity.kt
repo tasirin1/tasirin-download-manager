@@ -478,7 +478,12 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // tiba lewat restore task (savedInstanceState != null) tetap
         // tertangani. Instance hidup tetap lewat onNewIntent.
         val intentSig = incomingIntentSig(intent)
-        if (savedInstanceState == null || (intentSig != null && intentSig != lastIntentSig())) {
+        val isAddShortcut =
+            intent?.getBooleanExtra(EXTRA_ADD_DOWNLOAD, false) == true
+        if (shouldHandleIncomingIntent(
+                savedInstanceState != null, isAddShortcut, intentSig, lastIntentSig()
+            )
+        ) {
             handleIncomingIntent(intent)
             if (intentSig != null) storeIntentSig(intentSig)
         }
@@ -583,8 +588,12 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
      *  view, pintasan tambah); null untuk intent yang memang no-op. */
     private fun incomingIntentSig(intent: Intent?): String? {
         if (intent == null) return null
+        // Shortcut add tak punya isi pembeda (issue #2307): sidik
+        // konstan persisten membuat ketukan shortcut sesudah proses
+        // mati dianggap redeliver. Ia tak disidik; gerbang onCreate
+        // selalu menanganinya (dialog tambah memang tujuan intent).
+        if (intent.getBooleanExtra(EXTRA_ADD_DOWNLOAD, false)) return null
         val raw = when {
-            intent.getBooleanExtra(EXTRA_ADD_DOWNLOAD, false) -> "add"
             intent.action == Intent.ACTION_SEND ->
                 "send:" + intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
             intent.action == Intent.ACTION_VIEW ->
@@ -2484,3 +2493,15 @@ internal fun trimUrlCandidate(raw: String): String {
     }
     return s
 }
+
+/** Intent peluncur ditangani di onCreate (issue #2307): pembuatan
+ *  segar selalu; pembuatan ulang hanya share/view bersidik baru;
+ *  shortcut add selalu (tanpa isi pembeda, sidik konstan persisten
+ *  membunuhnya sesudah proses mati). Murni. */
+internal fun shouldHandleIncomingIntent(
+    restored: Boolean,
+    isAddShortcut: Boolean,
+    intentSig: String?,
+    lastIntentSig: String?
+): Boolean =
+    isAddShortcut || !restored || (intentSig != null && intentSig != lastIntentSig)
