@@ -2739,7 +2739,14 @@ if (e.target === moveModal) closeMovePicker();
 });
 document.getElementById('moveYes').addEventListener('click', moveHere);
 document.getElementById('moveNewFolder').addEventListener('click', function () {
-if (!movePath) return;
+if (!movePath) {
+mmShowToast('Open a storage folder first to create a folder', 2500, 'error');
+return;
+}
+if (moveBrowseOnly) {
+mmShowToast('This location is read-only \u2014 choose a writable folder', 3000, 'error');
+return;
+}
 if (movePath.indexOf('m:') === 0) {
 mmShowToast('MediaStore: folders cannot be created manually', 2500, 'error');
 return;

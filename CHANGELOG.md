@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(remote): New Folder move picker memberi sinyal di root (issue #2361)** -- Ketukan New Folder di Storage roots dan folder browse-only kini menampilkan toast penjelasan, bukan mati diam-diam.
 - **fix(remote): seek sesudah ended tak mengulang dari nol (issue #2360)** -- Seek slider, mmSeekBy, dan double-tap membersihkan mmEnded + ikon replay bila posisi tujuan sebelum akhir video.
 - **fix(remote): indeks track audio direset antar-video (issue #2359)** -- openMedia mereset mmTrackIdx ke 0 seperti mmSpeedIdx, jadi pilihan track video sebelumnya tak terbawa ke video berikutnya.
 - **fix(remote): kontras checkbox batch dan separator breadcrumb (issue #2358)** -- Border batch-check memakai --muted (5,42:1 terang, 6,62:1 gelap) dan separator breadcrumb tanpa opacity 0,55 sehingga melewati ambang WCAG.
