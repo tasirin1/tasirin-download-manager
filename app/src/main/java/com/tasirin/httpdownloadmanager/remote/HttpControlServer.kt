@@ -3155,9 +3155,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // penukaran sesudah open tak berpengaruh karena stream
             // sudah terikat ke fd berkas yang benar.
             val parent = file.parentFile
-            val parentCanon = parent?.let {
-                runCatching { it.canonicalFile.absolutePath }.getOrNull()
-            } ?: return notFound()
+            // (issue #2265) Turunkan dari canon yang SUDAH dinilai,
+            // bukan tangkapan ulang sesudah vonis: tangkapan ulang
+            // bisa menangkap induk korban hasil penukaran, lalu
+            // verifikasi ulang membandingkan korban dengan korban.
+            val parentCanon = File(canon).parent ?: return notFound()
             // Open terbungkus (issue #827): berkas terhapus di antara
             // cek dan open dulu lolos sebagai 500 + CrashLog, bukan 404.
             // Bukaan atomik tanpa-follow (issue #2003, pola #1945):
@@ -3256,7 +3258,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // sesudah open — penukaran sebelum open tertangkap, penukaran
         // sesudah open tak berpengaruh karena stream terikat ke fd.
         val parent = file.parentFile ?: return null
-        val parentCanon = runCatching { parent.canonicalFile.absolutePath }.getOrNull() ?: return null
+        // (issue #2265) Dari canon yang sudah dinilai, bukan tangkapan ulang.
+        val parentCanon = File(canon).parent ?: return null
         val stream = runCatching { openNoFollowInput(file) }.getOrNull() ?: return null
         if (!dirStillCanonical(parent, parentCanon)) {
             runCatching { stream.close() }
@@ -3501,7 +3504,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         when {
             raw.startsWith("f:") -> {
                 val file = File(raw.substring(2))
-                if (!file.isFile || !isFsPathAllowed(file.absolutePath)) return notFound()
+                val canon = runCatching { file.canonicalPath }.getOrNull()
+                if (!file.isFile || canon == null || !isFsPathAllowed(canon)) return notFound()
                 // Kanonikal induk tepercaya (issue #2078, pola serveFile):
                 // isFsPathAllowed meng-kanonikkan di dalam
                 // isPathAllowedFast, tetapi induk yang ditukar symlink
@@ -3509,9 +3513,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 // kanonikal induk sebelum open, verifikasi ulang
                 // sesudah open.
                 val parent = file.parentFile
-                val parentCanon = parent?.let {
-                    runCatching { it.canonicalFile.absolutePath }.getOrNull()
-                } ?: return notFound()
+                // (issue #2265) Dari canon yang sudah dinilai.
+                val parentCanon = File(canon).parent ?: return notFound()
                 // Total dari FD yang dibuka (issue #815, pola #792):
                 // stat path lebih dulu bisa memberi total versi lama
                 // untuk byte versi baru bila berkas ditimpa di antara
@@ -4825,6 +4828,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 val trustedParentCanon = file.parentFile?.let {
                     runCatching { it.canonicalFile.absolutePath }.getOrNull()
                 }
+                // (issue #2265) Hasil tangkapan wajib dinilai terhadap
+                // root: tangkapan sesudah vonis pintu masuk bisa sudah
+                // menangkap induk korban hasil penukaran.
+                if (trustedParentCanon == null || !isFsPathAllowed(trustedParentCanon)) {
+                    return@synchronized false
+                }
+                if (file.isDirectory &&
+                    (trustedSelfCanon == null || !isFsPathAllowed(trustedSelfCanon))
+                ) {
+                    return@synchronized false
+                }
                 runCatching {
                 if (file.isDirectory) {
                     // Pra-cek kanonikal: symlink-direktori di dalam root bisa
@@ -4894,6 +4908,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 val trustedParentCanon = file.parentFile?.let {
                     runCatching { it.canonicalFile.absolutePath }.getOrNull()
                 }
+                // (issue #2265) Nilai tangkapan terhadap root.
+                if (trustedParentCanon == null || !isFsPathAllowed(trustedParentCanon)) {
+                    return false
+                }
                 // Klaim-nama atomik bersama publish engine (issue #2168):
                 // exists() diganti klaim createNewFile SEBELUM cek apa pun —
                 // klaim engine yang mendarat di sela cek dan rename kini
@@ -4907,7 +4925,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 synchronized(fsModifyGate) {
                     runCatching {
                         val target = File(file.parentFile, name)
-                        if (!claimExactTarget(target)) return@runCatching false
+                        if (!claimExactTarget(target, trustedParentCanon)) return@runCatching false
                         var ok = false
                         try {
                             // Symlink lepas (issue #1580): rename tak pernah
@@ -4990,6 +5008,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 // copyRecursively ke dalam sumber itu sendiri.
                 val parentCanon = runCatching { file.parentFile?.canonicalPath }.getOrNull()
                 val destCanon = runCatching { destDir.canonicalPath }.getOrNull()
+                // (issue #2265) Nilai kedua tangkapan terhadap root:
+                // penukaran sebelum tangkapan tak boleh menjadikan
+                // folder korban patokan tepercaya.
+                if (parentCanon == null || !isFsPathAllowed(parentCanon) ||
+                    destCanon == null || !isFsPathAllowed(destCanon)
+                ) return false
                 // Kanonikal tepercaya (issue #2078): parentCanon/destCanon
                 // ditangkap di sini — sebelum telusur hasEscapingSymlink
                 // dan sebelum rename/salin — lalu diverifikasi ulang tepat
@@ -5025,7 +5049,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     // pola cabang rename): exists() diganti klaim createNewFile
                     // sebelum cek apa pun — klaim engine yang mendarat di sela
                     // cek dan rename tertahan seperti di cabang rename.
-                    if (!claimExactTarget(target)) {
+                    // (issue #2265) Verifikasi induk SEBELUM klaim:
+                    // klaim tak boleh mendarat di folder korban.
+                    val srcParent = file.parentFile
+                    if (srcParent == null || parentCanon == null ||
+                        !dirStillCanonical(srcParent, parentCanon) ||
+                        !dirStillCanonical(destDir, destCanon)
+                    ) return false
+                    if (!claimExactTarget(target, destCanon)) {
                         targetSudahAda = true
                         false
                     } else {
@@ -5259,6 +5290,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // induk yang ditukar symlink membuat mkdirs
                         // mendarat di folder korban.
                         if (existingAncestor == null || trustedAncestorCanon == null ||
+                            !isFsPathAllowed(trustedAncestorCanon) ||
                             !dirStillCanonical(existingAncestor, trustedAncestorCanon)
                         ) return@runCatching false
                         val target = File(file, name)
@@ -5398,6 +5430,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val parentCanon = parent?.let {
             runCatching { it.canonicalFile.absolutePath }.getOrNull()
         } ?: return MsMoveOutcome.FAILED
+        // (issue #2265) Nilai tangkapan terhadap root.
+        if (!isFsPathAllowed(parentCanon)) return MsMoveOutcome.FAILED
         val rel = relative.trim('/')
         val resolver = context.contentResolver
         val mime = MimeTypes.forFile(file.name)
@@ -5505,8 +5539,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  lain. Klaim milik pemanggil yang gagal dipakai wajib dibersihkan
      *  pemanggil (berkas kosong 0 byte) agar publish berikutnya tidak
      *  menilainya sebagai nama terpakai. */
-    private fun claimExactTarget(target: File): Boolean {
-        return runCatching { target.createNewFile() }.getOrDefault(false)
+    /** Klaim nama persis terverifikasi induk (issue #2265): induk
+     *  diverifikasi terhadap patokan tepercaya SEBELUM klaim dibuat
+     *  dan sesudahnya — klaim yang mendarat di folder korban hasil
+     *  penukaran dibuang dan dilaporkan gagal, bukan dipakai. */
+    private fun claimExactTarget(target: File, trustedParentCanon: String): Boolean {
+        val parent = target.parentFile ?: return false
+        if (!dirStillCanonical(parent, trustedParentCanon)) return false
+        if (!runCatching { target.createNewFile() }.getOrDefault(false)) return false
+        if (!dirStillCanonical(parent, trustedParentCanon)) {
+            runCatching { target.delete() }
+            return false
+        }
+        return true
     }
 
     /** Klaim berkas target secara atomik dengan createNewFile (pola yang
@@ -5525,7 +5570,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             ?: runCatching { dir.canonicalFile.absolutePath }.getOrNull()
         // Patokan yang sudah tertukar sebelum klaim tak boleh dipakai
         // untuk membuat berkas di folder korban — gagal cepat.
-        if (expectedParent != null && !dirStillCanonical(dir, expectedParent)) return null
+        // (issue #2265) Patokan wajib ada dan berada di root.
+        if (expectedParent == null || !isFsPathAllowed(expectedParent) ||
+            !dirStillCanonical(dir, expectedParent)
+        ) return null
         var candidate = File(dir, fileName)
         repeat(1000) {
             if (!candidate.exists()) {
@@ -5557,6 +5605,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // korban. Klaim nanti memverifikasi patokan ini, jadi penukaran
         // selama IPC tertangkap sebelum byte apa pun ditulis.
         val trustedDirCanon = runCatching { dir.canonicalFile.absolutePath }.getOrNull() ?: return false
+        // (issue #2265) Nilai tangkapan terhadap root: mkdirs di atas
+        // adalah jendela penukaran terlebar di situs ini.
+        if (!isFsPathAllowed(trustedDirCanon)) return false
         val sourceName = mediaStoreName(uri) ?: return false
         // DISPLAY_NAME dari provider tak boleh dipercaya mentah: separator
         // di dalamnya membuat File(dir, name) lolos keluar folder tujuan.
@@ -6400,9 +6451,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // PIN — tangkap kanonikal induk sebelum open, verifikasi
             // ulang sesudah open.
             val parent = file.parentFile
-            val parentCanon = parent?.let {
-                runCatching { it.canonicalFile.absolutePath }.getOrNull()
-            } ?: return notFound()
+            // (issue #2265) Turunkan dari canon yang SUDAH dinilai,
+            // bukan tangkapan ulang sesudah vonis: tangkapan ulang
+            // bisa menangkap induk korban hasil penukaran, lalu
+            // verifikasi ulang membandingkan korban dengan korban.
+            val parentCanon = File(canon).parent ?: return notFound()
             // Ikatan isi (issue #1588): tautan dibuat untuk ISI saat itu —
             // berkas yang tertimpa/diganti di path yang sama (unduhan ulang
             // nama sama, upload menimpa) tak boleh tersaji lewat tautan
