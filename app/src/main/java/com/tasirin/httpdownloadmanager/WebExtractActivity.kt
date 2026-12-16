@@ -60,7 +60,6 @@ class WebExtractActivity : AppCompatActivity() {
     // startGrabLoop menolak mulai selama flag ini menyala, dan onStart
     // yang membersihkannya sekaligus menjadwalkan kelanjutannya.
     private var grabSuspended = false
-    private var manualGrab = false
     private var lastEpisodesJson = ""
     private var allowedHost = ""
     // Host kecil dipakai tiap cek navigasi/redirect: hitung sekali saat URL
@@ -250,7 +249,7 @@ class WebExtractActivity : AppCompatActivity() {
                 }
             }
         }
-        grabButton.setOnClickListener { manualGrab = true; runGrabScript() }
+        grabButton.setOnClickListener { runGrabScript(manual = true) }
         closeButton.setOnClickListener {
             setResult(RESULT_CANCELED)
             finish()
@@ -356,15 +355,16 @@ class WebExtractActivity : AppCompatActivity() {
     /** Cari URL video di DOM utama + iframe: tag video/source (termasuk
      *  `data-src` lazy-load), meta og:video/twitter stream, lalu pindaian
      *  `.mp4` pada HTML + pola JS `file:`/`src:`. */
-    private fun runGrabScript() {
+    // manual adalah sifat panggilan ini sendiri (issue #2311),
+    // bukan bendera bersama: callback yang pulang lewat gerbang
+    // host/gagal parse tak meninggalkan bendera basi untuk tick
+    // otomatis berikutnya, dan callback tick lama tak bisa
+    // mengonsumsi ketukan manual yang datang sesudahnya.
+    private fun runGrabScript(manual: Boolean = false) {
         if (finished) return
         // Skrip dibaca dari assets/extract.js (bukan string inline): dex tak lagi
         // memuat blob skrip terpaket yang memicu heuristik antivirus (Wacatac).
-        // Gagal muat -> bersihkan manualGrab lebih dulu (issue #1749):
-        // tanpa ini bendera basi tertinggal dan tick polling otomatis
-        // berikutnya memperlakukannya sebagai tekanan tombol grab
-        // (activity bisa menutup sendiri / status berubah failed).
-        val js = grabScript() ?: run { manualGrab = false; return }
+        val js = grabScript() ?: return
         webView.evaluateJavascript(js) { raw ->
             if (finished) return@evaluateJavascript
             // Gerbang host penerimaan hasil (issue #1839): halaman
@@ -399,8 +399,7 @@ class WebExtractActivity : AppCompatActivity() {
                 // jalur kehabisan rantai di bawah sudah memakai
                 // lastEpisodesJson untuk alasan yang sama.
                 onVideoFound(src, obj.optString("title"), lastEpisodesJson)
-            } else if (manualGrab) {
-                manualGrab = false
+            } else if (manual) {
                 if (lastEpisodesJson.isNotBlank() && lastEpisodesJson != "[]") {
                     onEpisodesOnly(lastEpisodesJson, obj.optString("title"))
                 } else {

@@ -73,8 +73,8 @@ class WebExtractGrabGateTest {
     fun `src yang ditolak gerbang tetap jatuh ke jalur gagal grab manual`() {
         val body = functionBody(grabSource(), "private fun runGrabScript")
         val gate = body.indexOf("isExtractRedirectAllowed(src)")
-        val manual = body.indexOf("else if (manualGrab)")
-        assertTrue("jalur manualGrab hilang dari runGrabScript", manual >= 0)
-        assertTrue("jalur manualGrab harus sesudah kondisi gerbang", manual > gate)
+        val manual = body.indexOf("else if (manual)")
+        assertTrue("jalur manual hilang dari runGrabScript", manual >= 0)
+        assertTrue("jalur manual harus sesudah kondisi gerbang", manual > gate)
     }
 }
