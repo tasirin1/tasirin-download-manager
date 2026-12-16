@@ -1669,7 +1669,7 @@ class FileSaver(context: Context) {
         // mati di tengah publish meninggalkan klaim 0 byte yang
         // hanya bisa disapu sweepStaleFinalClaims berdasar catatan
         // ini. Dilupakan di catch + sebelum return sukses.
-        StoragePrefs.noteFinalClaim(appContext, target.absolutePath)
+        StoragePrefs.noteFinalClaim(appContext, target.absolutePath, trustedDir)
         var completed = false
         // (issue #2198): true bila target di titik kegagalan bisa jadi
         // klaim asing — catch di bawah wajib TIDAK menghapusnya.
@@ -2411,7 +2411,7 @@ class FileSaver(context: Context) {
                     // peringatan — file item lain bisa hilang diam-diam.
                     val target = uniqueTargetFile(File(file.parentFile, clean))
                     // Klaim nama final dicatat (issue #2288).
-                    StoragePrefs.noteFinalClaim(appContext, target.absolutePath)
+                    StoragePrefs.noteFinalClaim(appContext, target.absolutePath, trustedParentCanon)
                     // Pasca-cek induk (issue #2167, pola mkdir #2110):
                     // tangkapan kanonikal di uniqueTargetFile bisa sudah
                     // tertukar sebelum ditangkap (jendela antara validasi
@@ -3073,7 +3073,7 @@ class FileSaver(context: Context) {
                         throw e
                     }
                     // Klaim nama final dicatat (issue #2288).
-                    StoragePrefs.noteFinalClaim(appContext, target.absolutePath)
+                    StoragePrefs.noteFinalClaim(appContext, target.absolutePath, subDir.absolutePath)
                     // Pasca-cek induk sumber (issue #2200): I/O di atas
                     // memberi jendela milidetik tempat induk bisa ditukar
                     // — nilai terhadap tangkapan awal cabang, bukan
