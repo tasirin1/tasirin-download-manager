@@ -1301,9 +1301,11 @@ def masih_didefinisikan(nama):
     pola = re.compile(
         r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w<][\w<>, ?]*\.)?%s\s*[\(<]"
         % re.escape(nama))
-    mentah, _ = _korpus()
-    for teks in mentah.values():
-        if pola.search(teks):
+    # Korpus bersih terkupas (issue #2339): "fun nama(" di
+    # komentar/string bukan definisi yang masih hidup.
+    _, bersih_map = _korpus()
+    for path, teks in bersih_map.items():
+        if path.endswith((".kt", ".java")) and pola.search(teks):
             return True
     return False
 

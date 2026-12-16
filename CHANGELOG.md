@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(verifikasi): masih_didefinisikan nilai korpus bersih terkupas (issue #2339)** -- Definisi yang hanya disebut di komentar/string tak lagi dianggap masih hidup. verifikasi-path repo LOLOS.
 - **fix(verifikasi): acuan XML atribut terkumpul, komentar tak jadi definisi (issue #2338)** -- String atribut XML tak lagi dikosongkan sebelum memindai acuan; definisi dan acuan di komentar XML/Kotlin dibuang. verifikasi-path repo LOLOS.
 - **fix(hook): hooksPath asing dicadangkan, uji eksekusi sebelum mutasi (issue #2337)** -- Nilai core.hooksPath lokal lama dicadangkan ke tasirin.hookspath-sebelumnya dan diberitahukan cara pulihnya; self-test eksekusi berjalan sebelum hooksPath diubah dan legacy dibersihkan sesudahnya. sh -n OK, fixture terpisah terpasang.
 - **fix(smoke): nilai jalur error upload dan SSE onerror (issue #2336)** -- Injeksi onerror/ontimeout/onabort/500/non-JSON/onprogress pada chunk nyata wajib di-retry sampai selesai; SSE onerror memunculkan banner dan onopen mereset; fetch tak dikenal 404 bukan menggantung; vonis menyebut cakupan. Smoke hijau.
