@@ -692,6 +692,13 @@ object MediaLibrary {
         // atas (path absolut) yang sah untuk baris seperti itu.
         if (volumeName != null && volumeName != "external_primary") return false
         val rel = relativePath?.trim('/')?.trimEnd('/').orEmpty()
+        if (rel.isEmpty()) {
+            // Video tepat di akar volume (issue #2297): DATA null +
+            // RELATIVE_PATH kosong adalah bentuk sah baris akar;
+            // ia hanya cocok bila seluruh root dipilih. relativePath
+            // null (tak ada info sama sekali) tetap ditolak.
+            return relativePath != null && allowed.any { it.isWholeRoot }
+        }
         if (rel.isNotEmpty()) {
             return allowed.any { folder ->
                 if (folder.isWholeRoot) return@any true

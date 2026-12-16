@@ -122,6 +122,12 @@ class GalleryFolderFilterTest {
     fun `pilih seluruh root - semua relative path cocok`() {
         assertTrue(tampil(null, "Anything/VID.mp4", root, listOf(root)))
         assertTrue(tampil("$root/Anything/VID.mp4", null, root, listOf(root)))
+        // Issue #2297: video akar volume (DATA null, RELATIVE_PATH
+        // kosong) ikut terpilih; folder biasa dan tanpa info tetap tidak.
+        assertTrue(tampil(null, "", root, listOf(root)))
+        assertTrue(tampil(null, "/", root, listOf(root)))
+        assertFalse(tampil(null, "", root, listOf(folder)))
+        assertFalse(tampil(null, null, root, listOf(root)))
     }
 
     @Test
