@@ -1942,6 +1942,16 @@ class SocialMediaExtractorTest {
             SocialMediaExtractor.ExtractSetCookie("a", "max-age=0x", null, null, false, false),
             SocialMediaExtractor.parseExtractSetCookie("a=max-age=0x")
         )
+        // Max-Age negatif & Expires lampau = penghapusan (#2369);
+        // Max-Age positif mengalahkan Expires lampau.
+        assertEquals(true, SocialMediaExtractor.parseExtractSetCookie(
+            "a=b; Max-Age=-1")?.delete)
+        assertEquals(true, SocialMediaExtractor.parseExtractSetCookie(
+            "a=b; Expires=Wed, 21 Oct 2015 07:28:00 GMT")?.delete)
+        assertEquals(false, SocialMediaExtractor.parseExtractSetCookie(
+            "a=b; Expires=Fri, 01 Jan 2099 00:00:00 GMT")?.delete)
+        assertEquals(false, SocialMediaExtractor.parseExtractSetCookie(
+            "a=b; Max-Age=3600; Expires=Wed, 21 Oct 2015 07:28:00 GMT")?.delete)
         assertNull(SocialMediaExtractor.parseExtractSetCookie("tanpa-sama-dengan"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("=tanpa-nama"))
     }

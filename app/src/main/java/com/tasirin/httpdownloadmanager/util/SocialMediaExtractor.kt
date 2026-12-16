@@ -14,6 +14,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.TimeZone
 import java.util.Locale
 import java.util.Collections
 import java.util.concurrent.Callable
@@ -4356,6 +4358,29 @@ object SocialMediaExtractor {
         val delete: Boolean
     )
 
+    /** Atribut `Expires` sudah lewat (issue #2369)? Tiga format
+     *  tanggal cookie RFC 6265 dicoba; tak ter-parse = false
+     *  (atribut diabaikan, perilaku lama). Murni kecuali jam. */
+    internal fun isCookieExpiresPast(
+        value: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        for (pattern in listOf(
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "EEEE, dd-MMM-yy HH:mm:ss zzz",
+            "EEE MMM d HH:mm:ss yyyy"
+        )) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = false
+                    timeZone = TimeZone.getTimeZone("GMT")
+                }.parse(value.trim())
+            }.getOrNull() ?: continue
+            return parsed.time <= nowMillis
+        }
+        return false
+    }
+
     internal fun parseExtractSetCookie(raw: String): ExtractSetCookie? {
         val pair = raw.substringBefore(';')
         val eq = pair.indexOf('=')
@@ -4366,7 +4391,8 @@ object SocialMediaExtractor {
         var domain: String? = null
         var path: String? = null
         var secure = false
-        var delete = value.isEmpty()
+        var maxAge: Long? = null
+        var expiresPast = false
         for (attr in raw.substringAfter(';', "").split(';')) {
             val a = attr.trim()
             if (a.isEmpty()) continue
@@ -4379,9 +4405,15 @@ object SocialMediaExtractor {
                     .trimStart('.').trimEnd('.').takeIf { it.isNotEmpty() }
                 "path" -> path = aValue.takeIf { it.startsWith("/") }
                 "secure" -> secure = true
-                "max-age" -> if (aValue.toLongOrNull() == 0L) delete = true
+                // Max-Age <= 0 = hapus segera (RFC 6265); negatif
+                // dulu lolos dan cookie kedaluwarsa tetap disimpan.
+                "max-age" -> aValue.toLongOrNull()?.let { maxAge = it }
+                "expires" -> expiresPast = isCookieExpiresPast(aValue)
             }
         }
+        // Max-Age mengalahkan Expires bila keduanya ada (RFC 6265).
+        val delete = value.isEmpty() ||
+            if (maxAge != null) maxAge!! <= 0 else expiresPast
         return ExtractSetCookie(name, value, domain, path, secure, delete)
     }
 
