@@ -24,6 +24,13 @@ permissions:
   contents: write
   pull-requests: write
 
+# Run lama per PR dibatalkan run synchronize baru (issue #2415):
+# tanpa ini run yang menunggu CI atas kepala lama tetap hidup
+# berdampingan dengan run kepala baru.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   auto-merge:
     name: Auto-merge PR Dependabot
@@ -90,6 +97,17 @@ jobs:
         run: |
           PR=${{ github.event.pull_request.number }}
           REPO=${{ github.repository }}
+          # Kepala yang dinilai check-nya adalah kepala EVENT ini
+          # (issue #2415): dulu kepala dibaca SESUDAH loop hijau,
+          # jadi push yang mendarat di antaranya ikut ter-merge
+          # tanpa pernah diverifikasi. Pin merge ke SHA event dan
+          # batalkan bila kepala bergerak selama penantian (run
+          # synchronize baru yang menilai kepala baru).
+          KEPALA="${{ github.event.pull_request.head.sha }}"
+          if [ -z "$KEPALA" ]; then
+            echo "::error::SHA kepala event kosong - auto-merge dibatalkan."
+            exit 1
+          fi
           # (issue #1721) Dulu langkah ini langsung `gh pr merge --auto`
           # tanpa memeriksa CI — komentarnya mengklaim "setelah CI hijau",
           # tetapi itu hanya benar bila branch protection main mewajibkan
@@ -114,6 +132,11 @@ jobs:
           Scan secret"
           BATAS=$(( $(date +%s) + 50 * 60 )) # 50 mnt, di bawah timeout job 60
           while :; do
+            KEPALA_KINI=$(gh pr view "$PR" -R "$REPO" --json headRefOid | jq -r '.headRefOid')
+            if [ "$KEPALA_KINI" != "$KEPALA" ]; then
+              echo "::error::Kepala PR bergerak ($KEPALA -> $KEPALA_KINI) selama menunggu CI - auto-merge dibatalkan; run synchronize baru menilai kepala baru."
+              exit 1
+            fi
             if ! SEMUA=$(gh pr checks "$PR" -R "$REPO" --json name,bucket --jq \
               'map(select(.name != "Auto-merge PR Dependabot"))'); then
               echo "::error::Gagal membaca status check PR - auto-merge dibatalkan."
@@ -150,15 +173,7 @@ jobs:
             fi
             break
           done
-          # --jq mencetak string JSON ber-tanda-kutip, jadi kepala dibaca
-          # lewat `jq -r` (tanpa -r, pin sha berisi kutip dan API merge
-          # selalu menolak "Head SHA didn't match").
-          KEPALA=$(gh pr view "$PR" -R "$REPO" --json headRefOid | jq -r '.headRefOid')
-          if [ -z "$KEPALA" ]; then
-            echo "::error::Gagal membaca kepala PR - auto-merge dibatalkan."
-            exit 1
-          fi
-          echo "Semua check PR hijau (kepala $KEPALA) - merge langsung."
+          echo "Semua check PR hijau (kepala terverifikasi $KEPALA) - merge langsung."
           if ! HASIL=$(gh api "repos/$REPO/pulls/$PR/merge" -X PUT \
             -f merge_method=merge -f "sha=$KEPALA" --jq '.merged' 2>/tmp/merge.err); then
             echo "::error::Merge gagal:"
