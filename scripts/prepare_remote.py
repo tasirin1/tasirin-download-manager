@@ -109,6 +109,17 @@ def minify_css(css: str) -> str:
                 # tak cocok dan membiarkan teksnya utuh — pertahankan.
                 out.append(css[i:])
                 break
+            # Komentar di antara dua karakter token (issue
+            # #2278): membuangnya menyatukan token, mis.
+            # `0/**/auto` -> `0auto` (tak valid). Sisipkan
+            # spasi hanya bila kedua tetangga bisa menyatu;
+            # `a/**/:hover` tetap majemuk tanpa spasi.
+            sebelum = out[-1][-1] if out and out[-1] else ""
+            sesudah = css[end + 2] if end + 2 < n else ""
+            if (sebelum.isalnum() or sebelum in "%_-") and (
+                sesudah.isalnum() or sesudah in "_-"
+            ):
+                out.append(" ")
             i = end + 2
             continue
         ch = css[i]
@@ -125,8 +136,18 @@ def minify_css(css: str) -> str:
             out.append(shield(css[i:j]))
             i = j
             continue
-        head5 = css[i:i + 5].lower()
-        if head5.startswith("url(") or head5.startswith("calc(") or head5.startswith("var("):
+        head12 = css[i:i + 12].lower()
+        if head12.startswith((
+            "url(", "calc(", "var(",
+            # Fungsi matematika CSS (issue #2278): min/max/clamp
+            # dkk mewajibkan spasi di sekitar + dan - seperti calc;
+            # dulu hanya calc yang diperisai sehingga
+            # min(10px + 5%, ...) menjadi tak valid.
+            "min(", "max(", "clamp(", "round(", "mod(", "rem(",
+            "sin(", "cos(", "tan(", "asin(", "acos(", "atan(",
+            "atan2(", "pow(", "sqrt(", "hypot(", "log(", "exp(",
+            "abs(", "sign(",
+        )):
             # Nama fungsi CSS tak peka huruf (issue #1783): `Calc(`/
             # `URL(`/`Var(` kapital dulu lolos dari perisai sehingga
             # spasi wajib di sekitar + dan - di dalam Calc ikut
@@ -165,7 +186,11 @@ def minify_css(css: str) -> str:
         i += 1
     css = "".join(out)
     css = re.sub(r"\s+", " ", css)
-    css = re.sub(r"\s*([{};,:+>~])\s*", r"\1", css)
+    # Spasi SEBELUM kolon tak dibuang (issue #2278): `a :hover`
+    # (keturunan) berbeda makna dari `a:hover` (majemuk). Spasi
+    # sesudah kolon aman dibuang di deklarasi maupun selektor.
+    css = re.sub(r"\s*([{};,+>~])\s*", r"\1", css)
+    css = re.sub(r":\s+", ":", css)
     css = re.sub(r"\s*\{\s*", "{", css)
 
     def unshield(match):
@@ -762,6 +787,24 @@ KASUS_SELF_TEST_UPLOAD = (
 )
 
 
+# Kasus self-test minify_css (issue #2278): (nama, css, hasil).
+KASUS_SELF_TEST_CSS = (
+    ("pseudo keturunan tetap ber-spasi",
+     "a :hover { color: red; }", "a :hover{color:red;}"),
+    ("pseudo majemuk tetap rapat",
+     "a:hover { color: red; }", "a:hover{color:red;}"),
+    ("min ber-plus tetap valid",
+     "x{width:min(10px + 5%, 50px)}", "x{width:min(10px + 5%, 50px)}"),
+    ("clamp ber-plus tetap valid",
+     "x{width:clamp(1px, 2px + 3vw, 9px)}",
+     "x{width:clamp(1px, 2px + 3vw, 9px)}"),
+    ("komentar antar token tak menyatukan",
+     "x{margin:0/**/auto}", "x{margin:0 auto}"),
+    ("komentar sebelum pseudo tetap majemuk",
+     "a/**/:hover{color:red}", "a:hover{color:red}"),
+)
+
+
 def _self_test() -> int:
     """Jalankan probe guard i18n; keluar 1 bila ada yang meleset."""
     gagal = 0
@@ -786,8 +829,13 @@ def _self_test() -> int:
             print("GAGAL: %s -> %s (harap %s)"
                   % (nama, dapat, harap))
             gagal += 1
+    for nama, css, harap in KASUS_SELF_TEST_CSS:
+        dapat = minify_css(css)
+        if dapat != harap:
+            print("GAGAL: %s -> %r (harap %r)" % (nama, dapat, harap))
+            gagal += 1
     total = (len(KASUS_SELF_TEST_I18N) + len(KASUS_SELF_TEST_MASKIR)
-             + len(KASUS_SELF_TEST_UPLOAD))
+             + len(KASUS_SELF_TEST_UPLOAD) + len(KASUS_SELF_TEST_CSS))
     if gagal:
         print("SELF TEST GAGAL: %d dari %d kasus meleset"
               % (gagal, total))
