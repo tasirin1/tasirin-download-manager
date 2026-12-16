@@ -21,7 +21,7 @@ const html = fs.readFileSync(SRC, 'utf8');
 // supresi lagi, perbaiki regex-nya langsung. Regex ini BUKAN sanitasi
 // HTML: masukannya berkas lokal repo sendiri (remote.src.html), bukan
 // input penyerang, dan skrip ini hanya tes Node di CI.
-const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script[^>]*>/gi)];
+const blocks = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script[^>]*>/gi)];
 // Blok utama dipilih dari ISINYA, bukan indeksnya (issue #612): pola
 // di atas menangkap semua tag script termasuk yang beratribut dan
 // eksternal, jadi satu <script src=...> sebelum blok utama akan
@@ -36,13 +36,42 @@ const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script[^>]*>/gi)];
 // sungguhan, pilih yang terbesar (blok utama).
 const defRe = /^\s*function startFsUpload\s*\(/m;
 const mainBlock = blocks
-  .filter((b) => defRe.test(b[1]))
-  .sort((a, b) => b[1].length - a[1].length)[0];
+  .filter((b) => defRe.test(b[2]))
+  .sort((a, b) => b[2].length - a[2].length)[0];
 if (!mainBlock) {
   console.error('FAIL: blok <script> utama (memuat startFsUpload) tidak ditemukan di remote.src.html');
   process.exit(1);
 }
-const main = mainBlock[1];
+const main = mainBlock[2];
+// Semua blok inline dieksekusi berurutan dokumen (issue #2404):
+// dulu hanya blok terbesar ber-startFsUpload yang jalan, jadi
+// galat sintaks/runtime blok lain — termasuk blok kecil
+// sesudahnya yang di browser menimpa definisi — lolos smoke.
+// Blok eksternal (src) dan module tak bisa dieksekusi harness
+// ini: vonis FAIL bernama (fail-closed), bukan dilewati diam.
+// Tipe non-JS (application/json dsb.) bukan kode, dilewati.
+function scriptType(attrs) {
+  const m = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs || '');
+  return m ? (m[1] || m[2] || m[3] || '').trim().toLowerCase() : '';
+}
+const executableBlocks = [];
+for (let i = 0; i < blocks.length; i++) {
+  const attrs = blocks[i][1];
+  const body = blocks[i][2];
+  if (/\bsrc\s*=/i.test(attrs)) {
+    console.error('FAIL: blok <script src> eksternal ke-' + i +
+      ' tak bisa dieksekusi smoke (remote wajib satu berkas)');
+    process.exit(1);
+  }
+  const type = scriptType(attrs);
+  if (type === 'module') {
+    console.error('FAIL: blok <script type=module> ke-' + i +
+      ' tak bisa dieksekusi smoke — perbarui harness');
+    process.exit(1);
+  }
+  if (type && type !== 'text/javascript' && type !== 'application/javascript') continue;
+  if (body.trim()) executableBlocks.push(body);
+}
 
 // Aseri cermin CSS<->JS gap baris galeri (issue #1425): konstanta
 // GAL_ROW_GAP di skrip utama WAJIB sama dengan row-gap .gal-grid di
@@ -412,7 +441,10 @@ const sandbox = {
 };
 
 try {
-  vm.runInNewContext(main, sandbox, { filename: 'remote-main.js' });
+  executableBlocks.forEach(function (body, i) {
+    if (i === 0) vm.runInNewContext(body, sandbox, { filename: 'remote-block-' + i + '.js' });
+    else vm.runInContext(body, sandbox, { filename: 'remote-block-' + i + '.js' });
+  });
 } catch (e) {
   console.error('FAIL: skrip remote tidak bisa dimuat: ' + (e && e.message));
   process.exit(1);
