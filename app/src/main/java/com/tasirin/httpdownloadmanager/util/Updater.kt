@@ -70,6 +70,10 @@ object Updater {
         // Rilis sukses dibaca tapi tanpa APK valid = tak ada update, bukan
         // alasan menyajikan cache basi. getOrElse (bukan getOrNull ?: ) agar
         // null sukses tak diubah jadi cache basi; cache hanya untuk exception.
+        // Daftar DAN latest sama-sama terbukti tanpa APK (issue #2376):
+        // cache lama dibersihkan agar kegagalan jaringan berikutnya tak
+        // menyajikan lagi update yang sudah terbukti tak ada/ditarik.
+        if (listChecked) clearCached(context)
         return null
     }.getOrElse { loadCached(context) }
 
@@ -289,6 +293,13 @@ object Updater {
                 putString("page", info.pageUrl)
                 putLong("at", System.currentTimeMillis())
             }
+        }
+    }
+
+    private fun clearCached(context: Context) {
+        runCatching {
+            context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+                .edit { clear() }
         }
     }
 
