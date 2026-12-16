@@ -2572,6 +2572,18 @@ class FileSaver(context: Context) {
                 val srcFile = File(srcPath)
                 val srcParent = srcFile.parentFile
                 val destDir = target.parentFile
+                if (srcParent == null || destDir == null) {
+                    // #2366: sidecar ada tetapi tak terjangkau tujuan
+                    // (destDir null dari provider) — bukan pindah
+                    // sempurna, catat sebagai terlewat/gagal.
+                    if (srcParent != null) {
+                        for (ext in listOf(".sha256", ".sha1", ".md5")) {
+                            if (File(srcParent, srcFile.name + ext).exists()) {
+                                skippedSidecars.add(ext)
+                            }
+                        }
+                    }
+                }
                 if (srcParent != null && destDir != null) {
                     for (ext in listOf(".sha256", ".sha1", ".md5")) {
                         val side = File(srcParent, srcFile.name + ext)
@@ -2699,7 +2711,10 @@ class FileSaver(context: Context) {
                 contentUri = target.uri.toString(),
                 fileName = unique,
                 sourceLeft = sumberMasihAda,
-                sidecarFailed = failedSidecars.isNotEmpty()
+                // #2366: sidecar terlewat (jumbo/tak terjangkau) ikut
+                // sidecarFailed — deleteFiles di atas menghapusnya di
+                // sumber, jadi verifikasi hilang permanen.
+                sidecarFailed = failedSidecars.isNotEmpty() || skippedSidecars.isNotEmpty()
             )
         }.getOrNull().also {
             // Sama seperti writeCustomFolder (issue #569): pindah ke/dari
