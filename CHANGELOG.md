@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(engine): fallback Range hormati jeda/hapus item (issue #2283)** -- Sesudah refresh URL dan sebelum partial dihapus, state segar dinilai ulang; item dijeda/dihapus membatalkan retry/fallback tanpa menghapus partial.
 - **fix(engine): launchItem menilai ulang state segar (issue #2282)** -- launchItem menolak snapshot non-PENDING dan transisi DOWNLOADING bersyarat di dalam kunci updateItem, sehingga pause/cancel sebelum job jalan tak ditimpa.
 - **fix(engine): jejak cookie sesi tak dibuang persist (issue #2281)** -- liveKeys mencakup semua cookie belum kedaluwarsa di store (termasuk sesi) sehingga retainAll tak membunuh gerbang host-only tengah sesi; cookieSetHttps kini ikut dipangkas.
 - **fix(engine): nama ekstraksi sosial diklaim unik (issue #2280)** -- Nama hasil ekstraksi diklaim lewat claimUniqueFileName atomik sebelum dicatat, sehingga dua item bernama sama tak berbagi satu .part; nama kustom user tetap menang.

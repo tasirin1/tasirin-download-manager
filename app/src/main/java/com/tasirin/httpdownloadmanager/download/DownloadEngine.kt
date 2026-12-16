@@ -4984,6 +4984,18 @@ class DownloadEngine(appContext: Context) {
                     // resume dari progres yang ada.
                     rememberFailedUrl(item.id, item.url)
                     val fresh = refreshExpiredCdnUrl(item.id)
+                    // Item bisa dijeda/dihapus selama refresh URL
+                    // yang lama (issue #2283): jangan lanjut ke
+                    // retry/fallback melawan perintah user.
+                    coroutineContext.ensureActive()
+                    val sesudahRefresh = _items.value.find { it.id == item.id }
+                    if (sesudahRefresh == null ||
+                        sesudahRefresh.state != DownloadState.DOWNLOADING
+                    ) {
+                        throw CancellationException(
+                            "item paused/removed during URL refresh"
+                        )
+                    }
                     if (fresh != null) {
                         App.logEvent(
                             "DOWNLOAD ${item.fileName}: link expired, refreshed URL — " +
@@ -5018,7 +5030,20 @@ class DownloadEngine(appContext: Context) {
                             "downloading again in one pass"
                     )
                 }
-                saver.partialFiles(current ?: item).forEach { runCatching { it.delete() } }
+                // Gerbang terakhir sebelum partial dihapus +
+                // fallback jalan (issue #2283): item yang dijeda/
+                // dihapus selama refresh tak boleh kehilangan
+                // partialnya dan diunduh ulang diam-diam.
+                coroutineContext.ensureActive()
+                val sebelumFallback = _items.value.find { it.id == item.id }
+                if (sebelumFallback == null ||
+                    sebelumFallback.state != DownloadState.DOWNLOADING
+                ) {
+                    throw CancellationException(
+                        "item paused/removed before Range fallback"
+                    )
+                }
+                saver.partialFiles(sebelumFallback).forEach { runCatching { it.delete() } }
                 updateItem(item.id) {
                     it.copy(
                         segments = emptyList(),
