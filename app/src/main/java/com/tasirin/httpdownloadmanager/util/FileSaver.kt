@@ -1544,7 +1544,17 @@ class FileSaver(context: Context) {
             // bisa dicek tanpa DocumentFile.
             if (includeExternalDirs) {
                 recordedStaging.forEach { key ->
-                    if (key.startsWith("/") && !File(key).exists()) {
+                    // #2363: exists()==false juga berarti volume SD
+                    // belum terpasang/izin dicabut — hanya lupakan
+                    // klaim bila induknya terbukti ada (volume
+                    // terpasang) tetapi berkasnya sungguh hilang dan
+                    // bukan symlink menggantung.
+                    val f = File(key)
+                    val parent = f.parentFile
+                    if (key.startsWith("/") && !f.exists() &&
+                        parent != null && parent.isDirectory &&
+                        !isPlantedSymlink(f)
+                    ) {
                         StoragePrefs.forgetExternalStagingClaim(appContext, key)
                     }
                 }

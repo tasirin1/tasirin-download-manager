@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(filesaver): klaim staging tak dilupakan saat volume lepas (issue #2363)** -- Pemangkasan klaim hanya berjalan bila induk berkas ada dan bukan symlink menggantung; sapuan saat SD tercabut tak lagi menghapus semua klaim volume itu.
 - **fix(remote): progres upload per-baris terikat folder tujuan (issue #2362)** -- fsFindFsRow kini menuntut folder terbuka sama dengan folder tujuan upload dan cache-nya berkunci path+nama, jadi berkas senama di folder lain tak berbagi baris progres.
 - **fix(remote): New Folder move picker memberi sinyal di root (issue #2361)** -- Ketukan New Folder di Storage roots dan folder browse-only kini menampilkan toast penjelasan, bukan mati diam-diam.
 - **fix(remote): seek sesudah ended tak mengulang dari nol (issue #2360)** -- Seek slider, mmSeekBy, dan double-tap membersihkan mmEnded + ikon replay bila posisi tujuan sebelum akhir video.
