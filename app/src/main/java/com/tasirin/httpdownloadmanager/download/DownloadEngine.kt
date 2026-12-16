@@ -1188,7 +1188,16 @@ class DownloadEngine(appContext: Context) {
         // Hanya membersihkan daftar; file hasil download TIDAK dihapus.
         // State per-ID ikut dibersihkan seperti clearFailed agar tak ada
         // sisa retry/progres/url-sosial dari item yang sudah dibuang.
-        val removed = _items.value.filter { it.state == DownloadState.COMPLETED }
+        // #2348: daftar terhapus diputuskan atomik di dalam
+        // updateTransformed (pola clearFailed #1617), bukan snapshot
+        // terpisah — item yang menjadi COMPLETED di antara snapshot
+        // dan transform dulu ikut terhapus tanpa cleanup per-id dan
+        // tanpa terhitung flushSave/shouldWipeBlobAfterClear.
+        val removed = mutableListOf<DownloadItem>()
+        updateTransformed { daftar ->
+            removed.addAll(daftar.filter { it.state == DownloadState.COMPLETED })
+            daftar.filterNot { it.state == DownloadState.COMPLETED }
+        }
         removed.forEach {
             retryAttempts.remove(it.id)
             pendingRetryTokens.remove(it.id)
@@ -1201,7 +1210,6 @@ class DownloadEngine(appContext: Context) {
             // koneksi aktif (segmen yang datang terlambat tetap diputus).
             if (activeConns[it.id] == null) cancelledConns.remove(it.id)
         }
-        updateTransformed { daftar -> daftar.filterNot { it.state == DownloadState.COMPLETED } }
         // scheduleSave sudah terjadi di dalam updateTransformed (#1489).
         // flushSave hanya bila benar-benar ada transisi (issue #1558).
         if (removed.isNotEmpty()) flushSave()

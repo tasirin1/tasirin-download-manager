@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(engine): clearCompleted memutuskan terhapus secara atomik (issue #2348)** -- Daftar COMPLETED yang dihapus diputuskan di dalam updateTransformed seperti clearFailed; item yang baru selesai bersamaan ketukan tak lagi terhapus tanpa cleanup per-id.
 - **fix(engine): Referer asal IPv6 berkurung siku (issue #2347)** -- URL.host membuang kurung siku literal IPv6 sehingga Referer menjadi http://::1/ yang malformed; host ber-':' kini dibungkus kurung siku lagi.
 - **fix(engine): nama aktual rename/move diunikkkan terhadap daftar (issue #2346)** -- Bila nama aktual dari FileSaver sama dengan fileName item lain, berkas di-rename lagi ke nama unik-daftar (maks 3 putaran) sebelum dicatat; gagal rename kedua tetap mencatat nama aktual apa adanya.
 - **fix(engine): importStream ikut plafon riwayat (issue #2345)** -- Item COMPLETED hasil upload remote dipangkas pruneHistory dalam transform yang sama seperti completePublished, jadi blob antrean tak melewati plafon 200 dalam satu sesi.
