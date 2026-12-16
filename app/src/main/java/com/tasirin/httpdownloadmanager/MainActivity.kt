@@ -706,6 +706,9 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // #1662): disimpan terpisah dari kolom headers agar tak
         // tampil polos; digabung saat submit (lihat bawah).
         var webExtractCookies: String = ""
+        // URL video pemilik cookie di atas (issue #2269): cookie
+        // hanya boleh digabung untuk target ber-host sama persis.
+        var webExtractCookieUrl: String = ""
         var socialJob: Job? = null
         var socialDebounce: Job? = null
         // Memo hasil probe per URL (issue #1473): URL yang sama dalam
@@ -1031,7 +1034,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             name: String,
             username: String,
             password: String,
-            headers: String,
+            headersUntuk: (String) -> String,
             perSpeed: Int,
             priority: Int,
             checksum: String,
@@ -1044,7 +1047,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                         fileName = if (index == 0) name else null,
                         username = username,
                         password = password,
-                        headers = headers,
+                        headers = headersUntuk(url),
                         speedLimitKbps = perSpeed,
                         priority = priority,
                         checksum = if (index == 0) checksum else "",
@@ -1164,7 +1167,10 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                         // saat submit (pola yang sama dengan cookie opsi
                         // sosial). Ekstraksi ulang mengganti simpanan
                         // dengan cookie sesi terbaru.
-                        if (cookies.isNotBlank()) webExtractCookies = cookies
+                        if (cookies.isNotBlank()) {
+                            webExtractCookies = cookies
+                            webExtractCookieUrl = videoUrl
+                        }
                         // Referer bukan kredensial: tetap tampil di kolom.
                         if (watch.isNotBlank()) {
                             val refererLine = "Referer: $watch"
@@ -1285,9 +1291,22 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             // carousel, opsi sosial, addAll). Cabang opsi sosial
             // menggabung lagi cookie opsi di atasnya; pasangan yang
             // sudah ada tak digandakan (mergeCookiesIntoHeaders).
-            val headers = SocialMediaExtractor.mergeCookiesIntoHeaders(
-                headersInput.text?.toString()?.trim().orEmpty(), webExtractCookies
-            )
+            val headersDasar = headersInput.text?.toString()?.trim().orEmpty()
+            // (issue #2269) Cookie sesi hanya untuk target ber-host
+            // sama persis dengan video asal ekstraksi; URL yang
+            // diganti/ditambah host lain tak ikut membawanya.
+            fun headersUntuk(targetUrl: String): String =
+                if (webExtractCookies.isNotBlank() &&
+                    SocialMediaExtractor.watchCredentialsAllowed(targetUrl, webExtractCookieUrl)
+                ) {
+                    SocialMediaExtractor.mergeCookiesIntoHeaders(headersDasar, webExtractCookies)
+                } else {
+                    headersDasar
+                }
+            val headers = if (urls.all {
+                    SocialMediaExtractor.watchCredentialsAllowed(it, webExtractCookieUrl)
+                }
+            ) headersUntuk(urls.first()) else headersDasar
             val checksum = checksumInput.text?.toString()?.trim().orEmpty()
             // Guard indeks: jumlah opsi spinner berasal dari resources yang bisa
             // berubah tanpa ikut mengubah konstanta (pola showLimitPriorityDialog).
@@ -1312,7 +1331,9 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 // Download semua foto carousel sekaligus
                 socialPhotoOptions.forEachIndexed { idx, opt ->
                     val mergedHeaders =
-                        SocialMediaExtractor.mergeCookiesIntoHeaders(headers, opt.cookies)
+                        SocialMediaExtractor.mergeCookiesIntoHeaders(
+                            headersUntuk(opt.directUrl), opt.cookies
+                        )
                     noteResult(
                         App.engine.addDownloadDetailed(
                             url = opt.directUrl,
@@ -1329,7 +1350,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 }
             } else if (selectedOption != null) {
                 val mergedHeaders = SocialMediaExtractor.mergeCookiesIntoHeaders(
-                    headers, selectedOption.cookies
+                    headersUntuk(selectedOption.directUrl), selectedOption.cookies
                 )
                 noteResult(
                     App.engine.addDownloadDetailed(
@@ -1345,7 +1366,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                     )
                 )
             } else {
-                addAll(urls, name, username, password, headers, perSpeed, priority, checksum, parseMirrors())
+                addAll(urls, name, username, password, ::headersUntuk, perSpeed, priority, checksum, parseMirrors())
             }
             // Penolakan admission diberitahukan sebelum dialog tertutup
             // (issue #1960): antrean penuh mengalahkan duplikat bila
