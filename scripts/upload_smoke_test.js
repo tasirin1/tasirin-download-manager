@@ -631,12 +631,19 @@ vm.runInContext('fsPath = ""; fsBackStack.length = 0;', sandbox);
 // Isi deterministik per posisi byte (issue #1712): dulu `slice`
 // hanya mengembalikan `{ size }` sehingga server palsu tak pernah
 // memeriksa ISI chunk — chunk 0 yang dikirim berulang atau slice
-// dengan rentang salah tetap lolos. Kini tiap byte ke-i bernilai
-// `33 + (i % 94)` (ASCII tercetak), jadi vonis di bawah bisa
-// membandingkan byte-per-byte hasil rakitan dengan isi asli.
+// dengan rentang salah tetap lolos. Isi dibangkitkan LCG
+// deterministik (issue #2402): pola lama `33 + (i % 94)`
+// berperiode 94, sehingga slice yang bergeser tepat kelipatan
+// 94 byte menghasilkan data identik dan korupsi offset itu
+// tak terlihat. LCG tak berperiode pendek; vonis membandingkan
+// byte-per-byte hasil rakitan dengan isi asli.
 function makeTestFile(name, size) {
   let content = '';
-  for (let i = 0; i < size; i++) content += String.fromCharCode(33 + (i % 94));
+  let seed = 0x12345678;
+  for (let i = 0; i < size; i++) {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    content += String.fromCharCode(33 + (seed % 94));
+  }
   return {
     name: name, size: size, webkitRelativePath: '',
     content: content,
