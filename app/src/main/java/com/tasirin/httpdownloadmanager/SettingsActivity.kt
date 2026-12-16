@@ -410,6 +410,26 @@ class SettingsActivity : AppCompatActivity() {
         handlePickerPermissionOfferReturn()
     }
 
+    // Penjaga dialog-tampil (issue #2386): dialog asinkron (hasil
+    // cek update, pemilih volume, diagnostik) tak boleh menumpuk di
+    // atas dialog modal yang sedang terbuka. Satu dialog Settings
+    // pada satu waktu; yang datang belakangan dibuang (pemanggil
+    // yang butuh tindak lanjut memeriksa hasil null).
+    private var activeSettingsDialog: AlertDialog? = null
+
+    private fun AlertDialog.Builder.showOnce(): AlertDialog? {
+        if (activeSettingsDialog?.isShowing == true) return null
+        val dialog = create()
+        activeSettingsDialog = dialog
+        dialog.setOnDismissListener {
+            if (activeSettingsDialog === dialog) {
+                activeSettingsDialog = null
+            }
+        }
+        dialog.show()
+        return dialog
+    }
+
     /** Konfirmasi sebelum perubahan yang MELEBARKAN akses server
      *  (issue #1652): mematikan penegakan PIN / read-only, atau
      *  menyalakan full-access, sebelumnya cukup satu ketuk dan
@@ -421,7 +441,7 @@ class SettingsActivity : AppCompatActivity() {
             .setMessage(messageRes)
             .setNegativeButton(R.string.cancel) { _, _ -> renderChecks() }
             .setPositiveButton(R.string.ok) { _, _ -> onConfirm() }
-            .show()
+            .showOnce() ?: renderChecks()
     }
 
     /** Dialog penjelasan sebelum membuka halaman izin "All files access" sistem:
@@ -457,7 +477,7 @@ class SettingsActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel) { _, _ -> onCancel?.invoke() }
             .setOnCancelListener { onCancel?.invoke() }
-            .show()
+            .showOnce() ?: onCancel?.invoke()
     }
 
     /** #2013: tandai baris izin (+ toast) saat dialog izin path utama
@@ -775,7 +795,7 @@ class SettingsActivity : AppCompatActivity() {
             .setTitle(R.string.storage_pick_diag_title)
             .setMessage(getString(R.string.storage_pick_diag_unseen, treeId, path))
             .setPositiveButton(R.string.ok, null)
-            .show()
+            .showOnce()
     }
 
     /** Hasil pemetaan volume lewat StorageManager (issue #1850, tahap 2). */
@@ -839,7 +859,7 @@ class SettingsActivity : AppCompatActivity() {
             .setTitle(R.string.storage_pick_vol_not_mounted_title)
             .setMessage(getString(R.string.storage_pick_vol_not_mounted, segment))
             .setPositiveButton(R.string.ok, null)
-            .show()
+            .showOnce()
     }
 
     /**
@@ -856,7 +876,7 @@ class SettingsActivity : AppCompatActivity() {
             .setTitle(R.string.storage_pick_vol_restart_title)
             .setMessage(getString(R.string.storage_pick_vol_restart, treeId, path))
             .setPositiveButton(R.string.ok, null)
-            .show()
+            .showOnce()
     }
 
     /** Dialog penjelasan sebelum membuka halaman izin "Install unknown
@@ -873,7 +893,7 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(R.string.cancel, null)
-            .show()
+            .showOnce()
     }
 
     /** Seksi kartu yang bisa dilipat (state disimpan di StoragePrefs). */
@@ -1944,7 +1964,7 @@ class SettingsActivity : AppCompatActivity() {
                 .setPositiveButton(R.string.delete) { _, _ ->
                     removeServerPin()
                 }
-                .show()
+                .showOnce()
         }
         // Penanda kotor kolom port (issue #1552): ketikan pengguna
         // menyalakan formEdited; pengisian programatik ditahan
@@ -2623,7 +2643,10 @@ class SettingsActivity : AppCompatActivity() {
                     volumeChooserInFlight = false
                     pendingExtraFolderInput = null
                 }
-                .show()
+                .showOnce() ?: run {
+                    volumeChooserInFlight = false
+                    pendingExtraFolderInput = null
+                }
         }
     }
 
@@ -3514,7 +3537,7 @@ class SettingsActivity : AppCompatActivity() {
                                 }
                             }
                         }
-                        dialog.show()
+                        dialog.showOnce()
                     }
                 }
             } finally {
