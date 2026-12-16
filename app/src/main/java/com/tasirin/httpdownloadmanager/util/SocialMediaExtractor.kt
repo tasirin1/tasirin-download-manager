@@ -1872,7 +1872,10 @@ object SocialMediaExtractor {
         maxChars: Int = Int.MAX_VALUE
     ): String? {
         var i = from
-        val limit = minOf(html.length.toLong(), from.toLong() + maxChars).toInt()
+        // Plafon adalah panjang token maksimum: kutip penutup tepat
+        // sesudah token sebesar plafon harus ikut terlihat, jadi
+        // batas pindai satu char lebih jauh dari plafon isi.
+        val limit = minOf(html.length.toLong(), from.toLong() + maxChars + 1).toInt()
         while (i < limit) {
             val c = html[i]
             if (c == '\\' && i + 1 < html.length) { i += 2; continue }
