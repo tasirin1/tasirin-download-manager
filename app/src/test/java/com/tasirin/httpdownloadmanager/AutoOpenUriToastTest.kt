@@ -64,6 +64,9 @@ class AutoOpenUriToastTest {
         assertTrue("autoOpenSingle masih memakai getOrNull diam", !body.contains("getOrNull()"))
         val calls = body.split("autoOpenUri(item) ?: return").size - 1
         assertEquals("kedua cabang autoOpenSingle harus memakai autoOpenUri", 2, calls)
+        // Issue #2304: cabang APK wajib lewat openApk (cek izin
+        // install), bukan intent installer langsung.
+        assertTrue("cabang APK auto-open harus memakai openApk", body.contains("openApk(uri)"))
     }
 
     @Test

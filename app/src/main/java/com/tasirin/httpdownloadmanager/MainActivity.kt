@@ -2134,15 +2134,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             // APK -> installer (dikembalikan atas permintaan owner).
             ext == "apk" -> {
                 val uri = autoOpenUri(item) ?: return
-                val intent = Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                // Kegagalan buka wajib berumpan balik (issue #1865):
-                // dulu runCatching menelan startActivity yang gagal
-                // tanpa toast, seperti openDownload di bawah.
-                runCatching { startActivity(intent) }.onFailure {
-                    Toast.makeText(this, R.string.no_app_to_open, Toast.LENGTH_SHORT).show()
-                }
+                // Lewat openApk yang sama dengan jalur manual (issue
+                // #2304): cek izin install Android 8+ + fallback
+                // intent + toast panduan. Intent langsung di sini
+                // dulu diblokir diam-diam tanpa izin itu.
+                openApk(uri)
             }
             // Video → pemutar video
             mime.startsWith("video/") || ext in AUTO_OPEN_VIDEO_EXTS -> {
