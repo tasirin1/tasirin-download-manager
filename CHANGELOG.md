@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(remote): indeks track audio direset antar-video (issue #2359)** -- openMedia mereset mmTrackIdx ke 0 seperti mmSpeedIdx, jadi pilihan track video sebelumnya tak terbawa ke video berikutnya.
 - **fix(remote): kontras checkbox batch dan separator breadcrumb (issue #2358)** -- Border batch-check memakai --muted (5,42:1 terang, 6,62:1 gelap) dan separator breadcrumb tanpa opacity 0,55 sehingga melewati ambang WCAG.
 - **fix(remote): field numerik server dikoersi sebelum innerHTML (issue #2357)** -- retryCount dan itemCount melewati Number()||0 di tiga situs innerHTML sebagai pertahanan berlapis bila payload server mengirim string.
 - **fix(remote): error fsLoadMore basi tak tampil di folder baru (issue #2356)** -- Catch fsLoadMore kini memeriksa seq seperti jalur suksesnya sebelum menampilkan pesan gagal.
