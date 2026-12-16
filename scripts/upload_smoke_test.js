@@ -246,6 +246,18 @@ class FakeXHR {
       respond(401, { ok: false, error: 'unauthorized' });
       return;
     }
+    // Rute persis (issue #2401): dulu semua GET diperlakukan
+    // upload_verify dan semua POST upload, jadi klien yang
+    // membelok ke /api/upload_evil tetap hijau. Server nyata
+    // hanya mengenal dua rute ini untuk XHR upload.
+    if (this.method === 'GET' && u.pathname !== '/api/upload_verify') {
+      respond(404, { ok: false, error: 'not found' });
+      return;
+    }
+    if (this.method !== 'GET' && !(this.method === 'POST' && u.pathname === '/api/upload')) {
+      respond(404, { ok: false, error: 'not found' });
+      return;
+    }
     if (this.method === 'GET') {
       // upload_verify wajib membawa token yang diterbitkan chunk
       // terakhir id itu — token apa pun (atau tanpa token) ditolak.
@@ -307,6 +319,18 @@ class FakeXHR {
       if (off === st.total) st.total += clen;
       st.sizes[chunk] = clen;
       st.offsets[chunk] = off;
+    }
+    if (chunk === -1) {
+      // Single-shot (issue #2401): semantik server nyata —
+      // body wajib non-kosong, respons ok+name TANPA pending/
+      // token verify (tak ada finalisasi chunk). Dulu chunk -1
+      // melewati semua cek dan tetap diterbitkan token verify.
+      if (!body || !body.size) {
+        respond(200, { ok: false, error: 'Invalid size' });
+        return;
+      }
+      respond(200, { ok: true, name: 'test.bin' });
+      return;
     }
     if (chunk >= 0) {
       (seenChunks[id] = seenChunks[id] || {})[chunk] = true;
@@ -569,6 +593,35 @@ async function runNegativeProbes() {
   fsExpect(r.status === 200 && JSON.parse(r.text).ok === false &&
     JSON.parse(r.text).error === 'Upload session mismatch',
     'server palsu menolak chunk yang membelokkan nama sesi (dapat ' + r.text + ')');
+  // 8. Rute membelok (issue #2401): POST ke rute mirip dan GET
+  // ke rute upload wajib 404, bukan diperlakukan upload/verify.
+  r = await xhrOnce('POST', '/api/upload_evil?name=t.bin&id=abcdef01&chunk=0&chunks=1&offset=0', { size: 1, data: 'x' });
+  fsExpect(r.status === 404 && JSON.parse(r.text).ok === false,
+    'server palsu menolak rute POST membelok (dapat ' + r.status + ')');
+  r = await xhrOnce('GET', '/api/upload?id=abcdef01&verify=x', null);
+  fsExpect(r.status === 404 && JSON.parse(r.text).ok === false,
+    'server palsu menolak GET ke rute upload (dapat ' + r.status + ')');
+  // 9. Ikatan sesi path/chunks membelok (issue #2401).
+  r = await xhrOnce('POST', '/api/upload?name=p.bin&path=' + encodeURIComponent('f:/x') + '&id=probe001&chunk=1&chunks=3&offset=10', { size: 10, data: 'xxxxxxxxxx' });
+  fsExpect(JSON.parse(r.text).ok === false && JSON.parse(r.text).error === 'Upload session mismatch',
+    'server palsu menolak chunk yang membelokkan path sesi (dapat ' + r.text + ')');
+  r = await xhrOnce('POST', '/api/upload?name=p.bin&id=probe001&chunk=1&chunks=4&offset=10', { size: 10, data: 'xxxxxxxxxx' });
+  fsExpect(JSON.parse(r.text).ok === false && JSON.parse(r.text).error === 'Upload session mismatch',
+    'server palsu menolak chunk yang membelokkan jumlah chunks sesi (dapat ' + r.text + ')');
+  // 10. Verify sebelum chunk terakhir: token chunk 0 bukan token
+  // finalisasi, wajib ditolak.
+  r = await xhrOnce('GET', '/api/upload_verify?id=probe001&verify=verify-probe001-0', null);
+  fsExpect(JSON.parse(r.text).ok === false,
+    'server palsu menolak verify sebelum chunk terakhir (dapat ' + r.text + ')');
+  // 11. Single-shot chunk -1 (issue #2401): body kosong ditolak;
+  // body sah diterima tanpa token verify/pending.
+  r = await xhrOnce('POST', '/api/upload?name=s.bin&id=single01&chunk=-1&chunks=1', { size: 0, data: '' });
+  fsExpect(JSON.parse(r.text).ok === false,
+    'server palsu menolak single-shot body kosong (dapat ' + r.text + ')');
+  r = await xhrOnce('POST', '/api/upload?name=s.bin&id=single01&chunk=-1&chunks=1', { size: 3, data: 'abc' });
+  const single = JSON.parse(r.text);
+  fsExpect(single.ok === true && !single.verify && !single.pending,
+    'single-shot sah tanpa token verify (dapat ' + r.text + ')');
 }
 
 // Reset state agar tes upload di bawah tidak terpengaruh
@@ -640,7 +693,7 @@ function verdict() {
       ', progress=' + progressFired + ')');
     process.exit(1);
   }
-  const uploads = requests.filter((r) => r.method === 'POST' && r.url.includes('/api/upload') && !r.probe && (!r.fault || r.fault === 'progress'));
+  const uploads = requests.filter((r) => r.method === 'POST' && new URL(r.url, 'http://x').pathname === '/api/upload' && !r.probe && (!r.fault || r.fault === 'progress'));
   const csrfReady = uploads.every((r) => r.headers['X-Requested-With'] === 'XMLHttpRequest');
   // Auth (issue #1712): tiap POST upload WAJIB membawa cookie sesi
   // dm_pin yang valid — browser melampirkannya otomatis; vonis lama
@@ -736,7 +789,7 @@ function verdict() {
     // Tepat satu GET upload_verify per berkas, membawa token dari
     // respons chunk terakhir, dan terjadi SESUDAH chunk terakhir.
     const vers = requests.map((r, i) => ({ r, i })).filter((e) =>
-      !e.r.probe && e.r.method === 'GET' && e.r.url.includes('/api/upload_verify') &&
+      !e.r.probe && e.r.method === 'GET' && new URL(e.r.url, 'http://x').pathname === '/api/upload_verify' &&
       new URL(e.r.url, 'http://x').searchParams.get('id') === id);
     if (vers.length !== 1) {
       console.error('FAIL: ' + name + ': GET upload_verify terjadi ' + vers.length + 'x, diharapkan 1x');
