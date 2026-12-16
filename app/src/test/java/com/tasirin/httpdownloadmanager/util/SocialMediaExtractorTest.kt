@@ -2104,33 +2104,36 @@ class SocialMediaExtractorTest {
         assertEquals(
             2, src.split("val parsed = parseExtractSetCookie(raw)").size - 1
         )
+        // Tiga situs gerbang Domain: kedua jar di atas + gerbang
+        // penghapusan cookie (issue #2292).
         assertEquals(
-            2, src.split("!isDownloadCookieDomainAcceptable(").size - 1
+            3, src.split("!isDownloadCookieDomainAcceptable(").size - 1
         )
         // Gerbang visibilitas baru di keempat situs filter
         // (kirim + akhir, di kedua fungsi) + definisinya.
         assertEquals(
             5, src.split("isExtractJarEntryVisible(").size - 1
         )
-        // Jejak host-only diteruskan ke HttpResult dan ke semua
-        // pemakaian scopedResultCookies.
-        assertTrue(src.contains("return HttpResult(body, cookies, hostOnlyNames)"))
+        // Jejak host-only + peta Domain per cookie (issue #2268)
+        // diteruskan ke HttpResult dan ke semua pemakaian
+        // scopedResultCookies.
+        assertTrue(src.contains("return HttpResult(body, cookies, hostOnlyNames, cookieDomains)"))
         assertTrue(src.contains(
-            "scopedResultCookies(\"www.instagram.com\", imgUrl, pageCookies, pageHostOnly)"
+            "scopedResultCookies(\"www.instagram.com\", imgUrl, pageCookies, pageHostOnly, pageDomains)"
         ))
         assertTrue(src.contains(
-            "scopedResultCookies(\"www.youtube.com\", videoUrl, ytCookies, ytHostOnly)"
+            "scopedResultCookies(\"www.youtube.com\", videoUrl, ytCookies, ytHostOnly, ytDomains)"
         ))
         assertTrue(src.contains(
-            "scopedResultCookies(\"www.pornhub.com\", url, cookies, hostOnlyNames)"
+            "scopedResultCookies(\"www.pornhub.com\", url, cookies, hostOnlyNames, cookieDomains)"
         ))
         // Drive (issue #2253): jejak host-only diteruskan DriveFetch
         // dan cabang konfirmasi memakai scopedResultCookies.
         assertTrue(src.contains(
-            "return DriveFetch(current, type, cd, cookiesStr, html, hostOnlyNames)"
+            "return DriveFetch(current, type, cd, cookiesStr, html, hostOnlyNames, cookieDomains)"
         ))
         assertTrue(src.contains(
-            "scopedResultCookies(finalHost, confirmUrl, first.cookies, first.hostOnlyNames)"
+            "scopedResultCookies(finalHost, confirmUrl, first.cookies, first.hostOnlyNames, first.cookieDomains)"
         ))
         // Gerbang skema lama tak dirusak.
         assertTrue(src.contains("isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme)"))
