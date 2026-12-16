@@ -1575,7 +1575,16 @@ def cek_locale_baru(gagal, diff):
 
 def cek_import_mati(gagal):
     for path in jalan_repo("app", ext=(".kt",)):
-        bersih = kupas_komentar(baca(path))
+        mentah = baca(path)
+        bersih = kupas_komentar(mentah)
+        # Rujukan KDoc [Nama] adalah pemakaian sah (issue #2411):
+        # kupas_komentar membuangnya sehingga import yang hanya
+        # dirujuk dokumentasi divonis mati. Kumpulkan rujukan
+        # kurung-siku + @see dari blok KDoc saja.
+        rujukan_kdoc = set()
+        for blok in re.findall(r"/\*\*(.*?)\*/", mentah, flags=re.S):
+            rujukan_kdoc.update(re.findall(r"\[([A-Za-z_][\w.]*)\]", blok))
+            rujukan_kdoc.update(re.findall(r"@see\s+([A-Za-z_][\w.]*)", blok))
         # Pencarian pemakaian memakai teks yang isi string literalnya
         # sudah dikupas (issue #1789): nama yang hanya disebut di
         # dalam string bukan pemakaian — import-nya mati tetapi
@@ -1597,15 +1606,28 @@ def cek_import_mati(gagal):
         # komentar ditulis eksplisit di sini supaya cek ini tak berhenti
         # bekerja diam-diam bila kupasan komentar berubah; `;` adalah
         # lubang nyatanya (probe: `import foo.Bar;` tak cocok).
-        for m in re.finditer(r"^\s*import\s+([\w.]+)\s*(?:as\s+(\w+))?\s*;?\s*(?://.*)?$", bersih, flags=re.M):
+        # Segmen backtick (issue #2411): `import foo.`Aneh Name``
+        # dan alias backtick adalah bentuk sah yang dulu tak
+        # pernah diperiksa sama sekali.
+        segmen = r"(?:\w+|`[^`]+`)"
+        for m in re.finditer(
+                r"^\s*import\s+(" + segmen + r"(?:\.(?:" + segmen + r"|\*))*)"
+                r"\s*(?:as\s+(" + segmen + r"))?\s*;?\s*(?://.*)?$",
+                bersih, flags=re.M):
             jalan_imp = m.group(1)
             if jalan_imp.endswith(".*"):
                 continue
             # Alias (issue #1993): `import foo.Bar as Baz` dipakai
             # sebagai `Baz`, bukan `Bar` — nama yang dicari pemakaiannya
             # adalah aliasnya; tanpa ini import hidup divonis mati.
-            nama = m.group(2) or jalan_imp.split(".")[-1]
-            if not re.search(r"\b%s\b" % re.escape(nama), tanpa):
+            segmen_imp = re.findall(r"`[^`]+`|\w+", jalan_imp)
+            nama = (m.group(2) or segmen_imp[-1]).strip("`")
+            hidup_kdoc = any(
+                r == nama or r.endswith("." + nama)
+                or r == jalan_imp.replace("`", "")
+                for r in rujukan_kdoc)
+            if not hidup_kdoc and not re.search(
+                    r"\b%s\b" % re.escape(nama), tanpa):
                 # Tanpa break (#295): SEMUA import mati di berkas ini
                 # dilaporkan sekaligus, bukan hanya yang pertama.
                 gagal.append("Import mati di %s: %s" % (path, jalan_imp))
