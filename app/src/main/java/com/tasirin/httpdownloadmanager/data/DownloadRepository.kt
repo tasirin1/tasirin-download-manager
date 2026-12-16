@@ -114,8 +114,17 @@ class DownloadRepository(context: Context) {
             ProgressSource.NEW_FILE -> newRaw
             ProgressSource.LEGACY_MIGRATE -> {
                 val value = legacyRaw!!
-                progressPrefs.edit(commit = true) { putString(KEY_PROGRESS, value) }
-                prefs.edit(commit = true) { remove(KEY_PROGRESS) }
+                // Hanya hapus warisan bila tulis berkas baru terbukti
+                // (issue #2300): commit gagal + hapus jalan = progres
+                // hilang permanen.
+                if (progressPrefs.edit(commit = true) {
+                        putString(KEY_PROGRESS, value)
+                    }
+                ) {
+                    prefs.edit(commit = true) { remove(KEY_PROGRESS) }
+                } else {
+                    Log.w("DownloadRepository", "Progress migration commit failed; legacy kept")
+                }
                 value
             }
             ProgressSource.NONE -> null
@@ -171,8 +180,11 @@ class DownloadRepository(context: Context) {
         // membangkitkan lagi saat load.
         if (!isProgressWriteFresh(epoch, progressEpoch)) return
         progressVersion++
-        progressPrefs.edit(commit = true) {
-            putString(KEY_PROGRESS, DownloadItemCodec.encodeProgress(items))
+        if (!progressPrefs.edit(commit = true) {
+                putString(KEY_PROGRESS, DownloadItemCodec.encodeProgress(items))
+            }
+        ) {
+            Log.w("DownloadRepository", "Progress commit failed")
         }
     }
 
@@ -196,7 +208,9 @@ class DownloadRepository(context: Context) {
     fun invalidateProgress() {
         progressEpoch++
         progressVersion++
-        progressPrefs.edit(commit = true) { remove(KEY_PROGRESS) }
+        if (!progressPrefs.edit(commit = true) { remove(KEY_PROGRESS) }) {
+            Log.w("DownloadRepository", "Progress invalidation commit failed")
+        }
     }
 
     fun save(items: List<DownloadItem>) {
@@ -217,7 +231,9 @@ class DownloadRepository(context: Context) {
     class PreparedSave internal constructor(
         internal val seq: Long,
         internal val encoded: String,
-        internal val progressVersion: Long
+        internal val progressVersion: Long,
+        internal val newStoredCreds: Map<String, Quad>,
+        internal val clearDegraded: Boolean
     )
 
     fun prepareSave(items: List<DownloadItem>): PreparedSave? =
@@ -274,17 +290,18 @@ class DownloadRepository(context: Context) {
                 item.copy(username = encUser, password = encPass, headers = encHeaders, postBody = encBody)
             }
         }
-        storedCreds.clear()
-        encItems.forEach { storedCreds[it.id] = Quad(it.username, it.password, it.headers, it.postBody) }
-        // Keadaan penyimpanan lemah dihitung ulang dari nilai yang BARU
-        // disimpan (issue #1873): tanpa ini, flag dari load tetap true
-        // selamanya walau flush re-enkripsi saat start sudah berhasil
-        // (peringatan pengguna tak pernah padam), dan sebaliknya save
-        // yang jatuh ke fallback plaintext di tengah sesi tak pernah
-        // menyalakan peringatan.
-        recomputeWeakStorage()
-        if (items.isNotEmpty() || userCleared) degradedLoad = false
-        return PreparedSave(++persistSeq, DownloadItemCodec.encode(encItems), progressVersion)
+        // State TIDAK dimutasi di prepare (issue #2300): snapshot
+        // bisa basi (dibuang writePrepared) atau commit-nya gagal —
+        // storedCreds/degradedLoad/weakStorage hanya diterapkan di
+        // writePrepared sesudah tulis terbukti, agar state in-memory
+        // tak pernah mengaku tersimpan padahal disk belum.
+        val newStoredCreds = encItems.associate {
+            it.id to Quad(it.username, it.password, it.headers, it.postBody)
+        }
+        return PreparedSave(
+            ++persistSeq, DownloadItemCodec.encode(encItems), progressVersion,
+            newStoredCreds, items.isNotEmpty() || userCleared
+        )
     }
 
     @Synchronized
@@ -292,9 +309,19 @@ class DownloadRepository(context: Context) {
         // Snapshot basi (nomor urut lebih kecil dari yang sudah tertulis)
         // tidak boleh menimpa snapshot yang lebih baru.
         if (prepared.seq < writtenPersistSeq) return
-        prefs.edit(commit = blocking) {
+        val commitOk = prefs.edit(commit = blocking) {
             putString(KEY_ITEMS, prepared.encoded)
         }
+        if (!shouldApplyPreparedState(blocking, commitOk, stale = false)) {
+            Log.w("DownloadRepository", "Queue commit failed; state not applied")
+            return
+        }
+        storedCreds.clear()
+        storedCreds.putAll(prepared.newStoredCreds)
+        // Keadaan penyimpanan lemah dihitung ulang dari nilai yang
+        // BARU tersimpan (issue #1873, kini sesudah tulis terbukti).
+        recomputeWeakStorage()
+        if (prepared.clearDegraded) degradedLoad = false
         // Snapshot penuh memuat progres saat ia di-encode -> hapus
         // progres ringan hanya bila belum ada progres yang lebih
         // baru mendarat sesudah encode itu. Progres kini di berkas
@@ -305,7 +332,12 @@ class DownloadRepository(context: Context) {
         // commit hanya menyisakan progres senilai encode snapshot itu
         // sendiri, yang overlay-nya ke snapshot adalah no-op.
         if (progressVersion == prepared.progressVersion) {
-            progressPrefs.edit(commit = blocking) { remove(KEY_PROGRESS) }
+            val clearOk = progressPrefs.edit(commit = blocking) {
+                remove(KEY_PROGRESS)
+            }
+            if (blocking && !clearOk) {
+                Log.w("DownloadRepository", "Progress clear commit failed")
+            }
         }
         writtenPersistSeq = prepared.seq
     }
@@ -428,3 +460,13 @@ internal fun progressSource(newHas: Boolean, legacyHas: Boolean): ProgressSource
  *  Murni agar bisa diuji. */
 internal fun isProgressWriteFresh(writeEpoch: Long, currentEpoch: Long): Boolean =
     writeEpoch == currentEpoch
+
+/** State snapshot hanya diterapkan bila tulisnya terbukti (issue
+ *  #2300): commit blocking yang gagal dan snapshot basi tak boleh
+ *  memutasi storedCreds/degradedLoad; apply non-blocking selalu
+ *  mendarat di memori prefs. Murni. */
+internal fun shouldApplyPreparedState(
+    blocking: Boolean,
+    commitOk: Boolean,
+    stale: Boolean
+): Boolean = !stale && (commitOk || !blocking)

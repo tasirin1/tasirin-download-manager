@@ -70,4 +70,13 @@ class RepositoryDegradedLoadTest {
         // dibalik (clear ikut diblokir), blob korup menetap selamanya.
         assertFalse(shouldBlockDegradedSave(degraded, userCleared = true))
     }
+
+    @Test
+    fun `state snapshot hanya diterapkan sesudah tulis terbukti`() {
+        // Issue #2300.
+        assertTrue(shouldApplyPreparedState(blocking = true, commitOk = true, stale = false))
+        assertFalse(shouldApplyPreparedState(blocking = true, commitOk = false, stale = false))
+        assertTrue(shouldApplyPreparedState(blocking = false, commitOk = false, stale = false))
+        assertFalse(shouldApplyPreparedState(blocking = false, commitOk = true, stale = true))
+    }
 }
