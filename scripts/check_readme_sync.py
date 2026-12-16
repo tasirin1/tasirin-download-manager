@@ -27,18 +27,40 @@ def headings(path: Path) -> list[int]:
     # blockquote (> ## Judul) dulu tak terlihat pencocokan ATX kolom 0,
     # jadi menambahkannya di satu README saja lolos sebagai 'sinkron'.
     prev_text = False
+    in_html_comment = False
     # utf-8-sig (issue #742): BOM di awal berkas (bawaan beberapa editor
     # Windows) dibuang saat decode — dengan utf-8 polos BOM menempel pada
     # heading pertama sehingga heading itu tak terhitung dan guard salah
     # vonis "tidak sinkron". Byte non-UTF-8 sungguhan tetap melempar
     # UnicodeDecodeError seperti sebelumnya (vonis bernama #613).
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
+    for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
+        # Heading di komentar HTML bukan heading (issue #2392):
+        # buang segmen <!-- ... -->, termasuk lintas baris.
+        line = raw_line
+        while True:
+            if in_html_comment:
+                end = line.find("-->")
+                if end < 0:
+                    line = ""
+                    break
+                line = line[end + 3:]
+                in_html_comment = False
+            start = line.find("<!--")
+            if start < 0:
+                break
+            end = line.find("-->", start + 4)
+            if end < 0:
+                line = line[:start]
+                in_html_comment = True
+                break
+            line = line[:start] + line[end + 3:]
         # Pagar HANYA dikenali dengan indentasi 0-3 spasi (issue #1719):
         # CommonMark menganggap ``` terindentasi 4+ spasi sebagai blok
         # kode terindentasi, BUKAN pagar — versi lama memakai
         # line.lstrip() sehingga pagar di dalam contoh kode terindentasi
         # membuka/menutup fence hantu dan mengacaukan hitungan heading.
-        fm = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        fm = re.match(r"^ {0,3}(`{3,}|~{3,})", line) or re.match(
+            r"^ {0,3}(?:>\s?)+(`{3,}|~{3,})", line)
         if fence_char:
             if (
                 fm
@@ -55,7 +77,7 @@ def headings(path: Path) -> list[int]:
             prev_text = False
             continue
         # Heading di dalam blockquote: > ## Judul (issue #1082).
-        bq = re.match(r"^>\s*(#{1,6})\s+", line)
+        bq = re.match(r"^(?:>\s?)+(#{1,6})\s+", line)
         if bq:
             levels.append(len(bq.group(1)))
             prev_text = False
@@ -71,17 +93,21 @@ def headings(path: Path) -> list[int]:
         # di render GitHub — jangkar awal baris #1719 melewatkannya,
         # jadi SEMUA kemunculan per baris dikumpulkan (satu baris bisa
         # memuat dua heading sebaris).
-        hms = re.findall(r"<h([1-6])(\s[^>]*)?>", line, re.I)
-        if hms:
-            levels.extend(int(g[0]) for g in hms)
-            prev_text = False
-            continue
+        # Span kode inline dibuang dulu (issue #2392): `<h2>` di
+        # dalam backtick contoh kode, bukan heading.
+        tanpa_kode = re.sub(r"(`+).*?\1", " ", line)
+        hms = list(re.finditer(r"<h([1-6])(\s[^>]*)?>", tanpa_kode, re.I))
         # ATX boleh terindentasi 0-3 spasi menurut CommonMark
         # (issue #1105): GitHub me-rendernya sebagai heading
         # sungguhan, jadi jangkar kolom 0 buta terhadapnya.
+        # ATX dan HTML sebaris sama-sama dihitung menurut posisi
+        # (issue #2392): "# A <h2>x</h2>" = [1, 2].
         m = re.match(r"^ {0,3}(#{1,6})\s+", line)
-        if m:
-            levels.append(len(m.group(1)))
+        if hms or m:
+            found = [(h.start(), int(h.group(1))) for h in hms]
+            if m:
+                found.append((m.start(1), len(m.group(1))))
+            levels.extend(level for _, level in sorted(found))
             prev_text = False
             continue
         # Garis bawah Setext (issue #1082): === sesudah baris teks =
@@ -93,7 +119,8 @@ def headings(path: Path) -> list[int]:
             levels.append(1 if sx.group(1).startswith("=") else 2)
             prev_text = False
             continue
-        prev_text = bool(line.strip())
+        prev_text = bool(line.strip()) and not re.match(
+            r"^ {0,3}(?:[-*+]|\d+[.)])\s+|^>", line)
     return levels
 
 
@@ -117,6 +144,13 @@ def main() -> int:
             return 1
     id_levels = levels["README.md"]
     en_levels = levels["README.en.md"]
+    if not id_levels or not en_levels:
+        # Kosong bukan sinkron (issue #2392): dua README tanpa
+        # heading sama sekali adalah kerusakan, bukan kesepakatan.
+        print("::error::README tanpa heading; struktur tak bisa dinilai sinkron.")
+        print(f"README.md   : {id_levels}")
+        print(f"README.en.md: {en_levels}")
+        return 1
     if id_levels != en_levels:
         print("::error::Struktur heading README.md dan README.en.md tidak sinkron.")
         print(f"README.md   : {id_levels}")

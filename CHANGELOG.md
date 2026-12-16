@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(guard): readme kosong bukan sinkron dan heading hantu dibuang (issue #2392)** -- Heading di komentar HTML dan span kode inline tak dihitung, blockquote bersarang dan pagar blockquote dikenali, Setext sesudah butir daftar ditolak, ATX+HTML sebaris sama-sama dihitung, README tanpa heading gagal.
 - **fix(guard): check_repo run ber-timeout dan env CI tak bocor (issue #2391)** -- run() menangkap timeout dan biner hilang sebagai vonis gagal bernama; gerbang CI menuntut GITHUB_ACTIONS juga; whitespace menilai berkas untracked dan gagal bila git absen.
 - **fix(guard): penghitung changelog bebas FP nol-depan dan backtick (issue #2390)** -- Rujukan dinormalisasi ke int (issue 0 dibuang, issue 01 sama dengan issue 1), span kode backtick tak dihitung, dan subjudul mengakhiri blok bullet.
 - **fix(res): domain external dikecualikan dan atribut layout API 23 (issue #2389)** -- data_extraction_rules mengecualikan domain external di cloud-backup dan device-transfer; atribut padding/margin Horizontal/Vertical API 26 diekspansi ke Left/Right/Top/Bottom yang setara di minSdk 23.
