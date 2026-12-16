@@ -3092,9 +3092,11 @@ class FileSaver(context: Context) {
                         // tujuan; rantai verify/delete sesudah organize
                         // memverifikasi terhadap induk yang benar, bukan
                         // induk lama yang sudah ditinggalkan.
-                        val newParentCanon = runCatching {
-                            target.parentFile?.canonicalFile?.absolutePath
-                        }.getOrNull() ?: result.parentCanon
+                        // #2365: jangkar dari subDir hasil
+                        // preparedWriteDir (tepercaya saat validasi),
+                        // BUKAN tangkapan kanonikal segar sesudah
+                        // rename yang bisa menunjuk folder korban.
+                        val newParentCanon = subDir.absolutePath
                         StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
                         PublishResult(
                             filePath = target.absolutePath,
