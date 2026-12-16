@@ -229,31 +229,85 @@ def hook_pin_check() -> Result:
 
 
 
+def _yaml_workflow(rel: str) -> dict:
+    """Parse workflow sebagai struktur YAML (issue #2328).
+
+    Cek admin lama berbasis substring teks: pemicu/sidik/langkah
+    yang hanya tinggal di komentar atau di `run: echo ...` tetap
+    memenuhi cek walau workflow-nya tak melakukan apa pun. Nilai
+    struktur hasil parse: komentar tak pernah sampai ke sini."""
+    import yaml as _yaml
+
+    data = _yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{rel}: YAML bukan mapping workflow")
+    return data
+
+
+def _langkah_workflow(data: dict) -> list:
+    langkah = []
+    jobs = data.get("jobs")
+    if isinstance(jobs, dict):
+        for job in jobs.values():
+            if isinstance(job, dict) and isinstance(job.get("steps"), list):
+                langkah += [s for s in job["steps"] if isinstance(s, dict)]
+    return langkah
+
+
+def _run_nyata(data: dict) -> str:
+    """Isi langkah run: yang benar-benar dieksekusi (issue #2328):
+    baris komentar shell dan segmen echo/printf dibuang, jadi
+    `run: echo rm -rf scripts tools` tak memenuhi kunci apa pun."""
+    baris_nyata = []
+    for langkah in _langkah_workflow(data):
+        run = langkah.get("run")
+        if not isinstance(run, str):
+            continue
+        for baris in run.splitlines():
+            s = baris.strip()
+            if not s or s.startswith("#"):
+                continue
+            segmen = []
+            for potong in s.replace("&&", ";").replace("||", ";").split(";"):
+                p = potong.strip()
+                if p and not p.startswith(("echo ", "echo\t", "printf ",
+                                           "printf\t", ":", "true")):
+                    segmen.append(p)
+            if segmen:
+                baris_nyata.append("; ".join(segmen))
+    return "\n".join(baris_nyata)
+
+
+def _pemicu_workflow(data: dict) -> dict:
+    # YAML 1.1 membaca kunci `on:` sebagai boolean True.
+    pemicu = data.get(True, data.get("on"))
+    return pemicu if isinstance(pemicu, dict) else {}
+
+
+def _input_aksi(data: dict, awalan_uses: str) -> dict:
+    """Input `with:` langkah uses:<awalan_uses> pertama."""
+    for langkah in _langkah_workflow(data):
+        uses = langkah.get("uses")
+        if isinstance(uses, str) and uses.startswith(awalan_uses):
+            with_ = langkah.get("with")
+            return with_ if isinstance(with_, dict) else {}
+    return {}
+
+
 def admin_consistency() -> Result:
     """Penjaga relevansi administrasi: pesan stale, pengecualian stale
     issue audit, path CODEOWNERS/labeler, angka toolchain, dan klaim
     paths-ignore CodeQL di AGENTS.md harus sinkron dengan sumber aslinya."""
     problems: list[str] = []
     try:
-        stale = (ROOT / ".github/workflows/stale.yml").read_text(encoding="utf-8")
-        issue_days = pr_days = ""
-        issue_msg = pr_msg = ""
-        exempt_labels = ""
-        exempt_pr_labels = ""
-        for line in stale.splitlines():
-            s = line.strip()
-            if s.startswith("days-before-issue-stale:"):
-                issue_days = s.split(":", 1)[1].strip()
-            elif s.startswith("days-before-pr-stale:"):
-                pr_days = s.split(":", 1)[1].strip()
-            elif s.startswith("stale-issue-message:"):
-                issue_msg = s.split(":", 1)[1]
-            elif s.startswith("stale-pr-message:"):
-                pr_msg = s.split(":", 1)[1]
-            elif s.startswith("exempt-issue-labels:"):
-                exempt_labels = s.split(":", 1)[1].strip().strip('"').strip("'")
-            elif s.startswith("exempt-pr-labels:"):
-                exempt_pr_labels = s.split(":", 1)[1].strip().strip('"').strip("'")
+        stale_data = _yaml_workflow(".github/workflows/stale.yml")
+        stale_in = _input_aksi(stale_data, "actions/stale")
+        issue_days = str(stale_in.get("days-before-issue-stale", ""))
+        pr_days = str(stale_in.get("days-before-pr-stale", ""))
+        issue_msg = str(stale_in.get("stale-issue-message", ""))
+        pr_msg = str(stale_in.get("stale-pr-message", ""))
+        exempt_labels = str(stale_in.get("exempt-issue-labels", ""))
+        exempt_pr_labels = str(stale_in.get("exempt-pr-labels", ""))
         # Fail-closed + tepat sasaran (issue #196): baris konfigurasi yang
         # hilang adalah masalah (dulu cek terlewat diam-diam), dan angka
         # hari dicari HANYA di dalam pesan stale-nya (dulu di seluruh teks
@@ -290,7 +344,7 @@ def admin_consistency() -> Result:
             problems.append("stale.yml: baris exempt-pr-labels hilang")
         elif "security" not in [x.strip() for x in exempt_pr_labels.split(",")]:
             problems.append("stale.yml: exempt-pr-labels tak memuat 'security' — PR keamanan tak terlindung dari penutupan otomatis")
-    except (OSError, UnicodeDecodeError) as exc:
+    except Exception as exc:
         problems.append(f"stale.yml tak terbaca: {exc}")
     try:
         # Labeler tak boleh mencabut label manual (issue #1988):
@@ -300,17 +354,16 @@ def admin_consistency() -> Result:
         # adalah satu-satunya pengecualian stale PR yang dijaga di
         # atas. Fail-closed: baris yang hilang adalah masalah, bukan
         # default aman yang diasumsikan.
-        labeler_wf = (ROOT / ".github/workflows/labeler.yml").read_text(encoding="utf-8")
-        sync = ""
-        for line in labeler_wf.splitlines():
-            s = line.strip()
-            if s.startswith("sync-labels:"):
-                sync = s.split(":", 1)[1].strip()
+        labeler_in = _input_aksi(
+            _yaml_workflow(".github/workflows/labeler.yml"),
+            "actions/labeler")
+        sync_nilai = labeler_in.get("sync-labels")
+        sync = "" if sync_nilai is None else str(sync_nilai).lower()
         if not sync:
             problems.append("labeler.yml: baris sync-labels hilang")
         elif sync != "false":
             problems.append("labeler.yml: sync-labels harus 'false' — nilai true mencabut label `security` manual dan membatalkan pengecualian stale PR (issue #1988)")
-    except (OSError, UnicodeDecodeError) as exc:
+    except Exception as exc:
         problems.append(f"labeler.yml tak terbaca: {exc}")
     try:
         # Pelabel audit otomatis (issue #1989): pengecualian stale di
@@ -321,23 +374,20 @@ def admin_consistency() -> Result:
         # issue audit dari sidik judul/isi, saat dibuat (issues.opened)
         # maupun lewat sapuan harian (schedule). Fail-closed: pemicu
         # atau sidik yang hilang adalah masalah, bukan default aman.
-        audit_wf = (ROOT / ".github/workflows/audit-label.yml").read_text(encoding="utf-8")
-        # Pemicu dibaca dari baris konfigurasinya, bukan sekadar kata
-        # "opened" di komentar — kata itu juga muncul di penjelasan
-        # header, jadi cek substring lolos walau pemicunya dicabut.
-        types_opened = any(
-            line.strip().startswith("types:") and "opened" in line
-            for line in audit_wf.splitlines()
-        )
-        if "issues:" not in audit_wf or not types_opened:
+        audit_data = _yaml_workflow(".github/workflows/audit-label.yml")
+        pemicu = _pemicu_workflow(audit_data)
+        issues_pemicu = pemicu.get("issues")
+        types_opened = (
+            isinstance(issues_pemicu, dict)
+            and "opened" in (issues_pemicu.get("types") or []))
+        if not types_opened:
             problems.append("audit-label.yml: pemicu issues.opened hilang — issue audit baru tak terlabeli otomatis (issue #1989)")
-        if "schedule:" not in audit_wf:
+        if "schedule" not in pemicu:
             problems.append("audit-label.yml: pemicu schedule hilang — issue audit lama tanpa label tak tersapu susulan (issue #1989)")
-        # Sidik dibaca dari filter jq-nya, bukan dari komentar: sidik
-        # yang hanya tinggal di penjelasan tak lagi melabeli apa pun.
-        if 'startswith("Audit Putaran ")' not in audit_wf or 'startswith("[audit] ")' not in audit_wf:
+        audit_run = _run_nyata(audit_data)
+        if 'startswith("[audit] ")' not in audit_run or 'startswith("Audit Putaran ")' not in audit_run:
             problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit] ' atau isi 'Audit Putaran ' wajib dikenali (issue #1989)")
-        if '--add-label "audit,security"' not in audit_wf:
+        if '--add-label "audit,security"' not in audit_run:
             problems.append("audit-label.yml: penambah label 'audit,security' hilang — issue audit tak terlindung dari stale (issue #1989)")
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"audit-label.yml tak terbaca: {exc}")
@@ -349,8 +399,9 @@ def admin_consistency() -> Result:
         # itu, kunci penyerang dari upstream yang dibajak ikut tercatat
         # sebagai tepercaya dan CI tetap hijau. Fail-closed: langkah
         # yang hilang adalah masalah, bukan default aman.
-        regen_wf = (ROOT / ".github/workflows/update-deps-verification.yml").read_text(encoding="utf-8")
-        if "scripts/check_verification_keys.py" not in regen_wf:
+        regen_run = _run_nyata(
+            _yaml_workflow(".github/workflows/update-deps-verification.yml"))
+        if "scripts/check_verification_keys.py" not in regen_run:
             problems.append("update-deps-verification.yml: langkah check_verification_keys.py hilang — kunci PGP baru tak lagi diperiksa terhadap daftar dikenal (issue #1990)")
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"update-deps-verification.yml tak terbaca: {exc}")
@@ -580,7 +631,7 @@ def admin_consistency() -> Result:
         # atas checkout PR (overlay) membiarkan berkas BARU dari PR
         # di kedua direktori itu hidup di job verify. Regresi ke
         # bentuk overlay wajib menggagalkan gerbang ini.
-        verify_yml = (ROOT / ".github/workflows/verify.yml").read_text(encoding="utf-8")
+        verify_yml = _run_nyata(_yaml_workflow(".github/workflows/verify.yml"))
         if "rm -rf scripts tools" not in verify_yml:
             problems.append(
                 "verify.yml: langkah penimpaan guard tak memakai rm -rf scripts tools (issue #1793)"
@@ -598,11 +649,7 @@ def admin_consistency() -> Result:
         # kehilangannya. Pemanggilan dibaca dari baris kode, bukan
         # komentar: sebutan di penjelasan header tak menjalankan
         # apa pun (pola yang sama dengan pemicu audit-label #1989).
-        if not any(
-            "python3 scripts/check_changelog.py" in line
-            and not line.strip().startswith("#")
-            for line in verify_yml.splitlines()
-        ):
+        if "python3 scripts/check_changelog.py" not in verify_yml:
             problems.append(
                 "verify.yml: langkah CHANGELOG hilang — scripts/check_changelog.py tak lagi dipanggil, gerbang CHANGELOG CI mati diam-diam (issue #1992)"
             )
