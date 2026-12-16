@@ -3058,10 +3058,22 @@ object SocialMediaExtractor {
         // yang sama memindai ulang sisa objek (kuadratik, issue #360).
         // Cari URL satu lintasan, lalu quality hanya pada sisa objek itu
         // sendiri (berhenti di kurung tutup atau videoUrl berikutnya).
+        // Cache pindai maju (issue #2294): afterUrl naik monoton,
+        // jadi hasil indexOf sebelumnya yang masih di depan dipakai
+        // ulang dan -1 tak dipindai lagi — tanpa ini tiap kandidat
+        // tanpa '}' sesudahnya memindai sisa dokumen (kuadratik).
+        var braceCache = -2
+        var nextVideoCache = -2
         PH_MEDIA_VIDEO_URL_RE.findAll(html).forEach { match ->
             val afterUrl = match.range.last + 1
-            val braceEnd = html.indexOf('}', afterUrl).takeIf { it >= 0 } ?: html.length
-            val nextVideo = html.indexOf("\"videoUrl\"", afterUrl)
+            if (braceCache != -1 && braceCache < afterUrl) {
+                braceCache = html.indexOf('}', afterUrl)
+            }
+            val braceEnd = braceCache.takeIf { it >= 0 } ?: html.length
+            if (nextVideoCache != -1 && nextVideoCache < afterUrl) {
+                nextVideoCache = html.indexOf("\"videoUrl\"", afterUrl)
+            }
+            val nextVideo = nextVideoCache
             val segmentEnd = if (nextVideo >= 0) minOf(braceEnd, nextVideo) else braceEnd
             // Cari HANYA di irisan segmen (issue #636): find(html,
             // afterUrl) tanpa batas memindai sisa dokumen untuk tiap

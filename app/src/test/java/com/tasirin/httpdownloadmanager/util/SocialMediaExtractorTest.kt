@@ -544,6 +544,17 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `parsePornhubPage - kandidat banyak tanpa kurung tutup`() {
+        // Issue #2294: pola ini dulu kuadratik (indexOf ulang per
+        // kandidat); tanpa quality jalur terstruktur kosong dan
+        // fallback generik menyisakan satu URL unik.
+        val html = "<html><body>" +
+            "\"videoUrl\":\"https://cdn.ph.com/x.mp4\",".repeat(2000) +
+            "</body></html>"
+        assertEquals(1, SocialMediaExtractor.parsePornhubPage(html).size)
+    }
+
+    @Test
     fun `parsePornhubPage - flashvars dan fallback og`() {
         val html = "<html><head>" +
             "<meta property=\"og:title\" content=\"OG Title\"/>" +
