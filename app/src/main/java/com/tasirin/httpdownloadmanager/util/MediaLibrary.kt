@@ -38,6 +38,12 @@ object MediaLibrary {
      *  4x plafon entri memberi ruang bagi baris basi/luar-folder tanpa
      *  kerja yang tak terbatas. */
     private const val MAX_SCAN_EXAMINED_ROWS = GALLERY_MAX_ENTRIES * 4
+
+    /** Daftar pindai sudah mencapai plafon entri (issue #2298):
+     *  blok datar folder teks/internal/Download publik dulu tanpa
+     *  plafon — semua video dimaterialkan + token disegel per
+     *  berkas sebelum take akhir. Murni. */
+    internal fun isGalleryScanFull(size: Int): Boolean = size >= GALLERY_MAX_ENTRIES
     /** Batas baris LUAR-folder yang dilewati per scan saat saringan
      *  folder aktif (issue #1503): baris luar-folder murah (pencocokan
      *  string saja, tanpa stat sejak #1479), jadi plafonnya jauh lebih
@@ -944,6 +950,7 @@ object MediaLibrary {
         val secret = StoragePrefs.serverSessionSecret(context)
 
         fun addFile(f: File, isPartial: Boolean = false, rootCanon: String? = null) {
+            if (isGalleryScanFull(list.size)) return
             if (!f.isFile) return
             // (issue #1950): bila root kanonikal folder pindai diberikan
             // (blok 1 dan 5), tolak berkas yang kanoniknya keluar dari
@@ -968,6 +975,7 @@ object MediaLibrary {
         }
 
         fun addDoc(df: DocumentFile) {
+            if (isGalleryScanFull(list.size)) return
             if (!df.isFile) return
             val name = df.name ?: return
             if (!isGalleryVideo(name)) return
@@ -1019,7 +1027,12 @@ object MediaLibrary {
             // (issue #2237): folder teks berisi .nomedia (atau di bawah
             // leluhur ber-.nomedia) disembunyikan Android — jangan pindai.
             if (!hasNomediaAncestor(f, rootCanon)) {
-                runCatching { f.listFiles(videoFilter)?.forEach { addFile(it, rootCanon = rootCanon) } }
+                runCatching {
+                    for (child in f.listFiles(videoFilter).orEmpty()) {
+                        if (isGalleryScanFull(list.size)) break
+                        addFile(child, rootCanon = rootCanon)
+                    }
+                }
             }
         }
 
@@ -1048,7 +1061,8 @@ object MediaLibrary {
         //    Selalu disertakan (bukan MediaStore) — partial download harus terlihat.
         runCatching {
             val dir = File(context.filesDir, "downloads")
-            dir.listFiles()?.forEach { f ->
+            for (f in dir.listFiles().orEmpty()) {
+                if (isGalleryScanFull(list.size)) break
                 if (f.isFile && f.name.endsWith(".part")) {
                     addFile(f, isPartial = true)
                 } else {
@@ -1298,7 +1312,10 @@ object MediaLibrary {
                     // (issue #2237, pola yang sama dengan blok 1):
                     // folder Download berisi .nomedia disembunyikan.
                     if (!hasNomediaAncestor(dir, rootCanon)) {
-                        dir.listFiles()?.forEach { addFile(it, rootCanon = rootCanon) }
+                        for (child in dir.listFiles().orEmpty()) {
+                            if (isGalleryScanFull(list.size)) break
+                            addFile(child, rootCanon = rootCanon)
+                        }
                     }
                 }
             }

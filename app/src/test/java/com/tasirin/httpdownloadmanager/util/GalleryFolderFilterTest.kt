@@ -119,6 +119,14 @@ class GalleryFolderFilterTest {
     }
 
     @Test
+    fun `plafon entri pindai galeri`() {
+        // Issue #2298.
+        assertFalse(MediaLibrary.isGalleryScanFull(2999))
+        assertTrue(MediaLibrary.isGalleryScanFull(3000))
+        assertTrue(MediaLibrary.isGalleryScanFull(3001))
+    }
+
+    @Test
     fun `pilih seluruh root - semua relative path cocok`() {
         assertTrue(tampil(null, "Anything/VID.mp4", root, listOf(root)))
         assertTrue(tampil("$root/Anything/VID.mp4", null, root, listOf(root)))
