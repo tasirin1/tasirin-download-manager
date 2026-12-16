@@ -655,6 +655,36 @@ def admin_consistency() -> Result:
             )
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(f"verify.yml tak terbaca: {exc}")
+    try:
+        # Kontrak env publish terkunci (issue #2341): rename env
+        # di pemanggil/skrip tertangkap di sini, bukan di job
+        # publish sesudah APK dibangun.
+        build_data = _yaml_workflow(".github/workflows/build.yml")
+        langkah_publish = [
+            s for s in _langkah_workflow(build_data)
+            if "publish-audit-rilis.sh" in str(s.get("run", ""))]
+        if not langkah_publish:
+            problems.append("build.yml: langkah publish-audit-rilis.sh hilang")
+        else:
+            env_publish = langkah_publish[0].get("env") or {}
+            for kunci in ("GH_TOKEN", "GH_EVENT_BEFORE",
+                          "GH_REPOSITORY", "GH_RUN_NUMBER"):
+                if kunci not in env_publish:
+                    problems.append(
+                        f"build.yml: env {kunci} hilang dari langkah publish")
+        env_atas = build_data.get("env") or {}
+        if "MAX_APK_BYTES" not in env_atas:
+            problems.append("build.yml: env MAX_APK_BYTES hilang")
+        # Produsen VER_* berbentuk echo >> GITHUB_ENV, jadi yang
+        # dinilai run mentah (bukan _run_nyata yang membuang echo).
+        run_build = "\n".join(
+            str(s.get("run", "")) for s in _langkah_workflow(build_data))
+        for kunci in ("VER_NAME=", "VER_CODE="):
+            if kunci not in run_build or "GITHUB_ENV" not in run_build:
+                problems.append(
+                    f"build.yml: produsen {kunci} ke GITHUB_ENV hilang")
+    except Exception as exc:
+        problems.append(f"cek kontrak publish tak terbaca: {exc}")
     if problems:
         return Result("admin konsisten", False, 0.0, "; ".join(problems))
     return Result("admin konsisten", True, 0.0, "stale/CODEOWNERS/labeler/toolchain/CodeQL sinkron.")
@@ -718,15 +748,19 @@ def tool_syntax() -> Result:
         except (OSError, UnicodeDecodeError, SyntaxError) as exc:
             problems.append(f"{rel_py}: {exc}")
     if shutil.which("bash"):
-        proc = subprocess.run(
-            ["bash", "-n", str(ROOT / "tools/pasang-hook.sh")],
-            capture_output=True, text=True,
-        )
-        if proc.returncode != 0:
-            problems.append(
-                "tools/pasang-hook.sh: " +
-                (proc.stderr or proc.stdout).strip()
+        # Semua skrip shell gerbang di-bash -n (issue #2341):
+        # publish-audit-rilis.sh dulu tak dirujuk gerbang mana pun.
+        for rel_sh in ("tools/pasang-hook.sh", "scripts/cek-cepat.sh",
+                       "scripts/publish-audit-rilis.sh"):
+            proc = subprocess.run(
+                ["bash", "-n", str(ROOT / rel_sh)],
+                capture_output=True, text=True,
             )
+            if proc.returncode != 0:
+                problems.append(
+                    rel_sh + ": " +
+                    (proc.stderr or proc.stdout).strip()
+                )
         # Semua berkas .githooks/* ikut diperiksa (issue #1820): hook
         # itulah yang benar-benar berjalan di mesin pengembang, tetapi
         # dulu hanya pemasangnya yang di-bash -n — hook rusak lolos
