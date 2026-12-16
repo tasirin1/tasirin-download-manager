@@ -264,7 +264,16 @@ class LogActivity : AppCompatActivity() {
                             Environment.DIRECTORY_DOWNLOADS
                         )
                         if (!dir.isDirectory && !dir.mkdirs()) return@runCatching false
-                        val target = File(dir, "httpdm-serverlog-$stamp.txt")
+                        // Nama unik (issue #2388): ekspor senama di
+                        // Download publik tak menimpa berkas lama.
+                        var target = File(dir, "httpdm-serverlog-$stamp.txt")
+                        var suffix = 1
+                        while (target.exists()) {
+                            target = File(
+                                dir, "httpdm-serverlog-$stamp ($suffix).txt"
+                            )
+                            suffix++
+                        }
                         runCatching {
                             target.writeText(exportText)
                             true

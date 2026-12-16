@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(log): ekspor API 23-28 tak menimpa berkas senama (issue #2388)** -- Target ekspor di Download publik diberi sufiks unik bila nama cap waktunya sudah ada, sejajar perilaku MediaStore API 29+.
 - **fix(settings): dialog asinkron tak menumpuk dialog modal (issue #2386)** -- Penjaga satu dialog Settings pada satu waktu untuk semua AlertDialog; pemanggil yang butuh tindak lanjut menangani hasil null.
 - **fix(settings): path utama menolak newline dan karakter kontrol (issue #2385)** -- normalizeFolderPaths menolak karakter kontrol di semua permukaan, menyelaraskan path utama dengan daftar Extra/Galeri.
 - **fix(settings): URL remote cache IP basi tak dipakai Open/Copy (issue #2384)** -- cachedRemoteUrl menilai umur cache IP LAN dengan TTL 10 detik yang sama seperti refresh; cache basi jatuh ke enumerasi ulang.
