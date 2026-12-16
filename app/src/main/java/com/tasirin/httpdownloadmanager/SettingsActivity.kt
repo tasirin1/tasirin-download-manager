@@ -1841,7 +1841,7 @@ class SettingsActivity : AppCompatActivity() {
                     // terlanjur berubah di atas; stop yang terbatalkan di
                     // titik suspensi meninggalkan server menyala melawan
                     // pref + PIN wajib tanpa PIN.
-                    withContext(NonCancellable + Dispatchers.IO) { App.stopHttpServer() }
+                    stopServerForPinOrWarn()
                     // Langsung di sini, tanpa withContext terpisah
                     // (issue #840): lifecycleScope sudah berjalan di
                     // Main, dan hop Main ekstra adalah titik suspensi
@@ -1963,6 +1963,19 @@ class SettingsActivity : AppCompatActivity() {
      *  blok penegakan berjalan, sehingga server tetap hidup tanpa
      *  PIN wajib. Pola aman yang sama seperti handler penegakan
      *  lain di berkas ini: pref dulu, efek berat belakangan. */
+    /** Stop server jalur keamanan PIN (issue #2310): hasil stop
+     *  wajib dinilai — gagal berarti server bisa tetap terbuka
+     *  tanpa PIN, dan pengguna harus tahu, bukan hanya badge ON. */
+    private suspend fun stopServerForPinOrWarn() {
+        val stopped = withContext(NonCancellable + Dispatchers.IO) {
+            App.stopHttpServer()
+        }
+        if (!stopped && !isFinishing && !isDestroyed) {
+            Toast.makeText(this, R.string.remote_stop_failed, Toast.LENGTH_LONG)
+                .show()
+        }
+    }
+
     private fun removeServerPin() {
         // Gagal tulis (issue #2017): PIN tak terhapus — jangan catat
         // "PIN REMOVED" dan jangan cabut tautan share (tak ada yang
@@ -1993,7 +2006,7 @@ class SettingsActivity : AppCompatActivity() {
                 // NonCancellable (issue #832, kelas #823): PIN sudah
                 // terhapus dan pref sudah mati di atas; stop yang
                 // terbatalkan membuat server berjalan terbuka.
-                withContext(NonCancellable + Dispatchers.IO) { App.stopHttpServer() }
+                stopServerForPinOrWarn()
                 stopServiceIfIdle()
             }
             renderServer()
@@ -3337,7 +3350,7 @@ class SettingsActivity : AppCompatActivity() {
                 // yang mendarat persis di titik suspensi withContext
                 // tak boleh lagi membatalkan stop-nya, atau server
                 // tetap hidup tak konsisten dengan pref.
-                withContext(NonCancellable + Dispatchers.IO) { App.stopHttpServer() }
+                stopServerForPinOrWarn()
                 stopServiceIfIdle()
             }
             val newPort = requestedPort

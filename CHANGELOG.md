@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(settings): stop server jalur PIN yang gagal dilaporkan (issue #2310)** -- Tiga situs stop jalur PIN memakai helper yang menilai hasil stopHttpServer dan menampilkan toast gagal stop. Server yang tetap terbuka tanpa PIN tak lagi senyap.
 - **fix(settings): restart server gagal sesudah ganti port dilaporkan (issue #2309)** -- restartHttpServer mengembalikan hasil start ulang dan rantai toast Simpan menampilkan kegagalan start alih-alih Settings saved. Pengguna tahu server mati, bukan mengira sudah pindah port.
 - **fix(settings): ketikan port selama Simpan tak ditimpa (issue #2308)** -- Bendera kotor formulir hanya dipadamkan bila teks port saat ini masih sama dengan snapshot yang disimpan, pola yang sama dengan PIN. Edit port di tengah Simpan bertahan melewati onResume.
 - **fix(main): shortcut add tak dibunuh sidik konstan (issue #2307)** -- Shortcut add tidak lagi disidik persisten dan gerbang onCreate selalu menanganinya; dedupe share/view bersidik isi tetap berlaku. Ketukan shortcut sesudah proses mati membuka dialog lagi.
