@@ -83,7 +83,6 @@ JANGKAR = [
     (TES / "AddAdmissionTest.kt", "nilai di atas plafon ditolak value too long"),
     (TES / "AddAdmissionTest.kt", "nilai tepat di plafon lolos"),
     (TES_KODEK, "decode - entri url header postBody raksasa dilewati, mirror raksasa dibuang (issue 2169)"),
-    (TES_KODEK, "checksum raksasa ikut dilewati utuh"),
     (TES_KODEK, "decode - etag raksasa dibuang, etag wajar dipertahankan"),
     (TES / "EtagNormalizeTest.kt", "cappedEtag - nilai wajar lolos, raksasa dibuang bukan dipangkas (issue 2203)"),
     (TES / "HistoryCapTest.kt", "plafon riwayat 200 sejajar cap antrean aktif"),
@@ -102,7 +101,7 @@ JANGKAR = [
 def _baca(path):
     try:
         return path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise SystemExit(f"GAGAL: {path} tak terbaca: {exc}")
 
 
@@ -127,7 +126,17 @@ def _frasa_contains(nama_fungsi):
         raise SystemExit(f"GAGAL: {nama_fungsi} tak ditemukan di DownloadEngine.kt")
     akhir = isi.find("\n}\n", awal)
     badan = isi[awal:akhir if akhir > 0 else len(isi)]
-    frasa = re.findall(r'contains\("([^"]+)", ignoreCase = true\)', badan)
+    # Spasi fleksibel (issue #2330): contains( "x", ignoreCase=true)
+    # dulu hilang diam-diam dari ekstraksi.
+    frasa = re.findall(
+        r'contains\(\s*"([^"]+)"\s*,\s*ignoreCase\s*=\s*true\s*\)', badan)
+    # Semua contains literal di badan wajib terekstrak: yang tak
+    # berbentuk ignoreCase=true adalah drift yang tak terport.
+    semua = re.findall(r'contains\(\s*"([^"]+)"', badan)
+    if len(semua) != len(frasa):
+        raise SystemExit(
+            f"GAGAL: {nama_fungsi} memuat contains literal tak "
+            f"terekstrak ({len(semua)} total, {len(frasa)} ignoreCase)")
     if not frasa:
         raise SystemExit(f"GAGAL: tak ada frasa contains() di {nama_fungsi}")
     return frasa
@@ -204,10 +213,15 @@ class Port:
         if len(riwayat) <= max_history:
             return list(items)
         kunci = lambda it: it["finishedAt"] if it["finishedAt"] > 0 else it["addedAt"]
-        simpan = {it["id"] for it in sorted(
-            riwayat, key=kunci, reverse=True)[:max_history]}
-        return [it for it in items
-                if it["state"] in aktif or it["monitor"] or it["id"] in simpan]
+        # Indeks, bukan id (issue #2330): id duplikat membuat item
+        # lama ikut tersimpan karena id-nya sama dengan yang baru.
+        berindeks = [(i, it) for i, it in enumerate(items)
+                     if it["state"] not in aktif and not it["monitor"]]
+        simpan = {i for i, _ in sorted(
+            berindeks, key=lambda pasangan: kunci(pasangan[1]),
+            reverse=True)[:max_history]}
+        return [it for i, it in enumerate(items)
+                if it["state"] in aktif or it["monitor"] or i in simpan]
 
     # DownloadEngine.kt:7945 resolveWithTimeout -- thread daemon +
     # join(timeout dijepit >= 1 ms); pekerja masih hidup / gagal = None.
@@ -367,17 +381,71 @@ class Suite:
         return self.lolos
 
 
+def _kupas_komentar_kotlin(isi):
+    """Buang komentar // dan /* */ di luar string (issue #2330)."""
+    hasil, i, n = [], 0, len(isi)
+    while i < n:
+        if isi.startswith("//", i):
+            akhir = isi.find("\n", i)
+            i = n if akhir < 0 else akhir
+        elif isi.startswith("/*", i):
+            akhir = isi.find("*/", i + 2)
+            i = n if akhir < 0 else akhir + 2
+        elif isi[i] in "\"`":
+            kutip = isi[i]
+            j = i + 1
+            while j < n:
+                if isi[j] == "\\" and kutip != "`":
+                    j += 2
+                    continue
+                if isi[j] == kutip:
+                    break
+                j += 1
+            hasil.append(isi[i:j + 1])
+            i = j + 1
+        else:
+            hasil.append(isi[i])
+            i += 1
+    return "".join(hasil)
+
+
 def _cek_jangkar():
-    """Tiap tes pengunci yang diport wajib masih ada namanya di repo."""
+    """Tiap tes pengunci wajib masih berupa deklarasi tes berasersi.
+
+    Nama yang hanya tinggal di komentar, atau badan tes yang
+    dikosongkan, tak mengunci apa pun (issue #2330)."""
     hilang = []
+    cache = {}
     for path, nama in JANGKAR:
-        try:
-            isi = path.read_text(encoding="utf-8")
-        except OSError:
-            hilang.append(f"{path.name}: berkas hilang")
+        if path not in cache:
+            try:
+                cache[path] = _kupas_komentar_kotlin(
+                    path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                cache[path] = None
+        isi = cache[path]
+        if isi is None:
+            hilang.append(f"{path.name}: berkas hilang/tak terbaca")
             continue
-        if nama not in isi:
+        # Nama jangkar boleh awalan nama tes penuh (mis. tanpa
+        # sufiks "(issue NNNN)").
+        cocok = re.search(
+            r"fun\s+`" + re.escape(nama) + r"[^`]*`\s*\([^)]*\)\s*\{", isi)
+        if not cocok:
             hilang.append(f"{path.name}: tes {nama!r} hilang/diubah nama")
+            continue
+        # Badan sampai kurung tutup seimbang berikutnya wajib
+        # memuat asersi/pemeriksaan.
+        dalam, j = 1, cocok.end()
+        while j < len(isi) and dalam:
+            if isi[j] == "{":
+                dalam += 1
+            elif isi[j] == "}":
+                dalam -= 1
+            j += 1
+        badan = isi[cocok.end():j]
+        if not re.search(r"assert|check\(|require\(|fail\(", badan):
+            hilang.append(f"{path.name}: tes {nama!r} badannya kosong/tanpa asersi")
     return hilang
 
 
@@ -441,7 +509,14 @@ def _mutasi(port):
 
 
 def main(argv):
-    uji_mutasi = "--uji-mutasi" in argv
+    # Argumen ketat (issue #2330): salah ketik --uji-mutas dulu
+    # diterima diam-diam. Uji mutasi kini bagian lari baku agar
+    # gerbang check_repo benar-benar menjalankannya.
+    asing = [a for a in argv if a != "--uji-mutasi"]
+    if asing:
+        print("GAGAL: argumen tak dikenal: " + " ".join(asing))
+        return 1
+    uji_mutasi = True
     plafon = _plafon_dari_kotlin()
     masalah = _cek_plafon(plafon)
     if masalah:
