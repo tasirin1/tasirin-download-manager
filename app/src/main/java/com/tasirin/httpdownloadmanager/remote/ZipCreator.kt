@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.MediaStore
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
+import com.tasirin.httpdownloadmanager.util.dirStillCanonical
 import com.tasirin.httpdownloadmanager.util.openNoFollowInput
 import java.io.File
 import java.io.IOException
@@ -302,7 +303,22 @@ object ZipCreator {
             // dan berkas terlewat, bukan isi target luar root yang
             // ter-zip seperti File.inputStream() polos.
             val expected = file.length()
-            val input = runCatching { openInput(file) }.getOrNull()
+            // Verifikasi ulang kanonikal induk sebelum buka
+            // (issue #2284, kelas parent-swap #2265): O_NOFOLLOW
+            // hanya menjaga komponen akhir; folder induk yang
+            // ditukar symlink keluar root sesudah vonis kanonik
+            // di atas membuat buka membaca target luar. Induk
+            // tepercaya diturunkan dari kanonikal yang sudah
+            // dinilai, bukan dihitung ulang dari path mentah.
+            val parent = file.parentFile
+            val parentCanon = File(canonicalForAllow).parent
+            val input = if (parent == null || parentCanon == null ||
+                !dirStillCanonical(parent, parentCanon)
+            ) {
+                null
+            } else {
+                runCatching { openInput(file) }.getOrNull()
+            }
             if (input == null) {
                 // Lepas reservasi dedup yang sudah ditanam sebelum buka
                 // (issue #2034): tanpa ini symlink yang terurut sebelum
@@ -470,7 +486,15 @@ object ZipCreator {
                         expectedSize = f.length()
                         expectedStrictZero = true
                     }
-                    input = if (f.isFile) {
+                    // Verifikasi ulang kanonikal induk sebelum
+                    // buka (issue #2284): sama seperti zipFile —
+                    // induk tepercaya dari kanonikal terdinilai.
+                    val tokenParent = f.parentFile
+                    val tokenParentCanon = File(canon).parent
+                    input = if (f.isFile && tokenParent != null &&
+                        tokenParentCanon != null &&
+                        dirStillCanonical(tokenParent, tokenParentCanon)
+                    ) {
                         // Bukaan lewat openInput (issue #2034): bawaan
                         // openNoFollowInput (O_RDONLY|O_NOFOLLOW atomik,
                         // pola #1945/#2003/#2033) — symlink yang ditukar
