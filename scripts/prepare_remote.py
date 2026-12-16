@@ -976,6 +976,15 @@ KASUS_SELF_TEST_MINIFY = (
 )
 
 
+KASUS_SELF_TEST_CONTENT = (
+    ("content string kedua", '.a{content:"ok" "hapus"}', "", True),
+    ("content attr", ".a{content:attr(data-x)}",
+     '<div data-x="hapus"></div>', True),
+    ("content escape CSS", r'.a{content:"\68 apus"}', "", True),
+    ("content bersih", '.a{content:"ok"}', "", False),
+)
+
+
 def _self_test() -> int:
     """Jalankan probe guard i18n; keluar 1 bila ada yang meleset."""
     gagal = 0
@@ -1005,6 +1014,11 @@ def _self_test() -> int:
         if dapat != harap:
             print("GAGAL: %s -> %r (harap %r)" % (nama, dapat, harap))
             gagal += 1
+    for nama, blok, html, harap in KASUS_SELF_TEST_CONTENT:
+        dapat = bool(_hits_content_css(blok, html))
+        if dapat != harap:
+            print("GAGAL: %s -> %s" % (nama, dapat))
+            gagal += 1
     for nama, masukan, harap in KASUS_SELF_TEST_MINIFY:
         dapat = minify_html(masukan)
         if dapat != harap:
@@ -1012,13 +1026,52 @@ def _self_test() -> int:
             gagal += 1
     total = (len(KASUS_SELF_TEST_I18N) + len(KASUS_SELF_TEST_MASKIR)
              + len(KASUS_SELF_TEST_UPLOAD) + len(KASUS_SELF_TEST_CSS)
-             + len(KASUS_SELF_TEST_MINIFY))
+             + len(KASUS_SELF_TEST_MINIFY)
+             + len(KASUS_SELF_TEST_CONTENT))
     if gagal:
         print("SELF TEST GAGAL: %d dari %d kasus meleset"
               % (gagal, total))
         return 1
     print("SELF TEST LOLOS: %d kasus" % total)
     return 0
+
+
+def _dekode_escape_css(teks: str) -> str:
+    """Decode escape CSS (\\68 apus -> hapus) untuk guard bahasa
+    (issue #2324): perender CSS membaca escape itu sebagai huruf
+    aslinya, jadi kata terlarang tampil utuh."""
+    def ganti(cocok):
+        kode = cocok.group(1)
+        if kode:
+            try:
+                return chr(int(kode, 16))
+            except (ValueError, OverflowError):
+                return cocok.group(0)
+        return cocok.group(2)
+
+    return re.sub(r"\\(?:([0-9a-fA-F]{1,6})\s?|(.))", ganti, teks,
+                  flags=re.S)
+
+
+def _hits_content_css(block: str, html: str) -> list:
+    """Kata terlarang dari nilai content: satu blok style
+    (issue #2324): SEMUA string dalam deklarasi dinilai (bukan
+    hanya yang pertama), escape CSS di-decode, dan
+    content:attr(nama) dinilai dari nilai atribut nama itu di
+    HTML (teks yang benar-benar ter-render)."""
+    hits = []
+    for decl in re.finditer(r"content\s*:\s*([^;{}]+)", block,
+                            flags=re.IGNORECASE):
+        nilai = decl.group(1)
+        for string in re.finditer(
+                r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'", nilai):
+            hits += banned_hits(_dekode_escape_css(string.group(0)[1:-1]))
+        for attr in re.finditer(r"attr\(\s*([\w-]+)", nilai, re.I):
+            nama = re.escape(attr.group(1))
+            for cocok in re.finditer(
+                    nama + r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", html):
+                hits += banned_hits(cocok.group(1) or cocok.group(2) or "")
+    return hits
 
 
 def scan_remote() -> list:
@@ -1029,25 +1082,9 @@ def scan_remote() -> list:
     # string terkutip menyapu nama berkas aset url("...") dan nilai
     # properti lain yang bukan teks UI — positif palsu.
     hits = []
-    # Tag style boleh beratribut (issue #559): pola literal tanpa
-    # atribut membuat blok <style type=...> tak diekstrak dan tak
-    # dibuang, sehingga selektor CSS-nya terpindai mentah sebagai
-    # teks UI (positif palsu).
+    # Tag style boleh beratribut (issue #559).
     for block in re.findall(r"<style[^>]*>(.*?)</style>", html, flags=re.S):
-        # IGNORECASE (issue #550): nama properti CSS tidak peka
-        # huruf — CONTENT: kapital ter-render sama persis tetapi
-        # dulu lolos dari ekstraksi ini.
-        # Ekstraksi sadar-kutip (issue #1786): pola lama memotong
-        # deklarasi di ';' pertama ([^;]+) sehingga nilai seperti
-        # content:"ok; hapus" kehilangan ekor stringnya — kata
-        # sesudah titik-koma di DALAM string tak pernah diekstrak,
-        # dan blok style dibuang dari sisa pindaian (lolos dua
-        # lapis). Kini nilai dikutip dibaca utuh dengan escape-nya.
-        for decl in re.finditer(
-            r"""content\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""",
-            block, flags=re.IGNORECASE,
-        ):
-            hits += banned_hits(decl.group(1)[1:-1])
+        hits += _hits_content_css(block, html)
     html = re.sub(r"<style[^>]*>.*?</style>", "", html, flags=re.S)
     return hits + banned_hits(strip_comments(html))
 
@@ -1057,7 +1094,7 @@ def scan_xml() -> list:
     # Android SELALU beratribut quantity, jadi pola <item> polos tak
     # pernah cocok dan teks plurals lolos guard bahasa seluruhnya.
     hits = []
-    for xml_path in sorted(VALUES_DIR.glob("*.xml")):
+    for xml_path in sorted(RES_DIR.glob("values*/*.xml")):
         text = read_utf8(xml_path)
         text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
         for m in re.finditer(r"<string[^>]*>(.*?)</string>|<item[^>]*>(.*?)</item>", text, re.S):
@@ -1084,15 +1121,29 @@ def scan_xml() -> list:
     # file_paths, shortcuts, data_extraction_rules) tak memuat teks UI:
     # label shortcuts memakai @string, sisanya konfigurasi — tidak
     # dipindai.
-    for xml_path in sorted(LAYOUT_DIR.glob("*.xml")) + sorted(MENU_DIR.glob("*.xml")):
+    for xml_path in sorted(RES_DIR.glob("layout*/*.xml")) + sorted(RES_DIR.glob("menu*/*.xml")):
         text = read_utf8(xml_path)
         text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-        for m in re.finditer(r'android:(?:text|hint|title|contentDescription)="([^"]*)"', text):
-            value = m.group(1)
+        for m in re.finditer(
+                r"android:(?:text|hint|title|contentDescription|summary|subtitle|label)"
+                r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", text):
+            value = m.group(1) or m.group(2) or ""
             if value.startswith(("@", "?")):
                 continue
             for word, _ in banned_hits(value):
                 hits.append(f"{xml_path.parent.name}/{xml_path.name}:{word}")
+    # Label literal di AndroidManifest (issue #2324): teks yang
+    # tampil di launcher; referensi @string dilewati.
+    manifest = ROOT / "app" / "src" / "main" / "AndroidManifest.xml"
+    if manifest.is_file():
+        text = re.sub(r"<!--.*?-->", "", read_utf8(manifest), flags=re.S)
+        for m in re.finditer(
+                r"android:label\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", text):
+            value = m.group(1) or m.group(2) or ""
+            if value.startswith(("@", "?")):
+                continue
+            for word, _ in banned_hits(value):
+                hits.append(f"AndroidManifest.xml:{word}")
     return hits
 
 
@@ -1218,11 +1269,24 @@ def scan_kotlin() -> list:
     # sehingga tidak dianggap komentar dan tidak merusak pairing.
     # Ekstraksi memakai kotlin_literals (pemindai sadar template,
     # issue #1766) — bukan regex lagi.
-    for path in sorted(JAVA_DIR.rglob("*.kt")):
+    for path in sorted(JAVA_DIR.rglob("*.kt")) + sorted(JAVA_DIR.rglob("*.java")):
         src = read_utf8(path)
         for lit in kotlin_literals(src):
             for word, _ in banned_hits(lit):
                 hits.append(f"{path.name}:{word}")
+    # Literal string extract.js (issue #2324): teks yang disuntik
+    # ke halaman bisa jadi UI; komentar Indonesianya bukan UI,
+    # jadi hanya literalnya yang dinilai. docs/index.html sengaja
+    # TIDAK dipindai: landing page itu dwibahasa dengan default
+    # Indonesia (keputusan produk, lihat kepala berkasnya).
+    extract_js = ROOT / "app" / "src" / "main" / "assets" / "extract.js"
+    if extract_js.is_file():
+        masked = _maskir_js(read_utf8(extract_js), blanko_string=False)
+        for lit in re.findall(
+                r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\''
+                r"|`(?:[^`\\]|\\.)*`", masked):
+            for word, _ in banned_hits(lit[1:-1]):
+                hits.append(f"extract.js:{word}")
     return hits
 
 def node_check() -> list:
