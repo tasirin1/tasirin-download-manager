@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(service): onTimeout menghentikan instance tanpa syarat (issue #2350)** -- stopSelf(startId) no-op bila ada start lebih baru padahal latch dan pencabutan foreground sudah tanpa syarat; kini stopSelf() agar instance tak hidup tanpa foreground.
 - **fix(engine): tulis debounce atomik terhadap flushSave (issue #2349)** -- Job debounce membaca snapshot dan menulis di dalam monitor engine yang sama dengan flushSave, sehingga snapshot basi tak bisa di-encode sesudah flush dan menimpanya dengan seq repository terbaru.
 - **fix(engine): clearCompleted memutuskan terhapus secara atomik (issue #2348)** -- Daftar COMPLETED yang dihapus diputuskan di dalam updateTransformed seperti clearFailed; item yang baru selesai bersamaan ketukan tak lagi terhapus tanpa cleanup per-id.
 - **fix(engine): Referer asal IPv6 berkurung siku (issue #2347)** -- URL.host membuang kurung siku literal IPv6 sehingga Referer menjadi http://::1/ yang malformed; host ber-':' kini dibungkus kurung siku lagi.

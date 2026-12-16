@@ -338,7 +338,12 @@ class DownloadService : Service() {
         // lewat onStartCommand (#1515).
         synchronized(stopDecisionGuard) { stopSelfDone = true }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf(startId)
+        // #2350: stopSelf() tanpa startId — latch + pencabutan
+        // foreground di atas sudah tanpa syarat, jadi instance ini
+        // memang harus mati. stopSelf(startId) no-op bila ada start
+        // lebih baru, meninggalkan instance hidup tanpa foreground
+        // dan kolektor yang tak lagi memposting notifikasi.
+        stopSelf()
     }
 
     private fun startForegroundCompat() {
