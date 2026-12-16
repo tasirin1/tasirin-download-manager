@@ -207,7 +207,9 @@ def _himpun_definisi_mentah():
 
     akar_res = os.path.join(MAIN, "res")
     for path in jalan_repo(os.path.join("app", "src", "main", "res"), ext=(".xml",)):
-        isi = baca(path)
+        # Komentar XML bukan definisi (issue #2338):
+        # <!-- <string name="hantu"> --> dulu masuk definisi.
+        isi = re.sub(r"<!--.*?-->", "", baca(path), flags=re.S)
         for jenis, nama_ganda, nama_tunggal in pola_def.findall(isi):
             tambah(jenis, nama_ganda or nama_tunggal)
         for jenis, nama_ganda, nama_tunggal in pola_array.findall(isi):
@@ -249,7 +251,15 @@ def _himpun_definisi_mentah():
         if not isi:
             continue
         isi = pola_android.sub("", isi)
-        isi = pola_string.sub('""', isi)
+        if path.endswith(".xml"):
+            # Acuan XML hidup di nilai atribut terkuotasi
+            # (android:text="@string/..."): string TIDAK
+            # dikosongkan, komentar XML yang dibuang (#2338).
+            isi = re.sub(r"<!--.*?-->", "", isi, flags=re.S)
+        else:
+            # Kotlin: komentar dikupas (// R.string.x bukan
+            # acuan) dan string dikosongkan (#2338).
+            isi = pola_string.sub('""', kupas_komentar(isi))
         for jenis, pola_xml, pola_r in pola_pakai:
             for pola in (pola_xml, pola_r):
                 if pola:
