@@ -68,10 +68,16 @@ fi
 # dan segmen numerik polos (`.2024`, `.1`), termasuk sesudah
 # `keystore.properties` (`.properties.bak`) — nama-nama itu lolos
 # dari rantai #1808 yang menuntut kata cadangan persis di ujung.
+# Templat env (issue #2398): `.env.example`/`.env.sample`/
+# `.env.template` persis (tanpa sufiks lain) adalah templat
+# tanpa rahasia yang lazim di-commit — dikecualikan eksplisit
+# di saringan kedua di bawah. `.env`, `.env.local`,
+# `.env.example.bak`, `.env.examples` tetap tertangkap: yang
+# dikecualikan hanya tiga nama templat persis itu.
 tmp_terlacak=$(mktemp) || { echo "GAGAL: mktemp gagal membuat berkas temp (periksa TMPDIR) — pindai berkas terlarang tak bisa menilai (fail-closed)"; exit 1; }
 if ! git ls-files -z > "$tmp_terlacak" 2>/dev/null; then
   echo "GAGAL: git ls-files gagal — pindai berkas terlarang tak bisa menilai (fail-closed)"; gagal=1;
-elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|p12|pfx|pem|key|kdbx|der)($|[0-9~][^/]*$|\.[^/]*$)|(^|/)[^/]*keystore[^/]*$|\.env($|\.)|(^|/)\.envrc($|\.)|(^|/)([^/]*[_-])?id_(rsa|dsa|ecdsa|ed25519)($|[_-][^/]*$|\.(bak|old|tmp|backup|orig|save|swp|b64|txt|copy|temp|swo)[0-9]*$|\.[0-9]+$)|(^|/)(credentials|google-services|service-account)\.json($|\.[^/]*$)|(^|/) [^/]*$| $' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$' | grep -q .; then
+elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|p12|pfx|pem|key|kdbx|der)($|[0-9~][^/]*$|\.[^/]*$)|(^|/)[^/]*keystore[^/]*$|\.env($|\.)|(^|/)\.envrc($|\.)|(^|/)([^/]*[_-])?id_(rsa|dsa|ecdsa|ed25519)($|[_-][^/]*$|\.(bak|old|tmp|backup|orig|save|swp|b64|txt|copy|temp|swo)[0-9]*$|\.[0-9]+$)|(^|/)(credentials|google-services|service-account)\.json($|\.[^/]*$)|(^|/) [^/]*$| $' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$|(^|/)\.env\.(example|sample|template)$' | grep -q .; then
   echo "GAGAL: binary/APK/zip/secret terlacak di repo (jks|keystore|p12|pfx|pem|key|kdbx|der|id_rsa|.env|.envrc dilarang)"; gagal=1;
 fi
 rm -f "$tmp_terlacak"
