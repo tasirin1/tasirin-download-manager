@@ -162,8 +162,15 @@ class PublishAnchor2231Test {
     fun `organizeByType memakai jangkar publish bukan tangkapan segar`() {
         val body = bodyOf(fileSaverStripped(), "fun organizeByType(")
         assertEquals(
-            "organizeByType harus memakai parentCanon dari hasil publish (patokan + fallback sesudah rename)",
-            2, countOccurrences(body, "result.parentCanon")
+            "organizeByType harus memakai parentCanon dari hasil publish sebagai patokan induk sumber",
+            1, countOccurrences(body, "result.parentCanon")
+        )
+        // Jangkar sesudah rename diambil dari subDir hasil
+        // preparedWriteDir yang tepercaya saat validasi (issue
+        // #2365), bukan tangkapan kanonikal segar sesudah rename.
+        assertTrue(
+            "jangkar induk tujuan harus dari subDir hasil preparedWriteDir",
+            body.contains("val newParentCanon = subDir.absolutePath")
         )
         assertTrue(
             "organizeByType harus jatuh ke tangkapan segar hanya bila hasil tanpa jangkar",
