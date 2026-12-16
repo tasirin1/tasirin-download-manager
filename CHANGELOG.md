@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(remote): field numerik server dikoersi sebelum innerHTML (issue #2357)** -- retryCount dan itemCount melewati Number()||0 di tiga situs innerHTML sebagai pertahanan berlapis bila payload server mengirim string.
 - **fix(remote): error fsLoadMore basi tak tampil di folder baru (issue #2356)** -- Catch fsLoadMore kini memeriksa seq seperti jalur suksesnya sebelum menampilkan pesan gagal.
 - **fix(remote): fetch halaman galeri berikut tak tertelan guard (issue #2355)** -- Permintaan loadGallery(false) selagi fetch berjalan diantrekan dan dijalankan sesudahnya, bukan dibuang diam-diam oleh guard galleryLoading.
 - **fix(remote): ikon mute/sound pemutar tak lagi tertukar (issue #2354)** -- Ikon sound kini speaker bergelombang dan mute speaker ber-X; sebelumnya keadaan suara terbaca kebalikannya.

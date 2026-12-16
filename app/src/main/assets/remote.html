@@ -1774,8 +1774,8 @@ let meta = '';
 if (it.kind === 'file') {
 meta = fmt(it.size);
 if (it.modified > 0) meta += ' \u00b7 ' + fmtDate(it.modified);
-} else if (it.itemCount >= 0) {
-meta = it.itemCount + (it.sizeTruncated ? '+' : '') + ' item';
+} else if (Number(it.itemCount) >= 0) {
+meta = (Number(it.itemCount) || 0) + (it.sizeTruncated ? '+' : '') + ' item';
 if (it.totalSize > 0) meta += ' \u00b7 ' + fmt(it.totalSize) + (it.sizeTruncated ? '+' : '');
 }
 const sel = fsSelectMode && fsSelected.has(it);
@@ -2621,7 +2621,7 @@ const b = document.createElement('button');
 b.type = 'button';
 b.className = 'move-folder';
 let meta = '';
-if (it.itemCount >= 0) meta = '<span class="mv-meta">' + it.itemCount + (it.sizeTruncated ? '+' : '') + ' item</span>';
+if (Number(it.itemCount) >= 0) meta = '<span class="mv-meta">' + (Number(it.itemCount) || 0) + (it.sizeTruncated ? '+' : '') + ' item</span>';
 b.innerHTML = '<span class="mv-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span><span class="mv-name">' + escapeHtml(it.name) + '</span>' + meta;
 b.addEventListener('click', function () { movePickOpen(it.path); });
 list.appendChild(b);
@@ -4442,8 +4442,9 @@ const retry = it.state === 'FAILED'
 ? '<button class="item-retry" type="button"><span class="btn-ico">' + UI_ICONS.refresh + '</span> Retry</button>'
 : (it.state === 'CANCELLED'
 ? '<button class="item-retry" type="button"><span class="btn-ico">' + UI_ICONS.play + '</span> Resume</button>' : '');
-const retryBadge = (it.retryCount && it.retryCount > 0)
-? '<span class="retry-badge" title="Retried \u00d7' + it.retryCount + '">&#x21BB;' + it.retryCount + '</span>' : '';
+const retryN = Number(it.retryCount) || 0;
+const retryBadge = retryN > 0
+? '<span class="retry-badge" title="Retried \u00d7' + retryN + '">&#x21BB;' + retryN + '</span>' : '';
 const okBadge = it.checksumVerified ? '<span class="checksum-ok" title="Checksum verified">\u2713</span>' : '';
 const fallbackBadge = it.publishedToFallback ? '<span class="fallback-badge" title="Saved to the default folder instead of the requested folder">Saved elsewhere</span>' : '';
 li.innerHTML =
