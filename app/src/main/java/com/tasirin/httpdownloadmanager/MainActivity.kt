@@ -2309,6 +2309,10 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // tetap di main thread sesudahnya.
         lifecycleScope.launch {
             val intents = withContext(Dispatchers.IO) { folderIntents(item) }
+            // Penjaga umur activity sebelum startActivity (issue
+            // #2381): pengguna bisa menekan Back selama query IO;
+            // file manager tak boleh melompat ke depan sesudahnya.
+            if (isFinishing || isDestroyed) return@launch
             // Beberapa file manager tidak mengikuti activity resolution
             // standar, jadi intent dicoba langsung sebelum jatuh ke app
             // Downloads.

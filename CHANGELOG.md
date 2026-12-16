@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(main): openFolder memeriksa umur activity sesudah hop IO (issue #2381)** -- startActivity folder/Downloads tak lagi dicoba bila activity sudah finishing/destroyed selama query MediaStore berjalan.
 - **fix(volume): segmen titik-titik ditolak fungsi konversi path (issue #2380)** -- volumeRootFromUuid, volumeIdOf, dan treeDocumentIdToPath menolak segmen . dan .. secara fail-closed tanpa bergantung normalisasi pemanggil.
 - **fix(gallery): flag hadError scan diteruskan ke pemanggil (issue #2379)** -- MediaScanResult dari scan, cache-hit, dan scan segar kini membawa hadError apa adanya; ScanCache menyimpannya.
 - **fix(permissions): pending full-access dibersihkan sesudah grant terbukti (issue #2378)** -- Pending dipertahankan selama izin All files access belum diberikan agar pemberian manual belakangan tetap mengaktifkan pref; pending basi API di bawah 30 dibersihkan tanpa mengaktifkan.
