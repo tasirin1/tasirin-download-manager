@@ -35,16 +35,33 @@ class Result:
     output: str
 
 
-def run(name: str, argv: list[str], cwd: Path = ROOT) -> Result:
+def _in_ci() -> bool:
+    # Env CI yang bocor ke shell lokal tak boleh menonaktifkan
+    # gerbang (issue #2391): GitHub Actions menyetel CI DAN
+    # GITHUB_ACTIONS, jadi tuntut keduanya.
+    return (os.environ.get("CI") in ("true", "1")
+            and os.environ.get("GITHUB_ACTIONS") in ("true", "1"))
+
+
+def run(name: str, argv: list[str], cwd: Path = ROOT,
+        timeout: float = 300) -> Result:
     started = time.monotonic()
-    completed = subprocess.run(
-        argv,
-        cwd=cwd,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            argv,
+            cwd=cwd,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return Result(name, False, time.monotonic() - started,
+                      f"{argv[0]} melewati batas {timeout:.0f} detik")
+    except OSError as exc:
+        return Result(name, False, time.monotonic() - started,
+                      f"{argv[0]} tak bisa dijalankan: {exc}")
     return Result(
         name=name,
         ok=completed.returncode == 0,
@@ -138,7 +155,7 @@ def _local_sdk_markers() -> list[str]:
 
 def no_local_sdk() -> Result:
     """Saran larangan: SDK lokal tidak boleh diinstal (boros RAM/disk)."""
-    in_ci = os.environ.get("CI") in ("true", "1")
+    in_ci = _in_ci()
     markers = _local_sdk_markers()
     if not in_ci and markers:
         return Result(
@@ -846,7 +863,7 @@ def changelog_guard() -> Result:
     perubahan kode sementara CHANGELOG.md tak berubah vs HEAD —
     positif palsu untuk PR yang sudah benar; guard CHANGELOG CI
     (base event) tetap yang menilai di sana."""
-    if os.environ.get("CI") in ("true", "1"):
+    if _in_ci():
         return Result(
             "guard CHANGELOG", True, 0.0,
             "Dilewati di CI; guard CHANGELOG CI menilai diff event "
@@ -913,7 +930,9 @@ def fast_checks() -> list[Result]:
     if shutil.which("git"):
         results.append(whitespace_result())
     else:
-        results.append(Result("whitespace", True, 0.0, "Git tidak tersedia; dilewati."))
+        results.append(Result(
+            "whitespace", False, 0.0,
+            "Git tidak tersedia; whitespace tak bisa dinilai."))
     return results
 
 
@@ -926,14 +945,34 @@ def whitespace_result() -> Result:
     ok = True
     outputs: list[str] = []
     for argv in (["git", "diff", "--check"], ["git", "diff", "--cached", "--check"]):
-        completed = subprocess.run(
-            argv, cwd=ROOT, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
-        )
-        if completed.returncode != 0:
+        hasil = run("whitespace", argv)
+        if not hasil.ok:
             ok = False
-            if completed.stdout.strip():
-                outputs.append(completed.stdout.strip())
+            if hasil.output:
+                outputs.append(hasil.output)
+    # Berkas untracked tak terlihat git diff (issue #2391): pindai
+    # whitespace ekornya langsung (biner ber-NUL dilewati).
+    untracked = run(
+        "whitespace", ["git", "ls-files", "--others", "--exclude-standard"])
+    if not untracked.ok:
+        ok = False
+        if untracked.output:
+            outputs.append(untracked.output)
+    else:
+        for rel in untracked.output.splitlines():
+            path = ROOT / rel
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            if b"\0" in data:
+                continue
+            for nomor, baris in enumerate(
+                    data.decode("utf-8", errors="ignore").splitlines(), 1):
+                if baris != baris.rstrip(" \t"):
+                    ok = False
+                    outputs.append(f"{rel}:{nomor}: whitespace ekor")
+                    break
     return Result(
         "whitespace", ok, time.monotonic() - started, "\n".join(outputs)
     )
