@@ -173,7 +173,7 @@ class FlatScanSymlinkTest {
         // parameter ini, jadi hitungan tepat dua mengunci keduanya.
         assertEquals(
             "blok 1 dan 5 wajib meneruskan rootCanon ke addFile",
-            2, countOccurrences(src, "addFile(it, rootCanon = rootCanon)")
+            2, countOccurrences(src, "addFile(child, rootCanon = rootCanon)")
         )
         assertTrue(
             "addFile wajib memakai staysInScanRoot saat root diberikan",
