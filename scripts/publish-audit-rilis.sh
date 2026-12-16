@@ -233,6 +233,7 @@ gagal_audit() {
 # sesaat; 404 berarti rilis memang belum ada, langsung jatuh
 # ke jalur create tanpa menunggu.
 RILIS_ADA="false"
+RILIS_BELUM_ADA="false"
 for PERCOBAAN in 1 2 3; do
   if VIEW_OUT=$(gh release view "v${VER}" --json isDraft --jq '.isDraft' 2>&1); then
     RILIS_ADA="true"
@@ -250,6 +251,7 @@ for PERCOBAAN in 1 2 3; do
   case "$VIEW_ERR" in
     *404*)
       # Rilis memang belum ada — bukan gangguan transien.
+      RILIS_BELUM_ADA="true"
       break
       ;;
     *)
@@ -258,6 +260,15 @@ for PERCOBAAN in 1 2 3; do
       ;;
   esac
 done
+# (issue #2264) Keadaan tak-diketahui (3x gagal non-404) BUKAN
+# "belum ada": jatuh ke create lalu gagal "already exists"
+# membuat rollback menghapus rilis lama yang live + tag.
+# Hanya 404 yang boleh ke jalur create; selain itu abort
+# fail-closed tanpa create/delete apa pun.
+if [ "$RILIS_ADA" != "true" ] && [ "$RILIS_BELUM_ADA" != "true" ]; then
+  echo "::error::Cek keberadaan rilis v${VER} gagal 3x tanpa 404 - keadaan tak diketahui, abort tanpa create/rollback."
+  exit 1
+fi
 if [ "$RILIS_ADA" = "true" ]; then
   # (issue #1986) Rilis sudah ada sebelum run ini (jalur
   # re-run): gagal audit di bawah TIDAK boleh menghapusnya —
