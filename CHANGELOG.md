@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(audit): berkas terlewat dilaporkan file_unscanned (issue #2275)** -- Folder build/node_modules dan symlink keluar root kini dilaporkan file_unscanned (bukan senyap), dan berkas berekstensi teks ber-NUL ditolak read_lines; repo sendiri 0 terlewat.
 - **fix(audit): penanda suppression di string tak menekan (issue #2274)** -- audit-ignore/audit-ignore-next hanya sah di dalam komentar (pencarian pembuka sadar-string); penanda di literal string tak lagi menekan temuan nyata. Sampel self-test ditambah.
 - **fix(audit): shell_true ejaan tetangga Python tertangkap (issue #2273)** -- Lintasan AST menangkap shell=.5/1e0/~0/[1]/{}/.../1j, subprocess . run, getattr, os . system, __import__, getoutput/getstatusoutput; nilai falsy tetap bersih, skrip repo 0 temuan baru.
 - **fix(audit): trust_all_certs bentuk tetangga tertangkap (issue #2272)** -- Lintasan tetangga menangkap trailing lambda setHostnameVerifier, verify=true tanpa anotasi, cast lambda, Boolean.TRUE/!false/1==1, badan check hanya return/Unit/log, dan blok HostnameVerifier berpadding panjang; sampel self-test ditambah.
