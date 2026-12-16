@@ -26,7 +26,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SIDIK = re.compile(r"^[0-9A-F]{40}$")
+# Fingerprint OpenPGP v4 (40 hex) dan v5 (64 hex, issue #2327).
+SIDIK = re.compile(r"^(?:[0-9A-F]{40}|[0-9A-F]{64})$")
 NS = {"v": "https://schema.gradle.org/dependency-verification"}
 
 
@@ -36,7 +37,7 @@ def baca_daftar_dikenal(path: Path) -> tuple[list[str], list[str]]:
     masalah: list[str] = []
     try:
         baris = path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         return [], [f"{path.name} tak terbaca: {exc}"]
     for nomor, mentah in enumerate(baris, start=1):
         isi = mentah.strip()
@@ -44,7 +45,7 @@ def baca_daftar_dikenal(path: Path) -> tuple[list[str], list[str]]:
             continue
         if not SIDIK.match(isi):
             masalah.append(
-                f"{path.name}:{nomor}: bukan fingerprint 40 heksadesimal "
+                f"{path.name}:{nomor}: bukan fingerprint 40/64 heksadesimal "
                 f"huruf besar: {isi!r}"
             )
         elif isi in dikenal:
@@ -64,7 +65,29 @@ def baca_kunci_metadata(path: Path) -> tuple[list[str], list[str]]:
         return [], [f"{path.name} tak ter-parse: {exc}"]
     kunci: list[str] = []
     masalah: list[str] = []
-    for elemen in akar.findall(".//v:trusted-key", NS):
+    # Konfigurasi verifikasi wajib menyala (issue #2327): metadata
+    # tanpa verify-signatures/checksum tak memverifikasi apa pun
+    # walau daftar kuncinya konsisten.
+    def _teks_elemen(nama):
+        for elemen in akar.iter():
+            if elemen.tag.rsplit("}", 1)[-1] == nama:
+                return (elemen.text or "").strip().lower()
+        return None
+
+    if _teks_elemen("verify-signatures") != "true":
+        masalah.append(
+            f"{path.name}: verify-signatures bukan true — tanda "
+            "tangan artefak tak diverifikasi")
+    if _teks_elemen("verify-metadata") != "true":
+        masalah.append(
+            f"{path.name}: verify-metadata bukan true — checksum "
+            "artefak tak diverifikasi")
+    # trusted-key di namespace mana pun / tanpa namespace tetap
+    # dinilai (issue #2327): dulu yang tanpa namespace tak
+    # terlihat dan metadata berisi kunci asing lolos "0 kunci".
+    for elemen in akar.iter():
+        if elemen.tag.rsplit("}", 1)[-1] != "trusted-key":
+            continue
         sidik = (elemen.get("id") or "").strip().upper()
         if not SIDIK.match(sidik):
             masalah.append(
@@ -97,6 +120,15 @@ def main(argv: list[str] | None = None) -> int:
     dikenal, masalah_daftar = baca_daftar_dikenal(args.known)
     kunci, masalah_metadata = baca_kunci_metadata(args.metadata)
     masalah = masalah_daftar + masalah_metadata
+    # Nol kunci tak pernah sah (issue #2327): metadata/daftar
+    # kosong berarti verifikasi mati, bukan "semua dikenal".
+    if not kunci:
+        masalah.append(
+            f"{args.metadata.name}: tak ada trusted-key — "
+            "verifikasi tanda tangan kosong")
+    if not dikenal:
+        masalah.append(
+            f"{args.known.name}: daftar kunci dikenal kosong")
 
     tak_dikenal = sorted(set(kunci) - set(dikenal))
     for sidik in tak_dikenal:
