@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(extract): gerbang skema persis http/https (issue #2353)** -- Tiga situs indexOf http diganti regex ^https?:// sehingga skema httpsevil:// dan sejenisnya gugur, bukan lolos sebagai URL video.
 - **fix(server): tautan share contentUri terikat cap isi (issue #2352)** -- Item MediaStore/SAF kini dicap URI+ukuran+mtime+nama saat tautan dibuat dan dicocokkan sebelum stream dibuka, sejajar cap inode item berkas.
 - **fix(server): plafon entri listing dan full-scan MediaStore (issue #2351)** -- Listing folder, anak fsStats, dan fallback full-scan MediaStore dibatasi 50000 entri sebelum alokasi/sortir; kelebihan listing dicatat log dan fsStats menandai truncated.
 - **fix(service): onTimeout menghentikan instance tanpa syarat (issue #2350)** -- stopSelf(startId) no-op bila ada start lebih baru padahal latch dan pencabutan foreground sudah tanpa syarat; kini stopSelf() agar instance tak hidup tanpa foreground.
