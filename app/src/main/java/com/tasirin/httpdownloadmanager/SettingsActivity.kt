@@ -3362,7 +3362,15 @@ class SettingsActivity : AppCompatActivity() {
             // Port tak sah dikecualikan — teksnya dipertahankan di
             // kolom agar bisa diperbaiki (pola PIN #903), jadi bendera
             // kotor tetap menyala dan onResume tak menimpanya.
-            if (!portInvalid) formEdited = false
+            // Ketikan port selama Simpan berjalan bukan yang
+            // tersimpan (issue #2308, pola PIN #1663): bendera kotor
+            // hanya padam bila teks kolom masih sama snapshot.
+            if (shouldClearPortDirty(
+                    portInvalid,
+                    binding.inputPort.text?.toString().orEmpty(),
+                    requestedPort
+                )
+            ) formEdited = false
             renderServer()
             // #1930 (residu #1907): toast akhir sesudah hop IO (hash
             // PIN, stop/restart server) — lewati bila activity sudah
@@ -3866,3 +3874,14 @@ internal fun pendingExtraFolderRank(values: List<String>, pendingIndex: Int): In
  */
 internal fun emptyRowsToRestore(savedCount: Int, currentRows: Int): Int =
     (savedCount - currentRows).coerceAtLeast(0)
+
+/** Bendera kotor port boleh dipadamkan sesudah Simpan (issue
+ *  #2308): hanya bila port snapshot sah dan teks kolom saat ini
+ *  masih persis snapshot itu. Murni. */
+internal fun shouldClearPortDirty(
+    portInvalid: Boolean,
+    currentText: String,
+    requestedPort: Int?
+): Boolean =
+    !portInvalid && requestedPort != null &&
+        currentText.trim() == requestedPort.toString()

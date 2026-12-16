@@ -99,4 +99,13 @@ class EmptyFolderRowRestoreTest {
         assertTrue(body.contains("emptyRowsToRestore(restoredExtraFolderCount, box.childCount)"))
         assertTrue(body.contains("addExtraFolderRow(box, \"\")"))
     }
+
+    @Test
+    fun `bendera kotor port hanya padam bila teks sama snapshot`() {
+        // Issue #2308.
+        assertTrue(shouldClearPortDirty(false, "8081", 8081))
+        assertTrue(!shouldClearPortDirty(false, "8082", 8081))
+        assertTrue(!shouldClearPortDirty(true, "8081", 8081))
+        assertTrue(!shouldClearPortDirty(false, "", null))
+    }
 }

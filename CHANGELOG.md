@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(settings): ketikan port selama Simpan tak ditimpa (issue #2308)** -- Bendera kotor formulir hanya dipadamkan bila teks port saat ini masih sama dengan snapshot yang disimpan, pola yang sama dengan PIN. Edit port di tengah Simpan bertahan melewati onResume.
 - **fix(main): shortcut add tak dibunuh sidik konstan (issue #2307)** -- Shortcut add tidak lagi disidik persisten dan gerbang onCreate selalu menanganinya; dedupe share/view bersidik isi tetap berlaku. Ketukan shortcut sesudah proses mati membuka dialog lagi.
 - **fix(main): jalur WebExtract menghormati penolakan admission (issue #2306)** -- Batch episode hanya menghitung item yang lolos addDownloadDetailed dan melaporkan penolakan sebagai dilewati; hasil WebExtract pulihan menampilkan toast sesuai alasan penolakan. Tak ada lagi sukses palsu.
 - **fix(main): dialog share menampilkan badge dan tombol Web Extract (issue #2305)** -- Jalur autoProbe=false kini tetap menilai URL secara lokal untuk badge platform dan tombol Web Extract, tanpa menembak probe jaringan. Tautan hasil share tak lagi menyembunyikan jalan ekstraksi.
