@@ -78,6 +78,14 @@ object DownloadItemCodec {
     const val MAX_ADD_AUTH_CHARS = 256
     const val MAX_ETAG_CHARS = 512
     const val MAX_MIRRORS_PER_ITEM = 16
+    // Plafon field string lain di decode (issue #2299, residu
+    // #2235/#2233): id/replacesItemId UUID 36 char, nama berkas
+    // sah <=255 byte, path/URI sah jauh di bawah 4096. Nilai lewat
+    // plafon dibuang/dipangkas per field (pola auth/etag), bukan
+    // menggugurkan item — kecuali id raksasa = entri korup.
+    const val MAX_ID_CHARS = 128
+    const val MAX_FILE_NAME_CHARS = 512
+    const val MAX_PATH_CHARS = 4096
 
     // Nilai progres blob utama di luar 0..plafon pasti korup (issue
     // #1095, menyelaraskan parseItem dengan overlayProgress #1058):
@@ -215,7 +223,7 @@ object DownloadItemCodec {
             // lewati agar tidak meracuni daftar dan lapisan hilir.
             val id = o.optString("id")
             val url = o.optString("url")
-            if (id.isBlank() || url.isBlank()) return null
+            if (id.isBlank() || id.length > MAX_ID_CHARS || url.isBlank()) return null
             // Nilai raksasa dari blob lama dilewati utuh (issue #2169):
             // memangkas URL/header/postBody akan merusak permintaannya
             // (URL terpotong = resource lain, body terpotong = POST
@@ -244,7 +252,9 @@ object DownloadItemCodec {
             DownloadItem(
                 id = id,
                 url = url,
-                fileName = o.optString("fileName", "unknown"),
+                fileName = FileNames.take(
+                    o.optString("fileName", "unknown"), MAX_FILE_NAME_CHARS
+                ),
                 state = state,
                 bytesDownloaded = plausibleProgress(o.optLong("bytesDownloaded", 0)),
                 totalBytes = totalBytes,
@@ -253,8 +263,10 @@ object DownloadItemCodec {
                 // utuh sebelum plafon ikut ter-encode ulang selamanya.
                 error = o.optString("error").ifEmpty { null }
                     ?.let { FileNames.take(it, MAX_ERROR_CHARS) },
-                contentUri = o.optString("contentUri").ifEmpty { null },
-                filePath = o.optString("filePath").ifEmpty { null },
+                contentUri = o.optString("contentUri")
+                    .takeIf { it.length <= MAX_PATH_CHARS }?.ifEmpty { null },
+                filePath = o.optString("filePath")
+                    .takeIf { it.length <= MAX_PATH_CHARS }?.ifEmpty { null },
                 // Blob tanpa addedAt / bernilai tak positif (korup atau
                 // format lama) diganti waktu decode (issue #1391):
                 // default model adalah waktu pembuatan, jadi 0 di sini
@@ -278,17 +290,22 @@ object DownloadItemCodec {
                 password = o.optString("password")
                     .takeIf { it.length <= MAX_ADD_AUTH_CHARS }.orEmpty(),
                 headers = headers,
-                destination = o.optString("destination"),
-                folderPath = o.optString("folderPath"),
+                destination = o.optString("destination")
+                    .takeIf { it.length <= MAX_PATH_CHARS }.orEmpty(),
+                folderPath = o.optString("folderPath")
+                    .takeIf { it.length <= MAX_PATH_CHARS }.orEmpty(),
                 speedLimitKbps = o.optInt("speedLimitKbps", 0).coerceAtLeast(0),
                 priority = o.optInt("priority", 0),
                 checksum = checksum,
                 checksumVerified = o.optBoolean("checksumVerified", false),
                 mirrors = parseStringList(o.optJSONArray("mirrors")),
-                method = o.optString("method", "GET"),
+                // Method asing dari blob (issue #2299) dinormalkan:
+                // engine hanya mengenal GET/POST.
+                method = if (o.optString("method", "GET") == "POST") "POST" else "GET",
                 postBody = postBody,
                 monitor = o.optBoolean("monitor", false),
-                replacesItemId = o.optString("replacesItemId", ""),
+                replacesItemId = o.optString("replacesItemId", "")
+                    .takeIf { it.length <= MAX_ID_CHARS }.orEmpty(),
                 // ETag raksasa dari blob lama dibuang (issue #2203):
                 // ETag adalah validator — memangkasnya akan membuat
                 // nilai itu tak pernah cocok saat perbandingan

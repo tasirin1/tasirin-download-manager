@@ -481,6 +481,31 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - field string lain dicap dan method asing dinormalkan`() {
+        // Issue #2299.
+        val longName = "x".repeat(600)
+        val longPath = "y".repeat(DownloadItemCodec.MAX_PATH_CHARS + 1)
+        val item = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"$longName","state":"PAUSED",""" +
+                """"contentUri":"$longPath","filePath":"$longPath","destination":"$longPath",""" +
+                """"folderPath":"$longPath","method":"DELETE","replacesItemId":"$longPath"}]"""
+        )[0]
+        assertEquals(DownloadItemCodec.MAX_FILE_NAME_CHARS, item.fileName.length)
+        assertEquals(null, item.contentUri)
+        assertEquals(null, item.filePath)
+        assertEquals("", item.destination)
+        assertEquals("", item.folderPath)
+        assertEquals("GET", item.method)
+        assertEquals("", item.replacesItemId)
+        val longId = "z".repeat(DownloadItemCodec.MAX_ID_CHARS + 1)
+        assertTrue(
+            DownloadItemCodec.decode(
+                """[{"id":"$longId","url":"https://a/x","fileName":"x","state":"PAUSED"}]"""
+            ).isEmpty()
+        )
+    }
+
+    @Test
     fun `decode - rencana segmen wajib menutup total, underrun dan overrun dibuang`() {
         // Issue #1674: total 200 — rencana yang berhenti di 99 (underrun)
         // atau melampaui 199 (overrun) bukan partisi [0,total) dan dibuang
