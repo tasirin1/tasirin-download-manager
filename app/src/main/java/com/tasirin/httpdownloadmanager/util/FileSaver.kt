@@ -2733,16 +2733,23 @@ class FileSaver(context: Context) {
                     }
                     return candidate
                 }
-                if (!candidate.exists()) {
+                if (!candidate.exists() && !isPlantedSymlink(candidate)) {
                     // Klaim gagal tapi path tetap tak ada = direktori tak bisa
                     // ditulisi; sufiks lain tak akan membantu — gagal cepat agar
                     // pemanggil (runCatching) batal bersih, bukan pakai path buntu.
+                    // Pengecualian issue #2291: symlink menggantung membuat
+                    // exists() false tetapi createNewFile gagal EEXIST —
+                    // itu tabrakan nama, bukan direktori buntu, jadi jatuh
+                    // ke sufiks unik berikutnya di bawah.
                     throw IOException("Cannot create file in ${parent?.absolutePath}")
                 }
                 // Klaim kalah race (file muncul di sela exists/create):
                 // jatuh ke sufiks unik berikutnya.
             }
-            val next = FileNames.unique(candidate.name) { File(parent, it).exists() }
+            val next = FileNames.unique(candidate.name) {
+                val f = File(parent, it)
+                f.exists() || isPlantedSymlink(f)
+            }
             candidate = if (parent != null) File(parent, next) else File(next)
         }
         // 1000 tabrakan nama (praktis tak terjadi): jangan kembalikan file
