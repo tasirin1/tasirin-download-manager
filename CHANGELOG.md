@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(cek-cepat): nama memuat keystore di posisi mana pun tertangkap (issue #2334)** -- prod.keystore.properties, release-keystore.properties, mykeystore, keystore2 dan kawan-kawannya tak lagi lolos cabang keystore berawalan persis. Matriks nama + cek-cepat repo hijau.
 - **fix(publish): audit himpunan aset persis dan target tag (issue #2333)** -- Aset wajib persis APK versi ini + satu mapping.txt; aset asing/duplikat menggagalkan audit. Tag rilis lama wajib menunjuk commit run ini. bash -n OK, jq extra-asset tertolak dan himpunan sah lolos.
 - **fix(publish): GH_RUN_NUMBER wajib numerik sebelum penilaian latest (issue #2332)** -- Nilai kosong/bukan angka gagal bernama di validasi env, bukan terbaca false pada perbandingan -lt yang menobatkan re-run lama jadi latest. bash -n OK.
 - **fix(publish): validasi kontrak env sebelum mutasi rilis (issue #2331)** -- GH_TOKEN/GH_REPOSITORY/VER_NAME/VER_CODE/MAX_APK_BYTES/GITHUB_STEP_SUMMARY wajib terisi dan numerik di baris pertama; kontrak kepala skrip dilengkapi. bash -n OK, env kosong/bukan angka gagal bernama.

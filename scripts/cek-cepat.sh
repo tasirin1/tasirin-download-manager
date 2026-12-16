@@ -55,6 +55,9 @@ fi
 # satu-sufiks #1792), dan `keystore.properties` (stem keystore +
 # .properties, format lazim password signing plaintext) tertangkap
 # lewat cabang keystore.
+# Nama memuat keystore di posisi mana pun (issue #2334):
+# prod.keystore.properties/release-keystore.properties/mykeystore/
+# keystore2 sama sensitifnya dengan keystore.properties persis.
 # Sufiks cadangan bernomor/bertanggal (issue #1832): rantai sufiks
 # kini menerima angka penutup pada kata cadangan (`.bak2`, `.old2`)
 # dan segmen numerik polos (`.2024`, `.1`), termasuk sesudah
@@ -63,7 +66,7 @@ fi
 tmp_terlacak=$(mktemp) || { echo "GAGAL: mktemp gagal membuat berkas temp (periksa TMPDIR) — pindai berkas terlarang tak bisa menilai (fail-closed)"; exit 1; }
 if ! git ls-files -z > "$tmp_terlacak" 2>/dev/null; then
   echo "GAGAL: git ls-files gagal — pindai berkas terlarang tak bisa menilai (fail-closed)"; gagal=1;
-elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|p12|pfx|pem|key|kdbx|der)($|((\.(bak|old|tmp|backup|orig|save|swp|~)[0-9]*)|\.[0-9]+)+$)|(^|/)keystore($|((\.(bak|old|tmp|backup|orig|save|swp|~)[0-9]*)|\.[0-9]+)+$|\.properties(((\.(bak|old|tmp|backup|orig|save|swp|~)[0-9]*)|\.[0-9]+)+)?$)|(^|/)[^/]*keystore[^/]*\.b64$|\.env($|\.)|(^|/)\.envrc$|(^|/)id_(rsa|dsa|ecdsa|ed25519)($|((\.(bak|old|tmp|backup|orig|save|swp|~)[0-9]*)|\.[0-9]+)+$)' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$' | grep -q .; then
+elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|p12|pfx|pem|key|kdbx|der)($|((\.(bak|old|tmp|backup|orig|save|swp|~)[0-9]*)|\.[0-9]+)+$)|(^|/)[^/]*keystore[^/]*$|(^|/)[^/]*keystore[^/]*\.b64$|\.env($|\.)|(^|/)\.envrc$|(^|/)id_(rsa|dsa|ecdsa|ed25519)($|((\.(bak|old|tmp|backup|orig|save|swp|~)[0-9]*)|\.[0-9]+)+$)' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$' | grep -q .; then
   echo "GAGAL: binary/APK/zip/secret terlacak di repo (jks|keystore|p12|pfx|pem|key|kdbx|der|id_rsa|.env|.envrc dilarang)"; gagal=1;
 fi
 rm -f "$tmp_terlacak"
