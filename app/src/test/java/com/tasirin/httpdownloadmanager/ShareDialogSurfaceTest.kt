@@ -1,0 +1,24 @@
+package com.tasirin.httpdownloadmanager
+
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Dialog share (autoProbe=false) tetap menampilkan badge + tombol
+ *  Web Extract tanpa probe jaringan (issue #2305). */
+class ShareDialogSurfaceTest {
+
+    @Test
+    fun `cabang autoProbe false mengatur permukaan sosial lokal`() {
+        val found = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"
+        )
+        assertTrue(found != null)
+        val src = found!!.readText()
+        val branch = src.indexOf("if (autoProbe) {")
+        assertTrue(branch >= 0)
+        val body = src.substring(branch, branch + 900)
+        assertTrue(body.contains("setPlatformBadge(target)"))
+        assertTrue(body.contains("btnWebExtract.isVisible"))
+        assertTrue(body.contains("isHentaiHavenUrl(target)"))
+    }
+}

@@ -968,7 +968,23 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // dalam aplikasi (issue #1659): dialog dari intent eksternal
         // (autoProbe=false) tidak menembak jaringan sebelum pengguna
         // mengedit URL — watcher di atas tetap mem-probe tiap editan.
-        if (autoProbe) probeSocialQuality()
+        // Permukaan UI non-jaringan tetap ditampilkan (issue #2305):
+        // badge platform + tombol Web Extract adalah penilaian lokal
+        // atas URL, bukan probe — tanpa ini dialog share tak pernah
+        // menawarkan jalan ekstraksi sampai URL diedit.
+        if (autoProbe) {
+            probeSocialQuality()
+        } else {
+            val foundUrls = extractUrls(urlInput.text?.toString().orEmpty())
+            val target = foundUrls.firstOrNull().orEmpty()
+            if (foundUrls.size == 1 &&
+                SocialMediaExtractor.isSocialMediaUrl(target)
+            ) {
+                setPlatformBadge(target)
+                btnWebExtract.isVisible =
+                    SocialMediaExtractor.isHentaiHavenUrl(target)
+            }
+        }
 
         // Jumlah mirror dicap (issue #2233): tempelan ratusan URL ke
         // kolom Mirrors dipangkas ke 16 pertama — produsen dialog
