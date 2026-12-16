@@ -36,6 +36,15 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `segmen titik-titik ditolak di fungsi konversi (issue 2380)`() {
+        assertNull(VolumePaths.treeDocumentIdToPath("primary:../x"))
+        assertNull(VolumePaths.treeDocumentIdToPath("primary:Download/../../data"))
+        assertNull(VolumePaths.treeDocumentIdToPath("..:Download"))
+        assertNull(VolumePaths.volumeRootFromUuid("..", false))
+        assertNull(VolumePaths.volumeIdOf(File("/storage/..")))
+    }
+
+    @Test
     fun `treeDocumentIdToPath - akar volume dipetakan ke akar volume (issue #1904)`() {
         // Akar volume kini sah sebagai Extra folder bila fullAccess (#1886);
         // konversi tak lagi menolaknya — admission dinilai pemanggil.

@@ -49,7 +49,9 @@ object VolumePaths {
     fun volumeRootFromUuid(uuid: String?, isPrimary: Boolean): File? {
         if (isPrimary) return File("/storage/emulated/0")
         val id = uuid?.trim().orEmpty()
-        if (id.isEmpty() || id == "emulated" || id.contains('/')) return null
+        if (id.isEmpty() || id == "emulated" || id == "." || id == ".." ||
+            id.contains('/')
+        ) return null
         return File("/storage/$id")
     }
 
@@ -166,7 +168,9 @@ object VolumePaths {
         if (rest == path) return null
         // Satu segmen = tanpa '/' sama sekali (tanpa split: pemisah
         // string dikompilasi tiap panggil bila lewat split).
-        if (rest.isEmpty() || rest == "emulated" || rest.contains('/')) return null
+        if (rest.isEmpty() || rest == "emulated" || rest == "." ||
+            rest == ".." || rest.contains('/')
+        ) return null
         return rest
     }
 
@@ -186,6 +190,11 @@ object VolumePaths {
         if (colon <= 0) return null
         val volume = treeDocumentId.substring(0, colon)
         val relative = treeDocumentId.substring(colon + 1).trimEnd('/')
+        // Segmen .. tak diteruskan (issue #2380): fungsi konversi
+        // fail-closed sendiri, tak bergantung normalisasi pemanggil.
+        if (volume == "." || volume == ".." || volume.contains('/') ||
+            relative.split('/').any { it == ".." }
+        ) return null
         if (relative.isEmpty()) {
             // Akar volume (issue #1904): "primary:" / "6EC3-C749:".
             if (volume == "primary") return "/storage/emulated/0"
