@@ -61,6 +61,12 @@ class TlsCompatTest {
     }
 
     @Test
+    fun `factory floor tetap ada saat konteks gagal dibangun`() {
+        // Issue #2303.
+        assertTrue(tlsFloorFactory(null) is TlsFloorSocketFactory)
+    }
+
+    @Test
     fun `floor tls tanpa irisan jatuh ke default soket`() {
         // Perangkat tanpa 1.2/1.3 (semestinya tak ada di minSdk 23):
         // koneksi tetap jalan dengan default soket, bukan gagal total.

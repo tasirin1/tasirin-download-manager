@@ -66,12 +66,20 @@ object TlsCompat {
         ageMs in 0 until SSL_CONTEXT_MAX_AGE_MS
 
     fun apply(conn: HttpsURLConnection, context: Context) {
-        val ctx = sslContext(context) ?: return
-        // Floor TLS 1.2 (issue #1687): factory ctx apa adanya masih
+        // Floor TLS 1.2 (issue #1687): factory apa adanya masih
         // membiarkan perangkat lama menegosiasikan TLS 1.0/1.1 bila
         // server menawarkannya — bungkus agar tiap soket membatasi
-        // protokol enabled ke 1.2/1.3.
-        conn.sslSocketFactory = TlsFloorSocketFactory(ctx.socketFactory)
+        // protokol enabled ke 1.2/1.3. Build konteks gabungan yang
+        // gagal (issue #2303) jatuh ke factory sistem ber-floor,
+        // bukan factory platform polos tanpa lantai (downgrade
+        // senyap); anchor ekstra saja yang hilang, bukan floor-nya.
+        val ctx = sslContext(context)
+        if (ctx == null) {
+            android.util.Log.w(
+                "TlsCompat", "SSLContext build failed; system factory with TLS floor"
+            )
+        }
+        conn.sslSocketFactory = tlsFloorFactory(ctx?.socketFactory)
     }
 
     private fun sslContext(context: Context): SSLContext? {
@@ -155,6 +163,13 @@ internal fun floorTlsProtocols(requested: Array<String>, supported: Array<String
     val ok = requested.filter { it in supported }
     return if (ok.isEmpty()) supported else ok.toTypedArray()
 }
+
+/** Factory ber-floor dari [delegate], atau factory sistem bila
+ *  delegate null (build konteks gagal, issue #2303). */
+internal fun tlsFloorFactory(delegate: SSLSocketFactory?): SSLSocketFactory =
+    TlsFloorSocketFactory(
+        delegate ?: SSLSocketFactory.getDefault() as SSLSocketFactory
+    )
 
 /** SSLSocketFactory yang memaksa floor TLS 1.2 (issue #1687):
  *  setiap soket yang dibuat membatasi protokol enabled ke irisan
