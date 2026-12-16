@@ -18,19 +18,25 @@ if rg --version >/dev/null 2>&1; then ADA_RG=1; else ADA_RG=0; fi
 # apa pun dan gerbang hijau tanpa menilai satu berkas pun.
 if [ ! -d app/src/main/res/drawable ]; then
   echo "GAGAL: direktori app/src/main/res/drawable hilang — cek path vektor tak bisa berjalan"; gagal=1;
-elif [ "$ADA_RG" = 1 ] && rg --pcre2 -n '' app/src/main/res/drawable >/dev/null 2>&1; then
-  if rg -n --pcre2 '(?<![0-9])\.-?[0-9]' app/src/main/res/drawable 2>/dev/null | grep -q .; then
+else
+  # Status alat pindai dinilai eksplisit (issue #2400): dulu
+  # kegagalan rg/grep di tengah pindai ditelan 2>/dev/null dan
+  # keluaran kosong terbaca "bersih". Kini exit 0 = ada temuan,
+  # 1 = bersih, >=2 = alat gagal -> vonis bernama fail-closed.
+  status_pindai=0
+  if [ "$ADA_RG" = 1 ] && rg --pcre2 -n '' app/src/main/res/drawable >/dev/null 2>&1; then
+    hasil_pindai=$(rg -n --pcre2 '(?<![0-9])\.-?[0-9]' app/src/main/res/drawable 2>&1) || status_pindai=$?
+  elif printf '\n' | grep -P '' >/dev/null 2>&1; then
+    # Probe dukungan -P cukup dari stdin (issue #808).
+    hasil_pindai=$(grep -R -n -P '(?<![0-9])\.-?[0-9]' app/src/main/res/drawable 2>&1) || status_pindai=$?
+  else
+    hasil_pindai=$(grep -R -E -n '(^|[^0-9])\.-?[0-9]' app/src/main/res/drawable 2>&1) || status_pindai=$?
+  fi
+  if [ "$status_pindai" -ge 2 ]; then
+    echo "GAGAL: alat pindai path vektor gagal (exit $status_pindai): $hasil_pindai"; gagal=1;
+  elif [ "$status_pindai" -eq 0 ]; then
     echo "GAGAL: path vektor tanpa nol depan (pakai 0.9 bukan .9)"; gagal=1;
   fi
-elif printf '\n' | grep -P '' >/dev/null 2>&1; then
-  # Probe dukungan -P cukup dari stdin (issue #808): pola lama
-  # grep -R -P '' . memindai rekursif SELURUH pohon termasuk .git
-  # hanya untuk menguji fitur yang sama.
-  if grep -R -n -P '(?<![0-9])\.-?[0-9]' app/src/main/res/drawable 2>/dev/null | grep -q .; then
-    echo "GAGAL: path vektor tanpa nol depan (pakai 0.9 bukan .9)"; gagal=1;
-  fi
-elif grep -R -E -n '(^|[^0-9])\.-?[0-9]' app/src/main/res/drawable 2>/dev/null | grep -q .; then
-  echo "GAGAL: path vektor tanpa nol depan (pakai 0.9 bukan .9)"; gagal=1;
 fi
 # 2. Jangan commit binary/APK/zip/secret ke repo. Pindai berkas TERLACAK
 # (git ls-files), bukan index staged: versi lama (diff --cached) selalu
