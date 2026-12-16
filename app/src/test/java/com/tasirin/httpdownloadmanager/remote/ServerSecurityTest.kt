@@ -2955,7 +2955,7 @@ class ServerSecurityTest {
 
     @Test
     fun partialToken_hanyaLoopbackYangBolehMemakai() {
-        // Issue #1586: satu-satunya pemint token adalah GalleryActivity
+        // Issue #1586: token hanya untuk pemutar di perangkat ini
         // (URL 127.0.0.1 ke pemutar eksternal) — request dari LAN bukan
         // konsumen sah walau tokennya valid.
         assertTrue(ServerSecurity.isLoopbackAddress("127.0.0.1"))

@@ -71,3 +71,13 @@ isPublishStagingName
 referenceFsStamp
 newServerSessionSecret
 sizeFor
+GalleryActivity
+GalleryAdapter
+rescanGallery
+clearThumbCache
+partialPlayIntent
+mergedProgress
+activeDownloadProgress
+progressChanges
+bindInfoText
+updateProgressPercents

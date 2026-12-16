@@ -33,7 +33,6 @@ remote-web:
 
 gallery:
   - any:
-      - app/src/main/java/com/tasirin/httpdownloadmanager/GalleryActivity.kt
       - app/src/main/java/com/tasirin/httpdownloadmanager/util/MediaLibrary.kt
       - app/src/main/java/com/tasirin/httpdownloadmanager/util/BitmapUtil.kt
 

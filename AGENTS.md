@@ -75,7 +75,6 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 │       ├── App.kt                    # Application — inisialisasi engine download
 │       ├── MainActivity.kt           # UI utama: daftar download, dialog tambah URL, About
 │       ├── WebExtractActivity.kt     # Browser WebView ekstraksi video situs anti-bot (HentaiHaven)
-│       ├── GalleryActivity.kt        # Galeri video perangkat (video-only)
 │       ├── SettingsActivity.kt       # Pengaturan lengkap + self-update APK
 │       ├── LogActivity.kt            # Log server realtime + ekspor TXT
 │       ├── data/
@@ -562,7 +561,7 @@ dipakai CI bukan yang resmi — perbaiki sebelum rilis.
   keamanan jangan didupkan/dipindah keluar helper ini.
 - **Pembersihan storage otomatis** → `util/StorageCleanup.kt` (partial file,
   thumbnail lama, sisa upload).
-- **Galeri / thumbnail** → `MediaLibrary.kt` + `GalleryActivity.kt`.
+- **Galeri / thumbnail** → `MediaLibrary.kt`.
 - **Pengaturan baru** → `SettingsActivity.kt` + `StoragePrefs.kt`
   (simpan kunci baru di sana) + `remote.html` bila perlu ditampilkan remote.
 - **Self-update APK** → `Updater.kt` — **cek-saja** (format nama asset
@@ -617,7 +616,7 @@ jangan digabung dengan PR fitur lain.
     receiver boot — `BootReceiver` kini menjadwalkan `BootResumeJobService`
     (JobScheduler, API 21+) yang meneruskan ke `DownloadService`.
   - **Edge-to-edge dipaksakan**: `applyEdgeToEdge()` (insets system bars)
-    dipasang di `MainActivity`/`SettingsActivity`/`LogActivity`/`GalleryActivity`.
+    dipasang di `MainActivity`/`SettingsActivity`/`LogActivity`.
   - **Izin notifikasi & storage**: alur runtime request + special access tetap.
 - **Fase 2c — selesai**: `targetSdk 36`.
   - **Predictive back default**: aktif otomatis untuk targetSdk 36; app tidak

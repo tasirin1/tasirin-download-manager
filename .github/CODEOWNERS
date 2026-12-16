@@ -20,7 +20,6 @@ app/src/main/java/com/tasirin/httpdownloadmanager/remote/ @tasirin1
 # UI aplikasi (aktivitas, adapter, galeri, ekstraksi situs)
 app/src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt @tasirin1
 app/src/main/java/com/tasirin/httpdownloadmanager/WebExtractActivity.kt @tasirin1
-app/src/main/java/com/tasirin/httpdownloadmanager/GalleryActivity.kt @tasirin1
 app/src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt @tasirin1
 app/src/main/java/com/tasirin/httpdownloadmanager/LogActivity.kt @tasirin1
 app/src/main/java/com/tasirin/httpdownloadmanager/ui/ @tasirin1

@@ -485,22 +485,6 @@ class ServerThumbnailTest {
     }
 
     @Test
-    fun `galeri native tidak mengunci placeholder di cache memori`() {
-        // Issue #2069: placeholder yang masuk thumbCache galeri native
-        // di bawah kunci video akan tampil terus sampai eviksi/restart,
-        // padahal decode asli harus dicoba lagi begitu pool pulih —
-        // kedua titik cache.put di loadThumb wajib dijaga isPlaceholder.
-        val found = SourceLocator.findSource("src/main/java/com/tasirin/httpdownloadmanager/GalleryActivity.kt")
-        assertTrue("GalleryActivity.kt tidak ditemukan", found != null)
-        val src = found!!.readText()
-        assertTrue("loadThumb harus mendeteksi placeholder", src.contains("isThumbPlaceholderFile(thumb)"))
-        val guarded = src.split("if (!isPlaceholder) synchronized(cacheLock) { cache.put(").size - 1
-        assertEquals("kedua cache.put wajib dijaga isPlaceholder", 2, guarded)
-        val puts = src.split("cache.put(cacheKey,").size - 1
-        assertEquals("tak boleh ada cache.put di luar penjaga", 2, puts)
-    }
-
-    @Test
     fun `hapus thumbnail tua di bawah kunci, yang segar dipertahankan`() {
         // Issue #1649: cek umur + hapus harus atomik di dalam kunci
         // per-thumbnail (bukan cek di luar lalu hapus polos) — di sini

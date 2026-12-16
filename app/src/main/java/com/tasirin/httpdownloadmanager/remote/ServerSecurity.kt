@@ -1605,7 +1605,7 @@ object ServerSecurity {
 
     /** true bila IP adalah loopback perangkat ini (issue #1586): token
      *  stream_part hanya pernah diterbitkan untuk pemutar di perangkat
-     *  ini (GalleryActivity memakai URL 127.0.0.1), jadi request dari
+     *  ini (URL 127.0.0.1), jadi request dari
      *  LAN bukan konsumen sah — tolak sebelum cek token supaya token
      *  bocor tak bisa dipakai dari perangkat lain. Terima seluruh
      *  127/8 + ::1 (dua ejaan host address Java). Bentuk mapped IPv4

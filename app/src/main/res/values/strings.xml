@@ -233,8 +233,6 @@
     <string name="fatal_error_title">Error opening app</string>
     <string name="fatal_error_message">App failed to open — copy the message below:</string>
 
-    <string name="gallery">Gallery</string>
-
     <string name="open_folder">Folder</string>
     <string name="open_folder_unavailable">No app available to open the folder</string>
     <string name="settings_auto_sort">Auto-move to type subfolder (Video/Photos)</string>
@@ -242,10 +240,8 @@
     <string name="social_carousel_label">Select photo</string>
     <string name="social_quality_default">Auto (best)</string>
     <string name="social_carousel_all">All (%d)</string>
-    <string name="gallery_empty">No videos found yet.</string>
     <string name="gallery_folder_title">Select folders to scan</string>
     <string name="gallery_folder_hint">Video folders to scan (empty = all).</string>
-    <string name="gallery_open_error">No app found to open this file</string>
 
     <string name="speed_limit_per_label">Speed limit (per download)</string>
     <string name="priority_label">Priority</string>
@@ -341,8 +337,6 @@
     <string name="action_monitor_on">Watch for updates</string>
     <string name="action_monitor_off">Stop watching</string>
     <string name="status_monitor">watching</string>
-    <string name="gallery_partial_badge">not finished · streaming</string>
-    <string name="gallery_play_desc">Play video</string>
 
     <string name="settings_pin_enforced">Require PIN when server runs</string>
     <string name="settings_fs_full_access">Full access to main storage (file manager)</string>
@@ -375,7 +369,6 @@
     <string name="cleanup_empty">No junk files found</string>
     <string name="cleanup_wait_load">Downloads are still loading — please try again in a moment</string>
     <string name="cleanup_running">Cleaning…</string>
-    <string name="gallery_thumb_desc">Media preview</string>
     <string name="label_user_agent">User-Agent</string>
     <string name="hint_custom_user_agent">Or type custom User-Agent (max 512 chars)</string>
     <string name="apk_unknown_sources">Allow installs from this app in system settings, then tap the APK again.</string>

@@ -3283,7 +3283,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun servePartial(session: IHTTPSession): Response {
         val id = session.uri.removePrefix("/stream_part/")
         // Token hanya pernah diterbitkan untuk pemutar di perangkat ini
-        // (GalleryActivity memakai URL 127.0.0.1 — issue #1586): tolak
+        // (URL 127.0.0.1 — issue #1586): tolak
         // dari LAN SEBELUM cek token, supaya token yang bocor ke
         // histori/share tak bisa dipakai perangkat lain — dan penyerang
         // LAN tak mendapat oracle valid/tidaknya token.
