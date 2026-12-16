@@ -14,11 +14,38 @@
 #   GH_REPOSITORY   github.repository (owner/repo)
 #   GH_RUN_NUMBER   github.run_number
 #   VER_NAME/VER_CODE dari langkah "Siapkan nomor versi" (GITHUB_ENV)
+#   MAX_APK_BYTES   batas ukuran APK audit (env workflow build.yml)
+#   GITHUB_STEP_SUMMARY berkas ringkasan langkah (bawaan runner)
 #
 # set -eo pipefail menyamai shell bawaan langkah run: GitHub Actions
 # (bash --noprofile --norc -eo pipefail) yang selama ini menjalankan
 # skrip ini — semantik kegagalannya tidak berubah.
 set -eo pipefail
+
+# Validasi kontrak env SEBELUM mutasi apa pun (issue #2331):
+# MAX_APK_BYTES kosong dulu meledak di jq audit SESUDAH draft
+# dibuat (rollback menghapus draft+tag segar, pesan menuduh
+# aset); GITHUB_STEP_SUMMARY kosong membunuh skrip SESUDAH
+# rilis live. Semua env wajib dinilai di sini, bernama.
+for NAMA_ENV in GH_TOKEN GH_REPOSITORY VER_NAME VER_CODE MAX_APK_BYTES GITHUB_STEP_SUMMARY; do
+  eval "NILAI_ENV=\${$NAMA_ENV:-}"
+  if [ -z "$NILAI_ENV" ]; then
+    echo "::error::Env wajib $NAMA_ENV kosong - rilis dibatalkan sebelum mutasi apa pun (issue #2331)."
+    exit 1
+  fi
+done
+case "$MAX_APK_BYTES" in
+  *[!0-9]*)
+    echo "::error::MAX_APK_BYTES bukan angka murni: $MAX_APK_BYTES - rilis dibatalkan (issue #2331)."
+    exit 1
+    ;;
+esac
+case "$VER_CODE" in
+  *[!0-9]*)
+    echo "::error::VER_CODE bukan angka murni: $VER_CODE - rilis dibatalkan (issue #2331)."
+    exit 1
+    ;;
+esac
 
 VER="$VER_NAME"
 CODE="$VER_CODE"
