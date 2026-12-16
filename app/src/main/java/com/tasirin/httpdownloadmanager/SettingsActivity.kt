@@ -992,7 +992,12 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun cachedRemoteUrl(): String? =
-        if (App.httpServer.isAlive) {
+        // Umur cache wajib dinilai (issue #2384): TTL 10 dtk yang
+        // sama dengan refreshLanIpsAsync — cache basi jatuh ke
+        // enumerasi ulang di pemanggil, bukan disalin/dibuka apa adanya.
+        if (App.httpServer.isAlive &&
+            android.os.SystemClock.elapsedRealtime() - cachedLanIpsAt < 10_000
+        ) {
             cachedLanIps.firstOrNull()
                 ?.let { "http://$it:${App.httpServer.listeningPort}/" }
         } else null
