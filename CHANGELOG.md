@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(filesaver): klaim nama final publish/rename/organize dicatat (issue #2288)** -- publishFileIntoDir, rename, dan organize mencatat noteFinalClaim sesudah uniqueTargetFile dan melupakannya di semua jalan keluar, sejajar writePlainFileStaged.
 - **fix(filesaver): kelengketan partial memeriksa segmen (issue #2287)** -- resolvePartialDir menilai keberadaan .part gabungan dan .part.N segmen di kedua folder, sehingga progres segmen warisan tak yatim pindah folder.
 - **fix(filesaver): partialFile tak mengklaim .part asing (issue #2286)** -- Klaim staging eksternal hanya dicatat bila .part belum ada atau klaimnya sudah tercatat; .part asing senama yang sudah ada tak lagi jadi milik aplikasi hanya karena path dihitung.
 - **fix(remote): mode read-only tak menawarkan Rename/Move/Delete (issue #2285)** -- Sheet FS, sheet item, dan handler batch Move/Delete kini bergerbang serverReadOnly sejajar permukaan lain; prepare_remote --check hijau.

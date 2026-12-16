@@ -1626,6 +1626,11 @@ class FileSaver(context: Context) {
             }
         }
         val target = uniqueTargetFile(File(dir, fileName))
+        // Catat klaim nama final (issue #2288, pola #749): proses
+        // mati di tengah publish meninggalkan klaim 0 byte yang
+        // hanya bisa disapu sweepStaleFinalClaims berdasar catatan
+        // ini. Dilupakan di catch + sebelum return sukses.
+        StoragePrefs.noteFinalClaim(appContext, target.absolutePath)
         var completed = false
         // (issue #2198): true bila target di titik kegagalan bisa jadi
         // klaim asing — catch di bawah wajib TIDAK menghapusnya.
@@ -1792,8 +1797,10 @@ class FileSaver(context: Context) {
             // atau bukaan O_EXCL jalan terakhir gagal berarti nama itu
             // mungkin milik operasi lain.
             if (!completed && !targetCleanupUnsafe) runCatching { target.delete() }
+            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
             throw e
         }
+        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
         MediaLibrary.notifyMediaChanged(appContext, target.absolutePath)
         return PublishResult(filePath = target.absolutePath, fileName = target.name, parentCanon = trustedDir)
     }
@@ -2350,6 +2357,8 @@ class FileSaver(context: Context) {
                     // uniqueTargetFile: renameTo menimpa target yang ada tanpa
                     // peringatan — file item lain bisa hilang diam-diam.
                     val target = uniqueTargetFile(File(file.parentFile, clean))
+                    // Klaim nama final dicatat (issue #2288).
+                    StoragePrefs.noteFinalClaim(appContext, target.absolutePath)
                     // Pasca-cek induk (issue #2167, pola mkdir #2110):
                     // tangkapan kanonikal di uniqueTargetFile bisa sudah
                     // tertukar sebelum ditangkap (jendela antara validasi
@@ -2360,6 +2369,7 @@ class FileSaver(context: Context) {
                     if (renameParent == null || !dirStillCanonical(renameParent, trustedParentCanon)) {
                         App.logEvent("RENAME SKIPPED: parent directory changed for ${item.filePath}")
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
                         return null
                     }
                     // (issue #2007): sumber bisa ditukar symlink di antara
@@ -2379,11 +2389,13 @@ class FileSaver(context: Context) {
                             App.logEvent("RENAME SKIPPED: parent directory changed before sidecars for ${item.filePath}")
                         }
                         MediaLibrary.notifyMediaChanged(appContext, file.absolutePath, target.absolutePath)
+                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
                         PublishResult(filePath = target.absolutePath, fileName = target.name)
                     } else {
                         // Klaim kosong dari uniqueTargetFile tertinggal bila
                         // rename gagal (mis. beda volume): hapus bila masih kosong.
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
                         null
                     }
                 }
@@ -2954,6 +2966,8 @@ class FileSaver(context: Context) {
                     val subDirExisted = File(parent, sub).isDirectory
                     val subDir = preparedWriteDir(File(parent, sub)) ?: return result
                     val target = uniqueTargetFile(File(subDir, file.name))
+                    // Klaim nama final dicatat (issue #2288).
+                    StoragePrefs.noteFinalClaim(appContext, target.absolutePath)
                     // Pasca-cek induk sumber (issue #2200): I/O di atas
                     // memberi jendela milidetik tempat induk bisa ditukar
                     // — nilai terhadap tangkapan awal cabang, bukan
@@ -2966,6 +2980,7 @@ class FileSaver(context: Context) {
                                 subDir.list()?.isEmpty() == true
                             ) subDir.delete()
                         }
+                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
                         return result
                     }
                     // (issue #2200): sumber kini divalidasi di atas
@@ -3006,6 +3021,7 @@ class FileSaver(context: Context) {
                         val newParentCanon = runCatching {
                             target.parentFile?.canonicalFile?.absolutePath
                         }.getOrNull() ?: result.parentCanon
+                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
                         PublishResult(
                             filePath = target.absolutePath,
                             fileName = target.name,
@@ -3016,6 +3032,7 @@ class FileSaver(context: Context) {
                         // Klaim kosong uniqueTargetFile tertinggal bila rename
                         // gagal: hapus bila masih kosong seperti rename().
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
                         result
                     }
                 }
