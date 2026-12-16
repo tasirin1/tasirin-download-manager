@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **chore(kupas): hapus impor re/sys ganda (issue #2414)** -- Kemunculan kedua import re/sys di tengah berkas dihapus; impor di kepala berkas tetap satu-satunya.
 - **fix(kupas): alias global dinilai per urutan dan ruang lingkup (issue #2413)** -- Kandidat definisi subskrip/assign dinilai sasarannya pada posisi pemakaian: ikatan sesudah pemakaian tak berlaku mundur, ikatan ulang dalam fungsi tak membatalkan alias luar, alias koma/kurung dikenal, blok saudara tak bocor; 6 kasus self-test baru.
 - **fix(kupas): hitungan fmtDate hanya kode script (issue #2412)** -- Teks luar script diblanko 1:1, tag script dibaca sadar kutip, bentuk generator/class/destrukturisasi/majemuk/Reflect.set/kunci terhitung/getter/objek bersarang terhitung, FP parameter arrow dan other.fmtDate dihilangkan; 17 kasus self-test baru.
 - **fix(verifikasi): import backtick diperiksa, rujukan KDoc hidup (issue #2411)** -- Pola import menerima segmen dan alias backtick; rujukan [Nama]/@see di blok KDoc dihitung pemakaian sah sehingga tak divonis mati.

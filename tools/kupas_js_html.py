@@ -80,8 +80,6 @@ KATA_KUNCI_KONDISI_PERNYATAAN = frozenset((
     "catch", "for", "if", "switch", "while",
 ))
 
-import re
-import sys
 
 POLA_DEFINISI_FMTDATE = (
     r"function\s*\*?\s*fmtDate\b|\bclass\s+fmtDate\b"
