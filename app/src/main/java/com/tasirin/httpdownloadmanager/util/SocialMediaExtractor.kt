@@ -3602,6 +3602,11 @@ object SocialMediaExtractor {
                         val effectiveDomain = parsed.domain ?: currentHost
                         val key = parsed.name to effectiveDomain
                         if (parsed.delete) {
+                            if (!isExtractCookieDeleteAllowed(
+                                    currentHost, parsed.domain,
+                                    secureJarKeys.contains(key), currentScheme
+                                )
+                            ) return@forEach
                             cookieJar.remove(key)
                             secureJarKeys.remove(key)
                             hostOnlyJarKeys.remove(key)
@@ -4215,6 +4220,26 @@ object SocialMediaExtractor {
         return !secure || !targetScheme.equals("http", ignoreCase = true)
     }
 
+    /** Penghapusan cookie jar (Max-Age=0 / nilai kosong) wajib lolos
+     *  gerbang yang sama dengan penanaman (issue #2292): Domain harus
+     *  dapat diterima dari host pengirim, dan entri Secure tak boleh
+     *  dihapus hop http polos. Tanpa ini host redirect asing bisa
+     *  menghapus cookie sesi host lain. Murni. */
+    internal fun isExtractCookieDeleteAllowed(
+        currentHost: String,
+        parsedDomain: String?,
+        existingSecure: Boolean,
+        currentScheme: String
+    ): Boolean {
+        if (parsedDomain != null &&
+            !isDownloadCookieDomainAcceptable(currentHost, parsedDomain)
+        ) return false
+        if (existingSecure && currentScheme.equals("http", ignoreCase = true)) {
+            return false
+        }
+        return true
+    }
+
     /** Hasil parse satu baris `Set-Cookie` (issue #2239): nama + nilai
      *  + atribut `Domain`/`Path`/`Secure`/`Max-Age` yang selama ini
      *  diabaikan (parse lama hanya `substringBefore(';')`). `domain`
@@ -4458,6 +4483,11 @@ object SocialMediaExtractor {
                         val effectiveDomain = parsed.domain ?: currentHost
                         val key = parsed.name to effectiveDomain
                         if (parsed.delete) {
+                            if (!isExtractCookieDeleteAllowed(
+                                    currentHost, parsed.domain,
+                                    secureJarKeys.contains(key), currentScheme
+                                )
+                            ) return@forEach
                             cookieJar.remove(key)
                             secureJarKeys.remove(key)
                             hostOnlyJarKeys.remove(key)

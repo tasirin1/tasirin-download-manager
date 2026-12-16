@@ -788,6 +788,41 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `isExtractCookieDeleteAllowed - hapus lintas domain dan Secure dari http ditolak`() {
+        // Issue #2292.
+        assertFalse(
+            SocialMediaExtractor.isExtractCookieDeleteAllowed(
+                "evil.example", "example.com", false, "https"
+            )
+        )
+        assertTrue(
+            SocialMediaExtractor.isExtractCookieDeleteAllowed(
+                "www.example.com", "example.com", false, "https"
+            )
+        )
+        assertFalse(
+            SocialMediaExtractor.isExtractCookieDeleteAllowed(
+                "sub.example.com", "example.com", true, "http"
+            )
+        )
+        assertTrue(
+            SocialMediaExtractor.isExtractCookieDeleteAllowed(
+                "sub.example.com", "example.com", true, "https"
+            )
+        )
+        assertTrue(
+            SocialMediaExtractor.isExtractCookieDeleteAllowed(
+                "www.example.com", null, false, "http"
+            )
+        )
+        assertFalse(
+            SocialMediaExtractor.isExtractCookieDeleteAllowed(
+                "www.example.com", null, true, "http"
+            )
+        )
+    }
+
+    @Test
     fun `isExtractRedirectAllowed - hanya http dan bukan loopback`() {
         assertTrue(SocialMediaExtractor.isExtractRedirectAllowed("https://cdn.example.com/v.mp4"))
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("http://127.0.0.1:8080/api/snapshot"))
