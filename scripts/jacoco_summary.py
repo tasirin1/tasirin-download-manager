@@ -37,7 +37,12 @@ def main():
         print(f"::warning::Laporan JaCoCo tak terbaca: {exc}")
         return 0
     summary = []
-    all_counters = len(root.findall("counter"))
+    # Counter ber-namespace tetap counter (issue #2393): cocokkan
+    # nama lokal tag, bukan tag persis tanpa namespace.
+    counters = [el for el in root
+                if isinstance(el.tag, str)
+                and el.tag.rsplit("}", 1)[-1] == "counter"]
+    all_counters = len(counters)
     tracked_counters = 0
     for ctype in ("LINE", "BRANCH", "INSTRUCTION", "METHOD"):
         covered = missed = 0
@@ -45,14 +50,27 @@ def main():
         # menjumlahkan juga counter package/class/sourcefile sehingga
         # angka tercetak menghitung berlapis-lapis (mis. (36/40) untuk
         # cakupan sejati (9/10)); persen kebetulan mirip, hitungannya salah.
-        for counter in root.findall("counter"):
+        seen = 0
+        for counter in counters:
             if counter.get("type") == ctype:
+                seen += 1
                 tracked_counters += 1
+                # Counter duplikat sejenis tak dijumlahkan (issue
+                # #2393): laporan JaCoCo sah memuat satu counter per
+                # tipe di level report; duplikat = laporan rusak.
+                if seen > 1:
+                    print(f"::warning::Counter JaCoCo {ctype} duplikat; ringkasan dilewati")
+                    return 0
                 try:
-                    covered += int(counter.get("covered", 0))
-                    missed += int(counter.get("missed", 0))
+                    covered = int(counter.get("covered", 0))
+                    missed = int(counter.get("missed", 0))
                 except (TypeError, ValueError):
                     print(f"::warning::Counter JaCoCo {ctype} tak numerik; ringkasan dilewati")
+                    return 0
+                # Counter negatif mustahil (issue #2393): dulu
+                # mencetak persen >100% sebagai fakta.
+                if covered < 0 or missed < 0:
+                    print(f"::warning::Counter JaCoCo {ctype} negatif; ringkasan dilewati")
                     return 0
         if covered + missed:
             line = f"- {ctype}: {covered / (covered + missed):.1%} ({covered}/{covered + missed})"
