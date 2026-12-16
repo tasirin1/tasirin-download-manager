@@ -60,7 +60,8 @@ object MediaLibrary {
         val items: List<MediaEntry>,
         val total: Int,
         val ttlMs: Long,
-        val usedFallback: Boolean
+        val usedFallback: Boolean,
+        val hadError: Boolean = false
     )
     @Volatile
     private var scanCache: ScanCache? = null
@@ -470,7 +471,7 @@ object MediaLibrary {
         }
         // Teruskan flag fallback: scanCached memilih TTL dari flag ini dan
         // konsumen masa depan tak boleh mengira hasil fallback itu MediaStore.
-        return MediaScanResult(items, base.total, base.usedFallback)
+        return MediaScanResult(items, base.total, base.usedFallback, base.hadError)
     }
 
     /** Isi cache scan galeri di background (dipanggil server saat start) supaya
@@ -809,7 +810,10 @@ object MediaLibrary {
                         // #405: sebelumnya cache-hit mengembalikannya false
                         // walau data yang sama datang dari fallback, membuat
                         // kontrak hasil tak konsisten antar panggilan.
-                        return MediaScanResult(cached.items.take(limit), cached.total, cached.usedFallback)
+                        return MediaScanResult(
+                            cached.items.take(limit), cached.total,
+                            cached.usedFallback, cached.hadError
+                        )
                     }
                 }
                 if (!scanInProgress) {
@@ -843,13 +847,16 @@ object MediaLibrary {
                         scanCache = ScanCache(
                             now, result.items, result.total,
                             scanTtlMs(result.usedFallback, result.hadError),
-                            result.usedFallback
+                            result.usedFallback, result.hadError
                         )
                         scanCacheFolderKey = selectedFolders
                     }
                 }
             }
-            return MediaScanResult(result.items.take(limit), result.total, result.usedFallback)
+            return MediaScanResult(
+                result.items.take(limit), result.total,
+                result.usedFallback, result.hadError
+            )
         } finally {
             if (ownScan) {
                 scanLock.withLock {

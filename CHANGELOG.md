@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(gallery): flag hadError scan diteruskan ke pemanggil (issue #2379)** -- MediaScanResult dari scan, cache-hit, dan scan segar kini membawa hadError apa adanya; ScanCache menyimpannya.
 - **fix(permissions): pending full-access dibersihkan sesudah grant terbukti (issue #2378)** -- Pending dipertahankan selama izin All files access belum diberikan agar pemberian manual belakangan tetap mengaktifkan pref; pending basi API di bawah 30 dibersihkan tanpa mengaktifkan.
 - **fix(streams): karakter non-ASCII mentah tak dipotong di decode persen (issue #2377)** -- decodePercentEncoded meng-encode ulang karakter non-ASCII dengan charset label (sadar pasangan surrogate) alih-alih memotongnya ke byte rendah.
 - **fix(updater): cache basi dibersihkan saat rilis terbukti tanpa APK (issue #2376)** -- Bila daftar rilis dan endpoint latest sama-sama sukses dibaca tanpa APK valid, cache update 24 jam dibersihkan agar tak disajikan lagi saat jaringan gagal.
