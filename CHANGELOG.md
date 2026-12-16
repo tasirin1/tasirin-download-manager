@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(extract): probe 403 tak mengirim cookie ke URL http (issue #2370)** -- Cookie halaman YouTube hanya dipasang pada probe HEAD berskema https; URL hasil http polos tak lagi menerima cookie sesi plaintext.
 - **fix(extract): Max-Age negatif dan Expires lampau menghapus cookie (issue #2369)** -- Parser Set-Cookie ekstraktor kini menilai Max-Age <= 0 dan Expires yang sudah lewat sebagai penghapusan, dengan Max-Age mengalahkan Expires.
 - **fix(extract): host IP-like tak berbagi cookie lintas alamat (issue #2368)** -- IPv6 mapped dan host bersufiks numerik kini hanya cocok persis di cookieJarVisible dan gerbang Domain, menutup Domain numerik parsial yang diterima sebagai suffix.
 - **fix(filesaver): rename SAF unik dan relative m: dinormalkan (issue #2367)** -- Rename SAF memilih nama unik terhadap saudara kandung di dalam kunci nama; saveStream menormalkan relative m: (trim, trim slash, kosong jadi null) seperti publishToPath.

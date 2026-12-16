@@ -2529,6 +2529,12 @@ object SocialMediaExtractor {
         return kept
     }
 
+    /** Cookie halaman untuk probe 403 (issue #2370): hanya ke URL
+     *  https — URL hasil berskema http tak boleh menerima cookie sesi
+     *  plaintext. Murni agar bisa di-unit-test. */
+    internal fun probeCookiesForUrl(url: String, cookies: String): String =
+        if (url.startsWith("https://", ignoreCase = true)) cookies else ""
+
     private fun isUrlForbidden(url: String, cookies: String): Boolean {
         return runCatching {
             val conn = openTlsConn(url)
@@ -2542,7 +2548,10 @@ object SocialMediaExtractor {
                 conn.setRequestProperty("User-Agent",
                     YT_UA)
                 conn.setRequestProperty("Referer", "https://www.youtube.com/")
-                if (cookies.isNotEmpty()) conn.setRequestProperty("Cookie", cookies)
+                val probeCookies = probeCookiesForUrl(url, cookies)
+                if (probeCookies.isNotEmpty()) {
+                    conn.setRequestProperty("Cookie", probeCookies)
+                }
                 conn.responseCode == 403
             } finally { conn.disconnect() }
         }.getOrDefault(false)

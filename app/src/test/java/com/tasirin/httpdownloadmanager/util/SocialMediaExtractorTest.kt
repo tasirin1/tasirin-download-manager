@@ -1952,6 +1952,11 @@ class SocialMediaExtractorTest {
             "a=b; Expires=Fri, 01 Jan 2099 00:00:00 GMT")?.delete)
         assertEquals(false, SocialMediaExtractor.parseExtractSetCookie(
             "a=b; Max-Age=3600; Expires=Wed, 21 Oct 2015 07:28:00 GMT")?.delete)
+        // Probe 403 (#2370): cookie hanya ke https.
+        assertEquals("s=1", SocialMediaExtractor.probeCookiesForUrl(
+            "https://www.youtube.com/x", "s=1"))
+        assertEquals("", SocialMediaExtractor.probeCookiesForUrl(
+            "http://www.youtube.com/x", "s=1"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("tanpa-sama-dengan"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("=tanpa-nama"))
     }
