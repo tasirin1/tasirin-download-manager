@@ -1265,13 +1265,29 @@ def cek_aturan_repo(gagal, berubah):
             if not m:
                 break
             inti = inti[: m.start()]
-        if inti.endswith((".apk", ".aab", ".dex", ".jks", ".keystore",
-                          ".p12", ".pfx", ".zip")) or inti == "keystore":
-            # Daftar diselaraskan dengan cek-cepat (#332): versi lama
-            # tak mengenal .p12/.pfx/.zip dan basename keystore polos.
+        # Daftar diselaraskan dengan cek-cepat.sh (issue #2409):
+        # dulu .pem/.key/.kdbx/.der, id_rsa dkk., dan
+        # keystore.properties lolos fungsi ini sendiri walau
+        # komentar mengklaim selaras. Pengecualian sama persis:
+        # trust anchor publik res/raw/*.pem dan templat
+        # .env.example/.sample/.template persis (#2398).
+        terlarang = (
+            inti.endswith((".apk", ".aab", ".dex", ".jks", ".keystore",
+                           ".p12", ".pfx", ".zip", ".pem", ".key",
+                           ".kdbx", ".der"))
+            or inti in ("keystore", "keystore.properties",
+                        "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
+            or (inti.endswith(".b64") and "keystore" in inti)
+        )
+        if rendah.startswith("app/src/main/res/raw/") and \
+                "/" not in rendah[len("app/src/main/res/raw/"):] and \
+                nama.endswith(".pem"):
+            terlarang = False
+        if terlarang:
             gagal.append("Berkas terlarang masuk repo: " + path)
-        elif nama.startswith(".env") or ".env." in nama or \
-                nama.endswith(".env"):
+        elif (nama.startswith(".env") or ".env." in nama or
+                nama.endswith(".env")) and nama not in (
+                ".env.example", ".env.sample", ".env.template"):
             # Semua varian env sama berbahayanya (#291 + #332):
             # .env, .env.*, .envrc, *.env, dan config.env.local —
             # dulu config.env.* lolos karena tak diawali '.env.' dan
