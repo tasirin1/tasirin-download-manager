@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(remote): mode read-only tak menawarkan Rename/Move/Delete (issue #2285)** -- Sheet FS, sheet item, dan handler batch Move/Delete kini bergerbang serverReadOnly sejajar permukaan lain; prepare_remote --check hijau.
 - **fix(zip): verifikasi kanonikal induk sebelum buka berkas (issue #2284)** -- zipFile dan zipTokens menilai ulang induk terhadap kanonikal terdinilai (dirStillCanonical) sebelum openInput, menutup parent-swap keluar root.
 - **fix(engine): fallback Range hormati jeda/hapus item (issue #2283)** -- Sesudah refresh URL dan sebelum partial dihapus, state segar dinilai ulang; item dijeda/dihapus membatalkan retry/fallback tanpa menghapus partial.
 - **fix(engine): launchItem menilai ulang state segar (issue #2282)** -- launchItem menolak snapshot non-PENDING dan transisi DOWNLOADING bersyarat di dalam kunci updateItem, sehingga pause/cancel sebelum job jalan tak ditimpa.
