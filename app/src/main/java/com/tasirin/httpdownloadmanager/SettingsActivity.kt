@@ -2266,9 +2266,16 @@ class SettingsActivity : AppCompatActivity() {
         // TANPA merebut fokus — requestFocus hanya untuk pilihan
         // Custom yang benar-benar diketuk pengguna.
         var uaInitialCallbackPending = true
+        // #2342: posisi terpilih dilacak sendiri, bukan dibaca dari
+        // spinnerUA.selectedItemPosition: sebelum layout pertama
+        // setSelection baru mencatat posisi berikutnya sehingga
+        // selectedItemPosition masih INVALID_POSITION (-1) dan
+        // watcher pemulihan UA tak pernah menyala.
+        var uaCustomSelected = savedIdx == uaPresets.size - 1
         spinnerUA.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val value = uaPresets[position].second
+                uaCustomSelected = position == uaPresets.size - 1
                 val isInitial = uaInitialCallbackPending
                 uaInitialCallbackPending = false
                 // Tanpa formEdited (issue #1654): spinner langsung
@@ -2299,7 +2306,7 @@ class SettingsActivity : AppCompatActivity() {
         // Pola debounce yang sama seperti pencarian Log (issue #803),
         // jeda 450 ms sejajar debounce probe MainActivity.
         val applyCustomUA = Runnable {
-            if (spinnerUA.selectedItemPosition == uaPresets.size - 1) {
+            if (uaCustomSelected) {
                 val newUA = customUAInput.text?.toString().orEmpty()
                 // Penjaga nilai-sama sekelas #1100 (issue #1117):
                 // ketik lalu hapus kembali ke nilai asal tidak perlu
@@ -2322,7 +2329,7 @@ class SettingsActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                if (spinnerUA.selectedItemPosition == uaPresets.size - 1) {
+                if (uaCustomSelected) {
                     // #2242: ketikan kustom kini kotor (belum di prefs)
                     // sampai debounce di atas menulisnya.
                     customUaEdited = true
@@ -2344,6 +2351,12 @@ class SettingsActivity : AppCompatActivity() {
         ) {
             customUAInput.setText(restoredCustomUaText)
             customUAInput.setSelection(customUAInput.text.length)
+            // #2342: pasang bendera + debounce eksplisit, jangan
+            // mengandalkan watcher (posisi spinner belum tentu
+            // terbaca sebelum layout pertama).
+            customUaEdited = true
+            customUAInput.removeCallbacks(applyCustomUA)
+            customUAInput.postDelayed(applyCustomUA, 450L)
         }
         restoredCustomUaEdited = false
         restoredCustomUaText = null

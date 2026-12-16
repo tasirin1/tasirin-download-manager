@@ -146,6 +146,13 @@ class DirtyFormRestoreTest {
         // memadamkannya lagi (teks kini sama dengan prefs).
         assertTrue(body.contains("customUaEdited = true"))
         assertTrue(body.contains("customUaEdited = false"))
+        // #2342: posisi Custom dilacak variabel sendiri (spinner
+        // belum layout -> selectedItemPosition -1) dan pemulihan
+        // memasang debounce eksplisit sesudah setText.
+        assertTrue(body.contains("var uaCustomSelected = savedIdx == uaPresets.size - 1"))
+        assertTrue(!body.contains("spinnerUA.selectedItemPosition"))
+        val restoreIdx = body.indexOf("customUAInput.setText(restoredCustomUaText)")
+        assertTrue(body.indexOf("customUAInput.postDelayed(applyCustomUA, 450L)", restoreIdx) > restoreIdx)
     }
 
     @Test
