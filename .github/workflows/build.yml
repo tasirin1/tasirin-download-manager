@@ -391,9 +391,18 @@ jobs:
           # Kegagalan dispatch hanya peringatan — gerbang di bawah tetap
           # menggagalkan rilis sesudah batas bila check tak kunjung
           # muncul, jadi kegagalan API tak pernah meloloskan rilis.
+          # Dispatch menunjuk SHA yang dinilai, bukan nama ref
+          # (issue #2416): ref_name bisa bergerak (push LICENSE-
+          # only tak membatalkan run ini) sehingga pendamping
+          # menilai SHA main terbaru dan check untuk $SHA tak
+          # pernah lahir. API dispatch hanya menerima nama
+          # branch/tag, jadi buat tag sementara yang menunjuk
+          # persis $SHA, dispatch lewat tag itu, lalu hapus
+          # tag-nya (run yang sudah tercipta tetap terpin).
+          TAG_PENDAMPING="dispatch-pendamping-$SHA"
           picu() {
-            if gh api -X POST "repos/$REPO/actions/workflows/$1/dispatches" -f ref="${{ github.ref_name }}" >/dev/null 2>&1; then
-              echo "Workflow pendamping $1 dipicu untuk ${{ github.ref_name }}."
+            if gh api -X POST "repos/$REPO/actions/workflows/$1/dispatches" -f ref="$TAG_PENDAMPING" >/dev/null 2>&1; then
+              echo "Workflow pendamping $1 dipicu untuk $SHA (tag $TAG_PENDAMPING)."
             else
               echo "::warning::Gagal memicu workflow pendamping $1 - gerbang tetap menunggu check-nya sampai batas."
             fi
@@ -408,11 +417,15 @@ jobs:
             # suite-nya milik workflow run untuk SHA ini di branch
             # main yang diterima; daftar suite diambil ulang tiap
             # putaran polling karena run bisa lahir belakangan.
-            if ! RUNS_MENTAH=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&branch=main&per_page=100"); then
+            if ! RUNS_MENTAH=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100"); then
               echo "::error::Gagal membaca daftar workflow run main untuk $SHA - rilis dibatalkan."
               exit 1
             fi
-            SUITE_MAIN=$(echo "$RUNS_MENTAH" | jq -c '[.workflow_runs[].check_suite_id] | map(select(. != null)) | unique')
+            # Suite era main (push/dispatch di main) + suite
+            # pendamping yang didispatch lewat tag sementara
+            # (issue #2416, head_branch-nya nama tag): event PR
+            # tetap tersaring keluar (#1844).
+            SUITE_MAIN=$(echo "$RUNS_MENTAH" | jq -c '[.workflow_runs[] | select(.event != "pull_request" and .event != "pull_request_target") | select(.head_branch == "main" or .event == "workflow_dispatch") | .check_suite_id] | map(select(. != null)) | unique')
             # Ambil SEMUA halaman check-runs (issue #1801): satu
             # panggilan per_page=100 bisa melewatkan check yang dicari
             # bila SHA ini punya >100 check-run, dan saringan nama
@@ -463,9 +476,17 @@ jobs:
             # (dedupe #1827 tetap menangani duplikat bila ada).
             if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "$DIPICU_PENDAMPING" = "0" ]; then
               DIPICU_PENDAMPING=1
+              # Tag sementara menunjuk $SHA (issue #2416); sudah
+              # ada (re-run) bukan kegagalan. Dibuat token ini
+              # sehingga tak memicu workflow push apa pun.
+              gh api -X POST "repos/$REPO/git/refs" \
+                -f ref="refs/tags/$TAG_PENDAMPING" -f sha="$SHA" \
+                >/dev/null 2>&1 || true
               if [ "$ADA_ANALYZE" = "0" ] || [ "$ADA_JS" = "0" ]; then picu codeql.yml; fi
               if [ "$ADA_SCAN" = "0" ]; then picu gitleaks.yml; fi
               if [ "$ADA_VERIFY" = "0" ]; then picu verify.yml; fi
+              gh api -X DELETE "repos/$REPO/git/refs/tags/$TAG_PENDAMPING" \
+                >/dev/null 2>&1 || true
             fi
             if [ "$ADA_ANALYZE" = "0" ] || [ "$ADA_JS" = "0" ] || [ "$ADA_SCAN" = "0" ] || [ "$ADA_VERIFY" = "0" ] || [ "$BELUM" != "0" ]; then
               if [ "$(date +%s)" -ge "$BATAS" ]; then
