@@ -294,101 +294,99 @@ def check_structure() -> str | None:
     return None
 
 
+def _rujukan_issue(line: str) -> set:
+    """Nomor issue yang dirujuk satu baris changelog (issue #2325).
+
+    Bentuk yang dinilai: #N, #N<huruf> (mis. #1a — token hex
+    sepanjang warna CSS 3/4/6/8 tetap dikecualikan agar #55F57C
+    tak tertuduh), dan tautan penuh .../issues/N atau .../pull/N.
+    Nomor dinormalkan ke int agar #01 dan #1 rujukan yang sama.
+    Token angka murni 6/8 digit tetap disaring sebagai warna hex
+    numerik (issue #1833, diterima sadar)."""
+    refs = set()
+    for token in re.findall(r"#([0-9A-Fa-f]+)(?![0-9A-Za-z])", line):
+        cocok = re.match(r"\d+", token)
+        if not cocok:
+            continue
+        digits = cocok.group(0)
+        if token.isdigit():
+            if len(token) not in (6, 8):
+                refs.add(int(token))
+        elif len(token) not in (3, 4, 6, 8):
+            refs.add(int(digits))
+    for nomor in re.findall(r"/(?:issues|pull)/(\d+)(?![0-9A-Za-z])", line):
+        refs.add(int(nomor))
+    return refs
+
+
 def check_unreleased_bullets(lines) -> str | None:
-    """Satu bullet [Unreleased] = satu entri (issue #1531): Maraton
-    18 menghasilkan SATU baris bullet 10.172 karakter berisi 16
-    rujukan issue karena tiap commit MENGGANTI baris bullet pertama
-    yang sama alih-alih menambah baris baru — gerbang lama (hanya
-    menilai berkas berubah) tak menangkapnya. Ambang di sini BUKAN
-    ">1 rujukan": riwayat berkas ini memuat bullet sah yang merujuk
-    silang 1-2 issue terkait (maks teramati 2), jadi yang digagalkan
-    adalah bullet dengan LEBIH DARI 3 rujukan issue BERBEDA —
-    tanda entri menyatu yang tumbuh satu rujukan per commit. Hanya
-    seksi [Unreleased] yang dinilai; riwayat rilis lama di luar
-    cakupan. SEMUA rujukan #N BERBEDA di seluruh teks bullet
-    dihitung (issue #1815), konektor dan posisi apa pun — gaya
-    hitung lama (#1747/#1775: hanya "(issue #N)", daftar murni di
-    dalam kurung, dan deret telanjang di ekor) menyisakan celah
-    yang terbukti: penumpuk cukup menyambung rujukannya dengan
-    kata "dan" — di dalam kurung maupun di ekor — agar tak satu
-    pun gaya lama cocok dan bullet menyatu lolos. Konsekuensi
-    yang diterima sadar: rujukan naratif di bullet BARU kini ikut
-    mengonsumsi ambang 3, jadi bullet baru wajib hemat menyebut
-    nomor issue (riwayat rilis lama tak dinilai ulang — entri
-    #1476/#1483 dan sejenisnya berada di seksi versi). Lookahead
-    (?![0-9A-Fa-f]) tetap menjaga hex warna (#55F57C00 dsb.,
-    lazim di bullet UI) tak ikut terhitung: deret angka yang
-    disambung huruf hex adalah token warna, bukan rujukan.
-    Warna hex numerik murni (issue #1833): lookahead di atas buta
-    pada warna yang seluruh digitnya angka (#111111, #212121 —
-    abu-abu material yang nyata dipakai bullet UI repo ini),
-    karena tak ada huruf hex yang menyambung deretnya. Token
-    berdigit 6 atau 8 kini disaring keluar: itu panjang RRGGBB /
-    AARRGGBB, sedangkan nomor issue repo ini jauh di bawah enam
-    digit — token sepanjang itu di prosa bullet adalah warna,
-    bukan rujukan. Penilaian per BLOK bullet (issue #1834):
-    rujukan pada baris lanjutan bullet dihitung ke bullet
-    pemiliknya, bukan hanya baris pertamanya."""
+    """Satu bullet [Unreleased] = satu entri (issue #1531): bullet
+    dengan LEBIH DARI 3 rujukan issue BERBEDA digagalkan sebagai
+    entri menyatu. Hanya seksi [Unreleased] yang dinilai.
+
+    Cakupan diperluas issue #2325: judul seksi bersufiks
+    (## [Unreleased] - gabungan) tetap dikenali; entri paragraf,
+    bullet * / + / bersarang, lanjutan sesudah baris kosong, dan
+    rujukan di judul ### ikut dinilai — sebelumnya semua bentuk
+    itu lolos karena penghitung hanya kenal bullet "- " kolom 0
+    dalam seksi berjudul persis. Baris kosong TIDAK lagi mengakhiri
+    blok: lanjutan entri sesudahnya tetap milik entri yang sama
+    sampai bullet tingkat-atas/heading berikutnya. Warna hex
+    (#55F57C, #111111) tetap bukan rujukan."""
     in_unreleased = False
-    # Blok bullet yang sedang terkumpul (issue #1834): rujukan di
-    # baris LANJUTAN bullet ikut dihitung ke bullet pemiliknya —
-    # penilaian per baris pertama saja membuat baris lanjutan
-    # tempat persembunyian rujukan tambahan yang lolos ambang.
-    # Blok berakhir di bullet berikutnya, heading berikutnya,
-    # baris kosong, atau akhir seksi; vonis menyebut baris MULAI
-    # bullet.
     block_refs: set = set()
     block_start = 0
 
     def vonis_blok():
         if len(block_refs) > 3:
-            return ("bullet [Unreleased] baris " + str(block_start) +
+            return ("entri [Unreleased] baris " + str(block_start) +
                     " memuat " + str(len(block_refs)) + " rujukan issue "
                     "berbeda (" +
-                    ", ".join("#" + r for r in
-                              sorted(block_refs, key=int)) +
+                    ", ".join("#" + str(r) for r in sorted(block_refs)) +
                     ") — satu bullet wajib satu entri; entri "
                     "menyatu terdeteksi (issue #1531)")
         return None
 
     for lineno, line in enumerate(lines, 1):
-        if line.startswith("## "):
+        if re.match(r"##\s", line):
             gagal = vonis_blok()
             if gagal:
                 return gagal
             block_refs, block_start = set(), 0
-            in_unreleased = line.strip() == "## [Unreleased]"
+            in_unreleased = bool(re.match(
+                r"##\s+\[?Unreleased\]?(?:\s|[-–—:]|$)", line.strip()))
+            if in_unreleased:
+                # Rujukan di judul seksi sendiri ikut dinilai.
+                refs = _rujukan_issue(line)
+                if refs:
+                    block_refs, block_start = refs, lineno
             continue
         if not in_unreleased:
             continue
-        if line.startswith("- "):
+        if re.match(r"#{3,}\s", line):
+            # Judul sub-seksi: blok sendiri, tak membebani entri
+            # sebelumnya dan tak jadi tempat persembunyian.
             gagal = vonis_blok()
             if gagal:
                 return gagal
-            block_refs, block_start = set(), lineno
-            block_refs |= {
-                r for r in re.findall(r"#(\d+)(?![0-9A-Fa-f])", line)
-                if len(r) not in (6, 8)
-            }
-        elif not line.strip():
+            block_refs, block_start = _rujukan_issue(line), lineno
+            continue
+        if re.match(r"[-*+]\s", line):
+            # Bullet tingkat-atas mengakhiri entri sebelumnya.
             gagal = vonis_blok()
             if gagal:
                 return gagal
-            block_refs, block_start = set(), 0
+            block_refs, block_start = _rujukan_issue(line), lineno
             continue
-        elif not block_start:
+        if not line.strip():
+            # Baris kosong tak mengakhiri blok (issue #2325).
             continue
-        # Semua rujukan berbeda di seluruh bullet (issue #1815);
-        # tak ada lagi pembuangan grup kurung atau syarat posisi.
-        # Token 6/8 digit disaring: warna hex numerik murni
-        # (#111111/#212121), bukan rujukan issue (issue #1833).
-        block_refs |= {
-            r for r in re.findall(r"#(\d+)(?![0-9A-Fa-f])", line)
-            if len(r) not in (6, 8)
-        }
+        # Bullet bersarang, lanjutan, dan entri paragraf: semua
+        # milik blok berjalan; paragraf pertama membuka blok.
+        if not block_start:
+            block_start = lineno
+        block_refs |= _rujukan_issue(line)
     return vonis_blok()
-
-
 def head_commit_files():
     # Berkas yang diubah commit HEAD terhadap induk pertamanya
     # (issue #1991): satu-satunya diff yang bisa dinilai mode
