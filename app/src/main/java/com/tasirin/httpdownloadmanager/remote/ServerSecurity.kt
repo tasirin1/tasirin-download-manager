@@ -38,6 +38,57 @@ object ServerSecurity {
         return true
     }
 
+    /** Validasi header Host anti DNS-rebinding (issue #2266): domain
+     *  penyerang yang resolve ke IP ponsel membuat browser korban
+     *  menganggap request same-origin, menembus seluruh pertahanan
+     *  CSRF (header XHR bisa dipasang, respons bisa dibaca) — apalagi
+     *  bila PIN mati. Host yang sah untuk server LAN ini hanya IP
+     *  literal, localhost, nama satu label, atau nama lokal
+     *  (.local/.lan/.home/.internal/.home.arpa); domain publik
+     *  bertitik lain ditolak. Murni, bisa diuji. */
+    fun isHostHeaderAllowed(hostHeader: String?): Boolean {
+        val h = hostHeader?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        if (h.isEmpty() || h.any { it.isWhitespace() || it in "/@\\" }) return false
+        if (h.startsWith("[")) {
+            val end = h.indexOf(']')
+            if (end < 0) return false
+            val inner = h.substring(1, end)
+            val rest = h.substring(end + 1)
+            if (rest.isNotEmpty()) {
+                if (!rest.startsWith(":")) return false
+                val port = rest.substring(1).toIntOrNull() ?: return false
+                if (port !in 1..65535) return false
+            }
+            return ':' in inner && inner.all { it in "0123456789abcdef:." }
+        }
+        var name = h
+        if (':' in h) {
+            name = h.substringBeforeLast(':')
+            val port = h.substringAfterLast(':').toIntOrNull() ?: return false
+            if (port !in 1..65535 || ':' in name) return false
+        }
+        if (name.endsWith(".")) name = name.dropLast(1)
+        if (name.isEmpty()) return false
+        val parts = name.split('.')
+        if (parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.all { it.isDigit() } }) {
+            return parts.all { p ->
+                val v = p.toIntOrNull()
+                v != null && v in 0..255 && v.toString() == p
+            }
+        }
+        if (parts.any { p ->
+                p.isEmpty() || p.startsWith("-") || p.endsWith("-") ||
+                    !p.all { it.isLetterOrDigit() || it == '-' }
+            }
+        ) return false
+        if (parts.size == 1) return true
+        return when (parts.last()) {
+            "local", "lan", "home", "internal" -> true
+            "arpa" -> parts[parts.size - 2] == "home"
+            else -> false
+        }
+    }
+
     /** GET yang wajib membawa header XHR: pembuat ZIP (efek samping disk) dan
      *  penerbit token unduh ZIP (tanpanya CSRF bisa mencetak token — walau
      *  token tak bisa dibaca lintas-origin tanpa CORS, tolak sejak awal). */

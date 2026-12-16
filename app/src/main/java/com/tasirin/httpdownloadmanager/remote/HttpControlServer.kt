@@ -349,6 +349,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             return restarting
         }
         val startedAt = System.currentTimeMillis()
+        // Anti DNS-rebinding (issue #2266): Host domain publik ditolak
+        // sebelum dispatch apa pun, termasuk login/share.
+        if (!ServerSecurity.isHostHeaderAllowed(session.headers["host"])) {
+            val denied = newFixedLengthResponse(
+                Response.Status.FORBIDDEN,
+                "text/plain; charset=utf-8",
+                "Forbidden"
+            )
+            secureHeaders(denied)
+            appendRequestLog(session, denied, System.currentTimeMillis() - startedAt)
+            return denied.closeConnection()
+        }
         if (!ServerSecurity.isStateChangeAllowed(
                 session.method.name, session.uri, session.headers["x-requested-with"]
             ) && !peekZipDlTokenFor(session)

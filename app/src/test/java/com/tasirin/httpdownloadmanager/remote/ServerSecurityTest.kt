@@ -2254,6 +2254,22 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isHostHeaderAllowed_antiDnsRebinding() {
+        // Nilai harapan dibuktikan port Python 1:1 (issue #2266).
+        for (h in listOf(
+            "192.168.1.5:8080", "127.0.0.1", "[::1]:8080", "localhost:8080",
+            "tasirin.local", "phone.lan:8080", "myphone", "x.home.arpa",
+            "[::ffff:192.168.1.1]:8080"
+        )) assertTrue(h, ServerSecurity.isHostHeaderAllowed(h))
+        for (h in listOf(
+            "evil.example.com", "evil.com:8080", "192.168.1.999", "010.0.0.1",
+            "", "evil.local.evil.com", "a b", "user@192.168.1.1",
+            "192.168.1.1:99999", "x.arpa"
+        )) assertFalse(h, ServerSecurity.isHostHeaderAllowed(h))
+        assertFalse(ServerSecurity.isHostHeaderAllowed(null))
+    }
+
+    @Test
     fun fastVarian_setaraKlasik_rootCanonicalSekali() {
         val r = root()
         val dalam = File(r, "sub/file.txt").absolutePath
