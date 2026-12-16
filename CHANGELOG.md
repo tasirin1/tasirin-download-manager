@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(kupas): hitungan fmtDate hanya kode script (issue #2412)** -- Teks luar script diblanko 1:1, tag script dibaca sadar kutip, bentuk generator/class/destrukturisasi/majemuk/Reflect.set/kunci terhitung/getter/objek bersarang terhitung, FP parameter arrow dan other.fmtDate dihilangkan; 17 kasus self-test baru.
 - **fix(verifikasi): import backtick diperiksa, rujukan KDoc hidup (issue #2411)** -- Pola import menerima segmen dan alias backtick; rujukan [Nama]/@see di blok KDoc dihitung pemakaian sah sehingga tak divonis mati.
 - **fix(verifikasi): kupas_kotlin sadar template string (issue #2410)** -- Pengupas kurung melacak string bersarang dalam ekspresi template, raw string, komentar bersarang, dan literal char; kurung dalam string template tak lagi memvonis palsu.
 - **fix(verifikasi): daftar terlarang selaras cek-cepat (issue #2409)** -- cek_aturan_repo kini menangkap .pem/.key/.kdbx/.der, id_rsa dkk., keystore.properties dan keystore .b64 seperti cek-cepat, dengan pengecualian raw/*.pem dan templat env yang sama.

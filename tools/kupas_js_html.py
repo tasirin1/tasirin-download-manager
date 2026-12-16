@@ -13,10 +13,9 @@ aslinya tetap satu.
 
 Pengupas ini SADAR KONTEKS, bukan regex atas teks mentah:
 
-- Di luar <script>, teks HTML disalin apa adanya — apostrof di teks
-  bebas/CSS (`content: ''`, `don't`) BUKAN pembuka string JS; pengupas
-  yang buta konteks akan menelan kode sesudahnya sampai kutip
-  berikutnya dan melewatkan definisi asli.
+- Di luar <script>, teks HTML diblanko (issue #2412) — apostrof
+  di teks bebas/CSS (`content: ''`, `don't`) BUKAN pembuka string
+  JS, dan sebutan definisi di teks dokumentasi bukan definisi.
 - Komentar HTML `<!-- ... -->` dikupas di mana pun ia muncul.
 - Di dalam <script>, dikupas komentar baris `//`, komentar blok
   `/* ... */` (TIDAK bersarang — semantik JS, bukan Kotlin),
@@ -85,8 +84,21 @@ import re
 import sys
 
 POLA_DEFINISI_FMTDATE = (
-    r"function\s+fmtDate\b|fmtDate\s*=\s*function"
-    r"|(?:const|let|var)\s+fmtDate\s*=|fmtDate\s*=[^=]"
+    r"function\s*\*?\s*fmtDate\b|\bclass\s+fmtDate\b"
+    r"|(?:window|globalThis|self|this)\.fmtDate\s*=(?![=>])"
+    r"|(?<![\w$.])fmtDate\s*=\s*function"
+    r"|(?:const|let|var)\s+fmtDate\s*=(?![=>])"
+    r"|(?<![\w$.])fmtDate\s*=(?![=>])"
+    # Penugasan majemuk menimpa global yang sama (issue #2412);
+    # `fmtDate =>` parameter arrow BUKAN definisi (penjaga (?![=>])
+    # di atas), `other.fmtDate =` bukan global (lookbehind titik).
+    r"|(?<![\w$.])fmtDate\s*(?:\+=|-=|\*=|/=|%=|\|\|=|&&=|\?\?=|\*\*=)"
+    # Destrukturisasi (issue #2412): {fmtDate}, {x: fmtDate},
+    # [fmtDate] — deklarasi maupun penugasan telanjang.
+    r"|(?:const|let|var)\s*\{[^{}]*?(?:\bfmtDate\s*[,}=]|\b\w+\s*:\s*fmtDate\s*[,}=])"
+    r"|\(\s*\{[^{}]*?(?:\bfmtDate\s*[,}=]|\b\w+\s*:\s*fmtDate\s*[,}=])"
+    r"|(?:const|let|var)\s*\[[^\]]*\bfmtDate\b[^\]]*\]\s*="
+    r"|(?<![\w$.])\[\s*fmtDate\s*\]\s*=(?!=)"
 )
 
 # Definisi lewat subskrip kurung / defineProperty (issue #2153):
@@ -122,7 +134,9 @@ _TARGET_GLOBAL_FMTDATE = r"(?:window|globalThis|self|this)"
 # objek bersarang sebelum `fmtDate` (`{other: {x: 1}, fmtDate: ...}`)
 # tak terbaca karena `[^}\n]` tak melintasi `}` — backstop CodeQL.
 _KUNCI_FMTDATE_OBJEK = (
-    r"\{(?:[^\}\n]*?,\s*)?['\"`]?fmtDate['\"`]?\s*(?::|,|\})"
+    r"\{(?:(?:[^{}\n]|\{[^{}]*\})*?,\s*)?"
+    r"(?:['\"`]?fmtDate['\"`]?|\[\s*['\"`]fmtDate['\"`]\s*\]"
+    r"|get\s+fmtDate)\s*(?::|,|\}|\()"
 )
 def _pola_fmtdate_subskrip(target: str) -> "re.Pattern":
     """Pola subskrip/defineProperty/assign fmtDate atas [target]
@@ -135,6 +149,8 @@ def _pola_fmtdate_subskrip(target: str) -> "re.Pattern":
         + _KUNCI_FMTDATE_OBJEK
         + r"|Object\.defineProperties\s*\(\s*" + target + r"\s*,\s*"
         + _KUNCI_FMTDATE_OBJEK
+        + r"|Reflect\.set\s*\(\s*" + target
+        + r"\s*,\s*['\"`]fmtDate['\"`]\s*,"
     )
 
 
@@ -562,31 +578,36 @@ def _kupas_js(teks, i, n, keluar, tutup=None):
 
 
 def kupas_js_html(teks):
-    """Kupas string/komentar dari dokumen HTML+JS; jaga nomor baris."""
+    """Kupas string/komentar dari dokumen HTML+JS; jaga nomor baris.
+
+    Teks di LUAR <script> diblanko (issue #2412): dulu disalin
+    apa adanya sehingga sebutan definisi di teks dokumentasi /
+    isi <style> ikut terhitung — doc-text saja memberi hitungan
+    1 (fail-open) dan doc-text + definisi nyata memberi 2.
+    Panjang + newline dipertahankan (posisi 1:1). Tag pembuka
+    script dibaca sadar kutip: `>` di dalam nilai atribut
+    (data-x="a>b") tak mengakhiri tag.
+    """
     keluar = []
     i, n = 0, len(teks)
     while i < n:
         if (teks[i:i + 7].lower() == "<script"
                 and (i + 7 >= n or teks[i + 7] in " \t\r\n/>")):
-            # Salin tag pembuka apa adanya sampai '>', lalu kupas JS.
-            while i < n and teks[i] != ">":
-                keluar.append(teks[i])
+            kutip = None
+            while i < n:
+                c = teks[i]
+                keluar.append("\n" if c == "\n" else " ")
                 i += 1
-            if i < n:
-                keluar.append(">")
-                i += 1
+                if kutip:
+                    if c == kutip:
+                        kutip = None
+                elif c in "\"'":
+                    kutip = c
+                elif c == ">":
+                    break
             i = _kupas_js(teks, i, n, keluar)
-        elif teks.startswith("<!--", i):
-            keluar.append("    ")
-            i += 4
-            while i < n and teks[i:i + 3] != "-->":
-                keluar.append("\n" if teks[i] == "\n" else " ")
-                i += 1
-            if i < n:
-                keluar.append("   ")
-                i += 3
         else:
-            keluar.append(teks[i])
+            keluar.append("\n" if teks[i] == "\n" else " ")
             i += 1
     return "".join(keluar)
 
@@ -857,6 +878,55 @@ KASUS_SELF_TEST = (
      "<script>\nfunction fmtDate(ms) { return ms; }\n"
      "const t = window.foo; Object.assign(t, {fmtDate: 1});\n"
      "</script>\n", 1),
+    # Teks luar script + bentuk definisi buta/FP (issue #2412).
+    ("doc-text saja bukan definisi (issue #2412)",
+     "<p>function fmtDate(a) {}</p>\n", 0),
+    ("doc-text + definisi nyata (issue #2412)",
+     "<p>function fmtDate(a) {}</p>\n"
+     "<script>function fmtDate(ms) { return ms; }</script>\n", 1),
+    ("isi style bukan definisi (issue #2412)",
+     "<style>/* function fmtDate(a) {} */</style>\n"
+     "<script>function fmtDate(ms) { return ms; }</script>\n", 1),
+    ("generator + function (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "function* fmtDate(b) { yield b; }</script>\n", 2),
+    ("class + function (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "class fmtDate {}</script>\n", 2),
+    ("destrukturisasi objek + function (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "const {fmtDate: fmtDate} = x;</script>\n", 2),
+    ("destrukturisasi telanjang + function (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "({fmtDate} = x);</script>\n", 2),
+    ("destrukturisasi array + function (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "[fmtDate] = x;</script>\n", 2),
+    ("penugasan majemuk + function (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "fmtDate += x;</script>\n", 2),
+    ("Reflect.set + function (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "Reflect.set(window, 'fmtDate', x);</script>\n", 2),
+    ("kunci terhitung assign + function (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "Object.assign(window, {['fmtDate']: x});</script>\n", 2),
+    ("getter assign + function (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "Object.assign(window, {get fmtDate() { return x; }});</script>\n", 2),
+    ("assign sesudah objek bersarang + function (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "Object.assign(window, {other: {x: 1}, fmtDate: x});</script>\n", 2),
+    ("parameter arrow bukan definisi (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "const g = fmtDate => fmtDate;</script>\n", 1),
+    ("other.fmtDate bukan definisi (issue #2412)",
+     "<script>function fmtDate(a) { return a; }\n"
+     "other.fmtDate = x;</script>\n", 1),
+    ("window.fmtDate definisi (issue #2412)",
+     "<script>window.fmtDate = x;</script>\n", 1),
+    ("atribut script ber-> dalam kutip (issue #2412)",
+     '<script data-x="a>b">function fmtDate(a) { return a; }</script>\n', 1),
 )
 
 
