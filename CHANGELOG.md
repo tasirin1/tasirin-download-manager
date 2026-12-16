@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(main): jalur WebExtract menghormati penolakan admission (issue #2306)** -- Batch episode hanya menghitung item yang lolos addDownloadDetailed dan melaporkan penolakan sebagai dilewati; hasil WebExtract pulihan menampilkan toast sesuai alasan penolakan. Tak ada lagi sukses palsu.
 - **fix(main): dialog share menampilkan badge dan tombol Web Extract (issue #2305)** -- Jalur autoProbe=false kini tetap menilai URL secara lokal untuk badge platform dan tombol Web Extract, tanpa menembak probe jaringan. Tautan hasil share tak lagi menyembunyikan jalan ekstraksi.
 - **fix(main): auto-open APK lewat cek izin install (issue #2304)** -- Cabang APK autoOpenSingle kini mendelegasikan ke openApk yang sama dengan jalur manual: cek izin install Android 8+, fallback intent, dan toast panduan. Installer tak lagi diblokir diam-diam.
 - **fix(tls): floor TLS 1.2 tetap dipasang saat build konteks gagal (issue #2303)** -- TlsCompat.apply jatuh ke factory sistem yang dibungkus TlsFloorSocketFactory bila SSLContext gabungan gagal dibangun, dengan log peringatan. Tak ada lagi downgrade senyap ke TLS 1.0/1.1.

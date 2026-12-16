@@ -21,4 +21,15 @@ class ShareDialogSurfaceTest {
         assertTrue(body.contains("btnWebExtract.isVisible"))
         assertTrue(body.contains("isHentaiHavenUrl(target)"))
     }
+
+    @Test
+    fun `jalur WebExtract menilai hasil admission`() {
+        // Issue #2306: tak ada addDownload polos yang hasilnya dibuang.
+        val found = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"
+        )
+        val src = found!!.readText()
+        assertTrue(!src.contains("App.engine.addDownload("))
+        assertTrue(src.contains("result is AddDownloadResult.Added"))
+    }
 }

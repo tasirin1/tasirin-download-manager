@@ -245,12 +245,22 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             }
             val title = data?.getStringExtra(WebExtractActivity.EXTRA_TITLE)
                 ?.substringBefore(" - ").orEmpty().trim().let { FileNames.take(it, 80) }
-            App.engine.addDownload(
+            // Hasil admission dinilai (issue #2306): toast sukses
+            // hanya bila benar-benar masuk antrean.
+            val result = App.engine.addDownloadDetailed(
                 url = videoUrl,
                 fileName = title.takeIf { it.isNotBlank() },
                 headers = headers
             )
-            Toast.makeText(this, R.string.web_extract_restored, Toast.LENGTH_LONG).show()
+            val messageRes = when (result) {
+                is AddDownloadResult.Added -> R.string.web_extract_restored
+                is AddDownloadResult.Rejected -> when (result.reason) {
+                    AddRejection.DUPLICATE -> R.string.add_duplicate
+                    AddRejection.QUEUE_FULL -> R.string.add_queue_full
+                    else -> R.string.web_extract_failed
+                }
+            }
+            Toast.makeText(this, messageRes, Toast.LENGTH_LONG).show()
         } else if (episodes.isNotEmpty()) {
             Toast.makeText(
                 this, R.string.web_extract_restored_episodes, Toast.LENGTH_LONG
@@ -1129,8 +1139,18 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                         ?.substringBefore(" - ").orEmpty().trim().let { FileNames.take(it, 80) }
                     val fileName: String? =
                         epTitle.takeIf { it.isNotBlank() } ?: next.title.takeIf { it.isNotBlank() }
-                    App.engine.addDownload(url = video, fileName = fileName, headers = headers)
-                    count++
+                    // Hanya yang lolos admission dihitung (issue
+                    // #2306); penolakan dilaporkan sebagai dilewati.
+                    val result = App.engine.addDownloadDetailed(
+                        url = video, fileName = fileName, headers = headers
+                    )
+                    if (result is AddDownloadResult.Added) {
+                        count++
+                    } else {
+                        Toast.makeText(
+                            this, R.string.batch_episodes_skipped, Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 } else {
                     Toast.makeText(this, R.string.batch_episodes_skipped, Toast.LENGTH_SHORT).show()
                 }
