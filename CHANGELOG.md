@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(settings): hapus PIN ditahan selama Simpan berjalan (issue #2383)** -- Tombol Remove PIN dibekukan dan handler-nya berpenjaga savingSettings agar snapshot PIN Simpan tak menghidupkan lagi PIN yang baru dihapus.
 - **ui(adapter): baris selesai menampilkan ukuran riil (issue #2382)** -- Ukuran berkas selesai kini byte yang benar-benar diterima, bukan totalBytes server yang bisa berlebih; total hanya cadangan.
 - **fix(main): openFolder memeriksa umur activity sesudah hop IO (issue #2381)** -- startActivity folder/Downloads tak lagi dicoba bila activity sudah finishing/destroyed selama query MediaStore berjalan.
 - **fix(volume): segmen titik-titik ditolak fungsi konversi path (issue #2380)** -- volumeRootFromUuid, volumeIdOf, dan treeDocumentIdToPath menolak segmen . dan .. secara fail-closed tanpa bergantung normalisasi pemanggil.

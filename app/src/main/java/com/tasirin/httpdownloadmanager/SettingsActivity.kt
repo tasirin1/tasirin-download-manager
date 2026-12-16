@@ -645,6 +645,7 @@ class SettingsActivity : AppCompatActivity() {
     private suspend fun retryPendingFolderSaveAfterGrant() {
         savingSettings = true
         binding.btnSave.isEnabled = false
+        binding.btnRemovePin.isEnabled = false
         setFolderRowsEnabled(false)
         try {
             // #2177: seluruh simpan-ulang berjalan NonCancellable
@@ -755,6 +756,7 @@ class SettingsActivity : AppCompatActivity() {
             // di tengah hop IO (pola finally wireSave).
             savingSettings = false
             binding.btnSave.isEnabled = true
+            binding.btnRemovePin.isEnabled = true
             setFolderRowsEnabled(true)
         }
     }
@@ -1917,6 +1919,10 @@ class SettingsActivity : AppCompatActivity() {
         // adalah aksi eksplisit lewat tombol Remove PIN di bawah.
         binding.inputPin.setText("")
         binding.btnRemovePin.setOnClickListener {
+            // Selama Simpan berjalan snapshot PIN-nya belum mendarat
+            // (issue #2383): hapus PIN di jendela itu dibatalkan
+            // snapshot Simpan sendiri. Tunggu Simpan selesai.
+            if (savingSettings) return@setOnClickListener
             // Menghapus PIN permanen dan tak bisa dipulihkan — minta
             // konfirmasi dulu (issue #1653), pola dialog yang sama
             // dengan aksi destruktif lain di aplikasi (#1513).
@@ -2958,6 +2964,7 @@ class SettingsActivity : AppCompatActivity() {
             }
             savingSettings = true
             binding.btnSave.isEnabled = false
+            binding.btnRemovePin.isEnabled = false
             // Baris folder + kolom path utama dibekukan selama Simpan
             // (issue #1972, pola yang sama dengan port/PIN #1663;
             // kolom utama ikut beku sejak issue #2015): dibekukan di
@@ -3039,6 +3046,7 @@ class SettingsActivity : AppCompatActivity() {
                 } finally {
                     savingSettings = false
                     binding.btnSave.isEnabled = true
+                    binding.btnRemovePin.isEnabled = true
                     // Lepas beku baris folder (issue #1972): di
                     // finally supaya tak tertinggal beku bila Simpan
                     // melempar di tengah jalan.
