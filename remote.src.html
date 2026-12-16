@@ -6511,6 +6511,14 @@ mmPlayBtn.innerHTML = ICONS.play;
 mmMuteBtn.innerHTML = ICONS.sound;
 mmFsBtn.innerHTML = ICONS.fs;
 
+function mmClearEndedOnSeek(t, d) {
+  // #2360: seek menjauhi akhir sesudah ended membatalkan keadaan
+  // replay — Play berikutnya memutar dari posisi seek, bukan 0.
+  if (mmEnded && t < d) {
+    mmEnded = false;
+    mmPlayBtn.innerHTML = ICONS.play;
+  }
+}
 function mmTogglePlay() {
   if (mmEnded) {
     mmEnded = false;
@@ -6523,6 +6531,7 @@ function mmSeekBy(delta) {
   const d = mmVideo.duration || 0;
   if (!d) return;
   mmVideo.currentTime = Math.min(Math.max(mmVideo.currentTime + delta, 0), d);
+  mmClearEndedOnSeek(mmVideo.currentTime, d);
   mmSeekUI();
   mmShowCtrl();
 }
@@ -6559,6 +6568,7 @@ mmSeek.addEventListener('input', function () {
   if (!d) return;
   const t = (mmSeek.value / 1000) * d;
   mmVideo.currentTime = t;
+  mmClearEndedOnSeek(t, d);
   mmPaintSeek(mmSeek.value / 1000);
   mmTime.textContent = mmFmtTime(t) + ' / ' + mmFmtTime(d);
   mmShowCtrl();
@@ -6718,6 +6728,7 @@ mmPlayer.addEventListener('click', function (e) {
       if (d) {
         const delta = e.clientX < window.innerWidth / 2 ? -10 : 10;
         mmVideo.currentTime = Math.min(Math.max(mmVideo.currentTime + delta, 0), d);
+        mmClearEndedOnSeek(mmVideo.currentTime, d);
         mmSeekUI();
       }
       mmShowCtrl();
