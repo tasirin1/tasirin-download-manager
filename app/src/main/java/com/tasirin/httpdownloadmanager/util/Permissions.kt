@@ -110,14 +110,39 @@ object Permissions {
      *  `fs_full_access` otomatis. Dipanggil di onResume MainActivity & SettingsActivity.
      *  Kembalikan true bila pref baru diaktifkan (pemanggil wajib invalidasi cache
      *  root server karena daftar root berubah). */
+    /** Keputusan sinkron pending full-access (issue #2378): pending
+     *  hanya dibersihkan sesudah grant terbukti (atau basi di API<30
+     *  yang tak mengenal izin itu); selama grant belum ada pending
+     *  dipertahankan agar pemberian manual belakangan tetap
+     *  mengaktifkan pref. Murni agar bisa di-unit-test. */
+    internal fun fullAccessSyncAction(
+        sdk: Int,
+        pending: Boolean,
+        needsAccess: Boolean
+    ): String = when {
+        !pending -> "none"
+        sdk < 30 -> "clear"
+        needsAccess -> "keep"
+        else -> "activate"
+    }
+
     fun syncFullAccessAfterGrant(context: Context): Boolean {
-        if (!StoragePrefs.isFullAccessPending(context)) return false
-        StoragePrefs.setFullAccessPending(context, false)
-        if (!needsAllFilesAccess(context)) {
-            StoragePrefs.setFsFullAccessEnabled(context, true)
-            return true
+        return when (fullAccessSyncAction(
+            Build.VERSION.SDK_INT,
+            StoragePrefs.isFullAccessPending(context),
+            needsAllFilesAccess(context)
+        )) {
+            "clear" -> {
+                StoragePrefs.setFullAccessPending(context, false)
+                false
+            }
+            "activate" -> {
+                StoragePrefs.setFullAccessPending(context, false)
+                StoragePrefs.setFsFullAccessEnabled(context, true)
+                true
+            }
+            else -> false
         }
-        return false
     }
 
     /** Buka halaman "All files access" khusus aplikasi (fallback ke daftar umum).

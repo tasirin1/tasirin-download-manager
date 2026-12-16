@@ -57,6 +57,12 @@ class PermissionsMediaTest {
     @Test
     fun `akses penuh api 30 ke atas ditentukan izin sistem`() {
         // Izin sistem ada -> penuh, pref tak relevan.
+        // Pending full-access (#2378): dipertahankan selama grant
+        // belum terbukti, dibersihkan basi di API<30.
+        assertEquals("keep", Permissions.fullAccessSyncAction(30, true, true))
+        assertEquals("activate", Permissions.fullAccessSyncAction(30, true, false))
+        assertEquals("clear", Permissions.fullAccessSyncAction(29, true, false))
+        assertEquals("none", Permissions.fullAccessSyncAction(30, false, false))
         assertTrue(Permissions.hasFullAccessForSdk(30, needsAccess = false, fsFullAccessPref = false))
         assertTrue(Permissions.hasFullAccessForSdk(33, needsAccess = false, fsFullAccessPref = false))
         assertTrue(Permissions.hasFullAccessForSdk(36, needsAccess = false, fsFullAccessPref = true))
