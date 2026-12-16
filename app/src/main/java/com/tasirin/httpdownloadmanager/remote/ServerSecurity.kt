@@ -1959,9 +1959,16 @@ object ServerSecurity {
     fun shareContentStamp(inode: Long?, size: Long, mtime: Long): String =
         "${inode ?: -1}:$size:$mtime"
 
+    /** Cap isi item contentUri (issue #2352): URI + ukuran + mtime +
+     *  nama tampil. Tanpa ini tautan share item MediaStore/SAF tak
+     *  terikat isi — isi di balik URI yang berganti selama TTL ikut
+     *  tersaji lewat tautan lama. Murni. */
+    fun shareUriStamp(uri: String, size: Long, mtime: Long, name: String): String =
+        "uri:$uri:$size:$mtime:$name"
+
     /** true bila cap isi saat ini masih sama dengan cap saat token dibuat
-     *  (issue #1588). Cap kosong = item tanpa berkas (contentUri): tak ada
-     *  yang bisa dicocokkan, lolos seperti perilaku lama. Murni. */
+     *  (issue #1588). Cap kosong = token lama sebelum cap contentUri
+     *  (#2352): lolos seperti perilaku lama. Murni. */
     fun isShareStampMatch(stored: String, current: String): Boolean =
         stored.isEmpty() || stored == current
 

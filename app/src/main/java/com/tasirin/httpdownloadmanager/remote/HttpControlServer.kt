@@ -6342,6 +6342,42 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         return ServerSecurity.shareContentStamp(inode, file.length(), file.lastModified())
     }
 
+    /** Cap isi item contentUri (issue #2352): query SIZE/DISPLAY_NAME/
+     *  DATE_MODIFIED provider; kolom yang tak disediakan provider
+     *  jatuh ke -1/kosong yang tetap deterministik. */
+    private fun shareStampForUri(contentUri: String): String {
+        val uri = contentUri.toUri()
+        var size = -1L
+        var mtime = -1L
+        var name = ""
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    android.provider.OpenableColumns.SIZE,
+                    android.provider.OpenableColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.DATE_MODIFIED
+                ),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val iSize = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (iSize >= 0 && !c.isNull(iSize)) size = c.getLong(iSize)
+                    val iName = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (iName >= 0) name = c.getString(iName).orEmpty()
+                    val iMod = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    if (iMod >= 0 && !c.isNull(iMod)) mtime = c.getLong(iMod)
+                }
+            }
+        }
+        if (size < 0) {
+            size = runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+            }.getOrDefault(-1L)
+        }
+        return ServerSecurity.shareUriStamp(contentUri, size, mtime, name)
+    }
+
     private fun createShare(session: IHTTPSession): Response {
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
         val params = readForm(session)
@@ -6353,9 +6389,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val token = UUID.randomUUID().toString().replace("-", "")
         val expiresAt = System.currentTimeMillis() + SHARE_TTL_MS
         // Ikat tautan ke ISI saat dibuat (issue #1588): cap inode:ukuran:
-        // mtime dari berkas saat ini; contentUri tanpa berkas -> cap
-        // kosong (tak diikat, seperti perilaku lama).
-        val stamp = item.filePath?.let { shareStampFor(File(it)) }.orEmpty()
+        // mtime dari berkas saat ini; item contentUri diikat cap URI
+        // (issue #2352), bukan cap kosong.
+        val stamp = when {
+            !item.filePath.isNullOrEmpty() -> shareStampFor(File(item.filePath))
+            !item.contentUri.isNullOrEmpty() -> shareStampForUri(item.contentUri)
+            else -> ""
+        }
         // Penuh sesudah prune = tolak pembuatan baru (#235): dulu entri
         // ber-expiresAt terdekat dibuang diam-diam, jadi mencetak share
         // sampah bisa mematikan tautan sah yang sedang beredar.
@@ -6516,6 +6556,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 return notFound()
             }
         } else if (!item.contentUri.isNullOrEmpty()) {
+            // Ikatan isi contentUri (issue #2352), dicek sebelum open.
+            if (!ServerSecurity.isShareStampMatch(entry.stamp, shareStampForUri(item.contentUri))) {
+                return notFound()
+            }
             val opened = openContentUriStream(item) ?: return notFound()
             input = opened.first
             total = opened.second

@@ -2951,6 +2951,15 @@ class ServerSecurityTest {
         // seperti perilaku lama. Stat gagal -> inode -1.
         assertTrue(ServerSecurity.isShareStampMatch("", "apa pun"))
         assertEquals("-1:0:0", ServerSecurity.shareContentStamp(null, 0L, 0L))
+        // #2352: cap contentUri berubah bila URI/ukuran/mtime/nama beda.
+        val uriStamp = ServerSecurity.shareUriStamp("content://x/1", 10L, 5L, "a.mp4")
+        assertTrue(ServerSecurity.isShareStampMatch(uriStamp, uriStamp))
+        assertFalse(ServerSecurity.isShareStampMatch(
+            uriStamp, ServerSecurity.shareUriStamp("content://x/2", 10L, 5L, "a.mp4")))
+        assertFalse(ServerSecurity.isShareStampMatch(
+            uriStamp, ServerSecurity.shareUriStamp("content://x/1", 11L, 5L, "a.mp4")))
+        assertFalse(ServerSecurity.isShareStampMatch(
+            uriStamp, ServerSecurity.shareUriStamp("content://x/1", 10L, 6L, "a.mp4")))
     }
 
     @Test
