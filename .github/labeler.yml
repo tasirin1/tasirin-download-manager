@@ -20,6 +20,12 @@ security:
       - app/src/main/java/com/tasirin/httpdownloadmanager/util/Crypto.kt
       - app/src/main/java/com/tasirin/httpdownloadmanager/remote/ShareToken.kt
       - scripts/security_audit.py
+      # Permukaan rilis/verifikasi (issue #2417): skrip publish
+      # (signing + terbit), gerbang kunci PGP, dan aturan
+      # obfuscation — PR-nya wajib pengecualian stale security.
+      - scripts/publish-audit-rilis.sh
+      - scripts/check_verification_keys.py
+      - app/proguard-rules.pro
 
 remote-web:
   - any:
@@ -64,6 +70,9 @@ ci:
       - scripts/check_changelog.py
       - scripts/check_readme_sync.py
       - scripts/jacoco_summary.py
+      - scripts/publish-audit-rilis.sh
+      - scripts/check_verification_keys.py
+      - app/proguard-rules.pro
       - .github/dependabot.yml
       - .github/labeler.yml
       - .github/CODEOWNERS
