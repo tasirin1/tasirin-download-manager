@@ -120,10 +120,7 @@ class DownloadRepository(context: Context) {
                 // Hanya hapus warisan bila tulis berkas baru terbukti
                 // (issue #2300): commit gagal + hapus jalan = progres
                 // hilang permanen.
-                if (progressPrefs.edit(commit = true) {
-                        putString(KEY_PROGRESS, value)
-                    }
-                ) {
+                if (progressPrefs.edit().putString(KEY_PROGRESS, value).commit()) {
                     prefs.edit(commit = true) { remove(KEY_PROGRESS) }
                 } else {
                     Log.w("DownloadRepository", "Progress migration commit failed; legacy kept")
@@ -183,9 +180,8 @@ class DownloadRepository(context: Context) {
         // membangkitkan lagi saat load.
         if (!isProgressWriteFresh(epoch, progressEpoch)) return
         progressVersion++
-        if (!progressPrefs.edit(commit = true) {
-                putString(KEY_PROGRESS, DownloadItemCodec.encodeProgress(items))
-            }
+        if (!progressPrefs.edit()
+                .putString(KEY_PROGRESS, DownloadItemCodec.encodeProgress(items)).commit()
         ) {
             Log.w("DownloadRepository", "Progress commit failed")
         }
@@ -211,7 +207,7 @@ class DownloadRepository(context: Context) {
     fun invalidateProgress() {
         progressEpoch++
         progressVersion++
-        if (!progressPrefs.edit(commit = true) { remove(KEY_PROGRESS) }) {
+        if (!progressPrefs.edit().remove(KEY_PROGRESS).commit()) {
             Log.w("DownloadRepository", "Progress invalidation commit failed")
         }
     }
@@ -312,8 +308,13 @@ class DownloadRepository(context: Context) {
         // Snapshot basi (nomor urut lebih kecil dari yang sudah tertulis)
         // tidak boleh menimpa snapshot yang lebih baru.
         if (prepared.seq < writtenPersistSeq) return
-        val commitOk = prefs.edit(commit = blocking) {
-            putString(KEY_ITEMS, prepared.encoded)
+        // androidx edit{} mengembalikan Unit; hasil commit hanya
+        // terbaca dari Editor.commit() eksplisit.
+        val commitOk = if (blocking) {
+            prefs.edit().putString(KEY_ITEMS, prepared.encoded).commit()
+        } else {
+            prefs.edit().putString(KEY_ITEMS, prepared.encoded).apply()
+            true
         }
         if (!shouldApplyPreparedState(blocking, commitOk, stale = false)) {
             Log.w("DownloadRepository", "Queue commit failed; state not applied")
@@ -335,8 +336,11 @@ class DownloadRepository(context: Context) {
         // commit hanya menyisakan progres senilai encode snapshot itu
         // sendiri, yang overlay-nya ke snapshot adalah no-op.
         if (progressVersion == prepared.progressVersion) {
-            val clearOk = progressPrefs.edit(commit = blocking) {
-                remove(KEY_PROGRESS)
+            val clearOk = if (blocking) {
+                progressPrefs.edit().remove(KEY_PROGRESS).commit()
+            } else {
+                progressPrefs.edit().remove(KEY_PROGRESS).apply()
+                true
             }
             if (blocking && !clearOk) {
                 Log.w("DownloadRepository", "Progress clear commit failed")
