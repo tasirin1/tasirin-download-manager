@@ -3724,7 +3724,10 @@ object SocialMediaExtractor {
         GD_NAME_RE.find(html)?.groupValues?.get(1)?.trim()
             ?.takeIf { it.isNotEmpty() }?.let { FileNames.safe(it) }
 
-    private val GD_CD_STAR_RE = Regex("""filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)""")
+    // filename* RFC 5987: charset'bahasa'nilai — charset apa pun
+    // dihormati, bukan hanya UTF-8 (issue #2476).
+    private val GD_CD_STAR_RE =
+        Regex("""filename\*\s*=\s*([^';\s]+)'[^']*'([^;]+)""")
     private val GD_CD_NAME_RE = Regex("""filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)""")
 
     /** Nama berkas dari header Content-Disposition (bentuk filename*=
@@ -3733,8 +3736,12 @@ object SocialMediaExtractor {
     internal fun parseContentDispositionFileName(cd: String?): String? {
         if (cd.isNullOrBlank()) return null
         GD_CD_STAR_RE.find(cd)?.let { m ->
-            runCatching { java.net.URLDecoder.decode(m.groupValues[1].trim(), "UTF-8") }
-                .getOrNull()?.takeIf { it.isNotBlank() }
+            // RFC 5987 bukan form-encoding (issue #2476): '+' literal,
+            // bukan spasi — pakai decoder persen repo yang menghormati
+            // label charset, bukan URLDecoder.
+            decodePercentEncoded(
+                m.groupValues[2].trim().trim('"'), m.groupValues[1].trim()
+            )?.takeIf { it.isNotBlank() }
                 ?.let { return FileNames.safe(it) }
         }
         val raw = GD_CD_NAME_RE.find(cd)?.let { m ->

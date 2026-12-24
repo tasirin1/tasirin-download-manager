@@ -3585,6 +3585,12 @@ class SocialMediaExtractorTest {
             "attachment; filename=clip.mp4"))
         assertEquals("video baru.mp4", SocialMediaExtractor.parseContentDispositionFileName(
             "attachment; filename*=UTF-8''video%20baru.mp4"))
+        // '+' literal di filename* dan charset non-UTF-8 dihormati
+        // (issue #2476).
+        assertEquals("a+b.txt", SocialMediaExtractor.parseContentDispositionFileName(
+            "attachment; filename*=UTF-8''a+b.txt"))
+        assertEquals("caf\u00E9.txt", SocialMediaExtractor.parseContentDispositionFileName(
+            "attachment; filename*=ISO-8859-1''caf%E9.txt"))
         assertEquals(null, SocialMediaExtractor.parseContentDispositionFileName(null))
         assertEquals(null, SocialMediaExtractor.parseContentDispositionFileName("attachment"))
     }
