@@ -1008,11 +1008,21 @@ object StoragePrefs {
 
     fun noteExternalStagingClaim(context: Context, key: String) {
         synchronized(prefsLock) {
-            // Pemisahan entri selalu pada '|' terakhir (issue #1140):
-            // kunci boleh memuat '|' (path berkas / URI SAF), stempel
-            // waktu di akhir tidak.
-            var kept = externalStagingClaimEntries(context)
-                .filterNot { it.substringBeforeLast('|') == key }
+            val existing = externalStagingClaimEntries(context)
+            // Klaim sama yang masih segar tak ditulis ulang (issue
+            // #2439): partialFile() memanggil ini per segmen/attempt
+            // dan dulu tiap panggilan membaca-ubah-menulis seluruh
+            // daftar klaim. Segarkan hanya bila stempelnya sudah
+            // melewati separuh ambang sapuan, agar perlindungan
+            // unduhan panjang tetap hidup tanpa tulis berulang.
+            val nowMs = System.currentTimeMillis()
+            val fresh = existing.any { entry ->
+                stagingClaimKey(entry) == key &&
+                    nowMs - (entry.substringAfterLast('|', "").toLongOrNull() ?: 0L) <
+                    EXTERNAL_STAGING_MIN_AGE_MS / 2
+            }
+            if (fresh) return
+            var kept = existing.filterNot { stagingClaimKey(it) == key }
             if (kept.size >= MAX_EXTERNAL_STAGING_CLAIMS) {
                 // Pangkas HANYA entri basi (issue #1778): takeLast lama
                 // membuang klaim SEGAR diam-diam saat daftar penuh —
@@ -1029,7 +1039,7 @@ object StoragePrefs {
                     now - notedAt < EXTERNAL_STAGING_MIN_AGE_MS
                 }
             }
-            val entry = key + "|" + System.currentTimeMillis()
+            val entry = stagingClaimEntry(key, System.currentTimeMillis())
             prefs(context).edit {
                 putString(KEY_EXTERNAL_STAGING_CLAIMS, (kept + entry).joinToString("\n"))
             }
@@ -1039,7 +1049,7 @@ object StoragePrefs {
     fun forgetExternalStagingClaim(context: Context, key: String) {
         synchronized(prefsLock) {
             val entries = externalStagingClaimEntries(context)
-            val kept = entries.filterNot { it.substringBeforeLast('|') == key }
+            val kept = entries.filterNot { stagingClaimKey(it) == key }
             if (kept.size == entries.size) return
             prefs(context).edit {
                 putString(KEY_EXTERNAL_STAGING_CLAIMS, kept.joinToString("\n"))

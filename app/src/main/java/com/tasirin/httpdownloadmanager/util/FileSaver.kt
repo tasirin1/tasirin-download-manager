@@ -4583,11 +4583,26 @@ internal fun isProtectedPartialName(name: String, protectedNames: Set<String>): 
  *  disamakan dengan ambang sapuan partial lain). */
 internal const val EXTERNAL_STAGING_MIN_AGE_MS = 2L * 60 * 60 * 1000
 
-/** Kunci dari satu entri klaim staging "kunci|epochMs" (issue #1682):
- *  pisah pada '|' TERAKHIR — kunci boleh memuat '|' (path berkas /
+/** Entri klaim staging baru (issue #2439): kunci di-URL-encode
+ *  berawalan "u:" agar kunci yang memuat newline (nama folder ext4)
+ *  atau '|' tak merusak format per-baris daftar klaim -- dulu
+ *  klaim seperti itu tak pernah cocok saat dicari/dilupakan.
+ *  Entri warisan "kunci|epochMs" tetap terbaca stagingClaimKey. */
+internal fun stagingClaimEntry(key: String, notedAtMs: Long): String =
+    "u:" + java.net.URLEncoder.encode(key, "UTF-8") + "|" + notedAtMs
+
+/** Kunci dari satu entri klaim staging (issue #1682/#2439): bentuk
+ *  baru "u:<kunci-terencode>|epochMs" didekode; bentuk warisan
+ *  dipisah pada '|' TERAKHIR — kunci boleh memuat '|' (path berkas /
  *  URI SAF), stempel waktu di akhir tidak (pola issue #1140). Murni
  *  agar bisa di-unit-test. */
-internal fun stagingClaimKey(entry: String): String = entry.substringBeforeLast('|')
+internal fun stagingClaimKey(entry: String): String {
+    val raw = entry.substringBeforeLast('|')
+    if (!raw.startsWith("u:")) return raw
+    return runCatching {
+        java.net.URLDecoder.decode(raw.removePrefix("u:"), "UTF-8")
+    }.getOrDefault(raw)
+}
 
 /** True bila staging publish di folder luar boleh disapu (issue
  *  #1682): kuncinya (path absolut / "uriPohon|nama.part") TERCATAT

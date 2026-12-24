@@ -104,6 +104,13 @@ class FileSaverSweepTest {
     }
 
     @Test
+    fun `klaim staging kunci ber-newline dan pipa pulang-pergi utuh`() {
+        // Issue #2439.
+        val key = "/storage/ABCD/Folder\nBaru/film|1.mp4.part"
+        assertEquals(key, stagingClaimKey(stagingClaimEntry(key, 1733300000000L)))
+    }
+
+    @Test
     fun `staging merge sweepable`() {
         assertTrue(isSweepablePartial("movie.mp4.merge.123456789"))
     }
