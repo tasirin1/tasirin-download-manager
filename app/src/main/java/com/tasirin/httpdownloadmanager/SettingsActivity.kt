@@ -162,6 +162,12 @@ class SettingsActivity : AppCompatActivity() {
     // dengan penutup atas runnable debounce-nya, dipanggil wireSave +
     // onPause agar ketikan <450 ms sebelum Simpan/Back tak hilang.
     private var flushCustomUa: (() -> Unit)? = null
+    // Toast hibah SAF Extra folder sudah ditampilkan untuk keadaan
+    // yang sedang berlaku (issue #2487): onResume berjalan tiap
+    // kembali dari Log/pemilih/izin, jadi tanpa penanda ini toast
+    // LONG yang sama menumpuk berulang. Direset saat keadaannya
+    // sembuh, supaya kemunculan berikutnya tetap diberitahu sekali.
+    private var extraFolderSafGrantToastShown = false
     private var uaPresetValues: List<String> = emptyList()
 
     // Bendera kotor kolom port (issue #1552, dipersempit #1654):
@@ -409,10 +415,18 @@ class SettingsActivity : AppCompatActivity() {
         // Folder Extra volume sekunder tanpa hibah SAF (issue #2424):
         // beri tahu saat Settings dibuka, bukan hanya sesudah Simpan —
         // pemilik bisa saja membuka Settings hanya untuk memilih ulang.
+        // Sekali per keadaan (issue #2487): onResume juga jalan tiap
+        // kembali dari Log/pemilih folder/halaman izin, dan toast
+        // LONG yang sama tak boleh menumpuk di tiap kepulangan itu.
         if (extraFolderNeedsSafGrant()) {
-            Toast.makeText(
-                this, R.string.storage_extra_needs_saf_grant, Toast.LENGTH_LONG
-            ).show()
+            if (!extraFolderSafGrantToastShown) {
+                extraFolderSafGrantToastShown = true
+                Toast.makeText(
+                    this, R.string.storage_extra_needs_saf_grant, Toast.LENGTH_LONG
+                ).show()
+            }
+        } else {
+            extraFolderSafGrantToastShown = false
         }
         // #2118: kembali dari halaman izin sistem sesudah OK pada
         // dialog tawaran izin Simpan — simpan ulang baris yang kini

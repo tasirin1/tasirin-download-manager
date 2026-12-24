@@ -1,0 +1,31 @@
+package com.tasirin.httpdownloadmanager
+
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Wiring UI Settings yang tak bisa diuji JVM tanpa Robolectric. */
+class SettingsUiWiringTest {
+
+    private fun settingsSource(): String {
+        val found = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"
+        )
+        assertTrue("SettingsActivity.kt tidak ditemukan", found != null)
+        return found!!.readText()
+    }
+
+    @Test
+    fun `toast hibah SAF Extra folder sekali per keadaan`() {
+        // Issue #2487: toast di onResume dulu berulang di tiap
+        // kepulangan ke Settings selama keadaan belum diperbaiki.
+        // Penanda sekali-tampil direset hanya saat keadaannya sembuh.
+        val src = settingsSource()
+        val resume = src.indexOf("override fun onResume()")
+        assertTrue(resume >= 0)
+        val body = src.substring(resume, src.indexOf("override fun onPause()", resume))
+        assertTrue(body.contains("if (!extraFolderSafGrantToastShown)"))
+        assertTrue(body.contains("extraFolderSafGrantToastShown = true"))
+        assertTrue(body.contains("extraFolderSafGrantToastShown = false"))
+        assertTrue(body.contains("R.string.storage_extra_needs_saf_grant"))
+    }
+}
