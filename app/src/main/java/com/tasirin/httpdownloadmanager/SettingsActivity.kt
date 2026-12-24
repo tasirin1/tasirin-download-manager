@@ -54,6 +54,7 @@ import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.setupSpinner
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -91,7 +92,17 @@ class SettingsActivity : AppCompatActivity() {
      *  tombol memegang instansnya sendiri; keadaan templat tak pernah
      *  diubah sesudah dibuat, jadi berbagi constantState aman. */
     private fun freshToggleIcon(template: Drawable?): Drawable? =
-        template?.constantState?.newDrawable()?.mutate()
+        template?.constantState?.newDrawable()?.mutate()?.apply {
+            // Bounds wajib dipasang pemanggil sebelum compound
+            // drawable (issue #2488): kontrak setCompoundDrawables*
+            // tak memasang bounds intrinsik sendiri di semua jalur,
+            // jadi tanpa ini ikon ujung toggle bisa tak tampil.
+            setBounds(
+                0, 0,
+                intrinsicWidth.coerceAtLeast(0),
+                intrinsicHeight.coerceAtLeast(0)
+            )
+        }
 
     private var activeStorageInput: EditText? = null
     private var storagePathEdited = false
@@ -157,6 +168,16 @@ class SettingsActivity : AppCompatActivity() {
     // sumber yang sama di wiring awal dan di penyegaran.
     private var spinnerUserAgent: Spinner? = null
     private var customUaInput: EditText? = null
+    // Flush debounce UA kustom (issue #2484): diisi wireDownloadSettings
+    // dengan penutup atas runnable debounce-nya, dipanggil wireSave +
+    // onPause agar ketikan <450 ms sebelum Simpan/Back tak hilang.
+    private var flushCustomUa: (() -> Unit)? = null
+    // Toast hibah SAF Extra folder sudah ditampilkan untuk keadaan
+    // yang sedang berlaku (issue #2487): onResume berjalan tiap
+    // kembali dari Log/pemilih/izin, jadi tanpa penanda ini toast
+    // LONG yang sama menumpuk berulang. Direset saat keadaannya
+    // sembuh, supaya kemunculan berikutnya tetap diberitahu sekali.
+    private var extraFolderSafGrantToastShown = false
     private var uaPresetValues: List<String> = emptyList()
 
     // Bendera kotor kolom port (issue #1552, dipersempit #1654):
@@ -404,10 +425,18 @@ class SettingsActivity : AppCompatActivity() {
         // Folder Extra volume sekunder tanpa hibah SAF (issue #2424):
         // beri tahu saat Settings dibuka, bukan hanya sesudah Simpan —
         // pemilik bisa saja membuka Settings hanya untuk memilih ulang.
+        // Sekali per keadaan (issue #2487): onResume juga jalan tiap
+        // kembali dari Log/pemilih folder/halaman izin, dan toast
+        // LONG yang sama tak boleh menumpuk di tiap kepulangan itu.
         if (extraFolderNeedsSafGrant()) {
-            Toast.makeText(
-                this, R.string.storage_extra_needs_saf_grant, Toast.LENGTH_LONG
-            ).show()
+            if (!extraFolderSafGrantToastShown) {
+                extraFolderSafGrantToastShown = true
+                Toast.makeText(
+                    this, R.string.storage_extra_needs_saf_grant, Toast.LENGTH_LONG
+                ).show()
+            }
+        } else {
+            extraFolderSafGrantToastShown = false
         }
         // #2118: kembali dari halaman izin sistem sesudah OK pada
         // dialog tawaran izin Simpan — simpan ulang baris yang kini
@@ -417,6 +446,16 @@ class SettingsActivity : AppCompatActivity() {
         // terapkan folder pilihan bila izin kini ada, atau ingatkan
         // memilih ulang bila izin tetap tak ada.
         handlePickerPermissionOfferReturn()
+    }
+
+    override fun onPause() {
+        // Ketikan UA kustom hanya sampai ke prefs lewat debounce
+        // 450 ms (issue #2484): Back/Home di dalam jendela itu
+        // membuangnya diam-diam karena runnable menempel pada view
+        // yang lepas. Flush di sini menutup semua jalan keluar,
+        // termasuk Simpan lalu Back cepat.
+        flushCustomUa?.invoke()
+        super.onPause()
     }
 
     // Penjaga dialog-tampil (issue #2386): dialog asinkron (hasil
@@ -672,6 +711,18 @@ class SettingsActivity : AppCompatActivity() {
      *  tanpa ini ketikan selama hop IO ikut tersimpan tanpa Simpan
      *  (snapshot terbelah) dan Simpan biasa bisa ditekan bersamaan. */
     private suspend fun retryPendingFolderSaveAfterGrant() {
+        // Tunggu Simpan asal selesai dulu (issue #2482): dialog
+        // tawaran izin tampil di tengah saveSettings, jadi kembali
+        // dari halaman izin bisa mendarat selagi Simpan asal masih
+        // di hop IO berikutnya. Tanpa tunggu ini retry berjalan
+        // paralel dengannya (tulis prefs bersamaan, finally yang
+        // selesai duluan melepas kunci + beku baris selagi yang
+        // lain masih jalan). Cek + klaim kunci di bawah berjalan
+        // dalam satu irisan main thread tanpa suspensi di antara,
+        // jadi ketuk Simpan tak bisa menyela di tengahnya; retry
+        // yang menunggu dibatalkan lifecycleScope bila activity
+        // dihancurkan, sama seperti coroutine UI lain.
+        while (savingSettings) delay(50L)
         savingSettings = true
         binding.btnSave.isEnabled = false
         binding.btnRemovePin.isEnabled = false
@@ -1747,6 +1798,8 @@ class SettingsActivity : AppCompatActivity() {
     private fun renderToggle(btn: Button, on: Boolean, label: String) {
         // Status harus kentara tanpa mengandalkan warna saja: ON = tombol terisi
         // + label "ON", OFF = tombol tonal + label "OFF", plus ikon ujung.
+        // Jarak ikon-teks 12dp, bukan 12 piksel mentah (issue #2488):
+        // di layar density tinggi piksel mentah menyusut relatif.
         val state = getString(if (on) R.string.settings_badge_on else R.string.settings_badge_off)
         btn.text = getString(R.string.settings_toggle_state, label, state)
         btn.contentDescription = getString(R.string.settings_toggle_state_desc, label, state)
@@ -1755,14 +1808,14 @@ class SettingsActivity : AppCompatActivity() {
             btn.setTextColor(ContextCompat.getColor(this, R.color.white))
             freshToggleIcon(toggleCheckIcon)?.let { icon ->
                 btn.setCompoundDrawablesRelative(null, null, icon, null)
-                btn.compoundDrawablePadding = 12
+                btn.compoundDrawablePadding = (12 * resources.displayMetrics.density).toInt()
             }
         } else {
             btn.setBackgroundResource(R.drawable.bg_btn_tv)
             btn.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
             freshToggleIcon(toggleCloseIcon)?.let { icon ->
                 btn.setCompoundDrawablesRelative(null, null, icon, null)
-                btn.compoundDrawablePadding = 12
+                btn.compoundDrawablePadding = (12 * resources.displayMetrics.density).toInt()
             }
         }
     }
@@ -2382,6 +2435,14 @@ class SettingsActivity : AppCompatActivity() {
                 // hanyalah runnable sesudah ketukan terakhir.
                 customUaEdited = false
             }
+        }
+        // Flush sinkron debounce di atas (issue #2484): batalkan
+        // runnable tertunda lalu jalankan sekarang juga — penjaga
+        // nilai-sama + bendera kotor di dalam runnable tetap berlaku,
+        // jadi flush saat tak ada ketikan tertunda tak menulis apa pun.
+        flushCustomUa = {
+            customUAInput.removeCallbacks(applyCustomUA)
+            applyCustomUA.run()
         }
         customUAInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -3066,6 +3127,10 @@ class SettingsActivity : AppCompatActivity() {
     private fun wireSave() {
         binding.btnSave.setOnClickListener {
             if (savingSettings) return@setOnClickListener
+            // UA kustom yang baru diketuk <450 ms lalu belum ditulis
+            // debounce-nya (issue #2484): flush dulu supaya toast
+            // "Settings saved" tak mendahului tulis yang belum terjadi.
+            flushCustomUa?.invoke()
             // Issue #2117 (residu #2087): batalkan pemuatan volume
             // yang masih berjalan — bila dibiarkan, hop IO selesai
             // sesudah Simpan dan dialog volume muncul sesudah toast

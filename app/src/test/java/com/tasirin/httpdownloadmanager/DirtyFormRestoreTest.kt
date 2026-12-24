@@ -161,4 +161,20 @@ class DirtyFormRestoreTest {
         assertTrue(body.contains("customUaEdited"))
         assertTrue(body.contains("input.hasFocus() || customUaEdited"))
     }
+
+    @Test
+    fun `debounce UA kustom di-flush saat Simpan dan onPause`() {
+        // Issue #2484: ketikan UA <450 ms sebelum Simpan/Back dulu
+        // hilang diam-diam karena runnable debounce menempel pada
+        // view yang lepas. Flush sinkron (batalkan tertunda +
+        // jalankan sekarang) dipanggil dari kedua jalan keluar itu.
+        val wire = functionBody(settingsSource(), "private fun wireDownloadSettings()")
+        assertTrue(wire.contains("flushCustomUa = {"))
+        assertTrue(wire.contains("customUAInput.removeCallbacks(applyCustomUA)"))
+        assertTrue(wire.contains("applyCustomUA.run()"))
+        val save = functionBody(settingsSource(), "private fun wireSave()")
+        assertTrue(save.contains("flushCustomUa?.invoke()"))
+        val pause = functionBody(settingsSource(), "override fun onPause()")
+        assertTrue(pause.contains("flushCustomUa?.invoke()"))
+    }
 }

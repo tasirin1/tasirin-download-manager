@@ -222,6 +222,8 @@
     <string name="retry_failed">Retry failed</string>
 
     <string name="advanced_options">Advanced</string>
+    <string name="advanced_options_expanded">Advanced, expanded</string>
+    <string name="advanced_options_collapsed">Advanced, collapsed</string>
     <string name="settings_port_label">Remote server port</string>
     <string name="settings_port_hint">Port (1024–65535)</string>
     <string name="settings_speed_custom">Custom: %1$d KB/s</string>

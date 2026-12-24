@@ -156,4 +156,25 @@ class DownloadFolderWriteProbeTest {
         assertTrue(body.contains("item.publishedToFallback"))
         assertTrue(body.contains("R.string.location_saved_elsewhere"))
     }
+
+    @Test
+    fun `penanda lokasi ikut signature daftar dan payload adapter`() {
+        // Issue #2489: field yang dibaca bindStatic wajib ikut
+        // progressSig (gerbang submitList) dan perbandingan payload
+        // adapter, atau flip penanda saja tak pernah ter-render.
+        val main = stripComments(
+            source("src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt")
+        )
+        val sig = functionBody(main, "private fun progressSig")
+        assertTrue(sig.contains("it.publishedToFallback"))
+        assertTrue(sig.contains("it.movedSourceLeft"))
+        assertTrue(sig.contains("it.movedSidecarFailed"))
+        val adapter = stripComments(
+            source("src/main/java/com/tasirin/httpdownloadmanager/ui/DownloadAdapter.kt")
+        )
+        val payload = functionBody(adapter, "override fun getChangePayload")
+        assertTrue(payload.contains("a.publishedToFallback == b.publishedToFallback"))
+        assertTrue(payload.contains("a.movedSourceLeft == b.movedSourceLeft"))
+        assertTrue(payload.contains("a.movedSidecarFailed == b.movedSidecarFailed"))
+    }
 }
