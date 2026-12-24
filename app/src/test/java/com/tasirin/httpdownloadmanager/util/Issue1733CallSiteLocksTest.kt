@@ -160,16 +160,16 @@ class Issue1733CallSiteLocksTest {
             "sapuan internal tak boleh memakai guard klaim eksternal",
             0, countOccurrences(internal, "shouldSweepExternalStaging(")
         )
-        // Sapuan EKSTERNAL (folder milik pengguna): tepat dua jalur hapus
-        // (pohon SAF + direktori File), masing-masing didahului guard
-        // klaim — urutan guard-hapus-guard-hapus, bukan hapus dulu.
+        // Sapuan EKSTERNAL (folder milik pengguna): tepat tiga jalur hapus
+        // (klaim SAF yatim + pohon SAF + direktori File), masing-masing
+        // didahului guard klaim — bukan hapus dulu.
         assertEquals(
-            "sapuan eksternal harus punya tepat dua guard klaim (SAF + File)",
-            2, countOccurrences(external, "shouldSweepExternalStaging(")
+            "sapuan eksternal harus punya tepat tiga guard klaim",
+            3, countOccurrences(external, "shouldSweepExternalStaging(")
         )
         assertEquals(
-            "sapuan eksternal harus punya tepat dua titik hapus",
-            2, countOccurrences(external, ".delete()")
+            "sapuan eksternal harus punya tepat tiga titik hapus",
+            3, countOccurrences(external, ".delete()")
         )
         val g1 = external.indexOf("shouldSweepExternalStaging(")
         assertTrue("guard pertama (SAF) harus ada", g1 >= 0)
@@ -179,6 +179,10 @@ class Issue1733CallSiteLocksTest {
         assertTrue("guard kedua (File) harus ada sesudah hapus pertama", g2 > d1)
         val d2 = external.indexOf(".delete()", g2)
         assertTrue("hapus kedua harus sesudah guard kedua", d2 > g2)
+        val g3 = external.indexOf("shouldSweepExternalStaging(", d2)
+        assertTrue("guard ketiga harus ada sesudah hapus kedua", g3 > d2)
+        val d3 = external.indexOf(".delete()", g3)
+        assertTrue("hapus ketiga harus sesudah guard ketiga", d3 > g3)
     }
 
     @Test
@@ -304,7 +308,8 @@ class Issue1733CallSiteLocksTest {
         // sekaligus. API 27+ wajib decode langsung ke 480x480, dan
         // OOM wajib ditangkap (bukan lolos / dicatat gagal permanen).
         val rel = "src/main/java/com/tasirin/httpdownloadmanager/remote/ServerThumbnail.kt"
-        val body = bodyOf(stripNonCode(source(rel)), "internal fun videoThumb(")
+        val stripped = stripNonCode(source(rel))
+        val body = stripped.substring(stripped.indexOf("internal fun videoThumb("))
         assertTrue(
             "videoThumb harus memakai getScaledFrameAtTime di cabang modern",
             body.contains("getScaledFrameAtTime(")

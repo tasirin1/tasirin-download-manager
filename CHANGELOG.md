@@ -676,6 +676,13 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **test(ci): selaraskan uji wiring maraton** -- lookup uji DNS meniru resolver yang mengabaikan interrupt (issue #2455).
+- **test(ci): selaraskan uji wiring maraton** -- uji rollback memakai variabel cadangan nullable (issue #2448).
+- **test(ci): selaraskan uji wiring maraton** -- uji wiring hop memakai bentuk attemptHop per alamat (issue #2446).
+- **test(ci): selaraskan uji wiring maraton** -- uji staging mengiris badan ekspresi writeCustomFolderTree dengan benar (issue #2429).
+- **test(ci): selaraskan uji wiring maraton** -- uji thumbnail mengiris videoThumb melewati lambda default (issue #2466).
+- **test(ci): selaraskan uji wiring maraton** -- ekspektasi cookie peka huruf diperbarui (issue #2473).
+- **test(ci): selaraskan uji wiring maraton** -- ekspektasi needsRehash iterasi rendah diperbarui (issue #2480).
 - **fix(util): escape regex ID YouTube sah di Kotlin** -- jangkar awal/akhir string pada regex ID ditulis dengan escape ganda agar kompilasi Kotlin lolos, perilaku pencocokan tak berubah (issue #2475).
 - **fix(download): rename memperbarui kedua locator item** -- item hasil rute ESP/MediaStore DATA memegang pasangan contentUri dan filePath; rename kini memperbarui keduanya dari hasil FileSaver agar tak ada locator yang menunjuk nama lama (issue #2426).
 - **fix(storage): hasil ESP dan MediaStore DATA memakai nama aktual provider (issue #2443)** -- filePath hasil ESP dan MediaStore DATA dulu tebakan dari nama yang diminta sehingga pengunikkan atau normalisasi provider membuat item menunjuk berkas yang tak ada; kini nama dan path aktual dibaca balik dari provider sebelum locator disusun, dengan nama diminta sebagai fallback bila baca balik gagal.

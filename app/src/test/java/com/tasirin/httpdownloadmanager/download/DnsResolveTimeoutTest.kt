@@ -81,7 +81,16 @@ class DnsResolveTimeoutTest {
             timeoutMs = 100,
             lookup = {
                 started.countDown()
-                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                // Resolver sistem mengabaikan interrupt (issue #2455):
+                // tunggu sampai dilepas, interupsi timeout tak membebaskan.
+                var released = false
+                while (!released) {
+                    try {
+                        released = release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                        // abaikan, seperti getAllByName
+                    }
+                }
                 InetAddress.getAllByName("localhost")
             },
             gate = gate

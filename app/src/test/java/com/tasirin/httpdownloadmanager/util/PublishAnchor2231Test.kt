@@ -258,7 +258,9 @@ class PublishAnchor2231Test {
                 body.contains("filePath = File(folderPath")
             )
         }
-        val helper = bodyOf(fileSaverStripped(), "fun PublishResult.withSecondaryFilePath(")
+        val stripped = fileSaverStripped()
+        val helperStart = stripped.indexOf("fun PublishResult.withSecondaryFilePath(")
+        val helper = stripped.substring(helperStart, stripped.indexOf("fun writeCustomFolder(", helperStart))
         assertTrue(helper.contains("parentCanon = rewrittenParentCanon("))
     }
 

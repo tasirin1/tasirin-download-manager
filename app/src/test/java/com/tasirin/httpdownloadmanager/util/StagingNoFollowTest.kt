@@ -202,7 +202,9 @@ class StagingNoFollowTest {
     @Test
     fun `kegagalan tengah tulis writer sekali-pakai tak ditelan jadi null`() {
         // Issue #2429.
-        val tree = bodyOf(fileSaverStripped(), "fun writeCustomFolderTree(")
+        val stripped = fileSaverStripped()
+        val treeStart = stripped.indexOf("fun writeCustomFolderTree(")
+        val tree = stripped.substring(treeStart, stripped.indexOf("fun writeCustomFolderDirect(", treeStart))
         assertTrue(
             "writeCustomFolderTree harus melempar ulang sebab asli sesudah writer terkonsumsi",
             tree.contains("if (writerConsumed(writer)) throw e")

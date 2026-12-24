@@ -698,7 +698,7 @@ class RedirectSafetyTest {
         val engine = source(
             "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
         )
-        assertTrue(engine.contains("openConn(current, hopAddrs)"))
+        assertTrue(engine.contains("openConn(current, addr)"))
         assertTrue(engine.contains("loopbackVerdictWithAddresses(urlHostOf(current))"))
         val extractor = source(
             "src/main/java/com/tasirin/httpdownloadmanager/util/SocialMediaExtractor.kt"

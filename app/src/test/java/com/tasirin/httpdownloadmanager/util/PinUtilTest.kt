@@ -78,7 +78,10 @@ class PinUtilTest {
         assertNotEquals(a, b)
         assertTrue(PinHash.verify("pin\u0100", a))
         assertFalse(PinHash.verify("pin\u0200", a))
-        assertFalse(PinHash.needsRehash(a))
+        // Iterasi uji 10.000 di bawah standar kini: tetap perlu rehash;
+        // format v2 pada iterasi standar tidak.
+        assertTrue(PinHash.needsRehash(a))
+        assertFalse(PinHash.needsRehash(PinHash.hash("pin\u0100", salt, PinHash.ITERATIONS)))
         var rejected = false
         try {
             PinHash.hash("1234", salt, 9_999)

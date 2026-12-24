@@ -254,7 +254,7 @@ class SweepCanonicalTest {
         // Penjaga pra-hapus harus berada sesudah guard klaim jalur
         // File (guard kedua) dan sebelum titik hapusnya (pola #2006).
         val guardFile = indexOfNth(body, "shouldSweepExternalStaging(", 2)
-        val recheck = body.indexOf("f.canonicalFile.parentFile")
+        val recheck = body.indexOf("f.canonicalFile.parentFile", guardFile)
         val hapus = body.indexOf(".delete()", guardFile)
         assertTrue("guard klaim jalur File harus ada", guardFile >= 0)
         assertTrue("pemeriksaan ulang harus ada", recheck >= 0)

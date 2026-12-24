@@ -182,7 +182,7 @@ class PredecessorRenameNoFollowTest {
         )
         assertEquals(
             "rollbackReplacement harus memulihkan cadangan lewat renameRegularFile (#2111)",
-            1, countOccurrences(body, "fileSaver.renameRegularFile(pending.backup, target)")
+            1, countOccurrences(body, "fileSaver.renameRegularFile(backupFile, target)")
         )
     }
 

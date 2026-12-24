@@ -1821,8 +1821,8 @@ class SocialMediaExtractorTest {
         assertEquals("session=U; NID=xyz",
             SocialMediaExtractor.mergeJarCookiesIntoManual(
                 "session=U", listOf("session=J", "NID=xyz")))
-        // Nama dibandingkan tanpa memperhatikan huruf besar.
-        assertEquals("Session=U",
+        // Nama cookie peka huruf (RFC 6265, issue #2473): keduanya hidup.
+        assertEquals("Session=U; session=J",
             SocialMediaExtractor.mergeJarCookiesIntoManual(
                 "Session=U", listOf("session=J")))
         // Elemen jar kosong/ber-spasi dibuang.
