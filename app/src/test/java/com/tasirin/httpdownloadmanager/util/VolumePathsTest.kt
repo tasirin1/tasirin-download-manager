@@ -368,4 +368,78 @@ class VolumePathsTest {
             VolumePaths.classifyUnseenFolder(mountVisible = true, volumeMounted = true)
         )
     }
+
+    @Test
+    fun `safGrantForPath - hibah menaungi folder tujuan SSD (issue #2424)`() {
+        // Ekspektasi dibuktikan port Python 1:1 (port_saf_grant.py).
+        assertEquals(
+            "6EC3-C749:Download" to listOf("APK"),
+            VolumePaths.safGrantForPath(
+                "/storage/6EC3-C749/Download/APK", listOf("6EC3-C749:Download")
+            )
+        )
+        assertEquals(
+            "6EC3-C749:" to listOf("Download", "APK"),
+            VolumePaths.safGrantForPath(
+                "/storage/6EC3-C749/Download/APK", listOf("6EC3-C749:")
+            )
+        )
+        assertEquals(
+            "6EC3-C749:Download" to emptyList<String>(),
+            VolumePaths.safGrantForPath(
+                "/storage/6EC3-C749/Download", listOf("6EC3-C749:Download")
+            )
+        )
+        // Hibah terpanjang menang.
+        assertEquals(
+            "6EC3-C749:Download" to listOf("APK"),
+            VolumePaths.safGrantForPath(
+                "/storage/6EC3-C749/Download/APK",
+                listOf("6EC3-C749:", "6EC3-C749:Download")
+            )
+        )
+        // Segmen .. dinormalisasi, tak menyelinap keluar hibah.
+        assertEquals(
+            "6EC3-C749:" to listOf("Movies"),
+            VolumePaths.safGrantForPath(
+                "/storage/6EC3-C749/Download/../Movies", listOf("6EC3-C749:")
+            )
+        )
+    }
+
+    @Test
+    fun `safGrantForPath - tak menaungi berarti null (issue #2424)`() {
+        // Prefix bukan batas segmen.
+        assertEquals(
+            null,
+            VolumePaths.safGrantForPath(
+                "/storage/6EC3-C749/Download2", listOf("6EC3-C749:Download")
+            )
+        )
+        // Volume lain.
+        assertEquals(
+            null,
+            VolumePaths.safGrantForPath(
+                "/storage/ABCD-1234/Download", listOf("6EC3-C749:Download")
+            )
+        )
+        assertEquals(
+            null,
+            VolumePaths.safGrantForPath("/storage/6EC3-C749/Download", emptyList())
+        )
+        assertEquals(
+            null,
+            VolumePaths.safGrantForPath("", listOf("6EC3-C749:"))
+        )
+    }
+
+    @Test
+    fun `needsSafForSecondaryWrite - hanya API 30+ full access yang mentah (issue #2424)`() {
+        assertTrue(VolumePaths.needsSafForSecondaryWrite(sdk = 23, fullAccess = true))
+        assertTrue(VolumePaths.needsSafForSecondaryWrite(sdk = 23, fullAccess = false))
+        assertTrue(VolumePaths.needsSafForSecondaryWrite(sdk = 29, fullAccess = true))
+        assertTrue(VolumePaths.needsSafForSecondaryWrite(sdk = 30, fullAccess = false))
+        assertFalse(VolumePaths.needsSafForSecondaryWrite(sdk = 30, fullAccess = true))
+        assertFalse(VolumePaths.needsSafForSecondaryWrite(sdk = 36, fullAccess = true))
+    }
 }

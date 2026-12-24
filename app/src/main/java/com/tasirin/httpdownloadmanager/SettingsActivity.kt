@@ -2768,6 +2768,19 @@ class SettingsActivity : AppCompatActivity() {
             showPickerRejectionToast(path?.let { VolumePaths.normalizeLexically(it) }, fullAccess)
             return
         }
+        // Simpan hibah pohon SAF-nya (issue #2424): folder tersimpan
+        // sebagai path mentah, tetapi tulis File mentah ke volume
+        // removable ditolak platform sejak Android 4.4 — hibah
+        // persisten inilah yang membuat upload/publish ke SSD
+        // eksternal bisa jalan lewat DocumentFile (pola MiXplorer
+        // tanpa root, pola takePersistablePermission MainActivity).
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
         // Issue #2041: bekukan baris tujuan selama hop IO — tanpa ini
         // Hapus/ketik pada baris di jendela itu membuat setText di
         // bawah mendarat pada EditText yang sudah dilepas (hilang

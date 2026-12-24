@@ -349,6 +349,57 @@ object VolumePaths {
     }
 
     /**
+     * Hibah pohon SAF yang menaungi [targetPath] (issue #2424): dari
+     * daftar ID dokumen pohon hibah tulis persisten, pilih yang path
+     * turunannya ([treeDocumentIdToPath]) adalah leluhur terpanjang
+     * target — pasangan (ID dokumen hibah, segmen relatif di bawah
+     * hibah). null bila tak ada hibah yang menaungi. Batas segmen
+     * ditegakkan: hibah ".../Download" tidak menaungi
+     * ".../Download2". Target dinormalisasi leksikal dulu supaya
+     * segmen ".." tak menyelinap keluar hibah. Murni agar bisa
+     * di-unit-test JVM.
+     */
+    fun safGrantForPath(
+        targetPath: String,
+        grantTreeDocIds: List<String>
+    ): Pair<String, List<String>>? {
+        val target = normalizeLexically(targetPath.trim())
+        var bestDocId: String? = null
+        var bestGrantPath: String? = null
+        var bestRelative: List<String> = emptyList()
+        for (docId in grantTreeDocIds) {
+            val grantPath = treeDocumentIdToPath(docId) ?: continue
+            val relative = when {
+                target == grantPath -> emptyList()
+                target.startsWith("$grantPath/") ->
+                    target.substring(grantPath.length + 1).split('/')
+                else -> continue
+            }
+            if (bestGrantPath == null || grantPath.length > bestGrantPath.length) {
+                bestDocId = docId
+                bestGrantPath = grantPath
+                bestRelative = relative
+            }
+        }
+        val docId = bestDocId ?: return null
+        return docId to bestRelative
+    }
+
+    /**
+     * Apakah tulis ke volume sekunder wajib lewat SAF (issue #2424):
+     * sejak Android 4.4 tulis File mentah ke volume removable di luar
+     * folder aplikasi ditolak platform walau WRITE_EXTERNAL_STORAGE
+     * ada — satu-satunya jalan folder arbitrer adalah hibah pohon
+     * SAF (yang dipakai MiXplorer tanpa root di STB pemilik).
+     * Pengecualian hanya API 30+ dengan "All files access" aktif:
+     * di sana tulis mentah memang diizinkan platform. Pref
+     * fs_full_access di API <30 bukan izin platform, jadi tak
+     * mengubah vonis. Murni agar bisa di-unit-test JVM.
+     */
+    fun needsSafForSecondaryWrite(sdk: Int, fullAccess: Boolean): Boolean =
+        sdk < 30 || !fullAccess
+
+    /**
      * Apakah path mentah menunjuk volume sekunder (/storage/<uuid>/...):
      * volume inilah yang tak terlihat java.io.File tanpa "All files
      * access" di Android 11+ (issue #1849). Primer (/storage/emulated/...)

@@ -332,6 +332,15 @@ class FileSaver(context: Context) {
             if (published != null) MediaLibrary.invalidateScanCache()
             return published
         }
+        // Folder tujuan volume sekunder (issue #2424): terbitkan
+        // lewat hibah pohon SAF yang menaunginya bila tulis mentah
+        // tak diizinkan platform; gagal SAF jatuh ke jalur mentah.
+        val rawFolder = dirForFolderPath(clean)?.absolutePath
+        if (rawFolder != null) {
+            safTreeForFolder(rawFolder)?.let { tree ->
+                publishToCustomTree(partial, fileName, tree)?.let { return it }
+            }
+        }
         // Bentuk f:<path> dan path absolut polos: selesaikan lewat helper
         // bersama agar publish menilai folder yang sama dengan pemeriksa
         // ruang (statFsDirForFolderPath) dan sapuan yatim.
@@ -430,6 +439,13 @@ class FileSaver(context: Context) {
                 writePublicDir(fileName, writer)?.let { return it.copy(fellBack = true) }
                 return writeInternal(fileName, writer).copy(fellBack = true)
             }
+            // Volume sekunder tanpa izin tulis mentah platform
+            // (issue #2424): tulis lewat hibah pohon SAF yang
+            // menaungi folder ini bila ada; writer sekali-pakai
+            // dijaga penjaga di kepala saveStream.
+            safTreeForFolder(cleanFolder)?.let { tree ->
+                writeCustomFolderTree(fileName, tree, writer)?.let { return it }
+            }
             // Validasi-ulang saat tulis (#1639): folder tersimpan bisa
             // sudah diganti symlink ke luar root sesudah admission.
             val dir = preparedWriteDir(File(cleanFolder))
@@ -455,6 +471,13 @@ class FileSaver(context: Context) {
         }
         var textFailed = false
         StoragePrefs.getTextFolder(appContext)?.let { tf ->
+            // Folder teks di volume sekunder (issue #2424): jalur SAF
+            // yang sama seperti cabang folderPath di atas.
+            safTreeForFolder(tf)?.let { tree ->
+                writeCustomFolderTree(fileName, tree, writer)?.let {
+                    return it.copy(fellBack = publishCascadeFellBack(customFailed, false, false))
+                }
+            }
             // Validasi-ulang saat tulis (#1639): folder teks di Settings
             // bisa menunjuk ke symlink — ikuti buta seperti dulu berarti
             // menulis ke luar root. Bila tak valid, jatuh ke MediaStore
@@ -988,12 +1011,62 @@ class FileSaver(context: Context) {
         return StageResult.Ok(tree.findFile(unique) ?: stagingDoc, unique)
     }
 
+    /**
+     * Pohon SAF yang menaungi [folderPath] untuk tulis volume sekunder
+     * (issue #2424): hibah tulis persisten dicocokkan ke path lewat
+     * [VolumePaths.safGrantForPath], lalu segmen relatif di bawah
+     * hibah dinavigasi/dibuat sebagai subdirektori dokumen. Null bila
+     * folder bukan volume sekunder, tulis mentah memang diizinkan
+     * platform (API 30+ + All files access), tak ada hibah yang
+     * menaungi, atau navigasi gagal — pemanggil jatuh ke jalur File
+     * mentah seperti dulu. Tanpa ini upload/publish ke SSD eksternal
+     * di Android 6 selalu ditolak platform walau foldernya terbaca.
+     */
+    private fun safTreeForFolder(folderPath: String): DocumentFile? {
+        if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
+        if (!VolumePaths.needsSafForSecondaryWrite(
+                Build.VERSION.SDK_INT, Permissions.hasFullAccess(appContext)
+            )
+        ) return null
+        val writePerms = runCatching {
+            appContext.contentResolver.persistedUriPermissions.filter { it.isWritePermission }
+        }.getOrNull() ?: return null
+        val grants = writePerms.mapNotNull { perm ->
+            val docId = runCatching {
+                DocumentsContract.getTreeDocumentId(perm.uri)
+            }.getOrNull() ?: return@mapNotNull null
+            docId to perm.uri
+        }
+        val (docId, relative) = VolumePaths.safGrantForPath(
+            folderPath, grants.map { it.first }
+        ) ?: return null
+        val grantUri = grants.first { it.first == docId }.second
+        var tree = DocumentFile.fromTreeUri(appContext, grantUri) ?: return null
+        for (segment in relative) {
+            val child = tree.findFile(segment)
+            tree = when {
+                child != null && child.isDirectory -> child
+                child == null -> tree.createDirectory(segment) ?: return null
+                else -> return null
+            }
+        }
+        return tree
+    }
+
     private fun writeCustomFolder(
         fileName: String,
         folderUri: Uri,
         writer: (OutputStream) -> Unit
-    ): PublishResult? = runCatching {
+    ): PublishResult? {
         val tree = DocumentFile.fromTreeUri(appContext, folderUri) ?: return null
+        return writeCustomFolderTree(fileName, tree, writer)
+    }
+
+    private fun writeCustomFolderTree(
+        fileName: String,
+        tree: DocumentFile,
+        writer: (OutputStream) -> Unit
+    ): PublishResult? = runCatching {
         // Staging SAF (issue #734): tulis ke dokumen `<nama>.part` lalu
         // rename ke nama final, sejajar cabang berkas polos — proses mati
         // di tengah tulis tak lagi meninggalkan dokumen terpotong bernama
@@ -1069,8 +1142,16 @@ class FileSaver(context: Context) {
         partial: File,
         fileName: String,
         folderUri: Uri
-    ): PublishResult? = runCatching {
+    ): PublishResult? {
         val tree = DocumentFile.fromTreeUri(appContext, folderUri) ?: return null
+        return publishToCustomTree(partial, fileName, tree)
+    }
+
+    private fun publishToCustomTree(
+        partial: File,
+        fileName: String,
+        tree: DocumentFile
+    ): PublishResult? = runCatching {
         // Staging SAF (issue #746): salin ke `<nama>.part` lalu rename,
         // pola writeCustomFolder (#734) — proses mati di tengah salin tak
         // lagi meninggalkan dokumen terpotong bernama final di folder
@@ -1119,12 +1200,19 @@ class FileSaver(context: Context) {
         partial: File,
         fileName: String,
         folder: String
-    ): PublishResult? = runCatching {
-        // Validasi-ulang saat tulis (#1639): folder teks bisa menunjuk
-        // ke symlink yang ditanam sesudah admission.
-        val dir = preparedWriteDir(File(folder)) ?: return null
-        publishFileIntoDir(partial, dir, fileName)
-    }.getOrNull()
+    ): PublishResult? {
+        // Folder teks volume sekunder (issue #2424): jalur SAF yang
+        // sama seperti publishToPath.
+        safTreeForFolder(folder)?.let { tree ->
+            publishToCustomTree(partial, fileName, tree)?.let { return it }
+        }
+        return runCatching {
+            // Validasi-ulang saat tulis (#1639): folder teks bisa menunjuk
+            // ke symlink yang ditanam sesudah admission.
+            val dir = preparedWriteDir(File(folder)) ?: return null
+            publishFileIntoDir(partial, dir, fileName)
+        }.getOrNull()
+    }
 
     fun freeBytes(): Long = freeBytesOrNull() ?: 0L
 
