@@ -68,22 +68,69 @@ def _butuh_changelog(path: str) -> bool:
             or path.endswith(CODE_SUFFIXES))
 
 
-def _changelog_substantif(*diff_args) -> bool:
-    """CHANGELOG berubah secara substantif (issue #2326)?
+def _bullet_unreleased(lines) -> dict:
+    """Bullet tingkat-atas seksi [Unreleased]: judul tebal -> baris.
 
-    Dulu keberadaan CHANGELOG.md di daftar berubah cukup —
-    menambah satu baris kosong meloloskan perubahan kode tanpa
-    entri apa pun. Kini wajib ada baris TAMBAHAN tak-kosong pada
-    diff CHANGELOG. Gagal membaca diff = tidak substantif
-    (gagal-tertutup)."""
+    Judul = teks di antara ** pertama; bullet tanpa judul tebal
+    memakai seluruh barisnya sebagai kunci."""
+    bullets = {}
+    in_unreleased = False
+    for line in lines:
+        if re.match(r"##\s", line):
+            in_unreleased = bool(re.match(
+                r"##\s+\[?Unreleased\]?(?:\s|[-\u2013\u2014:]|$)",
+                line.strip()))
+            continue
+        if not in_unreleased or not re.match(r"[-*+]\s+\S", line):
+            continue
+        cocok = re.search(r"\*\*(.+?)\*\*", line)
+        judul = cocok.group(1).strip() if cocok else line.strip()
+        bullets.setdefault(judul, line.strip())
+    return bullets
+
+
+def _isi_changelog(rev):
+    """Baris CHANGELOG.md pada rev git, atau working tree bila None.
+    None bila tak terbaca (gagal-tertutup di pemanggil)."""
+    if rev is None:
+        try:
+            return open("CHANGELOG.md", encoding="utf-8").read().splitlines()
+        except (OSError, UnicodeDecodeError):
+            return None
     proc = subprocess.run(
-        ["git", "diff", *diff_args, "--", "CHANGELOG.md"],
+        ["git", "show", rev + ":CHANGELOG.md"],
         capture_output=True, text=True)
     if proc.returncode != 0:
+        return None
+    return proc.stdout.splitlines()
+
+
+def _changelog_substantif(*diff_args) -> bool:
+    """CHANGELOG mendapat entri BARU di [Unreleased] (issue #2496)?
+
+    Dulu baris tambahan apa pun di mana pun (prosa di ekor berkas,
+    typo di seksi rilis lama) meloloskan perubahan kode. Kini wajib
+    ada bullet tingkat-atas berjudul tebal di seksi [Unreleased]
+    versi baru yang judulnya belum ada di [Unreleased] versi lama
+    dan barisnya belum ada di mana pun pada versi lama — salinan
+    bullet lama dan suntingan kecil bullet lama bukan entri baru.
+    Gagal membaca salah satu versi = tidak substantif
+    (gagal-tertutup)."""
+    if len(diff_args) == 1:
+        lama_rev, baru_rev = diff_args[0], None
+    elif len(diff_args) == 2:
+        lama_rev, baru_rev = diff_args
+    else:
         return False
-    for line in proc.stdout.splitlines():
-        if line.startswith("+") and not line.startswith("+++") \
-                and line[1:].strip():
+    lama = _isi_changelog(lama_rev)
+    baru = _isi_changelog(baru_rev)
+    if lama is None or baru is None:
+        return False
+    bullet_lama = _bullet_unreleased(lama)
+    baris_lama = {line.strip() for line in lama}
+    for judul, baris in _bullet_unreleased(baru).items():
+        if judul not in bullet_lama and baris not in baris_lama \
+                and "**" in baris:
             return True
     return False
 

@@ -115,7 +115,11 @@ jobs:
           packages: 'platform-tools'
 
       - name: Cek kesehatan keystore (fingerprint signing)
-        if: env.HAS_KEYSTORE == 'true'
+        # Bukan di PR (issue #2490): definisi workflow pull_request
+        # berasal dari kepala PR, jadi secret signing tak boleh
+        # disuntikkan ke langkah mana pun pada event itu — build PR
+        # hanya assembleDebug dan tak membutuhkannya.
+        if: env.HAS_KEYSTORE == 'true' && github.event_name != 'pull_request'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -417,10 +421,23 @@ jobs:
             # suite-nya milik workflow run untuk SHA ini di branch
             # main yang diterima; daftar suite diambil ulang tiap
             # putaran polling karena run bisa lahir belakangan.
-            if ! RUNS_MENTAH=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100"); then
-              echo "::error::Gagal membaca daftar workflow run main untuk $SHA - rilis dibatalkan."
-              exit 1
-            fi
+            # Paginasi penuh (issue #2494): SHA yang di-re-run
+            # berkali-kali bisa punya >100 workflow run dan suite
+            # pendamping terpotong keluar daftar halaman pertama —
+            # gerbang lalu menunggu 50 menit dan membatalkan rilis
+            # yang sah. Pola sama dengan daftar check-runs di bawah.
+            RUNS_MENTAH='{"workflow_runs":[]}'
+            HAL_RUN=1
+            while :; do
+              if ! RUNS_HALAMAN=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100&page=$HAL_RUN"); then
+                echo "::error::Gagal membaca daftar workflow run main untuk $SHA - rilis dibatalkan."
+                exit 1
+              fi
+              BANYAK_RUN=$(echo "$RUNS_HALAMAN" | jq '.workflow_runs | length')
+              RUNS_MENTAH=$(jq -c --argjson baru "$(echo "$RUNS_HALAMAN" | jq -c '.workflow_runs')" '.workflow_runs += $baru' <<<"$RUNS_MENTAH")
+              [ "$BANYAK_RUN" -lt 100 ] && break
+              HAL_RUN=$((HAL_RUN + 1))
+            done
             # Suite era main (push/dispatch di main) + suite
             # pendamping yang didispatch lewat tag sementara
             # (issue #2416, head_branch-nya nama tag): event PR

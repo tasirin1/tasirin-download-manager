@@ -8646,6 +8646,12 @@ applyRoute();
 let sse = null;
 let sseFailCount = 0;
 let lastSseAt = 0;
+// Awal episode putus SSE (issue #2493): grace reconnect diukur dari
+// sini, BUKAN dari pesan data terakhir — frame idle datang tiap
+// +-10 detik dan heartbeat komentar tak memicu onmessage, jadi
+// putus sesaat >5 detik sesudah frame terakhir dulu langsung
+// divonis give-up permanen sebelum reconnect internal sempat jalan.
+let sseDownSince = 0;
 let sseGaveUp = false;
 let sseSilentReconnects = 0;
 // Bukti server benar-benar putus sejak SSE terakhir hidup: snapshot yang
@@ -8663,13 +8669,20 @@ function connectEvents() {
   if (sse) { try { sse.close(); } catch (e) {} }
   sse = new EventSource(API + '/api/events');
   lastSseAt = Date.now();
-  sse.onopen = function () { sseFailCount = 0; hideConnBanner(); };
+  sseDownSince = Date.now();
+  sse.onopen = function () {
+    sseFailCount = 0;
+    sseDownSince = 0;
+    lastSseAt = Date.now();
+    hideConnBanner();
+  };
   sse.onmessage = function (ev) {
     hasLoadedItems = true;
     try {
       const data = JSON.parse(ev.data);
       if (data.shutdown) {
         sseFailCount = 0;
+        sseDownSince = 0;
         lastSseAt = Date.now();
         showConnBanner('Server stopped or port changed. Check the app \u2192 Remote (HTTP) for the new address.');
         return;
@@ -8687,12 +8700,14 @@ function connectEvents() {
       // — polling tak pernah mengambil alih dan daftar membeku.
       sseFailCount = 0;
       sseSilentReconnects = 0;
+      sseDownSince = 0;
       lastSseAt = Date.now();
     } catch (e) {
       sseFailCount++;
     }
   };
   sse.onerror = function () {
+    if (!sseDownSince) sseDownSince = Date.now();
     sseFailCount++;
     if (sseFailCount > 2) {
       showConnBanner('Realtime connection lost. Check that the server in the app is still running.');
@@ -8715,7 +8730,7 @@ const POLL_FAST_MS = 1000;
 const POLL_IDLE_MS = 10000;
 const SSE_SILENT_MS = 20000;
 const SSE_RECONNECT_COOLDOWN_MS = 10000;
-const SSE_RECONNECT_GRACE_MS = 5000;
+const SSE_RECONNECT_GRACE_MS = 15000;
 
 function anyActiveTransfer() {
   if (fsUploading) return true;
@@ -8845,12 +8860,20 @@ function pollTick() {
       sse = null;
     }
   }
-  if (sse && sse.readyState !== EventSource.OPEN && !sseGaveUp &&
-      Date.now() - lastSseAt > SSE_RECONNECT_GRACE_MS) {
-    // EventSource reconnect internal gagal terus: berhenti mencoba.
-    try { sse.close(); } catch (e) {}
-    sse = null;
-    sseGaveUp = true;
+  if (sse && sse.readyState === EventSource.OPEN) {
+    sseDownSince = 0;
+  } else if (sse && !sseGaveUp) {
+    // Grace diukur dari awal putus (issue #2493). Episode yang baru
+    // terlihat pollTick tanpa onerror lebih dulu (mis. CLOSED diam)
+    // mulai dihitung sekarang, bukan dari pesan terakhir.
+    if (!sseDownSince) sseDownSince = Date.now();
+    if (Date.now() - sseDownSince > SSE_RECONNECT_GRACE_MS) {
+      // EventSource reconnect internal gagal terus: berhenti mencoba.
+      try { sse.close(); } catch (e) {}
+      sse = null;
+      sseGaveUp = true;
+      sseDownSince = 0;
+    }
   }
   const stale = !sse || sse.readyState !== EventSource.OPEN ||
     Date.now() - lastSseAt > 4000;
