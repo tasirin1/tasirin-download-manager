@@ -44,6 +44,13 @@ object StorageDiagnostics {
             val mediaRw = File("/mnt/media_rw/" + segments.drop(1).joinToString("/"))
             lines += "  media_rw: ${mediaRw.absolutePath} " +
                 "(exists=${mediaRw.exists()}, probe=${probeWritable(mediaRw)})"
+            for (view in listOf("write", "default", "read")) {
+                val runtime = File(
+                    "/mnt/runtime/$view/" + segments.drop(1).joinToString("/")
+                )
+                lines += "  runtime/$view: ${runtime.absolutePath} " +
+                    "(exists=${runtime.exists()}, probe=${probeWritable(runtime)})"
+            }
             val relative = segments.drop(2).joinToString("/")
             val docId = if (relative.isEmpty()) "${segments[1]}:"
             else "${segments[1]}:$relative"

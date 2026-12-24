@@ -1259,6 +1259,50 @@ class FileSaver(context: Context) {
         )
     }
 
+    /**
+     * Tulis lewat view runtime FUSE (issue #2424): log v1.2.448
+     * membuktikan /storage/<volume> adalah view default baca-saja,
+     * /mnt/media_rw tak terlihat dari namespace aplikasi, dan
+     * MediaStore menolak buka stream tanpa WRITE_MEDIA_STORAGE —
+     * tetapi mount /mnt/runtime/write/<volume> ada. View write
+     * adalah view yang sama yang memberi tulis volume primer ke
+     * pemegang WRITE_EXTERNAL_STORAGE; di sebagian ROM TV view ini
+     * juga menembus volume sekunder (jalan yang dipakai file
+     * manager tanpa root). Diuji probe sebelum writer terkonsumsi.
+     */
+    private fun writeViaRuntimePath(
+        folderPath: String,
+        fileName: String,
+        writer: (OutputStream) -> Unit
+    ): PublishResult? {
+        if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
+        val segments = folderPath.trim('/').split('/').filter { it.isNotEmpty() }
+        if (segments.size < 2 || segments[0] != "storage") return null
+        for (view in listOf("write", "default", "read")) {
+            val dir = File(
+                "/mnt/runtime/$view/" + segments.drop(1).joinToString("/")
+            )
+            val probe = File(dir, ".httpdm-write-probe")
+            val probeOk = runCatching {
+                if (probe.exists()) probe.delete()
+                val created = probe.createNewFile()
+                if (created) probe.delete()
+                created
+            }.getOrDefault(false)
+            if (!probeOk) {
+                noteSecondaryDiagnostic(
+                    "runtime/$view probe ${dir.absolutePath}: not writable"
+                )
+                continue
+            }
+            val result = writePlainFileStaged(dir, fileName, writer)
+            return result.copy(
+                filePath = File(folderPath, result.fileName).absolutePath
+            )
+        }
+        return null
+    }
+
     /** Rantai tulis volume sekunder tanpa hibah (issue #2424):
      *  MediaStore DATA (API <29) -> ExternalStorageProvider ->
      *  /mnt/media_rw; null = semua menolak sebelum writer
@@ -1268,7 +1312,8 @@ class FileSaver(context: Context) {
         fileName: String,
         writer: (OutputStream) -> Unit
     ): PublishResult? {
-        val result = writeViaMediaStoreData(folderPath, fileName, writer)
+        val result = writeViaRuntimePath(folderPath, fileName, writer)
+            ?: writeViaMediaStoreData(folderPath, fileName, writer)
             ?: writeViaExternalStorageProvider(folderPath, fileName, writer)
             ?: writeViaMediaRwPath(folderPath, fileName, writer)
         noteSecondaryDiagnostic(
