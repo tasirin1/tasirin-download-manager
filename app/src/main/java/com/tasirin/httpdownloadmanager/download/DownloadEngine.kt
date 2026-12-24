@@ -788,6 +788,17 @@ class DownloadEngine(appContext: Context) {
             )
             return AddDownloadResult.Rejected(tooLong)
         }
+        // Format checksum divonis saat tambah (issue #2445): dulu
+        // checksum cacat (mis. SHA-256 terpotong 63 hex) diterima,
+        // berkas diunduh penuh lalu diterbitkan dan DIHAPUS oleh
+        // verifyChecksum — kuota/waktu terbuang untuk kesalahan yang
+        // bisa ditolak seketika. Gerbang yang sama dengan vonis akhir
+        // (isMalformedUserChecksum) agar keduanya tak pernah berbeda
+        // pendapat; kosong tetap sah (tanpa checksum).
+        if (isMalformedUserChecksum(checksum)) {
+            App.logEvent("DOWNLOAD REJECTED: invalid checksum format")
+            return AddDownloadResult.Rejected(AddRejection.INVALID_CHECKSUM)
+        }
         // SSRF loopback/metadata (issue #1862): URL awal literal-IP
         // (127.x, 0.0.0.0, 169.254.169.254, bentuk numerik, [::1])
         // selama ini lolos admission — redirectTarget hanya menjaga

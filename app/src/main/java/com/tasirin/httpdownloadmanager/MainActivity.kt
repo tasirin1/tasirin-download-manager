@@ -1020,6 +1020,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // atau antrean sudah penuh.
         var duplicateRejected = 0
         var queueFullRejected = 0
+        var checksumRejected = 0
 
         /** Catat hasil addDownloadDetailed: sukses mengembalikan id,
          *  penolakan dihitung menurut alasannya. */
@@ -1029,6 +1030,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 when (result.reason) {
                     AddRejection.DUPLICATE -> duplicateRejected++
                     AddRejection.QUEUE_FULL -> queueFullRejected++
+                    AddRejection.INVALID_CHECKSUM -> checksumRejected++
                     else -> Unit
                 }
                 ""
@@ -1419,6 +1421,8 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             // keduanya terjadi dalam satu submit batch.
             if (queueFullRejected > 0) {
                 Toast.makeText(this, R.string.add_queue_full, Toast.LENGTH_LONG).show()
+            } else if (checksumRejected > 0) {
+                Toast.makeText(this, R.string.add_invalid_checksum, Toast.LENGTH_LONG).show()
             } else if (duplicateRejected > 0) {
                 Toast.makeText(this, R.string.add_duplicate, Toast.LENGTH_LONG).show()
             }

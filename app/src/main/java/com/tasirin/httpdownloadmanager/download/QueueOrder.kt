@@ -20,7 +20,8 @@ enum class AddRejection {
     BLOCKED_HOST,
     DUPLICATE,
     QUEUE_FULL,
-    VALUE_TOO_LONG
+    VALUE_TOO_LONG,
+    INVALID_CHECKSUM
 }
 
 /** Cap antrean aktif (issue #1960): jumlah item PENDING/DOWNLOADING/
