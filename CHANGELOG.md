@@ -676,6 +676,10 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **chore(deps): bump org.json 20260814 ke 20261213 (PR #2423)** -- dependensi JSON unit test diperbarui Dependabot; metadata verifikasi diregenerasi.
+- **chore(deps): bump androidx.core-ktx 1.19.1 ke 1.20.0 (PR #2422)** -- dependensi AndroidX diperbarui Dependabot; metadata verifikasi diregenerasi.
+- **chore(ci): bump actions group 4 updates (PR #2420)** -- pin SHA setup-gradle dan codeql-action diperbarui Dependabot.
+- **chore(deps): bump gradle-wrapper 9.9.3 ke 9.9.4 (PR #2263)** -- toolchain Gradle diperbarui Dependabot; angka di AGENTS.md disinkronkan.
 - **test(ci): guard klaim jalur File kini yang ketiga** -- sapuan klaim SAF yatim menambah satu guard sebelum jalur File, uji kanonikal menunjuk guard yang benar (issue #2429).
 - **test(ci): selaraskan uji wiring maraton** -- lookup uji DNS meniru resolver yang mengabaikan interrupt (issue #2455).
 - **test(ci): selaraskan uji wiring maraton** -- uji rollback memakai variabel cadangan nullable (issue #2448).
