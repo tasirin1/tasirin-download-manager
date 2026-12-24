@@ -266,6 +266,16 @@ class StagingNoFollowTest {
     }
 
     @Test
+    fun `hasil ESP dan MediaStore DATA membaca balik nama aktual provider`() {
+        // Issue #2443.
+        val esp = bodyOf(fileSaverStripped(), "fun writeViaExternalStorageProvider(")
+        assertTrue(esp.contains("fromSingleUri"))
+        val data = bodyOf(fileSaverStripped(), "fun writeViaMediaStoreData(")
+        assertTrue(data.contains("DISPLAY_NAME"))
+        assertTrue(data.contains("actualData"))
+    }
+
+    @Test
     fun `seluruh FileSaver tak lagi membuka staging dot-part dengan outputStream polos`() {
         assertEquals(
             "tak boleh ada sisa staging.outputStream() di FileSaver",

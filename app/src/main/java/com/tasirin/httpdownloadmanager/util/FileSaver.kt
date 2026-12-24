@@ -1405,12 +1405,48 @@ class FileSaver(context: Context) {
                 )
             }
         }
+        // Baca balik nama/path AKTUAL provider (issue #2443):
+        // provider bisa mengunikkkan/menormalisasi DISPLAY_NAME
+        // atau DATA, dan filePath tebakan dari nama diminta lalu
+        // menunjuk berkas yang tak ada/salah. Gagal baca balik =
+        // pertahankan nama diminta sebagai fallback.
+        val actual = runCatching {
+            resolver.query(
+                uri,
+                arrayOf(
+                    MediaStore.Files.FileColumns.DATA,
+                    MediaStore.Files.FileColumns.DISPLAY_NAME
+                ),
+                null, null, null
+            )?.use { c ->
+                if (!c.moveToFirst()) null
+                else c.getString(0) to c.getString(1)
+            }
+        }.getOrNull()
         forgetClaims()
         MediaLibrary.invalidateScanCache()
-        return PublishResult(
-            contentUri = uri.toString(),
-            fileName = unique
-        ).withSecondaryFilePath(folderPath)
+        val actualData = actual?.first?.takeIf { it.isNotEmpty() }
+        val actualName = actual?.second?.takeIf { it.isNotEmpty() }
+            ?: actualData?.let { File(it).name } ?: unique
+        return if (actualData != null) {
+            val actualParent = File(actualData).parent ?: folderPath
+            PublishResult(
+                contentUri = uri.toString(),
+                fileName = actualName,
+                filePath = actualData,
+                parentCanon = rewrittenParentCanon(
+                    actualParent,
+                    runCatching {
+                        File(actualParent).canonicalFile.absolutePath
+                    }.getOrNull()
+                )
+            )
+        } else {
+            PublishResult(
+                contentUri = uri.toString(),
+                fileName = actualName
+            ).withSecondaryFilePath(folderPath)
+        }
     }
 
     /**
@@ -1471,7 +1507,16 @@ class FileSaver(context: Context) {
                 "ExternalStorageProvider tree $docId: create/write refused"
             )
         }
-        return result?.withSecondaryFilePath(folderPath)
+        // Baca balik nama AKTUAL dokumen (issue #2443) sebelum
+        // filePath pasangan disusun dari nama diminta.
+        val actualName = result?.contentUri?.let { uriStr ->
+            runCatching {
+                DocumentFile.fromSingleUri(appContext, uriStr.toUri())?.name
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+        return result
+            ?.let { if (actualName != null) it.copy(fileName = actualName) else it }
+            ?.withSecondaryFilePath(folderPath)
     }
 
     /**
