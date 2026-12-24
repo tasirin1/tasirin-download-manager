@@ -2701,6 +2701,37 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isLoginAttemptPrunable_entriSegarDanTerkunciDilindungi() {
+        // Issue #2460: ekspektasi dibuktikan port2460.py (port 1:1).
+        val decay = 15L * 60 * 1000
+        val now = 10_000_000L
+        // Entri baru lahir (updatedAt belum tercatat) bukan "kuno".
+        assertFalse(ServerSecurity.isLoginAttemptPrunable(0, 0, now, decay))
+        // Sedang terkunci: tak boleh dibuang walau diam melewati decay
+        // (kunci progresif terpanjang 16 menit > decay 15 menit).
+        assertFalse(ServerSecurity.isLoginAttemptPrunable(now + 60_000, now - decay - 1, now, decay))
+        assertFalse(ServerSecurity.isLoginAttemptPrunable(now, now - decay - 1, now, decay))
+        // Kunci lewat + diam melewati decay: boleh dibuang.
+        assertTrue(ServerSecurity.isLoginAttemptPrunable(now - 1, now - decay - 1, now, decay))
+        // Tepat di batas decay / baru diperbarui: dipertahankan.
+        assertFalse(ServerSecurity.isLoginAttemptPrunable(0, now - decay, now, decay))
+        assertFalse(ServerSecurity.isLoginAttemptPrunable(0, now, now, decay))
+    }
+
+    @Test
+    fun isLoginAttemptPrunable_dipakaiKeduaJalurPrune() {
+        // Wiring issue #2460: pruneLoginAttempts DAN periodicCleanup
+        // wajib memakai predikat yang sama (dulu cleanup berkala tanpa
+        // pengecualian kunci), dan entri login lahir dengan updatedAt
+        // terisi, bukan 0.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertEquals(2, src.split("ServerSecurity.isLoginAttemptPrunable(").size - 1)
+        assertTrue(src.contains("var updatedAt = System.currentTimeMillis()"))
+    }
+
+    @Test
     fun pinLockUntilAfter_belumAmbang_0() {
         assertEquals(0L, ServerSecurity.pinLockUntilAfter(4, 5, 30_000, 1234))
     }

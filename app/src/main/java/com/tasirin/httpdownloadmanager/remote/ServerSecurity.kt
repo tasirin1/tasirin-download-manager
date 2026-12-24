@@ -1810,6 +1810,17 @@ object ServerSecurity {
         return now + lockMs * (1L shl shift)
     }
 
+    /** Entri throttle login boleh dibuang (issue #2460): hanya bila
+     *  tidak sedang terkunci DAN sudah diam melewati masa decay.
+     *  updatedAt == 0 berarti entri baru lahir dan verifikasi PIN-nya
+     *  belum selesai tercatat — membuangnya menyebar kegagalan ke
+     *  objek yatim sehingga ambang kunci tak tercapai. Predikat yang
+     *  sama dipakai pruneLoginAttempts dan periodicCleanup agar
+     *  cleanup berkala tak mengangkat kunci progresif (kunci terpanjang
+     *  16 menit > decay 15 menit) lebih awal. Murni agar bisa diuji. */
+    fun isLoginAttemptPrunable(lockedUntil: Long, updatedAt: Long, now: Long, decayMs: Long): Boolean =
+        lockedUntil < now && updatedAt > 0 && now - updatedAt > decayMs
+
     /** Escape argumen LIKE SQLite (`\`, `%`, `_`): path dari request
      *  tidak boleh menjadi wildcard yang menjaring folder lain. Dipakai
      *  bersama klausa `ESCAPE '\\'`. */

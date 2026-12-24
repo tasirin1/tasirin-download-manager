@@ -667,8 +667,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // loginAttempts: entry > 15 menit (konstanta yang sama dengan
         // pruneLoginAttempts, issue #1030)
         if (loginAttempts.size > 16) {
-            loginAttempts.entries.removeIf {
-                now - it.value.updatedAt > LOGIN_ATTEMPT_DECAY_MS
+            // Predikat + kunci yang sama dengan pruneLoginAttempts
+            // (issue #2460): tanpa pengecualian lockedUntil, cleanup
+            // berkala membuang entri terkunci progresif (16 menit >
+            // decay 15 menit) dan me-reset backoff-nya.
+            synchronized(loginAttempts) {
+                loginAttempts.entries.removeIf {
+                    ServerSecurity.isLoginAttemptPrunable(
+                        it.value.lockedUntil, it.value.updatedAt, now, LOGIN_ATTEMPT_DECAY_MS
+                    )
+                }
             }
         }
         // completedUploads: entry > 1 jam
@@ -887,8 +895,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         synchronized(loginAttempts) {
             if (loginAttempts.isEmpty()) return
             loginAttempts.entries.removeIf {
-                it.value.lockedUntil < now &&
-                    now - it.value.updatedAt > LOGIN_ATTEMPT_DECAY_MS
+                ServerSecurity.isLoginAttemptPrunable(
+                    it.value.lockedUntil, it.value.updatedAt, now, LOGIN_ATTEMPT_DECAY_MS
+                )
             }
             while (loginAttempts.size > MAX_LOGIN_ATTEMPT_ENTRIES) {
                 // Entri yang sedang terkunci TIDAK boleh terbuang (#219):
@@ -6731,7 +6740,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private class LoginAttempt {
         @Volatile var failures = 0
         @Volatile var lockedUntil = 0L
-        @Volatile var updatedAt = 0L
+        // Diisi sejak lahir (issue #2460): updatedAt = 0 membuat entri
+        // segar langsung memenuhi syarat prune "kuno" sebelum kegagalan
+        // pertamanya tercatat, menyebar hitungan throttle ke objek yatim.
+        @Volatile var updatedAt = System.currentTimeMillis()
         /** Jumlah penguncian beruntun (issue #1577): penggerak backoff
          *  progresif; direset saat login berhasil. */
         @Volatile var lockCount = 0
