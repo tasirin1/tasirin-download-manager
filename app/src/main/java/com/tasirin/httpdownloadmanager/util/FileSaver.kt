@@ -1208,12 +1208,24 @@ class FileSaver(context: Context) {
      * Tulis ke folder volume sekunder lewat MediaStore kolom DATA
      * (issue #2424, API <29): MediaProvider membuat berkas di path
      * yang diminta atas nama aplikasi, melewati penolakan tulis
-     * File mentah ke volume removable tanpa bergantung hibah SAF —
+     * File mentah ke volume removable tanpa bergantung hibah SAF --
      * hibah di STB pemilik terbukti tak pernah tercatat. Null bila
      * insert/buka stream gagal SEBELUM writer terkonsumsi (pemanggil
-     * jatuh ke jalur mentah); kegagalan di tengah tulis membuang
-     * barisnya dan dilempar. Nama unik dinilai dari keberadaan
-     * berkas (baca volume sekunder memang diizinkan).
+     * jatuh ke rute berikut); kegagalan di tengah tulis membuang
+     * barisnya dan dilempar.
+     *
+     * Klaim nama (issue #2430): nama unik dipilih di dalam kunci
+     * nama yang sama dengan klaim MediaStore/SAF lain, dinilai
+     * terhadap keberadaan berkas, baris MediaStore DATA yang sudah
+     * ada (folder tak terbaca membuat exists() bohong), klaim
+     * tercatat, dan target in-flight rute ini -- dua tulis paralel
+     * bernama sama tak lagi saling men-truncate, dan berkas lama
+     * tak tertimpa. Target dicatat sebagai klaim staging + klaim
+     * final sebelum insert: proses mati di tengah tulis
+     * meninggalkan berkas terpotong bernama final yang tetap
+     * tersapu sapuan klaim sesudah tua, bukan yatim permanen.
+     * Klaim dilupakan hanya sesudah tulis sukses atau barisnya
+     * terbukti terhapus.
      */
     private fun writeViaMediaStoreData(
         folderPath: String,
@@ -1223,9 +1235,70 @@ class FileSaver(context: Context) {
         if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
         if (!VolumePaths.needsMediaStoreDataWrite(Build.VERSION.SDK_INT)) return null
         val dir = File(folderPath)
-        val unique = FileNames.unique(fileName) { File(dir, it).exists() }
-        val target = File(dir, unique)
         val resolver = appContext.contentResolver
+        // Klaim nama atomik dalam proses (issue #2430).
+        val claimed = synchronized(mergeLockFor(FileNames.safe(fileName))) {
+            val recorded = StoragePrefs.externalStagingClaimEntries(appContext)
+                .map(::stagingClaimKey).toSet()
+            var queryFailed = false
+            fun dataRowExists(candidate: File): Boolean {
+                val result = runCatching {
+                    resolver.query(
+                        MediaStore.Files.getContentUri("external"),
+                        arrayOf(MediaStore.Files.FileColumns._ID),
+                        MediaStore.Files.FileColumns.DATA + "=?",
+                        arrayOf(candidate.absolutePath),
+                        null
+                    )?.use { it.moveToFirst() } ?: false
+                }
+                if (result.isFailure) queryFailed = true
+                return result.getOrDefault(false)
+            }
+            val unique = FileNames.unique(fileName) { candidate ->
+                val f = File(dir, candidate)
+                f.exists() || f.absolutePath in recorded ||
+                    f.absolutePath in inFlightStagingNames || dataRowExists(f)
+            }
+            if (queryFailed) {
+                // Keunikan tak terbukti: menolak rute ini sebelum
+                // writer terkonsumsi lebih aman daripada menimpa
+                // berkas lama yang tak terlihat exists().
+                noteSecondaryDiagnostic(
+                    "MediaStore DATA uniqueness query failed for $folderPath/$fileName"
+                )
+                return null
+            }
+            val target = File(dir, unique)
+            inFlightStagingNames.add(target.absolutePath)
+            StoragePrefs.noteExternalStagingClaim(appContext, target.absolutePath)
+            StoragePrefs.noteFinalClaim(
+                appContext, target.absolutePath,
+                runCatching { dir.canonicalFile.absolutePath }.getOrNull()
+                    ?: dir.absolutePath
+            )
+            target to unique
+        }
+        val (target, unique) = claimed
+        fun forgetClaims() {
+            inFlightStagingNames.remove(target.absolutePath)
+            StoragePrefs.forgetExternalStagingClaim(appContext, target.absolutePath)
+            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+        }
+        fun deleteRowAndForget(uri: android.net.Uri) {
+            val deleted = runCatching { resolver.delete(uri, null, null) }
+                .getOrDefault(0)
+            if (deleted > 0 || !target.exists()) {
+                forgetClaims()
+            } else {
+                // Baris/berkas tertinggal: klaim dipertahankan agar
+                // sapuan klaim membuangnya sesudah tua, bukan yatim
+                // tanpa catatan (issue #2430).
+                inFlightStagingNames.remove(target.absolutePath)
+                noteSecondaryDiagnostic(
+                    "MediaStore DATA cleanup failed for ${target.absolutePath}; claim kept for sweep"
+                )
+            }
+        }
         val values = ContentValues().apply {
             put(MediaStore.Files.FileColumns.DATA, target.absolutePath)
             put(MediaStore.Files.FileColumns.DISPLAY_NAME, unique)
@@ -1241,24 +1314,29 @@ class FileSaver(context: Context) {
                         "${it.javaClass.simpleName}: ${it.message}"
                     } ?: "returned null")
             )
+            // Insert gagal bisa tetap membuat berkas 0 byte di
+            // sebagian provider: klaim hanya dilupakan bila berkas
+            // terbukti tak ada.
+            if (!target.exists()) forgetClaims()
+            else inFlightStagingNames.remove(target.absolutePath)
             return null
         }
         val openResult = runCatching { resolver.openOutputStream(uri, "wt") }
         val output = openResult.getOrNull()
         if (output == null) {
-            runCatching { resolver.delete(uri, null, null) }
             noteSecondaryDiagnostic(
                 "MediaStore DATA open ${target.absolutePath}: " +
                     (openResult.exceptionOrNull()?.let {
                         "${it.javaClass.simpleName}: ${it.message}"
                     } ?: "returned null")
             )
+            deleteRowAndForget(uri)
             return null
         }
         try {
             output.use { writer(it) }
         } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
+            deleteRowAndForget(uri)
             throw e
         }
         // Ukuran riil sesudah tulis supaya baris MediaStore tak
@@ -1275,12 +1353,12 @@ class FileSaver(context: Context) {
                 )
             }
         }
+        forgetClaims()
         MediaLibrary.invalidateScanCache()
         return PublishResult(
             contentUri = uri.toString(),
-            filePath = target.absolutePath,
             fileName = unique
-        )
+        ).withSecondaryFilePath(folderPath)
     }
 
     /**
