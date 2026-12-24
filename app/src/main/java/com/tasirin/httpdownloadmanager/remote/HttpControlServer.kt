@@ -1679,6 +1679,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // Pesan exception bisa memuat path absolut internal: catat penuh di
             // log server, klien hanya dapat pesan generik.
             appendLog("UPLOAD single-shot FAILED: ${e.javaClass.simpleName}: ${e.message}")
+            appendLog("UPLOAD single-shot SAF grants persisted: ${safGrantDocIds()}")
             if (e is IOException && e.message?.contains("Not enough storage") == true) {
                 jsonResponse(
                     JSONObject().put("ok", false).put("error", "Not enough storage for upload")
@@ -2278,6 +2279,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             }
                             ) to System.currentTimeMillis()
                         appendLog("UPLOAD #$id finalization FAILED: ${e.message}")
+                        appendLog(
+                            "UPLOAD #$id SAF grants persisted: ${safGrantDocIds()}"
+                        )
                         logError(e)
                     } finally {
                         tmp.delete()
@@ -6598,6 +6602,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     fun galleryThumbFile(raw: String): File? = safeRun("galleryThumb") {
         getOrCreateThumb(context, raw, ::isFsPathAllowed, ::isMediaUriAllowed)
     }
+
+    /** ID dokumen hibah tulis SAF persisten untuk diagnostik log
+     *  server (issue #2424): membedakan hibah belum tercatat dari
+     *  hibah ada tetapi tak menaungi folder tujuan. */
+    private fun safGrantDocIds(): List<String> = runCatching {
+        context.contentResolver.persistedUriPermissions
+            .filter { it.isWritePermission }
+            .mapNotNull {
+                runCatching {
+                    android.provider.DocumentsContract.getTreeDocumentId(it.uri)
+                }.getOrNull()
+            }
+    }.getOrDefault(emptyList())
 
     fun appendLog(message: String) = serverLog.append(
         // Sensor rahasia di SEMUA baris log (issue #1658): pesan error

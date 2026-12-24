@@ -401,6 +401,14 @@ class SettingsActivity : AppCompatActivity() {
         renderServer()
         renderChecks()
         refreshFormFromPrefs()
+        // Folder Extra volume sekunder tanpa hibah SAF (issue #2424):
+        // beri tahu saat Settings dibuka, bukan hanya sesudah Simpan —
+        // pemilik bisa saja membuka Settings hanya untuk memilih ulang.
+        if (extraFolderNeedsSafGrant()) {
+            Toast.makeText(
+                this, R.string.storage_extra_needs_saf_grant, Toast.LENGTH_LONG
+            ).show()
+        }
         // #2118: kembali dari halaman izin sistem sesudah OK pada
         // dialog tawaran izin Simpan — simpan ulang baris yang kini
         // sah, atau tandai baris izin bila izin tetap tak ada.
@@ -2789,6 +2797,27 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.storage_pick_after_save, Toast.LENGTH_LONG).show()
             return
         }
+        // Simpan hibah pohon SAF-nya SEGERA (issue #2424), sebelum
+        // penilaian admission: folder tersimpan sebagai path mentah,
+        // tetapi tulis File mentah ke volume removable ditolak
+        // platform sejak Android 4.4 — hibah persisten inilah yang
+        // membuat upload/publish ke SSD eksternal bisa jalan lewat
+        // DocumentFile (pola MiXplorer tanpa root). Diambil juga
+        // bila path-nya kelak ditolak jadi Extra folder (mis. akar
+        // volume): hibahnya tetap menaungi folder tujuan yang sudah
+        // tersimpan sebelumnya.
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }.onFailure {
+            android.util.Log.w(
+                "Settings",
+                "takePersistableUriPermission failed for $uri: ${it.message}"
+            )
+        }
         val treeId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
         val path = treeId?.let { VolumePaths.treeDocumentIdToPath(it) }
         val fullAccess = hasFullStorageAccess()
@@ -2802,24 +2831,6 @@ class SettingsActivity : AppCompatActivity() {
         if (path == null || !ServerSecurity.isUserFolderPathAllowed(VolumePaths.normalizeLexically(path), fullAccess)) {
             showPickerRejectionToast(path?.let { VolumePaths.normalizeLexically(it) }, fullAccess)
             return
-        }
-        // Simpan hibah pohon SAF-nya (issue #2424): folder tersimpan
-        // sebagai path mentah, tetapi tulis File mentah ke volume
-        // removable ditolak platform sejak Android 4.4 — hibah
-        // persisten inilah yang membuat upload/publish ke SSD
-        // eksternal bisa jalan lewat DocumentFile (pola MiXplorer
-        // tanpa root, pola takePersistablePermission MainActivity).
-        runCatching {
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-        }.onFailure {
-            android.util.Log.w(
-                "Settings",
-                "takePersistableUriPermission failed for $uri: ${it.message}"
-            )
         }
         // Issue #2041: bekukan baris tujuan selama hop IO — tanpa ini
         // Hapus/ketik pada baris di jendela itu membuat setText di
