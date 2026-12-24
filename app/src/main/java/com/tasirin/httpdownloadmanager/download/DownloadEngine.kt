@@ -769,7 +769,8 @@ class DownloadEngine(appContext: Context) {
         // Log hanya panjangnya, bukan nilainya (bisa memuat token).
         val tooLong = checkAddLengthLimits(
             cleanUrl, headers, postBody, checksum,
-            username = username, password = password
+            username = username, password = password,
+            destination = destination, folderPath = folderPath
         )
         if (tooLong != null) {
             App.logEvent(

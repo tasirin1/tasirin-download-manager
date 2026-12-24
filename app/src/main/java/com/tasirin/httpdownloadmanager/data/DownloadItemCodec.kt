@@ -91,7 +91,12 @@ object DownloadItemCodec {
     // menggugurkan item — kecuali id raksasa = entri korup.
     const val MAX_ID_CHARS = 128
     const val MAX_FILE_NAME_CHARS = 512
-    const val MAX_PATH_CHARS = 4096
+    // Plafon decode path/URI 8192 (issue #2478): destination
+    // admission dibatasi 4096, tetapi filePath/contentUri hasil
+    // gabungan tujuan + nama berkas bisa melewati 4096 dan dulu
+    // dibuang senyap saat muat berikutnya.
+    const val MAX_PATH_CHARS = 8192
+    const val MAX_ADD_PATH_CHARS = 4096
 
     // Plafon DECODE field terenkripsi (issue #2468): yang tersimpan di
     // blob bukan plaintext melainkan hasil Crypto.encrypt — "v1:" +
@@ -281,9 +286,12 @@ object DownloadItemCodec {
             DownloadItem(
                 id = id,
                 url = url,
+                // Nama kosong/blank di blob (issue #2478) diganti
+                // "unknown": optString default hanya untuk kunci
+                // absen, nama kosong merusak kunci .part/galeri.
                 fileName = FileNames.take(
                     o.optString("fileName", "unknown"), MAX_FILE_NAME_CHARS
-                ),
+                ).ifBlank { "unknown" },
                 state = state,
                 bytesDownloaded = plausibleProgress(o.optLong("bytesDownloaded", 0)),
                 totalBytes = totalBytes,
@@ -330,7 +338,11 @@ object DownloadItemCodec {
                 mirrors = parseStringList(o.optJSONArray("mirrors")),
                 // Method asing dari blob (issue #2299) dinormalkan:
                 // engine hanya mengenal GET/POST.
-                method = if (o.optString("method", "GET") == "POST") "POST" else "GET",
+                // Method huruf kecil dari blob lama/hand-edit tetap
+                // POST (issue #2478), bukan berubah GET senyap.
+                method = if (o.optString("method", "GET").trim()
+                        .equals("POST", ignoreCase = true)
+                ) "POST" else "GET",
                 postBody = postBody,
                 monitor = o.optBoolean("monitor", false),
                 replacesItemId = o.optString("replacesItemId", "")
@@ -513,6 +525,13 @@ object DownloadItemCodec {
         if (progressRaw.isNullOrBlank()) return items
         val prog = runCatching { JSONObject(progressRaw) }.getOrNull() ?: return items
         return items.map { item ->
+            // Item terminal tak disentuh progres basi (issue #2478):
+            // entri yang tertinggal dari sebelum selesai/gagal tak
+            // boleh menaikkan byte item selesai di atas byte nyata.
+            if (item.state == DownloadState.COMPLETED ||
+                item.state == DownloadState.FAILED ||
+                item.state == DownloadState.CANCELLED
+            ) return@map item
             val p = prog.optJSONObject(item.id) ?: return@map item
             // Nilai progres wajib layak fisik (issue #1058): blob korup
             // {"b": Long.MAX_VALUE, "t": 0} dulu lolos utuh karena jepit
@@ -526,12 +545,16 @@ object DownloadItemCodec {
             val tRaw = p.optLong("t", item.totalBytes)
             val b = if (bRaw in 0..MAX_PLAUSIBLE_PROGRESS_BYTES) bRaw else item.bytesDownloaded
             val t = if (tRaw in 0..MAX_PLAUSIBLE_PROGRESS_BYTES) tRaw else item.totalBytes
-            // Ambil max per field: bila hanya total yang tumbuh (kasus save &
-            // saveProgress balapan), bytes versi lama tidak boleh menimpa mundur.
-            // Clamp bytes ke total: progres basi yang lebih besar dari total
-            // (mis. setelah reset resume) tidak boleh membuat persen >100%.
-            val nt = maxOf(t, item.totalBytes)
-            val nb = maxOf(b, item.bytesDownloaded).let { if (nt > 0) minOf(it, nt) else it }
+            // Total dari blob progres adalah koreksi terbaru server
+            // dan boleh MENYUSUT (issue #2478), bukan hanya tumbuh;
+            // total tak diketahui (0) mempertahankan total item.
+            // Bytes tidak pernah mundur di bawah nilai item, dan
+            // dijepit ke total kecuali nilai item sendiri sudah di
+            // atas total (over-report CDN ditangani progressPercent).
+            val nt = if (t > 0) t else item.totalBytes
+            val nb = maxOf(b, item.bytesDownloaded).let {
+                if (nt > 0) maxOf(item.bytesDownloaded, minOf(it, nt)) else it
+            }
             // Segmen: monoton per index seperti byte, dijepit ke panjang
             // segmennya sendiri — progres dari segmentasi lama yang lebih
             // besar tak boleh membuat segmen tampak melebihi ukurannya

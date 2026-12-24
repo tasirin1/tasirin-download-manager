@@ -189,6 +189,15 @@ class AddAdmissionTest {
         // Issue #2235: username/password tepat 256 char lolos.
         assertNull(checkAddLengthLimits(url, username = "x".repeat(256)))
         assertNull(checkAddLengthLimits(url, password = "x".repeat(256)))
+        assertEquals(
+            AddRejection.VALUE_TOO_LONG,
+            checkAddLengthLimits(url, destination = "y".repeat(4097))
+        )
+        assertEquals(
+            AddRejection.VALUE_TOO_LONG,
+            checkAddLengthLimits(url, folderPath = "y".repeat(4097))
+        )
+        assertNull(checkAddLengthLimits(url, destination = "y".repeat(4096)))
         assertNull(checkAddLengthLimits(url))
     }
 }

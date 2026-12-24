@@ -195,14 +195,21 @@ fun checkAddLengthLimits(
     postBody: String = "",
     checksum: String = "",
     username: String = "",
-    password: String = ""
+    password: String = "",
+    // Tujuan/folder ikut dinilai (issue #2478): nilai di atas
+    // plafon decode dulu masuk blob lalu dibuang senyap saat muat
+    // berikutnya dan item pindah ke folder default.
+    destination: String = "",
+    folderPath: String = ""
 ): AddRejection? =
     if (url.length > DownloadItemCodec.MAX_ADD_URL_CHARS ||
         headers.length > DownloadItemCodec.MAX_ADD_HEADERS_CHARS ||
         postBody.length > DownloadItemCodec.MAX_ADD_POST_BODY_CHARS ||
         checksum.length > DownloadItemCodec.MAX_ADD_CHECKSUM_CHARS ||
         username.length > DownloadItemCodec.MAX_ADD_AUTH_CHARS ||
-        password.length > DownloadItemCodec.MAX_ADD_AUTH_CHARS
+        password.length > DownloadItemCodec.MAX_ADD_AUTH_CHARS ||
+        destination.length > DownloadItemCodec.MAX_ADD_PATH_CHARS ||
+        folderPath.length > DownloadItemCodec.MAX_ADD_PATH_CHARS
     ) {
         AddRejection.VALUE_TOO_LONG
     } else {
