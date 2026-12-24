@@ -37,6 +37,11 @@ updates:
       # bukan PR otomatis yang gagal CI (AGENTS.md aturan #14).
       - dependency-name: "com.android.application"
         update-types: ["version-update:semver-major"]
+      # androidx.core 1.20.0 menuntut minSdk 24 (manifest merger
+      # gagal, bukti run 51680524978); minSdk proyek terkunci 23
+      # (STB owner Android 6 API 23) — tahan sampai minSdk naik.
+      - dependency-name: "androidx.core:core-ktx"
+        versions: [">= 1.20.0"]
       # Ignore org.jetbrains.kotlin.android DICABUT (issue #1089):
       # plugin Kotlin dibundel AGP 9 (built-in Kotlin) dan nama itu
       # tak dideklarasikan di katalog maupun build script mana pun,
