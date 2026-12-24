@@ -294,6 +294,10 @@
         <item quantity="one">Downloading %d file&#8230;</item>
         <item quantity="other">Downloading %d files&#8230;</item>
     </plurals>
+    <plurals name="notification_paused">
+        <item quantity="one">%d download paused</item>
+        <item quantity="other">%d downloads paused</item>
+    </plurals>
     <plurals name="notification_done">
         <item quantity="one">%d download completed</item>
         <item quantity="other">%d downloads completed</item>
