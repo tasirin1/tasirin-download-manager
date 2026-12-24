@@ -9267,6 +9267,30 @@ data class UrlProbe(
 
 private const val MAX_THROTTLE_SLEEP_MS = 2_000L
 
+/** Tidur throttle per-item dalam milidetik (issue #2451): byte yang
+ *  sudah melewati jatah [limitKbps] selama [elapsedMs] sejak
+ *  [startBytes] ditagih sebagai waktu tunggu, dicap [maxSleepMs].
+ *  Limit nonpositif = tanpa batas = 0 — vonis ini wajib ada di sini
+ *  karena limit bisa dimatikan pengguna di tengah attempt sesudah cek
+ *  awal sleepIfNeeded lolos, dan aritmetika lamanya membagi dengan
+ *  limit itu. Murni agar bisa di-unit-test. */
+internal fun throttleDelayMs(
+    total: Long,
+    startBytes: Long,
+    elapsedMs: Long,
+    limitKbps: Int,
+    maxSleepMs: Long
+): Long {
+    if (limitKbps <= 0) return 0L
+    val limit = limitKbps * 1024L
+    val expected = startBytes + (elapsedMs * limit) / 1000L
+    return if (total > expected) {
+        (((total - expected) * 1000L) / limit).coerceAtMost(maxSleepMs)
+    } else {
+        0L
+    }
+}
+
 private class SpeedThrottle(
     limitKbps: Int,
     shared: GlobalRateLimiter?
@@ -9281,8 +9305,14 @@ private class SpeedThrottle(
      *  null) dan mode global (shared terisi) bisa bertukar mengikuti
      *  nilai limit per-item terbaru, jadi keduanya diganti bersama. */
     fun updateLimit(kbps: Int, newShared: GlobalRateLimiter?) {
-        limitKbps = kbps
-        shared = newShared
+        // Pasangan limit+shared diganti atomik terhadap pembaca di
+        // sleepIfNeeded (issue #2451): tanpa kunci yang sama, pembaca
+        // bisa melihat limit baru 0 bersama shared lama null lalu
+        // membagi dengan nol.
+        synchronized(lock) {
+            limitKbps = kbps
+            shared = newShared
+        }
     }
 
     private val lock = Any()
@@ -9321,10 +9351,15 @@ private class SpeedThrottle(
             if (g != null) {
                 if (delta <= 0) 0L else g.waitFor(delta)
             } else {
-                val limit = limitKbps * 1024L
-                val elapsed = monotonicNow() - startTime
-                val expected = startBytes + (elapsed * limit) / 1000L
-                if (total > expected) (((total - expected) * 1000L) / limit).coerceAtMost(MAX_THROTTLE_SLEEP_MS) else 0L
+                // Limit dibaca ulang di dalam kunci (issue #2451): cek
+                // limitKbps <= 0 di luar kunci bisa basi bila pengguna
+                // mematikan batas tepat di antaranya — throttleDelayMs
+                // memvonis limit nonpositif sebagai tanpa tidur, bukan
+                // membagi dengan nol di loop unduhan.
+                throttleDelayMs(
+                    total, startBytes, monotonicNow() - startTime,
+                    limitKbps, MAX_THROTTLE_SLEEP_MS
+                )
             }
         }
         if (delayMs > 0) delay(delayMs)
