@@ -2128,12 +2128,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 chunkIdx == 0 && !tmp.isFile -> {
                     // Potongan pertama: buat file baru.
                     tmp.parentFile?.mkdirs()
+                    // Sesi baru: bukti kelengkapan mulai dari nol (#1036),
+                    // dibatalkan SEBELUM salin (issue #2462) agar salin
+                    // yang gagal di tengah tak menyisakan bukti lama.
+                    tracker.reset(chunks)
                     RandomAccessFile(tmp, "rw").use { raf ->
                         raf.setLength(0)
                         copyUploadBody(session, length, RandomAccessOutputStream(raf))
                     }
-                    // Sesi baru: bukti kelengkapan mulai dari nol (#1036).
-                    tracker.reset(chunks)
                     tracker.record(0, length)
                 }
                 !tmp.isFile -> {
@@ -2180,12 +2182,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             ).closeConnection()
                         }
                         if (chunkIdx > 0) tracker.seedPrefix(chunkIdx, offset, raf.length())
+                        // Bukti lama dibatalkan SEBELUM menimpa
+                        // (issue #2462): chunk 0 = mulai ulang (#160,
+                        // tmp sudah dipotong di atas) jadi sesi dari
+                        // nol; chunk lain hanya buktinya sendiri yang
+                        // gugur. Salin yang putus di tengah sesudah ini
+                        // tak lagi menyisakan catatan diterima-utuh.
+                        if (chunkIdx == 0) tracker.reset(chunks) else tracker.invalidate(chunkIdx)
                         raf.seek(offset)
                         copyUploadBody(session, length, RandomAccessOutputStream(raf))
                     }
-                    // Tulis berhasil: catat chunk ini. Chunk 0 di cabang
-                    // ini = mulai ulang (#160), sesi dibuktikan dari nol.
-                    if (chunkIdx == 0) tracker.reset(chunks)
+                    // Tulis berhasil: catat chunk ini.
                     tracker.record(chunkIdx, length)
                 }
             }

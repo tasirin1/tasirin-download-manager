@@ -181,4 +181,29 @@ class UploadChunkTrackerTest {
         t.record(0, 123)
         assertTrue(t.isComplete(123))
     }
+
+    @Test
+    fun `invalidate membatalkan bukti chunk yang ditimpa gagal`() {
+        // Issue #2462: ekspektasi dibuktikan port2462.py (port 1:1).
+        val t = UploadChunkTracker()
+        t.reset(2)
+        t.record(0, 100)
+        t.record(1, 50)
+        assertTrue(t.isComplete(150))
+        // Penimpaan chunk 0 gagal di tengah: buktinya gugur, sesi tak
+        // lagi lengkap walau panjang tmp kebetulan sama.
+        t.invalidate(0)
+        assertFalse(t.isComplete(150))
+        assertEquals(1, t.receivedCount)
+        assertEquals(50L, t.totalBytes)
+        assertEquals(1, t.missingCount())
+        // Idempoten + indeks luar sesi aman.
+        t.invalidate(0)
+        t.invalidate(5)
+        t.invalidate(-1)
+        assertEquals(1, t.receivedCount)
+        // Kirim ulang utuh memulihkan kelengkapan.
+        t.record(0, 100)
+        assertTrue(t.isComplete(150))
+    }
 }
