@@ -224,6 +224,21 @@ class StagingNoFollowTest {
     }
 
     @Test
+    fun `folder tujuan baru di SSD memakai folder aplikasi dan ESP membuat subfolder`() {
+        // Issue #2431.
+        val resolve = bodyOf(fileSaverStripped(), "fun resolvePartialDir(")
+        assertTrue(
+            "preparedWriteDir gagal untuk folder baru harus jatuh ke folder aplikasi SSD",
+            resolve.contains("secondaryAppPartialDir(destPath, create = true)")
+        )
+        val esp = bodyOf(fileSaverStripped(), "fun writeViaExternalStorageProvider(")
+        assertTrue(
+            "ESP harus membuat direktori antara yang belum ada",
+            esp.contains("tree.createDirectory(segment)")
+        )
+    }
+
+    @Test
     fun `seluruh FileSaver tak lagi membuka staging dot-part dengan outputStream polos`() {
         assertEquals(
             "tak boleh ada sisa staging.outputStream() di FileSaver",

@@ -154,7 +154,21 @@ class FileSaver(context: Context) {
         // buat bila belum ada, kanonikkan + validasi ulang); varian
         // baca-saja memakai validatedWriteDir tanpa membuat folder.
         var destDir = if (create) {
-            preparedWriteDir(File(destPath)) ?: return downloadDir
+            preparedWriteDir(File(destPath)) ?: run {
+                // Folder tujuan BARU di volume sekunder (issue
+                // #2431): preparedWriteDir gagal membuat foldernya
+                // mentah di volume tak-writable dan dulu langsung
+                // jatuh ke internal, sehingga .part unduhan besar
+                // tetap makan ruang internal. Folder aplikasi pada
+                // volume yang sama tetap dipakai selama folder
+                // tujuan lolos gerbang rantai sekunder; publish di
+                // garis finis yang membuat folder tujuannya.
+                if (secondaryChainFolder(destPath) != null) {
+                    secondaryAppPartialDir(destPath, create = true)
+                } else {
+                    null
+                }
+            } ?: return downloadDir
         } else {
             validatedWriteDir(File(destPath)) ?: return downloadDir
         }
@@ -1379,14 +1393,40 @@ class FileSaver(context: Context) {
         // /storage/<volume>/<relatif...>
         if (segments.size < 2 || segments[0] != "storage") return null
         val volume = segments[1]
-        val relative = segments.drop(2).joinToString("/")
+        val relativeSegments = segments.drop(2)
+        val relative = relativeSegments.joinToString("/")
         val docId = if (relative.isEmpty()) "$volume:" else "$volume:$relative"
-        val treeUri = android.provider.DocumentsContract.buildTreeDocumentUri(
-            "com.android.externalstorage.documents", docId
+        // Folder tujuan yang belum ada dibuatkan segmen demi segmen
+        // dari akar volume (issue #2431, pola safTreeForFolder):
+        // dulu pohon langsung dibangun ke folder tujuan sehingga
+        // subfolder baru selalu ditolak provider dan publish gagal
+        // total walau induknya ada.
+        val rootUri = android.provider.DocumentsContract.buildTreeDocumentUri(
+            "com.android.externalstorage.documents", "$volume:"
         )
-        val tree = runCatching {
-            DocumentFile.fromTreeUri(appContext, treeUri)
+        var tree = runCatching {
+            DocumentFile.fromTreeUri(appContext, rootUri)
         }.getOrNull() ?: return null
+        for (segment in relativeSegments) {
+            val child = runCatching { tree.findFile(segment) }.getOrNull()
+            tree = when {
+                child != null && child.isDirectory -> child
+                child == null -> runCatching { tree.createDirectory(segment) }
+                    .getOrNull() ?: run {
+                        noteSecondaryDiagnostic(
+                            "ExternalStorageProvider cannot create subfolder " +
+                                "$segment under $volume:"
+                        )
+                        return null
+                    }
+                else -> {
+                    noteSecondaryDiagnostic(
+                        "ExternalStorageProvider $segment under $volume: is not a directory"
+                    )
+                    return null
+                }
+            }
+        }
         val result = writeCustomFolderTree(fileName, tree, writer)
         if (result == null) {
             noteSecondaryDiagnostic(
