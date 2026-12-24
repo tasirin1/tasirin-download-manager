@@ -3303,6 +3303,15 @@ class SocialMediaExtractorTest {
             "10.0.0.7", "192.168.0.7"))
         assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable("::1", "::1"))
         assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable("::1", ".1"))
+        // Domain eksplisit persis apex akhiran publik (issue #2472):
+        // cookie domain terkirim ke semua tenant, bukan host-only.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "github.io", "github.io"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "co.uk", ".co.uk"))
+        // Tanpa Domain dari apex yang sama tetap host-only sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "github.io", null))
         // Tanpa host / Domain kosong: gagal-tertutup.
         assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
             null, "example.com"))

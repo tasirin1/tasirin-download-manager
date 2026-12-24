@@ -648,8 +648,17 @@ object SocialMediaExtractor {
             .trimStart('.').trimEnd('.')
         // `Domain=` kosong: mati saat kirim (tanpa embedded dot), buang.
         if (domain.isEmpty()) return false
-        // Cookie persis host peminta hanya terkirim ke host itu sendiri.
-        if (domain == host) return true
+        // Domain eksplisit persis host peminta adalah cookie DOMAIN,
+        // bukan host-only: platform mengirimnya ke host itu DAN semua
+        // subdomainnya (issue #2472). Bila host peminta sendiri
+        // akhiran publik (apex github.io/pages.dev/co.uk), cookie itu
+        // terkirim ke semua tenant — ditolak seperti cabang suffix.
+        // Bentuk host-only tanpa Domain sudah lolos di atas (null);
+        // IP literal dan host satu label bukan akhiran publik tenant.
+        if (domain == host) {
+            return !isPublicSuffix(domain) || isIpLikeHost(domain) ||
+                !domain.contains('.')
+        }
         // Host tanpa titik: put() mengisi default Domain=`host.local`
         // untuk cookie host-only-nya; bentuk itu tetap host-only.
         if (!host.contains('.') && domain == "$host.local") return true
