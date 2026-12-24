@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.download
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import com.tasirin.httpdownloadmanager.data.DownloadState
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -68,5 +69,21 @@ class PauseResumeStateTest {
         // Issue #1616: cancel atas COMPLETED (dari snapshot basi) tak
         // boleh menghapus berkas yang baru selesai diterbitkan.
         assertFalse(isCancellableState(DownloadState.COMPLETED))
+    }
+
+    @Test
+    fun `runSingle melacak koneksi sebelum menyelaraskan partial (issue 2450)`() {
+        // Penjaga struktural: trackOpenedConnection wajib mendahului
+        // prepareResumeOffset di runSingle agar pause/cancel di jendela
+        // sesudah koneksi dibuka menemukan soketnya di disconnectActive.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val runSingle = src!!.indexOf("private suspend fun runSingle(")
+        assertTrue(runSingle >= 0)
+        val track = src.indexOf("trackOpenedConnection(item.id, conn)", runSingle)
+        val prepare = src.indexOf("prepareResumeOffset(item, saver)", runSingle)
+        assertTrue("trackOpenedConnection hilang dari runSingle", track > runSingle)
+        assertTrue("pelacakan harus sebelum prepareResumeOffset", prepare > track)
     }
 }

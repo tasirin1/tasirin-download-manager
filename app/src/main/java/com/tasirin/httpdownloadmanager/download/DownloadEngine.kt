@@ -4574,6 +4574,16 @@ class DownloadEngine(appContext: Context) {
         saver: FileSaver,
         throttle: SpeedThrottle
     ) {
+        // Koneksi dilacak SEBELUM apa pun (issue #2450): koneksi sudah
+        // terhubung + header respons terbaca di openAuthenticatedConnection
+        // tetapi belum terdaftar di activeConns, jadi pause/cancel yang
+        // mendarat di jendela ini tak menemukannya di disconnectActive dan
+        // ensureActive lama melempar sebelum try/finally pen-disconnect —
+        // soket + badan belum terbaca bocor sampai timeout/GC.
+        // trackOpenedConnection (pola jalur adaptif) men-disconnect saat
+        // job sudah batal, dan prepareResumeOffset tak lagi berjalan
+        // sesudah pause memangkas/menghapus partial.
+        trackOpenedConnection(item.id, conn)
         var fileName = item.fileName
         var partialFile = saver.partialFile(item, fileName)
         val health = DownloadHealthWatchdog {
@@ -4586,9 +4596,16 @@ class DownloadEngine(appContext: Context) {
         // Resume anti-korup: selaraskan file parsial dengan catatan bytes
         // (pangkas bila file lebih maju, buang bila data hilang). Idempoten:
         // pemanggil runDownload sudah memanggilnya dulu untuk preset Range.
-        var downloaded = prepareResumeOffset(item, saver)
-        coroutineContext.ensureActive()
-        trackConnection(item.id, conn)
+        // Koneksi sudah terdaftar di atas: kegagalan menyelaraskan
+        // partial wajib melepasnya lagi, bukan meninggalkannya di
+        // activeConns tanpa pemilik (issue #2450).
+        var downloaded = try {
+            prepareResumeOffset(item, saver)
+        } catch (e: Exception) {
+            runCatching { conn.disconnect() }
+            untrackConnection(item.id, conn)
+            throw e
+        }
         // Kepemilikan soket di ujung alur (issue #1447): hanya badan yang
         // teronsumsi PENUH (loop berakhir di read == -1) yang soketnya
         // boleh kembali ke pool keep-alive — input yang ditutup di
