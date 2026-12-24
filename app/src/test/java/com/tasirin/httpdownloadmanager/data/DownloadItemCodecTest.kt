@@ -473,6 +473,39 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - ciphertext field terenkripsi tepat plafon tersimpan lolos (issue 2468)`() {
+        // Nilai tersimpan adalah ciphertext Crypto ("v1:" + Base64),
+        // bukan plaintext: plafon decode harus menampung hasil
+        // enkripsi plaintext maksimum yang sah, bukan plafon
+        // admission plaintext itu sendiri.
+        fun blob(field: String, value: String) =
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","$field":"$value"}]"""
+        val headersCipher = "v1:" + "x".repeat(
+            DownloadItemCodec.maxStoredEncryptedChars(DownloadItemCodec.MAX_ADD_HEADERS_CHARS) - 3
+        )
+        assertEquals(1, DownloadItemCodec.decode(blob("headers", headersCipher)).size)
+        assertTrue(DownloadItemCodec.decode(blob("headers", headersCipher + "x")).isEmpty())
+        val bodyCipher = "v1:" + "x".repeat(
+            DownloadItemCodec.maxStoredEncryptedChars(DownloadItemCodec.MAX_ADD_POST_BODY_CHARS) - 3
+        )
+        assertEquals(1, DownloadItemCodec.decode(blob("postBody", bodyCipher)).size)
+        assertTrue(DownloadItemCodec.decode(blob("postBody", bodyCipher + "x")).isEmpty())
+        // Fallback plain: menampung plaintext tepat plafon + prefix.
+        val plainEdge = "plain:" + "x".repeat(DownloadItemCodec.MAX_ADD_HEADERS_CHARS)
+        assertEquals(1, DownloadItemCodec.decode(blob("headers", plainEdge)).size)
+        assertTrue(DownloadItemCodec.decode(blob("headers", plainEdge + "x")).isEmpty())
+        // Auth terenkripsi tepat plafon tersimpan dipertahankan utuh,
+        // lewat plafon dibuang seperti sebelumnya.
+        val authCipher = "v1:" + "x".repeat(
+            DownloadItemCodec.maxStoredEncryptedChars(DownloadItemCodec.MAX_ADD_AUTH_CHARS) - 3
+        )
+        val kept = DownloadItemCodec.decode(blob("username", authCipher))
+        assertEquals(authCipher, kept[0].username)
+        val dropped = DownloadItemCodec.decode(blob("username", authCipher + "x"))
+        assertEquals("", dropped[0].username)
+    }
+
+    @Test
     fun `decode - etag raksasa dibuang, etag wajar dipertahankan (issue 2203)`() {
         // ETag dipangkas akan jadi validator yang tak pernah cocok —
         // jadi dibuang (dianggap tak ada ETag), bukan dipangkas.
@@ -517,6 +550,61 @@ class DownloadItemCodecTest {
                 """[{"id":"$longId","url":"https://a/x","fileName":"x","state":"PAUSED"}]"""
             ).isEmpty()
         )
+    }
+
+    @Test
+    fun `decode - nama kosong dan method huruf kecil dinormalkan (issue 2478)`() {
+        val item = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"","state":"PAUSED","method":"post"}]"""
+        )[0]
+        assertEquals("unknown", item.fileName)
+        assertEquals("POST", item.method)
+        // Path gabungan tujuan+nama di atas 4096 tetap terbaca.
+        val longPath = "y".repeat(5000)
+        val kept = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"COMPLETED","filePath":"$longPath"}]"""
+        )[0]
+        assertEquals(longPath, kept.filePath)
+    }
+
+    @Test
+    fun `overlayProgress - item terminal tak disentuh dan total boleh menyusut (issue 2478)`() {
+        val done = listOf(
+            DownloadItem(
+                id = "a", url = "https://a/x", fileName = "a",
+                state = DownloadState.COMPLETED,
+                bytesDownloaded = 100, totalBytes = 100
+            )
+        )
+        val outDone = DownloadItemCodec.overlayProgress(
+            done, """{"a":{"b":500,"t":500}}"""
+        )
+        assertEquals(100L, outDone[0].bytesDownloaded)
+        assertEquals(100L, outDone[0].totalBytes)
+        val paused = listOf(
+            DownloadItem(
+                id = "a", url = "https://a/x", fileName = "a",
+                state = DownloadState.PAUSED,
+                bytesDownloaded = 110, totalBytes = 200
+            )
+        )
+        val outPaused = DownloadItemCodec.overlayProgress(
+            paused, """{"a":{"b":180,"t":150}}"""
+        )
+        assertEquals(150L, outPaused[0].totalBytes)
+        assertEquals(150L, outPaused[0].bytesDownloaded)
+        // Bytes item di atas total tak dimundurkan overlay.
+        val over = listOf(
+            DownloadItem(
+                id = "a", url = "https://a/x", fileName = "a",
+                state = DownloadState.PAUSED,
+                bytesDownloaded = 210, totalBytes = 200
+            )
+        )
+        val outOver = DownloadItemCodec.overlayProgress(
+            over, """{"a":{"b":180,"t":200}}"""
+        )
+        assertEquals(210L, outOver[0].bytesDownloaded)
     }
 
     @Test

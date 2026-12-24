@@ -97,15 +97,25 @@ object TlsCompat {
             // Bila ada ctx basi, tetap pakai itu selama jeda (issue
             // #1686) — lebih baik daripada tanpa anchor ekstra.
             val failedAt = sslBuildFailedAtMs
+            // Jam mundur (issue #2480): selisih negatif bukan jeda
+            // yang masih berjalan — coba bangun lagi.
             if (failedAt != 0L &&
-                System.currentTimeMillis() - failedAt < SSL_BUILD_RETRY_MS
+                System.currentTimeMillis() - failedAt in 0 until SSL_BUILD_RETRY_MS
             ) return sslContext
             val built = build(context)
             if (built == null) {
                 sslBuildFailedAtMs = System.currentTimeMillis()
             } else {
-                sslContext = built
-                sslContextBuiltAtMs = System.currentTimeMillis()
+                sslContext = built.first
+                // Build parsial (sebagian root gagal dimuat, issue
+                // #2480) hanya segar selama jeda coba ulang, bukan
+                // 24 jam: root yang hilang dicoba lagi semenit lagi.
+                sslContextBuiltAtMs = if (built.second) {
+                    System.currentTimeMillis()
+                } else {
+                    System.currentTimeMillis() -
+                        SSL_CONTEXT_MAX_AGE_MS + SSL_BUILD_RETRY_MS
+                }
             }
             return sslContext
         }
@@ -115,7 +125,8 @@ object TlsCompat {
     // store sehingga rantai cross-signed yang butuh kedua sisi tetap lolos.
     // (Sebelumnya: coba-sistem-lalu-ekstra; rantai gabungan selalu gagal dan
     // exception asli sistem tertutup exception ekstra.)
-    private fun build(context: Context): SSLContext? = runCatching {
+    /** Konteks + lengkap-tidaknya root ekstra yang termuat. */
+    private fun build(context: Context): Pair<SSLContext, Boolean>? = runCatching {
         val systemTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         systemTmf.init(null as KeyStore?)
         val systemTm = systemTmf.trustManagers.filterIsInstance<X509TrustManager>()
@@ -144,7 +155,7 @@ object TlsCompat {
             .firstOrNull() ?: return@runCatching null
         val ctx = SSLContext.getInstance("TLS")
         ctx.init(null, arrayOf<X509TrustManager>(tm), null)
-        ctx
+        ctx to (loaded == EXTRA_ROOTS.size)
     }.getOrNull()
 }
 

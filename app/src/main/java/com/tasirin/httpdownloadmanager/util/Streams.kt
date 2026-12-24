@@ -72,12 +72,18 @@ fun readBounded(input: InputStream, max: Int): String =
 class BoundedRead(val text: String, val truncated: Boolean)
 
 fun readBoundedFlagged(input: InputStream, max: Int): BoundedRead {
+    // Plafon nol/negatif (issue #2471): jangan mengonsumsi byte probe
+    // dari stream milik pemanggil dan jangan melempar dari kapasitas
+    // negatif. Kelengkapan tak terbukti tanpa membaca, jadi
+    // fail-closed: teks kosong + terpotong.
+    if (max <= 0) return BoundedRead("", true)
     val buf = ByteArray(16 * 1024)
     // Kapasitas awal kecil lalu tumbuh: ByteArrayOutputStream(max) mengalokasi
     // penuh di muka (s.d. 16MB) untuk tiap probe walau body aslinya kecil.
     val out = ByteArrayOutputStream(minOf(max, 16 * 1024))
     var remaining = max
     var zeroStreak = 0
+    var stalled = false
     while (remaining > 0) {
         val n = input.read(buf, 0, minOf(buf.size, remaining))
         if (n < 0) break
@@ -85,7 +91,10 @@ fun readBoundedFlagged(input: InputStream, max: Int): BoundedRead {
             // Stream macet: kembalikan parsial yang sudah terkumpul, bukan
             // gantung selamanya. Pemanggil (ekstraktor) memperlakukan
             // body terpotong sebagai gagal parse seperti biasa.
-            if (++zeroStreak >= MAX_ZERO_READS) break
+            if (++zeroStreak >= MAX_ZERO_READS) {
+                stalled = true
+                break
+            }
             continue
         }
         zeroStreak = 0
@@ -93,8 +102,11 @@ fun readBoundedFlagged(input: InputStream, max: Int): BoundedRead {
         remaining -= n
     }
     // Plafon tercapai persis: satu byte probe membedakan aliran yang
-    // memang habis dari yang terpotong batas kita.
-    val truncated = remaining == 0 &&
-        runCatching { input.read() }.getOrDefault(0) != -1
+    // memang habis dari yang terpotong batas kita. Keluar lewat guard
+    // 0-byte juga pemotongan (issue #2471): stream belum EOF, badan
+    // parsial tak boleh dilaporkan utuh ke pemanggil yang memvonis
+    // dari ekor badan.
+    val truncated = stalled || (remaining == 0 &&
+        runCatching { input.read() }.getOrDefault(0) != -1)
     return BoundedRead(String(out.toByteArray(), Charsets.UTF_8), truncated)
 }

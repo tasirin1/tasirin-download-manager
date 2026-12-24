@@ -34,6 +34,38 @@ class AddAdmissionTest {
         assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com:443/file.mp4"))
         assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com/file.mp4#bab"))
         assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com:443/file.mp4/#bab"))
+        // Query kosong dan persen unreserved setara (issue #2474).
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com/file.mp4?"))
+        val tilde = listOf(item("b", "https://example.com/~user/file.mp4", DownloadState.PENDING))
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(tilde, "https://example.com/%7euser/file.mp4")
+        )
+        // Bentuk numerik IPv4 setara dotted-quad (issue #2474).
+        val loop = listOf(item("c", "http://127.0.0.1/file.mp4", DownloadState.PENDING))
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(loop, "http://0177.0.0.1/file.mp4")
+        )
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(loop, "http://0x7f.1/file.mp4")
+        )
+    }
+
+    @Test
+    fun `dedup host IPv6 tak berkurung ganda (issue 2421)`() {
+        assertEquals(
+            "http://[::1]/file.mp4",
+            normalizeUrlForDedup("http://[::1]/file.mp4")
+        )
+        val items = listOf(
+            item("a", "http://[2001:db8::1]:8080/file.mp4", DownloadState.PENDING)
+        )
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(items, "HTTP://[2001:DB8::1]:8080/file.mp4")
+        )
     }
 
     @Test
@@ -172,6 +204,15 @@ class AddAdmissionTest {
         // Issue #2235: username/password tepat 256 char lolos.
         assertNull(checkAddLengthLimits(url, username = "x".repeat(256)))
         assertNull(checkAddLengthLimits(url, password = "x".repeat(256)))
+        assertEquals(
+            AddRejection.VALUE_TOO_LONG,
+            checkAddLengthLimits(url, destination = "y".repeat(4097))
+        )
+        assertEquals(
+            AddRejection.VALUE_TOO_LONG,
+            checkAddLengthLimits(url, folderPath = "y".repeat(4097))
+        )
+        assertNull(checkAddLengthLimits(url, destination = "y".repeat(4096)))
         assertNull(checkAddLengthLimits(url))
     }
 }

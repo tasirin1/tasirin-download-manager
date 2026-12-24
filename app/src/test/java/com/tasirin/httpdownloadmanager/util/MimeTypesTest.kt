@@ -25,6 +25,14 @@ class MimeTypesTest {
     }
 
     @Test
+    fun `forFile - nama persis ekstensi bukan ekstensi (issue 2480)`() {
+        assertEquals("application/octet-stream", MimeTypes.forFile("mp4"))
+        assertEquals("application/octet-stream", MimeTypes.forFile(".mp4"))
+        assertEquals(".opus", MimeTypes.extensionFor("audio/opus"))
+        assertEquals(".ogg", MimeTypes.extensionFor("audio/ogg"))
+    }
+
+    @Test
     fun `extensionFor - mime dengan parameter`() {
         assertEquals(".pdf", MimeTypes.extensionFor("application/pdf; charset=utf-8"))
         assertEquals(".mp4", MimeTypes.extensionFor("video/mp4"))

@@ -1,6 +1,7 @@
 package com.tasirin.httpdownloadmanager.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class HexTest {
@@ -21,6 +22,21 @@ class HexTest {
         assertEquals(first, second)
         assertEquals(bytes.size * 2, first.length)
         assertEquals("7461736972696e2d68747470646d", first)
+    }
+
+    @Test
+    fun `sha256Strings - batas field tak ambigu walau ada NUL (issue 2477)`() {
+        assertFalse(
+            sha256Strings("a\u0000b", "c")
+                .contentEquals(sha256Strings("a", "b\u0000c"))
+        )
+        assertFalse(
+            sha256Strings("ab", "c").contentEquals(sha256Strings("a", "bc"))
+        )
+        assertEquals(
+            Hex.encode(sha256Strings("a", "b")),
+            Hex.encode(sha256Strings("a", "b"))
+        )
     }
 
     @Test

@@ -179,6 +179,22 @@ class FileNamesTest {
     }
 
     @Test
+    fun `unique dan displayFolderPath - batas byte dan pengguna lain (issue 2480)`() {
+        val long = "a".repeat(249) + ".mp4"
+        val candidate = FileNames.unique(long) { it == long }
+        assertEquals(true, candidate.toByteArray(Charsets.UTF_8).size <= 255)
+        assertEquals(true, candidate.endsWith(" (1).mp4"))
+        assertEquals(
+            "Download",
+            FileNames.displayFolderPath("/storage/emulated/10/Download")
+        )
+        assertEquals(
+            "Download",
+            FileNames.displayFolderPath("/storage/self/primary/Download")
+        )
+    }
+
+    @Test
     fun `displayFolderPath - relatif ke root bersama, tanpa path absolut (issue 1670)`() {
         // Root primer: awalan /storage/emulated/0 dibuang.
         assertEquals("Download", FileNames.displayFolderPath("/storage/emulated/0/Download"))

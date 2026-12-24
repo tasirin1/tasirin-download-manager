@@ -30,6 +30,9 @@ object Formats {
     // "1024.0 KB" tepat di bawah ambang. oneDecimal mencapai 1024.0
     // mulai 1023.95; twoDecimals mencapai 1024.00 mulai 1023.995.
     fun bytes(bytes: Long): String {
+        // Sentinel negatif (mis. -1 tak diketahui) tak boleh tampil
+        // sebagai angka sampah "-4.-9 KB" (issue #2480).
+        if (bytes <= 0) return "0 B"
         if (bytes < 1024) return "$bytes B"
         val kb = bytes / 1024.0
         if (kb < 1023.95) return oneDecimal(kb) + " KB"
@@ -43,6 +46,7 @@ object Formats {
     }
 
     fun speed(bps: Long): String {
+        if (bps <= 0) return "0 B/s"
         if (bps < 1024) return "$bps B/s"
         val kb = bps / 1024.0
         if (kb < 1023.95) return oneDecimal(kb) + " KB/s"

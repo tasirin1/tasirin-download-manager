@@ -41,6 +41,31 @@ class StreamsTest {
     }
 
     @Test
+    fun `readBoundedFlagged - stream macet terpotong dan plafon nol tak mengonsumsi (issue 2471)`() {
+        var calls = 0
+        val stall = object : java.io.InputStream() {
+            override fun read(): Int = -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                calls++
+                return 0
+            }
+        }
+        val stalled = readBoundedFlagged(stall, 1024)
+        assertEquals("", stalled.text)
+        assertEquals(true, stalled.truncated)
+        // Plafon 0/negatif: tak ada byte yang dikonsumsi dari stream
+        // pemanggil, tak melempar, dan kelengkapan tak diklaim.
+        val input = ByteArrayInputStream("abc".toByteArray())
+        val zero = readBoundedFlagged(input, 0)
+        assertEquals("", zero.text)
+        assertEquals(true, zero.truncated)
+        assertEquals('a'.code, input.read())
+        val negative = readBoundedFlagged(ByteArrayInputStream("abc".toByteArray()), -1)
+        assertEquals("", negative.text)
+        assertEquals(true, negative.truncated)
+    }
+
+    @Test
     fun `decodePercentEncoded - plus literal dan charset dihormati`() {
         // Issue #1242: '+' BUKAN spasi di RFC 5987 (URLDecoder salah).
         assertEquals("a+b c.txt", decodePercentEncoded("a+b%20c.txt", "UTF-8"))

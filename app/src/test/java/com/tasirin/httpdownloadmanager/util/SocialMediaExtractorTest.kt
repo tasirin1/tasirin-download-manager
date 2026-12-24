@@ -44,6 +44,54 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `extractYouTubeId - ID query lain tak mengalahkan ID kanonis (issue 2475)`() {
+        assertEquals(
+            "AAAAAAAAAAA",
+            SocialMediaExtractor.extractYouTubeId(
+                "https://www.youtube.com/watch?v=AAAAAAAAAAA&next=/shorts/BBBBBBBBBBB"
+            )
+        )
+        assertEquals(
+            "AAAAAAAAAAA",
+            SocialMediaExtractor.extractYouTubeId(
+                "https://youtu.be/AAAAAAAAAAA?x=/shorts/BBBBBBBBBBB"
+            )
+        )
+        assertEquals(
+            "BBBBBBBBBBB",
+            SocialMediaExtractor.extractYouTubeId(
+                "https://www.youtube.com/shorts/BBBBBBBBBBB?v=AAAAAAAAAAA"
+            )
+        )
+        // Drive: id= di dalam nilai parameter lain bukan ID berkas.
+        assertEquals(
+            null,
+            SocialMediaExtractor.parseDriveFileId(
+                "https://drive.google.com/open?next=?id=ABCDEFGHIJKL"
+            )
+        )
+        assertEquals(
+            "ABCDEFGHIJKL",
+            SocialMediaExtractor.parseDriveFileId(
+                "https://drive.google.com/open?id=ABCDEFGHIJKL"
+            )
+        )
+        // Facebook: ID path menang atas v= query.
+        assertEquals(
+            "456",
+            SocialMediaExtractor.parseFacebookVideoId(
+                "https://www.facebook.com/page/videos/456?v=123", ""
+            )
+        )
+        assertEquals(
+            "123",
+            SocialMediaExtractor.parseFacebookVideoId(
+                "https://www.facebook.com/watch?next=/videos/456&v=123", ""
+            )
+        )
+    }
+
+    @Test
     fun `extractYouTubeId - ID 12 karakter ditolak, bukan terpotong 11 (issue 1876)`() {
         // Tanpa lookahead, 11 karakter pertama ID 12 karakter diekstrak
         // sebagai video lain. ID 11 karakter sah yang diikuti pemisah
@@ -67,6 +115,26 @@ class SocialMediaExtractorTest {
         assertTrue(SocialMediaExtractor.isSocialMediaUrl("https://x.com/username/status/123"))
         // Facebook didukung lagi atas permintaan owner (sempat dihapus total).
         assertTrue(SocialMediaExtractor.isSocialMediaUrl("https://www.facebook.com/share/v/abc/"))
+    }
+
+    @Test
+    fun `isSocialMediaUrl - port titik akhir userinfo dan tanpa skema (issue 2474)`() {
+        assertTrue(SocialMediaExtractor.isSocialMediaUrl(
+            "https://www.youtube.com:443/watch?v=abc"))
+        assertTrue(SocialMediaExtractor.isSocialMediaUrl(
+            "https://youtube.com./watch?v=abc"))
+        assertTrue(SocialMediaExtractor.isSocialMediaUrl(
+            "https://user@youtube.com/watch?v=abc"))
+        assertTrue(SocialMediaExtractor.isSocialMediaUrl(
+            "www.youtube.com/watch?v=abc"))
+        assertTrue(SocialMediaExtractor.isYouTubeUrl(
+            "youtube.com/watch?v=abc"))
+        // Userinfo bukan host: authority sungguhan tetap evil.
+        assertFalse(SocialMediaExtractor.isSocialMediaUrl(
+            "https://youtube.com@evil.example/watch?v=abc"))
+        // Domain telanjang tanpa path tetap bukan halaman sosial.
+        assertFalse(SocialMediaExtractor.isSocialMediaUrl(
+            "https://youtube.com:443"))
     }
 
     @Test
@@ -222,6 +290,24 @@ class SocialMediaExtractorTest {
                 org.json.JSONObject("""{"images":"bukan-array"}"""), "P", "T"
             ).isEmpty()
         )
+    }
+
+    @Test
+    fun `daftar opsi ekstraksi terplafon 50 (issue 2470)`() {
+        // Array images raksasa dari API pihak ketiga berhenti di
+        // plafon bersama, bukan diteruskan utuh ke dialog/JSON.
+        val images = (1..80).joinToString(",") { "\"https://a/$it.jpg\"" }
+        val data = org.json.JSONObject("{\"images\":[$images]}")
+        val out = SocialMediaExtractor.tikTokImageResults(data, "TikTok_9", "T")
+        assertEquals(SocialMediaExtractor.MAX_EXTRACT_RESULTS, out.size)
+        assertEquals("https://a/50.jpg", out.last().directUrl)
+        // Halaman Facebook dengan puluhan sd_src unik ikut terplafon.
+        val sd = (1..80).joinToString(",") {
+            "\"sd_src\":\"https://video.xx.fbcdn.net/v/sd$it.mp4?oe=1\""
+        }
+        val html = "{$sd,\"pad\":\"" + "a".repeat(120) + "\"}"
+        val fb = SocialMediaExtractor.parseFacebookPage(html, "123", "")
+        assertEquals(SocialMediaExtractor.MAX_EXTRACT_RESULTS, fb.size)
     }
 
     @Test
@@ -1688,6 +1774,17 @@ class SocialMediaExtractorTest {
             SocialMediaExtractor.mergeCookiePairs("session=U", "session=J; NID=1"))
         assertEquals("a=1", SocialMediaExtractor.mergeCookiePairs("", "a=1"))
         assertEquals("a=1", SocialMediaExtractor.mergeCookiePairs("a=1", ""))
+        // Nama cookie peka huruf (issue #2473): Session dan session
+        // dua cookie berbeda, keduanya dipertahankan.
+        assertEquals(
+            "Session=1; session=2",
+            SocialMediaExtractor.mergeCookiePairs("Session=1", "session=2; Session=3")
+        )
+        // Header user huruf kecil tetap terdeteksi (issue #2473).
+        assertTrue(SocialMediaExtractor.hasHeaderIgnoreCase(
+            mapOf("user-agent" to "curl/8"), "User-Agent"))
+        assertFalse(SocialMediaExtractor.hasHeaderIgnoreCase(
+            mapOf("Accept" to "*/*"), "User-Agent"))
     }
 
     @Test
@@ -3285,6 +3382,15 @@ class SocialMediaExtractorTest {
             "10.0.0.7", "192.168.0.7"))
         assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable("::1", "::1"))
         assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable("::1", ".1"))
+        // Domain eksplisit persis apex akhiran publik (issue #2472):
+        // cookie domain terkirim ke semua tenant, bukan host-only.
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "github.io", "github.io"))
+        assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "co.uk", ".co.uk"))
+        // Tanpa Domain dari apex yang sama tetap host-only sah.
+        assertTrue(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
+            "github.io", null))
         // Tanpa host / Domain kosong: gagal-tertutup.
         assertFalse(SocialMediaExtractor.isDownloadCookieDomainAcceptable(
             null, "example.com"))
@@ -3479,6 +3585,12 @@ class SocialMediaExtractorTest {
             "attachment; filename=clip.mp4"))
         assertEquals("video baru.mp4", SocialMediaExtractor.parseContentDispositionFileName(
             "attachment; filename*=UTF-8''video%20baru.mp4"))
+        // '+' literal di filename* dan charset non-UTF-8 dihormati
+        // (issue #2476).
+        assertEquals("a+b.txt", SocialMediaExtractor.parseContentDispositionFileName(
+            "attachment; filename*=UTF-8''a+b.txt"))
+        assertEquals("caf\u00E9.txt", SocialMediaExtractor.parseContentDispositionFileName(
+            "attachment; filename*=ISO-8859-1''caf%E9.txt"))
         assertEquals(null, SocialMediaExtractor.parseContentDispositionFileName(null))
         assertEquals(null, SocialMediaExtractor.parseContentDispositionFileName("attachment"))
     }

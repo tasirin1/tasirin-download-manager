@@ -7,11 +7,16 @@ object MimeTypes {
     private val cache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun forFile(fileName: String): String {
-        cache[fileName]?.let { return it }
+        // Kunci cache dibatasi panjangnya (issue #2480): nama raksasa
+        // dari galeri/remote tak ditahan di memori sebagai kunci.
+        val cacheable = fileName.length <= 256
+        if (cacheable) cache[fileName]?.let { return it }
         // Region ekstensi tanpa alokasi substring+lowercase (beda locale aman
         // via ignoreCase; perilaku ASCII identik dengan versi lowercase).
         val dot = fileName.lastIndexOf('.')
-        val s = if (dot < 0) fileName.length else dot + 1
+        // Tanpa titik / titik di awal (berkas bernama persis "mp4"
+        // atau ".mp4") bukan ekstensi (issue #2480).
+        val s = if (dot <= 0) fileName.length else dot + 1
         fun eq(name: String): Boolean =
             fileName.length - s == name.length &&
                 fileName.regionMatches(s, name, 0, name.length, ignoreCase = true)
@@ -48,7 +53,7 @@ object MimeTypes {
         // Cek-ukuran + clear + put dalam satu kunci (issue #693):
         // tanpa kunci beberapa thread bisa clear beruntun dan membuang
         // entri yang baru dimasukkan thread lain.
-        synchronized(cache) {
+        if (cacheable) synchronized(cache) {
             if (cache.size > 2000) cache.clear()
             cache[fileName] = mime
         }
@@ -79,7 +84,8 @@ object MimeTypes {
             eq("image/webp") -> ".webp"
             eq("audio/mpeg") || eq("audio/mp3") -> ".mp3"
             eq("audio/mp4") -> ".m4a"
-            eq("audio/ogg") || eq("audio/opus") -> ".ogg"
+            eq("audio/ogg") -> ".ogg"
+            eq("audio/opus") -> ".opus"
             eq("video/mp4") -> ".mp4"
             eq("video/x-matroska") -> ".mkv"
             eq("video/webm") -> ".webm"

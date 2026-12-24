@@ -45,6 +45,25 @@ object NotificationHelper {
         if (success) R.string.notification_finished_public_text
         else R.string.notification_failed_public_text
 
+    /** Jenis teks notifikasi service (issue #2479): item terjeda/
+     *  gagal yang bisa dilanjutkan tak boleh jatuh ke teks "selesai"
+     *  (bisa "0 selesai") — pengguna harus tahu ada yang menunggu
+     *  dilanjutkan. Murni agar bisa di-unit-test. */
+    internal enum class NotificationTextKind { ACTIVE, SERVER, PAUSED, INITIAL, DONE }
+
+    internal fun notificationTextKind(
+        hasActive: Boolean,
+        serverActive: Boolean,
+        initial: Boolean,
+        hasResumable: Boolean
+    ): NotificationTextKind = when {
+        hasActive -> NotificationTextKind.ACTIVE
+        serverActive -> NotificationTextKind.SERVER
+        hasResumable -> NotificationTextKind.PAUSED
+        initial -> NotificationTextKind.INITIAL
+        else -> NotificationTextKind.DONE
+    }
+
     const val CHANNEL_ID = "downloads"
     const val NOTIFICATION_ID = 1001
     const val ACTION_PAUSE_ALL = "com.tasirin.httpdownloadmanager.PAUSE_ALL"
@@ -106,10 +125,25 @@ object NotificationHelper {
                 val intent = Intent(appContext, DownloadService::class.java)
                     .setAction(ACTION_RESUME_ALL)
                     .setPackage(appContext.packageName)
-                PendingIntent.getService(
-                    appContext, 2, intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                ).also { cachedResumePendingIntent = it }
+                // getForegroundService (issue #2479): notifikasi bisa
+                // masih tampil sesudah service berhenti sendiri, dan
+                // getService dari latar ditolak sistem pada targetSdk
+                // modern. onCreate service langsung startForeground,
+                // jadi kewajiban FGS terpenuhi. API < 26 belum punya
+                // bentuk ini dan startService latar masih sah.
+                if (Build.VERSION.SDK_INT >= 26) {
+                    PendingIntent.getForegroundService(
+                        appContext, 2, intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or
+                            PendingIntent.FLAG_IMMUTABLE
+                    )
+                } else {
+                    PendingIntent.getService(
+                        appContext, 2, intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or
+                            PendingIntent.FLAG_IMMUTABLE
+                    )
+                }.also { cachedResumePendingIntent = it }
             }
         }
     }
@@ -157,12 +191,12 @@ object NotificationHelper {
         // Satu pass (bukan filter + any + count): tiap refresh notifikasi
         // saat download aktif memindai daftar 3x + 1 ArrayList buangan.
         val active = ArrayList<DownloadItem>(items.size)
-        var hasResumable = false
+        var resumable = 0
         var completed = 0
         for (item in items) {
             when (item.state) {
                 DownloadState.DOWNLOADING, DownloadState.PENDING -> active.add(item)
-                DownloadState.PAUSED, DownloadState.FAILED -> hasResumable = true
+                DownloadState.PAUSED, DownloadState.FAILED -> resumable++
                 DownloadState.COMPLETED -> completed++
                 else -> {}
             }
@@ -181,7 +215,7 @@ object NotificationHelper {
                 pausePendingIntent(context)
             )
         }
-        if (hasResumable) {
+        if (resumable > 0) {
             builder.addAction(
                 R.drawable.ic_play,
                 context.getString(R.string.resume_all),
@@ -189,7 +223,10 @@ object NotificationHelper {
             )
         }
 
-        if (active.isNotEmpty()) {
+        val textKind = notificationTextKind(
+            active.isNotEmpty(), serverActive, initial, resumable > 0
+        )
+        if (textKind == NotificationTextKind.ACTIVE) {
             builder.setContentText(
                 context.resources.getQuantityString(
                     R.plurals.notification_active_files, active.size, active.size
@@ -203,10 +240,16 @@ object NotificationHelper {
             } else {
                 builder.setProgress(0, 0, true)
             }
-        } else if (serverActive) {
+        } else if (textKind == NotificationTextKind.SERVER) {
             builder.setContentText(context.getString(R.string.notification_server_active))
                 .setProgress(0, 0, false)
-        } else if (initial) {
+        } else if (textKind == NotificationTextKind.PAUSED) {
+            builder.setContentText(
+                context.resources.getQuantityString(
+                    R.plurals.notification_paused, resumable, resumable
+                )
+            ).setProgress(0, 0, false)
+        } else if (textKind == NotificationTextKind.INITIAL) {
             builder.setContentText(context.getString(R.string.notification_service_running))
                 .setProgress(0, 0, false)
         } else {

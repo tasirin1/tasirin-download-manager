@@ -43,4 +43,29 @@ class NotificationPublicVersionTest {
             NotificationHelper.publicFinishedTextRes(false)
         )
     }
+
+    @Test
+    fun `teks notifikasi jeda tak jatuh ke selesai (issue 2479)`() {
+        assertEquals(
+            NotificationHelper.NotificationTextKind.PAUSED,
+            NotificationHelper.notificationTextKind(
+                hasActive = false, serverActive = false,
+                initial = false, hasResumable = true
+            )
+        )
+        assertEquals(
+            NotificationHelper.NotificationTextKind.DONE,
+            NotificationHelper.notificationTextKind(
+                hasActive = false, serverActive = false,
+                initial = false, hasResumable = false
+            )
+        )
+        assertEquals(
+            NotificationHelper.NotificationTextKind.ACTIVE,
+            NotificationHelper.notificationTextKind(
+                hasActive = true, serverActive = false,
+                initial = false, hasResumable = true
+            )
+        )
+    }
 }

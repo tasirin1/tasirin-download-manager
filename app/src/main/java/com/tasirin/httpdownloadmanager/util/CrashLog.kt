@@ -45,6 +45,19 @@ object CrashLog {
     internal fun shouldTrimCrashLog(lengthBytes: Long): Boolean =
         lengthBytes > MAX_BYTES * 1.5
 
+    /** Pangkas teks crash raksasa SEBELUM redaksi/tulis (issue
+     *  #2480): satu stack trace MB-an dulu ditulis utuh dan regex
+     *  redaksi berjalan atas teks sebesar itu di thread crash.
+     *  Kepala + ekor dipertahankan (penyebab biasanya di ekor).
+     *  Murni agar bisa di-unit-test. */
+    internal fun capCrashText(text: String, maxChars: Int = MAX_BYTES): String {
+        if (text.length <= maxChars) return text
+        val half = maxChars / 2
+        return text.substring(0, half) +
+            "\n... [crash log truncated] ...\n" +
+            text.substring(text.length - half)
+    }
+
     fun append(context: Context, tag: String, t: Throwable) {
         synchronized(trimLock) {
             runCatching {
@@ -66,23 +79,29 @@ object CrashLog {
                 // (kelas + baris) dan path absolut sengaja dibiarkan:
                 // dibutuhkan diagnosis, dan ekspor log (#1657) memakai
                 // redaksi yang sama (idempotent, jadi sensor ganda aman).
-                val safeText = ServerSecurity.redactLogTextForExport(text)
+                val safeText = ServerSecurity.redactLogTextForExport(capCrashText(text))
                 BufferedWriter(
                     OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8)
                 ).use { it.write(safeText) }
                 // Trim bila melebihi batas: baca dari akhir file (RandomAccessFile)
                 // supaya tidak perlu load seluruh file ke memori.
                 if (shouldTrimCrashLog(file.length())) {
-                    java.io.RandomAccessFile(file, "rw").use { raf ->
-                        val len = raf.length()
-                        val buf = ByteArray(MAX_BYTES)
-                        raf.seek(len - MAX_BYTES)
+                    val buf = ByteArray(MAX_BYTES)
+                    java.io.RandomAccessFile(file, "r").use { raf ->
+                        raf.seek(raf.length() - MAX_BYTES)
                         raf.readFully(buf)
-                        val start = crashLogTrimStart(buf)
-                        val keep = buf.size - start
-                        raf.setLength(keep.toLong())
-                        raf.seek(0)
-                        raf.write(buf, start, keep)
+                    }
+                    val start = crashLogTrimStart(buf)
+                    // Trim atomik (issue #2480): tulis jendela ke
+                    // berkas sementara lalu rename — proses mati di
+                    // tengah tak menyisakan crash.log terpotong/nol.
+                    val tmp = File(dir, "$FILE_NAME.tmp")
+                    FileOutputStream(tmp).use {
+                        it.write(buf, start, buf.size - start)
+                    }
+                    if (!tmp.renameTo(file)) {
+                        file.delete()
+                        tmp.renameTo(file)
                     }
                 }
             }

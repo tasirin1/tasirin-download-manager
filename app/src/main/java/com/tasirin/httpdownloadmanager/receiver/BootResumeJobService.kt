@@ -61,7 +61,9 @@ class BootResumeJobService : JobService() {
         return false
     }
 
-    override fun onStopJob(params: JobParameters?): Boolean = false
+    // Job dihentikan sistem sebelum jobFinished (issue #2479):
+    // minta dijadwalkan ulang, jangan autostart hilang senyap.
+    override fun onStopJob(params: JobParameters?): Boolean = true
 
     companion object {
         private const val JOB_ID = 1001

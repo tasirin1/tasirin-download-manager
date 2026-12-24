@@ -35,6 +35,13 @@ class FormatsTest {
     }
 
     @Test
+    fun `bytes dan speed negatif dijepit nol (issue 2480)`() {
+        assertEquals("0 B", Formats.bytes(-5000))
+        assertEquals("0 B", Formats.bytes(-1))
+        assertEquals("0 B/s", Formats.speed(-1))
+    }
+
+    @Test
     fun `speed - tepat di bawah ambang naik satuan`() {
         assertEquals("1.0 MB/s", Formats.speed(1048575))
         assertEquals("1.00 GB/s", Formats.speed(1073741824))

@@ -150,9 +150,21 @@ object Updater {
         isOfficialReleaseUrl(url, "/tasirin1/tasirin-download-manager/releases/download/")
 
     private fun isOfficialReleaseUrl(url: String, pathPrefix: String): Boolean {
+        // Bentuk yang ditafsirkan browser (WHATWG) berbeda dari
+        // java.net.URL ditolak mentah (issue #2469): browser
+        // memperlakukan "\\" sebagai "/" pada skema khusus dan
+        // membuang tab/newline sebelum parsing, jadi segmen
+        // "..\\..\\penyerang" atau "\t../.." lolos cek prefix di
+        // sini tetapi dinormalisasi browser keluar dari repo.
+        // URL resmi GitHub tak pernah memuat karakter-karakter ini.
+        if (url.any { it == '\\' || it <= ' ' }) return false
         val parsed = runCatching { URL(url) }.getOrNull() ?: return false
         if (!parsed.protocol.equals("https", ignoreCase = true)) return false
         if (!parsed.host.equals("github.com", ignoreCase = true)) return false
+        // Userinfo dan port non-standar bukan bentuk URL resmi
+        // (issue #2469): "https://x@github.com:8443/..." ditolak.
+        if (parsed.userInfo != null) return false
+        if (parsed.port != -1 && parsed.port != 443) return false
         // Path dinormalisasi dulu (issue #1975): URL.getPath()
         // mempertahankan segmen ".." mentah, jadi URL seperti
         // .../releases/download/../../../repo-lain/... lolos cek

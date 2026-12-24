@@ -457,7 +457,7 @@ object StoragePrefs {
         // setServerPin: jalur itu merotasi secret sesi (menendang
         // semua sesi remote) yang tak boleh terjadi hanya karena
         // login berhasil. Gagal tulis tak menggagalkan login sah.
-        if (PinHash.iterationsOf(stored) in 1 until PinHash.ITERATIONS) {
+        if (PinHash.needsRehash(stored)) {
             runCatching {
                 prefs(context).edit { putString(KEY_SERVER_PIN, PinHash.hash(pin)) }
             }

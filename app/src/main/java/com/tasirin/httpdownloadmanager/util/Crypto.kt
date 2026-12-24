@@ -80,9 +80,17 @@ object Crypto {
     }
 
     private fun encryptOnce(plain: String): Result<String> = runCatching {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        PREFIX + b64(cipher.iv) + ":" + b64(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)))
+        // KEY_LOCK dipegang selama init+enkripsi (issue #2477):
+        // invalidateKey thread lain tak boleh menghapus entri
+        // Keystore di antara key() dan cipher.init — ciphertext dari
+        // kunci yang sudah terhapus bisa tak pernah terdekripsi.
+        // Monitor Java reentrant, jadi key() di dalam aman.
+        synchronized(KEY_LOCK) {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            PREFIX + b64(cipher.iv) + ":" +
+                b64(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)))
+        }
     }
 
     /** True bila rantai penyebab memuat kunci-invalid permanen. Internal agar
@@ -121,7 +129,12 @@ object Crypto {
     fun isEncrypted(payload: String?): Boolean =
         payload?.startsWith(PREFIX) == true
 
-    /** Dekripsi; nilai lama tanpa prefix dianggap plaintext (data lama). */
+    /** Dekripsi; nilai lama tanpa prefix dianggap plaintext (data lama).
+     *  Ambiguitas warisan yang tak bisa dibedakan (issue #2477):
+     *  plaintext pra-enkripsi yang kebetulan berawalan "plain:" akan
+     *  kehilangan prefixnya dan yang berawalan "v1:" dianggap
+     *  ciphertext — hanya data pra-enkripsi, format tersimpan kini
+     *  selalu berprefix eksplisit dari encrypt(). */
     fun decrypt(payload: String?): String {
         if (payload.isNullOrEmpty()) return ""
         if (payload.startsWith(PLAIN_PREFIX)) return payload.removePrefix(PLAIN_PREFIX)
@@ -138,9 +151,13 @@ object Crypto {
             }
             val iv = Base64.decode(body.substring(0, idx), Base64.NO_WRAP)
             val ct = Base64.decode(body.substring(idx + 1), Base64.NO_WRAP)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ct), Charsets.UTF_8)
+            // Sama seperti encryptOnce (issue #2477): kunci tak boleh
+            // terinvalidasi di antara key() dan cipher.init.
+            synchronized(KEY_LOCK) {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+                String(cipher.doFinal(ct), Charsets.UTF_8)
+            }
         }.getOrElse { e ->
             // Kegagalan dekripsi (blob korup, IV cacat, kunci Keystore
             // terinvalidasi) dulu ditelan senyap menjadi "" sehingga

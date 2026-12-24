@@ -16,6 +16,7 @@ object PinHash {
     // Naik bertahap 100k -> 150k (hash lama 10k..500k tetap diverifikasi via parse).
     const val ITERATIONS = 150_000
     private const val MAX_PARSED_ITERATIONS = 500_000
+    private const val MIN_ITERATIONS = 10_000
     private val HEX_RE = Regex("^[0-9a-f]+$")
 
     fun hash(pin: String): String {
@@ -26,29 +27,56 @@ object PinHash {
     internal fun hash(pin: String, salt: ByteArray, iterations: Int = ITERATIONS): String {
         require(pin.isNotEmpty()) { "PIN must not be empty" }
         require(salt.isNotEmpty()) { "Salt must not be empty" }
-        require(iterations in 1..MAX_PARSED_ITERATIONS) { "Invalid iteration count" }
+        // Sejajar parse (issue #2480): hash beriterasi <10.000 dulu
+        // bisa dibuat tetapi tak pernah terverifikasi.
+        require(iterations in MIN_ITERATIONS..MAX_PARSED_ITERATIONS) {
+            "Invalid iteration count"
+        }
         val digest = derive(pin, salt, iterations)
-        return "$PREFIX$iterations\$${Hex.encode(salt)}\$${Hex.encode(digest)}"
+        return "$PREFIX_V2$iterations\$${Hex.encode(salt)}\$${Hex.encode(digest)}"
     }
 
     fun verify(pin: String, stored: String): Boolean {
         val parts = parse(stored) ?: return false
-        val (iterations, salt, expected) = parts
-        val actual = runCatching { derive(pin, salt, iterations) }.getOrNull() ?: return false
-        return StoragePrefs.constantEquals(Hex.encode(actual), expected)
+        val actual = runCatching {
+            derive(pin, parts.salt, parts.iterations, parts.version)
+        }.getOrNull() ?: return false
+        return StoragePrefs.constantEquals(Hex.encode(actual), parts.digest)
+    }
+
+    /** Hash perlu ditulis ulang format/standar kini (issue #2480):
+     *  format v1 (PIN non-ASCII bisa bertabrakan) atau iterasi di
+     *  bawah standar. */
+    fun needsRehash(stored: String): Boolean {
+        val parts = parse(stored) ?: return false
+        return parts.version < 2 || parts.iterations < ITERATIONS
     }
 
     fun isModern(stored: String): Boolean = parse(stored) != null
 
     /** Iterasi hash tersimpan (0 bila format tak dikenal): dipakai
      *  rehash naik-kelas pinMatches (issue #1799). */
-    fun iterationsOf(stored: String): Int = parse(stored)?.first ?: 0
+    fun iterationsOf(stored: String): Int = parse(stored)?.iterations ?: 0
 
-    private fun parse(stored: String): Triple<Int, ByteArray, String>? {
-        if (!stored.startsWith(PREFIX)) return null
-        val fields = stored.removePrefix(PREFIX).split('$')
+    private class Parsed(
+        val iterations: Int,
+        val salt: ByteArray,
+        val digest: String,
+        val version: Int
+    )
+
+    private fun parse(stored: String): Parsed? {
+        val version = when {
+            stored.startsWith(PREFIX_V2) -> 2
+            stored.startsWith(PREFIX) -> 1
+            else -> return null
+        }
+        val fields = stored.removePrefix(
+            if (version == 2) PREFIX_V2 else PREFIX
+        ).split('$')
         if (fields.size != 3) return null
-        val iterations = fields[0].toIntOrNull()?.takeIf { it in 10_000..MAX_PARSED_ITERATIONS }
+        val iterations = fields[0].toIntOrNull()
+            ?.takeIf { it in MIN_ITERATIONS..MAX_PARSED_ITERATIONS }
             ?: return null
         val salt = fields[1].hexToBytesOrNull() ?: return null
         // Panjang salt wajib persis SALT_BYTES (issue #1799): hash()
@@ -59,11 +87,26 @@ object PinHash {
         if (salt.size != SALT_BYTES) return null
         val digest = fields[2]
         if (digest.length != KEY_LENGTH_BITS / 4 || !HEX_RE.matches(digest)) return null
-        return Triple(iterations, salt, digest)
+        return Parsed(iterations, salt, digest, version)
     }
 
-    private fun derive(pin: String, salt: ByteArray, iterations: Int): ByteArray {
-        val spec = PBEKeySpec(pin.toCharArray(), salt, iterations, KEY_LENGTH_BITS)
+    private fun derive(
+        pin: String,
+        salt: ByteArray,
+        iterations: Int,
+        version: Int = 2
+    ): ByteArray {
+        // PBKDF2WithHmacSHA1 memampatkan tiap char ke byte rendah
+        // (issue #2480): PIN non-ASCII berbeda bisa bertabrakan.
+        // Format v2 mengumpan hex SHA-256 atas byte UTF-8 PIN,
+        // jadi seluruh titik kode ikut menentukan hash; v1 tetap
+        // diverifikasi cara lama lalu di-rehash sesudah login sah.
+        val material = if (version >= 2) {
+            sha256Hex(pin)
+        } else {
+            pin
+        }
+        val spec = PBEKeySpec(material.toCharArray(), salt, iterations, KEY_LENGTH_BITS)
         val digest = SecretKeyFactory.getInstance(ALGORITHM).generateSecret(spec).encoded
         spec.clearPassword()
         return digest
@@ -91,4 +134,5 @@ object PinHash {
     }
 
     private const val PREFIX = "\$pbkdf2-sha1\$"
+    private const val PREFIX_V2 = "\$pbkdf2-sha1-v2\$"
 }
