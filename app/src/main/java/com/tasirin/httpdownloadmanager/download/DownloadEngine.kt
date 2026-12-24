@@ -164,6 +164,28 @@ class DownloadEngine(appContext: Context) {
             if (host.isEmpty() || isIpLiteral(host)) return
             recordCookieOrigins(host, responseHeaders, uri?.scheme)
             super.put(uri, responseHeaders)
+            // Cookie ber-atribut Secure yang dipasang lewat http polos
+            // ditolak (issue #2449, RFC 6265bis): origin tak-aman tak
+            // boleh menanam/menimpa cookie Secure — recordCookieOrigins
+            // sudah menolak mencatatnya, tetapi super.put platform tetap
+            // menyimpannya, jadi entri Secure berkunci sama dibuang dari
+            // store di sini. Cookie Secure sah lama berkunci sama ikut
+            // terbuang bila ditimpa tanaman http: gagal-tertutup, sesi
+            // login ulang lebih murah daripada fiksasi sesi.
+            if (uri?.scheme.equals("http", ignoreCase = true)) {
+                val planted = acceptedResponseCookies(host, responseHeaders)
+                    .filter { it.secure }
+                    .map { cookieOriginKey(it.name, it.domain.orEmpty()) }
+                    .toSet()
+                if (planted.isNotEmpty()) {
+                    cookieStore.cookies
+                        .filter {
+                            it.secure &&
+                                cookieOriginKey(it.name, it.domain.orEmpty()) in planted
+                        }
+                        .forEach { runCatching { cookieStore.remove(null, it) } }
+                }
+            }
         }
 
         // Kirim ter-scope (issue #2028): get() bawaan mengirim cookie
@@ -6299,7 +6321,7 @@ class DownloadEngine(appContext: Context) {
     ): List<HttpCookie> {
         val origin = host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
         if (origin.isEmpty()) return emptyList()
-        val accepted = acceptedResponseCookies(origin, responseHeaders)
+        val accepted = acceptedResponseCookies(origin, responseHeaders, scheme)
         val hostOnlyKeys = hostOnlyResponseCookieKeys(origin, responseHeaders)
         for (cookie in accepted) {
             val key = cookieOriginKey(cookie.name, cookie.domain.orEmpty())
@@ -6446,6 +6468,10 @@ class DownloadEngine(appContext: Context) {
                     // host persisnya sampai dipasang ulang dengan
                     // Domain secara eksplisit.
                     put("hostOnly", cookieHostOnly[originKey] ?: true)
+                    // Atribut Secure ikut dipersist (issue #2449): tanpa
+                    // ini flag-nya hilang sesudah restart dan gerbang
+                    // jar manual hanya bertumpu pada httpsSet.
+                    put("secure", c.secure)
                 })
             }
             cookieOrigins.keys.retainAll(liveKeys)
@@ -6517,6 +6543,10 @@ class DownloadEngine(appContext: Context) {
                     val cookie = HttpCookie(obj.getString("name"), obj.getString("value"))
                     cookie.domain = domain
                     cookie.path = obj.getString("path")
+                    // Atribut Secure dipulihkan (issue #2449); blob lama
+                    // tanpa kunci ini false — cookie lama tetap tertahan
+                    // dari http oleh httpsSet gagal-tertutup (#2082).
+                    cookie.secure = obj.optBoolean("secure", false)
                     if (expAt > 0) {
                         cookie.maxAge = ((expAt - now) / 1000L).coerceAtLeast(1L)
                     } else {
@@ -7191,7 +7221,8 @@ internal fun cookieOriginKey(name: String, domain: String): String =
  *  #2137). Murni agar bisa di-unit-test. */
 internal fun acceptedResponseCookies(
     requestHost: String,
-    responseHeaders: Map<String, List<String>>
+    responseHeaders: Map<String, List<String>>,
+    scheme: String? = null
 ): List<HttpCookie> {
     val origin = requestHost.trim().lowercase(Locale.ROOT).trimEnd('.')
     if (origin.isEmpty()) return emptyList()
@@ -7207,6 +7238,11 @@ internal fun acceptedResponseCookies(
                 val domain = cookie.domain?.trim().orEmpty().ifEmpty { origin }
                     .trimStart('.').trimEnd('.')
                 if (!SocialMediaExtractor.isDownloadCookieDomainAcceptable(origin, cookie.domain)) return@forEach
+                // Secure dari origin http ditolak (issue #2449): atribut
+                // itu perintah eksplisit "hanya https", dan origin
+                // tak-aman yang memasangnya adalah server salah
+                // konfigurasi atau MITM menanam fiksasi sesi.
+                if (cookie.secure && scheme.equals("http", ignoreCase = true)) return@forEach
                 cookie.domain = domain
                 if (cookie.path.isNullOrEmpty()) cookie.path = "/"
                 accepted += cookie
@@ -7280,6 +7316,11 @@ internal fun jarCookieHeaderFor(
         val cookiePath = cookie.path.orEmpty().ifEmpty { "/" }
         if (!cookiePathMatches(path, cookiePath)) continue
         if (downgrade && httpsSet[originKey] == true) continue
+        // Atribut Secure dihormati apa adanya (issue #2449): cookie
+        // Secure yang tercatat httpsSet=false (dipasang lewat http
+        // sebelum penolakan #2449, atau blob lama) tetap tak boleh
+        // terkirim plaintext lewat http.
+        if (downgrade && cookie.secure) continue
         parts += cookie.name + "=" + cookie.value
     }
     return parts.joinToString("; ")
