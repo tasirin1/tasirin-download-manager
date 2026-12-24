@@ -188,6 +188,19 @@ internal fun deleteThumbCacheFileIfOld(file: File, nowMs: Long, maxAgeMs: Long):
         if (file.isFile && nowMs - file.lastModified() > maxAgeMs) file.delete() else false
     }
 
+/** Hapus berkas cache thumbnail korban prune DI DALAM kunci
+ *  per-thumbnail-nya (issue #2463): pruneThumbCache dulu menghapus
+ *  langsung tanpa kunci, regresi jaminan #1649 — thumbnail yang
+ *  sedang disajikan bisa hilang di antara cek cache dan buka stream
+ *  (404 sesaat). [expectedModified] adalah mtime saat korban dipilih:
+ *  berkas yang sudah dibuat ulang sesudahnya (mtime berubah) tidak
+ *  ikut terhapus. Placeholder dikecualikan pemanggil (satu berkas
+ *  bersama, dibuka di bawah kunci video mana pun). */
+internal fun deleteThumbCacheFileLocked(file: File, expectedModified: Long): Boolean =
+    withThumbLock(thumbKeyOfFile(file.name)) {
+        if (file.isFile && file.lastModified() == expectedModified) file.delete() else false
+    }
+
 /** Cap identitas isi sumber thumbnail: mtime+ukuran untuk path berkas,
  *  DATE_MODIFIED+SIZE MediaStore untuk URI media. Kosong bila tak bisa
  *  dibaca (kunci jatuh ke path saja seperti perilaku lama). */

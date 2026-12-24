@@ -522,6 +522,43 @@ class ServerThumbnailTest {
     }
 
     @Test
+    fun `prune thumbnail menghapus lewat kunci dan menghormati mtime korban`() {
+        // Issue #2463: korban prune dihapus di dalam kunci
+        // per-thumbnail; berkas yang dibuat ulang sesudah dipilih
+        // (mtime berubah) tidak ikut terhapus.
+        val dir = java.nio.file.Files.createTempDirectory("thumb2463").toFile()
+        try {
+            val victim = java.io.File(dir, "aa.jpg").apply {
+                writeText("lama")
+                setLastModified(1_000_000L)
+            }
+            val regenerated = java.io.File(dir, "bb.jpg").apply {
+                writeText("baru")
+                setLastModified(2_000_000L)
+            }
+            assertTrue(deleteThumbCacheFileLocked(victim, 1_000_000L))
+            assertFalse(victim.exists())
+            assertFalse(deleteThumbCacheFileLocked(regenerated, 1_000_000L))
+            assertTrue(regenerated.exists())
+            // Sudah tak ada -> false, bukan lempar.
+            assertFalse(deleteThumbCacheFileLocked(victim, 1_000_000L))
+            // Wiring: pruneThumbCache memakai helper berkunci dan
+            // mengecualikan placeholder, bukan delete() langsung.
+            val src = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+                "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+            )!!.readText()
+            val start = src.indexOf("private fun pruneThumbCache()")
+            assertTrue(start >= 0)
+            val body = src.substring(start, src.indexOf("\n    private ", start + 10))
+            assertTrue(body.contains("deleteThumbCacheFileLocked("))
+            assertTrue(body.contains("isThumbPlaceholderFile("))
+            assertFalse(body.contains("forEach { it.delete() }"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `placeholder gagal finalize tak lagi menghapus berkas final lama`() {
         // Issue #2162: pola lama menghapus file (placeholder lama yang
         // masih sah) bila rename pertama gagal, lalu mencoba rename

@@ -636,7 +636,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val files = thumbs.listFiles()?.mapNotNull { f ->
                 if (!f.isFile) null else f to f.lastModified()
             } ?: return
-            thumbPruneVictims(files, System.currentTimeMillis()).forEach { it.delete() }
+            // Hapus lewat kunci per-thumbnail (issue #2463), bukan
+            // delete() langsung: hapus-vs-buka terserialisasi seperti
+            // jalur pembersih lain (#1649). Placeholder dikecualikan:
+            // satu berkas bersama yang dibuka di bawah kunci video
+            // mana pun, jadi tak ada kunci tunggal yang menserialisasi
+            // hapusnya — dan ukurannya satu berkas kecil.
+            val modifiedByFile = files.toMap()
+            thumbPruneVictims(files, System.currentTimeMillis())
+                .filter { !isThumbPlaceholderFile(it) }
+                .forEach { deleteThumbCacheFileLocked(it, modifiedByFile[it] ?: 0L) }
         }
     }
 
