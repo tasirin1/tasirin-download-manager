@@ -45,7 +45,17 @@ object StorageCleanup {
         // destinationFreeBytes() gagal-tertutup ke 0 bila StatFs
         // downloadDir gagal, sehingga glitch baca sesaat langsung
         // memicu sapuan destruktif walau storage sebenarnya lega.
-        val free = saver.destinationFreeBytesOrNull()
+        // Volume tujuan item ikut dinilai (issue #2438): SSD hampir
+        // penuh dulu tak memicu sapuan karena hanya volume
+        // internal/teks yang dinilai, padahal .part item hidup di
+        // folder aplikasi SSD itu. StatFs folder tujuan menilai
+        // filesystem yang sama dengan folder aplikasinya.
+        var free = saver.destinationFreeBytesOrNull()
+        items.mapNotNull { it.folderPath?.takeIf { path -> path.isNotBlank() } }
+            .distinct()
+            .forEach { folderPath ->
+                free = minFreeBytes(free, saver.destinationFreeBytesOrNull(folderPath))
+            }
         if (!shouldRunLowStorageCleanup(free, LOW_THRESHOLD_BYTES)) return 0L
         // Di sini free pasti non-null (helper memastikan); penegas
         // untuk compiler agar baris log di bawah tak perlu `?: 0L`.

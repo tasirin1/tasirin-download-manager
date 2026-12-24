@@ -1138,6 +1138,26 @@ object MediaLibrary {
             }
         }
 
+        // 3b) Folder aplikasi volume sekunder (issue #2438): .part
+        // unduhan ke SSD hidup di Android/data/<paket>/files pada
+        // volume itu, yang tak terindeks MediaStore dan bukan
+        // folder internal -- tanpa blok ini entri partial + persen
+        // progres hilang dari galeri selama unduhan ke SSD. Hanya
+        // .part yang diambil: berkas final tak pernah terbit di
+        // folder aplikasi volume sekunder.
+        runCatching {
+            val appDirs = context.getExternalFilesDirs(null).filterNotNull()
+            for (dir in appDirs) {
+                if (isGalleryScanFull(list.size)) break
+                for (f in dir.listFiles().orEmpty()) {
+                    if (isGalleryScanFull(list.size)) break
+                    if (f.isFile && f.name.endsWith(".part")) {
+                        addFile(f, isPartial = true)
+                    }
+                }
+            }
+        }
+
         // 4) Hanya video dari MediaStore. Penampil foto sengaja dihapus, jadi
         //    query Images tidak perlu dan hanya memboroskan RAM/CPU.
         //    Filter berdasarkan selectedFolders (relative path) bila ada.

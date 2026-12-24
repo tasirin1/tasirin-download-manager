@@ -189,8 +189,10 @@ class Issue1733CallSiteLocksTest {
         val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/StorageCleanup.kt"
         val body = bodyOf(stripNonCode(source(rel)), "fun runIfLow(")
         assertEquals(
-            "runIfLow harus membaca ruang lewat varian OrNull (satu kali)",
-            1, countOccurrences(body, "destinationFreeBytesOrNull(")
+            // Issue #2438: bacaan dasar + bacaan per folder tujuan
+            // item (volume SSD ikut memicu sapuan).
+            "runIfLow harus membaca ruang lewat varian OrNull",
+            2, countOccurrences(body, "destinationFreeBytesOrNull(")
         )
         assertEquals(
             "runIfLow tak boleh memakai varian gagal-tertutup ke 0",
