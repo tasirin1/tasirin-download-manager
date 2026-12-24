@@ -541,6 +541,24 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `isValidTreeUriString menolak folder_uri warisan rusak`() {
+        // Issue #2437.
+        assertTrue(
+            StoragePrefs.isValidTreeUriString(
+                "content://com.android.externalstorage.documents/tree/primary%3ADownload"
+            )
+        )
+        assertFalse(
+            StoragePrefs.isValidTreeUriString(
+                "content://com.android.externalstorage.documents/document/primary%3ADownload"
+            )
+        )
+        assertFalse(StoragePrefs.isValidTreeUriString("/storage/emulated/0/Download"))
+        assertFalse(StoragePrefs.isValidTreeUriString(""))
+        assertFalse(StoragePrefs.isValidTreeUriString(null))
+    }
+
+    @Test
     fun `needsMediaStoreDataWrite - khusus API di bawah 29 (issue #2424)`() {
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 23))
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 28))

@@ -141,10 +141,32 @@ object StoragePrefs {
         }
     }
 
+    /** Bentuk URI pohon SAF yang sah (issue #2437, murni):
+     *  content://<authority>/tree/<docId>[/...] -- persis syarat
+     *  DocumentsContract.isTreeUri yang dituntut
+     *  DocumentFile.fromTreeUri. Nilai warisan/rusak di luar bentuk
+     *  ini membuat fromTreeUri melempar IllegalArgumentException. */
+    internal fun isValidTreeUriString(raw: String?): Boolean {
+        val value = raw?.trim().orEmpty()
+        if (!value.startsWith("content://")) return false
+        val rest = value.removePrefix("content://")
+        val authority = rest.substringBefore('/')
+        if (authority.isEmpty()) return false
+        val segments = rest.substringAfter('/', "")
+            .split('/').filter { it.isNotEmpty() }
+        return segments.size >= 2 && segments[0] == "tree" &&
+            segments[1].isNotEmpty()
+    }
+
     fun getFolderUri(context: Context): Uri? {
         val raw = prefs(context)
             .safeString(KEY_FOLDER_URI, null)
-        return raw?.takeIf { it.isNotEmpty() }?.let { it.toUri() }
+        // Nilai warisan/rusak bukan tree URI sah diperlakukan tak
+        // terkonfigurasi (issue #2437): dulu ia lolos ke
+        // fromTreeUri di kepala kaskade publish dan melempar,
+        // menggugurkan seluruh kaskade folder teks/MediaStore/
+        // internal sehingga semua unduhan gagal di garis finis.
+        return raw?.takeIf { isValidTreeUriString(it) }?.let { it.toUri() }
     }
 
     fun isBackgroundEnabled(context: Context): Boolean =

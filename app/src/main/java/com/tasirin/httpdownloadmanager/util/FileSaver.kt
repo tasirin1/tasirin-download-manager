@@ -1652,7 +1652,10 @@ class FileSaver(context: Context) {
         folderUri: Uri,
         writer: (OutputStream) -> Unit
     ): PublishResult? {
-        val tree = DocumentFile.fromTreeUri(appContext, folderUri) ?: return null
+        // URI rusak tak boleh menggugurkan kaskade (issue #2437).
+        val tree = runCatching {
+            DocumentFile.fromTreeUri(appContext, folderUri)
+        }.getOrNull() ?: return null
         return writeCustomFolderTree(fileName, tree, writer)
     }
 
@@ -1767,7 +1770,9 @@ class FileSaver(context: Context) {
         fileName: String,
         folderUri: Uri
     ): PublishResult? {
-        val tree = DocumentFile.fromTreeUri(appContext, folderUri) ?: return null
+        val tree = runCatching {
+            DocumentFile.fromTreeUri(appContext, folderUri)
+        }.getOrNull() ?: return null
         return publishToCustomTree(partial, fileName, tree)
     }
 
