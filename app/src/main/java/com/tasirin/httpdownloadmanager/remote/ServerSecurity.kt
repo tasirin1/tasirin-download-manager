@@ -1579,6 +1579,15 @@ object ServerSecurity {
         return isPathAllowedFast(virtualPath, canonicalRoots)
     }
 
+    /** ZIP folder MediaStore berrelatif kosong (akar volume) wajib
+     *  ditolak jujur (issue #2465): zipMedia membangun folder "/"
+     *  sehingga seleksi RELATIVE_PATH LIKE '/%' tak pernah cocok dan
+     *  ZIP kosong 22 byte tersaji sebagai sukses ter-cache. Akar juga
+     *  bukan satu koleksi MediaStore, jadi isinya tak bisa dijanjikan
+     *  utuh. Murni agar bisa diuji. */
+    fun isMediaZipRootRejected(relativePath: String): Boolean =
+        relativePath.trim('/').isEmpty()
+
     /** Token stream parsial berumur pendek (id.expiry.signature HMAC-SHA256).
      *  HMAC (bukan SHA-256 polos) agar tak rentan length-extension. */
     fun createPartialToken(itemId: String, expiresAt: Long, secret: String): String {

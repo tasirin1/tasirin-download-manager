@@ -3200,6 +3200,24 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isMediaZipRootRejected_akarKosongDitolak() {
+        // Issue #2465: ekspektasi dibuktikan port2465.py (port 1:1).
+        assertTrue(ServerSecurity.isMediaZipRootRejected(""))
+        assertTrue(ServerSecurity.isMediaZipRootRejected("/"))
+        assertTrue(ServerSecurity.isMediaZipRootRejected("///"))
+        assertFalse(ServerSecurity.isMediaZipRootRejected("Download"))
+        assertFalse(ServerSecurity.isMediaZipRootRejected("/Download/"))
+        assertFalse(ServerSecurity.isMediaZipRootRejected("Download/Sub"))
+        // Wiring: fsZip menolak akar sebelum kreasi ZIP.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val gate = src.indexOf("ServerSecurity.isMediaZipRootRejected(")
+        val create = src.indexOf("openZipStream(", gate)
+        assertTrue(gate >= 0 && create > gate)
+    }
+
+    @Test
     fun sessionCookieValue_hanyaNamaPas_dipakai() {
         assertEquals("abc123", ServerSecurity.sessionCookieValue("dm_pin=abc123", "dm_pin"))
         assertEquals("abc123", ServerSecurity.sessionCookieValue("other=1; dm_pin=abc123; x=2", "dm_pin"))

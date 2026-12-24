@@ -2406,6 +2406,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (raw.startsWith(MS_PREFIX) && !isMediaStorePathAllowed(raw.removePrefix(MS_PREFIX))) {
             return notFound()
         }
+        // Akar MediaStore (m: kosong) ditolak jujur (issue #2465),
+        // sebelum cap/pra-cek/kreasi: dulu ZIP kosong tersaji sukses.
+        if (raw.startsWith(MS_PREFIX) &&
+            ServerSecurity.isMediaZipRootRejected(raw.removePrefix(MS_PREFIX))
+        ) {
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "ZIP of the media root is not supported")
+            )
+        }
         val folderName = when {
             raw.startsWith(MS_PREFIX) -> raw.removePrefix(MS_PREFIX).trim('/').substringAfterLast('/')
             else -> File(raw.removePrefix(FS_PREFIX)).name
