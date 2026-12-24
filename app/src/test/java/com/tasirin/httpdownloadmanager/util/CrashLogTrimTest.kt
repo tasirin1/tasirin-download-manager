@@ -45,6 +45,16 @@ class CrashLogTrimTest {
     }
 
     @Test
+    fun `teks crash raksasa dipangkas kepala ekor (issue 2480)`() {
+        val text = "a".repeat(100) + "b".repeat(100)
+        val capped = CrashLog.capCrashText(text, 50)
+        assertEquals(true, capped.length < text.length)
+        assertEquals(true, capped.startsWith("a".repeat(25)))
+        assertEquals(true, capped.endsWith("b".repeat(25)))
+        assertEquals("pendek", CrashLog.capCrashText("pendek", 50))
+    }
+
+    @Test
     fun `ambang trim 150 ribu byte`() {
         // MAX_BYTES 100_000 x 1,5: tepat di ambang belum di-trim.
         assertFalse(CrashLog.shouldTrimCrashLog(0L))

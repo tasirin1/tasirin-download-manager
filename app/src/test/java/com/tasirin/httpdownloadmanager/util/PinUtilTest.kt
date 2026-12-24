@@ -61,11 +61,31 @@ class PinUtilTest {
     @Test
     fun pinHash_menghasilkanSaltDanVerifikasiBenar() {
         val stored = PinHash.hash("123456")
-        assertTrue(stored.startsWith("\$pbkdf2-sha1\$"))
+        assertTrue(stored.startsWith("\$pbkdf2-sha1-v2\$"))
         assertTrue(PinHash.isModern(stored))
         assertTrue(PinHash.verify("123456", stored))
         assertFalse(PinHash.verify("123457", stored))
         assertNotEquals(PinHash.hash("123456"), stored)
+    }
+
+    @Test
+    fun pinHash_nonAsciiTakBertabrakanDanIterasiRendahDitolak() {
+        // Issue #2480: char yang byte rendahnya sama tak lagi
+        // menghasilkan hash yang sama di format v2.
+        val salt = ByteArray(16) { it.toByte() }
+        val a = PinHash.hash("pin\u0100", salt, 10_000)
+        val b = PinHash.hash("pin\u0200", salt, 10_000)
+        assertNotEquals(a, b)
+        assertTrue(PinHash.verify("pin\u0100", a))
+        assertFalse(PinHash.verify("pin\u0200", a))
+        assertFalse(PinHash.needsRehash(a))
+        var rejected = false
+        try {
+            PinHash.hash("1234", salt, 9_999)
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+        assertTrue(rejected)
     }
 
     @Test

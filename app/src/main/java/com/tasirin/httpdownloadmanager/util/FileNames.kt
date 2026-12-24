@@ -11,10 +11,24 @@ object FileNames {
         val dot = fileName.lastIndexOf('.')
         val base = if (dot > 0) fileName.substring(0, dot) else fileName
         val ext = if (dot > 0) fileName.substring(dot) else ""
+        // Kandidat bersufiks wajib muat batas byte filesystem 255
+        // (issue #2480): nama 253 byte yang bertabrakan dulu
+        // menghasilkan kandidat 257+ byte -> ENAMETOOLONG.
+        fun candidate(suffix: String): String {
+            val budget = 255 - suffix.toByteArray(Charsets.UTF_8).size -
+                ext.toByteArray(Charsets.UTF_8).size
+            var cut = base.length
+            while (cut > 0 &&
+                base.substring(0, cut).toByteArray(Charsets.UTF_8).size > budget
+            ) cut--
+            return base.substring(0, safeCut(base, cut)) + suffix + ext
+        }
         var i = 1
-        while (i <= UNIQUE_MAX_SUFFIX && taken("$base ($i)$ext")) i++
-        if (i <= UNIQUE_MAX_SUFFIX) return "$base ($i)$ext"
-        val fallback = "$base (${java.util.UUID.randomUUID().toString().take(8)})$ext"
+        while (i <= UNIQUE_MAX_SUFFIX && taken(candidate(" ($i)"))) i++
+        if (i <= UNIQUE_MAX_SUFFIX) return candidate(" ($i)")
+        val fallback = candidate(
+            " (${java.util.UUID.randomUUID().toString().take(8)})"
+        )
         if (!taken(fallback)) return fallback
         // Jalur terakhir pun WAJIB lolos taken() (issue #1398): dulu
         // kandidat nanoTime dikembalikan buta — satu-satunya jalur
@@ -23,13 +37,13 @@ object FileNames {
         // menaik (ruang nama tak terbatas, taken() menyatakan berkas
         // nyata yang jumlahnya terhingga — loop pasti berhenti).
         repeat(100) {
-            val candidate = "$base (${System.nanoTime()})$ext"
-            if (!taken(candidate)) return candidate
+            val c = candidate(" (${System.nanoTime()})")
+            if (!taken(c)) return c
         }
         var counter = 1
         while (true) {
-            val candidate = "$base (u$counter)$ext"
-            if (!taken(candidate)) return candidate
+            val c = candidate(" (u$counter)")
+            if (!taken(c)) return c
             counter++
         }
     }
@@ -173,6 +187,12 @@ object FileNames {
         }
         if (clean.startsWith("/storage/")) {
             val rest = clean.removePrefix("/storage/")
+            // Pengguna lain / alias self (issue #2480): label
+            // "10/Download" atau "primary/Download" menyesatkan —
+            // tampilkan segmen terakhir saja seperti di luar root.
+            if (rest.startsWith("emulated/") || rest.startsWith("self/")) {
+                return clean.substringAfterLast('/')
+            }
             // "/storage/<vol>" (tepat di root volume) -> "".
             // "/storage/<vol>/<rel>" -> <rel>.
             return if ('/' in rest) rest.substringAfter('/') else ""
