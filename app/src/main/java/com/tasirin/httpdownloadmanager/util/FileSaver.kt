@@ -599,11 +599,18 @@ class FileSaver(context: Context) {
         // seperti publishFileIntoDir — dir dari preparedWriteDir
         // sudah kanonikal saat validasi, downloadDir privat
         // aplikasi dikanonikkan sekali di sini.
-        val trustedDir = if (dir == downloadDir) {
+        // Kanonikal SEGAR saat masuk (issue #2425): dir rute
+        // runtime/media_rw adalah path view (/mnt/runtime/write/...,
+        // /mnt/media_rw/...) yang kanonikalnya bisa berbeda dari
+        // string-nya -- memakai absolutePath apa adanya membuat
+        // requireDirStable selalu melempar sesudah klaim dibuat dan
+        // rute itu tak pernah sukses. Untuk dir hasil
+        // preparedWriteDir kanonikal segar sama dengan string-nya
+        // (sudah kanonikal saat validasi), jadi tak ada yang berubah;
+        // penukaran induk SELAMA tulis tetap tertangkap karena
+        // patokannya tangkapan saat masuk ini.
+        val trustedDir =
             runCatching { dir.canonicalFile.absolutePath }.getOrNull() ?: dir.absolutePath
-        } else {
-            dir.absolutePath
-        }
         fun requireDirStable() {
             if (!dirStillCanonical(dir, trustedDir)) {
                 throw IOException("Refusing to write into ${dir.absolutePath} (parent directory changed)")
@@ -1291,9 +1298,7 @@ class FileSaver(context: Context) {
             return null
         }
         val result = writePlainFileStaged(mediaRwDir, fileName, writer)
-        return result.copy(
-            filePath = File(folderPath, result.fileName).absolutePath
-        )
+        return result.withSecondaryFilePath(folderPath)
     }
 
     /**
@@ -1333,9 +1338,7 @@ class FileSaver(context: Context) {
                 continue
             }
             val result = writePlainFileStaged(dir, fileName, writer)
-            return result.copy(
-                filePath = File(folderPath, result.fileName).absolutePath
-            )
+            return result.withSecondaryFilePath(folderPath)
         }
         return null
     }
@@ -1362,6 +1365,25 @@ class FileSaver(context: Context) {
         )
         return result
     }
+
+    /** Tulis ulang locator hasil rute sekunder ke path /storage yang
+     *  dilihat pengguna (issue #2425): filePath DAN jangkar
+     *  parentCanon wajib berpindah bersama -- dulu hanya filePath
+     *  yang ditulis ulang sedangkan parentCanon tetap path view
+     *  (/mnt/runtime/write/...), sehingga dirStillCanonical atas
+     *  induk /storage selalu false: checksum selalu gagal,
+     *  organize selalu dilewati, dan deletePublished melewatkan
+     *  hapus. Jangkar baru adalah kanonikal folder tujuan sebagaimana
+     *  terlihat lewat /storage, persis yang dibandingkan konsumen
+     *  (computeDigest/organize/delete) terhadap induk filePath. */
+    private fun PublishResult.withSecondaryFilePath(folderPath: String): PublishResult =
+        copy(
+            filePath = File(folderPath, fileName).absolutePath,
+            parentCanon = rewrittenParentCanon(
+                folderPath,
+                runCatching { File(folderPath).canonicalFile.absolutePath }.getOrNull()
+            )
+        )
 
     private fun writeCustomFolder(
         fileName: String,
@@ -4075,6 +4097,13 @@ internal fun shouldSweepExternalStaging(key: String, recordedClaims: Set<String>
  *  StatFs downloadDir gagal) tak pernah bisa naik lagi lewat minOf,
  *  sehingga volume lain yang lega pun tetap terbaca 0 dan memicu
  *  sapuan destruktif. Murni agar bisa di-unit-test. */
+/** Jangkar induk sesudah locator rute sekunder ditulis ulang ke
+ *  /storage (issue #2425): kanonikal folder tujuan bila terbaca,
+ *  selain itu folder tujuan itu sendiri tanpa garis miring ekor.
+ *  Murni agar bisa di-unit-test. */
+internal fun rewrittenParentCanon(folderPath: String, canonicalFolder: String?): String =
+    canonicalFolder?.takeIf { it.isNotBlank() } ?: folderPath.trim().trimEnd('/')
+
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
     read == null -> current
     current == null -> read
