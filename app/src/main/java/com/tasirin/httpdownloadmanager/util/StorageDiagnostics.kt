@@ -16,17 +16,15 @@ import java.io.File
  * (issue #2424): satu ekspor harus membuktikan keadaan izin,
  * pemilih folder, hibah SAF, volume, dan hasil probe tulis tiap
  * folder tujuan — tanpa logcat yang tak bisa dikirim pemilik.
- * Probe hanya membuat lalu menghapus berkas `.httpdm-write-probe`.
+ * Probe hanya membuat lalu menghapus berkas probe uniknya sendiri.
  */
 object StorageDiagnostics {
 
     private fun probeWritable(dir: File): String = runCatching {
         if (!dir.isDirectory) return "not a directory"
-        val probe = File(dir, ".httpdm-write-probe")
-        if (probe.exists()) probe.delete()
-        val created = probe.createNewFile()
-        if (created) probe.delete()
-        if (created) "writable" else "create refused"
+        // Probe unik atomik bersama (issue #2432): tak menghapus
+        // berkas pengguna bernama probe dan tak balapan antar-probe.
+        if (probeWritableDirectory(dir)) "writable" else "create refused"
     }.getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
 
     private fun folderReport(context: Context, label: String, path: String): String {

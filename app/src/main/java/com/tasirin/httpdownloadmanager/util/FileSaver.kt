@@ -1452,13 +1452,7 @@ class FileSaver(context: Context) {
         val mediaRwDir = File(
             "/mnt/media_rw/" + segments.drop(1).joinToString("/")
         )
-        val probe = File(mediaRwDir, ".httpdm-write-probe")
-        val probeOk = runCatching {
-            if (probe.exists()) probe.delete()
-            val created = probe.createNewFile()
-            if (created) probe.delete()
-            created
-        }.getOrDefault(false)
+        val probeOk = probeWritableDirectory(mediaRwDir)
         if (!probeOk) {
             noteSecondaryDiagnostic(
                 "media_rw probe ${mediaRwDir.absolutePath}: not writable"
@@ -1492,13 +1486,7 @@ class FileSaver(context: Context) {
             val dir = File(
                 "/mnt/runtime/$view/" + segments.drop(1).joinToString("/")
             )
-            val probe = File(dir, ".httpdm-write-probe")
-            val probeOk = runCatching {
-                if (probe.exists()) probe.delete()
-                val created = probe.createNewFile()
-                if (created) probe.delete()
-                created
-            }.getOrDefault(false)
+            val probeOk = probeWritableDirectory(dir)
             if (!probeOk) {
                 noteSecondaryDiagnostic(
                     "runtime/$view probe ${dir.absolutePath}: not writable"
@@ -4579,6 +4567,34 @@ internal fun secondaryChainAllowed(
         }
     ) return true
     return canonical == normalized && userFolderAllowed
+}
+
+/** Probe tulis direktori tanpa menyentuh berkas pengguna (issue
+ *  #2432): nama probe unik per panggilan dan dibuat atomik
+ *  (createNewFile = O_EXCL), jadi berkas sah bernama probe lama
+ *  tak pernah dihapus, probe paralel tak saling menghapus, dan
+ *  direktori bernama probe tak memvonis rute tak-writable
+ *  selamanya. Hanya berkas yang baru dibuat panggilan ini yang
+ *  dihapus. */
+internal fun probeWritableDirectory(dir: File): Boolean {
+    if (!dir.isDirectory) return false
+    repeat(4) {
+        val probe = File(
+            dir,
+            ".httpdm-write-probe-" + java.util.UUID.randomUUID().toString()
+        )
+        val created = runCatching { probe.createNewFile() }.getOrDefault(false)
+        if (created) {
+            runCatching { probe.delete() }
+            return true
+        }
+        // Nama unik bertabrakan (praktis mustahil) atau folder tak
+        // writable: hanya coba nama lain bila berkasnya memang ada
+        // sebagai berkas/direktori asing; selain itu vonisnya
+        // tak-writable.
+        if (!probe.exists()) return false
+    }
+    return false
 }
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {

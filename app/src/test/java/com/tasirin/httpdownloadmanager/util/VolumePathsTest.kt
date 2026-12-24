@@ -468,6 +468,23 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `probeWritableDirectory tak menghapus berkas probe pengguna`() {
+        // Issue #2432.
+        val dir = temp.newFolder("probe")
+        val userFile = File(dir, ".httpdm-write-probe")
+        userFile.writeText("milik pengguna")
+        assertTrue(probeWritableDirectory(dir))
+        assertTrue(userFile.exists())
+        assertEquals("milik pengguna", userFile.readText())
+        // Sisa probe unik tak tertinggal.
+        assertEquals(
+            listOf(".httpdm-write-probe"),
+            dir.listFiles()!!.map { it.name }
+        )
+        assertFalse(probeWritableDirectory(File(dir, "tidak-ada")))
+    }
+
+    @Test
     fun `needsMediaStoreDataWrite - khusus API di bawah 29 (issue #2424)`() {
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 23))
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 28))
