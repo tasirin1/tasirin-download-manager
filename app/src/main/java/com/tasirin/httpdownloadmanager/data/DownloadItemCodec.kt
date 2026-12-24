@@ -93,6 +93,26 @@ object DownloadItemCodec {
     const val MAX_FILE_NAME_CHARS = 512
     const val MAX_PATH_CHARS = 4096
 
+    // Plafon DECODE field terenkripsi (issue #2468): yang tersimpan di
+    // blob bukan plaintext melainkan hasil Crypto.encrypt — "v1:" +
+    // Base64(IV 12 byte) + ":" + Base64(ciphertext+tag GCM 16 byte),
+    // atau fallback "plain:" + plaintext. Menilai nilai tersimpan
+    // dengan plafon admission plaintext membuang item sah (header
+    // 6114+ byte, postBody 49122+ byte, auth 162+ byte) dan memicu
+    // degradedLoad yang membekukan semua save. Plafon tersimpan
+    // dihitung dari plaintext maksimum yang sah: UTF-8 terburuk
+    // 3 byte/char (BMP; pasangan surrogate 2 byte/char), jadi
+    // panjang v1: maksimum = 20 + 4*ceil((3*cap+16)/3). Nilai legacy
+    // tanpa prefix tetap dinilai plafon plaintext apa adanya.
+    internal fun maxStoredEncryptedChars(plainCap: Int): Int =
+        20 + 4 * ((3 * plainCap + 16 + 2) / 3)
+
+    internal fun storedFieldWithinCap(value: String, plainCap: Int): Boolean = when {
+        value.startsWith("v1:") -> value.length <= maxStoredEncryptedChars(plainCap)
+        value.startsWith("plain:") -> value.length <= plainCap + 6
+        else -> value.length <= plainCap
+    }
+
     // Nilai progres blob utama di luar 0..plafon pasti korup (issue
     // #1095, menyelaraskan parseItem dengan overlayProgress #1058):
     // nolkan agar tak lolos ke tampilan/engine dan tak ikut ter-encode
@@ -248,8 +268,11 @@ object DownloadItemCodec {
             val headers = o.optString("headers")
             val postBody = o.optString("postBody")
             val checksum = o.optString("checksum")
-            if (headers.length > MAX_ADD_HEADERS_CHARS ||
-                postBody.length > MAX_ADD_POST_BODY_CHARS ||
+            // headers/postBody dinilai sebagai nilai TERSIMPAN
+            // (ciphertext/plain:/legacy), bukan plaintext (issue
+            // #2468); checksum tak terenkripsi, plafonnya apa adanya.
+            if (!storedFieldWithinCap(headers, MAX_ADD_HEADERS_CHARS) ||
+                !storedFieldWithinCap(postBody, MAX_ADD_POST_BODY_CHARS) ||
                 checksum.length > MAX_ADD_CHECKSUM_CHARS
             ) return null
             // totalBytes dihitung dulu: parseSegments memakainya untuk
@@ -292,9 +315,9 @@ object DownloadItemCodec {
                 // tak pernah mengautentikasi, jadi dibuang = dianggap
                 // tak ada kredensial — bukan dipangkas.
                 username = o.optString("username")
-                    .takeIf { it.length <= MAX_ADD_AUTH_CHARS }.orEmpty(),
+                    .takeIf { storedFieldWithinCap(it, MAX_ADD_AUTH_CHARS) }.orEmpty(),
                 password = o.optString("password")
-                    .takeIf { it.length <= MAX_ADD_AUTH_CHARS }.orEmpty(),
+                    .takeIf { storedFieldWithinCap(it, MAX_ADD_AUTH_CHARS) }.orEmpty(),
                 headers = headers,
                 destination = o.optString("destination")
                     .takeIf { it.length <= MAX_PATH_CHARS }.orEmpty(),

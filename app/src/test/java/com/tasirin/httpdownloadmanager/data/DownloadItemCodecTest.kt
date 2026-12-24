@@ -473,6 +473,39 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - ciphertext field terenkripsi tepat plafon tersimpan lolos (issue 2468)`() {
+        // Nilai tersimpan adalah ciphertext Crypto ("v1:" + Base64),
+        // bukan plaintext: plafon decode harus menampung hasil
+        // enkripsi plaintext maksimum yang sah, bukan plafon
+        // admission plaintext itu sendiri.
+        fun blob(field: String, value: String) =
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"PAUSED","$field":"$value"}]"""
+        val headersCipher = "v1:" + "x".repeat(
+            DownloadItemCodec.maxStoredEncryptedChars(DownloadItemCodec.MAX_ADD_HEADERS_CHARS) - 3
+        )
+        assertEquals(1, DownloadItemCodec.decode(blob("headers", headersCipher)).size)
+        assertTrue(DownloadItemCodec.decode(blob("headers", headersCipher + "x")).isEmpty())
+        val bodyCipher = "v1:" + "x".repeat(
+            DownloadItemCodec.maxStoredEncryptedChars(DownloadItemCodec.MAX_ADD_POST_BODY_CHARS) - 3
+        )
+        assertEquals(1, DownloadItemCodec.decode(blob("postBody", bodyCipher)).size)
+        assertTrue(DownloadItemCodec.decode(blob("postBody", bodyCipher + "x")).isEmpty())
+        // Fallback plain: menampung plaintext tepat plafon + prefix.
+        val plainEdge = "plain:" + "x".repeat(DownloadItemCodec.MAX_ADD_HEADERS_CHARS)
+        assertEquals(1, DownloadItemCodec.decode(blob("headers", plainEdge)).size)
+        assertTrue(DownloadItemCodec.decode(blob("headers", plainEdge + "x")).isEmpty())
+        // Auth terenkripsi tepat plafon tersimpan dipertahankan utuh,
+        // lewat plafon dibuang seperti sebelumnya.
+        val authCipher = "v1:" + "x".repeat(
+            DownloadItemCodec.maxStoredEncryptedChars(DownloadItemCodec.MAX_ADD_AUTH_CHARS) - 3
+        )
+        val kept = DownloadItemCodec.decode(blob("username", authCipher))
+        assertEquals(authCipher, kept[0].username)
+        val dropped = DownloadItemCodec.decode(blob("username", authCipher + "x"))
+        assertEquals("", dropped[0].username)
+    }
+
+    @Test
     fun `decode - etag raksasa dibuang, etag wajar dipertahankan (issue 2203)`() {
         // ETag dipangkas akan jadi validator yang tak pernah cocok —
         // jadi dibuang (dianggap tak ada ETag), bukan dipangkas.
