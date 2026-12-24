@@ -330,28 +330,69 @@ object MediaLibrary {
         return byKey.values.toList()
     }
 
+    /** Petakan folder terpilih ke (nama volume MediaStore, path
+     *  relatif di volume itu) (issue #2436, murni): folder di bawah
+     *  root primer -> ("external_primary", rel); folder volume
+     *  sekunder /storage/<volume>/... -> (<volume>, rel). Rel kosong
+     *  = akar volume itu. Null bila bentuk folder tak dikenal --
+     *  pemanggil pre-filter wajib tak membatasi kueri, bukan
+     *  menebak rel dari potongan string root primer (dulu folder
+     *  SSD menghasilkan rel "storage/<uuid>/Movies" yang tak
+     *  pernah cocok dengan RELATIVE_PATH baris SSD "Movies/").
+     *  Batas segmen ditegakkan: sibling berawalan sama
+     *  (/storage/emulated/0evil) bukan di bawah root. */
+    internal fun folderVolumeRelative(
+        folder: String,
+        galleryRoot: String
+    ): Pair<String, String>? {
+        val clean = folder.trim().trimEnd('/')
+        val root = galleryRoot.trim().trimEnd('/')
+        if (clean.isEmpty()) return null
+        if (clean == root) return "external_primary" to ""
+        if (clean.startsWith("$root/")) {
+            return "external_primary" to clean.substring(root.length + 1)
+        }
+        if (!VolumePaths.isSecondaryVolumePath(clean)) return null
+        val segments = clean.trim('/').split('/').filter { it.isNotEmpty() }
+        if (segments.size < 2 || segments[0] != "storage") return null
+        return segments[1] to segments.drop(2).joinToString("/")
+    }
+
     /** Bangun pre-filter SQL (selection + args) kueri MediaStore dari
      *  folder terpilih. Mengembalikan null bila pre-filter TIDAK boleh
-     *  membatasi kueri: daftar kosong, atau ada folder yang rel-nya
-     *  kosong alias seluruh root dipilih (issue #945 — sebelumnya folder
-     *  root dilewati `continue` tetapi klausa subfolder lain tetap
-     *  membatasi, sehingga baris MediaStore di luar subfolder tak pernah
-     *  termuat dan durasinya hilang di galeri native). Murni agar bisa
+     *  membatasi kueri: daftar kosong, folder berbentuk tak dikenal,
+     *  atau seluruh root primer dipilih (issue #945 -- sebelumnya
+     *  folder root dilewati `continue` tetapi klausa subfolder lain
+     *  tetap membatasi, sehingga baris MediaStore di luar subfolder
+     *  tak pernah termuat dan durasinya hilang di galeri native).
+     *  Tiap klausa mengikat VOLUME_NAME + RELATIVE_PATH (issue
+     *  #2436): RELATIVE_PATH relatif terhadap volume asalnya, jadi
+     *  folder SSD hanya cocok dengan baris volume SSD itu, dan
+     *  folder primer tak menarik baris SSD senama. Murni agar bisa
      *  di-unit-test seperti filter final. */
     internal fun bangunSelectionFolder(
         selectedFolders: List<String>,
         galleryRoot: String,
-        relCol: String
+        relCol: String,
+        volCol: String = "volume_name"
     ): Pair<String, Array<String>>? {
         val clauses = mutableListOf<String>()
         val args = mutableListOf<String>()
-        val root = galleryRoot
         for (folder in selectedFolders) {
-            val rel = folder.trimEnd('/').removePrefix(root).trim('/')
-            if (rel.isEmpty()) return null // seluruh root dipilih → tanpa batasan
+            val (volume, rel) = folderVolumeRelative(folder, galleryRoot)
+                ?: return null
+            if (rel.isEmpty()) {
+                // Seluruh root primer: tanpa batasan (perilaku lama).
+                if (volume == "external_primary") return null
+                clauses += "($volCol = ?)"
+                args += volume
+                continue
+            }
             // Nama folder asli bisa mengandung "%"/"_" (mis. "100%"):
             // escape agar LIKE tidak melebar ke folder lain.
-            clauses += "($relCol LIKE ? ESCAPE '\\' OR $relCol = ?)"
+            clauses += "(($volCol = ?) AND " +
+                "($relCol LIKE ? ESCAPE '\\' OR $relCol = ?))"
+            args += volume
             args += escapeLike(rel) + "/%"
             args += "$rel/"
         }
@@ -567,9 +608,25 @@ object MediaLibrary {
     internal class AllowedFolder(val raw: String, root: String) {
         val cleanRoot: String = root.trim().trimEnd('/')
         val prefix: String = "$raw/"
-        val relLc: String? =
-            if (raw.startsWith(cleanRoot)) raw.removePrefix(cleanRoot).trim('/').lowercase(java.util.Locale.ROOT) else null
-        val isWholeRoot: Boolean = raw == cleanRoot || relLc?.isEmpty() == true
+        // Batas segmen (issue #2436): sibling berawalan sama
+        // (/storage/emulated/0evil) bukan di bawah root.
+        val relLc: String? = when {
+            raw == cleanRoot -> ""
+            raw.startsWith("$cleanRoot/") ->
+                raw.substring(cleanRoot.length + 1)
+                    .lowercase(java.util.Locale.ROOT)
+            else -> null
+        }
+        val isWholeRoot: Boolean = raw == cleanRoot
+        // Volume + rel folder ini (issue #2436): saringan final
+        // baris DATA-null menilai RELATIVE_PATH terhadap volume
+        // folder terpilih, bukan selalu root primer.
+        private val volumeRelative: Pair<String, String>? =
+            folderVolumeRelative(raw, cleanRoot)
+        val volumeName: String? = volumeRelative?.first
+        val volumeRelLc: String? = volumeRelative?.second
+            ?.lowercase(java.util.Locale.ROOT)
+        val isWholeVolumeRoot: Boolean = volumeRelative?.second?.isEmpty() == true
     }
 
     // Penjaga batas walk (issue #1866): symlink di dalam root bisa
@@ -692,28 +749,31 @@ object MediaLibrary {
         if (fp.isNotEmpty()) {
             return allowed.any { pathMatchesFolder(fp, it) }
         }
-        // Volume non-primer (issue #538): relativePath baris ini
-        // relatif terhadap volume ASALNYA (mis. SD card), bukan root
-        // primer tempat folder terpilih tinggal — cabang relatif di
-        // bawah tidak boleh meloloskannya; hanya cabang filePath di
-        // atas (path absolut) yang sah untuk baris seperti itu.
-        if (volumeName != null && volumeName != "external_primary") return false
+        // Baris DATA-null dinilai terhadap volume folder terpilih
+        // (issue #2436, memperluas #538): RELATIVE_PATH relatif
+        // terhadap volume ASAL baris, jadi ia hanya cocok dengan
+        // folder terpilih di volume yang sama -- folder SSD kini
+        // bisa meloloskan baris SSD-nya, dan baris SSD tetap tak
+        // lolos lewat folder primer senama.
+        val rowVolume = volumeName ?: "external_primary"
         val rel = relativePath?.trim('/')?.trimEnd('/').orEmpty()
         if (rel.isEmpty()) {
             // Video tepat di akar volume (issue #2297): DATA null +
             // RELATIVE_PATH kosong adalah bentuk sah baris akar;
-            // ia hanya cocok bila seluruh root dipilih. relativePath
-            // null (tak ada info sama sekali) tetap ditolak.
-            return relativePath != null && allowed.any { it.isWholeRoot }
-        }
-        if (rel.isNotEmpty()) {
-            return allowed.any { folder ->
-                if (folder.isWholeRoot) return@any true
-                val relFolderLc = folder.relLc ?: return@any false
-                relFolderLc.isEmpty() || rel.equals(relFolderLc, ignoreCase = true) ||
-                    rel.regionMatches(0, relFolderLc, 0, relFolderLc.length, ignoreCase = true) &&
-                    rel.length > relFolderLc.length && rel[relFolderLc.length] == '/'
+            // ia hanya cocok bila seluruh akar volume itu dipilih.
+            // relativePath null (tak ada info sama sekali) tetap
+            // ditolak.
+            return relativePath != null && allowed.any {
+                it.isWholeVolumeRoot && it.volumeName == rowVolume
             }
+        }
+        return allowed.any { folder ->
+            if (folder.volumeName != rowVolume) return@any false
+            if (folder.isWholeVolumeRoot) return@any true
+            val relFolderLc = folder.volumeRelLc ?: return@any false
+            relFolderLc.isEmpty() || rel.equals(relFolderLc, ignoreCase = true) ||
+                rel.regionMatches(0, relFolderLc, 0, relFolderLc.length, ignoreCase = true) &&
+                rel.length > relFolderLc.length && rel[relFolderLc.length] == '/'
         }
         return false
     }
@@ -1141,7 +1201,10 @@ object MediaLibrary {
                 val relCol: String? =
                     if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.RELATIVE_PATH else null
                 val built = if (relCol != null) {
-                    bangunSelectionFolder(selectedFolders, galleryRoot, relCol)
+                    bangunSelectionFolder(
+                        selectedFolders, galleryRoot, relCol,
+                        MediaStore.MediaColumns.VOLUME_NAME
+                    )
                 } else {
                     null
                 }

@@ -217,12 +217,15 @@ class GalleryFolderFilterTest {
             listOf("$root/Movies", "$root/DCIM/Camera"), root, "relative_path"
         )
         assertEquals(
-            "(relative_path LIKE ? ESCAPE '\\' OR relative_path = ?) OR " +
-                "(relative_path LIKE ? ESCAPE '\\' OR relative_path = ?)",
+            "((volume_name = ?) AND (relative_path LIKE ? ESCAPE '\\' OR relative_path = ?)) OR " +
+                "((volume_name = ?) AND (relative_path LIKE ? ESCAPE '\\' OR relative_path = ?))",
             built!!.first
         )
         assertArrayEquals(
-            arrayOf("Movies/%", "Movies/", "DCIM/Camera/%", "DCIM/Camera/"),
+            arrayOf(
+                "external_primary", "Movies/%", "Movies/",
+                "external_primary", "DCIM/Camera/%", "DCIM/Camera/"
+            ),
             built.second
         )
     }
@@ -232,7 +235,54 @@ class GalleryFolderFilterTest {
         val built = MediaLibrary.bangunSelectionFolder(
             listOf("$root/100%"), root, "relative_path"
         )
-        assertArrayEquals(arrayOf("100\\%/%", "100%/"), built!!.second)
+        assertArrayEquals(
+            arrayOf("external_primary", "100\\%/%", "100%/"), built!!.second
+        )
+    }
+
+    @Test
+    fun `selection - folder volume sekunder mengikat volume dan rel-nya`() {
+        // Issue #2436: dulu rel folder SSD menjadi
+        // "storage/<uuid>/Movies" yang tak pernah cocok.
+        val built = MediaLibrary.bangunSelectionFolder(
+            listOf("/storage/ABCD-1234/Movies"), root, "relative_path"
+        )
+        assertArrayEquals(
+            arrayOf("ABCD-1234", "Movies/%", "Movies/"), built!!.second
+        )
+        // Akar volume sekunder: klausa volume saja.
+        val whole = MediaLibrary.bangunSelectionFolder(
+            listOf("/storage/ABCD-1234"), root, "relative_path"
+        )
+        assertEquals("(volume_name = ?)", whole!!.first)
+        assertArrayEquals(arrayOf("ABCD-1234"), whole.second)
+        // Sibling berawalan sama dengan root bukan folder primer.
+        assertNull(
+            MediaLibrary.bangunSelectionFolder(
+                listOf("/storage/emulated/0evil/Movies"), root, "relative_path"
+            )
+        )
+    }
+
+    @Test
+    fun `volume sekunder - baris DATA null cocok dengan folder SSD terpilih`() {
+        val ssdFolder = "/storage/ABCD-1234/Movies"
+        assertTrue(
+            tampil(null, "Movies/", root, listOf(ssdFolder), volumeName = "ABCD-1234")
+        )
+        assertTrue(
+            tampil(
+                null, "Movies/Sub/", root, listOf(ssdFolder),
+                volumeName = "ABCD-1234"
+            )
+        )
+        // Volume lain / primer senama tetap ditolak.
+        assertFalse(
+            tampil(null, "Movies/", root, listOf(ssdFolder), volumeName = "external_primary")
+        )
+        assertFalse(
+            tampil(null, "Movies/", root, listOf("$root/Movies"), volumeName = "ABCD-1234")
+        )
     }
 
     @Test
