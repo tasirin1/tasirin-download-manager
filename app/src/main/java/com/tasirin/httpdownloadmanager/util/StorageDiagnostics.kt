@@ -126,21 +126,19 @@ object StorageDiagnostics {
         lines += "WRITE_MEDIA_STORAGE held: " +
             granted("android.permission.WRITE_MEDIA_STORAGE")
         lines += "Primary state: " + Environment.getExternalStorageState()
+        // Refleksi penuh: getStorageVolumes/StorageVolume API 24+,
+        // minSdk 23 — diagnostik tetap jalan di STB Android 6.
         val volumes = runCatching {
             val sm = context.getSystemService(Context.STORAGE_SERVICE)
-                as android.os.storage.StorageManager
-            sm.storageVolumes.map { volume ->
-                val path = runCatching {
-                    volume.javaClass.getMethod("getPath")
-                        .invoke(volume) as? String
+            val list = sm.javaClass.getMethod("getStorageVolumes")
+                .invoke(sm) as List<*>
+            list.map { volume ->
+                fun call(name: String): Any? = runCatching {
+                    volume!!.javaClass.getMethod(name).invoke(volume)
                 }.getOrNull()
-                val state = runCatching {
-                    volume.javaClass.getMethod("getState")
-                        .invoke(volume) as? String
-                }.getOrNull()
-                "uuid=${volume.uuid} removable=${volume.isRemovable} " +
-                    "emulated=${volume.isEmulated} primary=${volume.isPrimary} " +
-                    "path=$path state=$state"
+                "uuid=${call("getUuid")} removable=${call("isRemovable")} " +
+                    "emulated=${call("isEmulated")} primary=${call("isPrimary")} " +
+                    "path=${call("getPath")} state=${call("getState")}"
             }
         }.getOrElse { listOf("failed: ${it.javaClass.simpleName}: ${it.message}") }
         lines += "Storage volumes (${volumes.size}):"
