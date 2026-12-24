@@ -84,6 +84,20 @@ class RangeRejectResumeTest {
         assertFalse(isHttpMirrorFailoverError(""))
     }
 
+    @Test fun rangeFallbackOnlyAcceptsBodyFromZero() {
+        // Issue #2447: partial hanya boleh dihapus sesudah koneksi
+        // fallback terbukti mengirim berkas dari byte 0.
+        assertTrue(rangeFallbackAcceptable(200, null))
+        assertTrue(rangeFallbackAcceptable(206, 0))
+        assertFalse(rangeFallbackAcceptable(206, 1024))
+        assertFalse(rangeFallbackAcceptable(206, null))
+        assertFalse(rangeFallbackAcceptable(204, null))
+        assertFalse(rangeFallbackAcceptable(201, null))
+        assertFalse(rangeFallbackAcceptable(403, null))
+        assertFalse(rangeFallbackAcceptable(404, null))
+        assertFalse(rangeFallbackAcceptable(500, null))
+    }
+
     @Test fun retryResumeMessageIsNotFinalReject() {
         assertFalse(
             isRangeRejectError(

@@ -5127,15 +5127,53 @@ class DownloadEngine(appContext: Context) {
                             "downloading again in one pass"
                     )
                 }
+                // Koneksi fallback dibuka dan dibuktikan DULU, partial
+                // dihapus belakangan (issue #2447): urutan lama menghapus
+                // seluruh progres segmen sebelum koneksi fallback terbukti
+                // bisa dibuka, jadi kegagalan fallback (DNS, 403, jaringan
+                // putus sesaat) menghilangkan semua byte yang sudah
+                // terunduh dan retry mulai dari nol. URL-nya pun URL
+                // jangkar item, bukan tangkapan probe: tangkapan itulah
+                // yang baru saja menolak Range (penyebab tersering tautan
+                // CDN kedaluwarsa), sedangkan jangkar me-redirect ke
+                // tautan segar. Respons galat bukan eksepsi di
+                // openAuthenticatedConnection, jadi vonisnya eksplisit di
+                // sini — pesan "HTTP <kode>" yang sama seperti runSingle
+                // agar klasifikasi retry/mirror handleFailure tak berubah,
+                // tetapi partial tetap utuh untuk retry tersegmen.
+                // Wajib lewat koneksi terautentikasi: redirect manual dengan
+                // strip kredensial beda-origin + blokir SSRF (seperti jalur
+                // utama). openConn mentah mengikuti redirect otomatis sistem
+                // dan mengirim ulang Authorization/Cookie ke host asing.
+                // UA/Accept/Referer/YouTube-Instagram sudah dipasang di dalam.
+                val fallbackConn = openAttemptConnection(
+                    item.url,
+                    anchorUrl = item.url,
+                    method = "GET",
+                    username = item.username, password = item.password, headers = item.headers
+                )
+                val fallbackCode = fallbackConn.responseCode
+                val fallbackRangeStart = fallbackConn.getHeaderField("Content-Range")
+                    ?.substringAfter("bytes ")?.substringBefore("-")?.trim()?.toLongOrNull()
+                if (!rangeFallbackAcceptable(fallbackCode, fallbackRangeStart)) {
+                    fallbackConn.disconnect()
+                    throw IOException("HTTP $fallbackCode")
+                }
                 // Gerbang terakhir sebelum partial dihapus +
                 // fallback jalan (issue #2283): item yang dijeda/
-                // dihapus selama refresh tak boleh kehilangan
-                // partialnya dan diunduh ulang diam-diam.
-                coroutineContext.ensureActive()
+                // dihapus selama refresh/membuka koneksi tak boleh
+                // kehilangan partialnya dan diunduh ulang diam-diam.
+                try {
+                    coroutineContext.ensureActive()
+                } catch (e: CancellationException) {
+                    fallbackConn.disconnect()
+                    throw e
+                }
                 val sebelumFallback = _items.value.find { it.id == item.id }
                 if (sebelumFallback == null ||
                     sebelumFallback.state != DownloadState.DOWNLOADING
                 ) {
+                    fallbackConn.disconnect()
                     throw CancellationException(
                         "item paused/removed before Range fallback"
                     )
@@ -5150,17 +5188,6 @@ class DownloadEngine(appContext: Context) {
                     )
                 }
                 clearSegProgress(item.id)
-                // Wajib lewat koneksi terautentikasi: redirect manual dengan
-                // strip kredensial beda-origin + blokir SSRF (seperti jalur
-                // utama). openConn mentah mengikuti redirect otomatis sistem
-                // dan mengirim ulang Authorization/Cookie ke host asing.
-                // UA/Accept/Referer/YouTube-Instagram sudah dipasang di dalam.
-                val fallbackConn = openAttemptConnection(
-                    attemptConnectionUrl(item.url, item.url, capturedAttemptUrl),
-                    anchorUrl = item.url,
-                    method = "GET",
-                    username = item.username, password = item.password, headers = item.headers
-                )
                 // JANGAN set header/timeout di sini: koneksi sudah connected
                 // (setRequestProperty melempar IllegalStateException). Auth,
                 // cookie (via CookieHandler global), timeout, dan UA sudah
@@ -6640,6 +6667,21 @@ internal fun singleStreamRangeBudget(
  *  tengah jalan = link kedaluwarsa/transien, bukan server tanpa-Range.
  *  Murni agar bisa di-unit-test. */
 internal fun shouldKeepPartialOnRangeReject(keptBytes: Long): Boolean = keptBytes > 0
+
+/** Respons koneksi fallback Range-reject layak menggantikan partial
+ *  tersegmen (issue #2447)? Hanya 200, atau 206 yang badannya mulai
+ *  dari byte 0: fallback mengunduh ulang satu-alur dari nol, jadi 206
+ *  berawal bukan 0 (atau tanpa Content-Range yang bisa diverifikasi)
+ *  akan ditolak runSingle sesudah partial terhapus, dan 2xx lain
+ *  (204 tanpa badan, 201) bukan pengiriman berkas. Vonis ini
+ *  dijalankan SEBELUM partial dihapus; yang tak layak melempar
+ *  "HTTP <kode>" dengan partial utuh untuk retry tersegmen. Murni
+ *  agar bisa di-unit-test. */
+internal fun rangeFallbackAcceptable(code: Int, contentRangeStart: Long?): Boolean {
+    if (code == 200) return true
+    if (code == 206) return contentRangeStart == 0L
+    return false
+}
 
 /** Segmen sudah utuh: byte tercatat (sesudah rekonsiliasi resume) menutup
  *  seluruh rentang [start, end]. Segmen seperti ini TIDAK boleh diminta
