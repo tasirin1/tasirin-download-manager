@@ -95,7 +95,10 @@ internal fun normalizeUrlForDedup(url: String): String {
         val port = parsed.port
         val defaultPort = if (scheme == "http") 80 else 443
         val portPart = if (port != -1 && port != defaultPort) ":$port" else ""
-        val hostPart = if (host.contains(':')) "[$host]" else host
+        // URL.host JVM sudah membawa kurung IPv6 (issue #2421):
+        // kupas dulu sebelum memasang, jangan jadi [[::1]].
+        val bareHost = host.removeSurrounding("[", "]")
+        val hostPart = if (bareHost.contains(':')) "[$bareHost]" else bareHost
         val userPart = parsed.userInfo?.let { "$it@" } ?: ""
         // Persen-enkode karakter unreserved disamakan ke literalnya
         // (%7E == ~, issue #2474); persen lain dinormalkan huruf

@@ -54,6 +54,21 @@ class AddAdmissionTest {
     }
 
     @Test
+    fun `dedup host IPv6 tak berkurung ganda (issue 2421)`() {
+        assertEquals(
+            "http://[::1]/file.mp4",
+            normalizeUrlForDedup("http://[::1]/file.mp4")
+        )
+        val items = listOf(
+            item("a", "http://[2001:db8::1]:8080/file.mp4", DownloadState.PENDING)
+        )
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(items, "HTTP://[2001:DB8::1]:8080/file.mp4")
+        )
+    }
+
+    @Test
     fun `varian url yang benar-benar beda resource tidak ditolak`() {
         val items = listOf(item("a", url, DownloadState.PENDING))
         // Query berbeda (mis. token tanda tangan lain) dan path beda
