@@ -33,6 +33,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -656,6 +657,27 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             ContextThemeWrapper(this, R.style.Theme_HttpDownloadManager_AlertDialog)
         val view = LayoutInflater.from(dialogContext)
             .inflate(R.layout.dialog_add_download, null)
+        // Plafon tinggi guliran dialog (issue #2481): ScrollView
+        // wrap_content mengukur isi penuhnya, jadi tanpa plafon sheet
+        // tetap meluber keluar layar sesudah Advanced dibuka.
+        // Plafon = 92% tinggi layar dikurangi chrome tetap (handle +
+        // judul + baris tombol terpaku); isi yang lebih pendek dari
+        // plafon memakai tinggi aslinya, jadi sheet tertutup tidak
+        // ikut memanjang. Tinggi isi di dalam ScrollView selalu
+        // penuh (diukur tak terbatas), jadi listener ini stabil:
+        // memasang tinggi ScrollView tak mengubah tinggi isinya.
+        val addScroll = view.findViewById<ScrollView>(R.id.add_download_scroll)
+        val addScrollContent = view.findViewById<View>(R.id.add_download_scroll_content)
+        val addScrollCap = (
+            (resources.displayMetrics.heightPixels * 0.92f).toInt() - dp(132)
+            ).coerceAtLeast(dp(160))
+        addScrollContent.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val target = minOf(bottom - top, addScrollCap)
+            if (target > 0 && addScroll.layoutParams.height != target) {
+                addScroll.layoutParams.height = target
+                addScroll.requestLayout()
+            }
+        }
         val urlInput = view.findViewById<EditText>(R.id.input_url)
         if (!prefillUrl.isNullOrBlank()) urlInput.setText(prefillUrl)
         val nameInput = view.findViewById<EditText>(R.id.input_name)

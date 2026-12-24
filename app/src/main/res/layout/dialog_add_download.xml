@@ -27,6 +27,24 @@
         android:textSize="16sp"
         android:textStyle="bold" />
 
+    <!-- Isi tengah bisa digulir (issue #2481): seksi Advanced yang
+         terbuka lebih tinggi dari layar portrait/landscape, jadi tanpa
+         kontainer gulir kolom bawah + tombol terpotong tak terjangkau.
+         Tinggi ScrollView diplafon di MainActivity; baris tombol di
+         luar guliran tetap terpaku di bawah. Indentasi isi sengaja
+         dipertahankan agar diff tetap kecil. -->
+    <ScrollView
+        android:id="@+id/add_download_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:scrollbars="vertical">
+
+    <LinearLayout
+        android:id="@+id/add_download_scroll_content"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
     <!-- URL textarea (hero input) — mirip remote: full width, multi-line, rounded -->
     <EditText
         android:id="@+id/input_url"
@@ -377,6 +395,9 @@
         </LinearLayout>
 
     </LinearLayout>
+
+    </LinearLayout>
+    </ScrollView>
 
     <!-- Buttons row -->
     <LinearLayout
