@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.util
 
 import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -145,6 +146,34 @@ class MoveRenameContentUriOwnershipTest {
         assertTrue("move harus memeriksa kepemilikan contentUri", body.contains("isOwnedContentUri(it.toUri(), knownDirs)"))
         val gate = body.indexOf("val srcContentUri")
         assertTrue("gerbang move harus sebelum situs baca pertama", gate >= 0 && gate < body.indexOf("openInputStream(srcContentUri.toUri())"))
+    }
+
+    @Test
+    fun `dokumen ESP tanpa hibah dimiliki bila induknya direktori terbit dikenal`() {
+        // Issue #2426: rute ESP tak punya hibah persisten, jadi
+        // kepemilikan dibuktikan path docId-nya, bukan hibah.
+        val known = setOf("/storage/ABCD/Film")
+        val roots = listOf("/storage/emulated/0/Download")
+        assertTrue(isEspDocPathOwned("/storage/ABCD/Film/a.mp4", known, roots))
+        assertFalse(isEspDocPathOwned("/storage/ABCD/Film2/a.mp4", known, roots))
+        assertFalse(isEspDocPathOwned("/storage/ABCD/Lain/a.mp4", known, roots))
+        assertTrue(isEspDocPathOwned("/storage/emulated/0/Download/Sub/a.mp4", known, roots))
+        assertFalse(isEspDocPathOwned("/storage/emulated/0/DownloadSaya/a.mp4", known, roots))
+        assertFalse(isEspDocPathOwned("a.mp4", known, roots))
+        val body = bodyOf(fileSaverStripped(), "fun isOwnedContentUri(")
+        assertTrue(
+            "cabang ESP harus menerima bukti path selain hibah",
+            body.contains("isUnderPersistedTree(uri) || isEspDocOwned(uri, knownDirs)")
+        )
+    }
+
+    @Test
+    fun `organize SAF mempertahankan filePath pasangan`() {
+        val body = bodyOf(fileSaverStripped(), "fun organizeByType(")
+        assertEquals(
+            "kedua hasil organize SAF harus membawa filePath pasangan ke subfolder",
+            2, countOccurrences(body, "filePath = organizedSiblingPath(result.filePath, sub,")
+        )
     }
 
     @Test

@@ -1265,7 +1265,7 @@ class FileSaver(context: Context) {
                 "ExternalStorageProvider tree $docId: create/write refused"
             )
         }
-        return result?.copy(filePath = File(folderPath, result.fileName).absolutePath)
+        return result?.withSecondaryFilePath(folderPath)
     }
 
     /**
@@ -2425,7 +2425,22 @@ class FileSaver(context: Context) {
                 // milik aplikasi (gerbang #1867 yang sama dengan
                 // deleteFilesInternal); sisanya DELETE SKIPPED.
                 val parsed = uri.toUri()
-                if (isOwnedContentUri(parsed, knownPublishDirs(emptyList()))) {
+                // Hasil publish segar rute ESP membawa filePath +
+                // jangkar parentCanon tetapi tanpa hibah persisten
+                // (issue #2426): induk filePath-nya adalah direktori
+                // terbit yang dikenal untuk vonis kepemilikan URI
+                // pasangannya. Hanya bila jangkar ada (hasil segar
+                // aplikasi ini) -- URI+path tanaman tanpa jangkar
+                // tak boleh saling membuktikan.
+                val knownDirs = knownPublishDirs(emptyList()).let { base ->
+                    val parent = published.filePath?.takeIf { published.parentCanon != null }
+                        ?.let { File(it).parentFile }
+                    val parentCanon = parent?.let {
+                        runCatching { it.canonicalFile.absolutePath }.getOrNull()
+                    }
+                    if (parentCanon != null) base + parentCanon else base
+                }
+                if (isOwnedContentUri(parsed, knownDirs)) {
                     runCatching { appContext.contentResolver.delete(parsed, null, null) }
                 } else {
                     App.logEvent("DELETE SKIPPED: contentUri not owned by app: $uri")
@@ -2445,6 +2460,16 @@ class FileSaver(context: Context) {
         // tabelnya bisa diuji JVM; cabang bukti di bawah tak berubah.
         return when {
             ServerSecurity.isMediaStoreDeleteAuthority(uri.authority) -> isOwnedMediaStoreUri(uri, knownDirs)
+            // Rute ESP tanpa hibah (issue #2426): URI pohon dibangun
+            // dari path tujuan tanpa hibah persisten, jadi menuntut
+            // hibah membuat item hasil rute itu tak pernah bisa
+            // di-rename/dihapus/dipindah. Bukti pengganti yang sama
+            // kuatnya: docId ESP terpetakan ke path berkas yang
+            // induknya direktori terbit dikenal / di bawah root
+            // tulis saat ini (penjaga yang sama dengan filePath).
+            // Hibah persisten tetap diterima untuk pohon SAF biasa.
+            uri.authority == "com.android.externalstorage.documents" ->
+                isUnderPersistedTree(uri) || isEspDocOwned(uri, knownDirs)
             ServerSecurity.isSafDocumentsDeleteAuthority(uri.authority) -> isUnderPersistedTree(uri)
             else -> false
         }
@@ -2472,6 +2497,18 @@ class FileSaver(context: Context) {
             )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
         return isPublishedFileAllowed(File(dataPath), knownDirs) != null
+    }
+
+    /** Bukti kepemilikan dokumen ESP tanpa hibah (issue #2426):
+     *  docId dipetakan ke path berkas lewat VolumePaths, lalu
+     *  induknya dinilai predikat murni terhadap direktori terbit
+     *  dikenal + root tulis segar. Fail-closed bila docId tak
+     *  terpetakan. */
+    private fun isEspDocOwned(uri: Uri, knownDirs: Set<String>): Boolean {
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+            ?: return false
+        val docPath = VolumePaths.treeDocumentIdToPath(docId) ?: return false
+        return isEspDocPathOwned(docPath, knownDirs, canonicalWriteRoots())
     }
 
     private fun isUnderPersistedTree(uri: Uri): Boolean {
@@ -2779,7 +2816,15 @@ class FileSaver(context: Context) {
                                 put(MediaStore.Downloads.DISPLAY_NAME, finalName)
                             }
                             val ok = appContext.contentResolver.update(uri, values, null, null) > 0
-                            if (ok) PublishResult(contentUri = item.contentUri, fileName = finalName) else null
+                            if (ok) PublishResult(
+                                contentUri = item.contentUri,
+                                // Locator filePath pasangan (rute
+                                // ESP/MediaStore DATA, issue #2426)
+                                // ikut berganti nama -- meninggalkannya
+                                // membuat item menunjuk nama lama.
+                                filePath = renamedSiblingPath(item.filePath, finalName),
+                                fileName = finalName
+                            ) else null
                         }
                     } else {
                         // #2367: unikkkan nama terhadap saudara kandung
@@ -2810,7 +2855,11 @@ class FileSaver(context: Context) {
                             // tertutup untuk rename). Cabang MediaStore
                             // tertolong ContentObserver; cabang SAF tidak.
                             MediaLibrary.invalidateScanCache()
-                            PublishResult(contentUri = newUri.toString(), fileName = actual)
+                            PublishResult(
+                                contentUri = newUri.toString(),
+                                filePath = renamedSiblingPath(item.filePath, actual),
+                                fileName = actual
+                            )
                         } else null
                     }
                 }
@@ -3162,6 +3211,32 @@ class FileSaver(context: Context) {
         }
     }
 
+    /** Path saudara bernama [newName] di induk [filePath] yang sama
+     *  (issue #2426): locator filePath pasangan contentUri sesudah
+     *  rename. Null bila item memang tak ber-filePath. */
+    private fun renamedSiblingPath(filePath: String?, newName: String): String? {
+        val parent = filePath?.takeIf { it.isNotEmpty() }?.let { File(it).parentFile }
+            ?: return null
+        return File(parent, newName).absolutePath
+    }
+
+    /** Path filePath pasangan sesudah organize SAF memindah berkas
+     *  ke subfolder jenis [sub] (issue #2426). */
+    private fun organizedSiblingPath(filePath: String?, sub: String, newName: String): String? {
+        val parent = filePath?.takeIf { it.isNotEmpty() }?.let { File(it).parentFile }
+            ?: return null
+        return File(File(parent, sub), newName).absolutePath
+    }
+
+    /** Jangkar induk subfolder organize untuk filePath pasangan. */
+    private fun organizedParentCanon(filePath: String?, sub: String): String? {
+        val parent = filePath?.takeIf { it.isNotEmpty() }?.let { File(it).parentFile }
+            ?: return null
+        val subDir = File(parent, sub)
+        return runCatching { subDir.canonicalFile.absolutePath }.getOrNull()
+            ?: subDir.absolutePath
+    }
+
     private fun uniqueTargetFile(file: File): File {
         // Klaim atomik via createNewFile agar dua publish paralel dengan
         // nama sama tidak saling menimpa target yang sama. File klaim (kosong)
@@ -3382,8 +3457,14 @@ class FileSaver(context: Context) {
                             // (issue #457/#468), sama seperti jalur klaim.
                             return PublishResult(
                                 contentUri = stagedDoc.uri.toString(),
+                                // filePath pasangan (rute ESP, issue
+                                // #2426) ikut pindah ke subfolder --
+                                // membuangnya menghilangkan satu-satunya
+                                // locator yang bisa dibaca digest/ukuran.
+                                filePath = organizedSiblingPath(result.filePath, sub, stagedUnique),
                                 fileName = stagedUnique,
-                                moved = true
+                                moved = true,
+                                parentCanon = organizedParentCanon(result.filePath, sub)
                             ).also { MediaLibrary.invalidateScanCache() }
                         }
                         // Jalan terakhir: tulis langsung ke dokumen final
@@ -3438,8 +3519,13 @@ class FileSaver(context: Context) {
                         // (issue #468), bukan target.name yang nullable
                         // dari query DISPLAY_NAME provider.
                         // Sama seperti writeCustomFolder (issue #569).
-                        PublishResult(contentUri = target.uri.toString(), fileName = unique, moved = true)
-                            .also { MediaLibrary.invalidateScanCache() }
+                        PublishResult(
+                            contentUri = target.uri.toString(),
+                            filePath = organizedSiblingPath(result.filePath, sub, unique),
+                            fileName = unique,
+                            moved = true,
+                            parentCanon = organizedParentCanon(result.filePath, sub)
+                        ).also { MediaLibrary.invalidateScanCache() }
                     }
                 }
                 !result.filePath.isNullOrEmpty() -> {
@@ -4103,6 +4189,24 @@ internal fun shouldSweepExternalStaging(key: String, recordedClaims: Set<String>
  *  Murni agar bisa di-unit-test. */
 internal fun rewrittenParentCanon(folderPath: String, canonicalFolder: String?): String =
     canonicalFolder?.takeIf { it.isNotBlank() } ?: folderPath.trim().trimEnd('/')
+
+/** Vonis kepemilikan dokumen ESP dari path-nya (issue #2426,
+ *  murni): induk dokumen wajib direktori terbit dikenal persis,
+ *  atau berada di bawah root tulis saat ini (batas segmen).
+ *  Dokumen di folder asing volume yang sama tetap ditolak. */
+internal fun isEspDocPathOwned(
+    docPath: String,
+    knownDirs: Set<String>,
+    roots: List<String>
+): Boolean {
+    val parent = docPath.trim().trimEnd('/').substringBeforeLast('/', "")
+    if (parent.isEmpty()) return false
+    if (parent in knownDirs) return true
+    return roots.any { root ->
+        val r = root.trim().trimEnd('/')
+        r.isNotEmpty() && (parent == r || parent.startsWith("$r/"))
+    }
+}
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
     read == null -> current
