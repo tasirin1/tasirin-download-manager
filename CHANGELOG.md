@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **test(ci): guard klaim jalur File kini yang ketiga** -- sapuan klaim SAF yatim menambah satu guard sebelum jalur File, uji kanonikal menunjuk guard yang benar (issue #2429).
 - **test(ci): selaraskan uji wiring maraton** -- lookup uji DNS meniru resolver yang mengabaikan interrupt (issue #2455).
 - **test(ci): selaraskan uji wiring maraton** -- uji rollback memakai variabel cadangan nullable (issue #2448).
 - **test(ci): selaraskan uji wiring maraton** -- uji wiring hop memakai bentuk attemptHop per alamat (issue #2446).
