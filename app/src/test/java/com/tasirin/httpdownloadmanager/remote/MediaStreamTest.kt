@@ -421,7 +421,7 @@ class MediaStreamTest {
         assertEquals(-1L, zipRangeStartOf(null))
         assertEquals(5000L, zipRangeStartOf("bytes=5000-"))
         assertEquals(5000L, zipRangeStartOf("Bytes=5000-"))
-        assertEquals(1048576L, zipRangeStartOf("BYTES=1048576-2048"))
+        assertEquals(1048576L, zipRangeStartOf("BYTES=1048576-2097152"))
         assertEquals(42L, zipRangeStartOf("bYtEs=42-"))
     }
 
@@ -434,7 +434,22 @@ class MediaStreamTest {
         assertEquals(0L, zipRangeStartOf(""))
         assertEquals(0L, zipRangeStartOf("bytes="))
         assertEquals(42L, zipRangeStartOf(" bytes=42- "))
-        assertEquals(500L, zipRangeStartOf("bytes= 500 -"))
+        assertEquals(0L, zipRangeStartOf("bytes= 500 -"))
+    }
+
+    @Test
+    fun zipRangeStartOf_malformedBukanLanjutan() {
+        // Issue #2458: ekspektasi dibuktikan port2458.py (port 1:1).
+        // Header yang ditolak parseRange tak boleh dinilai lanjutan,
+        // kalau tidak token ZIP sekali-pakai bisa dipakai berulang
+        // untuk unduhan penuh.
+        assertEquals(0L, zipRangeStartOf("bytes=5-xyz"))
+        assertEquals(0L, zipRangeStartOf("bytes=5-3,9-"))
+        assertEquals(0L, zipRangeStartOf("bytes=5 - 9"))
+        assertEquals(0L, zipRangeStartOf("bytes=5-3"))
+        assertEquals(0L, zipRangeStartOf("BYTES=1048576-2048"))
+        assertEquals(0L, zipRangeStartOf("bytes=99999999999999999999-"))
+        assertEquals(5L, zipRangeStartOf("bytes=5-99999999999999999999"))
     }
 
     @Test
