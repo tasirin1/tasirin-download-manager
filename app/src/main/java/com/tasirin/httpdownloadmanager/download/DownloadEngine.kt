@@ -2088,11 +2088,15 @@ class DownloadEngine(appContext: Context) {
             // (issue #458).
             val actualName = renamed.fileName ?: clean
             updateItem(id) {
-                if (!it.contentUri.isNullOrEmpty()) {
-                    it.copy(fileName = actualName, contentUri = renamed.contentUri ?: it.contentUri)
-                } else {
-                    it.copy(fileName = actualName, filePath = renamed.filePath ?: it.filePath)
-                }
+                // Kedua locator diperbarui dari hasil rename: item rute
+                // ESP/MediaStore DATA memegang pasangan contentUri +
+                // filePath, memperbarui salah satu saja membuat yang
+                // lain menunjuk nama lama (issue #2426).
+                it.copy(
+                    fileName = actualName,
+                    contentUri = renamed.contentUri ?: it.contentUri,
+                    filePath = renamed.filePath ?: it.filePath
+                )
             }
             return true
         }
