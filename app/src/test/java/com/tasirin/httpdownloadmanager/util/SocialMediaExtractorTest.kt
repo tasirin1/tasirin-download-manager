@@ -44,6 +44,54 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `extractYouTubeId - ID query lain tak mengalahkan ID kanonis (issue 2475)`() {
+        assertEquals(
+            "AAAAAAAAAAA",
+            SocialMediaExtractor.extractYouTubeId(
+                "https://www.youtube.com/watch?v=AAAAAAAAAAA&next=/shorts/BBBBBBBBBBB"
+            )
+        )
+        assertEquals(
+            "AAAAAAAAAAA",
+            SocialMediaExtractor.extractYouTubeId(
+                "https://youtu.be/AAAAAAAAAAA?x=/shorts/BBBBBBBBBBB"
+            )
+        )
+        assertEquals(
+            "BBBBBBBBBBB",
+            SocialMediaExtractor.extractYouTubeId(
+                "https://www.youtube.com/shorts/BBBBBBBBBBB?v=AAAAAAAAAAA"
+            )
+        )
+        // Drive: id= di dalam nilai parameter lain bukan ID berkas.
+        assertEquals(
+            null,
+            SocialMediaExtractor.parseDriveFileId(
+                "https://drive.google.com/open?next=?id=ABCDEFGHIJKL"
+            )
+        )
+        assertEquals(
+            "ABCDEFGHIJKL",
+            SocialMediaExtractor.parseDriveFileId(
+                "https://drive.google.com/open?id=ABCDEFGHIJKL"
+            )
+        )
+        // Facebook: ID path menang atas v= query.
+        assertEquals(
+            "456",
+            SocialMediaExtractor.parseFacebookVideoId(
+                "https://www.facebook.com/page/videos/456?v=123", ""
+            )
+        )
+        assertEquals(
+            "123",
+            SocialMediaExtractor.parseFacebookVideoId(
+                "https://www.facebook.com/watch?next=/videos/456&v=123", ""
+            )
+        )
+    }
+
+    @Test
     fun `extractYouTubeId - ID 12 karakter ditolak, bukan terpotong 11 (issue 1876)`() {
         // Tanpa lookahead, 11 karakter pertama ID 12 karakter diekstrak
         // sebagai video lain. ID 11 karakter sah yang diikuti pemisah

@@ -229,14 +229,14 @@ object SocialMediaExtractor {
     // karakter pertamanya dan diekstrak sebagai video lain (bila prefix itu
     // kebetulan ID sah) atau gagal tanpa penjelasan. ID sah diikuti `?`,
     // `&`, `/`, atau akhir string — semuanya bukan karakter ID, jadi aman.
-    private val YT_ID_SHORTS_RE = Regex("/shorts/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
+    private val YT_ID_SHORTS_RE = Regex("\A/shorts/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
     // Bentuk path lain yang membawa ID langsung (issue #1291): tautan
     // Share siaran langsung/premiere (/live/), sematan (/embed/), dan
     // bentuk lama (/v/) — tanpa ini host lolos deteksi tetapi ekstraksi
     // langsung kosong dan unduhan gagal total tanpa penjelasan.
-    private val YT_ID_PATH_RE = Regex("/(?:live|embed|v)/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
-    private val YT_ID_V_RE = Regex("[?&]v=([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
-    private val YT_ID_YOUTU_RE = Regex("youtu\\.be/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
+    private val YT_ID_PATH_RE = Regex("\A/(?:live|embed|v)/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
+    private val YT_ID_VALUE_RE = Regex("\A([A-Za-z0-9_-]{11})\z")
+    private val YT_ID_YOUTU_RE = Regex("\A/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
     private val HP_URL_HIGH_RE = Regex("""setVideoUrlHigh\s*\(\s*['"](https?://[^'"]+)['"]""")
     private val HP_URL_LOW_RE = Regex("""setVideoUrlLow\s*\(\s*['"](https?://[^'"]+)['"]""")
     private val HP_TITLE_RE = Regex("""setVideoTitle\s*\(\s*['"](.+?)['"]\s*\)""")
@@ -3065,17 +3065,55 @@ object SocialMediaExtractor {
         return null
     }
 
+    /** Pecah URL menjadi (host, path, query) sesudah kanonisasi
+     *  (issue #2475): ID hanya boleh diambil dari komponen yang
+     *  memang membawanya, bukan find bebas di seluruh string —
+     *  "?next=/shorts/<id-lain>" tak boleh mengalahkan ID path/query
+     *  kanonis. Fragmen dibuang. Murni. */
+    private fun urlHostPathQuery(url: String): Triple<String, String, String> {
+        val canonical = canonicalSocialUrl(url).substringBefore('#')
+        val schemeEnd = canonical.indexOf("://")
+        val rest = if (schemeEnd >= 0) canonical.substring(schemeEnd + 3)
+            else canonical
+        val slash = rest.indexOf('/')
+        val authority = if (slash >= 0) rest.substring(0, slash) else rest
+        val host = authority.substringAfterLast('@')
+            .substringBefore(':').lowercase(Locale.ROOT)
+        val pathQuery = if (slash >= 0) rest.substring(slash) else ""
+        return Triple(
+            host,
+            pathQuery.substringBefore('?'),
+            pathQuery.substringAfter('?', "")
+        )
+    }
+
+    /** Nilai parameter query bernama persis [name] (issue #2475):
+     *  parameter lain yang nilainya memuat "v="/"id=" tak ikut cocok. */
+    private fun queryParamValue(query: String, name: String): String? {
+        for (pair in query.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq > 0 && pair.substring(0, eq) == name) {
+                return pair.substring(eq + 1)
+            }
+        }
+        return null
+    }
+
     // Internal agar bentuk-bentuk ID teruji langsung (pola parser murni).
     internal fun extractYouTubeId(url: String): String? {
-        YT_ID_SHORTS_RE.find(url)
+        val (host, path, query) = urlHostPathQuery(url)
+        // Bentuk path kanonis menang atas query: shorts/live/embed/v
+        // dan youtu.be/<id> adalah ID video itu sendiri.
+        YT_ID_SHORTS_RE.find(path)
             ?.groupValues?.get(1)?.let { return it }
-        YT_ID_V_RE.find(url)
+        YT_ID_PATH_RE.find(path)
             ?.groupValues?.get(1)?.let { return it }
-        YT_ID_YOUTU_RE.find(url)
-            ?.groupValues?.get(1)?.let { return it }
-        YT_ID_PATH_RE.find(url)
-            ?.groupValues?.get(1)?.let { return it }
-        return null
+        if (host == "youtu.be") {
+            YT_ID_YOUTU_RE.find(path)
+                ?.groupValues?.get(1)?.let { return it }
+        }
+        val v = queryParamValue(query, "v") ?: return null
+        return YT_ID_VALUE_RE.find(v)?.groupValues?.get(1)
     }
 
     private fun sanitizeFileName(name: String): String {
@@ -3580,16 +3618,18 @@ object SocialMediaExtractor {
 
     /** ID berkas Drive hanya memakai huruf, angka, '-' dan '_' (umumnya
      *  28-44 karakter); ambang 12 membuang fragmen path yang bukan ID. */
-    private val GD_FILE_ID_RE = Regex("""/file/d/([A-Za-z0-9_-]{12,})""")
-    private val GD_ID_PARAM_RE = Regex("""[?&]id=([A-Za-z0-9_-]{12,})""")
+    private val GD_FILE_ID_RE = Regex("""\A/(?:drive/u/\d+/)?file/d/([A-Za-z0-9_-]{12,})""")
+    private val GD_ID_VALUE_RE = Regex("""\A([A-Za-z0-9_-]{12,})\z""")
 
     /** Ambil ID berkas dari URL berbagi Drive (bentuk file/d/, open?id=,
      *  uc?id=). Link folder dan halaman Drive lain mengembalikan null.
      *  Host dinilai terpisah oleh GD_HOST_RE sebelum fungsi ini dipanggil.
      *  Murni agar bisa di-unit-test. */
     internal fun parseDriveFileId(url: String): String? {
-        GD_FILE_ID_RE.find(url)?.let { return it.groupValues[1] }
-        return GD_ID_PARAM_RE.find(url)?.groupValues?.get(1)
+        val (_, path, query) = urlHostPathQuery(url)
+        GD_FILE_ID_RE.find(path)?.let { return it.groupValues[1] }
+        val id = queryParamValue(query, "id") ?: return null
+        return GD_ID_VALUE_RE.find(id)?.groupValues?.get(1)
     }
 
     /** URL unduh awal Drive: berkas kecil langsung terunduh/ter-redirect
@@ -4146,8 +4186,14 @@ object SocialMediaExtractor {
     /** ID video numerik dari URL (watch?v=, /videos/<id>, /reel/<id>) atau
      *  dari JSON/atribut/og halaman. Null bila tidak ditemukan. Murni. */
     internal fun parseFacebookVideoId(url: String, html: String): String? {
-        FB_URL_V_RE.find(url)?.groupValues?.get(1)?.let { return it }
-        FB_URL_PATH_ID_RE.find(url)?.groupValues?.get(1)?.let { return it }
+        // ID path (/videos/<id>, /reel/<id>) menang atas query dan
+        // hanya dicari di path; v= hanya parameter query persis
+        // (issue #2475) — nilai parameter lain tak boleh menyamar.
+        val (_, path, query) = urlHostPathQuery(url)
+        FB_URL_PATH_ID_RE.find(path)?.groupValues?.get(1)?.let { return it }
+        queryParamValue(query, "v")
+            ?.takeIf { it.isNotEmpty() && it.all { c -> c.isDigit() } }
+            ?.let { return it }
         FB_VIDEO_ID_JSON_RE.find(html)?.groupValues?.get(1)?.let { return it }
         FB_VIDEO_ID_ATTR_RE.find(html)?.groupValues?.get(1)?.let { return it }
         FB_OG_VIDEO_RE.find(html)?.groupValues?.get(1)?.let { og ->
