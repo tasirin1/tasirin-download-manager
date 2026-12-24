@@ -1358,7 +1358,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             val selectedOption = if (carouselAll) null else (selectedPhotoOption ?: selectedVideoOption)
             val name = nameInput.text?.toString()?.trim().orEmpty()
             val username = usernameInput.text?.toString()?.trim().orEmpty()
-            val password = passwordInput.text?.toString()?.trim().orEmpty()
+            // Password TIDAK di-trim (issue #2485): spasi di awal/akhir
+            // bisa bagian sah kredensial hasil tempel dari pengelola
+            // password; membuangnya mengubah rahasia persis itu dan
+            // autentikasi gagal tanpa petunjuk sebabnya.
+            val password = passwordInput.text?.toString().orEmpty()
             // Cookie WebExtract digabung di sini (issue #1662):
             // nilainya disimpan terpisah dari kolom (bukan ditempel
             // polos) dan baru digabung saat submit — satu corong

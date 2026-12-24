@@ -60,4 +60,13 @@ class AddDownloadDialogTest {
         assertTrue(src.contains("R.string.advanced_options_expanded"))
         assertTrue(src.contains("R.string.advanced_options_collapsed"))
     }
+
+    @Test
+    fun `password unduhan tidak di-trim`() {
+        // Issue #2485: spasi ujung password bisa sah; username
+        // tetap di-trim, password dibaca persis seperti diketik.
+        val src = mainSource()
+        assertTrue(src.contains("val password = passwordInput.text?.toString().orEmpty()"))
+        assertTrue(!src.contains("passwordInput.text?.toString()?.trim()"))
+    }
 }
