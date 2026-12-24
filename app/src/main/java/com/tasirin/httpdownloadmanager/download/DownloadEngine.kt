@@ -2276,12 +2276,13 @@ class DownloadEngine(appContext: Context) {
             // tick yang dibatalkan tetap menghabiskan semua item.
             coroutineContext.ensureActive()
             runCatching {
-                // Jangan tumpuk bila versi baru sudah sedang diunduh/diantre.
-                val alreadyActive = _items.value.any {
-                    it.id != item.id && it.fileName == item.fileName &&
-                        (it.state == DownloadState.PENDING || it.state == DownloadState.DOWNLOADING)
+                // Jangan tumpuk bila versi baru sudah sedang
+                // diunduh/diantre/ter-pause (issue #2452: penerus
+                // ter-pause yang tak dihitung membuat tick ini
+                // mem-probe + ditolak DUPLICATE selamanya).
+                if (hasActiveMonitorSuccessor(_items.value, item)) {
+                    return@runCatching
                 }
-                if (alreadyActive) return@runCatching
                 val probe = probeUrl(item.url, item.username, item.password, item.headers) ?: return@runCatching
                 val sizeChanged = item.totalBytes > 0 && probe.sizeBytes > 0 &&
                     probe.sizeBytes != item.totalBytes

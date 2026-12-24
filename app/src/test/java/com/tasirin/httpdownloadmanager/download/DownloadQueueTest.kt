@@ -3,6 +3,8 @@ package com.tasirin.httpdownloadmanager.download
 import com.tasirin.httpdownloadmanager.data.DownloadItem
 import com.tasirin.httpdownloadmanager.data.DownloadState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadQueueTest {
@@ -55,5 +57,29 @@ class DownloadQueueTest {
             item("p0-small", priority = 0, totalBytes = 1)
         ).sortedWith(downloadQueueOrder(smallFirst = true))
         assertEquals(listOf("p1-big", "p0-small"), sorted.map { it.id })
+    }
+
+    @Test
+    fun `penerus monitor ter-pause menahan probe tick berikutnya (issue 2452)`() {
+        val predecessor = item("pred").copy(
+            fileName = "file.mp4", state = DownloadState.COMPLETED, monitor = true
+        )
+        fun successor(state: DownloadState) = item("succ").copy(
+            fileName = "file.mp4", state = state, replacesItemId = "pred"
+        )
+        assertTrue(hasActiveMonitorSuccessor(listOf(predecessor, successor(DownloadState.PAUSED)), predecessor))
+        assertTrue(hasActiveMonitorSuccessor(listOf(predecessor, successor(DownloadState.PENDING)), predecessor))
+        assertTrue(hasActiveMonitorSuccessor(listOf(predecessor, successor(DownloadState.DOWNLOADING)), predecessor))
+        // Penerus terminal tak lagi menahan: monitor boleh mencoba lagi.
+        assertFalse(hasActiveMonitorSuccessor(listOf(predecessor, successor(DownloadState.FAILED)), predecessor))
+        assertFalse(hasActiveMonitorSuccessor(listOf(predecessor), predecessor))
+        // Item bernama sama yang ter-pause tetapi bukan penerus tak menahan.
+        val unrelated = item("lain").copy(
+            fileName = "file.mp4", state = DownloadState.PAUSED
+        )
+        assertFalse(hasActiveMonitorSuccessor(listOf(predecessor, unrelated), predecessor))
+        // Item bernama sama yang sedang berjalan tetap menahan (perilaku lama).
+        val running = unrelated.copy(state = DownloadState.DOWNLOADING)
+        assertTrue(hasActiveMonitorSuccessor(listOf(predecessor, running), predecessor))
     }
 }

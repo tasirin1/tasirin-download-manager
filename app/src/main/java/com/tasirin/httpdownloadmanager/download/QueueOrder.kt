@@ -74,6 +74,27 @@ internal fun isActiveQueueState(state: DownloadState): Boolean =
         state == DownloadState.DOWNLOADING ||
         state == DownloadState.PAUSED
 
+/** Penerus monitor [predecessor] sudah ada dan masih aktif (issue
+ *  #2452)? Penerus yang di-PAUSE pengguna tetap penerus: tick monitor
+ *  yang tak menghitungnya mem-probe pendahulu tiap interval, mendeteksi
+ *  versi baru yang sama, lalu addDownload ditolak DUPLICATE oleh
+ *  penerus ter-pause itu — siklus probe+penolakan tanpa henti.
+ *  Item bernama sama yang sedang antre/berjalan juga menahan probe
+ *  (perilaku lama anti-duplikat), tetapi item bernama sama yang
+ *  ter-pause BUKAN penerus pendahulu ini tak ikut menahan. Murni agar
+ *  bisa di-unit-test. */
+internal fun hasActiveMonitorSuccessor(
+    items: List<DownloadItem>,
+    predecessor: DownloadItem
+): Boolean = items.any {
+    it.id != predecessor.id && (
+        (it.replacesItemId == predecessor.id && isActiveQueueState(it.state)) ||
+            (it.fileName == predecessor.fileName &&
+                (it.state == DownloadState.PENDING ||
+                    it.state == DownloadState.DOWNLOADING))
+        )
+}
+
 /** Normalisasi URL untuk dedup (issue #2010): skema dan host dilipat
  *  ke huruf kecil, port default (:80 http / :443 https) dibuang,
  *  fragmen dibuang, garis miring akhir path dibuang (`/a/` == `/a`,
