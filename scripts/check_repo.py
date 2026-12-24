@@ -271,16 +271,111 @@ def _langkah_workflow(data: dict) -> list:
     return langkah
 
 
+def _kondisi_mati(kondisi) -> bool:
+    """True bila `if:` job/langkah tak pernah benar (issue #2492):
+    false polos/terbungkus ekspresi, `&& false`, atau event_name
+    dibandingkan ke event yang tak ada. Langkah mati tak menjalankan
+    apa pun walau string perintahnya utuh."""
+    if kondisi is False:
+        return True
+    if not isinstance(kondisi, str):
+        return False
+    teks = kondisi.strip().lower()
+    if teks.startswith("${{") and teks.endswith("}}"):
+        teks = teks[3:-2].strip()
+    if teks in ("false", "!true", "0", "1 == 2", "1==2"):
+        return True
+    if "&& false" in teks or teks.startswith("false &&"):
+        return True
+    import re as _re_mati
+    return bool(_re_mati.search(
+        r"github\.event_name\s*==\s*['\"](?:never|none|tidak-ada)['\"]",
+        teks))
+
+
+def _langkah_hidup(data: dict) -> list:
+    """Langkah yang job+langkahnya tak dimatikan `if:` (issue #2492)."""
+    hidup = []
+    jobs = data.get("jobs")
+    if isinstance(jobs, dict):
+        for job in jobs.values():
+            if not isinstance(job, dict) or _kondisi_mati(job.get("if")):
+                continue
+            for langkah in job.get("steps") or []:
+                if isinstance(langkah, dict) and not _kondisi_mati(
+                        langkah.get("if")):
+                    hidup.append(langkah)
+    return hidup
+
+
+def _shell_hidup(run: str) -> str:
+    """Buang bagian run: yang tak pernah dieksekusi (issue #2492):
+    sesudah `exit`/`return` tanpa syarat di kolom terluar, di dalam
+    `if false`/`while false`, dan badan fungsi yang tak pernah
+    dipanggil di blok yang sama."""
+    import re as _re_shell
+    baris = run.splitlines()
+    # Badan fungsi: kumpulkan rentangnya; simpan hanya bila namanya
+    # dipanggil di luar definisinya.
+    rentang_fungsi = []
+    i = 0
+    while i < len(baris):
+        cocok = _re_shell.match(
+            r"\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\s*\)\s*\{", baris[i])
+        if not cocok:
+            i += 1
+            continue
+        dalam = baris[i].count("{") - baris[i].count("}")
+        j = i
+        while dalam > 0 and j + 1 < len(baris):
+            j += 1
+            dalam += baris[j].count("{") - baris[j].count("}")
+        rentang_fungsi.append((i, j, cocok.group(1)))
+        i = j + 1
+    di_dalam_fungsi = set()
+    for awal, akhir, _nama in rentang_fungsi:
+        di_dalam_fungsi.update(range(awal, akhir + 1))
+    luar = "\n".join(
+        b for n, b in enumerate(baris) if n not in di_dalam_fungsi)
+    buang = set()
+    for awal, akhir, nama in rentang_fungsi:
+        if not _re_shell.search(
+                r"(?<![\w-])" + _re_shell.escape(nama) + r"(?![\w-])", luar):
+            buang.update(range(awal, akhir + 1))
+    hasil = []
+    kedalaman_mati = 0
+    for n, b in enumerate(baris):
+        if n in buang:
+            continue
+        s = b.strip()
+        if kedalaman_mati:
+            if _re_shell.match(r"(?:if|while|until|for)\b", s):
+                kedalaman_mati += 1
+            elif s in ("fi", "done") or s.startswith(("fi;", "done;")):
+                kedalaman_mati -= 1
+            continue
+        if _re_shell.match(r"(?:if|while)\s+(?:false|:)(?:\s|;|$)", s):
+            kedalaman_mati = 1
+            continue
+        # exit/return tanpa syarat: kolom terluar blok (tanpa indentasi
+        # sesudah dedent YAML) — yang berindentasi berada di cabang.
+        if b == s and _re_shell.match(r"(?:exit|return)(?:\s+\d+)?\s*(?:;.*)?$", s):
+            break
+        hasil.append(b)
+    return "\n".join(hasil)
+
+
 def _run_nyata(data: dict) -> str:
     """Isi langkah run: yang benar-benar dieksekusi (issue #2328):
     baris komentar shell dan segmen echo/printf dibuang, jadi
-    `run: echo rm -rf scripts tools` tak memenuhi kunci apa pun."""
+    `run: echo rm -rf scripts tools` tak memenuhi kunci apa pun.
+    Langkah/job mati dan shell mati ikut dibuang (issue #2492)."""
     baris_nyata = []
-    for langkah in _langkah_workflow(data):
+    for langkah in _langkah_hidup(data):
         run = langkah.get("run")
         if not isinstance(run, str):
             continue
-        for baris in run.splitlines():
+        for baris in _shell_hidup(run).splitlines():
             s = baris.strip()
             if not s or s.startswith("#"):
                 continue
@@ -302,8 +397,8 @@ def _pemicu_workflow(data: dict) -> dict:
 
 
 def _input_aksi(data: dict, awalan_uses: str) -> dict:
-    """Input `with:` langkah uses:<awalan_uses> pertama."""
-    for langkah in _langkah_workflow(data):
+    """Input `with:` langkah uses:<awalan_uses> pertama yang hidup."""
+    for langkah in _langkah_hidup(data):
         uses = langkah.get("uses")
         if isinstance(uses, str) and uses.startswith(awalan_uses):
             with_ = langkah.get("with")
@@ -416,8 +511,13 @@ def admin_consistency() -> Result:
         # itu, kunci penyerang dari upstream yang dibajak ikut tercatat
         # sebagai tepercaya dan CI tetap hijau. Fail-closed: langkah
         # yang hilang adalah masalah, bukan default aman.
-        regen_run = _run_nyata(
-            _yaml_workflow(".github/workflows/update-deps-verification.yml"))
+        regen_data = _yaml_workflow(
+            ".github/workflows/update-deps-verification.yml")
+        if "workflow_dispatch" not in _pemicu_workflow(regen_data):
+            problems.append(
+                "update-deps-verification.yml: pemicu workflow_dispatch "
+                "hilang (issue #2492)")
+        regen_run = _run_nyata(regen_data)
         if "scripts/check_verification_keys.py" not in regen_run:
             problems.append("update-deps-verification.yml: langkah check_verification_keys.py hilang — kunci PGP baru tak lagi diperiksa terhadap daftar dikenal (issue #1990)")
     except (OSError, UnicodeDecodeError) as exc:
@@ -648,7 +748,35 @@ def admin_consistency() -> Result:
         # atas checkout PR (overlay) membiarkan berkas BARU dari PR
         # di kedua direktori itu hidup di job verify. Regresi ke
         # bentuk overlay wajib menggagalkan gerbang ini.
-        verify_yml = _run_nyata(_yaml_workflow(".github/workflows/verify.yml"))
+        verify_data = _yaml_workflow(".github/workflows/verify.yml")
+        # Pemicu + kehidupan langkah kunci (issue #2492): substring
+        # perintah saja lolos walau langkahnya diberi if: false atau
+        # pemicu pull_request_target dicabut — pelemahan itu lalu
+        # berlaku untuk PR berikutnya sesudah merge.
+        pemicu_verify = _pemicu_workflow(verify_data)
+        if "pull_request_target" not in pemicu_verify:
+            problems.append(
+                "verify.yml: pemicu pull_request_target hilang — guard "
+                "PR tak lagi memakai definisi dari base (issue #2492)")
+        if "push" not in pemicu_verify:
+            problems.append(
+                "verify.yml: pemicu push hilang — guard tak jalan di "
+                "main (issue #2492)")
+        for langkah in _langkah_workflow(verify_data):
+            run_langkah = str(langkah.get("run", ""))
+            if "rm -rf scripts tools" in run_langkah and (
+                    "pull_request_target" not in str(langkah.get("if", ""))):
+                problems.append(
+                    "verify.yml: langkah penimpaan guard tak bergerbang "
+                    "pull_request_target (issue #2492)")
+            if ("python3 scripts/check_changelog.py" in run_langkah
+                    or "python3 scripts/check_repo.py" in run_langkah) \
+                    and langkah.get("if") is not None:
+                problems.append(
+                    "verify.yml: langkah guard "
+                    f"'{langkah.get('name', '?')}' punya if: — guard "
+                    "wajib jalan tanpa pengecualian workflow (issue #2492)")
+        verify_yml = _run_nyata(verify_data)
         if "rm -rf scripts tools" not in verify_yml:
             problems.append(
                 "verify.yml: langkah penimpaan guard tak memakai rm -rf scripts tools (issue #1793)"
@@ -677,9 +805,22 @@ def admin_consistency() -> Result:
         # di pemanggil/skrip tertangkap di sini, bukan di job
         # publish sesudah APK dibangun.
         build_data = _yaml_workflow(".github/workflows/build.yml")
+        pemicu_build = _pemicu_workflow(build_data)
+        for pemicu_wajib in ("push", "pull_request", "workflow_dispatch"):
+            if pemicu_wajib not in pemicu_build:
+                problems.append(
+                    f"build.yml: pemicu {pemicu_wajib} hilang (issue #2492)")
+        job_publish = (build_data.get("jobs") or {}).get("publish") or {}
+        if_publish = str(job_publish.get("if", ""))
+        if (_kondisi_mati(job_publish.get("if"))
+                or "pull_request" not in if_publish
+                or "refs/heads/main" not in if_publish):
+            problems.append(
+                "build.yml: job publish tak bergerbang bukan-PR + main "
+                "(issue #2492)")
         langkah_publish = [
-            s for s in _langkah_workflow(build_data)
-            if "publish-audit-rilis.sh" in str(s.get("run", ""))]
+            s for s in _langkah_hidup(build_data)
+            if "publish-audit-rilis.sh" in _shell_hidup(str(s.get("run", "")))]
         if not langkah_publish:
             problems.append("build.yml: langkah publish-audit-rilis.sh hilang")
         else:
@@ -711,7 +852,7 @@ def admin_consistency() -> Result:
             for kunci_env, nilai_env in env_tingkat.items():
                 teks_env = str(nilai_env)
                 if pola_secret.search(teks_env) and not _re_secret.search(
-                        r"secrets\.[A-Z_]+\s*(?:!=|==)\s*''\s*\}\}", teks_env):
+                        r"secrets\.[A-Z0-9_]+\s*(?:!=|==)\s*''\s*\}\}", teks_env):
                     problems.append(
                         f"build.yml: env {tingkat} {kunci_env} memuat nilai "
                         "secret signing — warisan semua langkah termasuk PR "
@@ -722,7 +863,7 @@ def admin_consistency() -> Result:
             for kunci_env, nilai_env in (job.get("env") or {}).items():
                 teks_env = str(nilai_env)
                 if pola_secret.search(teks_env) and not _re_secret.search(
-                        r"secrets\.[A-Z_]+\s*(?:!=|==)\s*''\s*\}\}", teks_env):
+                        r"secrets\.[A-Z0-9_]+\s*(?:!=|==)\s*''\s*\}\}", teks_env):
                     problems.append(
                         f"build.yml: env job {nama_job} {kunci_env} memuat "
                         "nilai secret signing (issue #2490)")
@@ -742,7 +883,8 @@ def admin_consistency() -> Result:
         # Produsen VER_* berbentuk echo >> GITHUB_ENV, jadi yang
         # dinilai run mentah (bukan _run_nyata yang membuang echo).
         run_build = "\n".join(
-            str(s.get("run", "")) for s in _langkah_workflow(build_data))
+            _shell_hidup(str(s.get("run", "")))
+            for s in _langkah_hidup(build_data))
         for kunci in ("VER_NAME=", "VER_CODE="):
             if kunci not in run_build or "GITHUB_ENV" not in run_build:
                 problems.append(
