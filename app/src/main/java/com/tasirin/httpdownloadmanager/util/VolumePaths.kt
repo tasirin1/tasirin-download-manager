@@ -400,6 +400,18 @@ object VolumePaths {
         sdk < 30 || !fullAccess
 
     /**
+     * Apakah tulis volume sekunder layak dicoba lewat MediaStore
+     * kolom DATA (issue #2424): di API <29 MediaProvider menulis
+     * berkas atas nama aplikasi ke path DATA yang diminta, termasuk
+     * volume removable — jalan yang tak bergantung hibah SAF, yang
+     * di STB pemilik terbukti kosong sama sekali (log v1.2.444:
+     * "SAF grants persisted: []") walau folder dipilih ulang.
+     * API 29+ kolom DATA tak lagi bisa ditulis aplikasi, jadi jalur
+     * ini khusus API <29. Murni agar bisa di-unit-test JVM.
+     */
+    fun needsMediaStoreDataWrite(sdk: Int): Boolean = sdk < 29
+
+    /**
      * Apakah path mentah menunjuk volume sekunder (/storage/<uuid>/...):
      * volume inilah yang tak terlihat java.io.File tanpa "All files
      * access" di Android 11+ (issue #1849). Primer (/storage/emulated/...)

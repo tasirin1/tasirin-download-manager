@@ -340,6 +340,12 @@ class FileSaver(context: Context) {
             safTreeForFolder(rawFolder)?.let { tree ->
                 publishToCustomTree(partial, fileName, tree)?.let { return it }
             }
+            writeViaMediaStoreData(rawFolder, fileName) { out ->
+                openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) }
+            }?.let {
+                partial.delete()
+                return it
+            }
         }
         // Bentuk f:<path> dan path absolut polos: selesaikan lewat helper
         // bersama agar publish menilai folder yang sama dengan pemeriksa
@@ -446,6 +452,9 @@ class FileSaver(context: Context) {
             safTreeForFolder(cleanFolder)?.let { tree ->
                 writeCustomFolderTree(fileName, tree, writer)?.let { return it }
             }
+            // Tanpa hibah SAF di API <29 (issue #2424): MediaProvider
+            // menuliskan berkasnya ke folder volume sekunder.
+            writeViaMediaStoreData(cleanFolder, fileName, writer)?.let { return it }
             // Validasi-ulang saat tulis (#1639): folder tersimpan bisa
             // sudah diganti symlink ke luar root sesudah admission.
             val dir = preparedWriteDir(File(cleanFolder))
@@ -477,6 +486,9 @@ class FileSaver(context: Context) {
                 writeCustomFolderTree(fileName, tree, writer)?.let {
                     return it.copy(fellBack = publishCascadeFellBack(customFailed, false, false))
                 }
+            }
+            writeViaMediaStoreData(tf, fileName, writer)?.let {
+                return it.copy(fellBack = publishCascadeFellBack(customFailed, false, false))
             }
             // Validasi-ulang saat tulis (#1639): folder teks di Settings
             // bisa menunjuk ke symlink — ikuti buta seperti dulu berarti
@@ -1075,6 +1087,79 @@ class FileSaver(context: Context) {
         return tree
     }
 
+    /**
+     * Tulis ke folder volume sekunder lewat MediaStore kolom DATA
+     * (issue #2424, API <29): MediaProvider membuat berkas di path
+     * yang diminta atas nama aplikasi, melewati penolakan tulis
+     * File mentah ke volume removable tanpa bergantung hibah SAF —
+     * hibah di STB pemilik terbukti tak pernah tercatat. Null bila
+     * insert/buka stream gagal SEBELUM writer terkonsumsi (pemanggil
+     * jatuh ke jalur mentah); kegagalan di tengah tulis membuang
+     * barisnya dan dilempar. Nama unik dinilai dari keberadaan
+     * berkas (baca volume sekunder memang diizinkan).
+     */
+    private fun writeViaMediaStoreData(
+        folderPath: String,
+        fileName: String,
+        writer: (OutputStream) -> Unit
+    ): PublishResult? {
+        if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
+        if (!VolumePaths.needsMediaStoreDataWrite(Build.VERSION.SDK_INT)) return null
+        val dir = File(folderPath)
+        val unique = FileNames.unique(fileName) { File(dir, it).exists() }
+        val target = File(dir, unique)
+        val resolver = appContext.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Files.FileColumns.DATA, target.absolutePath)
+            put(MediaStore.Files.FileColumns.DISPLAY_NAME, unique)
+            put(MediaStore.Files.FileColumns.MIME_TYPE, MimeTypes.forFile(unique))
+        }
+        val uri = runCatching {
+            resolver.insert(MediaStore.Files.getContentUri("external"), values)
+        }.getOrNull() ?: run {
+            android.util.Log.w(
+                "FileSaver",
+                "writeViaMediaStoreData: insert rejected for ${target.absolutePath}"
+            )
+            return null
+        }
+        val output = runCatching { resolver.openOutputStream(uri, "wt") }.getOrNull()
+        if (output == null) {
+            runCatching { resolver.delete(uri, null, null) }
+            android.util.Log.w(
+                "FileSaver",
+                "writeViaMediaStoreData: cannot open output for ${target.absolutePath}"
+            )
+            return null
+        }
+        try {
+            output.use { writer(it) }
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+        // Ukuran riil sesudah tulis supaya baris MediaStore tak
+        // mengaku 0 byte.
+        runCatching {
+            val size = target.length()
+            if (size > 0) {
+                resolver.update(
+                    uri,
+                    ContentValues().apply {
+                        put(MediaStore.Files.FileColumns.SIZE, size)
+                    },
+                    null, null
+                )
+            }
+        }
+        MediaLibrary.invalidateScanCache()
+        return PublishResult(
+            contentUri = uri.toString(),
+            filePath = target.absolutePath,
+            fileName = unique
+        )
+    }
+
     private fun writeCustomFolder(
         fileName: String,
         folderUri: Uri,
@@ -1227,6 +1312,12 @@ class FileSaver(context: Context) {
         // sama seperti publishToPath.
         safTreeForFolder(folder)?.let { tree ->
             publishToCustomTree(partial, fileName, tree)?.let { return it }
+        }
+        writeViaMediaStoreData(folder, fileName) { out ->
+            openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) }
+        }?.let {
+            partial.delete()
+            return it
         }
         return runCatching {
             // Validasi-ulang saat tulis (#1639): folder teks bisa menunjuk

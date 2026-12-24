@@ -442,4 +442,12 @@ class VolumePathsTest {
         assertFalse(VolumePaths.needsSafForSecondaryWrite(sdk = 30, fullAccess = true))
         assertFalse(VolumePaths.needsSafForSecondaryWrite(sdk = 36, fullAccess = true))
     }
+
+    @Test
+    fun `needsMediaStoreDataWrite - khusus API di bawah 29 (issue #2424)`() {
+        assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 23))
+        assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 28))
+        assertFalse(VolumePaths.needsMediaStoreDataWrite(sdk = 29))
+        assertFalse(VolumePaths.needsMediaStoreDataWrite(sdk = 36))
+    }
 }

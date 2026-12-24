@@ -148,8 +148,8 @@ class PublishNoFollowTest {
             0, countOccurrences(body, "partial.inputStream()")
         )
         assertEquals(
-            "publishToPath cabang m: harus membaca .part lewat openNoFollowInput",
-            1, countOccurrences(body, "openNoFollowInput(partial)")
+            "publishToPath cabang m: + MediaStore DATA harus membaca .part lewat openNoFollowInput",
+            2, countOccurrences(body, "openNoFollowInput(partial)")
         )
     }
 
