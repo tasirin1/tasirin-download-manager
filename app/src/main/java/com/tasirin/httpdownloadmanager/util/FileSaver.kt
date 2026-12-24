@@ -229,6 +229,10 @@ class FileSaver(context: Context) {
                 secondaryDiagnostics.removeAt(0)
             }
             lastSecondaryWriteDiagnostics = secondaryDiagnostics.toList()
+            // Realtime juga (issue #2424): percobaan tulis SSD
+            // terlihat di log server saat itu juga, bukan hanya
+            // ringkasan sesudah finalisasi gagal.
+            com.tasirin.httpdownloadmanager.App.logEvent("STORAGE $message")
         }
 
         /** Nama staging SAF yang SEDANG ditulis (issue #1249):
@@ -1263,10 +1267,19 @@ class FileSaver(context: Context) {
         folderPath: String,
         fileName: String,
         writer: (OutputStream) -> Unit
-    ): PublishResult? =
-        writeViaMediaStoreData(folderPath, fileName, writer)
+    ): PublishResult? {
+        val result = writeViaMediaStoreData(folderPath, fileName, writer)
             ?: writeViaExternalStorageProvider(folderPath, fileName, writer)
             ?: writeViaMediaRwPath(folderPath, fileName, writer)
+        noteSecondaryDiagnostic(
+            if (result != null) {
+                "secondary write OK: ${result.filePath ?: folderPath}/$fileName"
+            } else {
+                "secondary write all routes refused: $folderPath/$fileName"
+            }
+        )
+        return result
+    }
 
     private fun writeCustomFolder(
         fileName: String,

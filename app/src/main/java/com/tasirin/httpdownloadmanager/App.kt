@@ -86,6 +86,12 @@ class App : Application() {
                 " API " + Build.VERSION.SDK_INT + ", " + Build.MANUFACTURER +
                 " " + Build.MODEL + ")"
         )
+        logEvent(
+            runCatching {
+                com.tasirin.httpdownloadmanager.util.StorageDiagnostics
+                    .summaryLine(this)
+            }.getOrDefault("STORAGE diagnostics unavailable")
+        )
     }
 
     // Android 7+ tidak menerima broadcast CONNECTIVITY_CHANGE untuk receiver

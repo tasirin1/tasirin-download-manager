@@ -174,6 +174,20 @@ class LogActivity : AppCompatActivity() {
                     appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
                     appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
                     appendLine()
+                    // Diagnostik penyimpanan lengkap (issue #2424):
+                    // izin, pemilih folder, hibah SAF, probe tulis
+                    // tiap folder tujuan — satu ekspor membuktikan
+                    // sebab tulis SSD gagal tanpa logcat.
+                    appendLine(
+                        runCatching {
+                            com.tasirin.httpdownloadmanager.util
+                                .StorageDiagnostics.report(this@LogActivity)
+                        }.getOrElse {
+                            "Storage diagnostics failed: " +
+                                "${it.javaClass.simpleName}: ${it.message}"
+                        }
+                    )
+                    appendLine()
                     append(if (log.isBlank()) "(No server activity yet)\n" else log)
                     val crashText = runCatching {
                         // Baca dari folder data eksternal (sinkron dengan CrashLog).
