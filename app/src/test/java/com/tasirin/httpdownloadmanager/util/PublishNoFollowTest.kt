@@ -155,13 +155,15 @@ class PublishNoFollowTest {
 
     @Test
     fun `publishToCustomFolder membaca dot-part tanpa mengikuti symlink di kedua situs`() {
-        val body = bodyOf(saverStripped(), "fun publishToCustomFolder(")
+        // Badan publish SAF pindah ke publishToCustomTree (issue
+        // #2424); publishToCustomFolder hanya mendelegasikan URI.
+        val body = bodyOf(saverStripped(), "fun publishToCustomTree(")
         assertEquals(
-            "publishToCustomFolder tak boleh membaca .part dengan FileInputStream polos",
+            "publishToCustomTree tak boleh membaca .part dengan FileInputStream polos",
             0, countOccurrences(body, "partial.inputStream()")
         )
         assertEquals(
-            "publishToCustomFolder harus membaca .part lewat openNoFollowInput di staging dan jalan terakhir",
+            "publishToCustomTree harus membaca .part lewat openNoFollowInput di staging dan jalan terakhir",
             2, countOccurrences(body, "openNoFollowInput(partial)")
         )
     }
