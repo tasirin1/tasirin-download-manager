@@ -276,6 +276,11 @@ class FolderSaveFeedbackTest {
         assertFalse(VolumePaths.isSecondaryVolumePath("/storage/emulated/0/Android/data/com.contoh"))
         assertFalse(VolumePaths.isSecondaryVolumePath("/storage/emulated/0/Download"))
         assertFalse(VolumePaths.isSecondaryVolumePath("/data/data/com.contoh"))
+        // Issue #2428: primer tanpa /0 dan alias self bukan sekunder.
+        assertFalse(VolumePaths.isSecondaryVolumePath("/storage/emulated"))
+        assertFalse(VolumePaths.isSecondaryVolumePath("/storage/self/primary/Download"))
+        assertFalse(VolumePaths.isSecondaryVolumePath("/storage/ABCD-1234/../../etc"))
+        assertTrue(VolumePaths.isSecondaryVolumePath("/storage/ABCD-1234/Film/../Lain"))
     }
 
     @Test

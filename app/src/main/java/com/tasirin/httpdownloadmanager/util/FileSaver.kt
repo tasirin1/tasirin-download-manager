@@ -65,6 +65,36 @@ class FileSaver(context: Context) {
         val sidecarFailed: Boolean = false
     )
 
+    /** Writer sekali-pakai terlacak (issue #2429): saveStream
+     *  membungkus body upload dengan ini supaya rute/kaskade bisa
+     *  membedakan kegagalan SEBELUM writer terkonsumsi (boleh
+     *  jatuh ke rute berikut) dari kegagalan di tengah tulis
+     *  (wajib berhenti dan melempar sebab aslinya -- dulu sebab
+     *  itu ditelan jadi null lalu rute berikut menabrak penjaga
+     *  "already consumed" yang menutupi sebab asli). Writer
+     *  publish dari berkas .part tidak dibungkus: ia bisa diputar
+     *  ulang, jadi kegagalan rute mana pun boleh jatuh lanjut. */
+    private class TrackedWriter(
+        private val delegate: (OutputStream) -> Unit
+    ) : (OutputStream) -> Unit {
+        @Volatile var consumed: Boolean = false
+            private set
+
+        override fun invoke(out: OutputStream) {
+            if (consumed) {
+                throw IOException(
+                    "Upload stream already consumed; refusing to publish a truncated file"
+                )
+            }
+            consumed = true
+            delegate(out)
+        }
+    }
+
+    /** True bila [writer] sekali-pakai dan sudah terkonsumsi. */
+    private fun writerConsumed(writer: (OutputStream) -> Unit): Boolean =
+        writer is TrackedWriter && writer.consumed
+
     /** Nama berkas partial untuk [fileName] (+ segmen): sumber tunggal
      *  bentuk nama "<nama>.part" / "<nama>.part.<idx>". */
     private fun partialName(fileName: String, segment: Int? = null): String {
@@ -98,16 +128,20 @@ class FileSaver(context: Context) {
     private fun partialDirReadOnly(item: DownloadItem): File =
         resolvePartialDir(item, create = false)
 
+    /** Path folder tujuan .part [item] menurut representasi
+     *  tujuannya, atau null bila .part tetap internal. */
+    private fun partialDestPath(item: DownloadItem): String? = partialFolderFor(
+        folderPath = item.folderPath,
+        destination = item.destination,
+        customFolderConfigured = customFolderUri() != null,
+        textFolder = StoragePrefs.getTextFolder(appContext),
+        sdkInt = Build.VERSION.SDK_INT,
+        allFilesAccess = allFilesAccessGranted(),
+        publicDownloadDir = publicDownloadDirPath()
+    )
+
     private fun resolvePartialDir(item: DownloadItem, create: Boolean): File {
-        val destPath = partialFolderFor(
-            folderPath = item.folderPath,
-            destination = item.destination,
-            customFolderConfigured = customFolderUri() != null,
-            textFolder = StoragePrefs.getTextFolder(appContext),
-            sdkInt = Build.VERSION.SDK_INT,
-            allFilesAccess = allFilesAccessGranted(),
-            publicDownloadDir = publicDownloadDirPath()
-        ) ?: return downloadDir
+        val destPath = partialDestPath(item) ?: return downloadDir
         // Folder tujuan yang komponen INDUK-nya symlink (#1948): cek
         // lama hanya lstat komponen akhir (isPlantedSymlink), jadi
         // induk yang diganti tautan ke luar root lolos dan byte .part
@@ -120,7 +154,21 @@ class FileSaver(context: Context) {
         // buat bila belum ada, kanonikkan + validasi ulang); varian
         // baca-saja memakai validatedWriteDir tanpa membuat folder.
         var destDir = if (create) {
-            preparedWriteDir(File(destPath)) ?: return downloadDir
+            preparedWriteDir(File(destPath)) ?: run {
+                // Folder tujuan BARU di volume sekunder (issue
+                // #2431): preparedWriteDir gagal membuat foldernya
+                // mentah di volume tak-writable dan dulu langsung
+                // jatuh ke internal, sehingga .part unduhan besar
+                // tetap makan ruang internal. Folder aplikasi pada
+                // volume yang sama tetap dipakai selama folder
+                // tujuan lolos gerbang rantai sekunder; publish di
+                // garis finis yang membuat folder tujuannya.
+                if (secondaryChainFolder(destPath) != null) {
+                    secondaryAppPartialDir(destPath, create = true)
+                } else {
+                    null
+                }
+            } ?: return downloadDir
         } else {
             validatedWriteDir(File(destPath)) ?: return downloadDir
         }
@@ -148,10 +196,21 @@ class FileSaver(context: Context) {
         fun anyPartialExists(dir: File): Boolean =
             File(dir, "$name.part").exists() ||
                 item.segments.any { File(dir, "$name.part.${it.index}").exists() }
+        // Kelengketan folder aplikasi SSD (issue #2427): keadaan
+        // tulis bisa berubah di tengah umur item (izin baru
+        // diberikan/dicabut, hibah SAF datang) sehingga folder
+        // tujuan kini bisa/tak bisa ditulis mentah dan resolver
+        // memilih folder lain -- .part yang sudah ada di folder
+        // aplikasi volume yang sama wajib tetap ditemukan, bukan
+        // mengulang dari nol dan mengyatimkan progres lama.
+        val appDir = secondaryAppPartialDir(destPath, create = false)
+            ?.takeIf { it.absolutePath != destDir.absolutePath }
         val resolved = resolvePartialFolder(
             destFolder = destDir.absolutePath,
             destUnifiedExists = anyPartialExists(destDir),
-            internalUnifiedExists = anyPartialExists(downloadDir)
+            internalUnifiedExists = anyPartialExists(downloadDir),
+            appFolder = appDir?.absolutePath,
+            appUnifiedExists = appDir?.let { anyPartialExists(it) } ?: false
         )
         return resolved?.let { File(it) } ?: downloadDir
     }
@@ -233,16 +292,28 @@ class FileSaver(context: Context) {
         // berkas senama di sana pasti milik aplikasi (termasuk .part
         // lengket warisan pra-fitur folder tujuan).
         val files = names.mapTo(mutableListOf()) { File(downloadDir, it) }
-        val dir = partialDirReadOnly(item)
-        if (dir != downloadDir) {
+        // Semua direktori kandidat resolver (issue #2427, pola
+        // perlindungan sapuan): .part bisa tertinggal di folder
+        // tujuan ATAU folder aplikasi SSD sesudah keadaan tulis
+        // berubah -- menghapus item wajib menyentuh keduanya, bukan
+        // hanya resolusi terkini.
+        val candidateDirs = buildSet {
+            add(partialDirReadOnly(item))
+            partialDestPath(item)?.let { dest ->
+                add(File(dest))
+                secondaryAppPartialDir(dest, create = false)?.let { add(it) }
+            }
+        }
+        val claims = StoragePrefs.externalStagingClaimEntries(appContext)
+            .map(::stagingClaimKey).toSet()
+        candidateDirs.forEach { dir ->
+            if (dir == downloadDir) return@forEach
             // Folder luar milik pengguna: hanya .part yang klaimnya
             // tercatat sebagai milik aplikasi yang boleh dihapus
-            // (pola #1682) — .part asing senama tak pernah tercatat.
-            val claims = StoragePrefs.externalStagingClaimEntries(appContext)
-                .map(::stagingClaimKey).toSet()
+            // (pola #1682) -- .part asing senama tak pernah tercatat.
             names.forEach { name ->
                 val f = File(dir, name)
-                if (f.absolutePath in claims) files.add(f)
+                if (f.absolutePath in claims && f !in files) files.add(f)
             }
         }
         return files
@@ -473,14 +544,7 @@ class FileSaver(context: Context) {
         // pada panggilan pertama; kaskade fallback yang memanggilnya
         // lagi menerbitkan berkas 0 byte/terpotong sebagai sukses
         // (chunked langsung EOF). Panggilan kedua wajib gagal jujur.
-        var writerDipakai = false
-        val writer: (OutputStream) -> Unit = { out ->
-            if (writerDipakai) {
-                throw IOException("Upload stream already consumed; refusing to publish a truncated file")
-            }
-            writerDipakai = true
-            writerMentah(out)
-        }
+        val writer: (OutputStream) -> Unit = TrackedWriter(writerMentah)
         val cleanFolder = folderPath.trim().removePrefix("f:")
         if (cleanFolder.isNotBlank()) {
             if (cleanFolder.startsWith("m:")) {
@@ -599,11 +663,18 @@ class FileSaver(context: Context) {
         // seperti publishFileIntoDir — dir dari preparedWriteDir
         // sudah kanonikal saat validasi, downloadDir privat
         // aplikasi dikanonikkan sekali di sini.
-        val trustedDir = if (dir == downloadDir) {
+        // Kanonikal SEGAR saat masuk (issue #2425): dir rute
+        // runtime/media_rw adalah path view (/mnt/runtime/write/...,
+        // /mnt/media_rw/...) yang kanonikalnya bisa berbeda dari
+        // string-nya -- memakai absolutePath apa adanya membuat
+        // requireDirStable selalu melempar sesudah klaim dibuat dan
+        // rute itu tak pernah sukses. Untuk dir hasil
+        // preparedWriteDir kanonikal segar sama dengan string-nya
+        // (sudah kanonikal saat validasi), jadi tak ada yang berubah;
+        // penukaran induk SELAMA tulis tetap tertangkap karena
+        // patokannya tangkapan saat masuk ini.
+        val trustedDir =
             runCatching { dir.canonicalFile.absolutePath }.getOrNull() ?: dir.absolutePath
-        } else {
-            dir.absolutePath
-        }
         fun requireDirStable() {
             if (!dirStillCanonical(dir, trustedDir)) {
                 throw IOException("Refusing to write into ${dir.absolutePath} (parent directory changed)")
@@ -950,15 +1021,39 @@ class FileSaver(context: Context) {
         fileName: String
     ): Triple<DocumentFile, String, Boolean>? =
         synchronized(mergeLockFor(FileNames.safe(fileName))) {
-            val unique = uniqueDocumentName(tree, fileName)
-            val existing = tree.findFile(unique)
-            if (existing != null) {
-                Triple(existing, unique, false)
-            } else {
+            // Dokumen yang ternyata sudah ada untuk nama "bebas"
+            // adalah milik pihak lain (issue #2441): jangan pernah
+            // mengembalikannya untuk ditruncate tulis langsung --
+            // pilih kandidat berikutnya. created=false lama hanya
+            // melindungi dari penghapusan saat gagal, bukan penimpaan.
+            val rejected = mutableSetOf<String>()
+            var result: Triple<DocumentFile, String, Boolean>? = null
+            var attempts = 0
+            while (result == null && attempts < 16) {
+                attempts++
+                val unique = uniqueDocumentName(tree, fileName, avoidNames = rejected)
+                val existing = tree.findFile(unique)
+                if (existing != null) {
+                    rejected += unique
+                    continue
+                }
                 val created = tree.createFile(MimeTypes.forFile(unique), unique)
                     ?: return@synchronized null
-                Triple(created, unique, true)
+                // Provider yang mengembalikan dokumen LAMA untuk
+                // nama duplikat terdeteksi dari isinya: dokumen baru
+                // selalu kosong, dokumen asing berisi tak boleh
+                // ditruncate. Nama aktual yang berbeda berarti
+                // provider mengunikkkan dokumen baru -- terima nama
+                // aktualnya.
+                val actual = runCatching { created.name }.getOrNull()
+                val existingSize = runCatching { created.length() }.getOrDefault(0L)
+                if ((actual == null || actual == unique) && existingSize > 0L) {
+                    rejected += unique
+                    continue
+                }
+                result = Triple(created, actual ?: unique, true)
             }
+            result
         }
 
     /** Salin isi ke dokumen staging `<nama>.part` di [tree] lalu rename ke
@@ -1035,7 +1130,13 @@ class FileSaver(context: Context) {
             }
         } ?: return StageResult.Unavailable
         var stagingDipertahankan = false
-        val stagingKey = tree.uri.toString() + "|" + "$unique.part"
+        // Nama staging AKTUAL dari provider (issue #2441): provider
+        // yang menormalisasi/mengunikkkan nama membuat kunci
+        // in-flight/klaim berbasis nama diminta tak cocok dengan
+        // dokumen sebenarnya.
+        val stagingName = runCatching { stagingDoc.name }.getOrNull()
+            ?.takeIf { it.isNotEmpty() } ?: "$unique.part"
+        val stagingKey = tree.uri.toString() + "|" + stagingName
         inFlightStagingNames.add(stagingKey)
         // Catat staging milik aplikasi (issue #1682) — sapuan folder luar
         // (SAF) hanya menghapus staging yang kuncinya tercatat.
@@ -1101,7 +1202,15 @@ class FileSaver(context: Context) {
             )
         ) return null
         val writePerms = runCatching {
-            appContext.contentResolver.persistedUriPermissions.filter { it.isWritePermission }
+            appContext.contentResolver.persistedUriPermissions.filter {
+                it.isWritePermission &&
+                    // Hanya hibah ExternalStorageProvider yang
+                    // docId-nya terpetakan ke path /storage (issue
+                    // #2434): hibah provider dokumen lain dengan
+                    // docId berbentuk sama dulu ikut cocok dan berkas
+                    // mendarat di provider itu, bukan folder tujuan.
+                    it.uri.authority == "com.android.externalstorage.documents"
+            }
         }.getOrNull() ?: return null
         val grants = writePerms.mapNotNull { perm ->
             val docId = runCatching {
@@ -1151,12 +1260,24 @@ class FileSaver(context: Context) {
      * Tulis ke folder volume sekunder lewat MediaStore kolom DATA
      * (issue #2424, API <29): MediaProvider membuat berkas di path
      * yang diminta atas nama aplikasi, melewati penolakan tulis
-     * File mentah ke volume removable tanpa bergantung hibah SAF —
+     * File mentah ke volume removable tanpa bergantung hibah SAF --
      * hibah di STB pemilik terbukti tak pernah tercatat. Null bila
      * insert/buka stream gagal SEBELUM writer terkonsumsi (pemanggil
-     * jatuh ke jalur mentah); kegagalan di tengah tulis membuang
-     * barisnya dan dilempar. Nama unik dinilai dari keberadaan
-     * berkas (baca volume sekunder memang diizinkan).
+     * jatuh ke rute berikut); kegagalan di tengah tulis membuang
+     * barisnya dan dilempar.
+     *
+     * Klaim nama (issue #2430): nama unik dipilih di dalam kunci
+     * nama yang sama dengan klaim MediaStore/SAF lain, dinilai
+     * terhadap keberadaan berkas, baris MediaStore DATA yang sudah
+     * ada (folder tak terbaca membuat exists() bohong), klaim
+     * tercatat, dan target in-flight rute ini -- dua tulis paralel
+     * bernama sama tak lagi saling men-truncate, dan berkas lama
+     * tak tertimpa. Target dicatat sebagai klaim staging + klaim
+     * final sebelum insert: proses mati di tengah tulis
+     * meninggalkan berkas terpotong bernama final yang tetap
+     * tersapu sapuan klaim sesudah tua, bukan yatim permanen.
+     * Klaim dilupakan hanya sesudah tulis sukses atau barisnya
+     * terbukti terhapus.
      */
     private fun writeViaMediaStoreData(
         folderPath: String,
@@ -1166,9 +1287,70 @@ class FileSaver(context: Context) {
         if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
         if (!VolumePaths.needsMediaStoreDataWrite(Build.VERSION.SDK_INT)) return null
         val dir = File(folderPath)
-        val unique = FileNames.unique(fileName) { File(dir, it).exists() }
-        val target = File(dir, unique)
         val resolver = appContext.contentResolver
+        // Klaim nama atomik dalam proses (issue #2430).
+        val claimed = synchronized(mergeLockFor(FileNames.safe(fileName))) {
+            val recorded = StoragePrefs.externalStagingClaimEntries(appContext)
+                .map(::stagingClaimKey).toSet()
+            var queryFailed = false
+            fun dataRowExists(candidate: File): Boolean {
+                val result = runCatching {
+                    resolver.query(
+                        MediaStore.Files.getContentUri("external"),
+                        arrayOf(MediaStore.Files.FileColumns._ID),
+                        MediaStore.Files.FileColumns.DATA + "=?",
+                        arrayOf(candidate.absolutePath),
+                        null
+                    )?.use { it.moveToFirst() } ?: false
+                }
+                if (result.isFailure) queryFailed = true
+                return result.getOrDefault(false)
+            }
+            val unique = FileNames.unique(fileName) { candidate ->
+                val f = File(dir, candidate)
+                f.exists() || f.absolutePath in recorded ||
+                    f.absolutePath in inFlightStagingNames || dataRowExists(f)
+            }
+            if (queryFailed) {
+                // Keunikan tak terbukti: menolak rute ini sebelum
+                // writer terkonsumsi lebih aman daripada menimpa
+                // berkas lama yang tak terlihat exists().
+                noteSecondaryDiagnostic(
+                    "MediaStore DATA uniqueness query failed for $folderPath/$fileName"
+                )
+                return null
+            }
+            val target = File(dir, unique)
+            inFlightStagingNames.add(target.absolutePath)
+            StoragePrefs.noteExternalStagingClaim(appContext, target.absolutePath)
+            StoragePrefs.noteFinalClaim(
+                appContext, target.absolutePath,
+                runCatching { dir.canonicalFile.absolutePath }.getOrNull()
+                    ?: dir.absolutePath
+            )
+            target to unique
+        }
+        val (target, unique) = claimed
+        fun forgetClaims() {
+            inFlightStagingNames.remove(target.absolutePath)
+            StoragePrefs.forgetExternalStagingClaim(appContext, target.absolutePath)
+            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+        }
+        fun deleteRowAndForget(uri: android.net.Uri) {
+            val deleted = runCatching { resolver.delete(uri, null, null) }
+                .getOrDefault(0)
+            if (deleted > 0 || !target.exists()) {
+                forgetClaims()
+            } else {
+                // Baris/berkas tertinggal: klaim dipertahankan agar
+                // sapuan klaim membuangnya sesudah tua, bukan yatim
+                // tanpa catatan (issue #2430).
+                inFlightStagingNames.remove(target.absolutePath)
+                noteSecondaryDiagnostic(
+                    "MediaStore DATA cleanup failed for ${target.absolutePath}; claim kept for sweep"
+                )
+            }
+        }
         val values = ContentValues().apply {
             put(MediaStore.Files.FileColumns.DATA, target.absolutePath)
             put(MediaStore.Files.FileColumns.DISPLAY_NAME, unique)
@@ -1184,24 +1366,29 @@ class FileSaver(context: Context) {
                         "${it.javaClass.simpleName}: ${it.message}"
                     } ?: "returned null")
             )
+            // Insert gagal bisa tetap membuat berkas 0 byte di
+            // sebagian provider: klaim hanya dilupakan bila berkas
+            // terbukti tak ada.
+            if (!target.exists()) forgetClaims()
+            else inFlightStagingNames.remove(target.absolutePath)
             return null
         }
         val openResult = runCatching { resolver.openOutputStream(uri, "wt") }
         val output = openResult.getOrNull()
         if (output == null) {
-            runCatching { resolver.delete(uri, null, null) }
             noteSecondaryDiagnostic(
                 "MediaStore DATA open ${target.absolutePath}: " +
                     (openResult.exceptionOrNull()?.let {
                         "${it.javaClass.simpleName}: ${it.message}"
                     } ?: "returned null")
             )
+            deleteRowAndForget(uri)
             return null
         }
         try {
             output.use { writer(it) }
         } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
+            deleteRowAndForget(uri)
             throw e
         }
         // Ukuran riil sesudah tulis supaya baris MediaStore tak
@@ -1218,12 +1405,48 @@ class FileSaver(context: Context) {
                 )
             }
         }
+        // Baca balik nama/path AKTUAL provider (issue #2443):
+        // provider bisa mengunikkkan/menormalisasi DISPLAY_NAME
+        // atau DATA, dan filePath tebakan dari nama diminta lalu
+        // menunjuk berkas yang tak ada/salah. Gagal baca balik =
+        // pertahankan nama diminta sebagai fallback.
+        val actual = runCatching {
+            resolver.query(
+                uri,
+                arrayOf(
+                    MediaStore.Files.FileColumns.DATA,
+                    MediaStore.Files.FileColumns.DISPLAY_NAME
+                ),
+                null, null, null
+            )?.use { c ->
+                if (!c.moveToFirst()) null
+                else c.getString(0) to c.getString(1)
+            }
+        }.getOrNull()
+        forgetClaims()
         MediaLibrary.invalidateScanCache()
-        return PublishResult(
-            contentUri = uri.toString(),
-            filePath = target.absolutePath,
-            fileName = unique
-        )
+        val actualData = actual?.first?.takeIf { it.isNotEmpty() }
+        val actualName = actual?.second?.takeIf { it.isNotEmpty() }
+            ?: actualData?.let { File(it).name } ?: unique
+        return if (actualData != null) {
+            val actualParent = File(actualData).parent ?: folderPath
+            PublishResult(
+                contentUri = uri.toString(),
+                fileName = actualName,
+                filePath = actualData,
+                parentCanon = rewrittenParentCanon(
+                    actualParent,
+                    runCatching {
+                        File(actualParent).canonicalFile.absolutePath
+                    }.getOrNull()
+                )
+            )
+        } else {
+            PublishResult(
+                contentUri = uri.toString(),
+                fileName = actualName
+            ).withSecondaryFilePath(folderPath)
+        }
     }
 
     /**
@@ -1244,21 +1467,56 @@ class FileSaver(context: Context) {
         // /storage/<volume>/<relatif...>
         if (segments.size < 2 || segments[0] != "storage") return null
         val volume = segments[1]
-        val relative = segments.drop(2).joinToString("/")
+        val relativeSegments = segments.drop(2)
+        val relative = relativeSegments.joinToString("/")
         val docId = if (relative.isEmpty()) "$volume:" else "$volume:$relative"
-        val treeUri = android.provider.DocumentsContract.buildTreeDocumentUri(
-            "com.android.externalstorage.documents", docId
+        // Folder tujuan yang belum ada dibuatkan segmen demi segmen
+        // dari akar volume (issue #2431, pola safTreeForFolder):
+        // dulu pohon langsung dibangun ke folder tujuan sehingga
+        // subfolder baru selalu ditolak provider dan publish gagal
+        // total walau induknya ada.
+        val rootUri = android.provider.DocumentsContract.buildTreeDocumentUri(
+            "com.android.externalstorage.documents", "$volume:"
         )
-        val tree = runCatching {
-            DocumentFile.fromTreeUri(appContext, treeUri)
+        var tree = runCatching {
+            DocumentFile.fromTreeUri(appContext, rootUri)
         }.getOrNull() ?: return null
+        for (segment in relativeSegments) {
+            val child = runCatching { tree.findFile(segment) }.getOrNull()
+            tree = when {
+                child != null && child.isDirectory -> child
+                child == null -> runCatching { tree.createDirectory(segment) }
+                    .getOrNull() ?: run {
+                        noteSecondaryDiagnostic(
+                            "ExternalStorageProvider cannot create subfolder " +
+                                "$segment under $volume:"
+                        )
+                        return null
+                    }
+                else -> {
+                    noteSecondaryDiagnostic(
+                        "ExternalStorageProvider $segment under $volume: is not a directory"
+                    )
+                    return null
+                }
+            }
+        }
         val result = writeCustomFolderTree(fileName, tree, writer)
         if (result == null) {
             noteSecondaryDiagnostic(
                 "ExternalStorageProvider tree $docId: create/write refused"
             )
         }
-        return result?.copy(filePath = File(folderPath, result.fileName).absolutePath)
+        // Baca balik nama AKTUAL dokumen (issue #2443) sebelum
+        // filePath pasangan disusun dari nama diminta.
+        val actualName = result?.contentUri?.let { uriStr ->
+            runCatching {
+                DocumentFile.fromSingleUri(appContext, uriStr.toUri())?.name
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+        return result
+            ?.let { if (actualName != null) it.copy(fileName = actualName) else it }
+            ?.withSecondaryFilePath(folderPath)
     }
 
     /**
@@ -1277,13 +1535,7 @@ class FileSaver(context: Context) {
         val mediaRwDir = File(
             "/mnt/media_rw/" + segments.drop(1).joinToString("/")
         )
-        val probe = File(mediaRwDir, ".httpdm-write-probe")
-        val probeOk = runCatching {
-            if (probe.exists()) probe.delete()
-            val created = probe.createNewFile()
-            if (created) probe.delete()
-            created
-        }.getOrDefault(false)
+        val probeOk = probeWritableDirectory(mediaRwDir)
         if (!probeOk) {
             noteSecondaryDiagnostic(
                 "media_rw probe ${mediaRwDir.absolutePath}: not writable"
@@ -1291,9 +1543,7 @@ class FileSaver(context: Context) {
             return null
         }
         val result = writePlainFileStaged(mediaRwDir, fileName, writer)
-        return result.copy(
-            filePath = File(folderPath, result.fileName).absolutePath
-        )
+        return result.withSecondaryFilePath(folderPath)
     }
 
     /**
@@ -1319,25 +1569,68 @@ class FileSaver(context: Context) {
             val dir = File(
                 "/mnt/runtime/$view/" + segments.drop(1).joinToString("/")
             )
-            val probe = File(dir, ".httpdm-write-probe")
-            val probeOk = runCatching {
-                if (probe.exists()) probe.delete()
-                val created = probe.createNewFile()
-                if (created) probe.delete()
-                created
-            }.getOrDefault(false)
+            val probeOk = probeWritableDirectory(dir)
             if (!probeOk) {
                 noteSecondaryDiagnostic(
                     "runtime/$view probe ${dir.absolutePath}: not writable"
                 )
                 continue
             }
-            val result = writePlainFileStaged(dir, fileName, writer)
-            return result.copy(
-                filePath = File(folderPath, result.fileName).absolutePath
-            )
+            val result = try {
+                writePlainFileStaged(dir, fileName, writer)
+            } catch (e: Exception) {
+                // Probe sukses bukan jaminan klaim/tulis sukses
+                // (issue #2429): view berikut masih boleh dicoba
+                // selama writer belum terkonsumsi; sesudah
+                // terkonsumsi sebab asli wajib naik apa adanya.
+                if (writerConsumed(writer)) throw e
+                noteSecondaryDiagnostic(
+                    "runtime/$view write ${dir.absolutePath}: " +
+                        "${e.javaClass.simpleName}: ${e.message}"
+                )
+                continue
+            }
+            return result.withSecondaryFilePath(folderPath)
         }
         return null
+    }
+
+    /** Folder yang boleh masuk rantai sekunder, atau null bila
+     *  rantai tak dibutuhkan/tak diizinkan (issue #2428):
+     *  - bukan volume sekunder (termasuk primer/self) -> null,
+     *    jalur mentah pemanggil yang menangani;
+     *  - folder bisa ditulis mentah DAN lolos validasi-ulang
+     *    preparedWriteDir (folder aplikasi SSD, All-files-access,
+     *    WRITE_MEDIA_STORAGE) -> null, jalur mentah cukup;
+     *  - selain itu folder dinormalisasi leksikal (`..` selesai
+     *    sebelum docId/DATA/view dibangun) dan kanonikalnya wajib
+     *    di dalam root tulis saat ini, atau persis sama dengan
+     *    bentuk leksikalnya dan berbentuk folder pengguna yang
+     *    sah -- symlink komponen yang menunjuk keluar root
+     *    mengubah kanonikal sehingga tertolak di sini, sebelum
+     *    probe/klaim apa pun dibuat di folder korban.
+     *  Mengembalikan folder tujuan ternormalisasi leksikal. */
+    private fun secondaryChainFolder(folderPath: String): String? {
+        val normalized = VolumePaths.normalizeLexically(folderPath.trim())
+        if (!VolumePaths.isSecondaryVolumePath(normalized)) return null
+        val dir = File(normalized)
+        if (dir.isDirectory && dir.canWrite() && validatedWriteDir(dir) != null) {
+            return null
+        }
+        val canonical = runCatching { dir.canonicalFile.absolutePath }.getOrNull()
+            ?: return null
+        val allowed = secondaryChainAllowed(
+            normalized = normalized,
+            canonical = canonical,
+            roots = canonicalWriteRoots(),
+            userFolderAllowed = ServerSecurity.isUserFolderPathAllowed(
+                canonical, Permissions.hasFullAccess(appContext)
+            )
+        )
+        // Bentuk leksikal yang dikembalikan: rute turunan membangun
+        // view/docId/DATA dari segmen /storage/<volume>, sedangkan
+        // kanonikal bisa berbentuk /mnt/... di sebagian ROM.
+        return if (allowed) normalized else null
     }
 
     /** Rantai tulis volume sekunder tanpa hibah (issue #2424):
@@ -1349,26 +1642,95 @@ class FileSaver(context: Context) {
         fileName: String,
         writer: (OutputStream) -> Unit
     ): PublishResult? {
-        val result = writeViaRuntimePath(folderPath, fileName, writer)
-            ?: writeViaMediaStoreData(folderPath, fileName, writer)
-            ?: writeViaExternalStorageProvider(folderPath, fileName, writer)
-            ?: writeViaMediaRwPath(folderPath, fileName, writer)
-        noteSecondaryDiagnostic(
-            if (result != null) {
-                "secondary write OK: ${result.filePath ?: folderPath}/$fileName"
-            } else {
-                "secondary write all routes refused: $folderPath/$fileName"
-            }
+        // Gerbang kebutuhan + validasi-ulang (issue #2428): rantai
+        // eksotis hanya untuk folder volume sekunder yang memang
+        // tak bisa ditulis mentah, dan hanya sesudah foldernya
+        // dinilai ulang saat tulis -- dulu rantai berjalan untuk
+        // semua folder sebelum preparedWriteDir, mengikuti symlink
+        // komponen dan segmen ".." mentah ke probe runtime,
+        // docId ESP, dan DATA MediaStore.
+        val folder = secondaryChainFolder(folderPath) ?: return null
+        // Rantai tahan gagal per rute (issue #2429): rute yang
+        // melempar SEBELUM writer terkonsumsi (klaim ditolak,
+        // provider menolak) tak boleh memutus rute sesudahnya --
+        // terutama publish yang writer-nya bisa diputar ulang.
+        // Sesudah terkonsumsi, sebab asli naik apa adanya dan
+        // rute berikut tak disentuh.
+        var result: PublishResult? = null
+        val routes: List<Pair<String, () -> PublishResult?>> = listOf(
+            "runtime" to { writeViaRuntimePath(folder, fileName, writer) },
+            "mediastore-data" to { writeViaMediaStoreData(folder, fileName, writer) },
+            "external-storage-provider" to {
+                writeViaExternalStorageProvider(folder, fileName, writer)
+            },
+            "media_rw" to { writeViaMediaRwPath(folder, fileName, writer) }
         )
+        for ((routeName, route) in routes) {
+            result = try {
+                route()
+            } catch (e: Exception) {
+                if (writerConsumed(writer)) {
+                    noteSecondaryDiagnostic(
+                        "secondary write $routeName failed mid-write: " +
+                            "${e.javaClass.simpleName}: ${e.message}"
+                    )
+                    throw e
+                }
+                noteSecondaryDiagnostic(
+                    "secondary write $routeName refused: " +
+                        "${e.javaClass.simpleName}: ${e.message}"
+                )
+                null
+            }
+            if (result != null) break
+        }
+        // Diagnostik tak mencemari buffer bukti (issue #2435):
+        // rantai ini kini hanya berjalan untuk folder sekunder
+        // yang memang membutuhkannya (gerbang kebutuhan), dan
+        // keberhasilan hanya masuk log realtime -- buffer
+        // diagnostik 8 entri untuk ekspor dipertahankan untuk
+        // penolakan/kegagalan rute, bukan terdesak keluar oleh
+        // baris sukses publish biasa.
+        if (result != null) {
+            App.logEvent(
+                "STORAGE secondary write OK: ${result.filePath ?: folder}/$fileName"
+            )
+        } else {
+            noteSecondaryDiagnostic(
+                "secondary write all routes refused: $folder/$fileName"
+            )
+        }
         return result
     }
+
+    /** Tulis ulang locator hasil rute sekunder ke path /storage yang
+     *  dilihat pengguna (issue #2425): filePath DAN jangkar
+     *  parentCanon wajib berpindah bersama -- dulu hanya filePath
+     *  yang ditulis ulang sedangkan parentCanon tetap path view
+     *  (/mnt/runtime/write/...), sehingga dirStillCanonical atas
+     *  induk /storage selalu false: checksum selalu gagal,
+     *  organize selalu dilewati, dan deletePublished melewatkan
+     *  hapus. Jangkar baru adalah kanonikal folder tujuan sebagaimana
+     *  terlihat lewat /storage, persis yang dibandingkan konsumen
+     *  (computeDigest/organize/delete) terhadap induk filePath. */
+    private fun PublishResult.withSecondaryFilePath(folderPath: String): PublishResult =
+        copy(
+            filePath = File(folderPath, fileName).absolutePath,
+            parentCanon = rewrittenParentCanon(
+                folderPath,
+                runCatching { File(folderPath).canonicalFile.absolutePath }.getOrNull()
+            )
+        )
 
     private fun writeCustomFolder(
         fileName: String,
         folderUri: Uri,
         writer: (OutputStream) -> Unit
     ): PublishResult? {
-        val tree = DocumentFile.fromTreeUri(appContext, folderUri) ?: return null
+        // URI rusak tak boleh menggugurkan kaskade (issue #2437).
+        val tree = runCatching {
+            DocumentFile.fromTreeUri(appContext, folderUri)
+        }.getOrNull() ?: return null
         return writeCustomFolderTree(fileName, tree, writer)
     }
 
@@ -1396,14 +1758,41 @@ class FileSaver(context: Context) {
                 fileName = r.unique
             )
             StageResult.OpenFailed -> return null
-            // (issue #2267) Writer terkonsumsi + staging utuh
-            // dipertahankan: jangan tulis langsung (0 byte sukses);
-            // null membuat kaskade saveStream mencoba langkah
-            // berikut dan penjaga sekali-pakai menggagalkannya jujur.
-            is StageResult.RenameFailed -> return null
+            is StageResult.RenameFailed -> {
+                if (writerConsumed(writer)) {
+                    // Writer sekali-pakai terkonsumsi + staging utuh
+                    // dipertahankan untuk pemulihan (issue #2267):
+                    // gagal jujur dengan sebab rename-nya, jangan
+                    // jatuh ke kaskade yang hanya akan menabrak
+                    // penjaga sekali-pakai (issue #2429). Klaim
+                    // staging dipertahankan; sapuan klaim SAF
+                    // menjangkaunya lewat URI pohon klaimnya.
+                    throw IOException(
+                        "Provider refused to rename staging file " +
+                            "${r.doc.name} to $fileName; complete staging " +
+                            "kept at ${r.doc.uri}"
+                    )
+                }
+                // Writer bisa diputar ulang (publish): staging utuh
+                // dibuang + klaimnya dilupakan sebelum rute berikut
+                // menulis salinan kedua, agar tak yatim permanen.
+                runCatching { r.doc.delete() }
+                r.doc.name?.let { stagingName ->
+                    StoragePrefs.forgetExternalStagingClaim(
+                        appContext, tree.uri.toString() + "|" + stagingName
+                    )
+                }
+                return null
+            }
             StageResult.Unavailable -> writeCustomFolderDirect(tree, fileName, writer)
         }
-    }.getOrNull().also {
+    }.getOrElse { e ->
+        // Kegagalan di tengah tulis tak boleh ditelan jadi null
+        // (issue #2429): kaskade akan mencoba writer terkonsumsi
+        // lagi dan sebab aslinya hilang.
+        if (writerConsumed(writer)) throw e
+        null
+    }.also {
         // Jalur SAF tak melewati MediaStore/notifyMediaChanged, jadi
         // scanCache galeri wajib diinvalidasi eksplisit (issue #569):
         // tanpa ini berkas SAF baru tak tampil di galeri sampai TTL
@@ -1440,7 +1829,10 @@ class FileSaver(context: Context) {
             throw e
         }
         PublishResult(contentUri = target.uri.toString(), fileName = unique)
-    }.getOrNull().also {
+    }.getOrElse { e ->
+        if (writerConsumed(writer)) throw e
+        null
+    }.also {
         // Jalur SAF tak melewati MediaStore/notifyMediaChanged, jadi
         // scanCache galeri wajib diinvalidasi eksplisit (issue #569):
         // tanpa ini berkas SAF baru tak tampil di galeri sampai TTL
@@ -1453,7 +1845,9 @@ class FileSaver(context: Context) {
         fileName: String,
         folderUri: Uri
     ): PublishResult? {
-        val tree = DocumentFile.fromTreeUri(appContext, folderUri) ?: return null
+        val tree = runCatching {
+            DocumentFile.fromTreeUri(appContext, folderUri)
+        }.getOrNull() ?: return null
         return publishToCustomTree(partial, fileName, tree)
     }
 
@@ -1692,6 +2086,58 @@ class FileSaver(context: Context) {
         return null
     }
 
+    /** Lepas hibah tulis persisten yang tak lagi menaungi folder
+     *  terkonfigurasi atau lokasi item mana pun (issue #2434). */
+    private fun pruneStaleSafGrants(items: List<DownloadItem>) {
+        val configured = buildList {
+            StoragePrefs.getTextFolder(appContext)?.let { add(it) }
+            addAll(StoragePrefs.getExtraFolders(appContext))
+            addAll(StoragePrefs.getGalleryFolders(appContext))
+            items.forEach { item ->
+                item.folderPath?.takeIf { it.isNotBlank() }
+                    ?.let { dirForFolderPath(it)?.absolutePath }?.let { add(it) }
+                item.filePath?.takeIf { it.startsWith("/") }
+                    ?.let { File(it).parent }?.let { add(it) }
+                item.contentUri?.takeIf { it.isNotEmpty() }?.let { uriText ->
+                    val docId = runCatching {
+                        DocumentsContract.getDocumentId(uriText.toUri())
+                    }.getOrNull()
+                    docId?.let { VolumePaths.treeDocumentIdToPath(it) }
+                        ?.let { add(File(it).parent ?: it) }
+                }
+            }
+        }
+        val customUri = customFolderUri()?.toString()
+        val resolver = appContext.contentResolver
+        resolver.persistedUriPermissions
+            .forEach { perm ->
+                val grantPath = runCatching {
+                    DocumentsContract.getTreeDocumentId(perm.uri)
+                }.getOrNull()?.let { VolumePaths.treeDocumentIdToPath(it) }
+                val needed = grantStillNeeded(
+                    grantPath = grantPath,
+                    configuredPaths = configured,
+                    isCustomFolderUri = perm.uri.toString() == customUri
+                )
+                if (!needed) {
+                    runCatching {
+                        resolver.releasePersistableUriPermission(
+                            perm.uri,
+                            (if (perm.isReadPermission) {
+                                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            } else {
+                                0
+                            }) or (if (perm.isWritePermission) {
+                                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            } else {
+                                0
+                            })
+                        )
+                    }
+                }
+            }
+    }
+
     /** Sapu berkas parsial/staging yatim. [includeExternalDirs] = false
      *  membatasi sapuan ke folder staging internal saja (issue #1445):
      *  fan-out listFiles folder tujuan luar (Download publik, folder
@@ -1706,6 +2152,12 @@ class FileSaver(context: Context) {
         runCatching { sweepStalePendingMediaStoreRows() }
         // Klaim nama final 0 byte yatim (issue #749), alur yang sama.
         runCatching { sweepStaleFinalClaims() }
+        // Hibah SAF yatim dilepas (issue #2434): hibah persisten
+        // tak pernah dilepas menumpuk sampai batas sistem, lalu
+        // hibah yang masih dipakai bisa tercabut. Yang dipertahankan
+        // hanya hibah folder kustom dan yang menaungi folder
+        // terkonfigurasi / lokasi item terdaftar.
+        if (includeExternalDirs) runCatching { pruneStaleSafGrants(items) }
         runCatching {
             val expected = buildSet {
                 items.forEach { item ->
@@ -1774,6 +2226,12 @@ class FileSaver(context: Context) {
                         add(partialDirReadOnly(item))
                         item.folderPath?.takeIf { it.isNotBlank() }
                             ?.let { dirForFolderPath(it) }?.let { add(it) }
+                        // Folder aplikasi SSD (issue #2427): .part
+                        // item terdaftar di sana bukan yatim walau
+                        // resolusi terkini sudah pindah folder.
+                        partialDestPath(item)?.let { dest ->
+                            secondaryAppPartialDir(dest, create = false)?.let { add(it) }
+                        }
                         StoragePrefs.getTextFolder(appContext)?.let { add(File(it)) }
                         add(File(publicDownloadDirPath()))
                     }
@@ -1803,7 +2261,21 @@ class FileSaver(context: Context) {
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             )
             StoragePrefs.getTextFolder(appContext)?.let { addSweepDir(File(it)) }
+            // Induk tiap klaim staging berkas tercatat (issue
+            // #2427): folder aplikasi SSD tak dirujuk folderPath/
+            // filePath item mana pun, jadi sapuan tak pernah
+            // menjangkaunya dan .part yatim di sana menetap
+            // selamanya. Klaim adalah catatan milik aplikasi
+            // sendiri dan sapuan hanya menghapus yang tercatat +
+            // tua + tak terlindungi, jadi induk klaim mana pun aman
+            // ikut disapu -- termasuk sesudah itemnya dihapus.
+            recordedStaging.forEach { key ->
+                if (key.startsWith("/")) File(key).parentFile?.let { addSweepDir(it) }
+            }
             items.forEach { item ->
+                partialDestPath(item)?.let { dest ->
+                    secondaryAppPartialDir(dest, create = false)?.let { addSweepDir(it) }
+                }
                 // Folder tujuan publish kustom item (issue #445): publish
                 // yang mati di tengah salin meninggalkan staging di folder
                 // folderPath, tetapi filePath item belum berpindah ke sana
@@ -1892,6 +2364,44 @@ class FileSaver(context: Context) {
                             }
                         }
                         sweepDoc(tree, 0)
+                    }
+                }
+            }
+            // Staging SAF berklaim di pohon mana pun (issue #2429):
+            // sapuan pohon folder kustom di atas tak menjangkau
+            // pohon ESP/move/organize, jadi staging rename-gagal di
+            // sana yatim permanen. Kunci klaim sendiri memuat URI
+            // pohon pemiliknya ("<uriPohon>|<nama>"), jadi sapu
+            // langsung lewat klaimnya: hanya yang tercatat, tua
+            // >2 jam, dan tak sedang ditulis. lastModified 0 tak
+            // disapu (aturan yang sama dengan sapuan pohon).
+            if (includeExternalDirs) {
+                val now = System.currentTimeMillis()
+                recordedStaging.forEach { key ->
+                    if (!key.startsWith("content://")) return@forEach
+                    if (key in inFlightStagingNames) return@forEach
+                    val treeUri = key.substringBeforeLast('|', "")
+                    val stagingName = key.substringAfterLast('|', "")
+                    if (treeUri.isEmpty() || stagingName.isEmpty()) return@forEach
+                    runCatching {
+                        val tree = DocumentFile.fromTreeUri(
+                            appContext, treeUri.toUri()
+                        ) ?: return@runCatching
+                        val doc = tree.findFile(stagingName) ?: run {
+                            // Dokumen sudah hilang: klaim selesai.
+                            StoragePrefs.forgetExternalStagingClaim(appContext, key)
+                            return@runCatching
+                        }
+                        val modified = doc.lastModified()
+                        if (modified <= 0L) return@runCatching
+                        if (!shouldSweepExternalStaging(key, recordedStaging, now - modified)) {
+                            return@runCatching
+                        }
+                        val size = doc.length()
+                        if (doc.delete()) {
+                            freed += size
+                            StoragePrefs.forgetExternalStagingClaim(appContext, key)
+                        }
                     }
                 }
             }
@@ -2403,7 +2913,22 @@ class FileSaver(context: Context) {
                 // milik aplikasi (gerbang #1867 yang sama dengan
                 // deleteFilesInternal); sisanya DELETE SKIPPED.
                 val parsed = uri.toUri()
-                if (isOwnedContentUri(parsed, knownPublishDirs(emptyList()))) {
+                // Hasil publish segar rute ESP membawa filePath +
+                // jangkar parentCanon tetapi tanpa hibah persisten
+                // (issue #2426): induk filePath-nya adalah direktori
+                // terbit yang dikenal untuk vonis kepemilikan URI
+                // pasangannya. Hanya bila jangkar ada (hasil segar
+                // aplikasi ini) -- URI+path tanaman tanpa jangkar
+                // tak boleh saling membuktikan.
+                val knownDirs = knownPublishDirs(emptyList()).let { base ->
+                    val parent = published.filePath?.takeIf { published.parentCanon != null }
+                        ?.let { File(it).parentFile }
+                    val parentCanon = parent?.let {
+                        runCatching { it.canonicalFile.absolutePath }.getOrNull()
+                    }
+                    if (parentCanon != null) base + parentCanon else base
+                }
+                if (isOwnedContentUri(parsed, knownDirs)) {
                     runCatching { appContext.contentResolver.delete(parsed, null, null) }
                 } else {
                     App.logEvent("DELETE SKIPPED: contentUri not owned by app: $uri")
@@ -2423,6 +2948,16 @@ class FileSaver(context: Context) {
         // tabelnya bisa diuji JVM; cabang bukti di bawah tak berubah.
         return when {
             ServerSecurity.isMediaStoreDeleteAuthority(uri.authority) -> isOwnedMediaStoreUri(uri, knownDirs)
+            // Rute ESP tanpa hibah (issue #2426): URI pohon dibangun
+            // dari path tujuan tanpa hibah persisten, jadi menuntut
+            // hibah membuat item hasil rute itu tak pernah bisa
+            // di-rename/dihapus/dipindah. Bukti pengganti yang sama
+            // kuatnya: docId ESP terpetakan ke path berkas yang
+            // induknya direktori terbit dikenal / di bawah root
+            // tulis saat ini (penjaga yang sama dengan filePath).
+            // Hibah persisten tetap diterima untuk pohon SAF biasa.
+            uri.authority == "com.android.externalstorage.documents" ->
+                isUnderPersistedTree(uri) || isEspDocOwned(uri, knownDirs)
             ServerSecurity.isSafDocumentsDeleteAuthority(uri.authority) -> isUnderPersistedTree(uri)
             else -> false
         }
@@ -2450,6 +2985,18 @@ class FileSaver(context: Context) {
             )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
         return isPublishedFileAllowed(File(dataPath), knownDirs) != null
+    }
+
+    /** Bukti kepemilikan dokumen ESP tanpa hibah (issue #2426):
+     *  docId dipetakan ke path berkas lewat VolumePaths, lalu
+     *  induknya dinilai predikat murni terhadap direktori terbit
+     *  dikenal + root tulis segar. Fail-closed bila docId tak
+     *  terpetakan. */
+    private fun isEspDocOwned(uri: Uri, knownDirs: Set<String>): Boolean {
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+            ?: return false
+        val docPath = VolumePaths.treeDocumentIdToPath(docId) ?: return false
+        return isEspDocPathOwned(docPath, knownDirs, canonicalWriteRoots())
     }
 
     private fun isUnderPersistedTree(uri: Uri): Boolean {
@@ -2757,7 +3304,15 @@ class FileSaver(context: Context) {
                                 put(MediaStore.Downloads.DISPLAY_NAME, finalName)
                             }
                             val ok = appContext.contentResolver.update(uri, values, null, null) > 0
-                            if (ok) PublishResult(contentUri = item.contentUri, fileName = finalName) else null
+                            if (ok) PublishResult(
+                                contentUri = item.contentUri,
+                                // Locator filePath pasangan (rute
+                                // ESP/MediaStore DATA, issue #2426)
+                                // ikut berganti nama -- meninggalkannya
+                                // membuat item menunjuk nama lama.
+                                filePath = renamedSiblingPath(item.filePath, finalName),
+                                fileName = finalName
+                            ) else null
                         }
                     } else {
                         // #2367: unikkkan nama terhadap saudara kandung
@@ -2788,7 +3343,11 @@ class FileSaver(context: Context) {
                             // tertutup untuk rename). Cabang MediaStore
                             // tertolong ContentObserver; cabang SAF tidak.
                             MediaLibrary.invalidateScanCache()
-                            PublishResult(contentUri = newUri.toString(), fileName = actual)
+                            PublishResult(
+                                contentUri = newUri.toString(),
+                                filePath = renamedSiblingPath(item.filePath, actual),
+                                fileName = actual
+                            )
                         } else null
                     }
                 }
@@ -3140,6 +3699,32 @@ class FileSaver(context: Context) {
         }
     }
 
+    /** Path saudara bernama [newName] di induk [filePath] yang sama
+     *  (issue #2426): locator filePath pasangan contentUri sesudah
+     *  rename. Null bila item memang tak ber-filePath. */
+    private fun renamedSiblingPath(filePath: String?, newName: String): String? {
+        val parent = filePath?.takeIf { it.isNotEmpty() }?.let { File(it).parentFile }
+            ?: return null
+        return File(parent, newName).absolutePath
+    }
+
+    /** Path filePath pasangan sesudah organize SAF memindah berkas
+     *  ke subfolder jenis [sub] (issue #2426). */
+    private fun organizedSiblingPath(filePath: String?, sub: String, newName: String): String? {
+        val parent = filePath?.takeIf { it.isNotEmpty() }?.let { File(it).parentFile }
+            ?: return null
+        return File(File(parent, sub), newName).absolutePath
+    }
+
+    /** Jangkar induk subfolder organize untuk filePath pasangan. */
+    private fun organizedParentCanon(filePath: String?, sub: String): String? {
+        val parent = filePath?.takeIf { it.isNotEmpty() }?.let { File(it).parentFile }
+            ?: return null
+        val subDir = File(parent, sub)
+        return runCatching { subDir.canonicalFile.absolutePath }.getOrNull()
+            ?: subDir.absolutePath
+    }
+
     private fun uniqueTargetFile(file: File): File {
         // Klaim atomik via createNewFile agar dua publish paralel dengan
         // nama sama tidak saling menimpa target yang sama. File klaim (kosong)
@@ -3202,7 +3787,8 @@ class FileSaver(context: Context) {
     private fun uniqueDocumentName(
         tree: DocumentFile,
         fileName: String,
-        avoidStaging: Boolean = false
+        avoidStaging: Boolean = false,
+        avoidNames: Set<String> = emptySet()
     ): String {
         // avoidStaging (issue #1192): kandidat juga ditolak bila dokumen
         // staging "<nama>.part" miliknya sudah ada. Tanpa ini, dua
@@ -3213,7 +3799,7 @@ class FileSaver(context: Context) {
         // claimCustomDoc SENGAJA tanpa penolakan ini: kontraknya
         // memang menemukan dokumen final yang sudah ada untuk digabung.
         return FileNames.unique(fileName) { candidate ->
-            tree.findFile(candidate) != null ||
+            candidate in avoidNames || tree.findFile(candidate) != null ||
                 (avoidStaging && tree.findFile("$candidate.part") != null)
         }
     }
@@ -3260,7 +3846,12 @@ class FileSaver(context: Context) {
                 )?.use { c -> c.moveToFirst() } ?: false
             }
             FileNames.unique(fileName) { nameExists(it) }
-        }.getOrDefault(fileName)
+        }.getOrElse {
+            // Kueri keunikan gagal (issue #2441): jangan kembalikan
+            // nama mentah yang bisa duplikat DISPLAY_NAME -- pakai
+            // kandidat unik pertama berikutnya.
+            FileNames.unique(fileName) { it == fileName }
+        }
     }
 
     fun organizeByType(result: PublishResult, fileName: String): PublishResult {
@@ -3360,8 +3951,14 @@ class FileSaver(context: Context) {
                             // (issue #457/#468), sama seperti jalur klaim.
                             return PublishResult(
                                 contentUri = stagedDoc.uri.toString(),
+                                // filePath pasangan (rute ESP, issue
+                                // #2426) ikut pindah ke subfolder --
+                                // membuangnya menghilangkan satu-satunya
+                                // locator yang bisa dibaca digest/ukuran.
+                                filePath = organizedSiblingPath(result.filePath, sub, stagedUnique),
                                 fileName = stagedUnique,
-                                moved = true
+                                moved = true,
+                                parentCanon = organizedParentCanon(result.filePath, sub)
                             ).also { MediaLibrary.invalidateScanCache() }
                         }
                         // Jalan terakhir: tulis langsung ke dokumen final
@@ -3416,8 +4013,13 @@ class FileSaver(context: Context) {
                         // (issue #468), bukan target.name yang nullable
                         // dari query DISPLAY_NAME provider.
                         // Sama seperti writeCustomFolder (issue #569).
-                        PublishResult(contentUri = target.uri.toString(), fileName = unique, moved = true)
-                            .also { MediaLibrary.invalidateScanCache() }
+                        PublishResult(
+                            contentUri = target.uri.toString(),
+                            filePath = organizedSiblingPath(result.filePath, sub, unique),
+                            fileName = unique,
+                            moved = true,
+                            parentCanon = organizedParentCanon(result.filePath, sub)
+                        ).also { MediaLibrary.invalidateScanCache() }
                     }
                 }
                 !result.filePath.isNullOrEmpty() -> {
@@ -3875,10 +4477,20 @@ internal fun partialFolderFor(
 internal fun resolvePartialFolder(
     destFolder: String?,
     destUnifiedExists: Boolean,
-    internalUnifiedExists: Boolean
+    internalUnifiedExists: Boolean,
+    appFolder: String? = null,
+    appUnifiedExists: Boolean = false
 ): String? {
     if (destFolder == null) return null
-    return if (!destUnifiedExists && internalUnifiedExists) null else destFolder
+    // Progres yang sudah ada menang atas vonis folder terkini
+    // (issue #2427): tujuan, lalu folder aplikasi SSD, lalu
+    // internal warisan. Tanpa .part di mana pun: folder tujuan.
+    return when {
+        destUnifiedExists -> destFolder
+        appFolder != null && appUnifiedExists -> appFolder
+        internalUnifiedExists -> null
+        else -> destFolder
+    }
 }
 
 /** folderPath item -> direktori File persisnya: prefiks `f:` dibuang,
@@ -4052,11 +4664,26 @@ internal fun isProtectedPartialName(name: String, protectedNames: Set<String>): 
  *  disamakan dengan ambang sapuan partial lain). */
 internal const val EXTERNAL_STAGING_MIN_AGE_MS = 2L * 60 * 60 * 1000
 
-/** Kunci dari satu entri klaim staging "kunci|epochMs" (issue #1682):
- *  pisah pada '|' TERAKHIR — kunci boleh memuat '|' (path berkas /
+/** Entri klaim staging baru (issue #2439): kunci di-URL-encode
+ *  berawalan "u:" agar kunci yang memuat newline (nama folder ext4)
+ *  atau '|' tak merusak format per-baris daftar klaim -- dulu
+ *  klaim seperti itu tak pernah cocok saat dicari/dilupakan.
+ *  Entri warisan "kunci|epochMs" tetap terbaca stagingClaimKey. */
+internal fun stagingClaimEntry(key: String, notedAtMs: Long): String =
+    "u:" + java.net.URLEncoder.encode(key, "UTF-8") + "|" + notedAtMs
+
+/** Kunci dari satu entri klaim staging (issue #1682/#2439): bentuk
+ *  baru "u:<kunci-terencode>|epochMs" didekode; bentuk warisan
+ *  dipisah pada '|' TERAKHIR — kunci boleh memuat '|' (path berkas /
  *  URI SAF), stempel waktu di akhir tidak (pola issue #1140). Murni
  *  agar bisa di-unit-test. */
-internal fun stagingClaimKey(entry: String): String = entry.substringBeforeLast('|')
+internal fun stagingClaimKey(entry: String): String {
+    val raw = entry.substringBeforeLast('|')
+    if (!raw.startsWith("u:")) return raw
+    return runCatching {
+        java.net.URLDecoder.decode(raw.removePrefix("u:"), "UTF-8")
+    }.getOrDefault(raw)
+}
 
 /** True bila staging publish di folder luar boleh disapu (issue
  *  #1682): kuncinya (path absolut / "uriPohon|nama.part") TERCATAT
@@ -4075,6 +4702,98 @@ internal fun shouldSweepExternalStaging(key: String, recordedClaims: Set<String>
  *  StatFs downloadDir gagal) tak pernah bisa naik lagi lewat minOf,
  *  sehingga volume lain yang lega pun tetap terbaca 0 dan memicu
  *  sapuan destruktif. Murni agar bisa di-unit-test. */
+/** Jangkar induk sesudah locator rute sekunder ditulis ulang ke
+ *  /storage (issue #2425): kanonikal folder tujuan bila terbaca,
+ *  selain itu folder tujuan itu sendiri tanpa garis miring ekor.
+ *  Murni agar bisa di-unit-test. */
+internal fun rewrittenParentCanon(folderPath: String, canonicalFolder: String?): String =
+    canonicalFolder?.takeIf { it.isNotBlank() } ?: folderPath.trim().trimEnd('/')
+
+/** Vonis kepemilikan dokumen ESP dari path-nya (issue #2426,
+ *  murni): induk dokumen wajib direktori terbit dikenal persis,
+ *  atau berada di bawah root tulis saat ini (batas segmen).
+ *  Dokumen di folder asing volume yang sama tetap ditolak. */
+internal fun isEspDocPathOwned(
+    docPath: String,
+    knownDirs: Set<String>,
+    roots: List<String>
+): Boolean {
+    val parent = docPath.trim().trimEnd('/').substringBeforeLast('/', "")
+    if (parent.isEmpty()) return false
+    if (parent in knownDirs) return true
+    return roots.any { root ->
+        val r = root.trim().trimEnd('/')
+        r.isNotEmpty() && (parent == r || parent.startsWith("$r/"))
+    }
+}
+
+/** Vonis gerbang rantai sekunder (issue #2428, murni): kanonikal
+ *  folder tujuan di dalam root tulis saat ini (batas segmen), atau
+ *  kanonikal persis bentuk leksikalnya (tak ada symlink komponen
+ *  yang menggesernya) dan berbentuk folder pengguna sah. */
+internal fun secondaryChainAllowed(
+    normalized: String,
+    canonical: String,
+    roots: List<String>,
+    userFolderAllowed: Boolean
+): Boolean {
+    if (roots.any { root ->
+            val r = root.trim().trimEnd('/')
+            r.isNotEmpty() && (canonical == r || canonical.startsWith("$r/"))
+        }
+    ) return true
+    return canonical == normalized && userFolderAllowed
+}
+
+/** Probe tulis direktori tanpa menyentuh berkas pengguna (issue
+ *  #2432): nama probe unik per panggilan dan dibuat atomik
+ *  (createNewFile = O_EXCL), jadi berkas sah bernama probe lama
+ *  tak pernah dihapus, probe paralel tak saling menghapus, dan
+ *  direktori bernama probe tak memvonis rute tak-writable
+ *  selamanya. Hanya berkas yang baru dibuat panggilan ini yang
+ *  dihapus. */
+internal fun probeWritableDirectory(dir: File): Boolean {
+    if (!dir.isDirectory) return false
+    repeat(4) {
+        val probe = File(
+            dir,
+            ".httpdm-write-probe-" + java.util.UUID.randomUUID().toString()
+        )
+        val created = runCatching { probe.createNewFile() }.getOrDefault(false)
+        if (created) {
+            runCatching { probe.delete() }
+            return true
+        }
+        // Nama unik bertabrakan (praktis mustahil) atau folder tak
+        // writable: hanya coba nama lain bila berkasnya memang ada
+        // sebagai berkas/direktori asing; selain itu vonisnya
+        // tak-writable.
+        if (!probe.exists()) return false
+    }
+    return false
+}
+
+/** Vonis hibah SAF masih dibutuhkan (issue #2434, murni): hibah
+ *  folder kustom selalu dipertahankan; selain itu pohon hibah
+ *  wajib menaungi, dinaungi, atau persis folder terkonfigurasi /
+ *  lokasi item (batas segmen). Hibah tanpa path terpetakan dan
+ *  bukan folder kustom adalah yatim. */
+internal fun grantStillNeeded(
+    grantPath: String?,
+    configuredPaths: List<String>,
+    isCustomFolderUri: Boolean
+): Boolean {
+    if (isCustomFolderUri) return true
+    val grant = grantPath?.trim()?.trimEnd('/') ?: return false
+    if (grant.isEmpty()) return false
+    return configuredPaths.any { raw ->
+        val path = raw.trim().trimEnd('/')
+        path.isNotEmpty() &&
+            (path == grant || path.startsWith("$grant/") ||
+                grant.startsWith("$path/"))
+    }
+}
+
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
     read == null -> current
     current == null -> read

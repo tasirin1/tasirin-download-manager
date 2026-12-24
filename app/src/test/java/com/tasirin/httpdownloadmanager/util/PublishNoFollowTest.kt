@@ -244,6 +244,25 @@ class PublishNoFollowTest {
     }
 
     @Test
+    fun `MediaStore DATA mengklaim nama berkunci dan mencatat klaim target`() {
+        // Issue #2430.
+        val body = bodyOf(saverStripped(), "fun writeViaMediaStoreData(")
+        assertTrue(
+            "klaim nama DATA harus di dalam kunci nama",
+            body.contains("synchronized(mergeLockFor(FileNames.safe(fileName)))")
+        )
+        assertTrue(
+            "keunikan DATA harus menilai baris DATA yang sudah ada",
+            body.contains("dataRowExists(f)")
+        )
+        assertTrue(
+            "target DATA harus dicatat sebagai klaim staging sebelum insert",
+            body.indexOf("noteExternalStagingClaim(appContext, target.absolutePath)") in
+                0 until body.indexOf("resolver.insert(")
+        )
+    }
+
+    @Test
     fun `writePlainFileStaged memindah staging lewat renameRegularFile bukan renameTo langsung`() {
         val body = bodyOf(saverStripped(), "fun writePlainFileStaged(")
         assertEquals(

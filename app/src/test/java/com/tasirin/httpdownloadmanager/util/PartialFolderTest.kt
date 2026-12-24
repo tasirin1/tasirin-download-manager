@@ -128,4 +128,48 @@ class PartialFolderTest {
         // Unduhan baru: keduanya belum ada -> folder tujuan.
         assertEquals("/tujuan", resolvePartialFolder("/tujuan", destUnifiedExists = false, internalUnifiedExists = false))
     }
+
+    @Test
+    fun `lengket folder aplikasi SSD sesudah keadaan tulis berubah`() {
+        // Issue #2427: folder tujuan kini bisa ditulis mentah
+        // tetapi progres ada di folder aplikasi SSD -- resolver
+        // wajib tetap ke sana, bukan mengulang dari nol.
+        assertEquals(
+            "/app-ssd",
+            resolvePartialFolder(
+                "/tujuan", destUnifiedExists = false, internalUnifiedExists = false,
+                appFolder = "/app-ssd", appUnifiedExists = true
+            )
+        )
+        // Progres di tujuan menang atas folder aplikasi.
+        assertEquals(
+            "/tujuan",
+            resolvePartialFolder(
+                "/tujuan", destUnifiedExists = true, internalUnifiedExists = true,
+                appFolder = "/app-ssd", appUnifiedExists = true
+            )
+        )
+        // Folder aplikasi mengalahkan warisan internal.
+        assertEquals(
+            "/app-ssd",
+            resolvePartialFolder(
+                "/tujuan", destUnifiedExists = false, internalUnifiedExists = true,
+                appFolder = "/app-ssd", appUnifiedExists = true
+            )
+        )
+        // Tanpa progres di folder aplikasi: vonis lama berlaku.
+        assertNull(
+            resolvePartialFolder(
+                "/tujuan", destUnifiedExists = false, internalUnifiedExists = true,
+                appFolder = "/app-ssd", appUnifiedExists = false
+            )
+        )
+        assertEquals(
+            "/tujuan",
+            resolvePartialFolder(
+                "/tujuan", destUnifiedExists = false, internalUnifiedExists = false,
+                appFolder = "/app-ssd", appUnifiedExists = false
+            )
+        )
+    }
 }

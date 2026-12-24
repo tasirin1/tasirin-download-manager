@@ -444,6 +444,137 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `secondaryChainAllowed - symlink keluar root ditolak`() {
+        // Issue #2428.
+        assertTrue(
+            secondaryChainAllowed("/storage/A/Film", "/storage/A/Film", emptyList(), true)
+        )
+        assertFalse(
+            secondaryChainAllowed("/storage/A/Film", "/data/korban", emptyList(), true)
+        )
+        assertTrue(
+            secondaryChainAllowed(
+                "/storage/A/Film", "/storage/A/Lain", listOf("/storage/A"), false
+            )
+        )
+        assertFalse(
+            secondaryChainAllowed(
+                "/storage/A/Film", "/storage/A2/Film", listOf("/storage/A"), false
+            )
+        )
+        assertFalse(
+            secondaryChainAllowed("/storage/A", "/storage/A", emptyList(), false)
+        )
+    }
+
+    @Test
+    fun `probeWritableDirectory tak menghapus berkas probe pengguna`() {
+        // Issue #2432.
+        val dir = temp.newFolder("probe")
+        val userFile = File(dir, ".httpdm-write-probe")
+        userFile.writeText("milik pengguna")
+        assertTrue(probeWritableDirectory(dir))
+        assertTrue(userFile.exists())
+        assertEquals("milik pengguna", userFile.readText())
+        // Sisa probe unik tak tertinggal.
+        assertEquals(
+            listOf(".httpdm-write-probe"),
+            dir.listFiles()!!.map { it.name }
+        )
+        assertFalse(probeWritableDirectory(File(dir, "tidak-ada")))
+    }
+
+    @Test
+    fun `diagnostik menyamarkan path nama berkas dan URI hibah`() {
+        // Issue #2433.
+        assertEquals(
+            "/storage/ABCD…/…/…",
+            redactDiagnosticPath("/storage/ABCD-1234/Film/Pribadi.mp4")
+        )
+        assertEquals(
+            "/storage/emulated/0/…/…",
+            redactDiagnosticPath("/storage/emulated/0/Download/rahasia")
+        )
+        assertEquals(
+            "/storage/ABCD…/Android/data/com.x/files/…",
+            redactDiagnosticPath("/storage/ABCD-1234/Android/data/com.x/files/a.part")
+        )
+        assertEquals(
+            "/mnt/runtime/write/ABCD…/…",
+            redactDiagnosticPath("/mnt/runtime/write/ABCD-1234/Film")
+        )
+        assertEquals(
+            "secondary write OK: /storage/ABCD…/…/…",
+            redactDiagnosticText(
+                "secondary write OK: /storage/ABCD-1234/Folder Pribadi/film.mp4"
+            )
+        )
+        assertEquals(
+            "MediaStore DATA insert /storage/ABCD…/…/…: IOException",
+            redactDiagnosticText(
+                "MediaStore DATA insert /storage/ABCD-1234/Film/film.mp4: " +
+                    "IOException: ditolak"
+            )
+        )
+        assertEquals(
+            "content://com.android.externalstorage.documents/…/ABCD…:…/…",
+            redactDiagnosticUri(
+                "content://com.android.externalstorage.documents/tree/" +
+                    "ABCD-1234%3AFilm%2FPribadi"
+            )
+        )
+    }
+
+    @Test
+    fun `grantStillNeeded hanya hibah yang menaungi folder terkonfigurasi`() {
+        // Issue #2434.
+        assertTrue(grantStillNeeded("/storage/A", listOf("/storage/A/Film"), false))
+        assertTrue(
+            grantStillNeeded("/storage/A/Film/Sub", listOf("/storage/A/Film"), false)
+        )
+        assertFalse(grantStillNeeded("/storage/A/Lain", listOf("/storage/A/Film"), false))
+        assertFalse(
+            grantStillNeeded("/storage/A/Film2", listOf("/storage/A/Film"), false)
+        )
+        assertTrue(grantStillNeeded(null, emptyList(), true))
+        assertFalse(grantStillNeeded(null, listOf("/storage/A"), false))
+    }
+
+    @Test
+    fun `anggaran kunjungan scan galeri terbatas`() {
+        // Issue #2440.
+        assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))
+        assertFalse(
+            MediaLibrary.scanVisitBudgetExhausted(
+                MediaLibrary.MAX_SCAN_VISITED_NODES - 1
+            )
+        )
+        assertTrue(
+            MediaLibrary.scanVisitBudgetExhausted(
+                MediaLibrary.MAX_SCAN_VISITED_NODES
+            )
+        )
+    }
+
+    @Test
+    fun `isValidTreeUriString menolak folder_uri warisan rusak`() {
+        // Issue #2437.
+        assertTrue(
+            StoragePrefs.isValidTreeUriString(
+                "content://com.android.externalstorage.documents/tree/primary%3ADownload"
+            )
+        )
+        assertFalse(
+            StoragePrefs.isValidTreeUriString(
+                "content://com.android.externalstorage.documents/document/primary%3ADownload"
+            )
+        )
+        assertFalse(StoragePrefs.isValidTreeUriString("/storage/emulated/0/Download"))
+        assertFalse(StoragePrefs.isValidTreeUriString(""))
+        assertFalse(StoragePrefs.isValidTreeUriString(null))
+    }
+
+    @Test
     fun `needsMediaStoreDataWrite - khusus API di bawah 29 (issue #2424)`() {
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 23))
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 28))

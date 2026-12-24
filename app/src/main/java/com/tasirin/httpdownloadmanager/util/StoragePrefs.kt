@@ -91,6 +91,7 @@ object StoragePrefs {
     private const val KEY_PIN_ENFORCED = "pin_enforced"
     private const val KEY_FS_FULL_ACCESS = "fs_full_access"
     private const val KEY_FS_FULL_ACCESS_PENDING = "fs_full_access_pending"
+    private const val KEY_FS_FULL_ACCESS_PENDING_AT = "fs_full_access_pending_at"
     private const val KEY_EXTRA_FOLDERS = "extra_folders"
     private const val KEY_CONNECT_TIMEOUT_SEC = "connect_timeout_sec"
     private const val KEY_READ_TIMEOUT_SEC = "read_timeout_sec"
@@ -141,10 +142,32 @@ object StoragePrefs {
         }
     }
 
+    /** Bentuk URI pohon SAF yang sah (issue #2437, murni):
+     *  content://<authority>/tree/<docId>[/...] -- persis syarat
+     *  DocumentsContract.isTreeUri yang dituntut
+     *  DocumentFile.fromTreeUri. Nilai warisan/rusak di luar bentuk
+     *  ini membuat fromTreeUri melempar IllegalArgumentException. */
+    internal fun isValidTreeUriString(raw: String?): Boolean {
+        val value = raw?.trim().orEmpty()
+        if (!value.startsWith("content://")) return false
+        val rest = value.removePrefix("content://")
+        val authority = rest.substringBefore('/')
+        if (authority.isEmpty()) return false
+        val segments = rest.substringAfter('/', "")
+            .split('/').filter { it.isNotEmpty() }
+        return segments.size >= 2 && segments[0] == "tree" &&
+            segments[1].isNotEmpty()
+    }
+
     fun getFolderUri(context: Context): Uri? {
         val raw = prefs(context)
             .safeString(KEY_FOLDER_URI, null)
-        return raw?.takeIf { it.isNotEmpty() }?.let { it.toUri() }
+        // Nilai warisan/rusak bukan tree URI sah diperlakukan tak
+        // terkonfigurasi (issue #2437): dulu ia lolos ke
+        // fromTreeUri di kepala kaskade publish dan melempar,
+        // menggugurkan seluruh kaskade folder teks/MediaStore/
+        // internal sehingga semua unduhan gagal di garis finis.
+        return raw?.takeIf { isValidTreeUriString(it) }?.let { it.toUri() }
     }
 
     fun isBackgroundEnabled(context: Context): Boolean =
@@ -668,6 +691,13 @@ object StoragePrefs {
         // sebelum flush, menghidupkan nilai lama yang lebih longgar.
         prefs(context).edit(commit = true) {
             putBoolean(KEY_FS_FULL_ACCESS, enabled)
+            // Mematikan saklar membatalkan niat pending (issue
+            // #2442): pemberian izin manual belakangan tak boleh
+            // menghidupkan lagi pref yang sengaja dimatikan.
+            if (!enabled) {
+                putBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
+                remove(KEY_FS_FULL_ACCESS_PENDING_AT)
+            }
         }
     }
 
@@ -679,7 +709,23 @@ object StoragePrefs {
     fun setFullAccessPending(context: Context, pending: Boolean) {
         prefs(context).edit {
             putBoolean(KEY_FS_FULL_ACCESS_PENDING, pending)
+            // Stempel waktu niat (issue #2442) agar pending bisa
+            // kedaluwarsa; tanpa stempel pending warisan dianggap
+            // sudah kedaluwarsa oleh pembaca umur di bawah.
+            if (pending) {
+                putLong(KEY_FS_FULL_ACCESS_PENDING_AT, System.currentTimeMillis())
+            } else {
+                remove(KEY_FS_FULL_ACCESS_PENDING_AT)
+            }
         }
+    }
+
+    /** Umur pending full-access (ms), atau null bila tak ada
+     *  stempel (pending warisan versi lama). */
+    fun fullAccessPendingAgeMs(context: Context): Long? {
+        val at = prefs(context).safeLong(KEY_FS_FULL_ACCESS_PENDING_AT, 0L)
+        if (at <= 0L) return null
+        return (System.currentTimeMillis() - at).coerceAtLeast(0L)
     }
 
     /** Server remote read-only: upload, ubah file, dan hapus media ditolak. */
@@ -986,11 +1032,21 @@ object StoragePrefs {
 
     fun noteExternalStagingClaim(context: Context, key: String) {
         synchronized(prefsLock) {
-            // Pemisahan entri selalu pada '|' terakhir (issue #1140):
-            // kunci boleh memuat '|' (path berkas / URI SAF), stempel
-            // waktu di akhir tidak.
-            var kept = externalStagingClaimEntries(context)
-                .filterNot { it.substringBeforeLast('|') == key }
+            val existing = externalStagingClaimEntries(context)
+            // Klaim sama yang masih segar tak ditulis ulang (issue
+            // #2439): partialFile() memanggil ini per segmen/attempt
+            // dan dulu tiap panggilan membaca-ubah-menulis seluruh
+            // daftar klaim. Segarkan hanya bila stempelnya sudah
+            // melewati separuh ambang sapuan, agar perlindungan
+            // unduhan panjang tetap hidup tanpa tulis berulang.
+            val nowMs = System.currentTimeMillis()
+            val fresh = existing.any { entry ->
+                stagingClaimKey(entry) == key &&
+                    nowMs - (entry.substringAfterLast('|', "").toLongOrNull() ?: 0L) <
+                    EXTERNAL_STAGING_MIN_AGE_MS / 2
+            }
+            if (fresh) return
+            var kept = existing.filterNot { stagingClaimKey(it) == key }
             if (kept.size >= MAX_EXTERNAL_STAGING_CLAIMS) {
                 // Pangkas HANYA entri basi (issue #1778): takeLast lama
                 // membuang klaim SEGAR diam-diam saat daftar penuh —
@@ -1007,7 +1063,7 @@ object StoragePrefs {
                     now - notedAt < EXTERNAL_STAGING_MIN_AGE_MS
                 }
             }
-            val entry = key + "|" + System.currentTimeMillis()
+            val entry = stagingClaimEntry(key, System.currentTimeMillis())
             prefs(context).edit {
                 putString(KEY_EXTERNAL_STAGING_CLAIMS, (kept + entry).joinToString("\n"))
             }
@@ -1017,7 +1073,7 @@ object StoragePrefs {
     fun forgetExternalStagingClaim(context: Context, key: String) {
         synchronized(prefsLock) {
             val entries = externalStagingClaimEntries(context)
-            val kept = entries.filterNot { it.substringBeforeLast('|') == key }
+            val kept = entries.filterNot { stagingClaimKey(it) == key }
             if (kept.size == entries.size) return
             prefs(context).edit {
                 putString(KEY_EXTERNAL_STAGING_CLAIMS, kept.joinToString("\n"))

@@ -15,24 +15,27 @@ import java.io.File
  * Diagnostik penyimpanan lengkap untuk log realtime + ekspor log
  * (issue #2424): satu ekspor harus membuktikan keadaan izin,
  * pemilih folder, hibah SAF, volume, dan hasil probe tulis tiap
- * folder tujuan — tanpa logcat yang tak bisa dikirim pemilik.
- * Probe hanya membuat lalu menghapus berkas `.httpdm-write-probe`.
+ * folder tujuan -- tanpa logcat yang tak bisa dikirim pemilik.
+ * Probe hanya membuat lalu menghapus berkas probe uniknya sendiri.
+ * Path, nama berkas, URI hibah, dan identitas perangkat disamarkan
+ * (issue #2433): ekspor mendarat di Download publik dan memang
+ * dirancang dikirim ke pihak lain, jadi nama folder pribadi tak
+ * boleh ikut terkirim; bentuk path (volume + kedalaman) dan hasil
+ * probe tetap terbaca untuk diagnosis.
  */
 object StorageDiagnostics {
 
     private fun probeWritable(dir: File): String = runCatching {
         if (!dir.isDirectory) return "not a directory"
-        val probe = File(dir, ".httpdm-write-probe")
-        if (probe.exists()) probe.delete()
-        val created = probe.createNewFile()
-        if (created) probe.delete()
-        if (created) "writable" else "create refused"
+        // Probe unik atomik bersama (issue #2432): tak menghapus
+        // berkas pengguna bernama probe dan tak balapan antar-probe.
+        if (probeWritableDirectory(dir)) "writable" else "create refused"
     }.getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
 
     private fun folderReport(context: Context, label: String, path: String): String {
         val dir = File(path)
         val lines = mutableListOf(
-            "$label: $path (exists=${dir.exists()}, dir=${dir.isDirectory}, " +
+            "$label: ${redactDiagnosticPath(path)} (exists=${dir.exists()}, dir=${dir.isDirectory}, " +
                 "read=${dir.canRead()}, write=${dir.canWrite()}, " +
                 "secondary=${VolumePaths.isSecondaryVolumePath(path)}, " +
                 "raw probe=${probeWritable(dir)})"
@@ -42,13 +45,13 @@ object StorageDiagnostics {
             VolumePaths.isSecondaryVolumePath(path)
         ) {
             val mediaRw = File("/mnt/media_rw/" + segments.drop(1).joinToString("/"))
-            lines += "  media_rw: ${mediaRw.absolutePath} " +
+            lines += "  media_rw: ${redactDiagnosticPath(mediaRw.absolutePath)} " +
                 "(exists=${mediaRw.exists()}, probe=${probeWritable(mediaRw)})"
             for (view in listOf("write", "default", "read")) {
                 val runtime = File(
                     "/mnt/runtime/$view/" + segments.drop(1).joinToString("/")
                 )
-                lines += "  runtime/$view: ${runtime.absolutePath} " +
+                lines += "  runtime/$view: ${redactDiagnosticPath(runtime.absolutePath)} " +
                     "(exists=${runtime.exists()}, probe=${probeWritable(runtime)})"
             }
             val relative = segments.drop(2).joinToString("/")
@@ -62,7 +65,7 @@ object StorageDiagnostics {
                 "exists=${tree?.exists()}, dir=${tree?.isDirectory}, " +
                     "read=${tree?.canRead()}, write=${tree?.canWrite()}"
             }.getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
-            lines += "  ExternalStorageProvider tree $docId: $esp"
+            lines += "  ExternalStorageProvider tree ${redactDiagnosticDocId(docId)}: $esp"
         }
         return lines.joinToString("\n")
     }
@@ -95,19 +98,20 @@ object StorageDiagnostics {
             (picker ?: "UNAVAILABLE")
         val grants = runCatching {
             context.contentResolver.persistedUriPermissions.map {
-                "${it.uri} read=${it.isReadPermission} write=${it.isWritePermission}"
+                "${redactDiagnosticUri(it.uri.toString())} read=${it.isReadPermission} write=${it.isWritePermission}"
             }
         }.getOrDefault(emptyList())
         lines += "Persisted SAF grants (${grants.size}):"
         grants.forEach { lines += "  $it" }
-        lines += "Primary external: " +
+        lines += "Primary external: " + redactDiagnosticPath(
             Environment.getExternalStorageDirectory().absolutePath
+        )
         val appDirs = runCatching {
             context.getExternalFilesDirs(null).filterNotNull()
         }.getOrDefault(emptyList())
         lines += "App-specific external dirs (${appDirs.size}):"
         appDirs.forEach {
-            lines += "  ${it.absolutePath} (probe=${probeWritable(it)})"
+            lines += "  ${redactDiagnosticPath(it.absolutePath)} (probe=${probeWritable(it)})"
         }
         lines += folderReport(
             context, "Text/download folder",
@@ -120,16 +124,15 @@ object StorageDiagnostics {
         lines += "Extra folders (${extras.size}):"
         extras.forEach { lines += folderReport(context, "  Extra", it) }
         lines += "Custom folder URI: " +
-            (StoragePrefs.getFolderUri(context)?.toString() ?: "(none)")
+            (StoragePrefs.getFolderUri(context)?.toString()
+                ?.let { redactDiagnosticUri(it) } ?: "(none)")
         val attempts = FileSaver.lastSecondaryWriteDiagnostics
         lines += "Secondary write attempts (${attempts.size}):"
-        attempts.forEach { lines += "  $it" }
+        attempts.forEach { lines += "  ${redactDiagnosticText(it)}" }
         // Keadaan perangkat + volume selengkapnya (permintaan
         // pemilik: selengkap-lengkapnya) supaya satu ekspor cukup
         // untuk membandingkan dengan aplikasi yang berhasil menulis.
-        lines += "Build fingerprint: ${Build.FINGERPRINT}"
         lines += "targetSdk: ${context.applicationInfo.targetSdkVersion}"
-        lines += "uid: ${android.os.Process.myUid()}"
         lines += "WRITE_MEDIA_STORAGE held: " +
             granted("android.permission.WRITE_MEDIA_STORAGE")
         lines += "MANAGE_DOCUMENTS held: " +
@@ -167,9 +170,11 @@ object StorageDiagnostics {
                 fun call(name: String): Any? = runCatching {
                     volume!!.javaClass.getMethod(name).invoke(volume)
                 }.getOrNull()
-                "uuid=${call("getUuid")} removable=${call("isRemovable")} " +
+                "uuid=${redactDiagnosticVolume(call("getUuid")?.toString())} " +
+                    "removable=${call("isRemovable")} " +
                     "emulated=${call("isEmulated")} primary=${call("isPrimary")} " +
-                    "path=${call("getPath")} state=${call("getState")}"
+                    "path=${call("getPath")?.toString()?.let { redactDiagnosticPath(it) }} " +
+                    "state=${call("getState")}"
             }
         }.getOrElse { listOf("failed: ${it.javaClass.simpleName}: ${it.message}") }
         lines += "Storage volumes (${volumes.size}):"
@@ -183,9 +188,9 @@ object StorageDiagnostics {
                 .map { line ->
                     val parts = line.split(" ")
                     if (parts.size >= 4) {
-                        "${parts[1]} type=${parts[2]} options=${parts[3]}"
+                        "${redactDiagnosticPath(parts[1])} type=${parts[2]} options=${parts[3]}"
                     } else {
-                        line
+                        redactDiagnosticText(line)
                     }
                 }
         }.getOrDefault(emptyList())
@@ -205,20 +210,37 @@ object StorageDiagnostics {
                 arrayOf(android.provider.MediaStore.Files.FileColumns.DATA),
                 null, null, null
             )?.use { cursor ->
+                // Kueri berbatas (issue #2433): pustaka besar tak
+                // boleh membuat ekspor log memindai seluruh tabel
+                // MediaStore di STB; hitungan di atas batas
+                // ditandai terpotong, bukan disajikan pasti.
                 val counts = mutableMapOf<String, Int>()
+                var scanned = 0
+                var truncated = false
                 while (cursor.moveToNext()) {
+                    if (++scanned > MEDIA_ROW_SCAN_LIMIT) {
+                        truncated = true
+                        break
+                    }
                     val data = cursor.getString(0) ?: continue
                     val root = data.split('/').take(3).joinToString("/")
                     counts[root] = (counts[root] ?: 0) + 1
                 }
                 counts.entries.sortedByDescending { it.value }
-                    .map { "${it.key}: ${it.value} rows" }
+                    .map { "${redactDiagnosticPath(it.key)}: ${it.value} rows" } +
+                    if (truncated) {
+                        listOf("(scan truncated at $MEDIA_ROW_SCAN_LIMIT rows)")
+                    } else {
+                        emptyList()
+                    }
             } ?: emptyList()
         }.getOrElse { listOf("failed: ${it.javaClass.simpleName}: ${it.message}") }
         lines += "MediaStore file rows by root (${mediaRows.size}):"
         mediaRows.forEach { lines += "  $it" }
         return lines.joinToString("\n")
     }
+
+    private const val MEDIA_ROW_SCAN_LIMIT = 20_000
 
     /** Ringkasan satu baris untuk log realtime saat aplikasi start. */
     fun summaryLine(context: Context): String {
@@ -232,6 +254,119 @@ object StorageDiagnostics {
         }.getOrDefault(-1)
         return "STORAGE picker=${if (picker) "available" else "UNAVAILABLE"} " +
             "safGrants=$grants fullAccess=${Permissions.hasFullAccess(context)} " +
-            "extraFolders=${StoragePrefs.getExtraFolders(context)}"
+            "extraFolders=${StoragePrefs.getExtraFolders(context).size}"
     }
+}
+
+/** Samarkan identitas volume (issue #2433): awalan pendek saja
+ *  agar volume yang sama tetap bisa dicocokkan antar-baris laporan
+ *  tanpa membocorkan UUID penuhnya. Murni. */
+internal fun redactDiagnosticVolume(volume: String?): String {
+    val v = volume?.trim().orEmpty()
+    if (v.isEmpty() || v == "primary" || v == "emulated" || v == "self") return v
+    return if (v.length <= 4) "…" else v.take(4) + "…"
+}
+
+/** Samarkan path diagnostik (issue #2433): akar volume dipertahankan
+ *  bentuknya (primer /storage/emulated/0, sekunder volume tersamar,
+ *  mount /mnt/...), segmen di bawahnya diganti "…" satu per segmen
+ *  sehingga kedalaman tetap terbaca tetapi nama folder/berkas
+ *  pribadi tak terkirim. Struktur folder aplikasi
+ *  (Android/data/<paket>/files) dipertahankan karena itu identitas
+ *  aplikasi sendiri, bukan data pengguna. Murni. */
+internal fun redactDiagnosticPath(path: String): String {
+    val normalized = VolumePaths.normalizeLexically(path.trim())
+    if (!normalized.startsWith("/")) return "…"
+    val segments = normalized.trim('/').split('/').filter { it.isNotEmpty() }
+    if (segments.isEmpty()) return "/"
+    val rootSegments: List<String>
+    val rest: List<String>
+    when {
+        segments.size >= 3 && segments[0] == "storage" &&
+            segments[1] == "emulated" -> {
+            rootSegments = listOf("storage", "emulated", segments[2])
+            rest = segments.drop(3)
+        }
+        segments.size >= 2 && segments[0] == "storage" -> {
+            rootSegments = listOf("storage", redactDiagnosticVolume(segments[1]))
+            rest = segments.drop(2)
+        }
+        segments.size >= 4 && segments[0] == "mnt" &&
+            segments[1] == "runtime" -> {
+            rootSegments = listOf(
+                "mnt", "runtime", segments[2],
+                redactDiagnosticVolume(segments[3])
+            )
+            rest = segments.drop(4)
+        }
+        segments.size >= 3 && segments[0] == "mnt" &&
+            segments[1] == "media_rw" -> {
+            rootSegments = listOf(
+                "mnt", "media_rw", redactDiagnosticVolume(segments[2])
+            )
+            rest = segments.drop(3)
+        }
+        else -> {
+            rootSegments = listOf(segments[0])
+            rest = segments.drop(1)
+        }
+    }
+    val appStructure = rest.size >= 4 && rest[0] == "Android" &&
+        rest[1] == "data" && rest[3] == "files"
+    val maskedRest = if (appStructure) {
+        rest.take(4) + rest.drop(4).map { "…" }
+    } else {
+        rest.map { "…" }
+    }
+    return "/" + (rootSegments + maskedRest).joinToString("/")
+}
+
+/** Samarkan ID dokumen SAF "volume:relative/path" (issue #2433). */
+internal fun redactDiagnosticDocId(docId: String): String {
+    val colon = docId.indexOf(':')
+    if (colon < 0) return "…"
+    val volume = redactDiagnosticVolume(docId.substring(0, colon))
+    val relative = docId.substring(colon + 1).trim('/')
+    if (relative.isEmpty()) return "$volume:"
+    val depth = relative.split('/').count { it.isNotEmpty() }
+    return volume + ":" + List(depth) { "…" }.joinToString("/")
+}
+
+/** Samarkan URI hibah SAF: otoritas dipertahankan, ID dokumen di
+ *  ekor URI disamarkan seperti [redactDiagnosticDocId]. Murni. */
+internal fun redactDiagnosticUri(uri: String): String {
+    val schemeEnd = uri.indexOf("://")
+    if (schemeEnd < 0) return "…"
+    val authority = uri.substring(schemeEnd + 3).substringBefore('/')
+    val tail = uri.substringAfterLast('/', "")
+    val decoded = runCatching {
+        java.net.URLDecoder.decode(tail, "UTF-8")
+    }.getOrDefault(tail)
+    return "content://$authority/…/" + redactDiagnosticDocId(decoded)
+}
+
+private val DIAGNOSTIC_ERROR_RE =
+    Regex("""([A-Za-z][A-Za-z0-9_]*(?:Exception|Error))""")
+
+/** Samarkan path absolut di dalam teks diagnostik bebas
+ *  (percobaan tulis sekunder memuat path + nama berkas, issue
+ *  #2433): semua sesudah garis miring pertama dianggap path
+ *  (nama folder boleh memuat spasi, jadi memotong di spasi
+ *  pertama membocorkan segmen berikutnya); sebab galat sesudah
+ *  ": " dipertahankan sebatas nama kelas eksepsinya. Murni. */
+internal fun redactDiagnosticText(text: String): String {
+    val slash = text.indexOf('/')
+    if (slash < 0) return text
+    val head = text.substring(0, slash)
+    val tail = text.substring(slash)
+    val pathPart = tail.substringBefore(": ")
+    val error = DIAGNOSTIC_ERROR_RE.find(tail)?.groupValues?.get(1)
+    val plainSuffix = tail.substringAfter(": ", "")
+        .takeIf { it.isNotEmpty() && !it.contains('/') }
+    val suffix = when {
+        error != null -> ": $error"
+        plainSuffix != null -> ": $plainSuffix"
+        else -> ""
+    }
+    return head + redactDiagnosticPath(pathPart) + suffix
 }

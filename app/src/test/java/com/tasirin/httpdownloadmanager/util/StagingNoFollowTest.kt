@@ -200,6 +200,82 @@ class StagingNoFollowTest {
     }
 
     @Test
+    fun `kegagalan tengah tulis writer sekali-pakai tak ditelan jadi null`() {
+        // Issue #2429.
+        val tree = bodyOf(fileSaverStripped(), "fun writeCustomFolderTree(")
+        assertTrue(
+            "writeCustomFolderTree harus melempar ulang sebab asli sesudah writer terkonsumsi",
+            tree.contains("if (writerConsumed(writer)) throw e")
+        )
+        val chain = bodyOf(fileSaverStripped(), "fun writeSecondaryVolume(")
+        assertTrue(
+            "rantai sekunder harus berhenti dengan sebab asli sesudah writer terkonsumsi",
+            chain.contains("if (writerConsumed(writer))")
+        )
+        assertTrue(
+            "rantai sekunder harus mencoba rute berikut bila writer belum terkonsumsi",
+            chain.contains("for ((routeName, route) in routes)")
+        )
+        val save = bodyOf(fileSaverStripped(), "fun saveStream(")
+        assertTrue(
+            "saveStream harus membungkus writer dengan pelacak sekali-pakai",
+            save.contains("TrackedWriter(writerMentah)")
+        )
+    }
+
+    @Test
+    fun `folder tujuan baru di SSD memakai folder aplikasi dan ESP membuat subfolder`() {
+        // Issue #2431.
+        val resolve = bodyOf(fileSaverStripped(), "fun resolvePartialDir(")
+        assertTrue(
+            "preparedWriteDir gagal untuk folder baru harus jatuh ke folder aplikasi SSD",
+            resolve.contains("secondaryAppPartialDir(destPath, create = true)")
+        )
+        val esp = bodyOf(fileSaverStripped(), "fun writeViaExternalStorageProvider(")
+        assertTrue(
+            "ESP harus membuat direktori antara yang belum ada",
+            esp.contains("tree.createDirectory(segment)")
+        )
+    }
+
+    @Test
+    fun `sukses rantai sekunder tak masuk buffer diagnostik bukti`() {
+        // Issue #2435.
+        val chain = bodyOf(fileSaverStripped(), "fun writeSecondaryVolume(")
+        assertTrue(chain.contains("secondaryChainFolder(folderPath)"))
+        assertEquals(
+            "buffer diagnostik hanya untuk gagal tengah tulis, rute menolak, dan penolakan total",
+            3, countOccurrences(chain, "noteSecondaryDiagnostic(")
+        )
+        assertTrue(
+            "sukses hanya log realtime",
+            chain.contains("App.logEvent(")
+        )
+    }
+
+    @Test
+    fun `nama unik dokumen dan MediaStore tak percaya provider membabi buta`() {
+        // Issue #2441.
+        val claim = bodyOf(fileSaverStripped(), "fun claimCustomDoc(")
+        assertTrue(claim.contains("avoidNames = rejected"))
+        assertTrue(claim.contains("existingSize > 0L"))
+        val stage = bodyOf(fileSaverStripped(), "fun stageIntoDoc(")
+        assertTrue(stage.contains("stagingDoc.name"))
+        val unique = bodyOf(fileSaverStripped(), "fun uniqueMediaStoreName(")
+        assertTrue(unique.contains("getOrElse"))
+    }
+
+    @Test
+    fun `hasil ESP dan MediaStore DATA membaca balik nama aktual provider`() {
+        // Issue #2443.
+        val esp = bodyOf(fileSaverStripped(), "fun writeViaExternalStorageProvider(")
+        assertTrue(esp.contains("fromSingleUri"))
+        val data = bodyOf(fileSaverStripped(), "fun writeViaMediaStoreData(")
+        assertTrue(data.contains("DISPLAY_NAME"))
+        assertTrue(data.contains("actualData"))
+    }
+
+    @Test
     fun `seluruh FileSaver tak lagi membuka staging dot-part dengan outputStream polos`() {
         assertEquals(
             "tak boleh ada sisa staging.outputStream() di FileSaver",

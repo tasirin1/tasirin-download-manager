@@ -2797,30 +2797,43 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.storage_pick_after_save, Toast.LENGTH_LONG).show()
             return
         }
-        // Simpan hibah pohon SAF-nya SEGERA (issue #2424), sebelum
-        // penilaian admission: folder tersimpan sebagai path mentah,
-        // tetapi tulis File mentah ke volume removable ditolak
-        // platform sejak Android 4.4 — hibah persisten inilah yang
-        // membuat upload/publish ke SSD eksternal bisa jalan lewat
-        // DocumentFile (pola MiXplorer tanpa root). Diambil juga
-        // bila path-nya kelak ditolak jadi Extra folder (mis. akar
-        // volume): hibahnya tetap menaungi folder tujuan yang sudah
-        // tersimpan sebelumnya.
-        runCatching {
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-        }.onFailure {
-            android.util.Log.w(
-                "Settings",
-                "takePersistableUriPermission failed for $uri: ${it.message}"
-            )
-        }
         val treeId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
         val path = treeId?.let { VolumePaths.treeDocumentIdToPath(it) }
         val fullAccess = hasFullStorageAccess()
+        // Hibah pohon SAF diambil SESUDAH pra-saring admission
+        // (issue #2434): dulu diambil sebelum penilaian apa pun,
+        // sehingga folder yang ditolak (akar volume, Android/)
+        // tetap meninggalkan hibah tulis persisten yang tak pernah
+        // dilepas dan bisa menghidupkan jalur tulis folder manual.
+        // Pengecualian: hibah yang menaungi folder Extra/teks yang
+        // SUDAH tersimpan tetap diambil walau path pilihannya
+        // sendiri ditolak (mis. akar volume) -- hibah itulah yang
+        // membuat upload/publish ke SSD bisa jalan (issue #2424).
+        val lexicalPath = path?.let { VolumePaths.normalizeLexically(it) }
+        val coversConfigured = lexicalPath != null && (
+            StoragePrefs.getExtraFolders(this) +
+                listOfNotNull(StoragePrefs.getTextFolder(this))
+            ).any { configured ->
+                val c = configured.trim().trimEnd('/')
+                c == lexicalPath || c.startsWith("$lexicalPath/")
+            }
+        if (coversConfigured ||
+            (lexicalPath != null &&
+                ServerSecurity.isUserFolderPathAllowed(lexicalPath, fullAccess))
+        ) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }.onFailure {
+                android.util.Log.w(
+                    "Settings",
+                    "takePersistableUriPermission failed for $uri: ${it.message}"
+                )
+            }
+        }
         // Issue #1905: pra-saring leksikal — segmen ".." pada tree ID
         // bisa menipu cek tekstual isUserFolderPathAllowed (segmen
         // pertama tampak sah padahal kanoniknya keluar dari akar
@@ -2899,6 +2912,18 @@ class SettingsActivity : AppCompatActivity() {
             // finishing melempar BadTokenException.
             if (isFinishing || isDestroyed) return@launch
             if (!resolved.admitted) {
+                // Admission final menolak (issue #2434): hibah yang
+                // sempat diambil sesudah pra-saring dilepas lagi
+                // kecuali ia menaungi folder tersimpan.
+                if (!coversConfigured) {
+                    runCatching {
+                        contentResolver.releasePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                    }
+                }
                 showPickerRejectionToast(resolved.path, fullAccess)
                 return@launch
             }

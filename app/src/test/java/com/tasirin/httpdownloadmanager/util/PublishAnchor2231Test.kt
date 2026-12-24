@@ -243,6 +243,40 @@ class PublishAnchor2231Test {
     }
 
     @Test
+    fun `rute runtime dan media_rw menulis ulang parentCanon bersama filePath`() {
+        // Issue #2425: dulu hanya filePath yang ditulis ulang ke
+        // /storage sedangkan parentCanon tetap path view, sehingga
+        // checksum/organize/delete selalu menilai induk berubah.
+        for (anchor in listOf("fun writeViaRuntimePath(", "fun writeViaMediaRwPath(")) {
+            val body = bodyOf(fileSaverStripped(), anchor)
+            assertTrue(
+                "$anchor harus menulis ulang locator lewat withSecondaryFilePath",
+                body.contains("result.withSecondaryFilePath(folderPath)")
+            )
+            assertFalse(
+                "$anchor tak boleh menulis ulang filePath sendirian",
+                body.contains("filePath = File(folderPath")
+            )
+        }
+        val helper = bodyOf(fileSaverStripped(), "fun PublishResult.withSecondaryFilePath(")
+        assertTrue(helper.contains("parentCanon = rewrittenParentCanon("))
+    }
+
+    @Test
+    fun `rewrittenParentCanon memilih kanonikal folder tujuan`() {
+        assertEquals(
+            "/storage/ABCD/Film",
+            rewrittenParentCanon("/storage/ABCD/Film", "/storage/ABCD/Film")
+        )
+        assertEquals(
+            "/mnt/media_rw/ABCD/Film",
+            rewrittenParentCanon("/storage/ABCD/Film", "/mnt/media_rw/ABCD/Film")
+        )
+        assertEquals("/storage/ABCD/Film", rewrittenParentCanon("/storage/ABCD/Film/", null))
+        assertEquals("/storage/ABCD/Film", rewrittenParentCanon(" /storage/ABCD/Film/ ", ""))
+    }
+
+    @Test
     fun `DownloadEngine deletePublished mendelegasikan ke FileSaver`() {
         val body = bodyOf(engineStripped(), "fun deletePublished(")
         assertTrue(
