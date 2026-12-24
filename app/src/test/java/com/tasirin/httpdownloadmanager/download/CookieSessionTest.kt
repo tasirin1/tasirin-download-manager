@@ -67,6 +67,30 @@ class CookieSessionTest {
     }
 
     @Test
+    fun `persist - expAt tercatat tidak diperpanjang persist berikutnya (issue 2444)`() {
+        val now = 1_700_000_000_000L
+        // Persist pertama: kedaluwarsa = sekarang + TTL penuh.
+        val expAt = cookieExpiryAtMillis(now, maxAgeSec = 3600, knownExpAt = null)
+        assertEquals(now + 3_600_000L, expAt)
+        // Persist 50 menit kemudian memakai expAt tercatat apa adanya,
+        // bukan sekarang + 1 jam lagi.
+        assertEquals(
+            expAt,
+            cookieExpiryAtMillis(now + 50 * 60_000L, maxAgeSec = 3600, knownExpAt = expAt)
+        )
+        // Menit ke-70 expAt sudah lewat: muat membuang cookie itu.
+        assertTrue(expAt <= now + 70 * 60_000L)
+    }
+
+    @Test
+    fun `persist - maxAge raksasa tidak overflow dan sesi menghasilkan nol (issue 2444)`() {
+        val now = 1_700_000_000_000L
+        assertTrue(cookieExpiryAtMillis(now, maxAgeSec = 1_000_000_000_000_000L, knownExpAt = null) > now)
+        assertEquals(0L, cookieExpiryAtMillis(now, maxAgeSec = 0, knownExpAt = null))
+        assertEquals(0L, cookieExpiryAtMillis(now, maxAgeSec = -1, knownExpAt = 0L))
+    }
+
+    @Test
     fun `muat - entri tanpa asal dibuang walau domain bukan akhiran publik (issue 2026)`() {
         // Racun pra-1956 ber-Domain registrable tak bisa dibedakan dari
         // cookie sah tanpa asal — gagal-tertutup.

@@ -119,6 +119,16 @@ class DownloadEngine(appContext: Context) {
     // gagal-tertutup lewat restoredCookieHostOnly.
     private val cookieHostOnly = ConcurrentHashMap<String, Boolean>()
 
+    // Waktu kedaluwarsa absolut cookie (issue #2444): HttpCookie.maxAge
+    // adalah durasi asal dari Set-Cookie, bukan sisa umur, dan waktu
+    // buatnya tak bisa dibaca — persist yang menulis expAt = sekarang +
+    // maxAge penuh memperpanjang umur cookie tiap unduhan selesai,
+    // sehingga cookie tak pernah mati lintas restart. Kedaluwarsa
+    // absolut dicatat sekali saat cookie dipasang (recordCookieOrigins)
+    // atau dimuat dari blob, lalu persist menulis nilai yang sama persis.
+    // Kunci sama dengan cookieOrigins (nama+domain).
+    private val cookieExpiresAt = ConcurrentHashMap<String, Long>()
+
     // Kebijakan ber-scope (issue #1956), BUKAN CookiePolicy.ACCEPT_ALL:
     // put() bawaan java.net.CookieManager tidak memeriksa Domain sama
     // sekali sebelum shouldAccept, jadi ACCEPT_ALL membiarkan server mana
@@ -6221,6 +6231,12 @@ class DownloadEngine(appContext: Context) {
             val key = cookieOriginKey(cookie.name, cookie.domain.orEmpty())
             cookieOrigins[key] = origin
             cookieHostOnly[key] = key in hostOnlyKeys
+            // Kedaluwarsa absolut dicatat saat pasang (issue #2444):
+            // pemasangan ulang memang memulai TTL baru dari server,
+            // jadi nilai lama ditimpa; cookie sesi/penghapus
+            // (maxAge <= 0) membuang catatan lama berkunci sama.
+            val expAt = cookieExpiryAtMillis(System.currentTimeMillis(), cookie.maxAge, null)
+            if (expAt > 0) cookieExpiresAt[key] = expAt else cookieExpiresAt.remove(key)
             if (scheme != null) {
                 cookieSetHttps[key] = scheme.equals("https", ignoreCase = true)
             }
@@ -6315,7 +6331,16 @@ class DownloadEngine(appContext: Context) {
                 // TTL-nya sendiri. Cookie sesi tetap hidup di memori
                 // (CookieStore) selama proses berjalan.
                 if (!shouldPersistCookie(c.maxAge)) return@forEach
-                val ttlSec = c.maxAge
+                // expAt absolut yang tercatat saat pasang/muat (issue
+                // #2444), BUKAN sekarang + maxAge penuh: yang terakhir
+                // memperpanjang umur cookie tiap persist. Cookie yang
+                // masuk store tanpa catatan (jalur asing) dicatat sekali
+                // di sini agar persist berikutnya tak memperpanjangnya.
+                val expKey = cookieOriginKey(c.name, c.domain.orEmpty())
+                val expAt = cookieExpiresAt[expKey]
+                    ?: cookieExpiryAtMillis(now, c.maxAge, null).also {
+                        if (it > 0) cookieExpiresAt.putIfAbsent(expKey, it)
+                    }
                 // Asal pemasang (issue #2026): ditulis bila dikenal —
                 // tanpanya entri ini tak bisa divonis scope-nya saat
                 // muat dan akan dibuang di sana. Kunci hidup ikut
@@ -6329,7 +6354,7 @@ class DownloadEngine(appContext: Context) {
                     put("domain", c.domain.orEmpty())
                     put("path", c.path.orEmpty())
                     put("maxAge", c.maxAge)
-                    put("expAt", now + ttlSec * 1000L)
+                    put("expAt", expAt)
                     if (origin != null) put("origin", origin)
                     // Flag skema pasang (issue #2082): tanpa ini gerbang
                     // turun-skema #1924 mati sesudah restart — peta
@@ -6354,6 +6379,7 @@ class DownloadEngine(appContext: Context) {
             // cookieSetHttps ikut dipangkas (issue #2281): dulu
             // tak pernah di-retainAll sehingga tumbuh tak terbatas.
             cookieSetHttps.keys.retainAll(liveKeys)
+            cookieExpiresAt.keys.retainAll(liveKeys)
             // Cookie (termasuk cookie sesi) dienkripsi seperti kredensial
             // item — bukan plaintext di SharedPreferences (issue #204).
             // Blob yang ditulis dicatat kelemahannya (issue #1873):
@@ -6425,6 +6451,12 @@ class DownloadEngine(appContext: Context) {
                     }
                     if (cookie.hasExpired()) return@runCatching
                     cookieManager.cookieStore.add(null, cookie)
+                    // Kedaluwarsa absolut ikut dicatat (issue #2444):
+                    // persist berikutnya menulis expAt yang sama, bukan
+                    // sekarang + sisa TTL yang dibulatkan ke atas.
+                    cookieExpiresAt[cookieOriginKey(cookie.name, domain)] =
+                        if (expAt > 0) expAt
+                        else cookieExpiryAtMillis(now, cookie.maxAge, null)
                     // Asal ikut dicatat kembali (issue #2026): tanpa ini
                     // persist berikutnya menulis entri tanpa origin dan
                     // muat berikutnya membuang cookie sah ini.
@@ -6990,6 +7022,21 @@ internal fun isFileShortOfTotal(actualLength: Long, total: Long): Boolean =
  *  dengan TTL fallback 7 hari memperpanjang umur sesi yang direbut
  *  sampai seminggu. Murni agar bisa di-unit-test. */
 internal fun shouldPersistCookie(maxAge: Long): Boolean = maxAge > 0
+
+/** Waktu kedaluwarsa absolut cookie dalam milidetik (issue #2444):
+ *  [knownExpAt] yang sudah tercatat saat cookie dipasang/dimuat selalu
+ *  menang — persist berikutnya tak boleh memperpanjang umur cookie
+ *  dengan menulis sekarang + maxAge penuh (maxAge adalah durasi asal
+ *  Set-Cookie, bukan sisa umur). Tanpa catatan, kedaluwarsa dihitung
+ *  dari [now] + [maxAgeSec] detik dengan clamp anti-overflow untuk
+ *  maxAge raksasa; maxAge <= 0 (cookie sesi/penghapus) menghasilkan 0.
+ *  Murni agar bisa di-unit-test. */
+internal fun cookieExpiryAtMillis(now: Long, maxAgeSec: Long, knownExpAt: Long?): Long {
+    if (knownExpAt != null && knownExpAt > 0) return knownExpAt
+    if (maxAgeSec <= 0) return 0L
+    val maxSec = (Long.MAX_VALUE - now) / 1000L
+    return now + minOf(maxAgeSec, maxSec) * 1000L
+}
 
 /** Flag skema cookie yang dipulihkan dari blob (issue #2082): blob
  *  baru membawa kunci "httpsSet" — pakai nilainya apa adanya; blob
