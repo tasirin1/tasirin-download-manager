@@ -115,13 +115,23 @@ object Permissions {
      *  yang tak mengenal izin itu); selama grant belum ada pending
      *  dipertahankan agar pemberian manual belakangan tetap
      *  mengaktifkan pref. Murni agar bisa di-unit-test. */
+    /** Masa berlaku niat pending full-access (issue #2442): cukup
+     *  untuk perjalanan ke halaman izin sistem dan kembali,
+     *  sesudah itu niat basi tak boleh mengaktifkan pref sendiri
+     *  berbulan-bulan kemudian. */
+    internal const val FULL_ACCESS_PENDING_TTL_MS = 30L * 60 * 1000
+
     internal fun fullAccessSyncAction(
         sdk: Int,
         pending: Boolean,
-        needsAccess: Boolean
+        needsAccess: Boolean,
+        pendingAgeMs: Long? = 0L
     ): String = when {
         !pending -> "none"
         sdk < 30 -> "clear"
+        // Pending kedaluwarsa / warisan tanpa stempel: bersihkan,
+        // jangan aktifkan pref dari niat basi (issue #2442).
+        pendingAgeMs == null || pendingAgeMs > FULL_ACCESS_PENDING_TTL_MS -> "clear"
         needsAccess -> "keep"
         else -> "activate"
     }
@@ -130,7 +140,8 @@ object Permissions {
         return when (fullAccessSyncAction(
             Build.VERSION.SDK_INT,
             StoragePrefs.isFullAccessPending(context),
-            needsAllFilesAccess(context)
+            needsAllFilesAccess(context),
+            StoragePrefs.fullAccessPendingAgeMs(context)
         )) {
             "clear" -> {
                 StoragePrefs.setFullAccessPending(context, false)

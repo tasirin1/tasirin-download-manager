@@ -91,6 +91,7 @@ object StoragePrefs {
     private const val KEY_PIN_ENFORCED = "pin_enforced"
     private const val KEY_FS_FULL_ACCESS = "fs_full_access"
     private const val KEY_FS_FULL_ACCESS_PENDING = "fs_full_access_pending"
+    private const val KEY_FS_FULL_ACCESS_PENDING_AT = "fs_full_access_pending_at"
     private const val KEY_EXTRA_FOLDERS = "extra_folders"
     private const val KEY_CONNECT_TIMEOUT_SEC = "connect_timeout_sec"
     private const val KEY_READ_TIMEOUT_SEC = "read_timeout_sec"
@@ -690,6 +691,13 @@ object StoragePrefs {
         // sebelum flush, menghidupkan nilai lama yang lebih longgar.
         prefs(context).edit(commit = true) {
             putBoolean(KEY_FS_FULL_ACCESS, enabled)
+            // Mematikan saklar membatalkan niat pending (issue
+            // #2442): pemberian izin manual belakangan tak boleh
+            // menghidupkan lagi pref yang sengaja dimatikan.
+            if (!enabled) {
+                putBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
+                remove(KEY_FS_FULL_ACCESS_PENDING_AT)
+            }
         }
     }
 
@@ -701,7 +709,23 @@ object StoragePrefs {
     fun setFullAccessPending(context: Context, pending: Boolean) {
         prefs(context).edit {
             putBoolean(KEY_FS_FULL_ACCESS_PENDING, pending)
+            // Stempel waktu niat (issue #2442) agar pending bisa
+            // kedaluwarsa; tanpa stempel pending warisan dianggap
+            // sudah kedaluwarsa oleh pembaca umur di bawah.
+            if (pending) {
+                putLong(KEY_FS_FULL_ACCESS_PENDING_AT, System.currentTimeMillis())
+            } else {
+                remove(KEY_FS_FULL_ACCESS_PENDING_AT)
+            }
         }
+    }
+
+    /** Umur pending full-access (ms), atau null bila tak ada
+     *  stempel (pending warisan versi lama). */
+    fun fullAccessPendingAgeMs(context: Context): Long? {
+        val at = prefs(context).safeLong(KEY_FS_FULL_ACCESS_PENDING_AT, 0L)
+        if (at <= 0L) return null
+        return (System.currentTimeMillis() - at).coerceAtLeast(0L)
     }
 
     /** Server remote read-only: upload, ubah file, dan hapus media ditolak. */

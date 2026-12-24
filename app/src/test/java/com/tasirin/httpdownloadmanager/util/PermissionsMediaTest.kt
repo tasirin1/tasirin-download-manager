@@ -63,6 +63,23 @@ class PermissionsMediaTest {
         assertEquals("activate", Permissions.fullAccessSyncAction(30, true, false))
         assertEquals("clear", Permissions.fullAccessSyncAction(29, true, false))
         assertEquals("none", Permissions.fullAccessSyncAction(30, false, false))
+        // Pending kedaluwarsa / warisan tanpa stempel dibersihkan,
+        // tak mengaktifkan pref dari niat basi (issue #2442).
+        assertEquals(
+            "clear",
+            Permissions.fullAccessSyncAction(
+                30, true, false, Permissions.FULL_ACCESS_PENDING_TTL_MS + 1
+            )
+        )
+        assertEquals(
+            "clear", Permissions.fullAccessSyncAction(30, true, false, null)
+        )
+        assertEquals(
+            "activate",
+            Permissions.fullAccessSyncAction(
+                30, true, false, Permissions.FULL_ACCESS_PENDING_TTL_MS
+            )
+        )
         assertTrue(Permissions.hasFullAccessForSdk(30, needsAccess = false, fsFullAccessPref = false))
         assertTrue(Permissions.hasFullAccessForSdk(33, needsAccess = false, fsFullAccessPref = false))
         assertTrue(Permissions.hasFullAccessForSdk(36, needsAccess = false, fsFullAccessPref = true))
