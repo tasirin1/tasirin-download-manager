@@ -21,4 +21,18 @@ class SpeedLimitRefreshTest {
         assertNull(refreshedGlobalThrottle(500, 0))
         assertNull(refreshedGlobalThrottle(1, 2048))
     }
+
+    @Test
+    fun `limit dimatikan di tengah jalan - tanpa tidur, bukan bagi nol (issue 2451)`() {
+        assertEquals(0L, throttleDelayMs(10_000_000, 0, 1000, limitKbps = 0, maxSleepMs = 2000))
+        assertEquals(0L, throttleDelayMs(10_000_000, 0, 1000, limitKbps = -1, maxSleepMs = 2000))
+    }
+
+    @Test
+    fun `tidur throttle - kelebihan byte ditagih, di bawah jatah nol, tercap (issue 2451)`() {
+        // 100 KiB/dtk, 1 dtk berlalu, sudah 200 KiB: tunggu 1000 ms.
+        assertEquals(1000L, throttleDelayMs(200L * 1024, 0, 1000, limitKbps = 100, maxSleepMs = 2000))
+        assertEquals(0L, throttleDelayMs(50L * 1024, 0, 1000, limitKbps = 100, maxSleepMs = 2000))
+        assertEquals(2000L, throttleDelayMs(10_000_000, 0, 0, limitKbps = 1, maxSleepMs = 2000))
+    }
 }

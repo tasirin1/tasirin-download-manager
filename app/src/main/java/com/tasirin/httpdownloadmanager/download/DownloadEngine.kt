@@ -119,6 +119,16 @@ class DownloadEngine(appContext: Context) {
     // gagal-tertutup lewat restoredCookieHostOnly.
     private val cookieHostOnly = ConcurrentHashMap<String, Boolean>()
 
+    // Waktu kedaluwarsa absolut cookie (issue #2444): HttpCookie.maxAge
+    // adalah durasi asal dari Set-Cookie, bukan sisa umur, dan waktu
+    // buatnya tak bisa dibaca — persist yang menulis expAt = sekarang +
+    // maxAge penuh memperpanjang umur cookie tiap unduhan selesai,
+    // sehingga cookie tak pernah mati lintas restart. Kedaluwarsa
+    // absolut dicatat sekali saat cookie dipasang (recordCookieOrigins)
+    // atau dimuat dari blob, lalu persist menulis nilai yang sama persis.
+    // Kunci sama dengan cookieOrigins (nama+domain).
+    private val cookieExpiresAt = ConcurrentHashMap<String, Long>()
+
     // Kebijakan ber-scope (issue #1956), BUKAN CookiePolicy.ACCEPT_ALL:
     // put() bawaan java.net.CookieManager tidak memeriksa Domain sama
     // sekali sebelum shouldAccept, jadi ACCEPT_ALL membiarkan server mana
@@ -154,6 +164,28 @@ class DownloadEngine(appContext: Context) {
             if (host.isEmpty() || isIpLiteral(host)) return
             recordCookieOrigins(host, responseHeaders, uri?.scheme)
             super.put(uri, responseHeaders)
+            // Cookie ber-atribut Secure yang dipasang lewat http polos
+            // ditolak (issue #2449, RFC 6265bis): origin tak-aman tak
+            // boleh menanam/menimpa cookie Secure — recordCookieOrigins
+            // sudah menolak mencatatnya, tetapi super.put platform tetap
+            // menyimpannya, jadi entri Secure berkunci sama dibuang dari
+            // store di sini. Cookie Secure sah lama berkunci sama ikut
+            // terbuang bila ditimpa tanaman http: gagal-tertutup, sesi
+            // login ulang lebih murah daripada fiksasi sesi.
+            if (uri?.scheme.equals("http", ignoreCase = true)) {
+                val planted = acceptedResponseCookies(host, responseHeaders)
+                    .filter { it.secure }
+                    .map { cookieOriginKey(it.name, it.domain.orEmpty()) }
+                    .toSet()
+                if (planted.isNotEmpty()) {
+                    cookieStore.cookies
+                        .filter {
+                            it.secure &&
+                                cookieOriginKey(it.name, it.domain.orEmpty()) in planted
+                        }
+                        .forEach { runCatching { cookieStore.remove(null, it) } }
+                }
+            }
         }
 
         // Kirim ter-scope (issue #2028): get() bawaan mengirim cookie
@@ -253,8 +285,11 @@ class DownloadEngine(appContext: Context) {
     // dipulihkan rollbackReplacement.
     private data class PendingReplacement(
         val predecessor: DownloadItem,
-        /** Berkas byte pendahulu asli (nama .replaced). */
-        val backup: File,
+        /** Berkas byte pendahulu asli (nama .replaced); null bila
+         *  pendahulu murni URI MediaStore tanpa berkas lokal yang bisa
+         *  digeser (issue #2448) — pendahulunya tetap diparkir dan baru
+         *  dihapus commitReplacement sesudah penerus terbukti. */
+        val backup: File?,
         /** Byte percobaan finalisasi sebelumnya yang belum terverifikasi
          *  (#249): ada hanya bila .replaced asli sudah ada saat publishItem
          *  berjalan lagi — dibuang di commit maupun rollback. */
@@ -293,6 +328,15 @@ class DownloadEngine(appContext: Context) {
      *  menghasilkan URL langsung; dipakai untuk re-extract saat URL CDN kedaluwarsa. */
     private val originalSocialUrls = ConcurrentHashMap<String, String>()
     private val activeConns = ConcurrentHashMap<String, MutableSet<HttpURLConnection>>()
+    // Serialisasi operasi berkas item selesai (issue #2456): rename
+    // dulu @Synchronized (monitor engine) sedangkan move/remove tidak
+    // terserialisasi terhadapnya — remove yang menyela rename bisa
+    // menghapus berkas/catatan di tengah rename dan meninggalkan
+    // berkas hasil rename yatim, move+rename bersamaan mencatat
+    // nama/path dari operasi yang kalah. Ketiganya kini berbagi kunci
+    // sempit ini (bukan monitor engine: salin berkas move tak perlu
+    // memblokir updateItem/progres selama penyalinan).
+    private val fileOpsLock = Any()
     private val speedTracker = SpeedTracker()
     private var saveJob: Job? = null
     private var progressSaveJob: Job? = null
@@ -779,6 +823,17 @@ class DownloadEngine(appContext: Context) {
             )
             return AddDownloadResult.Rejected(tooLong)
         }
+        // Format checksum divonis saat tambah (issue #2445): dulu
+        // checksum cacat (mis. SHA-256 terpotong 63 hex) diterima,
+        // berkas diunduh penuh lalu diterbitkan dan DIHAPUS oleh
+        // verifyChecksum — kuota/waktu terbuang untuk kesalahan yang
+        // bisa ditolak seketika. Gerbang yang sama dengan vonis akhir
+        // (isMalformedUserChecksum) agar keduanya tak pernah berbeda
+        // pendapat; kosong tetap sah (tanpa checksum).
+        if (isMalformedUserChecksum(checksum)) {
+            App.logEvent("DOWNLOAD REJECTED: invalid checksum format")
+            return AddDownloadResult.Rejected(AddRejection.INVALID_CHECKSUM)
+        }
         // SSRF loopback/metadata (issue #1862): URL awal literal-IP
         // (127.x, 0.0.0.0, 169.254.169.254, bentuk numerik, [::1])
         // selama ini lolos admission — redirectTarget hanya menjaga
@@ -1074,7 +1129,9 @@ class DownloadEngine(appContext: Context) {
         return true
     }
 
-    fun remove(id: String): Boolean {
+    fun remove(id: String): Boolean = synchronized(fileOpsLock) { removeLocked(id) }
+
+    private fun removeLocked(id: String): Boolean {
         val item = _items.value.find { it.id == id } ?: return false
         App.logEvent("DOWNLOAD DELETED: ${item.fileName}")
         retryAttempts.remove(id)
@@ -1119,7 +1176,7 @@ class DownloadEngine(appContext: Context) {
             when {
                 parked != null -> {
                     deleteAction = {
-                        runCatching { parked.backup.delete() }
+                        parked.backup?.let { b -> runCatching { b.delete() } }
                         parked.stale?.let { st -> runCatching { st.delete() } }
                         // Penjaga nama sama (issue #1837, pola #1825):
                         // penghapusan berbasis nama dinilai ulang di
@@ -1438,85 +1495,112 @@ class DownloadEngine(appContext: Context) {
                     throw IOException("Host resolves to loopback — refusing to connect")
                 LoopbackVerdict.OK -> {}
             }
-            val conn = openConn(current, hopAddrs)
-            conn.instanceFollowRedirects = false
-            conn.requestMethod = effectiveMethod
-            conn.connectTimeout = if (effectiveMethod == "HEAD") 8_000 else connectTimeoutMs
-            conn.readTimeout = if (effectiveMethod == "HEAD") 8_000 else readTimeoutMs
-            val ua = cachedUserAgent.ifEmpty { DEFAULT_USER_AGENT }
-            conn.setRequestProperty("User-Agent", ua)
-            conn.setRequestProperty("Accept", "*/*")
-            conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
-            // Referer asal otomatis (issue #1488): port non-bawaan ikut
-            // ditulis — bentuk lama membuangnya sehingga server yang
-            // memvalidasi Referer ketat (host:port) menolak unduhan
-            // dari origin berport kustom. Referer tetap opsional: URL
-            // tak ter-parse menghasilkan null dan header dilewati.
-            originRefererOf(current)?.let { conn.setRequestProperty("Referer", it) }
-            // YouTube/Instagram CDN butuh Referer + Origin agar HTTP 403 tidak muncul.
-            // Klasifikasi berbasis host ter-parse (issue #844): substring
-            // atas URL utuh — terutama 'scontent' tanpa konteks host —
-            // mengirim Referer platform ke host asing yang path/query-nya
-            // kebetulan memuat string itu. Host scontent Instagram selalu
-            // berlabel pertama 'scontent' di fbcdn.net
-            // (scontent.fxxx.fna.fbcdn.net dst) atau di cdninstagram.com —
-            // awalan longgar 'scontent' juga meloloskan scontent.evil.com
-            // (issue #1854), jadi klasifikasi diketatkan di
-            // isInstagramCdnHost.
-            val reqHost = urlHostOf(current)
-            if (reqHost == "googlevideo.com" || reqHost.endsWith(".googlevideo.com") ||
-                reqHost == "youtube.com" || reqHost.endsWith(".youtube.com")
-            ) {
-                conn.setRequestProperty("Referer", "https://www.youtube.com/")
-                conn.setRequestProperty("Origin", "https://www.youtube.com")
-            } else if (isInstagramCdnHost(reqHost)) {
-                conn.setRequestProperty("Referer", "https://www.instagram.com/")
-                conn.setRequestProperty("Origin", "https://www.instagram.com")
-            } else if (reqHost == "phncdn.com" || reqHost.endsWith(".phncdn.com") ||
-                reqHost == "pornhub.com" || reqHost.endsWith(".pornhub.com")
-            ) {
-                conn.setRequestProperty("Referer", "https://www.pornhub.com/")
-                conn.setRequestProperty("Origin", "https://www.pornhub.com")
-            }
-            if (current == authAnchorUrl || isSameOrigin(authAnchorUrl, current)) {
-                // Kredensial Basic Auth tak boleh lewat plaintext (issue
-                // #1604): Base64 = plaintext yang tinggal di-decode —
-                // pengamat Wi-Fi publik/ISP/proxy bisa membacanya di tiap
-                // request, retry, probe, dan mirror. Hanya HTTPS atau
-                // loopback (trafik tak pernah keluar perangkat) yang boleh
-                // membawa Authorization. HTTP lain gagal cepat dengan pesan
-                // jelas — sebelum kredensial terkirim — bukan 401 yang
-                // membingungkan sesudahnya.
-                if (username.isNotEmpty() && !isBasicAuthAllowed(current)) {
-                    throw IOException(
-                        "Basic auth requires HTTPS — refusing credentials over plain http"
-                    )
+            // Satu percobaan hop ke SATU alamat ter-pin (issue #2446):
+            // alamat pertama hasil resolve bisa tak terjangkau (AAAA
+            // IPv6 di jaringan tanpa rute v6, satu edge CDN mati)
+            // sedangkan alamat berikutnya sehat — dulu koneksi langsung
+            // gagal dan retry mengulang urutan yang sama. Kini kegagalan
+            // KONEK (TCP belum terbentuk, request dipastikan belum
+            // terkirim — aman juga untuk POST) jatuh ke alamat ter-vonnis
+            // berikutnya dari resolve yang sama, tanpa resolve ulang.
+            fun attemptHop(addr: List<java.net.InetAddress>?): Pair<HttpURLConnection, Int> {
+                val conn = openConn(current, addr)
+                conn.instanceFollowRedirects = false
+                conn.requestMethod = effectiveMethod
+                conn.connectTimeout = if (effectiveMethod == "HEAD") 8_000 else connectTimeoutMs
+                conn.readTimeout = if (effectiveMethod == "HEAD") 8_000 else readTimeoutMs
+                val ua = cachedUserAgent.ifEmpty { DEFAULT_USER_AGENT }
+                conn.setRequestProperty("User-Agent", ua)
+                conn.setRequestProperty("Accept", "*/*")
+                conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
+                // Referer asal otomatis (issue #1488): port non-bawaan ikut
+                // ditulis — bentuk lama membuangnya sehingga server yang
+                // memvalidasi Referer ketat (host:port) menolak unduhan
+                // dari origin berport kustom. Referer tetap opsional: URL
+                // tak ter-parse menghasilkan null dan header dilewati.
+                originRefererOf(current)?.let { conn.setRequestProperty("Referer", it) }
+                // YouTube/Instagram CDN butuh Referer + Origin agar HTTP 403 tidak muncul.
+                // Klasifikasi berbasis host ter-parse (issue #844): substring
+                // atas URL utuh — terutama 'scontent' tanpa konteks host —
+                // mengirim Referer platform ke host asing yang path/query-nya
+                // kebetulan memuat string itu. Host scontent Instagram selalu
+                // berlabel pertama 'scontent' di fbcdn.net
+                // (scontent.fxxx.fna.fbcdn.net dst) atau di cdninstagram.com —
+                // awalan longgar 'scontent' juga meloloskan scontent.evil.com
+                // (issue #1854), jadi klasifikasi diketatkan di
+                // isInstagramCdnHost.
+                val reqHost = urlHostOf(current)
+                if (reqHost == "googlevideo.com" || reqHost.endsWith(".googlevideo.com") ||
+                    reqHost == "youtube.com" || reqHost.endsWith(".youtube.com")
+                ) {
+                    conn.setRequestProperty("Referer", "https://www.youtube.com/")
+                    conn.setRequestProperty("Origin", "https://www.youtube.com")
+                } else if (isInstagramCdnHost(reqHost)) {
+                    conn.setRequestProperty("Referer", "https://www.instagram.com/")
+                    conn.setRequestProperty("Origin", "https://www.instagram.com")
+                } else if (reqHost == "phncdn.com" || reqHost.endsWith(".phncdn.com") ||
+                    reqHost == "pornhub.com" || reqHost.endsWith(".pornhub.com")
+                ) {
+                    conn.setRequestProperty("Referer", "https://www.pornhub.com/")
+                    conn.setRequestProperty("Origin", "https://www.pornhub.com")
                 }
-                applyAuthHeaders(conn, username, password, headers, isBasicAuthAllowed(current), current)
+                if (current == authAnchorUrl || isSameOrigin(authAnchorUrl, current)) {
+                    // Kredensial Basic Auth tak boleh lewat plaintext (issue
+                    // #1604): Base64 = plaintext yang tinggal di-decode —
+                    // pengamat Wi-Fi publik/ISP/proxy bisa membacanya di tiap
+                    // request, retry, probe, dan mirror. Hanya HTTPS atau
+                    // loopback (trafik tak pernah keluar perangkat) yang boleh
+                    // membawa Authorization. HTTP lain gagal cepat dengan pesan
+                    // jelas — sebelum kredensial terkirim — bukan 401 yang
+                    // membingungkan sesudahnya.
+                    if (username.isNotEmpty() && !isBasicAuthAllowed(current)) {
+                        conn.disconnect()
+                        throw IOException(
+                            "Basic auth requires HTTPS — refusing credentials over plain http"
+                        )
+                    }
+                    applyAuthHeaders(conn, username, password, headers, isBasicAuthAllowed(current), current)
+                }
+                // Header Range resume wajib di-set SEBELUM connect/responseCode:
+                // setRequestProperty setelah konek melempar IllegalStateException
+                // di HttpURLConnection (Android maupun JDK).
+                if (presetRange != null && presetRange > 0) {
+                    conn.setRequestProperty("Range", "bytes=$presetRange-")
+                }
+                // Koneksi hop ini belum lolos ke pemanggil: kegagalan
+                // configure (tulis body POST) atau baca kode respons di
+                // tengah hop wajib melepaskannya, kalau tidak soket
+                // terhubungnya bocor menunggu timeout/GC (issue #1112).
+                val code = try {
+                    configure(conn, current, effectiveMethod)
+                    conn.responseCode
+                } catch (e: Exception) {
+                    conn.disconnect()
+                    throw e
+                }
+                // Panen Set-Cookie hop ini di bawah hostname asal (issue
+                // #2028): handler global hanya melihat URI literal pin,
+                // jadi tanpa panen eksplisit di sini cookie sesi tak pernah
+                // tercatat ber-scope hostname. Best-effort — gagal panen
+                // tak boleh menggagalkan hop yang sudah tersambung.
+                runCatching { storeResponseCookies(current, conn.headerFields) }
+                return conn to code
             }
-            // Header Range resume wajib di-set SEBELUM connect/responseCode:
-            // setRequestProperty setelah konek melempar IllegalStateException
-            // di HttpURLConnection (Android maupun JDK).
-            if (presetRange != null && presetRange > 0) {
-                conn.setRequestProperty("Range", "bytes=$presetRange-")
+            val attemptAddrs: List<List<java.net.InetAddress>?> =
+                if (hopAddrs.isNullOrEmpty()) listOf(hopAddrs)
+                else pinnedAddressAttempts(hopAddrs).map { listOf(it) }
+            var hopResult: Pair<HttpURLConnection, Int>? = null
+            for ((addrIndex, addr) in attemptAddrs.withIndex()) {
+                try {
+                    hopResult = attemptHop(addr)
+                    break
+                } catch (e: Exception) {
+                    if (addrIndex == attemptAddrs.lastIndex ||
+                        !isPinnedConnectFailure(e)
+                    ) throw e
+                }
             }
-            // Koneksi hop ini belum lolos ke pemanggil: kegagalan
-            // configure (tulis body POST) atau baca kode respons di
-            // tengah hop wajib melepaskannya, kalau tidak soket
-            // terhubungnya bocor menunggu timeout/GC (issue #1112).
-            val code = try {
-                configure(conn, current, effectiveMethod)
-                conn.responseCode
-            } catch (e: Exception) {
-                conn.disconnect()
-                throw e
-            }
-            // Panen Set-Cookie hop ini di bawah hostname asal (issue
-            // #2028): handler global hanya melihat URI literal pin,
-            // jadi tanpa panen eksplisit di sini cookie sesi tak pernah
-            // tercatat ber-scope hostname. Best-effort — gagal panen
-            // tak boleh menggagalkan hop yang sudah tersambung.
-            runCatching { storeResponseCookies(current, conn.headerFields) }
+            val (conn, code) = checkNotNull(hopResult)
             // Hanya redirect asli yang diikuti: 304 (Not Modified) serta
             // 305/306 (proxy/unused) bukan redirect dan tidak punya Location.
             if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) return conn
@@ -1974,8 +2058,10 @@ class DownloadEngine(appContext: Context) {
         return current
     }
 
-    @Synchronized
-    fun rename(id: String, newName: String): Boolean {
+    fun rename(id: String, newName: String): Boolean =
+        synchronized(fileOpsLock) { renameLocked(id, newName) }
+
+    private fun renameLocked(id: String, newName: String): Boolean {
         val item = _items.value.find { it.id == id } ?: return false
         if (item.state != DownloadState.COMPLETED) return false
         // Unikkan terhadap item lain agar file hasil rename tidak menimpa
@@ -2204,12 +2290,13 @@ class DownloadEngine(appContext: Context) {
             // tick yang dibatalkan tetap menghabiskan semua item.
             coroutineContext.ensureActive()
             runCatching {
-                // Jangan tumpuk bila versi baru sudah sedang diunduh/diantre.
-                val alreadyActive = _items.value.any {
-                    it.id != item.id && it.fileName == item.fileName &&
-                        (it.state == DownloadState.PENDING || it.state == DownloadState.DOWNLOADING)
+                // Jangan tumpuk bila versi baru sudah sedang
+                // diunduh/diantre/ter-pause (issue #2452: penerus
+                // ter-pause yang tak dihitung membuat tick ini
+                // mem-probe + ditolak DUPLICATE selamanya).
+                if (hasActiveMonitorSuccessor(_items.value, item)) {
+                    return@runCatching
                 }
-                if (alreadyActive) return@runCatching
                 val probe = probeUrl(item.url, item.username, item.password, item.headers) ?: return@runCatching
                 val sizeChanged = item.totalBytes > 0 && probe.sizeBytes > 0 &&
                     probe.sizeBytes != item.totalBytes
@@ -2365,7 +2452,10 @@ class DownloadEngine(appContext: Context) {
      *  tetapi bila penanda `sourceLeft`/`sidecarFailed` menyala,
      *  hasilnya `MOVED_SOURCE_LEFT`/`MOVED_SIDECAR_FAILED` dan penanda
      *  itu dicatat di item, bukan dilaporkan sebagai sukses penuh. */
-    fun move(id: String, destTreeUri: Uri): MoveOutcome {
+    fun move(id: String, destTreeUri: Uri): MoveOutcome =
+        synchronized(fileOpsLock) { moveLocked(id, destTreeUri) }
+
+    private fun moveLocked(id: String, destTreeUri: Uri): MoveOutcome {
         val item = _items.value.find { it.id == id } ?: return MoveOutcome.FAILED
         if (item.state != DownloadState.COMPLETED) return MoveOutcome.FAILED
         val moved = fileSaver.move(item, destTreeUri) ?: return MoveOutcome.FAILED
@@ -2507,7 +2597,10 @@ class DownloadEngine(appContext: Context) {
         // memulihkan cadangan sendiri. Bila geser cadangan GAGAL, publish
         // DIBATALKAN (issue #1615) — jangan hapus pendahulu tanpa
         // cadangan. Pendahulu murni URI MediaStore (tanpa path) tidak
-        // bisa digeser, jadi tetap dihapus di muka.
+        // bisa digeser, jadi diparkir tanpa cadangan dan baru dihapus
+        // commitReplacement sesudah penerus terbit + lolos checksum
+        // (issue #2448) — menghapusnya di muka menghilangkan versi lama
+        // bila publish/checksum penerus kemudian gagal.
         val predecessor = item.replacesItemId.takeIf { it.isNotEmpty() }
             ?.let { pid -> _items.value.find { it.id == pid } }
         var backup: File? = null
@@ -2585,16 +2678,21 @@ class DownloadEngine(appContext: Context) {
                         PendingReplacement(predecessor, b, stale)
                 }
             } else {
-                // Pendahulu tanpa berkas lokal (murni URI MediaStore):
-                // tak ada yang bisa digeser ke cadangan, jadi tetap
-                // dihapus di muka (perilaku lama yang disengaja).
-                deletePublished(
-                    FileSaver.PublishResult(
-                        contentUri = predecessor.contentUri,
-                        filePath = predecessor.filePath,
-                        fileName = predecessor.fileName
-                    )
-                )
+                // Pendahulu tanpa berkas lokal (murni URI MediaStore,
+                // atau path-nya sudah hilang): tak ada yang bisa digeser
+                // ke cadangan, tetapi menghapusnya di muka (perilaku
+                // lama) menghilangkan satu-satunya versi bagus bila
+                // publish penerus gagal atau checksumnya tak cocok
+                // (issue #2448). Parkir tanpa cadangan seperti jalur
+                // berkas-biasa: publish menerbitkan penerus dengan nama
+                // unik bila bentrok, commitReplacement menghapus baris
+                // MediaStore pendahulu + memensiunkan entrinya sesudah
+                // verifikasi lolos, dan rollback cukup melepas parkiran
+                // karena pendahulu tak pernah disentuh.
+                synchronized(pendingReplacements) {
+                    pendingReplacements[item.id] =
+                        PendingReplacement(predecessor, null, null)
+                }
             }
         }
         val result = try {
@@ -2631,21 +2729,14 @@ class DownloadEngine(appContext: Context) {
             }
             throw e
         }
-        if (predecessor != null && backup == null) {
-            // Pendahulu tanpa cadangan (murni MediaStore atau geser
-            // gagal) sudah dihapus di muka; entrinya dipensiunkan di
-            // sini. Awalnya jalur tanpa checksum memensiunkan versi lama
-            // langsung juga untuk jalur bercadangan — tetapi pensiun di
-            // sini mendahului penjaga keberadaan #881 sehingga menghapus
-            // penerus di jendela publish tetap menghilangkan kedua versi
-            // (issue #890). Jalur bercadangan tidak diutak-atik: entri +
-            // cadangan tetap terparkir (dipasang sebelum publish, issue
-            // #1408) sampai pemanggil mencapai commit/rollbackReplacement;
-            // kelima situs finalisasi selalu mencapai salah satunya, dan
-            // rekonsiliasi start proses menangani parkiran yang ditinggal
-            // mati di antaranya.
-            updateTransformed { daftar -> daftar.filterNot { it.id == predecessor.id } }
-        }
+        // Pendahulu (bercadangan maupun murni MediaStore, issue #2448)
+        // TIDAK dipensiunkan di sini: pensiun sebelum penjaga
+        // keberadaan #881 membuat menghapus penerus di jendela publish
+        // menghilangkan kedua versi (issue #890). Entri + parkiran
+        // tetap terpasang (sebelum publish, issue #1408) sampai
+        // pemanggil mencapai commit/rollbackReplacement; corong
+        // publishCommitOrganize selalu mencapai salah satunya, dan
+        // handleFailure menjadi jaring pengaman rollback-nya.
         // Buang snapshot galeri server (issue #558): publishItem
         // adalah corong terbit semua jalur unduhan, dan galleryCache
         // server tak tersentuh notifikasi FileSaver/MediaLibrary.
@@ -2787,7 +2878,7 @@ class DownloadEngine(appContext: Context) {
         synchronized(pendingReplacements) {
             val pending = pendingReplacements.remove(successorId) ?: return
             val predecessor = pending.predecessor
-            runCatching { pending.backup.delete() }
+            pending.backup?.let { b -> runCatching { b.delete() } }
             pending.stale?.let { s -> runCatching { s.delete() } }
             // Baris MediaStore pendahulu menunjuk path lama yang kini ditempati
             // penerus; hapus HANYA baris URI-nya (filePath dikosongkan agar
@@ -2835,6 +2926,11 @@ class DownloadEngine(appContext: Context) {
         // pendahulu yang baru dipulihkan memang niat pengguna).
         synchronized(pendingReplacements) {
             val pending = pendingReplacements.remove(successorId) ?: return
+            // Tanpa cadangan (pendahulu murni MediaStore, issue #2448):
+            // pendahulu tak pernah disentuh selama publish/verifikasi,
+            // jadi rollback selesai dengan melepas parkiran — baris
+            // MediaStore + entri versi lama tetap utuh.
+            val backupFile = pending.backup ?: return
             val target = pending.predecessor.filePath
                 ?.takeIf { it.isNotEmpty() }?.let { File(it) } ?: return
             // Target yang masih ada di titik ini memuat byte penerus yang
@@ -2867,7 +2963,7 @@ class DownloadEngine(appContext: Context) {
                 if (!restoreOk) {
                     App.logEvent(
                         "REPLACE ROLLBACK: skip delete ${target.name} — target " +
-                            "looks like a newer file, keeping backup ${pending.backup.name}"
+                            "looks like a newer file, keeping backup ${backupFile.name}"
                     )
                 } else {
                     runCatching { target.delete() }
@@ -2878,7 +2974,7 @@ class DownloadEngine(appContext: Context) {
                 // cadangan yang ditukar symlink tak boleh pindah sebagai
                 // tautan ke path pendahulu; gagal-tertutup, cadangan
                 // tetap ada untuk rekonsiliasi start berikutnya (#237).
-                runCatching { fileSaver.renameRegularFile(pending.backup, target) }
+                runCatching { fileSaver.renameRegularFile(backupFile, target) }
                     .getOrDefault(false)
             } else {
                 false
@@ -2887,7 +2983,7 @@ class DownloadEngine(appContext: Context) {
             // atau cadangan memang sudah hilang; bila cadangan masih ada
             // (pemulihan gagal), keduanya dipertahankan agar rekonsiliasi
             // start berikutnya (#237) masih bisa memulihkan versi lama.
-            if (restored || !pending.backup.exists()) {
+            if (restored || !backupFile.exists()) {
                 pending.stale?.let { s -> runCatching { s.delete() } }
             }
         }
@@ -3023,7 +3119,14 @@ class DownloadEngine(appContext: Context) {
             }
             flushSave()
             cleanAdaptiveTempsIfDisposable(finished)
-            hidupkanLagiMonitorPendahulu(item)
+            // Monitor pendahulu hanya hidup lagi bila penerus benar-
+            // benar FAILED terminal (issue #2453): pause/cancel yang
+            // memenangkan balapan membuat item tetap PAUSED/CANCELLED
+            // dan penerusnya masih ada — menghidupkan monitor di sini
+            // memicu siklus probe duplikat.
+            if (shouldRevivePredecessorMonitor(finished?.state)) {
+                hidupkanLagiMonitorPendahulu(item)
+            }
             // Item terhapus di tengah pemrosesan gagal -> jangan kirim
             // notifikasi untuk unduhan yang sudah tidak ada (issue #392).
             // finished.state wajib FAILED (issue #1769): item yang
@@ -3184,8 +3287,11 @@ class DownloadEngine(appContext: Context) {
             // #512 dulu hanya terpasang di dua cabang terminal lain —
             // penerus yang gagal di sini (mis. resume ditolak 416 oleh
             // server yang isinya berubah) membunuh monitor diam-diam
-            // dengan cara yang sama.
-            hidupkanLagiMonitorPendahulu(item)
+            // dengan cara yang sama. Penjaga FAILED terminal yang sama
+            // seperti cabang lain (issue #2453).
+            if (shouldRevivePredecessorMonitor(finishedRange?.state)) {
+                hidupkanLagiMonitorPendahulu(item)
+            }
             if (finishedRange != null && finishedRange.state == DownloadState.FAILED) {
                 NotificationHelper.notifyItemFinished(context, finishedRange)
             }
@@ -3261,7 +3367,14 @@ class DownloadEngine(appContext: Context) {
                 }
                 flushSave()
                 cleanAdaptiveTempsIfDisposable(finishedNoProgress)
-                hidupkanLagiMonitorPendahulu(item)
+                // Monitor pendahulu hanya hidup lagi bila penerus benar-
+                // benar FAILED terminal (issue #2453): pause/cancel yang
+                // memenangkan balapan membuat item tetap PAUSED/CANCELLED
+                // dan penerusnya masih ada — menghidupkan monitor di sini
+                // memicu siklus probe duplikat.
+                if (shouldRevivePredecessorMonitor(finishedNoProgress?.state)) {
+                    hidupkanLagiMonitorPendahulu(item)
+                }
                 if (finishedNoProgress != null && finishedNoProgress.state == DownloadState.FAILED) {
                     NotificationHelper.notifyItemFinished(context, finishedNoProgress)
                 }
@@ -3315,7 +3428,14 @@ class DownloadEngine(appContext: Context) {
             }
             flushSave()
             cleanAdaptiveTempsIfDisposable(finishedElse)
-            hidupkanLagiMonitorPendahulu(item)
+            // Monitor pendahulu hanya hidup lagi bila penerus benar-
+            // benar FAILED terminal (issue #2453): pause/cancel yang
+            // memenangkan balapan membuat item tetap PAUSED/CANCELLED
+            // dan penerusnya masih ada — menghidupkan monitor di sini
+            // memicu siklus probe duplikat.
+            if (shouldRevivePredecessorMonitor(finishedElse?.state)) {
+                hidupkanLagiMonitorPendahulu(item)
+            }
             if (finishedElse != null && finishedElse.state == DownloadState.FAILED) {
                 NotificationHelper.notifyItemFinished(context, finishedElse)
             }
@@ -4496,6 +4616,16 @@ class DownloadEngine(appContext: Context) {
         saver: FileSaver,
         throttle: SpeedThrottle
     ) {
+        // Koneksi dilacak SEBELUM apa pun (issue #2450): koneksi sudah
+        // terhubung + header respons terbaca di openAuthenticatedConnection
+        // tetapi belum terdaftar di activeConns, jadi pause/cancel yang
+        // mendarat di jendela ini tak menemukannya di disconnectActive dan
+        // ensureActive lama melempar sebelum try/finally pen-disconnect —
+        // soket + badan belum terbaca bocor sampai timeout/GC.
+        // trackOpenedConnection (pola jalur adaptif) men-disconnect saat
+        // job sudah batal, dan prepareResumeOffset tak lagi berjalan
+        // sesudah pause memangkas/menghapus partial.
+        trackOpenedConnection(item.id, conn)
         var fileName = item.fileName
         var partialFile = saver.partialFile(item, fileName)
         val health = DownloadHealthWatchdog {
@@ -4508,9 +4638,16 @@ class DownloadEngine(appContext: Context) {
         // Resume anti-korup: selaraskan file parsial dengan catatan bytes
         // (pangkas bila file lebih maju, buang bila data hilang). Idempoten:
         // pemanggil runDownload sudah memanggilnya dulu untuk preset Range.
-        var downloaded = prepareResumeOffset(item, saver)
-        coroutineContext.ensureActive()
-        trackConnection(item.id, conn)
+        // Koneksi sudah terdaftar di atas: kegagalan menyelaraskan
+        // partial wajib melepasnya lagi, bukan meninggalkannya di
+        // activeConns tanpa pemilik (issue #2450).
+        var downloaded = try {
+            prepareResumeOffset(item, saver)
+        } catch (e: Exception) {
+            runCatching { conn.disconnect() }
+            untrackConnection(item.id, conn)
+            throw e
+        }
         // Kepemilikan soket di ujung alur (issue #1447): hanya badan yang
         // teronsumsi PENUH (loop berakhir di read == -1) yang soketnya
         // boleh kembali ke pool keep-alive — input yang ditutup di
@@ -5080,15 +5217,53 @@ class DownloadEngine(appContext: Context) {
                             "downloading again in one pass"
                     )
                 }
+                // Koneksi fallback dibuka dan dibuktikan DULU, partial
+                // dihapus belakangan (issue #2447): urutan lama menghapus
+                // seluruh progres segmen sebelum koneksi fallback terbukti
+                // bisa dibuka, jadi kegagalan fallback (DNS, 403, jaringan
+                // putus sesaat) menghilangkan semua byte yang sudah
+                // terunduh dan retry mulai dari nol. URL-nya pun URL
+                // jangkar item, bukan tangkapan probe: tangkapan itulah
+                // yang baru saja menolak Range (penyebab tersering tautan
+                // CDN kedaluwarsa), sedangkan jangkar me-redirect ke
+                // tautan segar. Respons galat bukan eksepsi di
+                // openAuthenticatedConnection, jadi vonisnya eksplisit di
+                // sini — pesan "HTTP <kode>" yang sama seperti runSingle
+                // agar klasifikasi retry/mirror handleFailure tak berubah,
+                // tetapi partial tetap utuh untuk retry tersegmen.
+                // Wajib lewat koneksi terautentikasi: redirect manual dengan
+                // strip kredensial beda-origin + blokir SSRF (seperti jalur
+                // utama). openConn mentah mengikuti redirect otomatis sistem
+                // dan mengirim ulang Authorization/Cookie ke host asing.
+                // UA/Accept/Referer/YouTube-Instagram sudah dipasang di dalam.
+                val fallbackConn = openAttemptConnection(
+                    item.url,
+                    anchorUrl = item.url,
+                    method = "GET",
+                    username = item.username, password = item.password, headers = item.headers
+                )
+                val fallbackCode = fallbackConn.responseCode
+                val fallbackRangeStart = fallbackConn.getHeaderField("Content-Range")
+                    ?.substringAfter("bytes ")?.substringBefore("-")?.trim()?.toLongOrNull()
+                if (!rangeFallbackAcceptable(fallbackCode, fallbackRangeStart)) {
+                    fallbackConn.disconnect()
+                    throw IOException("HTTP $fallbackCode")
+                }
                 // Gerbang terakhir sebelum partial dihapus +
                 // fallback jalan (issue #2283): item yang dijeda/
-                // dihapus selama refresh tak boleh kehilangan
-                // partialnya dan diunduh ulang diam-diam.
-                coroutineContext.ensureActive()
+                // dihapus selama refresh/membuka koneksi tak boleh
+                // kehilangan partialnya dan diunduh ulang diam-diam.
+                try {
+                    coroutineContext.ensureActive()
+                } catch (e: CancellationException) {
+                    fallbackConn.disconnect()
+                    throw e
+                }
                 val sebelumFallback = _items.value.find { it.id == item.id }
                 if (sebelumFallback == null ||
                     sebelumFallback.state != DownloadState.DOWNLOADING
                 ) {
+                    fallbackConn.disconnect()
                     throw CancellationException(
                         "item paused/removed before Range fallback"
                     )
@@ -5103,17 +5278,6 @@ class DownloadEngine(appContext: Context) {
                     )
                 }
                 clearSegProgress(item.id)
-                // Wajib lewat koneksi terautentikasi: redirect manual dengan
-                // strip kredensial beda-origin + blokir SSRF (seperti jalur
-                // utama). openConn mentah mengikuti redirect otomatis sistem
-                // dan mengirim ulang Authorization/Cookie ke host asing.
-                // UA/Accept/Referer/YouTube-Instagram sudah dipasang di dalam.
-                val fallbackConn = openAttemptConnection(
-                    attemptConnectionUrl(item.url, item.url, capturedAttemptUrl),
-                    anchorUrl = item.url,
-                    method = "GET",
-                    username = item.username, password = item.password, headers = item.headers
-                )
                 // JANGAN set header/timeout di sini: koneksi sudah connected
                 // (setRequestProperty melempar IllegalStateException). Auth,
                 // cookie (via CookieHandler global), timeout, dan UA sudah
@@ -6216,12 +6380,18 @@ class DownloadEngine(appContext: Context) {
     ): List<HttpCookie> {
         val origin = host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
         if (origin.isEmpty()) return emptyList()
-        val accepted = acceptedResponseCookies(origin, responseHeaders)
+        val accepted = acceptedResponseCookies(origin, responseHeaders, scheme)
         val hostOnlyKeys = hostOnlyResponseCookieKeys(origin, responseHeaders)
         for (cookie in accepted) {
             val key = cookieOriginKey(cookie.name, cookie.domain.orEmpty())
             cookieOrigins[key] = origin
             cookieHostOnly[key] = key in hostOnlyKeys
+            // Kedaluwarsa absolut dicatat saat pasang (issue #2444):
+            // pemasangan ulang memang memulai TTL baru dari server,
+            // jadi nilai lama ditimpa; cookie sesi/penghapus
+            // (maxAge <= 0) membuang catatan lama berkunci sama.
+            val expAt = cookieExpiryAtMillis(System.currentTimeMillis(), cookie.maxAge, null)
+            if (expAt > 0) cookieExpiresAt[key] = expAt else cookieExpiresAt.remove(key)
             if (scheme != null) {
                 cookieSetHttps[key] = scheme.equals("https", ignoreCase = true)
             }
@@ -6316,7 +6486,16 @@ class DownloadEngine(appContext: Context) {
                 // TTL-nya sendiri. Cookie sesi tetap hidup di memori
                 // (CookieStore) selama proses berjalan.
                 if (!shouldPersistCookie(c.maxAge)) return@forEach
-                val ttlSec = c.maxAge
+                // expAt absolut yang tercatat saat pasang/muat (issue
+                // #2444), BUKAN sekarang + maxAge penuh: yang terakhir
+                // memperpanjang umur cookie tiap persist. Cookie yang
+                // masuk store tanpa catatan (jalur asing) dicatat sekali
+                // di sini agar persist berikutnya tak memperpanjangnya.
+                val expKey = cookieOriginKey(c.name, c.domain.orEmpty())
+                val expAt = cookieExpiresAt[expKey]
+                    ?: cookieExpiryAtMillis(now, c.maxAge, null).also {
+                        if (it > 0) cookieExpiresAt.putIfAbsent(expKey, it)
+                    }
                 // Asal pemasang (issue #2026): ditulis bila dikenal —
                 // tanpanya entri ini tak bisa divonis scope-nya saat
                 // muat dan akan dibuang di sana. Kunci hidup ikut
@@ -6330,7 +6509,7 @@ class DownloadEngine(appContext: Context) {
                     put("domain", c.domain.orEmpty())
                     put("path", c.path.orEmpty())
                     put("maxAge", c.maxAge)
-                    put("expAt", now + ttlSec * 1000L)
+                    put("expAt", expAt)
                     if (origin != null) put("origin", origin)
                     // Flag skema pasang (issue #2082): tanpa ini gerbang
                     // turun-skema #1924 mati sesudah restart — peta
@@ -6348,6 +6527,10 @@ class DownloadEngine(appContext: Context) {
                     // host persisnya sampai dipasang ulang dengan
                     // Domain secara eksplisit.
                     put("hostOnly", cookieHostOnly[originKey] ?: true)
+                    // Atribut Secure ikut dipersist (issue #2449): tanpa
+                    // ini flag-nya hilang sesudah restart dan gerbang
+                    // jar manual hanya bertumpu pada httpsSet.
+                    put("secure", c.secure)
                 })
             }
             cookieOrigins.keys.retainAll(liveKeys)
@@ -6355,6 +6538,7 @@ class DownloadEngine(appContext: Context) {
             // cookieSetHttps ikut dipangkas (issue #2281): dulu
             // tak pernah di-retainAll sehingga tumbuh tak terbatas.
             cookieSetHttps.keys.retainAll(liveKeys)
+            cookieExpiresAt.keys.retainAll(liveKeys)
             // Cookie (termasuk cookie sesi) dienkripsi seperti kredensial
             // item — bukan plaintext di SharedPreferences (issue #204).
             // Blob yang ditulis dicatat kelemahannya (issue #1873):
@@ -6418,6 +6602,10 @@ class DownloadEngine(appContext: Context) {
                     val cookie = HttpCookie(obj.getString("name"), obj.getString("value"))
                     cookie.domain = domain
                     cookie.path = obj.getString("path")
+                    // Atribut Secure dipulihkan (issue #2449); blob lama
+                    // tanpa kunci ini false — cookie lama tetap tertahan
+                    // dari http oleh httpsSet gagal-tertutup (#2082).
+                    cookie.secure = obj.optBoolean("secure", false)
                     if (expAt > 0) {
                         cookie.maxAge = ((expAt - now) / 1000L).coerceAtLeast(1L)
                     } else {
@@ -6426,6 +6614,12 @@ class DownloadEngine(appContext: Context) {
                     }
                     if (cookie.hasExpired()) return@runCatching
                     cookieManager.cookieStore.add(null, cookie)
+                    // Kedaluwarsa absolut ikut dicatat (issue #2444):
+                    // persist berikutnya menulis expAt yang sama, bukan
+                    // sekarang + sisa TTL yang dibulatkan ke atas.
+                    cookieExpiresAt[cookieOriginKey(cookie.name, domain)] =
+                        if (expAt > 0) expAt
+                        else cookieExpiryAtMillis(now, cookie.maxAge, null)
                     // Asal ikut dicatat kembali (issue #2026): tanpa ini
                     // persist berikutnya menulis entri tanpa origin dan
                     // muat berikutnya membuang cookie sah ini.
@@ -6571,6 +6765,21 @@ internal fun singleStreamRangeBudget(
  *  tengah jalan = link kedaluwarsa/transien, bukan server tanpa-Range.
  *  Murni agar bisa di-unit-test. */
 internal fun shouldKeepPartialOnRangeReject(keptBytes: Long): Boolean = keptBytes > 0
+
+/** Respons koneksi fallback Range-reject layak menggantikan partial
+ *  tersegmen (issue #2447)? Hanya 200, atau 206 yang badannya mulai
+ *  dari byte 0: fallback mengunduh ulang satu-alur dari nol, jadi 206
+ *  berawal bukan 0 (atau tanpa Content-Range yang bisa diverifikasi)
+ *  akan ditolak runSingle sesudah partial terhapus, dan 2xx lain
+ *  (204 tanpa badan, 201) bukan pengiriman berkas. Vonis ini
+ *  dijalankan SEBELUM partial dihapus; yang tak layak melempar
+ *  "HTTP <kode>" dengan partial utuh untuk retry tersegmen. Murni
+ *  agar bisa di-unit-test. */
+internal fun rangeFallbackAcceptable(code: Int, contentRangeStart: Long?): Boolean {
+    if (code == 200) return true
+    if (code == 206) return contentRangeStart == 0L
+    return false
+}
 
 /** Segmen sudah utuh: byte tercatat (sesudah rekonsiliasi resume) menutup
  *  seluruh rentang [start, end]. Segmen seperti ini TIDAK boleh diminta
@@ -6740,7 +6949,12 @@ internal fun adaptiveResumeAction(
         rangeTotal != null && rangeTotal == existing -> AdaptiveResumeAction.COMPLETE
         else -> AdaptiveResumeAction.RESTART
     }
-    code in 200..299 -> AdaptiveResumeAction.FRESH
+    // Hanya 200 yang berarti server mengabaikan Range dan mengirim
+    // isi penuh (issue #2454): 2xx lain (204/205 tanpa badan, 201 dari
+    // proksi aneh) bukan pengiriman berkas — memperlakukannya FRESH
+    // menimpa temp resume menjadi kosong lalu gagal, menghancurkan
+    // progres yang bisa dilanjutkan. FAIL mempertahankan temp.
+    code == 200 -> AdaptiveResumeAction.FRESH
     else -> AdaptiveResumeAction.FAIL
 }
 
@@ -6992,6 +7206,21 @@ internal fun isFileShortOfTotal(actualLength: Long, total: Long): Boolean =
  *  sampai seminggu. Murni agar bisa di-unit-test. */
 internal fun shouldPersistCookie(maxAge: Long): Boolean = maxAge > 0
 
+/** Waktu kedaluwarsa absolut cookie dalam milidetik (issue #2444):
+ *  [knownExpAt] yang sudah tercatat saat cookie dipasang/dimuat selalu
+ *  menang — persist berikutnya tak boleh memperpanjang umur cookie
+ *  dengan menulis sekarang + maxAge penuh (maxAge adalah durasi asal
+ *  Set-Cookie, bukan sisa umur). Tanpa catatan, kedaluwarsa dihitung
+ *  dari [now] + [maxAgeSec] detik dengan clamp anti-overflow untuk
+ *  maxAge raksasa; maxAge <= 0 (cookie sesi/penghapus) menghasilkan 0.
+ *  Murni agar bisa di-unit-test. */
+internal fun cookieExpiryAtMillis(now: Long, maxAgeSec: Long, knownExpAt: Long?): Long {
+    if (knownExpAt != null && knownExpAt > 0) return knownExpAt
+    if (maxAgeSec <= 0) return 0L
+    val maxSec = (Long.MAX_VALUE - now) / 1000L
+    return now + minOf(maxAgeSec, maxSec) * 1000L
+}
+
 /** Flag skema cookie yang dipulihkan dari blob (issue #2082): blob
  *  baru membawa kunci "httpsSet" — pakai nilainya apa adanya; blob
  *  lama tanpa kunci itu dianggap dipasang lewat https
@@ -7056,7 +7285,8 @@ internal fun cookieOriginKey(name: String, domain: String): String =
  *  #2137). Murni agar bisa di-unit-test. */
 internal fun acceptedResponseCookies(
     requestHost: String,
-    responseHeaders: Map<String, List<String>>
+    responseHeaders: Map<String, List<String>>,
+    scheme: String? = null
 ): List<HttpCookie> {
     val origin = requestHost.trim().lowercase(Locale.ROOT).trimEnd('.')
     if (origin.isEmpty()) return emptyList()
@@ -7072,6 +7302,11 @@ internal fun acceptedResponseCookies(
                 val domain = cookie.domain?.trim().orEmpty().ifEmpty { origin }
                     .trimStart('.').trimEnd('.')
                 if (!SocialMediaExtractor.isDownloadCookieDomainAcceptable(origin, cookie.domain)) return@forEach
+                // Secure dari origin http ditolak (issue #2449): atribut
+                // itu perintah eksplisit "hanya https", dan origin
+                // tak-aman yang memasangnya adalah server salah
+                // konfigurasi atau MITM menanam fiksasi sesi.
+                if (cookie.secure && scheme.equals("http", ignoreCase = true)) return@forEach
                 cookie.domain = domain
                 if (cookie.path.isNullOrEmpty()) cookie.path = "/"
                 accepted += cookie
@@ -7145,6 +7380,11 @@ internal fun jarCookieHeaderFor(
         val cookiePath = cookie.path.orEmpty().ifEmpty { "/" }
         if (!cookiePathMatches(path, cookiePath)) continue
         if (downgrade && httpsSet[originKey] == true) continue
+        // Atribut Secure dihormati apa adanya (issue #2449): cookie
+        // Secure yang tercatat httpsSet=false (dipasang lewat http
+        // sebelum penolakan #2449, atau blob lama) tetap tak boleh
+        // terkirim plaintext lewat http.
+        if (downgrade && cookie.secure) continue
         parts += cookie.name + "=" + cookie.value
     }
     return parts.joinToString("; ")
@@ -7480,6 +7720,18 @@ internal fun isProgressTickState(state: DownloadState): Boolean =
  *  membangkitkan notifikasi gagal untuk unduhan yang dijeda. */
 internal fun isFailureOverwritableState(state: DownloadState): Boolean =
     state == DownloadState.DOWNLOADING || state == DownloadState.PENDING
+
+/** Monitor pendahulu boleh dihidupkan lagi dari handleFailure (issue
+ *  #2453)? Hanya bila penerus benar-benar mendarat FAILED terminal.
+ *  Pause/cancel pengguna yang memenangkan balapan kegagalan membuat
+ *  updateItem mempertahankan PAUSED/CANCELLED (penjaga
+ *  isFailureOverwritableState) — penerus masih ada, jadi monitor
+ *  pendahulu yang hidup lagi memicu siklus probe duplikat; cancel/
+ *  remove punya jalur pemulihan monitornya sendiri. Item hilang
+ *  (null) juga bukan kegagalan terminal di sini. Murni agar bisa
+ *  di-unit-test. */
+internal fun shouldRevivePredecessorMonitor(finishedState: DownloadState?): Boolean =
+    finishedState == DownloadState.FAILED
 
 /** Status yang boleh di-resume (issue #1616, pola #220): PAUSED/FAILED/
  *  CANCELLED, plus DOWNLOADING zombie (tanpa job aktif). COMPLETED tak
@@ -8086,6 +8338,29 @@ internal fun resolvableHostName(host: String): String? {
  *  kecuali resolve-nya sendiri. */
 internal const val DNS_RESOLVE_TIMEOUT_MS = 10_000L
 
+/** Gerbang jumlah thread resolve DNS yang hidup bersamaan (issue
+ *  #2455): `getAllByName` yang menggantung di resolver sistem tidak
+ *  merespons interrupt, jadi tiap resolve timeout meninggalkan satu
+ *  thread daemon terblokir sampai resolver menyerah sendiri. Retry +
+ *  probe monitor + banyak segmen selama DNS mati menumpuk puluhan
+ *  thread semacam itu. Izin gerbang dipegang pekerja sampai lookup
+ *  benar-benar selesai (timeout pemanggil tak melepasnya), sehingga
+ *  jumlah thread menggantung tercap [maxConcurrent]; resolve
+ *  berikutnya gagal-cepat. Resolve normal selesai dalam milidetik,
+ *  jadi cap ini tak terasa di jaringan sehat. */
+internal class DnsResolveGate(maxConcurrent: Int) {
+    private val permits = java.util.concurrent.Semaphore(maxConcurrent)
+
+    fun tryAcquire(): Boolean = permits.tryAcquire()
+
+    fun release() {
+        permits.release()
+    }
+}
+
+/** Gerbang bersama resolve DNS + discovery NAT64 (issue #2455). */
+internal val dnsResolveGate = DnsResolveGate(16)
+
 /** Resolve [host] dengan batas waktu (issue #2170): `getAllByName`
  *  dijalankan di thread daemon terpisah lalu ditunggu `join(timeoutMs)`
  *  — pola yang sama dengan discovery NAT64 (#2131). Batas ditegakkan
@@ -8103,14 +8378,26 @@ internal const val DNS_RESOLVE_TIMEOUT_MS = 10_000L
 internal fun resolveWithTimeout(
     host: String,
     timeoutMs: Long = DNS_RESOLVE_TIMEOUT_MS,
-    lookup: (String) -> Array<java.net.InetAddress> = { java.net.InetAddress.getAllByName(it) }
+    lookup: (String) -> Array<java.net.InetAddress> = { java.net.InetAddress.getAllByName(it) },
+    gate: DnsResolveGate = dnsResolveGate
 ): Array<java.net.InetAddress>? {
+    // Gerbang thread resolve (issue #2455): izin dipegang pekerja
+    // sampai lookup BENAR-BENAR selesai — timeout pemanggil tidak
+    // melepasnya — jadi thread yang menggantung di resolver sistem
+    // (tak merespons interrupt) tercap jumlahnya. Gerbang penuh =
+    // gagal-cepat null (semantik pemanggil fail-closed/fail-open tak
+    // berubah) alih-alih menelurkan thread menggantung berikutnya.
+    if (!gate.tryAcquire()) return null
     var hasil: Array<java.net.InetAddress>? = null
     var gagal: Throwable? = null
     val pekerja = Thread({
-        runCatching { lookup(host) }
-            .onSuccess { hasil = it }
-            .onFailure { gagal = it }
+        try {
+            runCatching { lookup(host) }
+                .onSuccess { hasil = it }
+                .onFailure { gagal = it }
+        } finally {
+            gate.release()
+        }
     }, "dns-resolve")
     pekerja.isDaemon = true
     pekerja.start()
@@ -8276,6 +8563,45 @@ internal fun pinnedTarget(
     )
 }
 
+/** Alamat ter-pin yang dicoba berurutan untuk satu hop (issue #2446):
+ *  urutan resolver dipertahankan (pilihan sistem sendiri, RFC 6724),
+ *  duplikat dibuang, dan jumlah percobaan dicap [maxAttempts] agar host
+ *  beralamat banyak tak menghabiskan connectTimeout berkali-kali lipat
+ *  sebelum vonis gagal. Semua alamat sudah lolos vonis yang sama di
+ *  [resolvePinnedAddresses], jadi mencoba alamat berikutnya tak
+ *  melemahkan pinning anti-rebinding. Murni agar bisa di-unit-test. */
+internal fun pinnedAddressAttempts(
+    addrs: List<java.net.InetAddress>,
+    maxAttempts: Int = 4
+): List<java.net.InetAddress> {
+    val seen = HashSet<String>()
+    val out = ArrayList<java.net.InetAddress>()
+    for (addr in addrs) {
+        if (!seen.add(addr.hostAddress)) continue
+        out += addr
+        if (out.size >= maxAttempts) break
+    }
+    return out
+}
+
+/** Kegagalan ini terjadi saat KONEK, sebelum request terkirim (issue
+ *  #2446)? Hanya kegagalan semacam itu yang boleh jatuh ke alamat
+ *  ter-pin berikutnya: TCP belum terbentuk sehingga server dipastikan
+ *  belum menerima apa pun (aman juga untuk POST tak-idempotent).
+ *  Timeout konek Android berbentuk SocketTimeoutException berpesan
+ *  "failed to connect ... after Nms" — dibedakan dari read timeout
+ *  ("Read timed out") yang terjadi sesudah request terkirim dan tak
+ *  boleh diulang ke alamat lain. Murni agar bisa di-unit-test. */
+internal fun isPinnedConnectFailure(e: Throwable): Boolean = when (e) {
+    is java.net.ConnectException,
+    is java.net.NoRouteToHostException,
+    is java.net.UnknownHostException,
+    is java.net.PortUnreachableException -> true
+    is java.net.SocketTimeoutException ->
+        e.message?.contains("failed to connect", ignoreCase = true) == true
+    else -> false
+}
+
 /** Tulis ulang [url] dengan host diganti literal [pinned] (murni,
  *  tanpa DNS — alamatnya sudah hasil resolve+vonis pemanggil).
  *  Skema, userInfo, port, path, query, dan fragment dipertahankan;
@@ -8366,12 +8692,12 @@ internal fun assertLiteralHostAllowedAtConnect(host: String) {
  *  admission bila discovery belum pernah jalan, dan satu-satunya
  *  penutupnya adalah vonis ulang di titik konek ini dengan prefiks
  *  hasil discovery.
- *  Residu yang disadari: hanya alamat pertama yang dipakai — bila
- *  alamat itu tak terjangkau padahal jawaban lain bisa, koneksi gagal
- *  (dulu stack mencoba semua jawaban). Resolver sistem (getAllByName)
- *  sudah mengurutkan jawaban mengikuti kemampuan alamat perangkat
- *  (RFC 6724), jadi yang pertama adalah pilihan sistem sendiri; retry
- *  engine/ekstraktor memvonis ulang dari nol. [applyTls] dipanggil
+ *  Fungsi ini membuka koneksi ke alamat pertama; jatuh-ke-alamat-
+ *  berikutnya saat konek gagal adalah urusan pemanggil yang memegang
+ *  daftar alamatnya (engine: attemptHop di openAuthenticatedConnection,
+ *  issue #2446). Resolver sistem (getAllByName) sudah mengurutkan
+ *  jawaban mengikuti kemampuan alamat perangkat (RFC 6724), jadi yang
+ *  pertama adalah pilihan sistem sendiri. [applyTls] dipanggil
  *  pemanggil untuk trust anchor / factory TLS mereka sebelum
  *  pembungkus SNI dipasang. [pinnedAddrs] (issue #2236): alamat hasil
  *  resolve+vonis dari pemanggil ([loopbackVerdictWithAddresses]) —
@@ -8791,9 +9117,21 @@ internal fun discoveredNat64Prefix(
         if (!nat64DiscoveryBolehCobaLagi(nat64DiscoveryLastFailureMillis, sekarangMillis)) {
             return null
         }
+        // Discovery ikut gerbang thread resolve (issue #2455): DNS
+        // mati total berarti gerbang penuh thread menggantung —
+        // jangan tambah satu lagi; kegagalan dicatat di bawah seperti
+        // timeout biasa dan dicoba lagi sesudah jeda minimum.
+        if (!dnsResolveGate.tryAcquire()) {
+            nat64DiscoveryLastFailureMillis = sekarangMillis
+            return null
+        }
         var ditemukan: Nat64Prefix? = null
         val pekerja = Thread({
-            ditemukan = runCatching { lookup() }.getOrNull()
+            try {
+                ditemukan = runCatching { lookup() }.getOrNull()
+            } finally {
+                dnsResolveGate.release()
+            }
         }, "nat64-discovery")
         pekerja.isDaemon = true
         pekerja.start()
@@ -9035,6 +9373,30 @@ data class UrlProbe(
 
 private const val MAX_THROTTLE_SLEEP_MS = 2_000L
 
+/** Tidur throttle per-item dalam milidetik (issue #2451): byte yang
+ *  sudah melewati jatah [limitKbps] selama [elapsedMs] sejak
+ *  [startBytes] ditagih sebagai waktu tunggu, dicap [maxSleepMs].
+ *  Limit nonpositif = tanpa batas = 0 — vonis ini wajib ada di sini
+ *  karena limit bisa dimatikan pengguna di tengah attempt sesudah cek
+ *  awal sleepIfNeeded lolos, dan aritmetika lamanya membagi dengan
+ *  limit itu. Murni agar bisa di-unit-test. */
+internal fun throttleDelayMs(
+    total: Long,
+    startBytes: Long,
+    elapsedMs: Long,
+    limitKbps: Int,
+    maxSleepMs: Long
+): Long {
+    if (limitKbps <= 0) return 0L
+    val limit = limitKbps * 1024L
+    val expected = startBytes + (elapsedMs * limit) / 1000L
+    return if (total > expected) {
+        (((total - expected) * 1000L) / limit).coerceAtMost(maxSleepMs)
+    } else {
+        0L
+    }
+}
+
 private class SpeedThrottle(
     limitKbps: Int,
     shared: GlobalRateLimiter?
@@ -9049,8 +9411,14 @@ private class SpeedThrottle(
      *  null) dan mode global (shared terisi) bisa bertukar mengikuti
      *  nilai limit per-item terbaru, jadi keduanya diganti bersama. */
     fun updateLimit(kbps: Int, newShared: GlobalRateLimiter?) {
-        limitKbps = kbps
-        shared = newShared
+        // Pasangan limit+shared diganti atomik terhadap pembaca di
+        // sleepIfNeeded (issue #2451): tanpa kunci yang sama, pembaca
+        // bisa melihat limit baru 0 bersama shared lama null lalu
+        // membagi dengan nol.
+        synchronized(lock) {
+            limitKbps = kbps
+            shared = newShared
+        }
     }
 
     private val lock = Any()
@@ -9089,10 +9457,15 @@ private class SpeedThrottle(
             if (g != null) {
                 if (delta <= 0) 0L else g.waitFor(delta)
             } else {
-                val limit = limitKbps * 1024L
-                val elapsed = monotonicNow() - startTime
-                val expected = startBytes + (elapsed * limit) / 1000L
-                if (total > expected) (((total - expected) * 1000L) / limit).coerceAtMost(MAX_THROTTLE_SLEEP_MS) else 0L
+                // Limit dibaca ulang di dalam kunci (issue #2451): cek
+                // limitKbps <= 0 di luar kunci bisa basi bila pengguna
+                // mematikan batas tepat di antaranya — throttleDelayMs
+                // memvonis limit nonpositif sebagai tanpa tidur, bukan
+                // membagi dengan nol di loop unduhan.
+                throttleDelayMs(
+                    total, startBytes, monotonicNow() - startTime,
+                    limitKbps, MAX_THROTTLE_SLEEP_MS
+                )
             }
         }
         if (delayMs > 0) delay(delayMs)

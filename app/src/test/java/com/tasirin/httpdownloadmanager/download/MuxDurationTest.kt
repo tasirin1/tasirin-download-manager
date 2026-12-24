@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.download
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,5 +32,24 @@ class MuxDurationTest {
     fun `durasi tak dinyatakan - tak ada yang diperiksa`() {
         assertTrue(isTrackComplete(writtenUs = 0, declaredUs = 0))
         assertTrue(isTrackComplete(writtenUs = 0, declaredUs = -5))
+    }
+
+    @Test
+    fun `offset awal A V dipertahankan basis bersama (issue 2457)`() {
+        // Audio mulai 0,5 detik lebih lambat: jeda itu tetap ada.
+        val baseAudioLate = muxPtsBase(videoFirstPts = 0, audioFirstPts = 500_000)
+        assertEquals(0L, normalizeMuxPts(pts = 0, ptsBase = baseAudioLate, drift = 0))
+        assertEquals(500_000L, normalizeMuxPts(pts = 500_000, ptsBase = baseAudioLate, drift = 0))
+        // Video mulai lebih lambat: giliran video yang mempertahankan jeda.
+        val baseVideoLate = muxPtsBase(videoFirstPts = 200_000, audioFirstPts = 0)
+        assertEquals(200_000L, normalizeMuxPts(pts = 200_000, ptsBase = baseVideoLate, drift = 0))
+        assertEquals(0L, normalizeMuxPts(pts = 0, ptsBase = baseVideoLate, drift = 0))
+        // Kasus umum adaptif (keduanya ~0): perilaku lama.
+        val baseZero = muxPtsBase(videoFirstPts = 0, audioFirstPts = 0)
+        assertEquals(1_000_000L, normalizeMuxPts(pts = 1_000_000, ptsBase = baseZero, drift = 0))
+        // PTS pertama negatif yang sah tetap jadi basis terkecil.
+        val baseNegative = muxPtsBase(videoFirstPts = -1, audioFirstPts = 500_000)
+        assertEquals(0L, normalizeMuxPts(pts = -1, ptsBase = baseNegative, drift = 0))
+        assertEquals(500_001L, normalizeMuxPts(pts = 500_000, ptsBase = baseNegative, drift = 0))
     }
 }

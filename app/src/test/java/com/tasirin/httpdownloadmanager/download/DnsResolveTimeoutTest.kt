@@ -66,4 +66,54 @@ class DnsResolveTimeoutTest {
             elapsed < 5_000
         )
     }
+
+    @Test
+    fun `gerbang penuh - resolve berikutnya gagal-cepat tanpa thread baru (issue 2455)`() {
+        // Cap 1: lookup pertama menggantung memegang satu-satunya izin
+        // walau pemanggilnya sudah timeout — resolve kedua wajib
+        // kembali null segera, bukan menelurkan thread menggantung
+        // berikutnya. Sesudah lookup pertama selesai, gerbang terbuka.
+        val gate = DnsResolveGate(1)
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val first = resolveWithTimeout(
+            "example.com",
+            timeoutMs = 100,
+            lookup = {
+                started.countDown()
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                InetAddress.getAllByName("localhost")
+            },
+            gate = gate
+        )
+        assertNull(first)
+        assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val start = System.currentTimeMillis()
+        val second = resolveWithTimeout(
+            "example.com",
+            timeoutMs = 5_000,
+            lookup = { InetAddress.getAllByName("localhost") },
+            gate = gate
+        )
+        assertNull(second)
+        assertTrue(
+            "gerbang penuh harus gagal-cepat, nyatanya ${System.currentTimeMillis() - start}ms",
+            System.currentTimeMillis() - start < 2_000
+        )
+        release.countDown()
+        // Pekerja pertama melepas izin saat lookup-nya selesai.
+        var third: Array<InetAddress>? = null
+        repeat(50) {
+            if (third == null) {
+                third = resolveWithTimeout(
+                    "localhost",
+                    timeoutMs = 5_000,
+                    lookup = { InetAddress.getAllByName("localhost") },
+                    gate = gate
+                )
+                if (third == null) Thread.sleep(100)
+            }
+        }
+        assertTrue(third != null && third!!.isNotEmpty())
+    }
 }

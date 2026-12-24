@@ -67,6 +67,56 @@ class CookieSessionTest {
     }
 
     @Test
+    fun `persist - expAt tercatat tidak diperpanjang persist berikutnya (issue 2444)`() {
+        val now = 1_700_000_000_000L
+        // Persist pertama: kedaluwarsa = sekarang + TTL penuh.
+        val expAt = cookieExpiryAtMillis(now, maxAgeSec = 3600, knownExpAt = null)
+        assertEquals(now + 3_600_000L, expAt)
+        // Persist 50 menit kemudian memakai expAt tercatat apa adanya,
+        // bukan sekarang + 1 jam lagi.
+        assertEquals(
+            expAt,
+            cookieExpiryAtMillis(now + 50 * 60_000L, maxAgeSec = 3600, knownExpAt = expAt)
+        )
+        // Menit ke-70 expAt sudah lewat: muat membuang cookie itu.
+        assertTrue(expAt <= now + 70 * 60_000L)
+    }
+
+    @Test
+    fun `persist - maxAge raksasa tidak overflow dan sesi menghasilkan nol (issue 2444)`() {
+        val now = 1_700_000_000_000L
+        assertTrue(cookieExpiryAtMillis(now, maxAgeSec = 1_000_000_000_000_000L, knownExpAt = null) > now)
+        assertEquals(0L, cookieExpiryAtMillis(now, maxAgeSec = 0, knownExpAt = null))
+        assertEquals(0L, cookieExpiryAtMillis(now, maxAgeSec = -1, knownExpAt = 0L))
+    }
+
+    @Test
+    fun `secure - cookie Secure tidak turun ke http walau httpsSet false (issue 2449)`() {
+        val c = HttpCookie("sess", "abc")
+        c.domain = "example.com"
+        c.path = "/"
+        c.maxAge = 3600
+        c.secure = true
+        val httpsSet = mapOf(cookieOriginKey("sess", "example.com") to false)
+        assertEquals("", jarCookieHeaderFor(listOf(c), "example.com", "http", "/", httpsSet))
+        assertEquals("sess=abc", jarCookieHeaderFor(listOf(c), "example.com", "https", "/", httpsSet))
+    }
+
+    @Test
+    fun `secure - Set-Cookie Secure lewat http ditolak, lewat https diterima (issue 2449)`() {
+        val headers = mapOf(
+            "Set-Cookie" to listOf("sess=abc; Secure; Max-Age=3600; Path=/")
+        )
+        assertTrue(acceptedResponseCookies("example.com", headers, "http").isEmpty())
+        val viaHttps = acceptedResponseCookies("example.com", headers, "https")
+        assertEquals(1, viaHttps.size)
+        assertTrue(viaHttps[0].secure)
+        // Tanpa Secure, http tetap diterima seperti sebelumnya.
+        val plain = mapOf("Set-Cookie" to listOf("sess=abc; Max-Age=3600; Path=/"))
+        assertEquals(1, acceptedResponseCookies("example.com", plain, "http").size)
+    }
+
+    @Test
     fun `muat - entri tanpa asal dibuang walau domain bukan akhiran publik (issue 2026)`() {
         // Racun pra-1956 ber-Domain registrable tak bisa dibedakan dari
         // cookie sah tanpa asal — gagal-tertutup.

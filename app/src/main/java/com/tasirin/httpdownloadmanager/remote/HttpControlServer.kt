@@ -1441,6 +1441,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         AddRejection.VALUE_TOO_LONG -> "value too long (max url ${DownloadItemCodec.MAX_ADD_URL_CHARS}, " +
                             "headers ${DownloadItemCodec.MAX_ADD_HEADERS_CHARS}, " +
                             "post body ${DownloadItemCodec.MAX_ADD_POST_BODY_CHARS} chars)"
+                        AddRejection.INVALID_CHECKSUM ->
+                            "invalid checksum format (expected MD5 32, SHA-1 40 or SHA-256 64 hex)"
                     }
                 )
             )

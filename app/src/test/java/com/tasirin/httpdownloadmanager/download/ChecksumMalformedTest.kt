@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.download
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -92,6 +93,23 @@ class ChecksumMalformedTest {
         // dan hash sah tetap lolos gerbang ini.
         assertFalse(isMalformedUserChecksum(""))
         assertFalse(isMalformedUserChecksum("c".repeat(64)))
+    }
+
+    @Test
+    fun `tambah - checksum cacat ditolak sebelum item dibuat (issue 2445)`() {
+        // Penjaga struktural: gerbang format harus ada di
+        // addDownloadDetailed SEBELUM item disisipkan (updateTransformed),
+        // bukan hanya vonis akhir verifyChecksum sesudah unduhan tuntas.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val addStart = src!!.indexOf("fun addDownloadDetailed(")
+        assertTrue(addStart >= 0)
+        val gate = src.indexOf("isMalformedUserChecksum(checksum)", addStart)
+        val insert = src.indexOf("updateTransformed { cur ->", addStart)
+        assertTrue("gerbang checksum saat tambah hilang", gate > addStart)
+        assertTrue("gerbang harus sebelum penyisipan item", insert > gate)
+        assertTrue(src.contains("AddRejection.INVALID_CHECKSUM"))
     }
 
     @Test
