@@ -622,6 +622,48 @@ class RedirectSafetyTest {
     }
 
     @Test
+    fun `alamat ter-pin dicoba berurutan tanpa duplikat dan tercap (issue 2446)`() {
+        fun addr(last: Int) = java.net.InetAddress.getByAddress(
+            byteArrayOf(203.toByte(), 0.toByte(), 113.toByte(), last.toByte())
+        )
+        val attempts = pinnedAddressAttempts(
+            listOf(addr(1), addr(2), addr(1), addr(3), addr(4), addr(5))
+        )
+        assertEquals(
+            listOf("203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"),
+            attempts.map { it.hostAddress }
+        )
+        assertEquals(emptyList<java.net.InetAddress>(), pinnedAddressAttempts(emptyList()))
+        assertEquals(
+            listOf("203.0.113.9"),
+            pinnedAddressAttempts(listOf(addr(9))).map { it.hostAddress }
+        )
+    }
+
+    @Test
+    fun `hanya kegagalan konek yang jatuh ke alamat berikutnya (issue 2446)`() {
+        // TCP belum terbentuk: request dipastikan belum terkirim.
+        assertTrue(isPinnedConnectFailure(java.net.ConnectException("failed to connect")))
+        assertTrue(isPinnedConnectFailure(java.net.NoRouteToHostException("no route")))
+        assertTrue(isPinnedConnectFailure(java.net.UnknownHostException("host")))
+        assertTrue(
+            isPinnedConnectFailure(
+                java.net.SocketTimeoutException(
+                    "failed to connect to example.com/203.0.113.1 (port 443) after 15000ms"
+                )
+            )
+        )
+        // Sesudah request terkirim / vonis lain: tak boleh diulang.
+        assertFalse(isPinnedConnectFailure(java.net.SocketTimeoutException("Read timed out")))
+        assertFalse(isPinnedConnectFailure(IOException("HTTP 403")))
+        assertFalse(
+            isPinnedConnectFailure(
+                javax.net.ssl.SSLHandshakeException("handshake failed")
+            )
+        )
+    }
+
+    @Test
     fun `loopbackVerdictWithAddresses membawa alamat yang sudah divonis (issue 2236)`() {
         // Literal dilewati tanpa resolve: vonis OK + alamat null.
         val literal = loopbackVerdictWithAddresses("127.0.0.1")

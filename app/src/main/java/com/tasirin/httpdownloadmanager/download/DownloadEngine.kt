@@ -1458,85 +1458,112 @@ class DownloadEngine(appContext: Context) {
                     throw IOException("Host resolves to loopback — refusing to connect")
                 LoopbackVerdict.OK -> {}
             }
-            val conn = openConn(current, hopAddrs)
-            conn.instanceFollowRedirects = false
-            conn.requestMethod = effectiveMethod
-            conn.connectTimeout = if (effectiveMethod == "HEAD") 8_000 else connectTimeoutMs
-            conn.readTimeout = if (effectiveMethod == "HEAD") 8_000 else readTimeoutMs
-            val ua = cachedUserAgent.ifEmpty { DEFAULT_USER_AGENT }
-            conn.setRequestProperty("User-Agent", ua)
-            conn.setRequestProperty("Accept", "*/*")
-            conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
-            // Referer asal otomatis (issue #1488): port non-bawaan ikut
-            // ditulis — bentuk lama membuangnya sehingga server yang
-            // memvalidasi Referer ketat (host:port) menolak unduhan
-            // dari origin berport kustom. Referer tetap opsional: URL
-            // tak ter-parse menghasilkan null dan header dilewati.
-            originRefererOf(current)?.let { conn.setRequestProperty("Referer", it) }
-            // YouTube/Instagram CDN butuh Referer + Origin agar HTTP 403 tidak muncul.
-            // Klasifikasi berbasis host ter-parse (issue #844): substring
-            // atas URL utuh — terutama 'scontent' tanpa konteks host —
-            // mengirim Referer platform ke host asing yang path/query-nya
-            // kebetulan memuat string itu. Host scontent Instagram selalu
-            // berlabel pertama 'scontent' di fbcdn.net
-            // (scontent.fxxx.fna.fbcdn.net dst) atau di cdninstagram.com —
-            // awalan longgar 'scontent' juga meloloskan scontent.evil.com
-            // (issue #1854), jadi klasifikasi diketatkan di
-            // isInstagramCdnHost.
-            val reqHost = urlHostOf(current)
-            if (reqHost == "googlevideo.com" || reqHost.endsWith(".googlevideo.com") ||
-                reqHost == "youtube.com" || reqHost.endsWith(".youtube.com")
-            ) {
-                conn.setRequestProperty("Referer", "https://www.youtube.com/")
-                conn.setRequestProperty("Origin", "https://www.youtube.com")
-            } else if (isInstagramCdnHost(reqHost)) {
-                conn.setRequestProperty("Referer", "https://www.instagram.com/")
-                conn.setRequestProperty("Origin", "https://www.instagram.com")
-            } else if (reqHost == "phncdn.com" || reqHost.endsWith(".phncdn.com") ||
-                reqHost == "pornhub.com" || reqHost.endsWith(".pornhub.com")
-            ) {
-                conn.setRequestProperty("Referer", "https://www.pornhub.com/")
-                conn.setRequestProperty("Origin", "https://www.pornhub.com")
-            }
-            if (current == authAnchorUrl || isSameOrigin(authAnchorUrl, current)) {
-                // Kredensial Basic Auth tak boleh lewat plaintext (issue
-                // #1604): Base64 = plaintext yang tinggal di-decode —
-                // pengamat Wi-Fi publik/ISP/proxy bisa membacanya di tiap
-                // request, retry, probe, dan mirror. Hanya HTTPS atau
-                // loopback (trafik tak pernah keluar perangkat) yang boleh
-                // membawa Authorization. HTTP lain gagal cepat dengan pesan
-                // jelas — sebelum kredensial terkirim — bukan 401 yang
-                // membingungkan sesudahnya.
-                if (username.isNotEmpty() && !isBasicAuthAllowed(current)) {
-                    throw IOException(
-                        "Basic auth requires HTTPS — refusing credentials over plain http"
-                    )
+            // Satu percobaan hop ke SATU alamat ter-pin (issue #2446):
+            // alamat pertama hasil resolve bisa tak terjangkau (AAAA
+            // IPv6 di jaringan tanpa rute v6, satu edge CDN mati)
+            // sedangkan alamat berikutnya sehat — dulu koneksi langsung
+            // gagal dan retry mengulang urutan yang sama. Kini kegagalan
+            // KONEK (TCP belum terbentuk, request dipastikan belum
+            // terkirim — aman juga untuk POST) jatuh ke alamat ter-vonnis
+            // berikutnya dari resolve yang sama, tanpa resolve ulang.
+            fun attemptHop(addr: List<java.net.InetAddress>?): Pair<HttpURLConnection, Int> {
+                val conn = openConn(current, addr)
+                conn.instanceFollowRedirects = false
+                conn.requestMethod = effectiveMethod
+                conn.connectTimeout = if (effectiveMethod == "HEAD") 8_000 else connectTimeoutMs
+                conn.readTimeout = if (effectiveMethod == "HEAD") 8_000 else readTimeoutMs
+                val ua = cachedUserAgent.ifEmpty { DEFAULT_USER_AGENT }
+                conn.setRequestProperty("User-Agent", ua)
+                conn.setRequestProperty("Accept", "*/*")
+                conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
+                // Referer asal otomatis (issue #1488): port non-bawaan ikut
+                // ditulis — bentuk lama membuangnya sehingga server yang
+                // memvalidasi Referer ketat (host:port) menolak unduhan
+                // dari origin berport kustom. Referer tetap opsional: URL
+                // tak ter-parse menghasilkan null dan header dilewati.
+                originRefererOf(current)?.let { conn.setRequestProperty("Referer", it) }
+                // YouTube/Instagram CDN butuh Referer + Origin agar HTTP 403 tidak muncul.
+                // Klasifikasi berbasis host ter-parse (issue #844): substring
+                // atas URL utuh — terutama 'scontent' tanpa konteks host —
+                // mengirim Referer platform ke host asing yang path/query-nya
+                // kebetulan memuat string itu. Host scontent Instagram selalu
+                // berlabel pertama 'scontent' di fbcdn.net
+                // (scontent.fxxx.fna.fbcdn.net dst) atau di cdninstagram.com —
+                // awalan longgar 'scontent' juga meloloskan scontent.evil.com
+                // (issue #1854), jadi klasifikasi diketatkan di
+                // isInstagramCdnHost.
+                val reqHost = urlHostOf(current)
+                if (reqHost == "googlevideo.com" || reqHost.endsWith(".googlevideo.com") ||
+                    reqHost == "youtube.com" || reqHost.endsWith(".youtube.com")
+                ) {
+                    conn.setRequestProperty("Referer", "https://www.youtube.com/")
+                    conn.setRequestProperty("Origin", "https://www.youtube.com")
+                } else if (isInstagramCdnHost(reqHost)) {
+                    conn.setRequestProperty("Referer", "https://www.instagram.com/")
+                    conn.setRequestProperty("Origin", "https://www.instagram.com")
+                } else if (reqHost == "phncdn.com" || reqHost.endsWith(".phncdn.com") ||
+                    reqHost == "pornhub.com" || reqHost.endsWith(".pornhub.com")
+                ) {
+                    conn.setRequestProperty("Referer", "https://www.pornhub.com/")
+                    conn.setRequestProperty("Origin", "https://www.pornhub.com")
                 }
-                applyAuthHeaders(conn, username, password, headers, isBasicAuthAllowed(current), current)
+                if (current == authAnchorUrl || isSameOrigin(authAnchorUrl, current)) {
+                    // Kredensial Basic Auth tak boleh lewat plaintext (issue
+                    // #1604): Base64 = plaintext yang tinggal di-decode —
+                    // pengamat Wi-Fi publik/ISP/proxy bisa membacanya di tiap
+                    // request, retry, probe, dan mirror. Hanya HTTPS atau
+                    // loopback (trafik tak pernah keluar perangkat) yang boleh
+                    // membawa Authorization. HTTP lain gagal cepat dengan pesan
+                    // jelas — sebelum kredensial terkirim — bukan 401 yang
+                    // membingungkan sesudahnya.
+                    if (username.isNotEmpty() && !isBasicAuthAllowed(current)) {
+                        conn.disconnect()
+                        throw IOException(
+                            "Basic auth requires HTTPS — refusing credentials over plain http"
+                        )
+                    }
+                    applyAuthHeaders(conn, username, password, headers, isBasicAuthAllowed(current), current)
+                }
+                // Header Range resume wajib di-set SEBELUM connect/responseCode:
+                // setRequestProperty setelah konek melempar IllegalStateException
+                // di HttpURLConnection (Android maupun JDK).
+                if (presetRange != null && presetRange > 0) {
+                    conn.setRequestProperty("Range", "bytes=$presetRange-")
+                }
+                // Koneksi hop ini belum lolos ke pemanggil: kegagalan
+                // configure (tulis body POST) atau baca kode respons di
+                // tengah hop wajib melepaskannya, kalau tidak soket
+                // terhubungnya bocor menunggu timeout/GC (issue #1112).
+                val code = try {
+                    configure(conn, current, effectiveMethod)
+                    conn.responseCode
+                } catch (e: Exception) {
+                    conn.disconnect()
+                    throw e
+                }
+                // Panen Set-Cookie hop ini di bawah hostname asal (issue
+                // #2028): handler global hanya melihat URI literal pin,
+                // jadi tanpa panen eksplisit di sini cookie sesi tak pernah
+                // tercatat ber-scope hostname. Best-effort — gagal panen
+                // tak boleh menggagalkan hop yang sudah tersambung.
+                runCatching { storeResponseCookies(current, conn.headerFields) }
+                return conn to code
             }
-            // Header Range resume wajib di-set SEBELUM connect/responseCode:
-            // setRequestProperty setelah konek melempar IllegalStateException
-            // di HttpURLConnection (Android maupun JDK).
-            if (presetRange != null && presetRange > 0) {
-                conn.setRequestProperty("Range", "bytes=$presetRange-")
+            val attemptAddrs: List<List<java.net.InetAddress>?> =
+                if (hopAddrs.isNullOrEmpty()) listOf(hopAddrs)
+                else pinnedAddressAttempts(hopAddrs).map { listOf(it) }
+            var hopResult: Pair<HttpURLConnection, Int>? = null
+            for ((addrIndex, addr) in attemptAddrs.withIndex()) {
+                try {
+                    hopResult = attemptHop(addr)
+                    break
+                } catch (e: Exception) {
+                    if (addrIndex == attemptAddrs.lastIndex ||
+                        !isPinnedConnectFailure(e)
+                    ) throw e
+                }
             }
-            // Koneksi hop ini belum lolos ke pemanggil: kegagalan
-            // configure (tulis body POST) atau baca kode respons di
-            // tengah hop wajib melepaskannya, kalau tidak soket
-            // terhubungnya bocor menunggu timeout/GC (issue #1112).
-            val code = try {
-                configure(conn, current, effectiveMethod)
-                conn.responseCode
-            } catch (e: Exception) {
-                conn.disconnect()
-                throw e
-            }
-            // Panen Set-Cookie hop ini di bawah hostname asal (issue
-            // #2028): handler global hanya melihat URI literal pin,
-            // jadi tanpa panen eksplisit di sini cookie sesi tak pernah
-            // tercatat ber-scope hostname. Best-effort — gagal panen
-            // tak boleh menggagalkan hop yang sudah tersambung.
-            runCatching { storeResponseCookies(current, conn.headerFields) }
+            val (conn, code) = checkNotNull(hopResult)
             // Hanya redirect asli yang diikuti: 304 (Not Modified) serta
             // 305/306 (proxy/unused) bukan redirect dan tidak punya Location.
             if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) return conn
@@ -8333,6 +8360,45 @@ internal fun pinnedTarget(
     )
 }
 
+/** Alamat ter-pin yang dicoba berurutan untuk satu hop (issue #2446):
+ *  urutan resolver dipertahankan (pilihan sistem sendiri, RFC 6724),
+ *  duplikat dibuang, dan jumlah percobaan dicap [maxAttempts] agar host
+ *  beralamat banyak tak menghabiskan connectTimeout berkali-kali lipat
+ *  sebelum vonis gagal. Semua alamat sudah lolos vonis yang sama di
+ *  [resolvePinnedAddresses], jadi mencoba alamat berikutnya tak
+ *  melemahkan pinning anti-rebinding. Murni agar bisa di-unit-test. */
+internal fun pinnedAddressAttempts(
+    addrs: List<java.net.InetAddress>,
+    maxAttempts: Int = 4
+): List<java.net.InetAddress> {
+    val seen = HashSet<String>()
+    val out = ArrayList<java.net.InetAddress>()
+    for (addr in addrs) {
+        if (!seen.add(addr.hostAddress)) continue
+        out += addr
+        if (out.size >= maxAttempts) break
+    }
+    return out
+}
+
+/** Kegagalan ini terjadi saat KONEK, sebelum request terkirim (issue
+ *  #2446)? Hanya kegagalan semacam itu yang boleh jatuh ke alamat
+ *  ter-pin berikutnya: TCP belum terbentuk sehingga server dipastikan
+ *  belum menerima apa pun (aman juga untuk POST tak-idempotent).
+ *  Timeout konek Android berbentuk SocketTimeoutException berpesan
+ *  "failed to connect ... after Nms" — dibedakan dari read timeout
+ *  ("Read timed out") yang terjadi sesudah request terkirim dan tak
+ *  boleh diulang ke alamat lain. Murni agar bisa di-unit-test. */
+internal fun isPinnedConnectFailure(e: Throwable): Boolean = when (e) {
+    is java.net.ConnectException,
+    is java.net.NoRouteToHostException,
+    is java.net.UnknownHostException,
+    is java.net.PortUnreachableException -> true
+    is java.net.SocketTimeoutException ->
+        e.message?.contains("failed to connect", ignoreCase = true) == true
+    else -> false
+}
+
 /** Tulis ulang [url] dengan host diganti literal [pinned] (murni,
  *  tanpa DNS — alamatnya sudah hasil resolve+vonis pemanggil).
  *  Skema, userInfo, port, path, query, dan fragment dipertahankan;
@@ -8423,12 +8489,12 @@ internal fun assertLiteralHostAllowedAtConnect(host: String) {
  *  admission bila discovery belum pernah jalan, dan satu-satunya
  *  penutupnya adalah vonis ulang di titik konek ini dengan prefiks
  *  hasil discovery.
- *  Residu yang disadari: hanya alamat pertama yang dipakai — bila
- *  alamat itu tak terjangkau padahal jawaban lain bisa, koneksi gagal
- *  (dulu stack mencoba semua jawaban). Resolver sistem (getAllByName)
- *  sudah mengurutkan jawaban mengikuti kemampuan alamat perangkat
- *  (RFC 6724), jadi yang pertama adalah pilihan sistem sendiri; retry
- *  engine/ekstraktor memvonis ulang dari nol. [applyTls] dipanggil
+ *  Fungsi ini membuka koneksi ke alamat pertama; jatuh-ke-alamat-
+ *  berikutnya saat konek gagal adalah urusan pemanggil yang memegang
+ *  daftar alamatnya (engine: attemptHop di openAuthenticatedConnection,
+ *  issue #2446). Resolver sistem (getAllByName) sudah mengurutkan
+ *  jawaban mengikuti kemampuan alamat perangkat (RFC 6724), jadi yang
+ *  pertama adalah pilihan sistem sendiri. [applyTls] dipanggil
  *  pemanggil untuk trust anchor / factory TLS mereka sebelum
  *  pembungkus SNI dipasang. [pinnedAddrs] (issue #2236): alamat hasil
  *  resolve+vonis dari pemanggil ([loopbackVerdictWithAddresses]) —
