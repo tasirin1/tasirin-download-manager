@@ -1677,6 +1677,21 @@ object ServerSecurity {
             bound.storage == storage && bound.folderPath == folderPath &&
             bound.chunks == chunks
 
+    /** Cabang cepat upload selesai/finalisasi boleh menjawab (issue
+     *  #2464): hanya pengirim yang terikat sesi yang boleh menerima
+     *  nama hasil + token verify. Ikatan tak dikenal (null) gagal
+     *  tertutup — dulu cabang ini menjawab siapa pun yang tahu ID,
+     *  melewati ikatan sesi #1575 sepenuhnya. Murni agar bisa diuji. */
+    fun isUploadFastPathAllowed(
+        bound: UploadSessionBinding?,
+        remoteIp: String,
+        name: String,
+        storage: String,
+        folderPath: String,
+        chunks: Int
+    ): Boolean =
+        bound != null && isUploadSessionMatch(bound, remoteIp, name, storage, folderPath, chunks)
+
     /** Nonce CSRF halaman login (issue #1219): token HMAC tanpa state
      *  berbentuk "expiry.signature" dengan domain "login:". Form HTML
      *  polos tak bisa memasang header X-Requested-With, jadi /api/login

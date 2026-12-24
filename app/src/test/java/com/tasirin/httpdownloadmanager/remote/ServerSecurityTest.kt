@@ -3067,6 +3067,45 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun uploadFastPath_hanyaPengirimTerikatYangDijawab() {
+        // Issue #2464: ekspektasi dibuktikan port2464.py (port 1:1).
+        // Cabang completed/finalizing tak boleh menjawab (apalagi
+        // mencetak token verify) untuk pengirim lain / ikatan tak dikenal.
+        val bound = ServerSecurity.UploadSessionBinding(
+            "192.168.1.5", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+        )
+        assertTrue(
+            ServerSecurity.isUploadFastPathAllowed(
+                bound, "192.168.1.5", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadFastPathAllowed(
+                null, "192.168.1.5", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadFastPathAllowed(
+                bound, "192.168.1.6", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadFastPathAllowed(
+                bound, "192.168.1.5", "lain.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        // Wiring: gerbang cabang cepat hidup di handleUploadChunk
+        // SEBELUM kedua cabang completed/finalizing menjawab.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val gate = src.indexOf("ServerSecurity.isUploadFastPathAllowed(")
+        val completed = src.indexOf("completedUploads[id]?.let { done ->")
+        val finalizing = src.indexOf("finalizingUploads[id]?.let { pendingName ->")
+        assertTrue(gate >= 0 && completed > gate && finalizing > gate)
+    }
+
+    @Test
     fun uploadVerifyToken_terikatIdDanWaktu() {
         val token = ServerSecurity.createUploadVerifyToken("upload-id", 1000L, "secret")
         assertTrue(

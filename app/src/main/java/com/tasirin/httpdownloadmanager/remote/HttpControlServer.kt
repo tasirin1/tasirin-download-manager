@@ -688,6 +688,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 }
             }
         }
+        // uploadSessionBindings: entry > 1 jam (seumur completedUploads,
+        // issue #2464) agar peta ikatan tak tumbuh tanpa batas.
+        if (uploadSessionBindings.size > 8) {
+            uploadSessionBindings.entries.removeIf { now - it.value.second > 3_600_000L }
+        }
         // completedUploads: entry > 1 jam
         if (completedUploads.size > 8) {
             completedUploads.entries.removeIf { now - it.value.second > 3_600_000L }
@@ -1907,6 +1912,23 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
             return jsonResponse(JSONObject().put("ok", false).put("error", "Invalid chunk range"))
         }
+        // Cabang cepat wajib lolos ikatan sesi yang sama (issue #2464):
+        // tanpa ini klien lain yang tahu ID bisa memanen nama hasil +
+        // token verify finalisasi. Ikatan tak dikenal gagal tertutup.
+        if ((completedUploads.containsKey(id) || finalizingUploads.containsKey(id)) &&
+            !ServerSecurity.isUploadFastPathAllowed(
+                uploadSessionBindings[id]?.first,
+                session.remoteIpAddress.ifEmpty { "unknown" },
+                name, storage, folderPath, chunks
+            )
+        ) {
+            appendLog("UPLOAD #$id REJECTED: session mismatch on completed/finalizing fast path")
+            val drained = drainBody(session)
+            val resp = jsonResponse(
+                JSONObject().put("ok", false).put("error", "Upload session mismatch")
+            )
+            return if (drained) resp else resp.closeConnection()
+        }
         // Upload sudah selesai / sedang difinalisasi: balas cepat. Body tetap
         // dibaca & dibuang supaya koneksi keep-alive tidak rusak dan browser
         // tidak menganggap permintaan gagal (menutup koneksi saat body masih
@@ -2069,9 +2091,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val ip = session.remoteIpAddress.ifEmpty { "unknown" }
             val bound = lock.binding
             if (bound == null) {
-                lock.binding = ServerSecurity.UploadSessionBinding(
+                val fresh = ServerSecurity.UploadSessionBinding(
                     ip, name, storage, folderPath, chunks
                 )
+                lock.binding = fresh
+                uploadSessionBindings[id] = fresh to System.currentTimeMillis()
             } else if (!ServerSecurity.isUploadSessionMatch(
                     bound, ip, name, storage, folderPath, chunks
                 )
@@ -6807,6 +6831,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // snapshot->stop yang sama seperti sebelumnya.)
         private val completedUploads = ConcurrentHashMap<String, Pair<String, Long>>()
         private val finalizingUploads = ConcurrentHashMap<String, String>()
+        // Salinan ikatan sesi per ID (issue #2464) di companion seperti
+        // completed/finalizing: cabang cepat selesai/finalisasi berjalan
+        // sebelum lock per-ID diambil (dan lock-nya per-instance),
+        // jadi penilaian ikatan di sana butuh salinan seumur proses.
+        // Nilai kedua = waktu ikatan dibuat, untuk prune berkala.
+        private val uploadSessionBindings =
+            ConcurrentHashMap<String, Pair<ServerSecurity.UploadSessionBinding, Long>>()
         private val failedUploads = ConcurrentHashMap<String, Pair<String, Long>>()
 
         /** Waktu tulis crash.log terakhir per tanda tangan exception
