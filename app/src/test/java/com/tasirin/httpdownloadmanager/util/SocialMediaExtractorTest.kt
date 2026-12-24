@@ -1706,6 +1706,17 @@ class SocialMediaExtractorTest {
             SocialMediaExtractor.mergeCookiePairs("session=U", "session=J; NID=1"))
         assertEquals("a=1", SocialMediaExtractor.mergeCookiePairs("", "a=1"))
         assertEquals("a=1", SocialMediaExtractor.mergeCookiePairs("a=1", ""))
+        // Nama cookie peka huruf (issue #2473): Session dan session
+        // dua cookie berbeda, keduanya dipertahankan.
+        assertEquals(
+            "Session=1; session=2",
+            SocialMediaExtractor.mergeCookiePairs("Session=1", "session=2; Session=3")
+        )
+        // Header user huruf kecil tetap terdeteksi (issue #2473).
+        assertTrue(SocialMediaExtractor.hasHeaderIgnoreCase(
+            mapOf("user-agent" to "curl/8"), "User-Agent"))
+        assertFalse(SocialMediaExtractor.hasHeaderIgnoreCase(
+            mapOf("Accept" to "*/*"), "User-Agent"))
     }
 
     @Test

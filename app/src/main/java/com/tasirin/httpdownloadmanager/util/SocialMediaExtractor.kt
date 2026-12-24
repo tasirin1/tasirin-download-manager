@@ -370,15 +370,27 @@ object SocialMediaExtractor {
     internal fun mergeCookiePairs(user: String, extra: String): String {
         val merged = user.split(';').map { it.trim() }
             .filter { it.isNotEmpty() }.toMutableList()
+        // Nama cookie peka huruf besar/kecil (RFC 6265, issue #2473):
+        // "Session" dan "session" adalah dua cookie berbeda, dedup
+        // lowercase membuang salah satunya.
         val seen = merged
-            .map { it.substringBefore('=').trim().lowercase(Locale.ROOT) }
+            .map { it.substringBefore('=').trim() }
             .toMutableSet()
         for (pair in extra.split(';').map { it.trim() }.filter { it.isNotEmpty() }) {
-            val name = pair.substringBefore('=').trim().lowercase(Locale.ROOT)
+            val name = pair.substringBefore('=').trim()
             if (seen.add(name)) merged += pair
         }
         return merged.joinToString("; ")
     }
+
+    /** Peta header memuat [name] dengan kapitalisasi apa pun (issue
+     *  #2473): nama header HTTP tak peka huruf, jadi cek containsKey
+     *  persis "User-Agent" melewatkan "user-agent" tempelan gaya curl
+     *  lalu UA bawaan menimpanya lewat setRequestProperty. Murni. */
+    internal fun hasHeaderIgnoreCase(
+        headers: Map<String, String>,
+        name: String
+    ): Boolean = headers.keys.any { it.equals(name, ignoreCase = true) }
 
     /** Ambil nilai `Cookie` dari blok header multi-baris (issue #1957):
      *  semua baris `Cookie:` digabung dengan "; " (bila ada dua baris,
@@ -3738,7 +3750,7 @@ object SocialMediaExtractor {
                     sendHeaders["Cookie"] = effectiveCookie
                 }
                 sendHeaders.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                if (!sendHeaders.containsKey("User-Agent")) {
+                if (!hasHeaderIgnoreCase(sendHeaders, "User-Agent")) {
                     conn.setRequestProperty("User-Agent", DEFAULT_UA)
                 }
                 val code = conn.responseCode
@@ -4698,7 +4710,7 @@ object SocialMediaExtractor {
                     sendHeaders["Cookie"] = effectiveCookie
                 }
                 sendHeaders.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                if (!sendHeaders.containsKey("User-Agent")) {
+                if (!hasHeaderIgnoreCase(sendHeaders, "User-Agent")) {
                     conn.setRequestProperty("User-Agent",
                         DEFAULT_UA)
                 }
