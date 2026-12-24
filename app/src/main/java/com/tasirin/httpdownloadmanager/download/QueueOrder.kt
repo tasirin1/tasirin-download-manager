@@ -86,16 +86,92 @@ internal fun normalizeUrlForDedup(url: String): String {
         val parsed = java.net.URL(clean)
         val scheme = parsed.protocol.lowercase(Locale.ROOT)
         if (scheme != "http" && scheme != "https") return@runCatching clean
-        val host = parsed.host.lowercase(Locale.ROOT).trimEnd('.')
+        // Bentuk numerik IPv4 (oktal/heksa/bagian pendek, issue
+        // #2474) disamakan ke dotted-quad: 0177.0.0.1 dan 0x7f.1
+        // adalah host yang sama dengan 127.0.0.1 bagi resolver.
+        val host = canonicalNumericIpv4(
+            parsed.host.lowercase(Locale.ROOT).trimEnd('.')
+        ) ?: parsed.host.lowercase(Locale.ROOT).trimEnd('.')
         val port = parsed.port
         val defaultPort = if (scheme == "http") 80 else 443
         val portPart = if (port != -1 && port != defaultPort) ":$port" else ""
         val hostPart = if (host.contains(':')) "[$host]" else host
         val userPart = parsed.userInfo?.let { "$it@" } ?: ""
-        val path = parsed.path.let { if (it.length > 1) it.trimEnd('/') else "" }
-        val queryPart = parsed.query?.let { "?$it" } ?: ""
+        // Persen-enkode karakter unreserved disamakan ke literalnya
+        // (%7E == ~, issue #2474); persen lain dinormalkan huruf
+        // heksanya saja, tak di-decode (mis. %2F bukan pemisah path).
+        val path = normalizePercentUnreserved(parsed.path)
+            .let { if (it.length > 1) it.trimEnd('/') else "" }
+        // Query kosong (".../p?") sama dengan tanpa query (issue #2474).
+        val queryPart = parsed.query?.takeIf { it.isNotEmpty() }
+            ?.let { "?" + normalizePercentUnreserved(it) } ?: ""
         "$scheme://$userPart$hostPart$portPart$path$queryPart"
     }.getOrDefault(clean)
+}
+
+/** Dotted-quad dari host IPv4 numerik bentuk inet_aton (issue
+ *  #2474): 1-4 bagian desimal/oktal (awalan 0)/heksa (awalan 0x),
+ *  bagian terakhir mengisi byte sisanya. Null bila bukan bentuk
+ *  numerik sah (hostname biasa tak disentuh). Murni. */
+internal fun canonicalNumericIpv4(host: String): String? {
+    val parts = host.split('.')
+    if (parts.size !in 1..4) return null
+    val values = ArrayList<Long>(parts.size)
+    for (part in parts) {
+        if (part.isEmpty()) return null
+        val value = when {
+            part.startsWith("0x") -> part.substring(2)
+                .takeIf { it.isNotEmpty() && it.all { c ->
+                    c.isDigit() || c in 'a'..'f'
+                } }?.toLongOrNull(16)
+            part.length > 1 && part.startsWith("0") ->
+                part.takeIf { it.all { c -> c in '0'..'7' } }
+                    ?.toLongOrNull(8)
+            part.all { it.isDigit() } -> part.toLongOrNull()
+            else -> null
+        } ?: return null
+        values += value
+    }
+    if (values.dropLast(1).any { it > 255 }) return null
+    val tailBytes = 4 - (values.size - 1)
+    val last = values.last()
+    if (last >= (1L shl (8 * tailBytes))) return null
+    val bytes = values.dropLast(1).toMutableList()
+    for (i in tailBytes - 1 downTo 0) {
+        bytes += (last shr (8 * i)) and 0xFF
+    }
+    return bytes.joinToString(".")
+}
+
+/** Samakan persen-enkode karakter unreserved RFC 3986 ke literalnya
+ *  dan huruf heksa persen lain ke huruf besar (issue #2474). Murni. */
+internal fun normalizePercentUnreserved(text: String): String {
+    if (!text.contains('%')) return text
+    val out = StringBuilder(text.length)
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        if (c == '%' && i + 2 < text.length) {
+            val hex = text.substring(i + 1, i + 3)
+            val value = hex.toIntOrNull(16)
+            if (value != null && hex.all {
+                    it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
+                }
+            ) {
+                val decoded = value.toChar()
+                if (decoded.isLetterOrDigit() || decoded in "-._~") {
+                    out.append(decoded)
+                } else {
+                    out.append('%').append(hex.uppercase(Locale.ROOT))
+                }
+                i += 3
+                continue
+            }
+        }
+        out.append(c)
+        i++
+    }
+    return out.toString()
 }
 
 /** Gerbang panjang admission tambah unduhan (issue #2169, murni,

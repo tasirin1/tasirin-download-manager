@@ -34,6 +34,23 @@ class AddAdmissionTest {
         assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com:443/file.mp4"))
         assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com/file.mp4#bab"))
         assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com:443/file.mp4/#bab"))
+        // Query kosong dan persen unreserved setara (issue #2474).
+        assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, "https://example.com/file.mp4?"))
+        val tilde = listOf(item("b", "https://example.com/~user/file.mp4", DownloadState.PENDING))
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(tilde, "https://example.com/%7euser/file.mp4")
+        )
+        // Bentuk numerik IPv4 setara dotted-quad (issue #2474).
+        val loop = listOf(item("c", "http://127.0.0.1/file.mp4", DownloadState.PENDING))
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(loop, "http://0177.0.0.1/file.mp4")
+        )
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(loop, "http://0x7f.1/file.mp4")
+        )
     }
 
     @Test

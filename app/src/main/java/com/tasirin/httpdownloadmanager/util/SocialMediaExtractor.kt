@@ -1404,8 +1404,51 @@ object SocialMediaExtractor {
             last.substring(2).all { it.isDigit() || it in 'a'..'f' }
     }
 
+    /** Kanonisasi bentuk URL tempelan manual sebelum regex host
+     *  dinilai (issue #2474): skema hilang dilengkapi https, userinfo
+     *  dan port eksplisit dibuang, titik akhir host dibuang — bentuk
+     *  sah itu sebelumnya bukan "sosmed" dan halaman HTML diunduh apa
+     *  adanya. Userinfo dibuang dari authority sungguhan, jadi
+     *  "youtube.com@evil.example" tetap host evil (bukan YouTube).
+     *  Path/query tak disentuh. Murni. */
+    internal fun canonicalSocialUrl(url: String): String {
+        var u = url.trim()
+        if (u.startsWith("//")) {
+            u = "https:$u"
+        } else if (!SCHEME_PREFIX_RE.containsMatchIn(u)) {
+            val first = u.split('/', '?', '#').firstOrNull().orEmpty()
+            if (first.contains('.')) u = "https://$u"
+        }
+        val schemeEnd = u.indexOf("://")
+        if (schemeEnd < 0) return u
+        val authStart = schemeEnd + 3
+        var authEnd = u.length
+        for (i in authStart until u.length) {
+            if (u[i] == '/' || u[i] == '?' || u[i] == '#') {
+                authEnd = i
+                break
+            }
+        }
+        var authority = u.substring(authStart, authEnd)
+        val at = authority.lastIndexOf('@')
+        if (at >= 0) authority = authority.substring(at + 1)
+        if (!authority.startsWith("[")) {
+            val colon = authority.lastIndexOf(':')
+            if (colon >= 0 && authority.substring(colon + 1)
+                    .all { it.isDigit() } &&
+                authority.substring(colon + 1).isNotEmpty()
+            ) {
+                authority = authority.substring(0, colon)
+            }
+            authority = authority.trimEnd('.')
+        }
+        return u.substring(0, authStart) + authority + u.substring(authEnd)
+    }
+
+    private val SCHEME_PREFIX_RE = Regex("""\A[a-zA-Z][a-zA-Z0-9+.-]*://""")
+
     fun isSocialMediaUrl(url: String): Boolean {
-        val lower = url.lowercase(Locale.ROOT)
+        val lower = canonicalSocialUrl(url).lowercase(Locale.ROOT)
         // Jalur cepat: URL file langsung (kasus umum) gugur tanpa regex.
         if (!lower.contains("tiktok.com") && !lower.contains("instagram.com") &&
             !lower.contains("twitter.com") && !lower.contains("x.com/") &&
@@ -1435,14 +1478,14 @@ object SocialMediaExtractor {
 
     /** True bila URL adalah halaman HentaiHaven (butuh ekstraksi WebView). */
     fun isHentaiHavenUrl(url: String): Boolean =
-        HH_HOST_RE.containsMatchIn(url.lowercase(Locale.ROOT))
+        HH_HOST_RE.containsMatchIn(canonicalSocialUrl(url).lowercase(Locale.ROOT))
 
     /** True bila URL adalah halaman YouTube — host ketat memakai
      *  YT_HOST_RE yang sama dengan penentu isSocialMediaUrl dan
      *  dispatch extract, agar server (socialOptions) dan ekstraktor
      *  tak pernah berbeda vonis (issue #828). */
     fun isYouTubeUrl(url: String): Boolean =
-        YT_HOST_RE.containsMatchIn(url.lowercase(Locale.ROOT))
+        YT_HOST_RE.containsMatchIn(canonicalSocialUrl(url).lowercase(Locale.ROOT))
 
     /** Ekstrak URL terbaik (satu opsi). */
     suspend fun extract(url: String, headers: String = ""): Result? = withContext(Dispatchers.IO) {
@@ -1457,19 +1500,20 @@ object SocialMediaExtractor {
             // memakai API pihak ketiga sehingga tak menerima header user
             // (cookie tak boleh bocor ke host lain).
             val user = parseUserHeaders(headers)
-            val lower = url.lowercase(Locale.ROOT)
+            val canonicalUrl = canonicalSocialUrl(url)
+            val lower = canonicalUrl.lowercase(Locale.ROOT)
             when {
-                TT_HOST_RE.containsMatchIn(lower) -> extractTikTok(url)
-                IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractInstagram(url, user)
+                TT_HOST_RE.containsMatchIn(lower) -> extractTikTok(canonicalUrl)
+                IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractInstagram(canonicalUrl, user)
                 TW_HOST_RE.containsMatchIn(lower) || X_URL_RE.containsMatchIn(lower) ->
-                    extractTwitter(url)
-                YT_HOST_RE.containsMatchIn(lower) -> extractYouTube(url, user)
-                XV_HOST_RE.containsMatchIn(lower) -> extractXVideos(url, user)
-                XN_HOST_RE.containsMatchIn(lower) -> extractXnxx(url, user)
-                PH_HOST_RE.containsMatchIn(lower) -> extractPornhub(url, user)
-                HH_HOST_RE.containsMatchIn(lower) -> extractHentaiHaven(url, user)
-                GD_HOST_RE.containsMatchIn(lower) -> extractGoogleDrive(url, user)
-                FB_HOST_RE.containsMatchIn(lower) -> extractFacebook(url, user)
+                    extractTwitter(canonicalUrl)
+                YT_HOST_RE.containsMatchIn(lower) -> extractYouTube(canonicalUrl, user)
+                XV_HOST_RE.containsMatchIn(lower) -> extractXVideos(canonicalUrl, user)
+                XN_HOST_RE.containsMatchIn(lower) -> extractXnxx(canonicalUrl, user)
+                PH_HOST_RE.containsMatchIn(lower) -> extractPornhub(canonicalUrl, user)
+                HH_HOST_RE.containsMatchIn(lower) -> extractHentaiHaven(canonicalUrl, user)
+                GD_HOST_RE.containsMatchIn(lower) -> extractGoogleDrive(canonicalUrl, user)
+                FB_HOST_RE.containsMatchIn(lower) -> extractFacebook(canonicalUrl, user)
                 else -> null
             }
         } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; null }
@@ -1485,22 +1529,23 @@ object SocialMediaExtractor {
         withTimeoutOrNull(EXTRACT_TOTAL_TIMEOUT_MS) {
             try {
                 val user = parseUserHeaders(headers)
-                val lower = url.lowercase(Locale.ROOT)
+                val canonicalUrl = canonicalSocialUrl(url)
+                val lower = canonicalUrl.lowercase(Locale.ROOT)
                 // Cap bersama di pintu keluar (issue #2470): semua
                 // situs terplafon sekaligus, termasuk jalur yang
                 // parsernya belum bercap sendiri.
                 capExtractResults(when {
-                    TT_HOST_RE.containsMatchIn(lower) -> extractAllTikTok(url)
-                    IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractAllInstagram(url, user)
+                    TT_HOST_RE.containsMatchIn(lower) -> extractAllTikTok(canonicalUrl)
+                    IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractAllInstagram(canonicalUrl, user)
                     TW_HOST_RE.containsMatchIn(lower) || X_URL_RE.containsMatchIn(lower) ->
-                        extractAllTwitter(url)
-                    YT_HOST_RE.containsMatchIn(lower) -> extractAllYouTube(url, user)
-                    XV_HOST_RE.containsMatchIn(lower) -> extractAllXVideos(url, user)
-                    XN_HOST_RE.containsMatchIn(lower) -> extractAllXnxx(url, user)
-                    PH_HOST_RE.containsMatchIn(lower) -> extractAllPornhub(url, user)
-                    HH_HOST_RE.containsMatchIn(lower) -> extractAllHentaiHaven(url, user)
-                    GD_HOST_RE.containsMatchIn(lower) -> extractAllGoogleDrive(url, user)
-                    FB_HOST_RE.containsMatchIn(lower) -> extractAllFacebook(url, user)
+                        extractAllTwitter(canonicalUrl)
+                    YT_HOST_RE.containsMatchIn(lower) -> extractAllYouTube(canonicalUrl, user)
+                    XV_HOST_RE.containsMatchIn(lower) -> extractAllXVideos(canonicalUrl, user)
+                    XN_HOST_RE.containsMatchIn(lower) -> extractAllXnxx(canonicalUrl, user)
+                    PH_HOST_RE.containsMatchIn(lower) -> extractAllPornhub(canonicalUrl, user)
+                    HH_HOST_RE.containsMatchIn(lower) -> extractAllHentaiHaven(canonicalUrl, user)
+                    GD_HOST_RE.containsMatchIn(lower) -> extractAllGoogleDrive(canonicalUrl, user)
+                    FB_HOST_RE.containsMatchIn(lower) -> extractAllFacebook(canonicalUrl, user)
                     else -> emptyList()
                 })
             } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; emptyList() }

@@ -70,6 +70,26 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `isSocialMediaUrl - port titik akhir userinfo dan tanpa skema (issue 2474)`() {
+        assertTrue(SocialMediaExtractor.isSocialMediaUrl(
+            "https://www.youtube.com:443/watch?v=abc"))
+        assertTrue(SocialMediaExtractor.isSocialMediaUrl(
+            "https://youtube.com./watch?v=abc"))
+        assertTrue(SocialMediaExtractor.isSocialMediaUrl(
+            "https://user@youtube.com/watch?v=abc"))
+        assertTrue(SocialMediaExtractor.isSocialMediaUrl(
+            "www.youtube.com/watch?v=abc"))
+        assertTrue(SocialMediaExtractor.isYouTubeUrl(
+            "youtube.com/watch?v=abc"))
+        // Userinfo bukan host: authority sungguhan tetap evil.
+        assertFalse(SocialMediaExtractor.isSocialMediaUrl(
+            "https://youtube.com@evil.example/watch?v=abc"))
+        // Domain telanjang tanpa path tetap bukan halaman sosial.
+        assertFalse(SocialMediaExtractor.isSocialMediaUrl(
+            "https://youtube.com:443"))
+    }
+
+    @Test
     fun `isSocialMediaUrl - CDN media bukan URL sosial`() {
         // CDN media sudah di-extract; jangan salah deteksi ulang.
         assertFalse(SocialMediaExtractor.isSocialMediaUrl(
