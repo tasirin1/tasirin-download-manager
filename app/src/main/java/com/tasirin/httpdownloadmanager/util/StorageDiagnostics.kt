@@ -132,6 +132,30 @@ object StorageDiagnostics {
         lines += "uid: ${android.os.Process.myUid()}"
         lines += "WRITE_MEDIA_STORAGE held: " +
             granted("android.permission.WRITE_MEDIA_STORAGE")
+        lines += "MANAGE_DOCUMENTS held: " +
+            granted("android.permission.MANAGE_DOCUMENTS")
+        // Pembanding MiXplorer (issue #2424): apakah ROM memberi
+        // izin istimewa ke aplikasi peminta biasa?
+        for (pkg in listOf("com.mixplorer.silver", "com.mixplorer")) {
+            val info = runCatching {
+                context.packageManager.getPackageInfo(pkg, 0)
+            }.getOrNull() ?: continue
+            val flags = info.applicationInfo?.flags ?: 0
+            fun held(permission: String): Boolean =
+                context.packageManager.checkPermission(permission, pkg) ==
+                    PackageManager.PERMISSION_GRANTED
+            lines += "Package $pkg: system=" +
+                ((flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) +
+                " privileged=" +
+                ((flags and android.content.pm.ApplicationInfo
+                    .FLAG_PRIVILEGED_APP) != 0) +
+                " WRITE_MEDIA_STORAGE=" +
+                held("android.permission.WRITE_MEDIA_STORAGE") +
+                " MANAGE_DOCUMENTS=" +
+                held("android.permission.MANAGE_DOCUMENTS") +
+                " WRITE_EXTERNAL_STORAGE=" +
+                held(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
         lines += "Primary state: " + Environment.getExternalStorageState()
         // Refleksi penuh: getStorageVolumes/StorageVolume API 24+,
         // minSdk 23 — diagnostik tetap jalan di STB Android 6.

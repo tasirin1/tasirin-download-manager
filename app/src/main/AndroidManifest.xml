@@ -20,6 +20,14 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- WRITE_MEDIA_STORAGE/MANAGE_DOCUMENTS (issue #2424): izin
+         istimewa yang dideklarasikan MiXplorer; di ROM TV tertentu
+         izin ini diberikan ke aplikasi peminta dan membuka tulis
+         MediaStore/provider dokumen ke volume sekunder tanpa
+         pemilih folder. Di ROM normal izin ini tak diberikan dan
+         tak berpengaruh. -->
+    <uses-permission android:name="android.permission.WRITE_MEDIA_STORAGE" />
+    <uses-permission android:name="android.permission.MANAGE_DOCUMENTS" />
     <!-- MANAGE_EXTERNAL_STORAGE sengaja: targetSdk 36 wajib "Akses semua file" (lihat AGENTS.md). -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
