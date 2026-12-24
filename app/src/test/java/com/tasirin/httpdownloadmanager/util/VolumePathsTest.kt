@@ -485,6 +485,47 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `diagnostik menyamarkan path nama berkas dan URI hibah`() {
+        // Issue #2433.
+        assertEquals(
+            "/storage/ABCD…/…/…",
+            redactDiagnosticPath("/storage/ABCD-1234/Film/Pribadi.mp4")
+        )
+        assertEquals(
+            "/storage/emulated/0/…/…",
+            redactDiagnosticPath("/storage/emulated/0/Download/rahasia")
+        )
+        assertEquals(
+            "/storage/ABCD…/Android/data/com.x/files/…",
+            redactDiagnosticPath("/storage/ABCD-1234/Android/data/com.x/files/a.part")
+        )
+        assertEquals(
+            "/mnt/runtime/write/ABCD…/…",
+            redactDiagnosticPath("/mnt/runtime/write/ABCD-1234/Film")
+        )
+        assertEquals(
+            "secondary write OK: /storage/ABCD…/…/…",
+            redactDiagnosticText(
+                "secondary write OK: /storage/ABCD-1234/Folder Pribadi/film.mp4"
+            )
+        )
+        assertEquals(
+            "MediaStore DATA insert /storage/ABCD…/…/…: IOException",
+            redactDiagnosticText(
+                "MediaStore DATA insert /storage/ABCD-1234/Film/film.mp4: " +
+                    "IOException: ditolak"
+            )
+        )
+        assertEquals(
+            "content://com.android.externalstorage.documents/…/ABCD…:…/…",
+            redactDiagnosticUri(
+                "content://com.android.externalstorage.documents/tree/" +
+                    "ABCD-1234%3AFilm%2FPribadi"
+            )
+        )
+    }
+
+    @Test
     fun `needsMediaStoreDataWrite - khusus API di bawah 29 (issue #2424)`() {
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 23))
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 28))
