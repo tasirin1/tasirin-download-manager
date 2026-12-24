@@ -266,6 +266,45 @@ class UpdaterTest {
     }
 
     @Test
+    fun `backslash tab userinfo dan port asing pada url rilis ditolak (issue 2469)`() {
+        // Browser (WHATWG) memperlakukan backslash sebagai garis
+        // miring dan membuang tab sebelum parsing, jadi bentuk ini
+        // keluar dari prefix repo di browser walau lolos cek path
+        // java.net.URL.
+        assertEquals(
+            false,
+            Updater.isOfficialReleaseDownloadUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/download/..\\..\\..\\..\\penyerang/repo/releases/download/v1/evil.apk"
+            )
+        )
+        assertEquals(
+            false,
+            Updater.isOfficialReleaseDownloadUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/download/\t../../evil.apk"
+            )
+        )
+        assertEquals(
+            false,
+            Updater.isOfficialReleaseDownloadUrl(
+                "https://x@github.com/tasirin1/tasirin-download-manager/releases/download/v1/app.apk"
+            )
+        )
+        assertEquals(
+            false,
+            Updater.isOfficialReleaseDownloadUrl(
+                "https://github.com:8443/tasirin1/tasirin-download-manager/releases/download/v1/app.apk"
+            )
+        )
+        // Port standar eksplisit tetap bentuk resmi yang sah.
+        assertEquals(
+            true,
+            Updater.isOfficialReleaseDownloadUrl(
+                "https://github.com:443/tasirin1/tasirin-download-manager/releases/download/v1/app.apk"
+            )
+        )
+    }
+
+    @Test
     fun `rilis dengan url asing menghasilkan info tanpa halaman atau null`() {
         // Issue #1685: APK dari host asing dilewati (bukan dipilih),
         // halaman asing dikosongkan (bukan dibuka browser).
