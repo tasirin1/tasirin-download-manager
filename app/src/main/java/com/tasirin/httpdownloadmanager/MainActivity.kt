@@ -71,6 +71,7 @@ import com.tasirin.httpdownloadmanager.util.versionCodeCompat
 import com.tasirin.httpdownloadmanager.util.packageInfoCompat
 import com.tasirin.httpdownloadmanager.util.SpeedOptions
 import com.tasirin.httpdownloadmanager.util.sha256Hex
+import com.tasirin.httpdownloadmanager.util.OpenDocumentTreePersistable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -164,7 +165,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         }
     }
     private val movePicker = registerForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
+        OpenDocumentTreePersistable()
     ) { uri ->
         val id = pendingMoveId
         pendingMoveId = null

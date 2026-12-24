@@ -49,6 +49,7 @@ import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.Updater
 import com.tasirin.httpdownloadmanager.util.VolumePaths
+import com.tasirin.httpdownloadmanager.util.OpenDocumentTreePersistable
 import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.setupSpinner
 import java.io.File
@@ -295,7 +296,7 @@ class SettingsActivity : AppCompatActivity() {
     private val extraFolderPickerJobs = mutableSetOf<Job>()
 
     private val extraFolderPicker = registerForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
+        OpenDocumentTreePersistable()
     ) { uri -> onExtraFolderPicked(uri) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -768,7 +769,18 @@ class SettingsActivity : AppCompatActivity() {
                 clearInvalidFolderRowErrors(R.id.gallery_folders_container)
                 App.httpServer.invalidateFsRootsCache()
                 App.httpServer.invalidateStatusCache()
-                Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show()
+                // Folder Extra volume sekunder tanpa hibah SAF yang
+                // menaungi (issue #2424): tersimpan sebagai path saja
+                // tak cukup untuk menulis di sana — beri tahu supaya
+                // dipilih ulang lewat tombol Pilih, bukan diam-diam
+                // gagal saat upload.
+                if (extraFolderNeedsSafGrant()) {
+                    Toast.makeText(
+                        this, R.string.storage_extra_needs_saf_grant, Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(this, R.string.settings_saved, Toast.LENGTH_SHORT).show()
+                }
             }
         } finally {
             // #2143: lepas beku + kunci di finally supaya baris tak
@@ -2564,6 +2576,29 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
+     * Ada folder Extra volume sekunder yang belum dinaungi hibah tulis
+     * SAF persisten (issue #2424) — folder seperti itu terbaca tetapi
+     * tak bisa ditulis upload/publish sampai dipilih ulang.
+     */
+    private fun extraFolderNeedsSafGrant(): Boolean {
+        if (!VolumePaths.needsSafForSecondaryWrite(
+                Build.VERSION.SDK_INT, hasFullStorageAccess()
+            )
+        ) return false
+        val grantDocIds = runCatching {
+            contentResolver.persistedUriPermissions
+                .filter { it.isWritePermission }
+                .mapNotNull {
+                    runCatching { DocumentsContract.getTreeDocumentId(it.uri) }.getOrNull()
+                }
+        }.getOrDefault(emptyList())
+        return StoragePrefs.getExtraFolders(this).any { folder ->
+            VolumePaths.isSecondaryVolumePath(folder) &&
+                VolumePaths.safGrantForPath(folder, grantDocIds) == null
+        }
+    }
+
+    /**
      * Dropdown volume (issue #1846): pengguna memilih volume yang
      * terpasang, lalu pemilih folder sistem dibuka dengan posisi awal
      * di akar volume itu. Tanpa volume terpasang, picker tak dibuka.
@@ -2779,6 +2814,11 @@ class SettingsActivity : AppCompatActivity() {
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }.onFailure {
+            android.util.Log.w(
+                "Settings",
+                "takePersistableUriPermission failed for $uri: ${it.message}"
             )
         }
         // Issue #2041: bekukan baris tujuan selama hop IO — tanpa ini

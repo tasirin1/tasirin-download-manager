@@ -1039,15 +1039,37 @@ class FileSaver(context: Context) {
         }
         val (docId, relative) = VolumePaths.safGrantForPath(
             folderPath, grants.map { it.first }
-        ) ?: return null
+        ) ?: run {
+            // Diagnostik lapangan (#2424): tanpa baris ini kegagalan
+            // tulis volume sekunder tak bisa dibedakan antara hibah
+            // belum tercatat dan navigasi pohon gagal.
+            android.util.Log.w(
+                "FileSaver",
+                "safTreeForFolder: no persisted SAF grant covers $folderPath " +
+                    "(grants=${grants.map { it.first }}); re-pick the folder in Settings"
+            )
+            return null
+        }
         val grantUri = grants.first { it.first == docId }.second
         var tree = DocumentFile.fromTreeUri(appContext, grantUri) ?: return null
         for (segment in relative) {
             val child = tree.findFile(segment)
             tree = when {
                 child != null && child.isDirectory -> child
-                child == null -> tree.createDirectory(segment) ?: return null
-                else -> return null
+                child == null -> tree.createDirectory(segment) ?: run {
+                    android.util.Log.w(
+                        "FileSaver",
+                        "safTreeForFolder: cannot create subfolder $segment under grant $docId"
+                    )
+                    return null
+                }
+                else -> {
+                    android.util.Log.w(
+                        "FileSaver",
+                        "safTreeForFolder: $segment under grant $docId is not a directory"
+                    )
+                    return null
+                }
             }
         }
         return tree

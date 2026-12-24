@@ -46,7 +46,7 @@ class ExtraFolderPickerWiringTest {
     @Test
     fun `launcher SAF terdaftar dan hasil dialirkan lewat VolumePaths`() {
         val src = settingsSource()
-        assertTrue(src.contains("ActivityResultContracts.OpenDocumentTree()"))
+        assertTrue(src.contains("OpenDocumentTreePersistable()"))
         assertTrue(src.contains("VolumePaths.treeDocumentIdToPath("))
         assertTrue(src.contains("VolumePaths.volumeRootOf("))
         assertTrue(src.contains("VolumePaths.volumeIdOf("))

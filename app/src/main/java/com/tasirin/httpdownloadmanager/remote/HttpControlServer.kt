@@ -2264,7 +2264,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // internal) hanya untuk log server; yang disimpan
                         // untuk klien lewat uploadVerify adalah teks generik,
                         // konsisten dengan jalur single-shot (issue #157).
-                        failedUploads[id] = "finalization failed" to System.currentTimeMillis()
+                        // Tujuan volume sekunder yang gagal finalisasi
+                        // hampir selalu soal hibah folder SAF yang belum
+                        // tercatat (issue #2424) — beri sebab yang bisa
+                        // ditindaklanjuti, tanpa membocorkan path.
+                        failedUploads[id] = (
+                            if (com.tasirin.httpdownloadmanager.util.VolumePaths
+                                    .isSecondaryVolumePath(folderPath.removePrefix("f:"))
+                            ) {
+                                "destination folder needs permission: re-pick it in Settings > Extra folders"
+                            } else {
+                                "finalization failed"
+                            }
+                            ) to System.currentTimeMillis()
                         appendLog("UPLOAD #$id finalization FAILED: ${e.message}")
                         logError(e)
                     } finally {
