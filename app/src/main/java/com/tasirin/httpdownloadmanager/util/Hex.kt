@@ -32,12 +32,24 @@ fun sha256Digest(): MessageDigest {
     return md
 }
 
-fun sha256Strings(vararg parts: String, separator: Byte = 0): ByteArray {
+/** Hash gabungan string dengan awalan panjang 8 byte per bagian
+ *  (issue #2477): pemisah satu byte 0 tak membedakan batas field
+ *  bila field sendiri memuat U+0000 — quad kredensial berbeda bisa
+ *  berbagi kunci cache dan ciphertext quad lain tersaji. Awalan
+ *  panjang membuat pengkodean gabungan tak ambigu. */
+fun sha256Strings(vararg parts: String): ByteArray {
     val md = sha256Local.get()
     md.reset()
-    parts.forEachIndexed { i, s ->
-        if (i > 0) md.update(separator)
-        md.update(s.toByteArray(Charsets.UTF_8))
+    for (part in parts) {
+        val bytes = part.toByteArray(Charsets.UTF_8)
+        var len = bytes.size.toLong()
+        val prefix = ByteArray(8)
+        for (i in 7 downTo 0) {
+            prefix[i] = (len and 0xFF).toByte()
+            len = len shr 8
+        }
+        md.update(prefix)
+        md.update(bytes)
     }
     return md.digest()
 }
