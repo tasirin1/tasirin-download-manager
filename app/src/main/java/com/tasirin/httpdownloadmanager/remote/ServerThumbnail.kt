@@ -11,9 +11,12 @@ import android.os.Build
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
+import com.tasirin.httpdownloadmanager.util.dirStillCanonical
+import com.tasirin.httpdownloadmanager.util.openNoFollowInput
 import com.tasirin.httpdownloadmanager.util.sha256Hex
 import com.tasirin.httpdownloadmanager.util.scaleDown
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -881,7 +884,7 @@ internal fun generateThumb(
                 val file = File(raw.substring(2))
                 if (!file.isFile || !isFsPathAllowed(file.absolutePath)) return ThumbDecode.Failed
                 if (MediaLibrary.mediaKind(file.name) != "video") return ThumbDecode.Failed
-                videoThumb(ctx, path = file.absolutePath)
+                videoThumb(ctx, file = file, isFsPathAllowed = isFsPathAllowed)
             }
             raw.startsWith("u:") -> {
                 val uri = raw.substring(2).toUri()
@@ -894,16 +897,44 @@ internal fun generateThumb(
     }.getOrElse { ThumbDecode.Failed }
 }
 
+/** Buka berkas video untuk decode MMR tanpa mengikuti symlink
+ *  (issue #2466): vonis kanonik + izin dinilai dari path kanonik,
+ *  berkas dibuka O_NOFOLLOW (komponen akhir ditukar symlink sesudah
+ *  cek = open gagal), lalu kanonikal induk diverifikasi ulang
+ *  (induk ditukar sebelum open tertangkap; sesudah open stream
+ *  terikat FD berkas yang benar). Pemanggil memberi FD stream ini
+ *  ke setDataSource dan menutupnya sesudah decode. Null = tolak. */
+internal fun openVideoNoFollow(
+    file: File,
+    isFsPathAllowed: (String) -> Boolean
+): FileInputStream? {
+    val canon = runCatching { file.canonicalPath }.getOrNull() ?: return null
+    if (!isFsPathAllowed(canon)) return null
+    val parent = file.parentFile ?: return null
+    val parentCanon = File(canon).parent ?: return null
+    val stream = runCatching { openNoFollowInput(file) }.getOrNull() ?: return null
+    if (!dirStillCanonical(parent, parentCanon)) {
+        runCatching { stream.close() }
+        return null
+    }
+    return stream
+}
+
 internal fun videoThumb(
     ctx: Context,
-    path: String? = null,
-    uri: Uri? = null
+    file: File? = null,
+    uri: Uri? = null,
+    isFsPathAllowed: (String) -> Boolean = { false }
 ): ThumbDecode {
-    if (path == null && uri == null) return ThumbDecode.Failed
+    if (file == null && uri == null) return ThumbDecode.Failed
     val mmr = MediaMetadataRetriever()
+    // Stream FD wajib hidup selama decode (issue #2466).
+    var opened: FileInputStream? = null
     return try {
-        if (path != null) {
-            mmr.setDataSource(path)
+        if (file != null) {
+            opened = openVideoNoFollow(file, isFsPathAllowed)
+                ?: return ThumbDecode.Failed
+            mmr.setDataSource(opened.fd)
         } else {
             mmr.setDataSource(ctx, uri)
         }
@@ -936,5 +967,6 @@ internal fun videoThumb(
         ThumbDecode.Failed
     } finally {
         runCatching { mmr.release() }
+        runCatching { opened?.close() }
     }
 }

@@ -391,12 +391,17 @@ class ServerVideoDurations(
         val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context)) ?: return 0L
         return runCatching {
             val mmr = MediaMetadataRetriever()
+            // Stream FD wajib hidup selama probe (issue #2466).
+            var opened: java.io.FileInputStream? = null
             try {
                 when {
                     raw.startsWith("f:") -> {
                         val file = File(raw.substring(2))
-                        if (!file.isFile || !isFsPathAllowed(file.absolutePath)) return 0L
-                        mmr.setDataSource(file.absolutePath)
+                        if (!file.isFile) return 0L
+                        // Decode dari FD tanpa-follow + verifikasi induk,
+                        // bukan path yang mengikuti symlink hasil tukar.
+                        opened = openVideoNoFollow(file, isFsPathAllowed) ?: return 0L
+                        mmr.setDataSource(opened.fd)
                     }
                     raw.startsWith("u:") -> {
                         val uri = raw.substring(2).toUri()
@@ -408,6 +413,7 @@ class ServerVideoDurations(
                 mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             } finally {
                 runCatching { mmr.release() }
+                runCatching { opened?.close() }
             }
         }.getOrDefault(0L)
     }

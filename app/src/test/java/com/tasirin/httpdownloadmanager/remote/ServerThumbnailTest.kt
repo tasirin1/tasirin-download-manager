@@ -611,4 +611,27 @@ class ServerThumbnailTest {
             body.contains("if (replacedTarget) runCatching { serveTarget.delete() }")
         )
     }
+
+    @Test
+    fun `decode thumbnail dan durasi lewat FD tanpa follow`() {
+        // Issue #2466: setDataSource(path) mengikuti symlink yang
+        // ditanam sesudah cek izin; kedua decode wajib membuka
+        // O_NOFOLLOW + verifikasi induk lalu memberi FD ke MMR.
+        fun srcOf(rel: String): String =
+            SourceLocator.findSource(rel)!!.readText()
+        val thumb = srcOf(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/ServerThumbnail.kt"
+        )
+        val durations = srcOf(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/ServerVideoDurations.kt"
+        )
+        assertTrue(thumb.contains("internal fun openVideoNoFollow("))
+        assertTrue(thumb.contains("openNoFollowInput(file)"))
+        assertTrue(thumb.contains("dirStillCanonical(parent, parentCanon)"))
+        assertTrue(thumb.contains("mmr.setDataSource(opened.fd)"))
+        assertFalse(thumb.contains("mmr.setDataSource(path)"))
+        assertTrue(durations.contains("openVideoNoFollow(file, isFsPathAllowed)"))
+        assertTrue(durations.contains("mmr.setDataSource(opened.fd)"))
+        assertFalse(durations.contains("mmr.setDataSource(file.absolutePath)"))
+    }
 }
