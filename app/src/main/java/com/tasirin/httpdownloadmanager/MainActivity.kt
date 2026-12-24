@@ -2059,6 +2059,16 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             // nilai baru dengan nilai lama secara diam-diam.
             h = h * 31 + it.speedLimitKbps
             h = h * 31 + it.priority
+            // Penanda lokasi-lain/pindah-tak-sempurna yang dibaca
+            // bindStatic wajib ikut sig (issue #2489, prinsip yang
+            // sama dengan komentar field tampil di atas): emisi yang
+            // hanya membalik penanda itu — mis. pindah ke folder
+            // tujuannya sendiri dan penghapusan sumber gagal —
+            // tanpa baris ini tak mengubah sig, submitList tertahan,
+            // dan sufiks baris lokasi tak pernah muncul.
+            h = h * 31 + (if (it.publishedToFallback) 1 else 0)
+            h = h * 31 + (if (it.movedSourceLeft) 1 else 0)
+            h = h * 31 + (if (it.movedSidecarFailed) 1 else 0)
         }
         return h
     }

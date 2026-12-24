@@ -372,7 +372,14 @@ class DownloadAdapter(private val listener: Listener) :
                         a.preferredHeight == b.preferredHeight &&
                         a.preferredAudioLang == b.preferredAudioLang &&
                         a.retryCount == b.retryCount &&
-                        a.totalBytesEstimated == b.totalBytesEstimated
+                        a.totalBytesEstimated == b.totalBytesEstimated &&
+                        // Penanda sufiks lokasi dibaca bindStatic, bukan
+                        // bindProgress (issue #2489): flip-nya saja tak
+                        // boleh jadi payload progres, atau sufiks
+                        // lokasi-lain/pindah-tak-sempurna tak ter-render.
+                        a.publishedToFallback == b.publishedToFallback &&
+                        a.movedSourceLeft == b.movedSourceLeft &&
+                        a.movedSidecarFailed == b.movedSidecarFailed
                     ) return PAYLOAD_PROGRESS
                 }
                 return null
