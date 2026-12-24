@@ -354,7 +354,7 @@ def _shell_hidup(run: str) -> str:
             elif s in ("fi", "done") or s.startswith(("fi;", "done;")):
                 kedalaman_mati -= 1
             continue
-        if _re_shell.match(r"(?:if|while)\s+(?:false|:)(?:\s|;|$)", s):
+        if _re_shell.match(r"(?:if|while)\s+false(?:\s|;|$)", s):
             kedalaman_mati = 1
             continue
         # exit/return tanpa syarat: kolom terluar blok (tanpa indentasi
@@ -501,7 +501,7 @@ def admin_consistency() -> Result:
             problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit] ' atau isi 'Audit Putaran ' wajib dikenali (issue #1989)")
         if '--add-label "audit,security"' not in audit_run:
             problems.append("audit-label.yml: penambah label 'audit,security' hilang — issue audit tak terlindung dari stale (issue #1989)")
-    except (OSError, UnicodeDecodeError) as exc:
+    except Exception as exc:  # bernama, bukan traceback (#2495)
         problems.append(f"audit-label.yml tak terbaca: {exc}")
     try:
         # Gerbang kunci PGP regenerasi (issue #1990): pemeriksaan manual
@@ -520,7 +520,7 @@ def admin_consistency() -> Result:
         regen_run = _run_nyata(regen_data)
         if "scripts/check_verification_keys.py" not in regen_run:
             problems.append("update-deps-verification.yml: langkah check_verification_keys.py hilang — kunci PGP baru tak lagi diperiksa terhadap daftar dikenal (issue #1990)")
-    except (OSError, UnicodeDecodeError) as exc:
+    except Exception as exc:  # bernama, bukan traceback (#2495)
         problems.append(f"update-deps-verification.yml tak terbaca: {exc}")
     try:
         owners = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
@@ -539,7 +539,7 @@ def admin_consistency() -> Result:
                     problems.append(f"CODEOWNERS:{lineno} awalan tak ada: {prefix}")
             elif not (ROOT / path).exists():
                 problems.append(f"CODEOWNERS:{lineno} path tak ada: {path}")
-    except (OSError, UnicodeDecodeError) as exc:
+    except Exception as exc:  # bernama, bukan traceback (#2495)
         problems.append(f"CODEOWNERS tak terbaca: {exc}")
     try:
         import yaml as _yaml
@@ -589,17 +589,13 @@ def admin_consistency() -> Result:
                 continue
             if not (ROOT / clean).exists():
                 problems.append(f"labeler path tak ada: {path}")
-    except (OSError, UnicodeDecodeError) as exc:
-        problems.append(f"labeler.yml tak terbaca: {exc}")
-    except ImportError:
-        problems.append("modul yaml tak tersedia untuk validasi labeler")
-    except _yaml.YAMLError as exc:
+    except Exception as exc:
         # YAML rusak adalah problem berkas, bukan kematian gerbang
-        # (issue #562): ParserError (keluarga YAMLError, bukan
-        # OSError/ImportError) dulu lolos keluar dan menggugurkan
-        # seluruh lari check_repo dengan traceback mentah sehingga
-        # cek-cek tak terkait tak pernah menghasilkan vonis.
-        problems.append(f"labeler.yml tak ter-parse: {exc}")
+        # (issue #562, diperluas #2495 ke seluruh admin_consistency):
+        # ParserError/ValueError/ImportError dulu lolos keluar dan
+        # menggugurkan seluruh lari check_repo dengan traceback
+        # mentah sehingga cek-cek tak terkait tak pernah bervonis.
+        problems.append(f"labeler.yml tak terbaca/ter-parse: {exc}")
     try:
         import re as _re
         agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
@@ -691,7 +687,7 @@ def admin_consistency() -> Result:
             # "8,5%", jadi yang dicari bentuk ber-% nya.
             if expect + "%" not in agents:
                 problems.append("AGENTS.md ambang JaCoCo tak sinkron dengan app/build.gradle.kts")
-    except (OSError, UnicodeDecodeError) as exc:
+    except Exception as exc:  # bernama, bukan traceback (#2495)
         problems.append(f"cek toolchain tak terbaca: {exc}")
     try:
         # Klaim paths-ignore CodeQL di AGENTS.md terkunci (issue #1987):
@@ -739,7 +735,7 @@ def admin_consistency() -> Result:
                     f"codeql.yml mengabaikan {item} tetapi AGENTS.md "
                     "tak menyebutnya di klaim paths-ignore CodeQL"
                 )
-    except (OSError, UnicodeDecodeError) as exc:
+    except Exception as exc:  # bernama, bukan traceback (#2495)
         problems.append(f"cek klaim CodeQL tak terbaca: {exc}")
     try:
         # Pola penimpaan guard di verify.yml terkunci (issue #1793):
@@ -798,7 +794,7 @@ def admin_consistency() -> Result:
             problems.append(
                 "verify.yml: langkah CHANGELOG hilang — scripts/check_changelog.py tak lagi dipanggil, gerbang CHANGELOG CI mati diam-diam (issue #1992)"
             )
-    except (OSError, UnicodeDecodeError) as exc:
+    except Exception as exc:  # bernama, bukan traceback (#2495)
         problems.append(f"verify.yml tak terbaca: {exc}")
     try:
         # Kontrak env publish terkunci (issue #2341): rename env
@@ -1037,8 +1033,8 @@ def tool_syntax() -> Result:
                                 "karakter melewati ambang 20000 "
                                 "(batas GitHub 21000) — pindahkan ke "
                                 "berkas skrip")
-            except _yaml.YAMLError as exc:
-                problems.append(f"{rel}: YAML tak ter-parse: {exc}")
+            except Exception as exc:
+                problems.append(f"{rel}: YAML tak terbaca/ter-parse: {exc}")
     except ImportError:
         problems.append("modul yaml tak tersedia untuk validasi YAML .github")
     detail = ("skrip Python scripts/+tools/ + pasang-hook.sh + hook .githooks + YAML .github valid."
