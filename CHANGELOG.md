@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(log): flag privileged diagnostik pakai literal (issue #2424)** -- FLAG_PRIVILEGED_APP API tersembunyi membuat kompilasi CI merah; diganti literal bit-nya.
 - **fix(storage): deklarasikan WRITE_MEDIA_STORAGE + MANAGE_DOCUMENTS (issue #2424)** -- bedah APK MiXplorer Silver membuktikan jalannya SAF/media_rw/provider sendiri plus dua izin istimewa itu; ROM TV pemilik mungkin memberikannya ke aplikasi peminta, jadi Download Manager kini ikut mendeklarasikannya dan diagnostik log membandingkan keadaan paket MiXplorer.
 - **fix(storage): tulis SSD lewat view /mnt/runtime/write (issue #2424)** -- log lengkap v1.2.448 membuktikan MediaStore menolak tanpa WRITE_MEDIA_STORAGE, media_rw tak terlihat aplikasi, dan provider dokumen menolak tanpa hibah, tetapi mount runtime/write volume SSD ada; rantai tulis kini mencoba view runtime write/default/read lebih dulu dengan probe.
 - **fix(log): diagnostik volume lewat refleksi untuk API 23 (issue #2424)** -- getStorageVolumes/StorageVolume API 24+ membuat lint merah; kini dipanggil refleksi supaya diagnostik tetap jalan di STB Android 6.

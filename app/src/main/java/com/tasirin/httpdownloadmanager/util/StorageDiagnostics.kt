@@ -147,8 +147,8 @@ object StorageDiagnostics {
             lines += "Package $pkg: system=" +
                 ((flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) +
                 " privileged=" +
-                ((flags and android.content.pm.ApplicationInfo
-                    .FLAG_PRIVILEGED_APP) != 0) +
+                // FLAG_PRIVILEGED_APP (1 shl 27) API tersembunyi.
+                ((flags and (1 shl 27)) != 0) +
                 " WRITE_MEDIA_STORAGE=" +
                 held("android.permission.WRITE_MEDIA_STORAGE") +
                 " MANAGE_DOCUMENTS=" +
