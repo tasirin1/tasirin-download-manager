@@ -225,6 +225,24 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `daftar opsi ekstraksi terplafon 50 (issue 2470)`() {
+        // Array images raksasa dari API pihak ketiga berhenti di
+        // plafon bersama, bukan diteruskan utuh ke dialog/JSON.
+        val images = (1..80).joinToString(",") { "\"https://a/$it.jpg\"" }
+        val data = org.json.JSONObject("{\"images\":[$images]}")
+        val out = SocialMediaExtractor.tikTokImageResults(data, "TikTok_9", "T")
+        assertEquals(SocialMediaExtractor.MAX_EXTRACT_RESULTS, out.size)
+        assertEquals("https://a/50.jpg", out.last().directUrl)
+        // Halaman Facebook dengan puluhan sd_src unik ikut terplafon.
+        val sd = (1..80).joinToString(",") {
+            "\"sd_src\":\"https://video.xx.fbcdn.net/v/sd$it.mp4?oe=1\""
+        }
+        val html = "{$sd,\"pad\":\"" + "a".repeat(120) + "\"}"
+        val fb = SocialMediaExtractor.parseFacebookPage(html, "123", "")
+        assertEquals(SocialMediaExtractor.MAX_EXTRACT_RESULTS, fb.size)
+    }
+
+    @Test
     fun `url hasil ekstrak - host terblokir dibuang dari opsi`() {
         // Issue #1559: URL dari respons API perantara tak cukup dicek
         // startsWith("http") — loopback/metadata harus gugur di gerbang

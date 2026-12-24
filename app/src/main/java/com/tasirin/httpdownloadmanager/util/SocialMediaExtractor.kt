@@ -288,6 +288,21 @@ object SocialMediaExtractor {
      *  ditimpa saat plafon penuh. */
     internal const val MAX_EXTRACT_JAR_ENTRIES = 256
 
+    // Plafon daftar opsi ekstraksi (issue #2470): body halaman/API
+    // pihak ketiga dibaca sampai 16 MB, jadi parser tanpa cap bisa
+    // menghasilkan puluhan ribu Result (masing-masing membawa salinan
+    // cookie) yang diteruskan utuh ke dialog pilihan dan JSON remote.
+    // 50 sejajar plafon episode HentaiHaven dan jauh di atas jumlah
+    // rendisi sah satu video; kandidat mentah parser besar dibatasi
+    // 4x-nya agar memori konstruksi ikut terbatas, bukan hanya hasil.
+    internal const val MAX_EXTRACT_RESULTS = 50
+    private const val MAX_EXTRACT_CANDIDATES = MAX_EXTRACT_RESULTS * 4
+
+    /** Pangkas daftar opsi ke plafon bersama (issue #2470). */
+    internal fun capExtractResults(results: List<Result>): List<Result> =
+        if (results.size <= MAX_EXTRACT_RESULTS) results
+        else results.take(MAX_EXTRACT_RESULTS)
+
     internal fun isExtractJarEntryCapAllowed(existing: Boolean, size: Int): Boolean =
         existing || size < MAX_EXTRACT_JAR_ENTRIES
 
@@ -1450,7 +1465,10 @@ object SocialMediaExtractor {
             try {
                 val user = parseUserHeaders(headers)
                 val lower = url.lowercase(Locale.ROOT)
-                when {
+                // Cap bersama di pintu keluar (issue #2470): semua
+                // situs terplafon sekaligus, termasuk jalur yang
+                // parsernya belum bercap sendiri.
+                capExtractResults(when {
                     TT_HOST_RE.containsMatchIn(lower) -> extractAllTikTok(url)
                     IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractAllInstagram(url, user)
                     TW_HOST_RE.containsMatchIn(lower) || X_URL_RE.containsMatchIn(lower) ->
@@ -1463,7 +1481,7 @@ object SocialMediaExtractor {
                     GD_HOST_RE.containsMatchIn(lower) -> extractAllGoogleDrive(url, user)
                     FB_HOST_RE.containsMatchIn(lower) -> extractAllFacebook(url, user)
                     else -> emptyList()
-                }
+                })
             } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; emptyList() }
             catch (_: StackOverflowError) { emptyList() }
         } ?: emptyList()
@@ -1626,6 +1644,7 @@ object SocialMediaExtractor {
         val images = data.optJSONArray("images") ?: return emptyList()
         val out = mutableListOf<Result>()
         for (i in 0 until images.length()) {
+            if (out.size >= MAX_EXTRACT_RESULTS) break
             val img = images.optString(i, "")
             if (!isExtractRedirectAllowed(img)) continue
             val n = out.size + 1
@@ -3161,6 +3180,9 @@ object SocialMediaExtractor {
             val url = unescapePlayer(raw.trim())
             if (!isExtractRedirectAllowed(url)) return
             val prev = found[url]
+            // Kandidat baru berhenti di plafon mentah (issue #2470);
+            // entri yang sudah ada tetap boleh naik kualitasnya.
+            if (prev == null && found.size >= MAX_EXTRACT_CANDIDATES) return
             if (prev == null || quality > prev) found[url] = quality
         }
         // Jangan menjodohkan videoUrl dan quality dengan satu regex
@@ -3225,7 +3247,7 @@ object SocialMediaExtractor {
         // Kandidat manifes (m3u8) dibuang: aplikasi hanya mengunduh
         // yang ditawarkan hanya berkas MP4 progresif langsung.
         val usedLabels = mutableMapOf<String, Int>()
-        return found.entries.sortedByDescending { it.value }
+        return capExtractResults(found.entries.sortedByDescending { it.value }
             .filter { (url, _) -> !url.contains(".m3u8") }
             .map { (url, quality) ->
                 // Label selalu memuat tinggi aktual (issue #1461):
@@ -3252,7 +3274,7 @@ object SocialMediaExtractor {
                 // yang dinominasikan halaman tak boleh menerima cookie
                 // sesi pengguna.
                 Result(url, "Pornhub_${safeName}_${label}.mp4", title, label, MIME_MP4, cookies = if (fromGenericFallback) "" else scopedResultCookies("www.pornhub.com", url, cookies, hostOnlyNames, cookieDomains))
-            }
+            })
     }
 
     // ── HentaiHaven ─────────────────────────────────────────────────────
@@ -3298,6 +3320,7 @@ object SocialMediaExtractor {
             // Kandidat manifes (m3u8) dibuang: aplikasi hanya mengunduh
             // yang ditawarkan hanya berkas media langsung.
             if (url.contains(".m3u8")) return
+            if (candidates.size >= MAX_EXTRACT_CANDIDATES) return
             candidates.add(url)
         }
         HH_VIDEO_TAG_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
@@ -3319,6 +3342,7 @@ object SocialMediaExtractor {
         val seen = mutableSetOf<String>()
         val distinct = candidates
             .filter { url -> isExtractRedirectAllowed(url) && seen.add(url) }
+            .take(MAX_EXTRACT_RESULTS)
         if (distinct.size <= 1) {
             return distinct.map { url ->
                 Result(url, "HentaiHaven_${safeName}.mp4", title, "Video", MIME_MP4)
@@ -4088,6 +4112,7 @@ object SocialMediaExtractor {
         )
         for ((regex, label) in candidates) {
             for (m in regex.findAll(html)) {
+                if (found.size >= MAX_EXTRACT_CANDIDATES) break
                 val mediaUrl = unescapeFb(m.groupValues[1])
                 if (isValidFacebookMediaUrl(mediaUrl) && mediaUrl.length in 20..2000) {
                     found.putIfAbsent(mediaUrl, label)
@@ -4122,12 +4147,15 @@ object SocialMediaExtractor {
         // Tag dari qualityFileTag (label "" -> tanpa akhiran, persis
         // nama lama); nama yang masih sama dalam daftar ini diberi
         // nomor -2/-3 oleh numberFileNameCollisions (pola #1491).
-        val baseNames = found.map { (_, quality) ->
+        // Hasil akhir terplafon sebelum penamaan/cookie per hasil
+        // dibangun (issue #2470).
+        val cappedFound = found.entries.take(MAX_EXTRACT_RESULTS)
+        val baseNames = cappedFound.map { (_, quality) ->
             val tag = qualityFileTag(quality)
             if (tag.isEmpty()) "Facebook_$videoId.mp4" else "Facebook_${videoId}_$tag.mp4"
         }
         val names = numberFileNameCollisions(baseNames)
-        return found.entries.mapIndexed { i, (mediaUrl, quality) ->
+        return cappedFound.mapIndexed { i, (mediaUrl, quality) ->
             // Cookie sesi hanya untuk hasil terstruktur (#1635) dan
             // hanya bila host hasil satu domain teregistrasi dengan
             // halaman (#1928, pola #1871).
