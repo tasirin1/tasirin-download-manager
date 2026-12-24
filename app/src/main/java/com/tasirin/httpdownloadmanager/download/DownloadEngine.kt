@@ -328,6 +328,15 @@ class DownloadEngine(appContext: Context) {
      *  menghasilkan URL langsung; dipakai untuk re-extract saat URL CDN kedaluwarsa. */
     private val originalSocialUrls = ConcurrentHashMap<String, String>()
     private val activeConns = ConcurrentHashMap<String, MutableSet<HttpURLConnection>>()
+    // Serialisasi operasi berkas item selesai (issue #2456): rename
+    // dulu @Synchronized (monitor engine) sedangkan move/remove tidak
+    // terserialisasi terhadapnya — remove yang menyela rename bisa
+    // menghapus berkas/catatan di tengah rename dan meninggalkan
+    // berkas hasil rename yatim, move+rename bersamaan mencatat
+    // nama/path dari operasi yang kalah. Ketiganya kini berbagi kunci
+    // sempit ini (bukan monitor engine: salin berkas move tak perlu
+    // memblokir updateItem/progres selama penyalinan).
+    private val fileOpsLock = Any()
     private val speedTracker = SpeedTracker()
     private var saveJob: Job? = null
     private var progressSaveJob: Job? = null
@@ -1119,7 +1128,9 @@ class DownloadEngine(appContext: Context) {
         return true
     }
 
-    fun remove(id: String): Boolean {
+    fun remove(id: String): Boolean = synchronized(fileOpsLock) { removeLocked(id) }
+
+    private fun removeLocked(id: String): Boolean {
         val item = _items.value.find { it.id == id } ?: return false
         App.logEvent("DOWNLOAD DELETED: ${item.fileName}")
         retryAttempts.remove(id)
@@ -2046,8 +2057,10 @@ class DownloadEngine(appContext: Context) {
         return current
     }
 
-    @Synchronized
-    fun rename(id: String, newName: String): Boolean {
+    fun rename(id: String, newName: String): Boolean =
+        synchronized(fileOpsLock) { renameLocked(id, newName) }
+
+    private fun renameLocked(id: String, newName: String): Boolean {
         val item = _items.value.find { it.id == id } ?: return false
         if (item.state != DownloadState.COMPLETED) return false
         // Unikkan terhadap item lain agar file hasil rename tidak menimpa
@@ -2438,7 +2451,10 @@ class DownloadEngine(appContext: Context) {
      *  tetapi bila penanda `sourceLeft`/`sidecarFailed` menyala,
      *  hasilnya `MOVED_SOURCE_LEFT`/`MOVED_SIDECAR_FAILED` dan penanda
      *  itu dicatat di item, bukan dilaporkan sebagai sukses penuh. */
-    fun move(id: String, destTreeUri: Uri): MoveOutcome {
+    fun move(id: String, destTreeUri: Uri): MoveOutcome =
+        synchronized(fileOpsLock) { moveLocked(id, destTreeUri) }
+
+    private fun moveLocked(id: String, destTreeUri: Uri): MoveOutcome {
         val item = _items.value.find { it.id == id } ?: return MoveOutcome.FAILED
         if (item.state != DownloadState.COMPLETED) return MoveOutcome.FAILED
         val moved = fileSaver.move(item, destTreeUri) ?: return MoveOutcome.FAILED

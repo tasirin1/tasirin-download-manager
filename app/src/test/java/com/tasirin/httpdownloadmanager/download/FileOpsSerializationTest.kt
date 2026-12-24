@@ -1,0 +1,36 @@
+package com.tasirin.httpdownloadmanager.download
+
+import com.tasirin.httpdownloadmanager.SourceLocator
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Penjaga struktural serialisasi operasi berkas (issue #2456):
+ * rename/move/remove wajib berbagi fileOpsLock yang sama agar operasi
+ * bersamaan atas item yang sama tak meninggalkan berkas yatim atau
+ * catatan nama/path dari operasi yang kalah.
+ */
+class FileOpsSerializationTest {
+
+    @Test
+    fun `rename move remove berbagi fileOpsLock (issue 2456)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val body = src!!
+        assertTrue(body.contains("private val fileOpsLock = Any()"))
+        assertTrue(
+            body.contains(
+                "fun remove(id: String): Boolean = synchronized(fileOpsLock) { removeLocked(id) }"
+            )
+        )
+        assertTrue(body.contains("synchronized(fileOpsLock) { renameLocked(id, newName) }"))
+        assertTrue(
+            body.contains("synchronized(fileOpsLock) { moveLocked(id, destTreeUri) }")
+        )
+        // Badan aslinya kini privat di balik pembungkus terkunci.
+        assertTrue(body.contains("private fun removeLocked(id: String): Boolean"))
+        assertTrue(body.contains("private fun renameLocked(id: String, newName: String): Boolean"))
+        assertTrue(body.contains("private fun moveLocked(id: String, destTreeUri: Uri): MoveOutcome"))
+    }
+}
