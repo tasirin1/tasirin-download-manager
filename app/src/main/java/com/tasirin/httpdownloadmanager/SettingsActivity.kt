@@ -158,6 +158,10 @@ class SettingsActivity : AppCompatActivity() {
     // sumber yang sama di wiring awal dan di penyegaran.
     private var spinnerUserAgent: Spinner? = null
     private var customUaInput: EditText? = null
+    // Flush debounce UA kustom (issue #2484): diisi wireDownloadSettings
+    // dengan penutup atas runnable debounce-nya, dipanggil wireSave +
+    // onPause agar ketikan <450 ms sebelum Simpan/Back tak hilang.
+    private var flushCustomUa: (() -> Unit)? = null
     private var uaPresetValues: List<String> = emptyList()
 
     // Bendera kotor kolom port (issue #1552, dipersempit #1654):
@@ -418,6 +422,16 @@ class SettingsActivity : AppCompatActivity() {
         // terapkan folder pilihan bila izin kini ada, atau ingatkan
         // memilih ulang bila izin tetap tak ada.
         handlePickerPermissionOfferReturn()
+    }
+
+    override fun onPause() {
+        // Ketikan UA kustom hanya sampai ke prefs lewat debounce
+        // 450 ms (issue #2484): Back/Home di dalam jendela itu
+        // membuangnya diam-diam karena runnable menempel pada view
+        // yang lepas. Flush di sini menutup semua jalan keluar,
+        // termasuk Simpan lalu Back cepat.
+        flushCustomUa?.invoke()
+        super.onPause()
     }
 
     // Penjaga dialog-tampil (issue #2386): dialog asinkron (hasil
@@ -2396,6 +2410,14 @@ class SettingsActivity : AppCompatActivity() {
                 customUaEdited = false
             }
         }
+        // Flush sinkron debounce di atas (issue #2484): batalkan
+        // runnable tertunda lalu jalankan sekarang juga — penjaga
+        // nilai-sama + bendera kotor di dalam runnable tetap berlaku,
+        // jadi flush saat tak ada ketikan tertunda tak menulis apa pun.
+        flushCustomUa = {
+            customUAInput.removeCallbacks(applyCustomUA)
+            applyCustomUA.run()
+        }
         customUAInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -3054,6 +3076,10 @@ class SettingsActivity : AppCompatActivity() {
     private fun wireSave() {
         binding.btnSave.setOnClickListener {
             if (savingSettings) return@setOnClickListener
+            // UA kustom yang baru diketuk <450 ms lalu belum ditulis
+            // debounce-nya (issue #2484): flush dulu supaya toast
+            // "Settings saved" tak mendahului tulis yang belum terjadi.
+            flushCustomUa?.invoke()
             // Issue #2117 (residu #2087): batalkan pemuatan volume
             // yang masih berjalan — bila dibiarkan, hop IO selesai
             // sesudah Simpan dan dialog volume muncul sesudah toast
