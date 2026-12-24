@@ -1,0 +1,19 @@
+# Daftar id kunci PGP yang sengaja diabaikan (ignored-key) di
+# gradle/verification-metadata.xml (issue #2491): kunci penanda tangan
+# artefak yang tak terunduh dari keyserver mana pun saat regenerasi.
+# ignored-key menonaktifkan verifikasi tanda tangan untuk kunci itu,
+# jadi id baru HANYA ditambahkan manual sesudah diperiksa manusia —
+# gerbang scripts/check_verification_keys.py menggagalkan id yang
+# tak tercantum di sini. Satu id 16 heksadesimal huruf besar per
+# baris, terurut menaik.
+40A3C4432BD7308C
+5F69AD087600B22C
+7A8860944FAD5F62
+7C25280EAE63EBE5
+8118B3BCDB1A5000
+BCF4173966770193
+BF984B4145EA13F7
+C92C5FEC70161C62
+EB095DA7D2F6AC0E
+EE9E7DC9D92FC896
+FD533C07C264648F

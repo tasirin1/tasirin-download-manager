@@ -59,7 +59,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── scripts/security_audit.py        # Audit statis bug/error/keamanan + self-test
 ├── scripts/upload_smoke_test.js      # Smoke test alur upload (stub DOM/XHR, tanpa dependensi)
 ├── scripts/check_repo.py             # Satu pintu guard cepat repo (tak pernah menjalankan ./gradlew)
-├── scripts/check_verification_keys.py # Gerbang kunci PGP verification-metadata.xml (daftar dikenal: gradle/verification-known-keys.txt, issue #1990)
+├── scripts/check_verification_keys.py # Gerbang kunci PGP verification-metadata.xml (daftar dikenal: gradle/verification-known-keys.txt + verification-ignored-keys.txt, issue #1990/#2491)
 ├── scripts/cek-cepat.sh              # Cek cepat pra-push tanpa SDK (vektor 0.x, README, secret, remote)
 ├── tools/verifikasi-path.py          # Verifikasi path tanpa SDK (acuan yatim, manifest, import mati, hapusan)
 ├── tools/kupas_js_html.py            # Kupas string/komentar JS+HTML untuk gerbang hitung definisi fmtDate (dipakai verifikasi-path.py + cek-cepat.sh, issue #1994)
