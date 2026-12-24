@@ -420,8 +420,17 @@ object VolumePaths {
      * kategori bisa diuji JVM lewat planFolderSaveFeedback.
      */
     fun isSecondaryVolumePath(raw: String): Boolean {
-        val p = raw.trim()
-        return p.startsWith("/storage/") && !p.startsWith("/storage/emulated/")
+        // Segmen volume dinilai persis (issue #2428): bentuk lama
+        // startsWith menilai "/storage/emulated" (tanpa /0) dan
+        // "/storage/self/primary/..." sebagai volume sekunder,
+        // padahal keduanya primer -- rantai tulis eksotis lalu
+        // dicoba untuk folder primer. ".." diselesaikan leksikal
+        // dulu agar segmen volume yang dinilai adalah segmen
+        // sesudah traversal, bukan sebelumnya.
+        val p = normalizeLexically(raw.trim())
+        if (!p.startsWith("/storage/")) return false
+        val volume = p.removePrefix("/storage/").substringBefore('/')
+        return volume.isNotEmpty() && volume != "emulated" && volume != "self"
     }
 
     /** Keputusan umpan balik Simpan untuk dua kategori folder (issue #1931):

@@ -444,6 +444,30 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `secondaryChainAllowed - symlink keluar root ditolak`() {
+        // Issue #2428.
+        assertTrue(
+            secondaryChainAllowed("/storage/A/Film", "/storage/A/Film", emptyList(), true)
+        )
+        assertFalse(
+            secondaryChainAllowed("/storage/A/Film", "/data/korban", emptyList(), true)
+        )
+        assertTrue(
+            secondaryChainAllowed(
+                "/storage/A/Film", "/storage/A/Lain", listOf("/storage/A"), false
+            )
+        )
+        assertFalse(
+            secondaryChainAllowed(
+                "/storage/A/Film", "/storage/A2/Film", listOf("/storage/A"), false
+            )
+        )
+        assertFalse(
+            secondaryChainAllowed("/storage/A", "/storage/A", emptyList(), false)
+        )
+    }
+
+    @Test
     fun `needsMediaStoreDataWrite - khusus API di bawah 29 (issue #2424)`() {
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 23))
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 28))

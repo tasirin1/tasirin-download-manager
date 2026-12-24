@@ -1370,6 +1370,44 @@ class FileSaver(context: Context) {
         return null
     }
 
+    /** Folder yang boleh masuk rantai sekunder, atau null bila
+     *  rantai tak dibutuhkan/tak diizinkan (issue #2428):
+     *  - bukan volume sekunder (termasuk primer/self) -> null,
+     *    jalur mentah pemanggil yang menangani;
+     *  - folder bisa ditulis mentah DAN lolos validasi-ulang
+     *    preparedWriteDir (folder aplikasi SSD, All-files-access,
+     *    WRITE_MEDIA_STORAGE) -> null, jalur mentah cukup;
+     *  - selain itu folder dinormalisasi leksikal (`..` selesai
+     *    sebelum docId/DATA/view dibangun) dan kanonikalnya wajib
+     *    di dalam root tulis saat ini, atau persis sama dengan
+     *    bentuk leksikalnya dan berbentuk folder pengguna yang
+     *    sah -- symlink komponen yang menunjuk keluar root
+     *    mengubah kanonikal sehingga tertolak di sini, sebelum
+     *    probe/klaim apa pun dibuat di folder korban.
+     *  Mengembalikan folder tujuan ternormalisasi leksikal. */
+    private fun secondaryChainFolder(folderPath: String): String? {
+        val normalized = VolumePaths.normalizeLexically(folderPath.trim())
+        if (!VolumePaths.isSecondaryVolumePath(normalized)) return null
+        val dir = File(normalized)
+        if (dir.isDirectory && dir.canWrite() && validatedWriteDir(dir) != null) {
+            return null
+        }
+        val canonical = runCatching { dir.canonicalFile.absolutePath }.getOrNull()
+            ?: return null
+        val allowed = secondaryChainAllowed(
+            normalized = normalized,
+            canonical = canonical,
+            roots = canonicalWriteRoots(),
+            userFolderAllowed = ServerSecurity.isUserFolderPathAllowed(
+                canonical, Permissions.hasFullAccess(appContext)
+            )
+        )
+        // Bentuk leksikal yang dikembalikan: rute turunan membangun
+        // view/docId/DATA dari segmen /storage/<volume>, sedangkan
+        // kanonikal bisa berbentuk /mnt/... di sebagian ROM.
+        return if (allowed) normalized else null
+    }
+
     /** Rantai tulis volume sekunder tanpa hibah (issue #2424):
      *  MediaStore DATA (API <29) -> ExternalStorageProvider ->
      *  /mnt/media_rw; null = semua menolak sebelum writer
@@ -1379,15 +1417,23 @@ class FileSaver(context: Context) {
         fileName: String,
         writer: (OutputStream) -> Unit
     ): PublishResult? {
-        val result = writeViaRuntimePath(folderPath, fileName, writer)
-            ?: writeViaMediaStoreData(folderPath, fileName, writer)
-            ?: writeViaExternalStorageProvider(folderPath, fileName, writer)
-            ?: writeViaMediaRwPath(folderPath, fileName, writer)
+        // Gerbang kebutuhan + validasi-ulang (issue #2428): rantai
+        // eksotis hanya untuk folder volume sekunder yang memang
+        // tak bisa ditulis mentah, dan hanya sesudah foldernya
+        // dinilai ulang saat tulis -- dulu rantai berjalan untuk
+        // semua folder sebelum preparedWriteDir, mengikuti symlink
+        // komponen dan segmen ".." mentah ke probe runtime,
+        // docId ESP, dan DATA MediaStore.
+        val folder = secondaryChainFolder(folderPath) ?: return null
+        val result = writeViaRuntimePath(folder, fileName, writer)
+            ?: writeViaMediaStoreData(folder, fileName, writer)
+            ?: writeViaExternalStorageProvider(folder, fileName, writer)
+            ?: writeViaMediaRwPath(folder, fileName, writer)
         noteSecondaryDiagnostic(
             if (result != null) {
-                "secondary write OK: ${result.filePath ?: folderPath}/$fileName"
+                "secondary write OK: ${result.filePath ?: folder}/$fileName"
             } else {
-                "secondary write all routes refused: $folderPath/$fileName"
+                "secondary write all routes refused: $folder/$fileName"
             }
         )
         return result
@@ -4263,6 +4309,24 @@ internal fun isEspDocPathOwned(
         val r = root.trim().trimEnd('/')
         r.isNotEmpty() && (parent == r || parent.startsWith("$r/"))
     }
+}
+
+/** Vonis gerbang rantai sekunder (issue #2428, murni): kanonikal
+ *  folder tujuan di dalam root tulis saat ini (batas segmen), atau
+ *  kanonikal persis bentuk leksikalnya (tak ada symlink komponen
+ *  yang menggesernya) dan berbentuk folder pengguna sah. */
+internal fun secondaryChainAllowed(
+    normalized: String,
+    canonical: String,
+    roots: List<String>,
+    userFolderAllowed: Boolean
+): Boolean {
+    if (roots.any { root ->
+            val r = root.trim().trimEnd('/')
+            r.isNotEmpty() && (canonical == r || canonical.startsWith("$r/"))
+        }
+    ) return true
+    return canonical == normalized && userFolderAllowed
 }
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
