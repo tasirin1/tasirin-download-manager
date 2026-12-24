@@ -28,4 +28,20 @@ class SettingsUiWiringTest {
         assertTrue(body.contains("extraFolderSafGrantToastShown = false"))
         assertTrue(body.contains("R.string.storage_extra_needs_saf_grant"))
     }
+
+    @Test
+    fun `ikon ujung toggle ber-bounds dan padding dalam dp`() {
+        // Issue #2488: kontrak setCompoundDrawables* mewajibkan
+        // bounds dipasang pemanggil; padding piksel mentah menyusut
+        // relatif di layar density tinggi.
+        val src = settingsSource()
+        assertTrue(src.contains("setBounds("))
+        assertTrue(src.contains("intrinsicWidth.coerceAtLeast(0)"))
+        assertTrue(!src.contains("compoundDrawablePadding = 12\n"))
+        assertTrue(
+            src.contains(
+                "compoundDrawablePadding = (12 * resources.displayMetrics.density).toInt()"
+            )
+        )
+    }
 }

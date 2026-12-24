@@ -92,7 +92,17 @@ class SettingsActivity : AppCompatActivity() {
      *  tombol memegang instansnya sendiri; keadaan templat tak pernah
      *  diubah sesudah dibuat, jadi berbagi constantState aman. */
     private fun freshToggleIcon(template: Drawable?): Drawable? =
-        template?.constantState?.newDrawable()?.mutate()
+        template?.constantState?.newDrawable()?.mutate()?.apply {
+            // Bounds wajib dipasang pemanggil sebelum compound
+            // drawable (issue #2488): kontrak setCompoundDrawables*
+            // tak memasang bounds intrinsik sendiri di semua jalur,
+            // jadi tanpa ini ikon ujung toggle bisa tak tampil.
+            setBounds(
+                0, 0,
+                intrinsicWidth.coerceAtLeast(0),
+                intrinsicHeight.coerceAtLeast(0)
+            )
+        }
 
     private var activeStorageInput: EditText? = null
     private var storagePathEdited = false
@@ -1788,6 +1798,8 @@ class SettingsActivity : AppCompatActivity() {
     private fun renderToggle(btn: Button, on: Boolean, label: String) {
         // Status harus kentara tanpa mengandalkan warna saja: ON = tombol terisi
         // + label "ON", OFF = tombol tonal + label "OFF", plus ikon ujung.
+        // Jarak ikon-teks 12dp, bukan 12 piksel mentah (issue #2488):
+        // di layar density tinggi piksel mentah menyusut relatif.
         val state = getString(if (on) R.string.settings_badge_on else R.string.settings_badge_off)
         btn.text = getString(R.string.settings_toggle_state, label, state)
         btn.contentDescription = getString(R.string.settings_toggle_state_desc, label, state)
@@ -1796,14 +1808,14 @@ class SettingsActivity : AppCompatActivity() {
             btn.setTextColor(ContextCompat.getColor(this, R.color.white))
             freshToggleIcon(toggleCheckIcon)?.let { icon ->
                 btn.setCompoundDrawablesRelative(null, null, icon, null)
-                btn.compoundDrawablePadding = 12
+                btn.compoundDrawablePadding = (12 * resources.displayMetrics.density).toInt()
             }
         } else {
             btn.setBackgroundResource(R.drawable.bg_btn_tv)
             btn.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
             freshToggleIcon(toggleCloseIcon)?.let { icon ->
                 btn.setCompoundDrawablesRelative(null, null, icon, null)
-                btn.compoundDrawablePadding = 12
+                btn.compoundDrawablePadding = (12 * resources.displayMetrics.density).toInt()
             }
         }
     }
