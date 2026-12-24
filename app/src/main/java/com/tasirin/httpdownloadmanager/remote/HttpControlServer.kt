@@ -1680,6 +1680,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // log server, klien hanya dapat pesan generik.
             appendLog("UPLOAD single-shot FAILED: ${e.javaClass.simpleName}: ${e.message}")
             appendLog("UPLOAD single-shot SAF grants persisted: ${safGrantDocIds()}")
+            appendLog(
+                "UPLOAD single-shot secondary write diagnostics: " +
+                    com.tasirin.httpdownloadmanager.util.FileSaver
+                        .lastSecondaryWriteDiagnostics
+            )
             if (e is IOException && e.message?.contains("Not enough storage") == true) {
                 jsonResponse(
                     JSONObject().put("ok", false).put("error", "Not enough storage for upload")
@@ -2281,6 +2286,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         appendLog("UPLOAD #$id finalization FAILED: ${e.message}")
                         appendLog(
                             "UPLOAD #$id SAF grants persisted: ${safGrantDocIds()}"
+                        )
+                        appendLog(
+                            "UPLOAD #$id secondary write diagnostics: " +
+                                com.tasirin.httpdownloadmanager.util.FileSaver
+                                    .lastSecondaryWriteDiagnostics
                         )
                         logError(e)
                     } finally {

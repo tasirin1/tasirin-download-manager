@@ -212,6 +212,25 @@ class FileSaver(context: Context) {
     }
 
     companion object {
+        /** Alasan kegagalan percobaan tulis volume sekunder terakhir
+         *  (issue #2424), dibaca HttpControlServer untuk log server:
+         *  logcat tak bisa dikirim pemilik, jadi sebab insert
+         *  MediaStore/provider ditolak wajib sampai ke ekspor log. */
+        @Volatile
+        var lastSecondaryWriteDiagnostics: List<String> = emptyList()
+            private set
+
+        private val secondaryDiagnostics = mutableListOf<String>()
+
+        @Synchronized
+        fun noteSecondaryDiagnostic(message: String) {
+            secondaryDiagnostics += message
+            if (secondaryDiagnostics.size > 8) {
+                secondaryDiagnostics.removeAt(0)
+            }
+            lastSecondaryWriteDiagnostics = secondaryDiagnostics.toList()
+        }
+
         /** Nama staging SAF yang SEDANG ditulis (issue #1249):
          *  sapuan yatim wajib melewatinya — salinan raksasa sah bisa
          *  berjalan lebih lama dari ambang umur sapuan 2 jam, dan
@@ -340,7 +359,7 @@ class FileSaver(context: Context) {
             safTreeForFolder(rawFolder)?.let { tree ->
                 publishToCustomTree(partial, fileName, tree)?.let { return it }
             }
-            writeViaMediaStoreData(rawFolder, fileName) { out ->
+            writeSecondaryVolume(rawFolder, fileName) { out ->
                 openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) }
             }?.let {
                 partial.delete()
@@ -454,7 +473,7 @@ class FileSaver(context: Context) {
             }
             // Tanpa hibah SAF di API <29 (issue #2424): MediaProvider
             // menuliskan berkasnya ke folder volume sekunder.
-            writeViaMediaStoreData(cleanFolder, fileName, writer)?.let { return it }
+            writeSecondaryVolume(cleanFolder, fileName, writer)?.let { return it }
             // Validasi-ulang saat tulis (#1639): folder tersimpan bisa
             // sudah diganti symlink ke luar root sesudah admission.
             val dir = preparedWriteDir(File(cleanFolder))
@@ -487,7 +506,7 @@ class FileSaver(context: Context) {
                     return it.copy(fellBack = publishCascadeFellBack(customFailed, false, false))
                 }
             }
-            writeViaMediaStoreData(tf, fileName, writer)?.let {
+            writeSecondaryVolume(tf, fileName, writer)?.let {
                 return it.copy(fellBack = publishCascadeFellBack(customFailed, false, false))
             }
             // Validasi-ulang saat tulis (#1639): folder teks di Settings
@@ -1114,21 +1133,27 @@ class FileSaver(context: Context) {
             put(MediaStore.Files.FileColumns.DISPLAY_NAME, unique)
             put(MediaStore.Files.FileColumns.MIME_TYPE, MimeTypes.forFile(unique))
         }
-        val uri = runCatching {
+        val insertResult = runCatching {
             resolver.insert(MediaStore.Files.getContentUri("external"), values)
-        }.getOrNull() ?: run {
-            android.util.Log.w(
-                "FileSaver",
-                "writeViaMediaStoreData: insert rejected for ${target.absolutePath}"
+        }
+        val uri = insertResult.getOrNull() ?: run {
+            noteSecondaryDiagnostic(
+                "MediaStore DATA insert ${target.absolutePath}: " +
+                    (insertResult.exceptionOrNull()?.let {
+                        "${it.javaClass.simpleName}: ${it.message}"
+                    } ?: "returned null")
             )
             return null
         }
-        val output = runCatching { resolver.openOutputStream(uri, "wt") }.getOrNull()
+        val openResult = runCatching { resolver.openOutputStream(uri, "wt") }
+        val output = openResult.getOrNull()
         if (output == null) {
             runCatching { resolver.delete(uri, null, null) }
-            android.util.Log.w(
-                "FileSaver",
-                "writeViaMediaStoreData: cannot open output for ${target.absolutePath}"
+            noteSecondaryDiagnostic(
+                "MediaStore DATA open ${target.absolutePath}: " +
+                    (openResult.exceptionOrNull()?.let {
+                        "${it.javaClass.simpleName}: ${it.message}"
+                    } ?: "returned null")
             )
             return null
         }
@@ -1159,6 +1184,89 @@ class FileSaver(context: Context) {
             fileName = unique
         )
     }
+
+    /**
+     * Tulis lewat ExternalStorageProvider langsung (issue #2424):
+     * provider dokumen volume eksternal tetap ada walau DocumentsUI
+     * (pemilih folder) tak terpasang di STB, jadi URI pohonnya
+     * dibangun dari path tujuan tanpa hibah. Sebagian ROM menolak
+     * tanpa hibah — kegagalannya dicatat ke diagnostik dan pemanggil
+     * jatuh ke jalur berikut sebelum writer terkonsumsi.
+     */
+    private fun writeViaExternalStorageProvider(
+        folderPath: String,
+        fileName: String,
+        writer: (OutputStream) -> Unit
+    ): PublishResult? {
+        if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
+        val segments = folderPath.trim('/').split('/').filter { it.isNotEmpty() }
+        // /storage/<volume>/<relatif...>
+        if (segments.size < 2 || segments[0] != "storage") return null
+        val volume = segments[1]
+        val relative = segments.drop(2).joinToString("/")
+        val docId = if (relative.isEmpty()) "$volume:" else "$volume:$relative"
+        val treeUri = android.provider.DocumentsContract.buildTreeDocumentUri(
+            "com.android.externalstorage.documents", docId
+        )
+        val tree = runCatching {
+            DocumentFile.fromTreeUri(appContext, treeUri)
+        }.getOrNull() ?: return null
+        val result = writeCustomFolderTree(fileName, tree, writer)
+        if (result == null) {
+            noteSecondaryDiagnostic(
+                "ExternalStorageProvider tree $docId: create/write refused"
+            )
+        }
+        return result?.copy(filePath = File(folderPath, result.fileName).absolutePath)
+    }
+
+    /**
+     * Tulis lewat mount /mnt/media_rw (issue #2424): sebagian ROM
+     * TV membiarkan aplikasi menulis di sana walau /storage/<volume>
+     * ditolak. Diuji dengan berkas probe sebelum writer terkonsumsi.
+     */
+    private fun writeViaMediaRwPath(
+        folderPath: String,
+        fileName: String,
+        writer: (OutputStream) -> Unit
+    ): PublishResult? {
+        if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
+        val segments = folderPath.trim('/').split('/').filter { it.isNotEmpty() }
+        if (segments.size < 2 || segments[0] != "storage") return null
+        val mediaRwDir = File(
+            "/mnt/media_rw/" + segments.drop(1).joinToString("/")
+        )
+        val probe = File(mediaRwDir, ".httpdm-write-probe")
+        val probeOk = runCatching {
+            if (probe.exists()) probe.delete()
+            val created = probe.createNewFile()
+            if (created) probe.delete()
+            created
+        }.getOrDefault(false)
+        if (!probeOk) {
+            noteSecondaryDiagnostic(
+                "media_rw probe ${mediaRwDir.absolutePath}: not writable"
+            )
+            return null
+        }
+        val result = writePlainFileStaged(mediaRwDir, fileName, writer)
+        return result.copy(
+            filePath = File(folderPath, result.fileName).absolutePath
+        )
+    }
+
+    /** Rantai tulis volume sekunder tanpa hibah (issue #2424):
+     *  MediaStore DATA (API <29) -> ExternalStorageProvider ->
+     *  /mnt/media_rw; null = semua menolak sebelum writer
+     *  terkonsumsi, pemanggil jatuh ke tulis mentah. */
+    private fun writeSecondaryVolume(
+        folderPath: String,
+        fileName: String,
+        writer: (OutputStream) -> Unit
+    ): PublishResult? =
+        writeViaMediaStoreData(folderPath, fileName, writer)
+            ?: writeViaExternalStorageProvider(folderPath, fileName, writer)
+            ?: writeViaMediaRwPath(folderPath, fileName, writer)
 
     private fun writeCustomFolder(
         fileName: String,
@@ -1313,7 +1421,7 @@ class FileSaver(context: Context) {
         safTreeForFolder(folder)?.let { tree ->
             publishToCustomTree(partial, fileName, tree)?.let { return it }
         }
-        writeViaMediaStoreData(folder, fileName) { out ->
+        writeSecondaryVolume(folder, fileName) { out ->
             openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) }
         }?.let {
             partial.delete()
