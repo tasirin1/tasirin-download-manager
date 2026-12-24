@@ -8321,6 +8321,29 @@ internal fun resolvableHostName(host: String): String? {
  *  kecuali resolve-nya sendiri. */
 internal const val DNS_RESOLVE_TIMEOUT_MS = 10_000L
 
+/** Gerbang jumlah thread resolve DNS yang hidup bersamaan (issue
+ *  #2455): `getAllByName` yang menggantung di resolver sistem tidak
+ *  merespons interrupt, jadi tiap resolve timeout meninggalkan satu
+ *  thread daemon terblokir sampai resolver menyerah sendiri. Retry +
+ *  probe monitor + banyak segmen selama DNS mati menumpuk puluhan
+ *  thread semacam itu. Izin gerbang dipegang pekerja sampai lookup
+ *  benar-benar selesai (timeout pemanggil tak melepasnya), sehingga
+ *  jumlah thread menggantung tercap [maxConcurrent]; resolve
+ *  berikutnya gagal-cepat. Resolve normal selesai dalam milidetik,
+ *  jadi cap ini tak terasa di jaringan sehat. */
+internal class DnsResolveGate(maxConcurrent: Int) {
+    private val permits = java.util.concurrent.Semaphore(maxConcurrent)
+
+    fun tryAcquire(): Boolean = permits.tryAcquire()
+
+    fun release() {
+        permits.release()
+    }
+}
+
+/** Gerbang bersama resolve DNS + discovery NAT64 (issue #2455). */
+internal val dnsResolveGate = DnsResolveGate(16)
+
 /** Resolve [host] dengan batas waktu (issue #2170): `getAllByName`
  *  dijalankan di thread daemon terpisah lalu ditunggu `join(timeoutMs)`
  *  — pola yang sama dengan discovery NAT64 (#2131). Batas ditegakkan
@@ -8338,14 +8361,26 @@ internal const val DNS_RESOLVE_TIMEOUT_MS = 10_000L
 internal fun resolveWithTimeout(
     host: String,
     timeoutMs: Long = DNS_RESOLVE_TIMEOUT_MS,
-    lookup: (String) -> Array<java.net.InetAddress> = { java.net.InetAddress.getAllByName(it) }
+    lookup: (String) -> Array<java.net.InetAddress> = { java.net.InetAddress.getAllByName(it) },
+    gate: DnsResolveGate = dnsResolveGate
 ): Array<java.net.InetAddress>? {
+    // Gerbang thread resolve (issue #2455): izin dipegang pekerja
+    // sampai lookup BENAR-BENAR selesai — timeout pemanggil tidak
+    // melepasnya — jadi thread yang menggantung di resolver sistem
+    // (tak merespons interrupt) tercap jumlahnya. Gerbang penuh =
+    // gagal-cepat null (semantik pemanggil fail-closed/fail-open tak
+    // berubah) alih-alih menelurkan thread menggantung berikutnya.
+    if (!gate.tryAcquire()) return null
     var hasil: Array<java.net.InetAddress>? = null
     var gagal: Throwable? = null
     val pekerja = Thread({
-        runCatching { lookup(host) }
-            .onSuccess { hasil = it }
-            .onFailure { gagal = it }
+        try {
+            runCatching { lookup(host) }
+                .onSuccess { hasil = it }
+                .onFailure { gagal = it }
+        } finally {
+            gate.release()
+        }
     }, "dns-resolve")
     pekerja.isDaemon = true
     pekerja.start()
@@ -9065,9 +9100,21 @@ internal fun discoveredNat64Prefix(
         if (!nat64DiscoveryBolehCobaLagi(nat64DiscoveryLastFailureMillis, sekarangMillis)) {
             return null
         }
+        // Discovery ikut gerbang thread resolve (issue #2455): DNS
+        // mati total berarti gerbang penuh thread menggantung —
+        // jangan tambah satu lagi; kegagalan dicatat di bawah seperti
+        // timeout biasa dan dicoba lagi sesudah jeda minimum.
+        if (!dnsResolveGate.tryAcquire()) {
+            nat64DiscoveryLastFailureMillis = sekarangMillis
+            return null
+        }
         var ditemukan: Nat64Prefix? = null
         val pekerja = Thread({
-            ditemukan = runCatching { lookup() }.getOrNull()
+            try {
+                ditemukan = runCatching { lookup() }.getOrNull()
+            } finally {
+                dnsResolveGate.release()
+            }
         }, "nat64-discovery")
         pekerja.isDaemon = true
         pekerja.start()
