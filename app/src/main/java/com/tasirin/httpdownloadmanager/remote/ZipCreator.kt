@@ -28,6 +28,12 @@ object ZipCreator {
      *  thread HTTP ber menit-menit / OOM bila tak dibatasi. */
     const val MAX_ZIP_ENTRIES = 5000
 
+    /** Plafon baris kursor MediaStore yang dipindai zipMedia
+     *  (issue #2461): baris tersaring/gagal-buka tidak memakan budget
+     *  entri, jadi tanpa plafon baris koleksi raksasa tetap diiterasi
+     *  sampai habis. Selaras plafon pindai server (50.000 x 4). */
+    const val MAX_ZIP_SCAN_ROWS = 200_000
+
     /** Hasil zipTokens: entri yang sungguh tertulis + item terlewat
      *  (token yang tak menyumbang apa pun dan berkas yang terlewat di
      *  dalam folder token), untuk pelaporan jujur pemanggil (#874). */
@@ -925,7 +931,14 @@ object ZipCreator {
                 val iName = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                 val iRel = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
                 val iSize = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                var scannedRows = 0
                 while (c.moveToNext()) {
+                    if (++scannedRows > MAX_ZIP_SCAN_ROWS) {
+                        // Sisa baris terhitung terlewat (jujur), bukan
+                        // diiterasi tanpa batas (issue #2461).
+                        if (c.count > 0) skipped += c.count - c.position
+                        break
+                    }
                     // Baris tersaring dihitung terlewat dan TIDAK memakan
                     // budget (issue #1141, menyelaraskan doktrin #1062/
                     // #884 di jalur lain berkas ini): saringan ini nyata —

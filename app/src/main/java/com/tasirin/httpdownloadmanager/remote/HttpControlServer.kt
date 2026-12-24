@@ -150,7 +150,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // berkas halaman diambil per halaman lewat LIMIT/OFFSET, jadi daftar
     // berkas penuh tak pernah ditahan di RAM. Dibatalkan saat ada perubahan
     // media (upload/aksi fs) atau kedaluwarsa 5 dtk.
-    private val fsMediaCache = ConcurrentHashMap<String, Pair<Long, Pair<List<String>, Int>>>()
+    private val fsMediaCache = ConcurrentHashMap<String, Pair<Long, Triple<List<String>, Int, Boolean>>>()
     // Cache listing folder biasa untuk pagination: tanpa ini, tiap offset
     // membaca dan mengurutkan ulang folder besar. Satu slot saja agar RAM tetap
     // kecil di device kelas bawah; aksi tulis langsung membuangnya.
@@ -2645,7 +2645,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     var maxMod = 0L
                     var sumMod = 0L
                     var idMix = 0L
+                    var truncated = false
                     while (c.moveToNext()) {
+                        // Plafon baris (issue #2461): cap berhenti di
+                        // MEDIA_SCAN_MAX_ROWS dan ditandai ":t" agar tak
+                        // menyamar sebagai cap seluruh subtree.
+                        if (count >= MEDIA_SCAN_MAX_ROWS) {
+                            truncated = true
+                            break
+                        }
                         count++
                         if (iId >= 0) {
                             val id = runCatching { c.getLong(iId) }.getOrDefault(0L)
@@ -2660,7 +2668,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             if (m > maxMod) maxMod = m
                         }
                     }
-                    "m$count:$sum:$maxMod:$sumMod:$idMix"
+                    "m$count:$sum:$maxMod:$sumMod:$idMix" + if (truncated) ":t" else ""
                 } ?: "m-null"
         }.getOrDefault("m-err")
     }
@@ -2697,7 +2705,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val iName = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
             if (iSize < 0 || iRel < 0 || iName < 0) return null
             val sizes = sequence {
+                var scannedRows = 0
                 while (c.moveToNext()) {
+                    // Plafon baris terpindai (issue #2461) termasuk
+                    // baris tersaring: sentinel -1 membuat total
+                    // ditandai tak pasti oleh sumZipSourceSizes.
+                    if (++scannedRows > MEDIA_SCAN_MAX_ROWS) {
+                        yield(-1L)
+                        break
+                    }
                     val relPath = runCatching { c.getString(iRel) }.getOrNull()
                     val name = runCatching { c.getString(iName) }.getOrNull()
                     if (relPath == null || name == null || !relPath.startsWith(folder)) continue
@@ -4302,6 +4318,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun fsListMedia(relative: String, offset: Int, limit: Int): Response {
         val items = JSONArray()
         var total = 0
+        var totalTruncated = false
         // Penjaga jalur MediaStore: panggil Fast langsung seperti helper
         // privat isMediaStorePathAllowed itu sendiri (yang mendelegasikan
         // ke Fast dengan argumen yang sama) — tanpa perantara.
@@ -4329,12 +4346,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             if (cached != null && now - cached.first < FS_MEDIA_CACHE_TTL_MS) {
                 dirNames = cached.second.first
                 fileCount = cached.second.second
+                totalTruncated = cached.second.third
             } else {
                 val scanned = scanMediaSubtreeCounts(folder)
                     ?: return fsListMediaFullScan(relative, offset, limit)
                 dirNames = scanned.first
                 fileCount = scanned.second
-                fsMediaCache[base] = now to (dirNames to fileCount)
+                totalTruncated = scanned.third
+                fsMediaCache[base] = now to Triple(dirNames, fileCount, totalTruncated)
                 if (fsMediaCache.size > FS_MEDIA_CACHE_MAX_ENTRIES) {
                     val toRemove = fsMediaCache.size / 2
                     var removed = 0
@@ -4389,14 +4408,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         return jsonResponse(
             JSONObject().put("path", relative).put("items", items).put("total", total)
+                .put("totalTruncated", totalTruncated)
         )
     }
 
     /** Pindai SATU kolom (RELATIVE_PATH) atas subtree media: nama-nama
      *  subfolder langsung + jumlah berkas langsung. Tanpa objek entri,
      *  tanpa sortir berkas — untuk total + direktori halaman. Null bila
-     *  kueri gagal (pemanggil jatuh ke pindai penuh lama). */
-    private fun scanMediaSubtreeCounts(folder: String): Pair<List<String>, Int>? {
+     *  kueri gagal (pemanggil jatuh ke pindai penuh lama). Komponen
+     *  ketiga = terpotong plafon baris (issue #2461): total/direktori
+     *  sesudah plafon tak dihitung dan wajib ditandai, bukan pasti. */
+    private fun scanMediaSubtreeCounts(folder: String): Triple<List<String>, Int, Boolean>? {
         val resolver = context.contentResolver
         val collection = MediaLibrary.mediaCollectionForRoot(folder.trim('/'))
         val selection = if (folder.isEmpty()) null else "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"
@@ -4409,13 +4431,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 val iRel = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
                 val dirs = LinkedHashSet<String>()
                 var files = 0
+                var scannedRows = 0
+                var truncated = false
                 while (c.moveToNext()) {
+                    if (++scannedRows > MEDIA_SCAN_MAX_ROWS) {
+                        truncated = true
+                        break
+                    }
                     val relPath = c.getString(iRel) ?: continue
                     if (folder.isNotEmpty() && !relPath.startsWith(folder)) continue
                     val rest = relPath.removePrefix(folder).trim('/')
                     if (rest.isEmpty()) files++ else dirs.add(rest.substringBefore('/'))
                 }
-                dirs.sortedWith(String.CASE_INSENSITIVE_ORDER) to files
+                Triple(dirs.sortedWith(String.CASE_INSENSITIVE_ORDER), files, truncated)
             }
         }.getOrNull()
     }
@@ -6841,6 +6869,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // tak mengalokasi+mengurutkan ratusan ribu entri per request;
         // total yang dilaporkan ikut terplafon agar paginasi jujur.
         private const val FS_LISTING_MAX = 50_000
+        // Plafon baris terpindai kursor MediaStore jalur utama
+        // (issue #2461): sama dengan plafon baris full-scan fallback
+        // (#2351) agar koleksi raksasa tak menahan worker tanpa batas;
+        // hasil yang menyentuh plafon ditandai terpotong, bukan pasti.
+        private const val MEDIA_SCAN_MAX_ROWS = FS_LISTING_MAX * 4
         // Listing file manager di-paginate: maks 1000 entri per request, klien
         // memuat halaman berikutnya lewat tombol "Load more". Folder raksasa
         // tidak lagi membangun JSON semua entri + statistik semua subfolder
