@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **feat(storage): .part unduhan langsung di SSD (issue #2424)** -- folder tujuan volume sekunder yang tak bisa ditulis mentah kini memakai folder aplikasi pada volume yang sama untuk berkas proses .part, jadi unduhan besar ke SSD tak lagi makan ruang internal sebelum publish.
 - **fix(storage): abaikan lint ProtectedPermissions izin istimewa (issue #2424)** -- lint menolak deklarasi WRITE_MEDIA_STORAGE/MANAGE_DOCUMENTS karena hanya untuk aplikasi sistem; deklarasi itu memang disengaja untuk ROM TV yang memberikannya, jadi ditandai tools:ignore.
 - **fix(log): flag privileged diagnostik pakai literal (issue #2424)** -- FLAG_PRIVILEGED_APP API tersembunyi membuat kompilasi CI merah; diganti literal bit-nya.
 - **fix(storage): deklarasikan WRITE_MEDIA_STORAGE + MANAGE_DOCUMENTS (issue #2424)** -- bedah APK MiXplorer Silver membuktikan jalannya SAF/media_rw/provider sendiri plus dua izin istimewa itu; ROM TV pemilik mungkin memberikannya ke aplikasi peminta, jadi Download Manager kini ikut mendeklarasikannya dan diagnostik log membandingkan keadaan paket MiXplorer.

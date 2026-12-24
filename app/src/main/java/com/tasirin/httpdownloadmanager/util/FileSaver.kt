@@ -119,12 +119,27 @@ class FileSaver(context: Context) {
         // akhir). Varian tulis memakai preparedWriteDir (kanonikkan,
         // buat bila belum ada, kanonikkan + validasi ulang); varian
         // baca-saja memakai validatedWriteDir tanpa membuat folder.
-        val destDir = if (create) {
+        var destDir = if (create) {
             preparedWriteDir(File(destPath)) ?: return downloadDir
         } else {
             validatedWriteDir(File(destPath)) ?: return downloadDir
         }
-        if (create && (!destDir.isDirectory || !destDir.canWrite())) return downloadDir
+        if (create && (!destDir.isDirectory || !destDir.canWrite())) {
+            // Folder tujuan volume sekunder tak bisa ditulis mentah
+            // (issue #2424): .part ditaruh di folder aplikasi pada
+            // volume yang sama, yang selalu bisa ditulis, supaya
+            // unduhan besar tak makan ruang internal sebelum publish
+            // memindahkannya ke folder tujuan lewat MediaStore.
+            destDir = secondaryAppPartialDir(destPath, create = true)
+                ?: return downloadDir
+        } else if (!create && VolumePaths.isSecondaryVolumePath(destPath) &&
+            !File(destPath).canWrite()
+        ) {
+            // Varian baca-saja wajib menyelesaikan direktori yang
+            // sama dengan varian tulis, tanpa membuat folder.
+            destDir = secondaryAppPartialDir(destPath, create = false)
+                ?: return downloadDir
+        }
         val name = FileNames.safe(item.fileName)
         // Kelengketan warisan memeriksa .part gabungan DAN segmen
         // (issue #2287): item bersegmen warisan hanya punya
@@ -139,6 +154,28 @@ class FileSaver(context: Context) {
             internalUnifiedExists = anyPartialExists(downloadDir)
         )
         return resolved?.let { File(it) } ?: downloadDir
+    }
+
+    /**
+     * Folder aplikasi pada volume sekunder tujuan (issue #2424):
+     * `/storage/<volume>/Android/data/<paket>/files`, satu-satunya
+     * folder volume removable yang selalu bisa ditulis mentah.
+     * Null bila tujuan bukan volume sekunder atau foldernya tak
+     * bisa dipakai tulis.
+     */
+    private fun secondaryAppPartialDir(destPath: String, create: Boolean): File? {
+        if (!VolumePaths.isSecondaryVolumePath(destPath)) return null
+        val segments = destPath.trim('/').split('/').filter { it.isNotEmpty() }
+        if (segments.size < 2 || segments[0] != "storage") return null
+        val dir = File(
+            "/storage/${segments[1]}/Android/data/" +
+                "${appContext.packageName}/files"
+        )
+        if (create) {
+            runCatching { dir.mkdirs() }
+            if (!dir.isDirectory || !dir.canWrite()) return null
+        }
+        return dir
     }
 
     @Suppress("DEPRECATION")
