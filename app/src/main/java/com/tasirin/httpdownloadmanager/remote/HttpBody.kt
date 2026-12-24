@@ -42,6 +42,15 @@ internal fun isUnsafeMultipartLength(declared: Long, headers: Map<String, String
 internal fun isSmugglingLength(declared: Long, headers: Map<String, String>): Boolean =
     declared > 0 && isChunkedBody(headers)
 
+/** Panjang upload yang wajib ditolak di pintu (issue #2467): kombinasi
+ *  CL + chunked (smuggling, framing chunk ikut tertulis ke berkas dan
+ *  sisa byte tertinggal di koneksi) dan CL negatif apa pun — negatif
+ *  + chunked dulu lolos cek length <= 0 single-shot lalu diperlakukan
+ *  sebagai body chunked tanpa batas deklarasi. Chunked murni tanpa CL
+ *  (declared 0) tetap sah untuk single-shot. Murni agar bisa diuji. */
+internal fun isUnsafeUploadLength(declared: Long, headers: Map<String, String>): Boolean =
+    declared < 0 || isSmugglingLength(declared, headers)
+
 internal fun isChunkedBody(headers: Map<String, String>): Boolean {
     val encoding = headers.entries
         .firstOrNull { it.key.equals("transfer-encoding", ignoreCase = true) }

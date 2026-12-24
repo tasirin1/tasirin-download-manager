@@ -1649,6 +1649,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             return jsonResponse(JSONObject().put("ok", false).put("error", "Invalid chunk index"))
         }
         val length = (session.headers["content-length"]?.toLongOrNull() ?: 0L)
+        // Tolak CL+chunked / CL negatif di pintu upload (issue #2467),
+        // seperti jalur form: copyUploadBody membaca tepat sejumlah CL
+        // dari stream mentah sehingga framing chunk tertulis ke berkas.
+        if (isUnsafeUploadLength(length, session.headers)) {
+            appendLog("UPLOAD REJECTED: ambiguous content-length/transfer-encoding")
+            return jsonResponse(
+                JSONObject().put("ok", false).put("error", "Invalid size (max ${MAX_UPLOAD_MB} MB)")
+            ).closeConnection()
+        }
 
         if (chunkIdx >= 0) {
             return handleUploadChunk(session, name, storage, folderPath, chunkIdx, chunks, length)

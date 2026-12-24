@@ -103,6 +103,25 @@ class HttpBodyTest {
     }
 
     @Test
+    fun `panjang upload ambigu ditolak di pintu`() {
+        // Issue #2467: ekspektasi dibuktikan port2467.py (port 1:1).
+        assertTrue(isUnsafeUploadLength(100, mapOf("transfer-encoding" to "chunked")))
+        assertTrue(isUnsafeUploadLength(-5, mapOf("transfer-encoding" to "chunked")))
+        assertTrue(isUnsafeUploadLength(-5, emptyMap()))
+        // Chunked murni tanpa CL tetap sah (single-shot), CL sah sah.
+        assertFalse(isUnsafeUploadLength(0, mapOf("transfer-encoding" to "chunked")))
+        assertFalse(isUnsafeUploadLength(100, emptyMap()))
+        assertFalse(isUnsafeUploadLength(0, emptyMap()))
+        // Wiring: gerbang hidup di handleUpload sebelum cabang chunk.
+        val src = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val gate = src.indexOf("isUnsafeUploadLength(length, session.headers)")
+        val chunk = src.indexOf("return handleUploadChunk(", gate)
+        assertTrue(gate >= 0 && chunk > gate)
+    }
+
+    @Test
     fun `unsafe multipart ditolak sebelum parseBody`() {
         // Negatif = invalid; nol + chunked = tmp tanpa batas sampai EOF.
         assertTrue(isUnsafeMultipartLength(-5, emptyMap()))
