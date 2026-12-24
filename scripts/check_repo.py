@@ -692,6 +692,53 @@ def admin_consistency() -> Result:
         env_atas = build_data.get("env") or {}
         if "MAX_APK_BYTES" not in env_atas:
             problems.append("build.yml: env MAX_APK_BYTES hilang")
+        # Secret signing tak boleh masuk langkah yang bisa jalan di
+        # pull_request (issue #2490): definisi workflow PR berasal
+        # dari kepala PR, jadi langkah ber-secret signing wajib
+        # bergerbang event bukan-PR (di langkahnya atau job-nya).
+        # Env tingkat workflow/job yang memuat NILAI secret sama
+        # bahayanya (diwarisi semua langkah) — kecuali ekspresi
+        # kehadiran boolean `secrets.X != ''` seperti HAS_KEYSTORE.
+        import re as _re_secret
+        pola_secret = _re_secret.compile(
+            r"secrets\s*(?:\.\s*|\[\s*['\"])"
+            r"(KEYSTORE_[A-Z_]+|KEY_ALIAS|KEY_PASSWORD)")
+        pola_gerbang_pr = _re_secret.compile(
+            r"github\.event_name\s*!=\s*['\"]pull_request['\"]"
+            r"|github\.event_name\s*==\s*['\"](?:push|workflow_dispatch|schedule)['\"]")
+        for tingkat, env_tingkat in (
+                ("workflow", build_data.get("env") or {}),):
+            for kunci_env, nilai_env in env_tingkat.items():
+                teks_env = str(nilai_env)
+                if pola_secret.search(teks_env) and not _re_secret.search(
+                        r"secrets\.[A-Z_]+\s*(?:!=|==)\s*''\s*\}\}", teks_env):
+                    problems.append(
+                        f"build.yml: env {tingkat} {kunci_env} memuat nilai "
+                        "secret signing — warisan semua langkah termasuk PR "
+                        "(issue #2490)")
+        for nama_job, job in (build_data.get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            for kunci_env, nilai_env in (job.get("env") or {}).items():
+                teks_env = str(nilai_env)
+                if pola_secret.search(teks_env) and not _re_secret.search(
+                        r"secrets\.[A-Z_]+\s*(?:!=|==)\s*''\s*\}\}", teks_env):
+                    problems.append(
+                        f"build.yml: env job {nama_job} {kunci_env} memuat "
+                        "nilai secret signing (issue #2490)")
+            gerbang_job = str(job.get("if", ""))
+            for langkah in job.get("steps") or []:
+                if not isinstance(langkah, dict):
+                    continue
+                if not pola_secret.search(repr(langkah)):
+                    continue
+                if pola_gerbang_pr.search(
+                        gerbang_job + " " + str(langkah.get("if", ""))):
+                    continue
+                problems.append(
+                    "build.yml: langkah "
+                    f"'{langkah.get('name', '?')}' memuat secret signing "
+                    "tanpa gerbang bukan-pull_request (issue #2490)")
         # Produsen VER_* berbentuk echo >> GITHUB_ENV, jadi yang
         # dinilai run mentah (bukan _run_nyata yang membuang echo).
         run_build = "\n".join(

@@ -115,7 +115,11 @@ jobs:
           packages: 'platform-tools'
 
       - name: Cek kesehatan keystore (fingerprint signing)
-        if: env.HAS_KEYSTORE == 'true'
+        # Bukan di PR (issue #2490): definisi workflow pull_request
+        # berasal dari kepala PR, jadi secret signing tak boleh
+        # disuntikkan ke langkah mana pun pada event itu — build PR
+        # hanya assembleDebug dan tak membutuhkannya.
+        if: env.HAS_KEYSTORE == 'true' && github.event_name != 'pull_request'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
