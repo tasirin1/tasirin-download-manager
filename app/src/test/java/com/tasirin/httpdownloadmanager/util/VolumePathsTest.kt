@@ -541,6 +541,22 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `anggaran kunjungan scan galeri terbatas`() {
+        // Issue #2440.
+        assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))
+        assertFalse(
+            MediaLibrary.scanVisitBudgetExhausted(
+                MediaLibrary.MAX_SCAN_VISITED_NODES - 1
+            )
+        )
+        assertTrue(
+            MediaLibrary.scanVisitBudgetExhausted(
+                MediaLibrary.MAX_SCAN_VISITED_NODES
+            )
+        )
+    }
+
+    @Test
     fun `isValidTreeUriString menolak folder_uri warisan rusak`() {
         // Issue #2437.
         assertTrue(

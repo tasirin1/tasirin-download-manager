@@ -51,6 +51,16 @@ object MediaLibrary {
      *  jaring pengaman kerja untuk pustaka patologis, bukan pemotong
      *  hasil folder terpilih. */
     private const val MAX_SCAN_SKIPPED_ROWS = MAX_SCAN_EXAMINED_ROWS * 8
+    /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
+     *  plafon entri diterima saja tak membatasi traversal -- pohon
+     *  SAF/folder raksasa berisi sedikit video ditelusuri penuh
+     *  tiap cache-miss (IPC listFiles per direktori SAF). Anggaran
+     *  bersama seluruh blok traversal satu scan; hasil terpotong
+     *  tetap sah sebagian, scan berikut melanjutkan dari cache
+     *  yang sama seperti plafon entri. */
+    internal const val MAX_SCAN_VISITED_NODES = 20_000
+    internal fun scanVisitBudgetExhausted(visited: Int): Boolean =
+        visited >= MAX_SCAN_VISITED_NODES
     private const val THUMB_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
     // TTL disimpan per-cache: cache fallback (600 dtk) yang masih valid
@@ -885,12 +895,21 @@ object MediaLibrary {
                 try {
                     scanDone.await()
                 } catch (_: InterruptedException) {
-                    // Terinterupsi saat menunggu giliran: beri hasil dari
-                    // scan sendiri TANPA menerbitkan cache (generasi tak
-                    // dipegang) dan tanpa merebut giliran pemilik scan.
+                    // Terinterupsi saat menunggu giliran (issue
+                    // #2440): JANGAN menjalankan scan berat kedua
+                    // bersamaan dengan pemilik giliran. Sajikan cache
+                    // basi bila ada, selain itu hasil kosong ber-error
+                    // -- pemilik scan segera menerbitkan hasil segar.
                     Thread.currentThread().interrupt()
-                    genAtStart = -1L
-                    break
+                    val stale = scanCache
+                    return if (stale != null && scanCacheFolderKey == selectedFolders) {
+                        MediaScanResult(
+                            stale.items.take(limit), stale.total,
+                            stale.usedFallback, hadError = true
+                        )
+                    } else {
+                        MediaScanResult(emptyList(), 0, hadError = true)
+                    }
                 }
             }
         }
@@ -1011,6 +1030,8 @@ object MediaLibrary {
 
     private fun scanUncached(context: Context, selectedFolders: List<String> = emptyList()): MediaScanResult {
         val list = mutableListOf<MediaEntry>()
+        // Anggaran kunjungan traversal bersama (issue #2440).
+        var visitedNodes = 0
         // Secret sesi SEKALI per scan (#1645): semua token galeri
         // disegel dengan secret ini; ganti PIN/logout me-rotate-nya
         // sehingga token lama mati (memo ikut dibuang di cachedToken).
@@ -1109,7 +1130,9 @@ object MediaLibrary {
                 val tree = DocumentFile.fromTreeUri(context, uri) ?: return@runCatching
                 fun addDocTree(doc: DocumentFile, depth: Int) {
                     if (list.size >= GALLERY_MAX_ENTRIES || depth > 16) return
+                    if (scanVisitBudgetExhausted(visitedNodes)) return
                     val children = runCatching { doc.listFiles() }.getOrNull() ?: return
+                    visitedNodes += children.size
                     // (issue #2237): folder berisi .nomedia disembunyikan
                     // Android — jangan turun ke subtree-nya. Cek dari
                     // daftar anak yang sudah dibaca (tanpa query tambahan).
@@ -1368,6 +1391,7 @@ object MediaLibrary {
                         // dimaterialkan dulu baru take() memotong, jadi
                         // anggaran #413 tak memangkas biaya traversal.
                         .asSequence()
+                        .takeWhile { !scanVisitBudgetExhausted(++visitedNodes) }
                         .filter {
                             it.isFile && isGalleryVideo(it.name) &&
                                 // (issue #1866): symlink BERKAS langsung
@@ -1448,6 +1472,7 @@ object MediaLibrary {
                         true
                     }
                         .asSequence()
+                        .takeWhile { !scanVisitBudgetExhausted(++visitedNodes) }
                         .filter {
                             it.isFile && isGalleryVideo(it.name) &&
                                 // (issue #1866): symlink BERKAS langsung
