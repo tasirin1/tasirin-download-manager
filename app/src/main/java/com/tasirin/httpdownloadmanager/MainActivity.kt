@@ -204,6 +204,28 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                             DownloadEngine.MoveOutcome.MOVED_SIDECAR_FAILED -> R.string.move_sidecar_failed
                             DownloadEngine.MoveOutcome.FAILED -> R.string.move_failed
                         }
+                    }.also { message ->
+                        // Hibah tujuan pindah yang gagal dilepas
+                        // (issue #2434): tiap move dulu menambah
+                        // hibah persisten yang tak pernah dilepas.
+                        // Pindah yang berhasil mempertahankannya --
+                        // item kini hidup di pohon itu dan
+                        // rename/hapus berikutnya membutuhkannya;
+                        // sapuan hibah yatim yang membersihkannya
+                        // sesudah item tak lagi di sana.
+                        if (message == R.string.move_destination_unavailable ||
+                            message == R.string.move_destination_read_only ||
+                            message == R.string.move_source_unavailable ||
+                            message == R.string.move_failed
+                        ) {
+                            runCatching {
+                                contentResolver.releasePersistableUriPermission(
+                                    uri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                )
+                            }
+                        }
                     }
                 }
                 // Penjaga umur activity (pola #1907, issue #2067):

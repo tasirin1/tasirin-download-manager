@@ -1172,7 +1172,15 @@ class FileSaver(context: Context) {
             )
         ) return null
         val writePerms = runCatching {
-            appContext.contentResolver.persistedUriPermissions.filter { it.isWritePermission }
+            appContext.contentResolver.persistedUriPermissions.filter {
+                it.isWritePermission &&
+                    // Hanya hibah ExternalStorageProvider yang
+                    // docId-nya terpetakan ke path /storage (issue
+                    // #2434): hibah provider dokumen lain dengan
+                    // docId berbentuk sama dulu ikut cocok dan berkas
+                    // mendarat di provider itu, bukan folder tujuan.
+                    it.uri.authority == "com.android.externalstorage.documents"
+            }
         }.getOrNull() ?: return null
         val grants = writePerms.mapNotNull { perm ->
             val docId = runCatching {
@@ -1989,6 +1997,58 @@ class FileSaver(context: Context) {
         return null
     }
 
+    /** Lepas hibah tulis persisten yang tak lagi menaungi folder
+     *  terkonfigurasi atau lokasi item mana pun (issue #2434). */
+    private fun pruneStaleSafGrants(items: List<DownloadItem>) {
+        val configured = buildList {
+            StoragePrefs.getTextFolder(appContext)?.let { add(it) }
+            addAll(StoragePrefs.getExtraFolders(appContext))
+            addAll(StoragePrefs.getGalleryFolders(appContext))
+            items.forEach { item ->
+                item.folderPath?.takeIf { it.isNotBlank() }
+                    ?.let { dirForFolderPath(it)?.absolutePath }?.let { add(it) }
+                item.filePath?.takeIf { it.startsWith("/") }
+                    ?.let { File(it).parent }?.let { add(it) }
+                item.contentUri?.takeIf { it.isNotEmpty() }?.let { uriText ->
+                    val docId = runCatching {
+                        DocumentsContract.getDocumentId(uriText.toUri())
+                    }.getOrNull()
+                    docId?.let { VolumePaths.treeDocumentIdToPath(it) }
+                        ?.let { add(File(it).parent ?: it) }
+                }
+            }
+        }
+        val customUri = customFolderUri()?.toString()
+        val resolver = appContext.contentResolver
+        resolver.persistedUriPermissions
+            .forEach { perm ->
+                val grantPath = runCatching {
+                    DocumentsContract.getTreeDocumentId(perm.uri)
+                }.getOrNull()?.let { VolumePaths.treeDocumentIdToPath(it) }
+                val needed = grantStillNeeded(
+                    grantPath = grantPath,
+                    configuredPaths = configured,
+                    isCustomFolderUri = perm.uri.toString() == customUri
+                )
+                if (!needed) {
+                    runCatching {
+                        resolver.releasePersistableUriPermission(
+                            perm.uri,
+                            (if (perm.isReadPermission) {
+                                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            } else {
+                                0
+                            }) or (if (perm.isWritePermission) {
+                                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            } else {
+                                0
+                            })
+                        )
+                    }
+                }
+            }
+    }
+
     /** Sapu berkas parsial/staging yatim. [includeExternalDirs] = false
      *  membatasi sapuan ke folder staging internal saja (issue #1445):
      *  fan-out listFiles folder tujuan luar (Download publik, folder
@@ -2003,6 +2063,12 @@ class FileSaver(context: Context) {
         runCatching { sweepStalePendingMediaStoreRows() }
         // Klaim nama final 0 byte yatim (issue #749), alur yang sama.
         runCatching { sweepStaleFinalClaims() }
+        // Hibah SAF yatim dilepas (issue #2434): hibah persisten
+        // tak pernah dilepas menumpuk sampai batas sistem, lalu
+        // hibah yang masih dipakai bisa tercabut. Yang dipertahankan
+        // hanya hibah folder kustom dan yang menaungi folder
+        // terkonfigurasi / lokasi item terdaftar.
+        if (includeExternalDirs) runCatching { pruneStaleSafGrants(items) }
         runCatching {
             val expected = buildSet {
                 items.forEach { item ->
@@ -4595,6 +4661,27 @@ internal fun probeWritableDirectory(dir: File): Boolean {
         if (!probe.exists()) return false
     }
     return false
+}
+
+/** Vonis hibah SAF masih dibutuhkan (issue #2434, murni): hibah
+ *  folder kustom selalu dipertahankan; selain itu pohon hibah
+ *  wajib menaungi, dinaungi, atau persis folder terkonfigurasi /
+ *  lokasi item (batas segmen). Hibah tanpa path terpetakan dan
+ *  bukan folder kustom adalah yatim. */
+internal fun grantStillNeeded(
+    grantPath: String?,
+    configuredPaths: List<String>,
+    isCustomFolderUri: Boolean
+): Boolean {
+    if (isCustomFolderUri) return true
+    val grant = grantPath?.trim()?.trimEnd('/') ?: return false
+    if (grant.isEmpty()) return false
+    return configuredPaths.any { raw ->
+        val path = raw.trim().trimEnd('/')
+        path.isNotEmpty() &&
+            (path == grant || path.startsWith("$grant/") ||
+                grant.startsWith("$path/"))
+    }
 }
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {

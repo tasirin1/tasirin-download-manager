@@ -526,6 +526,21 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `grantStillNeeded hanya hibah yang menaungi folder terkonfigurasi`() {
+        // Issue #2434.
+        assertTrue(grantStillNeeded("/storage/A", listOf("/storage/A/Film"), false))
+        assertTrue(
+            grantStillNeeded("/storage/A/Film/Sub", listOf("/storage/A/Film"), false)
+        )
+        assertFalse(grantStillNeeded("/storage/A/Lain", listOf("/storage/A/Film"), false))
+        assertFalse(
+            grantStillNeeded("/storage/A/Film2", listOf("/storage/A/Film"), false)
+        )
+        assertTrue(grantStillNeeded(null, emptyList(), true))
+        assertFalse(grantStillNeeded(null, listOf("/storage/A"), false))
+    }
+
+    @Test
     fun `needsMediaStoreDataWrite - khusus API di bawah 29 (issue #2424)`() {
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 23))
         assertTrue(VolumePaths.needsMediaStoreDataWrite(sdk = 28))
