@@ -103,4 +103,24 @@ class AdaptiveResumeTest {
             adaptiveResumeAction(existing = 100, code = 500, rangeStart = null, rangeTotal = null)
         )
     }
+
+    @Test
+    fun `2xx non-200 bukan FRESH - temp resume dipertahankan (issue 2454)`() {
+        // 204/205 tanpa badan dan 201 bukan pengiriman berkas: vonis
+        // FAIL mempertahankan temp, bukan menimpanya kosong.
+        for (code in listOf(201, 204, 205, 226)) {
+            assertEquals(
+                AdaptiveResumeAction.FAIL,
+                adaptiveResumeAction(existing = 900, code = code, rangeStart = null, rangeTotal = null)
+            )
+            assertEquals(
+                AdaptiveResumeAction.FAIL,
+                adaptiveResumeAction(existing = 0, code = code, rangeStart = null, rangeTotal = null)
+            )
+        }
+        assertEquals(
+            AdaptiveResumeAction.FRESH,
+            adaptiveResumeAction(existing = 900, code = 200, rangeStart = null, rangeTotal = null)
+        )
+    }
 }

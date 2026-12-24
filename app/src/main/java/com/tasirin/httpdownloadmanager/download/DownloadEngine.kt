@@ -6932,7 +6932,12 @@ internal fun adaptiveResumeAction(
         rangeTotal != null && rangeTotal == existing -> AdaptiveResumeAction.COMPLETE
         else -> AdaptiveResumeAction.RESTART
     }
-    code in 200..299 -> AdaptiveResumeAction.FRESH
+    // Hanya 200 yang berarti server mengabaikan Range dan mengirim
+    // isi penuh (issue #2454): 2xx lain (204/205 tanpa badan, 201 dari
+    // proksi aneh) bukan pengiriman berkas — memperlakukannya FRESH
+    // menimpa temp resume menjadi kosong lalu gagal, menghancurkan
+    // progres yang bisa dilanjutkan. FAIL mempertahankan temp.
+    code == 200 -> AdaptiveResumeAction.FRESH
     else -> AdaptiveResumeAction.FAIL
 }
 
