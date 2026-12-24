@@ -3102,7 +3102,14 @@ class DownloadEngine(appContext: Context) {
             }
             flushSave()
             cleanAdaptiveTempsIfDisposable(finished)
-            hidupkanLagiMonitorPendahulu(item)
+            // Monitor pendahulu hanya hidup lagi bila penerus benar-
+            // benar FAILED terminal (issue #2453): pause/cancel yang
+            // memenangkan balapan membuat item tetap PAUSED/CANCELLED
+            // dan penerusnya masih ada — menghidupkan monitor di sini
+            // memicu siklus probe duplikat.
+            if (shouldRevivePredecessorMonitor(finished?.state)) {
+                hidupkanLagiMonitorPendahulu(item)
+            }
             // Item terhapus di tengah pemrosesan gagal -> jangan kirim
             // notifikasi untuk unduhan yang sudah tidak ada (issue #392).
             // finished.state wajib FAILED (issue #1769): item yang
@@ -3263,8 +3270,11 @@ class DownloadEngine(appContext: Context) {
             // #512 dulu hanya terpasang di dua cabang terminal lain —
             // penerus yang gagal di sini (mis. resume ditolak 416 oleh
             // server yang isinya berubah) membunuh monitor diam-diam
-            // dengan cara yang sama.
-            hidupkanLagiMonitorPendahulu(item)
+            // dengan cara yang sama. Penjaga FAILED terminal yang sama
+            // seperti cabang lain (issue #2453).
+            if (shouldRevivePredecessorMonitor(finishedRange?.state)) {
+                hidupkanLagiMonitorPendahulu(item)
+            }
             if (finishedRange != null && finishedRange.state == DownloadState.FAILED) {
                 NotificationHelper.notifyItemFinished(context, finishedRange)
             }
@@ -3340,7 +3350,14 @@ class DownloadEngine(appContext: Context) {
                 }
                 flushSave()
                 cleanAdaptiveTempsIfDisposable(finishedNoProgress)
-                hidupkanLagiMonitorPendahulu(item)
+                // Monitor pendahulu hanya hidup lagi bila penerus benar-
+                // benar FAILED terminal (issue #2453): pause/cancel yang
+                // memenangkan balapan membuat item tetap PAUSED/CANCELLED
+                // dan penerusnya masih ada — menghidupkan monitor di sini
+                // memicu siklus probe duplikat.
+                if (shouldRevivePredecessorMonitor(finishedNoProgress?.state)) {
+                    hidupkanLagiMonitorPendahulu(item)
+                }
                 if (finishedNoProgress != null && finishedNoProgress.state == DownloadState.FAILED) {
                     NotificationHelper.notifyItemFinished(context, finishedNoProgress)
                 }
@@ -3394,7 +3411,14 @@ class DownloadEngine(appContext: Context) {
             }
             flushSave()
             cleanAdaptiveTempsIfDisposable(finishedElse)
-            hidupkanLagiMonitorPendahulu(item)
+            // Monitor pendahulu hanya hidup lagi bila penerus benar-
+            // benar FAILED terminal (issue #2453): pause/cancel yang
+            // memenangkan balapan membuat item tetap PAUSED/CANCELLED
+            // dan penerusnya masih ada — menghidupkan monitor di sini
+            // memicu siklus probe duplikat.
+            if (shouldRevivePredecessorMonitor(finishedElse?.state)) {
+                hidupkanLagiMonitorPendahulu(item)
+            }
             if (finishedElse != null && finishedElse.state == DownloadState.FAILED) {
                 NotificationHelper.notifyItemFinished(context, finishedElse)
             }
@@ -7674,6 +7698,18 @@ internal fun isProgressTickState(state: DownloadState): Boolean =
  *  membangkitkan notifikasi gagal untuk unduhan yang dijeda. */
 internal fun isFailureOverwritableState(state: DownloadState): Boolean =
     state == DownloadState.DOWNLOADING || state == DownloadState.PENDING
+
+/** Monitor pendahulu boleh dihidupkan lagi dari handleFailure (issue
+ *  #2453)? Hanya bila penerus benar-benar mendarat FAILED terminal.
+ *  Pause/cancel pengguna yang memenangkan balapan kegagalan membuat
+ *  updateItem mempertahankan PAUSED/CANCELLED (penjaga
+ *  isFailureOverwritableState) — penerus masih ada, jadi monitor
+ *  pendahulu yang hidup lagi memicu siklus probe duplikat; cancel/
+ *  remove punya jalur pemulihan monitornya sendiri. Item hilang
+ *  (null) juga bukan kegagalan terminal di sini. Murni agar bisa
+ *  di-unit-test. */
+internal fun shouldRevivePredecessorMonitor(finishedState: DownloadState?): Boolean =
+    finishedState == DownloadState.FAILED
 
 /** Status yang boleh di-resume (issue #1616, pola #220): PAUSED/FAILED/
  *  CANCELLED, plus DOWNLOADING zombie (tanpa job aktif). COMPLETED tak

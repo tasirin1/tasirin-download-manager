@@ -86,4 +86,16 @@ class PauseResumeStateTest {
         assertTrue("trackOpenedConnection hilang dari runSingle", track > runSingle)
         assertTrue("pelacakan harus sebelum prepareResumeOffset", prepare > track)
     }
+
+    @Test
+    fun `monitor pendahulu hanya hidup lagi sesudah FAILED terminal (issue 2453)`() {
+        assertTrue(shouldRevivePredecessorMonitor(DownloadState.FAILED))
+        // Pause/cancel yang memenangkan balapan: penerus masih ada.
+        assertFalse(shouldRevivePredecessorMonitor(DownloadState.PAUSED))
+        assertFalse(shouldRevivePredecessorMonitor(DownloadState.CANCELLED))
+        assertFalse(shouldRevivePredecessorMonitor(DownloadState.PENDING))
+        assertFalse(shouldRevivePredecessorMonitor(DownloadState.DOWNLOADING))
+        assertFalse(shouldRevivePredecessorMonitor(DownloadState.COMPLETED))
+        assertFalse(shouldRevivePredecessorMonitor(null))
+    }
 }
