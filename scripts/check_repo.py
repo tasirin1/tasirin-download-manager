@@ -885,6 +885,13 @@ def admin_consistency() -> Result:
         run_build = "\n".join(
             _shell_hidup(str(s.get("run", "")))
             for s in _langkah_hidup(build_data))
+        # Daftar workflow run gerbang publish wajib dipaginasi
+        # (issue #2494): per_page=100 tanpa page memotong suite
+        # pendamping pada SHA ber-run >100.
+        if "actions/runs?head_sha=$SHA&per_page=100&page=" not in run_build:
+            problems.append(
+                "build.yml: daftar workflow run gerbang publish tak "
+                "dipaginasi (issue #2494)")
         for kunci in ("VER_NAME=", "VER_CODE="):
             if kunci not in run_build or "GITHUB_ENV" not in run_build:
                 problems.append(
