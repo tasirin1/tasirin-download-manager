@@ -64,18 +64,26 @@ object AdaptiveMp4Muxer {
             val audioTrack = muxer.addTrack(openedAudio.second)
 
             muxer.start()
+            // Basis PTS bersama (issue #2457): normalisasi per-track
+            // yang memaksa PTS pertama tiap track ke 0 membuang offset
+            // awal A/V sumber (edit list/ctts) dan menggeser sinkronisasi
+            // sebesar offset itu untuk seluruh durasi. Basisnya PTS
+            // pertama terkecil kedua track — track yang mulai lebih
+            // lambat mempertahankan jeda awalnya. sampleTime extractor
+            // yang baru dibuka menunjuk sampel pertamanya.
+            val ptsBase = muxPtsBase(videoExt.sampleTime, audioExt.sampleTime)
             // Kedua track wajib menghasilkan sampel (issue #1217).
             val totalSourceBytes = videoMp4.length() + audioMp4.length()
             val videoResult = writeTrackPts(
                 videoExt, muxer, videoTrack, 0L, totalSourceBytes, onProgress, isCancelled,
-                durationUsOf(openedVideo.second)
+                durationUsOf(openedVideo.second), ptsBase
             )
             if (videoResult.first <= 0) {
                 throw IOException("remuxMp4s: no video samples in source")
             }
             val audioResult = writeTrackPts(
                 audioExt, muxer, audioTrack, videoResult.second, totalSourceBytes, onProgress, isCancelled,
-                durationUsOf(openedAudio.second)
+                durationUsOf(openedAudio.second), ptsBase
             )
             if (audioResult.first <= 0) {
                 throw IOException("remuxMp4s: no audio samples in source")
@@ -167,17 +175,13 @@ object AdaptiveMp4Muxer {
         totalBytes: Long,
         onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit,
         isCancelled: () -> Boolean,
-        declaredDurationUs: Long = 0L
+        declaredDurationUs: Long = 0L,
+        ptsBase: Long = 0L
     ): Pair<Int, Long> {
         var buffer = ByteBuffer.allocate(1 shl 20)
         val info = MediaCodec.BufferInfo()
-        // Penanda boolean terpisah (issue #944): sampleTime sah bisa -1,
-        // jadi sentinel -1 pada firstPts menelan sampel pertama dan
-        // menjadikan sampel kedua basis — menghasilkan PTS-sama.
         var written = 0
         var trackBytes = 0L
-        var hasFirstPts = false
-        var firstPts = 0L
         var lastPts = -1L
         var drift = 0L
         // Lompatan sampel korup (issue #1626): dihitung pencatat di bawah,
@@ -217,11 +221,9 @@ object AdaptiveMp4Muxer {
             buffer.position(0)
             buffer.limit(size)
             val pts = ext.sampleTime
-            if (!hasFirstPts) {
-                firstPts = pts
-                hasFirstPts = true
-            }
-            var normalized = pts - firstPts + drift
+            // Basis bersama kedua track (issue #2457), bukan PTS
+            // pertama track ini: offset awal antar-track dipertahankan.
+            var normalized = normalizeMuxPts(pts, ptsBase, drift)
             // Kontrak "selalu naik" (issue #944): kesamaan juga dinaikkan
             // — sebelumnya dua sampel ber-PTS identik lolos apa adanya.
             if (lastPts >= 0 && normalized <= lastPts) {
@@ -336,3 +338,19 @@ internal class CorruptSkipTracker {
     /** Lompatan korup di tengah aliran (diikuti sampel baik). */
     val midStreamSkips: Int get() = midStreamCount
 }
+
+/** Basis PTS bersama remux adaptif (issue #2457): PTS pertama
+ *  terkecil dari track video dan audio. Normalisasi tiap track
+ *  terhadap basis yang sama mempertahankan offset awal A/V sumber
+ *  (audio yang memang mulai 0,5 detik lebih lambat tetap mulai 0,5
+ *  detik lebih lambat di hasil), sedangkan normalisasi per-track ke
+ *  PTS pertamanya sendiri membuang offset itu. Murni agar bisa
+ *  di-unit-test. */
+internal fun muxPtsBase(videoFirstPts: Long, audioFirstPts: Long): Long =
+    minOf(videoFirstPts, audioFirstPts)
+
+/** PTS ternormalisasi satu sampel remux (issue #2457): relatif ke
+ *  basis bersama [ptsBase], ditambah [drift] penegak selalu-naik
+ *  per-track. Murni agar bisa di-unit-test. */
+internal fun normalizeMuxPts(pts: Long, ptsBase: Long, drift: Long): Long =
+    pts - ptsBase + drift
