@@ -6785,7 +6785,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
          *  dinyatakan: cukup untuk jeda wajar, tetap 6x lebih cepat
          *  membebaskan buffer daripada retensi 24 jam lama. */
         private const val UPLOAD_IDLE_RETENTION_MS = 4L * 60 * 60 * 1000
-        private const val MAX_SSE_CLIENTS = 32
+        /** Cap klien SSE (issue #2459): tiap koneksi SSE menahan satu
+         *  worker HTTP seumur koneksi, jadi cap-nya wajib jauh di bawah
+         *  HTTP_WORKER_THREADS — cap lama 32 sama persis dengan jumlah
+         *  worker sehingga 32 koneksi /api/events menghabiskan seluruh
+         *  pool dan request lain hanya mengantre lalu ditolak. 8 cukup
+         *  untuk beberapa tab/perangkat satu pengguna dan menyisakan
+         *  24 worker untuk request biasa; klien berlebih jatuh ke
+         *  polling berkala. */
+        private const val MAX_SSE_CLIENTS = 8
         private const val MAX_COMPLETED_UPLOADS = 400
         private const val TARGET_COMPLETED_UPLOADS = 300
         private const val MAX_FAILED_UPLOADS = 50
