@@ -1609,13 +1609,22 @@ class FileSaver(context: Context) {
             }
             if (result != null) break
         }
-        noteSecondaryDiagnostic(
-            if (result != null) {
-                "secondary write OK: ${result.filePath ?: folder}/$fileName"
-            } else {
+        // Diagnostik tak mencemari buffer bukti (issue #2435):
+        // rantai ini kini hanya berjalan untuk folder sekunder
+        // yang memang membutuhkannya (gerbang kebutuhan), dan
+        // keberhasilan hanya masuk log realtime -- buffer
+        // diagnostik 8 entri untuk ekspor dipertahankan untuk
+        // penolakan/kegagalan rute, bukan terdesak keluar oleh
+        // baris sukses publish biasa.
+        if (result != null) {
+            App.logEvent(
+                "STORAGE secondary write OK: ${result.filePath ?: folder}/$fileName"
+            )
+        } else {
+            noteSecondaryDiagnostic(
                 "secondary write all routes refused: $folder/$fileName"
-            }
-        )
+            )
+        }
         return result
     }
 

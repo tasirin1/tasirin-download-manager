@@ -239,6 +239,21 @@ class StagingNoFollowTest {
     }
 
     @Test
+    fun `sukses rantai sekunder tak masuk buffer diagnostik bukti`() {
+        // Issue #2435.
+        val chain = bodyOf(fileSaverStripped(), "fun writeSecondaryVolume(")
+        assertTrue(chain.contains("secondaryChainFolder(folderPath)"))
+        assertEquals(
+            "buffer diagnostik hanya untuk gagal tengah tulis, rute menolak, dan penolakan total",
+            3, countOccurrences(chain, "noteSecondaryDiagnostic(")
+        )
+        assertTrue(
+            "sukses hanya log realtime",
+            chain.contains("App.logEvent(")
+        )
+    }
+
+    @Test
     fun `seluruh FileSaver tak lagi membuka staging dot-part dengan outputStream polos`() {
         assertEquals(
             "tak boleh ada sisa staging.outputStream() di FileSaver",
