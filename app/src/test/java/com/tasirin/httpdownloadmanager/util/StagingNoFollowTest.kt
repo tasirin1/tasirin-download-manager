@@ -200,6 +200,30 @@ class StagingNoFollowTest {
     }
 
     @Test
+    fun `kegagalan tengah tulis writer sekali-pakai tak ditelan jadi null`() {
+        // Issue #2429.
+        val tree = bodyOf(fileSaverStripped(), "fun writeCustomFolderTree(")
+        assertTrue(
+            "writeCustomFolderTree harus melempar ulang sebab asli sesudah writer terkonsumsi",
+            tree.contains("if (writerConsumed(writer)) throw e")
+        )
+        val chain = bodyOf(fileSaverStripped(), "fun writeSecondaryVolume(")
+        assertTrue(
+            "rantai sekunder harus berhenti dengan sebab asli sesudah writer terkonsumsi",
+            chain.contains("if (writerConsumed(writer))")
+        )
+        assertTrue(
+            "rantai sekunder harus mencoba rute berikut bila writer belum terkonsumsi",
+            chain.contains("for ((routeName, route) in routes)")
+        )
+        val save = bodyOf(fileSaverStripped(), "fun saveStream(")
+        assertTrue(
+            "saveStream harus membungkus writer dengan pelacak sekali-pakai",
+            save.contains("TrackedWriter(writerMentah)")
+        )
+    }
+
+    @Test
     fun `seluruh FileSaver tak lagi membuka staging dot-part dengan outputStream polos`() {
         assertEquals(
             "tak boleh ada sisa staging.outputStream() di FileSaver",

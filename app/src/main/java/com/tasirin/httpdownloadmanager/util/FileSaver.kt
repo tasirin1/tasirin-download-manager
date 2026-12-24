@@ -65,6 +65,36 @@ class FileSaver(context: Context) {
         val sidecarFailed: Boolean = false
     )
 
+    /** Writer sekali-pakai terlacak (issue #2429): saveStream
+     *  membungkus body upload dengan ini supaya rute/kaskade bisa
+     *  membedakan kegagalan SEBELUM writer terkonsumsi (boleh
+     *  jatuh ke rute berikut) dari kegagalan di tengah tulis
+     *  (wajib berhenti dan melempar sebab aslinya -- dulu sebab
+     *  itu ditelan jadi null lalu rute berikut menabrak penjaga
+     *  "already consumed" yang menutupi sebab asli). Writer
+     *  publish dari berkas .part tidak dibungkus: ia bisa diputar
+     *  ulang, jadi kegagalan rute mana pun boleh jatuh lanjut. */
+    private class TrackedWriter(
+        private val delegate: (OutputStream) -> Unit
+    ) : (OutputStream) -> Unit {
+        @Volatile var consumed: Boolean = false
+            private set
+
+        override fun invoke(out: OutputStream) {
+            if (consumed) {
+                throw IOException(
+                    "Upload stream already consumed; refusing to publish a truncated file"
+                )
+            }
+            consumed = true
+            delegate(out)
+        }
+    }
+
+    /** True bila [writer] sekali-pakai dan sudah terkonsumsi. */
+    private fun writerConsumed(writer: (OutputStream) -> Unit): Boolean =
+        writer is TrackedWriter && writer.consumed
+
     /** Nama berkas partial untuk [fileName] (+ segmen): sumber tunggal
      *  bentuk nama "<nama>.part" / "<nama>.part.<idx>". */
     private fun partialName(fileName: String, segment: Int? = null): String {
@@ -500,14 +530,7 @@ class FileSaver(context: Context) {
         // pada panggilan pertama; kaskade fallback yang memanggilnya
         // lagi menerbitkan berkas 0 byte/terpotong sebagai sukses
         // (chunked langsung EOF). Panggilan kedua wajib gagal jujur.
-        var writerDipakai = false
-        val writer: (OutputStream) -> Unit = { out ->
-            if (writerDipakai) {
-                throw IOException("Upload stream already consumed; refusing to publish a truncated file")
-            }
-            writerDipakai = true
-            writerMentah(out)
-        }
+        val writer: (OutputStream) -> Unit = TrackedWriter(writerMentah)
         val cleanFolder = folderPath.trim().removePrefix("f:")
         if (cleanFolder.isNotBlank()) {
             if (cleanFolder.startsWith("m:")) {
@@ -1364,7 +1387,20 @@ class FileSaver(context: Context) {
                 )
                 continue
             }
-            val result = writePlainFileStaged(dir, fileName, writer)
+            val result = try {
+                writePlainFileStaged(dir, fileName, writer)
+            } catch (e: Exception) {
+                // Probe sukses bukan jaminan klaim/tulis sukses
+                // (issue #2429): view berikut masih boleh dicoba
+                // selama writer belum terkonsumsi; sesudah
+                // terkonsumsi sebab asli wajib naik apa adanya.
+                if (writerConsumed(writer)) throw e
+                noteSecondaryDiagnostic(
+                    "runtime/$view write ${dir.absolutePath}: " +
+                        "${e.javaClass.simpleName}: ${e.message}"
+                )
+                continue
+            }
             return result.withSecondaryFilePath(folderPath)
         }
         return null
@@ -1425,10 +1461,40 @@ class FileSaver(context: Context) {
         // komponen dan segmen ".." mentah ke probe runtime,
         // docId ESP, dan DATA MediaStore.
         val folder = secondaryChainFolder(folderPath) ?: return null
-        val result = writeViaRuntimePath(folder, fileName, writer)
-            ?: writeViaMediaStoreData(folder, fileName, writer)
-            ?: writeViaExternalStorageProvider(folder, fileName, writer)
-            ?: writeViaMediaRwPath(folder, fileName, writer)
+        // Rantai tahan gagal per rute (issue #2429): rute yang
+        // melempar SEBELUM writer terkonsumsi (klaim ditolak,
+        // provider menolak) tak boleh memutus rute sesudahnya --
+        // terutama publish yang writer-nya bisa diputar ulang.
+        // Sesudah terkonsumsi, sebab asli naik apa adanya dan
+        // rute berikut tak disentuh.
+        var result: PublishResult? = null
+        val routes: List<Pair<String, () -> PublishResult?>> = listOf(
+            "runtime" to { writeViaRuntimePath(folder, fileName, writer) },
+            "mediastore-data" to { writeViaMediaStoreData(folder, fileName, writer) },
+            "external-storage-provider" to {
+                writeViaExternalStorageProvider(folder, fileName, writer)
+            },
+            "media_rw" to { writeViaMediaRwPath(folder, fileName, writer) }
+        )
+        for ((routeName, route) in routes) {
+            result = try {
+                route()
+            } catch (e: Exception) {
+                if (writerConsumed(writer)) {
+                    noteSecondaryDiagnostic(
+                        "secondary write $routeName failed mid-write: " +
+                            "${e.javaClass.simpleName}: ${e.message}"
+                    )
+                    throw e
+                }
+                noteSecondaryDiagnostic(
+                    "secondary write $routeName refused: " +
+                        "${e.javaClass.simpleName}: ${e.message}"
+                )
+                null
+            }
+            if (result != null) break
+        }
         noteSecondaryDiagnostic(
             if (result != null) {
                 "secondary write OK: ${result.filePath ?: folder}/$fileName"
@@ -1491,14 +1557,41 @@ class FileSaver(context: Context) {
                 fileName = r.unique
             )
             StageResult.OpenFailed -> return null
-            // (issue #2267) Writer terkonsumsi + staging utuh
-            // dipertahankan: jangan tulis langsung (0 byte sukses);
-            // null membuat kaskade saveStream mencoba langkah
-            // berikut dan penjaga sekali-pakai menggagalkannya jujur.
-            is StageResult.RenameFailed -> return null
+            is StageResult.RenameFailed -> {
+                if (writerConsumed(writer)) {
+                    // Writer sekali-pakai terkonsumsi + staging utuh
+                    // dipertahankan untuk pemulihan (issue #2267):
+                    // gagal jujur dengan sebab rename-nya, jangan
+                    // jatuh ke kaskade yang hanya akan menabrak
+                    // penjaga sekali-pakai (issue #2429). Klaim
+                    // staging dipertahankan; sapuan klaim SAF
+                    // menjangkaunya lewat URI pohon klaimnya.
+                    throw IOException(
+                        "Provider refused to rename staging file " +
+                            "${r.doc.name} to $fileName; complete staging " +
+                            "kept at ${r.doc.uri}"
+                    )
+                }
+                // Writer bisa diputar ulang (publish): staging utuh
+                // dibuang + klaimnya dilupakan sebelum rute berikut
+                // menulis salinan kedua, agar tak yatim permanen.
+                runCatching { r.doc.delete() }
+                r.doc.name?.let { stagingName ->
+                    StoragePrefs.forgetExternalStagingClaim(
+                        appContext, tree.uri.toString() + "|" + stagingName
+                    )
+                }
+                return null
+            }
             StageResult.Unavailable -> writeCustomFolderDirect(tree, fileName, writer)
         }
-    }.getOrNull().also {
+    }.getOrElse { e ->
+        // Kegagalan di tengah tulis tak boleh ditelan jadi null
+        // (issue #2429): kaskade akan mencoba writer terkonsumsi
+        // lagi dan sebab aslinya hilang.
+        if (writerConsumed(writer)) throw e
+        null
+    }.also {
         // Jalur SAF tak melewati MediaStore/notifyMediaChanged, jadi
         // scanCache galeri wajib diinvalidasi eksplisit (issue #569):
         // tanpa ini berkas SAF baru tak tampil di galeri sampai TTL
@@ -1535,7 +1628,10 @@ class FileSaver(context: Context) {
             throw e
         }
         PublishResult(contentUri = target.uri.toString(), fileName = unique)
-    }.getOrNull().also {
+    }.getOrElse { e ->
+        if (writerConsumed(writer)) throw e
+        null
+    }.also {
         // Jalur SAF tak melewati MediaStore/notifyMediaChanged, jadi
         // scanCache galeri wajib diinvalidasi eksplisit (issue #569):
         // tanpa ini berkas SAF baru tak tampil di galeri sampai TTL
@@ -2007,6 +2103,44 @@ class FileSaver(context: Context) {
                             }
                         }
                         sweepDoc(tree, 0)
+                    }
+                }
+            }
+            // Staging SAF berklaim di pohon mana pun (issue #2429):
+            // sapuan pohon folder kustom di atas tak menjangkau
+            // pohon ESP/move/organize, jadi staging rename-gagal di
+            // sana yatim permanen. Kunci klaim sendiri memuat URI
+            // pohon pemiliknya ("<uriPohon>|<nama>"), jadi sapu
+            // langsung lewat klaimnya: hanya yang tercatat, tua
+            // >2 jam, dan tak sedang ditulis. lastModified 0 tak
+            // disapu (aturan yang sama dengan sapuan pohon).
+            if (includeExternalDirs) {
+                val now = System.currentTimeMillis()
+                recordedStaging.forEach { key ->
+                    if (!key.startsWith("content://")) return@forEach
+                    if (key in inFlightStagingNames) return@forEach
+                    val treeUri = key.substringBeforeLast('|', "")
+                    val stagingName = key.substringAfterLast('|', "")
+                    if (treeUri.isEmpty() || stagingName.isEmpty()) return@forEach
+                    runCatching {
+                        val tree = DocumentFile.fromTreeUri(
+                            appContext, treeUri.toUri()
+                        ) ?: return@runCatching
+                        val doc = tree.findFile(stagingName) ?: run {
+                            // Dokumen sudah hilang: klaim selesai.
+                            StoragePrefs.forgetExternalStagingClaim(appContext, key)
+                            return@runCatching
+                        }
+                        val modified = doc.lastModified()
+                        if (modified <= 0L) return@runCatching
+                        if (!shouldSweepExternalStaging(key, recordedStaging, now - modified)) {
+                            return@runCatching
+                        }
+                        val size = doc.length()
+                        if (doc.delete()) {
+                            freed += size
+                            StoragePrefs.forgetExternalStagingClaim(appContext, key)
+                        }
                     }
                 }
             }
