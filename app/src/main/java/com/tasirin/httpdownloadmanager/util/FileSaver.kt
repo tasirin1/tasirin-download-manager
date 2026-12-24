@@ -98,16 +98,20 @@ class FileSaver(context: Context) {
     private fun partialDirReadOnly(item: DownloadItem): File =
         resolvePartialDir(item, create = false)
 
+    /** Path folder tujuan .part [item] menurut representasi
+     *  tujuannya, atau null bila .part tetap internal. */
+    private fun partialDestPath(item: DownloadItem): String? = partialFolderFor(
+        folderPath = item.folderPath,
+        destination = item.destination,
+        customFolderConfigured = customFolderUri() != null,
+        textFolder = StoragePrefs.getTextFolder(appContext),
+        sdkInt = Build.VERSION.SDK_INT,
+        allFilesAccess = allFilesAccessGranted(),
+        publicDownloadDir = publicDownloadDirPath()
+    )
+
     private fun resolvePartialDir(item: DownloadItem, create: Boolean): File {
-        val destPath = partialFolderFor(
-            folderPath = item.folderPath,
-            destination = item.destination,
-            customFolderConfigured = customFolderUri() != null,
-            textFolder = StoragePrefs.getTextFolder(appContext),
-            sdkInt = Build.VERSION.SDK_INT,
-            allFilesAccess = allFilesAccessGranted(),
-            publicDownloadDir = publicDownloadDirPath()
-        ) ?: return downloadDir
+        val destPath = partialDestPath(item) ?: return downloadDir
         // Folder tujuan yang komponen INDUK-nya symlink (#1948): cek
         // lama hanya lstat komponen akhir (isPlantedSymlink), jadi
         // induk yang diganti tautan ke luar root lolos dan byte .part
@@ -148,10 +152,21 @@ class FileSaver(context: Context) {
         fun anyPartialExists(dir: File): Boolean =
             File(dir, "$name.part").exists() ||
                 item.segments.any { File(dir, "$name.part.${it.index}").exists() }
+        // Kelengketan folder aplikasi SSD (issue #2427): keadaan
+        // tulis bisa berubah di tengah umur item (izin baru
+        // diberikan/dicabut, hibah SAF datang) sehingga folder
+        // tujuan kini bisa/tak bisa ditulis mentah dan resolver
+        // memilih folder lain -- .part yang sudah ada di folder
+        // aplikasi volume yang sama wajib tetap ditemukan, bukan
+        // mengulang dari nol dan mengyatimkan progres lama.
+        val appDir = secondaryAppPartialDir(destPath, create = false)
+            ?.takeIf { it.absolutePath != destDir.absolutePath }
         val resolved = resolvePartialFolder(
             destFolder = destDir.absolutePath,
             destUnifiedExists = anyPartialExists(destDir),
-            internalUnifiedExists = anyPartialExists(downloadDir)
+            internalUnifiedExists = anyPartialExists(downloadDir),
+            appFolder = appDir?.absolutePath,
+            appUnifiedExists = appDir?.let { anyPartialExists(it) } ?: false
         )
         return resolved?.let { File(it) } ?: downloadDir
     }
@@ -233,16 +248,28 @@ class FileSaver(context: Context) {
         // berkas senama di sana pasti milik aplikasi (termasuk .part
         // lengket warisan pra-fitur folder tujuan).
         val files = names.mapTo(mutableListOf()) { File(downloadDir, it) }
-        val dir = partialDirReadOnly(item)
-        if (dir != downloadDir) {
+        // Semua direktori kandidat resolver (issue #2427, pola
+        // perlindungan sapuan): .part bisa tertinggal di folder
+        // tujuan ATAU folder aplikasi SSD sesudah keadaan tulis
+        // berubah -- menghapus item wajib menyentuh keduanya, bukan
+        // hanya resolusi terkini.
+        val candidateDirs = buildSet {
+            add(partialDirReadOnly(item))
+            partialDestPath(item)?.let { dest ->
+                add(File(dest))
+                secondaryAppPartialDir(dest, create = false)?.let { add(it) }
+            }
+        }
+        val claims = StoragePrefs.externalStagingClaimEntries(appContext)
+            .map(::stagingClaimKey).toSet()
+        candidateDirs.forEach { dir ->
+            if (dir == downloadDir) return@forEach
             // Folder luar milik pengguna: hanya .part yang klaimnya
             // tercatat sebagai milik aplikasi yang boleh dihapus
-            // (pola #1682) — .part asing senama tak pernah tercatat.
-            val claims = StoragePrefs.externalStagingClaimEntries(appContext)
-                .map(::stagingClaimKey).toSet()
+            // (pola #1682) -- .part asing senama tak pernah tercatat.
             names.forEach { name ->
                 val f = File(dir, name)
-                if (f.absolutePath in claims) files.add(f)
+                if (f.absolutePath in claims && f !in files) files.add(f)
             }
         }
         return files
@@ -1796,6 +1823,12 @@ class FileSaver(context: Context) {
                         add(partialDirReadOnly(item))
                         item.folderPath?.takeIf { it.isNotBlank() }
                             ?.let { dirForFolderPath(it) }?.let { add(it) }
+                        // Folder aplikasi SSD (issue #2427): .part
+                        // item terdaftar di sana bukan yatim walau
+                        // resolusi terkini sudah pindah folder.
+                        partialDestPath(item)?.let { dest ->
+                            secondaryAppPartialDir(dest, create = false)?.let { add(it) }
+                        }
                         StoragePrefs.getTextFolder(appContext)?.let { add(File(it)) }
                         add(File(publicDownloadDirPath()))
                     }
@@ -1825,7 +1858,21 @@ class FileSaver(context: Context) {
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             )
             StoragePrefs.getTextFolder(appContext)?.let { addSweepDir(File(it)) }
+            // Induk tiap klaim staging berkas tercatat (issue
+            // #2427): folder aplikasi SSD tak dirujuk folderPath/
+            // filePath item mana pun, jadi sapuan tak pernah
+            // menjangkaunya dan .part yatim di sana menetap
+            // selamanya. Klaim adalah catatan milik aplikasi
+            // sendiri dan sapuan hanya menghapus yang tercatat +
+            // tua + tak terlindungi, jadi induk klaim mana pun aman
+            // ikut disapu -- termasuk sesudah itemnya dihapus.
+            recordedStaging.forEach { key ->
+                if (key.startsWith("/")) File(key).parentFile?.let { addSweepDir(it) }
+            }
             items.forEach { item ->
+                partialDestPath(item)?.let { dest ->
+                    secondaryAppPartialDir(dest, create = false)?.let { addSweepDir(it) }
+                }
                 // Folder tujuan publish kustom item (issue #445): publish
                 // yang mati di tengah salin meninggalkan staging di folder
                 // folderPath, tetapi filePath item belum berpindah ke sana
@@ -3983,10 +4030,20 @@ internal fun partialFolderFor(
 internal fun resolvePartialFolder(
     destFolder: String?,
     destUnifiedExists: Boolean,
-    internalUnifiedExists: Boolean
+    internalUnifiedExists: Boolean,
+    appFolder: String? = null,
+    appUnifiedExists: Boolean = false
 ): String? {
     if (destFolder == null) return null
-    return if (!destUnifiedExists && internalUnifiedExists) null else destFolder
+    // Progres yang sudah ada menang atas vonis folder terkini
+    // (issue #2427): tujuan, lalu folder aplikasi SSD, lalu
+    // internal warisan. Tanpa .part di mana pun: folder tujuan.
+    return when {
+        destUnifiedExists -> destFolder
+        appFolder != null && appUnifiedExists -> appFolder
+        internalUnifiedExists -> null
+        else -> destFolder
+    }
 }
 
 /** folderPath item -> direktori File persisnya: prefiks `f:` dibuang,
