@@ -254,6 +254,18 @@ class StagingNoFollowTest {
     }
 
     @Test
+    fun `nama unik dokumen dan MediaStore tak percaya provider membabi buta`() {
+        // Issue #2441.
+        val claim = bodyOf(fileSaverStripped(), "fun claimCustomDoc(")
+        assertTrue(claim.contains("avoidNames = rejected"))
+        assertTrue(claim.contains("existingSize > 0L"))
+        val stage = bodyOf(fileSaverStripped(), "fun stageIntoDoc(")
+        assertTrue(stage.contains("stagingDoc.name"))
+        val unique = bodyOf(fileSaverStripped(), "fun uniqueMediaStoreName(")
+        assertTrue(unique.contains("getOrElse"))
+    }
+
+    @Test
     fun `seluruh FileSaver tak lagi membuka staging dot-part dengan outputStream polos`() {
         assertEquals(
             "tak boleh ada sisa staging.outputStream() di FileSaver",

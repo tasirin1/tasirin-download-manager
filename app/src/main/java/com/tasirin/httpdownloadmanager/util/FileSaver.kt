@@ -1021,15 +1021,39 @@ class FileSaver(context: Context) {
         fileName: String
     ): Triple<DocumentFile, String, Boolean>? =
         synchronized(mergeLockFor(FileNames.safe(fileName))) {
-            val unique = uniqueDocumentName(tree, fileName)
-            val existing = tree.findFile(unique)
-            if (existing != null) {
-                Triple(existing, unique, false)
-            } else {
+            // Dokumen yang ternyata sudah ada untuk nama "bebas"
+            // adalah milik pihak lain (issue #2441): jangan pernah
+            // mengembalikannya untuk ditruncate tulis langsung --
+            // pilih kandidat berikutnya. created=false lama hanya
+            // melindungi dari penghapusan saat gagal, bukan penimpaan.
+            val rejected = mutableSetOf<String>()
+            var result: Triple<DocumentFile, String, Boolean>? = null
+            var attempts = 0
+            while (result == null && attempts < 16) {
+                attempts++
+                val unique = uniqueDocumentName(tree, fileName, avoidNames = rejected)
+                val existing = tree.findFile(unique)
+                if (existing != null) {
+                    rejected += unique
+                    continue
+                }
                 val created = tree.createFile(MimeTypes.forFile(unique), unique)
                     ?: return@synchronized null
-                Triple(created, unique, true)
+                // Provider yang mengembalikan dokumen LAMA untuk
+                // nama duplikat terdeteksi dari isinya: dokumen baru
+                // selalu kosong, dokumen asing berisi tak boleh
+                // ditruncate. Nama aktual yang berbeda berarti
+                // provider mengunikkkan dokumen baru -- terima nama
+                // aktualnya.
+                val actual = runCatching { created.name }.getOrNull()
+                val existingSize = runCatching { created.length() }.getOrDefault(0L)
+                if ((actual == null || actual == unique) && existingSize > 0L) {
+                    rejected += unique
+                    continue
+                }
+                result = Triple(created, actual ?: unique, true)
             }
+            result
         }
 
     /** Salin isi ke dokumen staging `<nama>.part` di [tree] lalu rename ke
@@ -1106,7 +1130,13 @@ class FileSaver(context: Context) {
             }
         } ?: return StageResult.Unavailable
         var stagingDipertahankan = false
-        val stagingKey = tree.uri.toString() + "|" + "$unique.part"
+        // Nama staging AKTUAL dari provider (issue #2441): provider
+        // yang menormalisasi/mengunikkkan nama membuat kunci
+        // in-flight/klaim berbasis nama diminta tak cocok dengan
+        // dokumen sebenarnya.
+        val stagingName = runCatching { stagingDoc.name }.getOrNull()
+            ?.takeIf { it.isNotEmpty() } ?: "$unique.part"
+        val stagingKey = tree.uri.toString() + "|" + stagingName
         inFlightStagingNames.add(stagingKey)
         // Catat staging milik aplikasi (issue #1682) — sapuan folder luar
         // (SAF) hanya menghapus staging yang kuncinya tercatat.
@@ -3712,7 +3742,8 @@ class FileSaver(context: Context) {
     private fun uniqueDocumentName(
         tree: DocumentFile,
         fileName: String,
-        avoidStaging: Boolean = false
+        avoidStaging: Boolean = false,
+        avoidNames: Set<String> = emptySet()
     ): String {
         // avoidStaging (issue #1192): kandidat juga ditolak bila dokumen
         // staging "<nama>.part" miliknya sudah ada. Tanpa ini, dua
@@ -3723,7 +3754,7 @@ class FileSaver(context: Context) {
         // claimCustomDoc SENGAJA tanpa penolakan ini: kontraknya
         // memang menemukan dokumen final yang sudah ada untuk digabung.
         return FileNames.unique(fileName) { candidate ->
-            tree.findFile(candidate) != null ||
+            candidate in avoidNames || tree.findFile(candidate) != null ||
                 (avoidStaging && tree.findFile("$candidate.part") != null)
         }
     }
@@ -3770,7 +3801,12 @@ class FileSaver(context: Context) {
                 )?.use { c -> c.moveToFirst() } ?: false
             }
             FileNames.unique(fileName) { nameExists(it) }
-        }.getOrDefault(fileName)
+        }.getOrElse {
+            // Kueri keunikan gagal (issue #2441): jangan kembalikan
+            // nama mentah yang bisa duplikat DISPLAY_NAME -- pakai
+            // kandidat unik pertama berikutnya.
+            FileNames.unique(fileName) { it == fileName }
+        }
     }
 
     fun organizeByType(result: PublishResult, fileName: String): PublishResult {
