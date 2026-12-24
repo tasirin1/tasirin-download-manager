@@ -1579,6 +1579,15 @@ object ServerSecurity {
         return isPathAllowedFast(virtualPath, canonicalRoots)
     }
 
+    /** ZIP folder MediaStore berrelatif kosong (akar volume) wajib
+     *  ditolak jujur (issue #2465): zipMedia membangun folder "/"
+     *  sehingga seleksi RELATIVE_PATH LIKE '/%' tak pernah cocok dan
+     *  ZIP kosong 22 byte tersaji sebagai sukses ter-cache. Akar juga
+     *  bukan satu koleksi MediaStore, jadi isinya tak bisa dijanjikan
+     *  utuh. Murni agar bisa diuji. */
+    fun isMediaZipRootRejected(relativePath: String): Boolean =
+        relativePath.trim('/').isEmpty()
+
     /** Token stream parsial berumur pendek (id.expiry.signature HMAC-SHA256).
      *  HMAC (bukan SHA-256 polos) agar tak rentan length-extension. */
     fun createPartialToken(itemId: String, expiresAt: Long, secret: String): String {
@@ -1676,6 +1685,21 @@ object ServerSecurity {
         bound.remoteIp == remoteIp && bound.name == name &&
             bound.storage == storage && bound.folderPath == folderPath &&
             bound.chunks == chunks
+
+    /** Cabang cepat upload selesai/finalisasi boleh menjawab (issue
+     *  #2464): hanya pengirim yang terikat sesi yang boleh menerima
+     *  nama hasil + token verify. Ikatan tak dikenal (null) gagal
+     *  tertutup — dulu cabang ini menjawab siapa pun yang tahu ID,
+     *  melewati ikatan sesi #1575 sepenuhnya. Murni agar bisa diuji. */
+    fun isUploadFastPathAllowed(
+        bound: UploadSessionBinding?,
+        remoteIp: String,
+        name: String,
+        storage: String,
+        folderPath: String,
+        chunks: Int
+    ): Boolean =
+        bound != null && isUploadSessionMatch(bound, remoteIp, name, storage, folderPath, chunks)
 
     /** Nonce CSRF halaman login (issue #1219): token HMAC tanpa state
      *  berbentuk "expiry.signature" dengan domain "login:". Form HTML
@@ -1809,6 +1833,17 @@ object ServerSecurity {
         val shift = lockCount.coerceIn(0, 5)
         return now + lockMs * (1L shl shift)
     }
+
+    /** Entri throttle login boleh dibuang (issue #2460): hanya bila
+     *  tidak sedang terkunci DAN sudah diam melewati masa decay.
+     *  updatedAt == 0 berarti entri baru lahir dan verifikasi PIN-nya
+     *  belum selesai tercatat — membuangnya menyebar kegagalan ke
+     *  objek yatim sehingga ambang kunci tak tercapai. Predikat yang
+     *  sama dipakai pruneLoginAttempts dan periodicCleanup agar
+     *  cleanup berkala tak mengangkat kunci progresif (kunci terpanjang
+     *  16 menit > decay 15 menit) lebih awal. Murni agar bisa diuji. */
+    fun isLoginAttemptPrunable(lockedUntil: Long, updatedAt: Long, now: Long, decayMs: Long): Boolean =
+        lockedUntil < now && updatedAt > 0 && now - updatedAt > decayMs
 
     /** Escape argumen LIKE SQLite (`\`, `%`, `_`): path dari request
      *  tidak boleh menjadi wildcard yang menjaring folder lain. Dipakai

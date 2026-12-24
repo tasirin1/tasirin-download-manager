@@ -150,7 +150,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // berkas halaman diambil per halaman lewat LIMIT/OFFSET, jadi daftar
     // berkas penuh tak pernah ditahan di RAM. Dibatalkan saat ada perubahan
     // media (upload/aksi fs) atau kedaluwarsa 5 dtk.
-    private val fsMediaCache = ConcurrentHashMap<String, Pair<Long, Pair<List<String>, Int>>>()
+    private val fsMediaCache = ConcurrentHashMap<String, Pair<Long, Triple<List<String>, Int, Boolean>>>()
     // Cache listing folder biasa untuk pagination: tanpa ini, tiap offset
     // membaca dan mengurutkan ulang folder besar. Satu slot saja agar RAM tetap
     // kecil di device kelas bawah; aksi tulis langsung membuangnya.
@@ -636,7 +636,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val files = thumbs.listFiles()?.mapNotNull { f ->
                 if (!f.isFile) null else f to f.lastModified()
             } ?: return
-            thumbPruneVictims(files, System.currentTimeMillis()).forEach { it.delete() }
+            // Hapus lewat kunci per-thumbnail (issue #2463), bukan
+            // delete() langsung: hapus-vs-buka terserialisasi seperti
+            // jalur pembersih lain (#1649). Placeholder dikecualikan:
+            // satu berkas bersama yang dibuka di bawah kunci video
+            // mana pun, jadi tak ada kunci tunggal yang menserialisasi
+            // hapusnya — dan ukurannya satu berkas kecil.
+            val modifiedByFile = files.toMap()
+            thumbPruneVictims(files, System.currentTimeMillis())
+                .filter { !isThumbPlaceholderFile(it) }
+                .forEach { deleteThumbCacheFileLocked(it, modifiedByFile[it] ?: 0L) }
         }
     }
 
@@ -667,9 +676,22 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // loginAttempts: entry > 15 menit (konstanta yang sama dengan
         // pruneLoginAttempts, issue #1030)
         if (loginAttempts.size > 16) {
-            loginAttempts.entries.removeIf {
-                now - it.value.updatedAt > LOGIN_ATTEMPT_DECAY_MS
+            // Predikat + kunci yang sama dengan pruneLoginAttempts
+            // (issue #2460): tanpa pengecualian lockedUntil, cleanup
+            // berkala membuang entri terkunci progresif (16 menit >
+            // decay 15 menit) dan me-reset backoff-nya.
+            synchronized(loginAttempts) {
+                loginAttempts.entries.removeIf {
+                    ServerSecurity.isLoginAttemptPrunable(
+                        it.value.lockedUntil, it.value.updatedAt, now, LOGIN_ATTEMPT_DECAY_MS
+                    )
+                }
             }
+        }
+        // uploadSessionBindings: entry > 1 jam (seumur completedUploads,
+        // issue #2464) agar peta ikatan tak tumbuh tanpa batas.
+        if (uploadSessionBindings.size > 8) {
+            uploadSessionBindings.entries.removeIf { now - it.value.second > 3_600_000L }
         }
         // completedUploads: entry > 1 jam
         if (completedUploads.size > 8) {
@@ -887,8 +909,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         synchronized(loginAttempts) {
             if (loginAttempts.isEmpty()) return
             loginAttempts.entries.removeIf {
-                it.value.lockedUntil < now &&
-                    now - it.value.updatedAt > LOGIN_ATTEMPT_DECAY_MS
+                ServerSecurity.isLoginAttemptPrunable(
+                    it.value.lockedUntil, it.value.updatedAt, now, LOGIN_ATTEMPT_DECAY_MS
+                )
             }
             while (loginAttempts.size > MAX_LOGIN_ATTEMPT_ENTRIES) {
                 // Entri yang sedang terkunci TIDAK boleh terbuang (#219):
@@ -1628,6 +1651,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             return jsonResponse(JSONObject().put("ok", false).put("error", "Invalid chunk index"))
         }
         val length = (session.headers["content-length"]?.toLongOrNull() ?: 0L)
+        // Tolak CL+chunked / CL negatif di pintu upload (issue #2467),
+        // seperti jalur form: copyUploadBody membaca tepat sejumlah CL
+        // dari stream mentah sehingga framing chunk tertulis ke berkas.
+        if (isUnsafeUploadLength(length, session.headers)) {
+            appendLog("UPLOAD REJECTED: ambiguous content-length/transfer-encoding")
+            return jsonResponse(
+                JSONObject().put("ok", false).put("error", "Invalid size (max ${MAX_UPLOAD_MB} MB)")
+            ).closeConnection()
+        }
 
         if (chunkIdx >= 0) {
             return handleUploadChunk(session, name, storage, folderPath, chunkIdx, chunks, length)
@@ -1891,6 +1923,23 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
             return jsonResponse(JSONObject().put("ok", false).put("error", "Invalid chunk range"))
         }
+        // Cabang cepat wajib lolos ikatan sesi yang sama (issue #2464):
+        // tanpa ini klien lain yang tahu ID bisa memanen nama hasil +
+        // token verify finalisasi. Ikatan tak dikenal gagal tertutup.
+        if ((completedUploads.containsKey(id) || finalizingUploads.containsKey(id)) &&
+            !ServerSecurity.isUploadFastPathAllowed(
+                uploadSessionBindings[id]?.first,
+                session.remoteIpAddress.ifEmpty { "unknown" },
+                name, storage, folderPath, chunks
+            )
+        ) {
+            appendLog("UPLOAD #$id REJECTED: session mismatch on completed/finalizing fast path")
+            val drained = drainBody(session)
+            val resp = jsonResponse(
+                JSONObject().put("ok", false).put("error", "Upload session mismatch")
+            )
+            return if (drained) resp else resp.closeConnection()
+        }
         // Upload sudah selesai / sedang difinalisasi: balas cepat. Body tetap
         // dibaca & dibuang supaya koneksi keep-alive tidak rusak dan browser
         // tidak menganggap permintaan gagal (menutup koneksi saat body masih
@@ -2053,9 +2102,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val ip = session.remoteIpAddress.ifEmpty { "unknown" }
             val bound = lock.binding
             if (bound == null) {
-                lock.binding = ServerSecurity.UploadSessionBinding(
+                val fresh = ServerSecurity.UploadSessionBinding(
                     ip, name, storage, folderPath, chunks
                 )
+                lock.binding = fresh
+                uploadSessionBindings[id] = fresh to System.currentTimeMillis()
             } else if (!ServerSecurity.isUploadSessionMatch(
                     bound, ip, name, storage, folderPath, chunks
                 )
@@ -2121,12 +2172,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 chunkIdx == 0 && !tmp.isFile -> {
                     // Potongan pertama: buat file baru.
                     tmp.parentFile?.mkdirs()
+                    // Sesi baru: bukti kelengkapan mulai dari nol (#1036),
+                    // dibatalkan SEBELUM salin (issue #2462) agar salin
+                    // yang gagal di tengah tak menyisakan bukti lama.
+                    tracker.reset(chunks)
                     RandomAccessFile(tmp, "rw").use { raf ->
                         raf.setLength(0)
                         copyUploadBody(session, length, RandomAccessOutputStream(raf))
                     }
-                    // Sesi baru: bukti kelengkapan mulai dari nol (#1036).
-                    tracker.reset(chunks)
                     tracker.record(0, length)
                 }
                 !tmp.isFile -> {
@@ -2173,12 +2226,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             ).closeConnection()
                         }
                         if (chunkIdx > 0) tracker.seedPrefix(chunkIdx, offset, raf.length())
+                        // Bukti lama dibatalkan SEBELUM menimpa
+                        // (issue #2462): chunk 0 = mulai ulang (#160,
+                        // tmp sudah dipotong di atas) jadi sesi dari
+                        // nol; chunk lain hanya buktinya sendiri yang
+                        // gugur. Salin yang putus di tengah sesudah ini
+                        // tak lagi menyisakan catatan diterima-utuh.
+                        if (chunkIdx == 0) tracker.reset(chunks) else tracker.invalidate(chunkIdx)
                         raf.seek(offset)
                         copyUploadBody(session, length, RandomAccessOutputStream(raf))
                     }
-                    // Tulis berhasil: catat chunk ini. Chunk 0 di cabang
-                    // ini = mulai ulang (#160), sesi dibuktikan dari nol.
-                    if (chunkIdx == 0) tracker.reset(chunks)
+                    // Tulis berhasil: catat chunk ini.
                     tracker.record(chunkIdx, length)
                 }
             }
@@ -2358,6 +2416,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         if (raw.startsWith(MS_PREFIX) && !isMediaStorePathAllowed(raw.removePrefix(MS_PREFIX))) {
             return notFound()
+        }
+        // Akar MediaStore (m: kosong) ditolak jujur (issue #2465),
+        // sebelum cap/pra-cek/kreasi: dulu ZIP kosong tersaji sukses.
+        if (raw.startsWith(MS_PREFIX) &&
+            ServerSecurity.isMediaZipRootRejected(raw.removePrefix(MS_PREFIX))
+        ) {
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "ZIP of the media root is not supported")
+            )
         }
         val folderName = when {
             raw.startsWith(MS_PREFIX) -> raw.removePrefix(MS_PREFIX).trim('/').substringAfterLast('/')
@@ -2638,7 +2706,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     var maxMod = 0L
                     var sumMod = 0L
                     var idMix = 0L
+                    var truncated = false
                     while (c.moveToNext()) {
+                        // Plafon baris (issue #2461): cap berhenti di
+                        // MEDIA_SCAN_MAX_ROWS dan ditandai ":t" agar tak
+                        // menyamar sebagai cap seluruh subtree.
+                        if (count >= MEDIA_SCAN_MAX_ROWS) {
+                            truncated = true
+                            break
+                        }
                         count++
                         if (iId >= 0) {
                             val id = runCatching { c.getLong(iId) }.getOrDefault(0L)
@@ -2653,7 +2729,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             if (m > maxMod) maxMod = m
                         }
                     }
-                    "m$count:$sum:$maxMod:$sumMod:$idMix"
+                    "m$count:$sum:$maxMod:$sumMod:$idMix" + if (truncated) ":t" else ""
                 } ?: "m-null"
         }.getOrDefault("m-err")
     }
@@ -2690,7 +2766,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val iName = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
             if (iSize < 0 || iRel < 0 || iName < 0) return null
             val sizes = sequence {
+                var scannedRows = 0
                 while (c.moveToNext()) {
+                    // Plafon baris terpindai (issue #2461) termasuk
+                    // baris tersaring: sentinel -1 membuat total
+                    // ditandai tak pasti oleh sumZipSourceSizes.
+                    if (++scannedRows > MEDIA_SCAN_MAX_ROWS) {
+                        yield(-1L)
+                        break
+                    }
                     val relPath = runCatching { c.getString(iRel) }.getOrNull()
                     val name = runCatching { c.getString(iName) }.getOrNull()
                     if (relPath == null || name == null || !relPath.startsWith(folder)) continue
@@ -4295,6 +4379,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun fsListMedia(relative: String, offset: Int, limit: Int): Response {
         val items = JSONArray()
         var total = 0
+        var totalTruncated = false
         // Penjaga jalur MediaStore: panggil Fast langsung seperti helper
         // privat isMediaStorePathAllowed itu sendiri (yang mendelegasikan
         // ke Fast dengan argumen yang sama) — tanpa perantara.
@@ -4322,12 +4407,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             if (cached != null && now - cached.first < FS_MEDIA_CACHE_TTL_MS) {
                 dirNames = cached.second.first
                 fileCount = cached.second.second
+                totalTruncated = cached.second.third
             } else {
                 val scanned = scanMediaSubtreeCounts(folder)
                     ?: return fsListMediaFullScan(relative, offset, limit)
                 dirNames = scanned.first
                 fileCount = scanned.second
-                fsMediaCache[base] = now to (dirNames to fileCount)
+                totalTruncated = scanned.third
+                fsMediaCache[base] = now to Triple(dirNames, fileCount, totalTruncated)
                 if (fsMediaCache.size > FS_MEDIA_CACHE_MAX_ENTRIES) {
                     val toRemove = fsMediaCache.size / 2
                     var removed = 0
@@ -4382,14 +4469,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         return jsonResponse(
             JSONObject().put("path", relative).put("items", items).put("total", total)
+                .put("totalTruncated", totalTruncated)
         )
     }
 
     /** Pindai SATU kolom (RELATIVE_PATH) atas subtree media: nama-nama
      *  subfolder langsung + jumlah berkas langsung. Tanpa objek entri,
      *  tanpa sortir berkas — untuk total + direktori halaman. Null bila
-     *  kueri gagal (pemanggil jatuh ke pindai penuh lama). */
-    private fun scanMediaSubtreeCounts(folder: String): Pair<List<String>, Int>? {
+     *  kueri gagal (pemanggil jatuh ke pindai penuh lama). Komponen
+     *  ketiga = terpotong plafon baris (issue #2461): total/direktori
+     *  sesudah plafon tak dihitung dan wajib ditandai, bukan pasti. */
+    private fun scanMediaSubtreeCounts(folder: String): Triple<List<String>, Int, Boolean>? {
         val resolver = context.contentResolver
         val collection = MediaLibrary.mediaCollectionForRoot(folder.trim('/'))
         val selection = if (folder.isEmpty()) null else "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"
@@ -4402,13 +4492,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 val iRel = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
                 val dirs = LinkedHashSet<String>()
                 var files = 0
+                var scannedRows = 0
+                var truncated = false
                 while (c.moveToNext()) {
+                    if (++scannedRows > MEDIA_SCAN_MAX_ROWS) {
+                        truncated = true
+                        break
+                    }
                     val relPath = c.getString(iRel) ?: continue
                     if (folder.isNotEmpty() && !relPath.startsWith(folder)) continue
                     val rest = relPath.removePrefix(folder).trim('/')
                     if (rest.isEmpty()) files++ else dirs.add(rest.substringBefore('/'))
                 }
-                dirs.sortedWith(String.CASE_INSENSITIVE_ORDER) to files
+                Triple(dirs.sortedWith(String.CASE_INSENSITIVE_ORDER), files, truncated)
             }
         }.getOrNull()
     }
@@ -6733,7 +6829,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private class LoginAttempt {
         @Volatile var failures = 0
         @Volatile var lockedUntil = 0L
-        @Volatile var updatedAt = 0L
+        // Diisi sejak lahir (issue #2460): updatedAt = 0 membuat entri
+        // segar langsung memenuhi syarat prune "kuno" sebelum kegagalan
+        // pertamanya tercatat, menyebar hitungan throttle ke objek yatim.
+        @Volatile var updatedAt = System.currentTimeMillis()
         /** Jumlah penguncian beruntun (issue #1577): penggerak backoff
          *  progresif; direset saat login berhasil. */
         @Volatile var lockCount = 0
@@ -6753,6 +6852,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // snapshot->stop yang sama seperti sebelumnya.)
         private val completedUploads = ConcurrentHashMap<String, Pair<String, Long>>()
         private val finalizingUploads = ConcurrentHashMap<String, String>()
+        // Salinan ikatan sesi per ID (issue #2464) di companion seperti
+        // completed/finalizing: cabang cepat selesai/finalisasi berjalan
+        // sebelum lock per-ID diambil (dan lock-nya per-instance),
+        // jadi penilaian ikatan di sana butuh salinan seumur proses.
+        // Nilai kedua = waktu ikatan dibuat, untuk prune berkala.
+        private val uploadSessionBindings =
+            ConcurrentHashMap<String, Pair<ServerSecurity.UploadSessionBinding, Long>>()
         private val failedUploads = ConcurrentHashMap<String, Pair<String, Long>>()
 
         /** Waktu tulis crash.log terakhir per tanda tangan exception
@@ -6787,7 +6893,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
          *  dinyatakan: cukup untuk jeda wajar, tetap 6x lebih cepat
          *  membebaskan buffer daripada retensi 24 jam lama. */
         private const val UPLOAD_IDLE_RETENTION_MS = 4L * 60 * 60 * 1000
-        private const val MAX_SSE_CLIENTS = 32
+        /** Cap klien SSE (issue #2459): tiap koneksi SSE menahan satu
+         *  worker HTTP seumur koneksi, jadi cap-nya wajib jauh di bawah
+         *  HTTP_WORKER_THREADS — cap lama 32 sama persis dengan jumlah
+         *  worker sehingga 32 koneksi /api/events menghabiskan seluruh
+         *  pool dan request lain hanya mengantre lalu ditolak. 8 cukup
+         *  untuk beberapa tab/perangkat satu pengguna dan menyisakan
+         *  24 worker untuk request biasa; klien berlebih jatuh ke
+         *  polling berkala. */
+        private const val MAX_SSE_CLIENTS = 8
         private const val MAX_COMPLETED_UPLOADS = 400
         private const val TARGET_COMPLETED_UPLOADS = 300
         private const val MAX_FAILED_UPLOADS = 50
@@ -6823,6 +6937,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // tak mengalokasi+mengurutkan ratusan ribu entri per request;
         // total yang dilaporkan ikut terplafon agar paginasi jujur.
         private const val FS_LISTING_MAX = 50_000
+        // Plafon baris terpindai kursor MediaStore jalur utama
+        // (issue #2461): sama dengan plafon baris full-scan fallback
+        // (#2351) agar koleksi raksasa tak menahan worker tanpa batas;
+        // hasil yang menyentuh plafon ditandai terpotong, bukan pasti.
+        private const val MEDIA_SCAN_MAX_ROWS = FS_LISTING_MAX * 4
         // Listing file manager di-paginate: maks 1000 entri per request, klien
         // memuat halaman berikutnya lewat tombol "Load more". Folder raksasa
         // tidak lagi membangun JSON semua entri + statistik semua subfolder

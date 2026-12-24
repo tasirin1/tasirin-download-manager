@@ -82,4 +82,29 @@ class ZipPrecheckWiringTest {
         assertTrue(src.contains("internal fun mediaUriSize("))
         assertTrue(src.contains("mediaUriSize(context, uri)"))
     }
+
+    @Test
+    fun `pindai kursor MediaStore jalur utama berplafon baris`() {
+        // Issue #2461: fallback full-scan sudah berplafon (#2351),
+        // jalur utama yang selalu dipakai lebih dulu belum. Keempat
+        // situs wajib berhenti di plafon baris terpindai.
+        val src = serverSource()
+        for (sig in listOf(
+            "private fun scanMediaSubtreeCounts",
+            "private fun zipMediaFolderStamp",
+            "private fun zipMediaFolderSize"
+        )) {
+            assertTrue(
+                "$sig tanpa plafon MEDIA_SCAN_MAX_ROWS",
+                functionBody(src, sig).contains("MEDIA_SCAN_MAX_ROWS")
+            )
+        }
+        // Penanda terpotong listing diteruskan ke respons, bukan diam.
+        assertTrue(functionBody(src, "private fun fsListMedia").contains("totalTruncated"))
+        val zip = zipCreatorSource()
+        assertTrue(
+            "zipMedia tanpa plafon MAX_ZIP_SCAN_ROWS",
+            zip.contains("MAX_ZIP_SCAN_ROWS")
+        )
+    }
 }

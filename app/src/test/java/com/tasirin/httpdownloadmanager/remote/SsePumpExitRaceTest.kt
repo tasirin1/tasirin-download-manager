@@ -134,6 +134,25 @@ class SsePumpExitRaceTest {
         )
     }
 
+    @Test
+    fun `cap SSE jauh di bawah jumlah worker HTTP`() {
+        // Issue #2459: tiap SSE menahan satu worker; cap sebesar pool
+        // membuat SSE menghabiskan seluruh worker. Nilai dibaca dari
+        // sumber agar menaikkan salah satunya tanpa yang lain tertangkap.
+        val src = serverSource()
+        fun constOf(name: String): Int {
+            val m = Regex("const val $name = (\\d+)").find(src)
+            assertTrue("konstanta $name tidak ditemukan", m != null)
+            return m!!.groupValues[1].toInt()
+        }
+        val workers = constOf("HTTP_WORKER_THREADS")
+        val sseCap = constOf("MAX_SSE_CLIENTS")
+        assertTrue(
+            "cap SSE ($sseCap) harus menyisakan mayoritas worker ($workers) untuk request biasa",
+            sseCap * 2 < workers
+        )
+    }
+
     // --- Simulasi protokol (cermin logika produksi pasca-perbaikan) ---
 
     /**

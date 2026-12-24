@@ -106,6 +106,21 @@ class UploadChunkTracker {
         lengths[chunkIdx] = length
     }
 
+    /** Batalkan bukti satu chunk (issue #2462): penimpaan chunk yang
+     *  gagal di tengah meninggalkan tmp tertimpa sebagian, jadi
+     *  catatan "diterima utuh" dari percobaan sebelumnya tak boleh
+     *  bertahan — kalau tidak, berkas campuran bisa lolos gerbang
+     *  kelengkapan. Dipanggil SEBELUM byte penimpaan ditulis, jadi
+     *  kegagalan salin apa pun sesudahnya otomatis tak terbukti.
+     *  Idempoten dan aman untuk indeks di luar sesi. */
+    fun invalidate(chunkIdx: Int) {
+        if (chunkIdx < 0 || chunkIdx >= expectedChunks || !received[chunkIdx]) return
+        received[chunkIdx] = false
+        receivedCount--
+        totalBytes -= lengths[chunkIdx]
+        lengths[chunkIdx] = 0L
+    }
+
     /** Lengkap hanya bila SEMUA indeks tercatat dan jumlah panjangnya
      *  persis panjang berkas tmp yang akan diterbitkan. */
     fun isComplete(tmpLength: Long): Boolean =

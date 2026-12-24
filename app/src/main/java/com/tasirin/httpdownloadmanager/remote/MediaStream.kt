@@ -224,11 +224,23 @@ internal fun parseRange(header: String?, total: Long): Pair<Long, Long>? {
  *  di-unit-test. */
 internal fun zipRangeStartOf(header: String?): Long {
     val h = header ?: return -1L
-    val v = h.trim()
-    if (!v.startsWith("bytes=", ignoreCase = true)) return 0L
-    val start = v.substring("bytes=".length).substringBefore('-').trim()
-    if (start.isEmpty()) return 0L // bentuk sufiks bytes=-N
-    return start.toLongOrNull() ?: 0L
+    // Wajib sintaks persis RANGE_RE (issue #2458): penilaian longgar
+    // lama membaca angka sebelum '-' saja, sehingga header malformed
+    // (bytes=5-xyz, bytes=5 - 9, multi-range) dinilai lanjutan oleh
+    // gerbang token tetapi "tanpa Range" oleh parseRange penyaji —
+    // token sekali-pakai tak terbakar dan ZIP tersaji penuh berulang.
+    val match = RANGE_RE.matchEntire(h.trim()) ?: return 0L
+    val startText = match.groupValues[1]
+    if (startText.isEmpty()) return 0L // bentuk sufiks bytes=-N
+    val start = startText.toLongOrNull() ?: return 0L
+    val endText = match.groupValues[2]
+    if (endText.isNotEmpty()) {
+        // Akhir sebelum awal bukan lanjutan sah (parseRange -> null);
+        // akhir meluap Long dijepit penyaji, tetap lanjutan sah.
+        val end = endText.toLongOrNull()
+        if (end != null && end < start) return 0L
+    }
+    return start
 }
 
 /** Header Range berbentuk valid (sintaks bytes=) tapi tak terpenuhi total:

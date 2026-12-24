@@ -522,6 +522,43 @@ class ServerThumbnailTest {
     }
 
     @Test
+    fun `prune thumbnail menghapus lewat kunci dan menghormati mtime korban`() {
+        // Issue #2463: korban prune dihapus di dalam kunci
+        // per-thumbnail; berkas yang dibuat ulang sesudah dipilih
+        // (mtime berubah) tidak ikut terhapus.
+        val dir = java.nio.file.Files.createTempDirectory("thumb2463").toFile()
+        try {
+            val victim = java.io.File(dir, "aa.jpg").apply {
+                writeText("lama")
+                setLastModified(1_000_000L)
+            }
+            val regenerated = java.io.File(dir, "bb.jpg").apply {
+                writeText("baru")
+                setLastModified(2_000_000L)
+            }
+            assertTrue(deleteThumbCacheFileLocked(victim, 1_000_000L))
+            assertFalse(victim.exists())
+            assertFalse(deleteThumbCacheFileLocked(regenerated, 1_000_000L))
+            assertTrue(regenerated.exists())
+            // Sudah tak ada -> false, bukan lempar.
+            assertFalse(deleteThumbCacheFileLocked(victim, 1_000_000L))
+            // Wiring: pruneThumbCache memakai helper berkunci dan
+            // mengecualikan placeholder, bukan delete() langsung.
+            val src = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+                "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+            )!!.readText()
+            val start = src.indexOf("private fun pruneThumbCache()")
+            assertTrue(start >= 0)
+            val body = src.substring(start, src.indexOf("\n    private ", start + 10))
+            assertTrue(body.contains("deleteThumbCacheFileLocked("))
+            assertTrue(body.contains("isThumbPlaceholderFile("))
+            assertFalse(body.contains("forEach { it.delete() }"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `placeholder gagal finalize tak lagi menghapus berkas final lama`() {
         // Issue #2162: pola lama menghapus file (placeholder lama yang
         // masih sah) bila rename pertama gagal, lalu mencoba rename
@@ -573,5 +610,28 @@ class ServerThumbnailTest {
             "hapus serveTarget di onFailure harus dijaga penanda replacedTarget",
             body.contains("if (replacedTarget) runCatching { serveTarget.delete() }")
         )
+    }
+
+    @Test
+    fun `decode thumbnail dan durasi lewat FD tanpa follow`() {
+        // Issue #2466: setDataSource(path) mengikuti symlink yang
+        // ditanam sesudah cek izin; kedua decode wajib membuka
+        // O_NOFOLLOW + verifikasi induk lalu memberi FD ke MMR.
+        fun srcOf(rel: String): String =
+            SourceLocator.findSource(rel)!!.readText()
+        val thumb = srcOf(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/ServerThumbnail.kt"
+        )
+        val durations = srcOf(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/ServerVideoDurations.kt"
+        )
+        assertTrue(thumb.contains("internal fun openVideoNoFollow("))
+        assertTrue(thumb.contains("openNoFollowInput(file)"))
+        assertTrue(thumb.contains("dirStillCanonical(parent, parentCanon)"))
+        assertTrue(thumb.contains("mmr.setDataSource(opened.fd)"))
+        assertFalse(thumb.contains("mmr.setDataSource(path)"))
+        assertTrue(durations.contains("openVideoNoFollow(file, isFsPathAllowed)"))
+        assertTrue(durations.contains("mmr.setDataSource(opened.fd)"))
+        assertFalse(durations.contains("mmr.setDataSource(file.absolutePath)"))
     }
 }

@@ -2701,6 +2701,37 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isLoginAttemptPrunable_entriSegarDanTerkunciDilindungi() {
+        // Issue #2460: ekspektasi dibuktikan port2460.py (port 1:1).
+        val decay = 15L * 60 * 1000
+        val now = 10_000_000L
+        // Entri baru lahir (updatedAt belum tercatat) bukan "kuno".
+        assertFalse(ServerSecurity.isLoginAttemptPrunable(0, 0, now, decay))
+        // Sedang terkunci: tak boleh dibuang walau diam melewati decay
+        // (kunci progresif terpanjang 16 menit > decay 15 menit).
+        assertFalse(ServerSecurity.isLoginAttemptPrunable(now + 60_000, now - decay - 1, now, decay))
+        assertFalse(ServerSecurity.isLoginAttemptPrunable(now, now - decay - 1, now, decay))
+        // Kunci lewat + diam melewati decay: boleh dibuang.
+        assertTrue(ServerSecurity.isLoginAttemptPrunable(now - 1, now - decay - 1, now, decay))
+        // Tepat di batas decay / baru diperbarui: dipertahankan.
+        assertFalse(ServerSecurity.isLoginAttemptPrunable(0, now - decay, now, decay))
+        assertFalse(ServerSecurity.isLoginAttemptPrunable(0, now, now, decay))
+    }
+
+    @Test
+    fun isLoginAttemptPrunable_dipakaiKeduaJalurPrune() {
+        // Wiring issue #2460: pruneLoginAttempts DAN periodicCleanup
+        // wajib memakai predikat yang sama (dulu cleanup berkala tanpa
+        // pengecualian kunci), dan entri login lahir dengan updatedAt
+        // terisi, bukan 0.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertEquals(2, src.split("ServerSecurity.isLoginAttemptPrunable(").size - 1)
+        assertTrue(src.contains("var updatedAt = System.currentTimeMillis()"))
+    }
+
+    @Test
     fun pinLockUntilAfter_belumAmbang_0() {
         assertEquals(0L, ServerSecurity.pinLockUntilAfter(4, 5, 30_000, 1234))
     }
@@ -3036,6 +3067,45 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun uploadFastPath_hanyaPengirimTerikatYangDijawab() {
+        // Issue #2464: ekspektasi dibuktikan port2464.py (port 1:1).
+        // Cabang completed/finalizing tak boleh menjawab (apalagi
+        // mencetak token verify) untuk pengirim lain / ikatan tak dikenal.
+        val bound = ServerSecurity.UploadSessionBinding(
+            "192.168.1.5", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+        )
+        assertTrue(
+            ServerSecurity.isUploadFastPathAllowed(
+                bound, "192.168.1.5", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadFastPathAllowed(
+                null, "192.168.1.5", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadFastPathAllowed(
+                bound, "192.168.1.6", "video.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        assertFalse(
+            ServerSecurity.isUploadFastPathAllowed(
+                bound, "192.168.1.5", "lain.mp4", "", "f:/storage/emulated/0/Download", 4
+            )
+        )
+        // Wiring: gerbang cabang cepat hidup di handleUploadChunk
+        // SEBELUM kedua cabang completed/finalizing menjawab.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val gate = src.indexOf("ServerSecurity.isUploadFastPathAllowed(")
+        val completed = src.indexOf("completedUploads[id]?.let { done ->")
+        val finalizing = src.indexOf("finalizingUploads[id]?.let { pendingName ->")
+        assertTrue(gate >= 0 && completed > gate && finalizing > gate)
+    }
+
+    @Test
     fun uploadVerifyToken_terikatIdDanWaktu() {
         val token = ServerSecurity.createUploadVerifyToken("upload-id", 1000L, "secret")
         assertTrue(
@@ -3127,6 +3197,24 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isMediaStorePathAllowedFast("../Rahasia", canonical, false, mediaRoot))
         assertFalse(ServerSecurity.isMediaStorePathAllowedFast("Download//x", canonical, false, mediaRoot))
         assertTrue(ServerSecurity.isMediaStorePathAllowedFast("Movies/private.mp4", canonical, true, mediaRoot))
+    }
+
+    @Test
+    fun isMediaZipRootRejected_akarKosongDitolak() {
+        // Issue #2465: ekspektasi dibuktikan port2465.py (port 1:1).
+        assertTrue(ServerSecurity.isMediaZipRootRejected(""))
+        assertTrue(ServerSecurity.isMediaZipRootRejected("/"))
+        assertTrue(ServerSecurity.isMediaZipRootRejected("///"))
+        assertFalse(ServerSecurity.isMediaZipRootRejected("Download"))
+        assertFalse(ServerSecurity.isMediaZipRootRejected("/Download/"))
+        assertFalse(ServerSecurity.isMediaZipRootRejected("Download/Sub"))
+        // Wiring: fsZip menolak akar sebelum kreasi ZIP.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val gate = src.indexOf("ServerSecurity.isMediaZipRootRejected(")
+        val create = src.indexOf("openZipStream(", gate)
+        assertTrue(gate >= 0 && create > gate)
     }
 
     @Test
