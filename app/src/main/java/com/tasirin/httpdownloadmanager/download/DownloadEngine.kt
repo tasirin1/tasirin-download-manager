@@ -263,8 +263,11 @@ class DownloadEngine(appContext: Context) {
     // dipulihkan rollbackReplacement.
     private data class PendingReplacement(
         val predecessor: DownloadItem,
-        /** Berkas byte pendahulu asli (nama .replaced). */
-        val backup: File,
+        /** Berkas byte pendahulu asli (nama .replaced); null bila
+         *  pendahulu murni URI MediaStore tanpa berkas lokal yang bisa
+         *  digeser (issue #2448) — pendahulunya tetap diparkir dan baru
+         *  dihapus commitReplacement sesudah penerus terbukti. */
+        val backup: File?,
         /** Byte percobaan finalisasi sebelumnya yang belum terverifikasi
          *  (#249): ada hanya bila .replaced asli sudah ada saat publishItem
          *  berjalan lagi — dibuang di commit maupun rollback. */
@@ -1139,7 +1142,7 @@ class DownloadEngine(appContext: Context) {
             when {
                 parked != null -> {
                     deleteAction = {
-                        runCatching { parked.backup.delete() }
+                        parked.backup?.let { b -> runCatching { b.delete() } }
                         parked.stale?.let { st -> runCatching { st.delete() } }
                         // Penjaga nama sama (issue #1837, pola #1825):
                         // penghapusan berbasis nama dinilai ulang di
@@ -2554,7 +2557,10 @@ class DownloadEngine(appContext: Context) {
         // memulihkan cadangan sendiri. Bila geser cadangan GAGAL, publish
         // DIBATALKAN (issue #1615) — jangan hapus pendahulu tanpa
         // cadangan. Pendahulu murni URI MediaStore (tanpa path) tidak
-        // bisa digeser, jadi tetap dihapus di muka.
+        // bisa digeser, jadi diparkir tanpa cadangan dan baru dihapus
+        // commitReplacement sesudah penerus terbit + lolos checksum
+        // (issue #2448) — menghapusnya di muka menghilangkan versi lama
+        // bila publish/checksum penerus kemudian gagal.
         val predecessor = item.replacesItemId.takeIf { it.isNotEmpty() }
             ?.let { pid -> _items.value.find { it.id == pid } }
         var backup: File? = null
@@ -2632,16 +2638,21 @@ class DownloadEngine(appContext: Context) {
                         PendingReplacement(predecessor, b, stale)
                 }
             } else {
-                // Pendahulu tanpa berkas lokal (murni URI MediaStore):
-                // tak ada yang bisa digeser ke cadangan, jadi tetap
-                // dihapus di muka (perilaku lama yang disengaja).
-                deletePublished(
-                    FileSaver.PublishResult(
-                        contentUri = predecessor.contentUri,
-                        filePath = predecessor.filePath,
-                        fileName = predecessor.fileName
-                    )
-                )
+                // Pendahulu tanpa berkas lokal (murni URI MediaStore,
+                // atau path-nya sudah hilang): tak ada yang bisa digeser
+                // ke cadangan, tetapi menghapusnya di muka (perilaku
+                // lama) menghilangkan satu-satunya versi bagus bila
+                // publish penerus gagal atau checksumnya tak cocok
+                // (issue #2448). Parkir tanpa cadangan seperti jalur
+                // berkas-biasa: publish menerbitkan penerus dengan nama
+                // unik bila bentrok, commitReplacement menghapus baris
+                // MediaStore pendahulu + memensiunkan entrinya sesudah
+                // verifikasi lolos, dan rollback cukup melepas parkiran
+                // karena pendahulu tak pernah disentuh.
+                synchronized(pendingReplacements) {
+                    pendingReplacements[item.id] =
+                        PendingReplacement(predecessor, null, null)
+                }
             }
         }
         val result = try {
@@ -2678,21 +2689,14 @@ class DownloadEngine(appContext: Context) {
             }
             throw e
         }
-        if (predecessor != null && backup == null) {
-            // Pendahulu tanpa cadangan (murni MediaStore atau geser
-            // gagal) sudah dihapus di muka; entrinya dipensiunkan di
-            // sini. Awalnya jalur tanpa checksum memensiunkan versi lama
-            // langsung juga untuk jalur bercadangan — tetapi pensiun di
-            // sini mendahului penjaga keberadaan #881 sehingga menghapus
-            // penerus di jendela publish tetap menghilangkan kedua versi
-            // (issue #890). Jalur bercadangan tidak diutak-atik: entri +
-            // cadangan tetap terparkir (dipasang sebelum publish, issue
-            // #1408) sampai pemanggil mencapai commit/rollbackReplacement;
-            // kelima situs finalisasi selalu mencapai salah satunya, dan
-            // rekonsiliasi start proses menangani parkiran yang ditinggal
-            // mati di antaranya.
-            updateTransformed { daftar -> daftar.filterNot { it.id == predecessor.id } }
-        }
+        // Pendahulu (bercadangan maupun murni MediaStore, issue #2448)
+        // TIDAK dipensiunkan di sini: pensiun sebelum penjaga
+        // keberadaan #881 membuat menghapus penerus di jendela publish
+        // menghilangkan kedua versi (issue #890). Entri + parkiran
+        // tetap terpasang (sebelum publish, issue #1408) sampai
+        // pemanggil mencapai commit/rollbackReplacement; corong
+        // publishCommitOrganize selalu mencapai salah satunya, dan
+        // handleFailure menjadi jaring pengaman rollback-nya.
         // Buang snapshot galeri server (issue #558): publishItem
         // adalah corong terbit semua jalur unduhan, dan galleryCache
         // server tak tersentuh notifikasi FileSaver/MediaLibrary.
@@ -2834,7 +2838,7 @@ class DownloadEngine(appContext: Context) {
         synchronized(pendingReplacements) {
             val pending = pendingReplacements.remove(successorId) ?: return
             val predecessor = pending.predecessor
-            runCatching { pending.backup.delete() }
+            pending.backup?.let { b -> runCatching { b.delete() } }
             pending.stale?.let { s -> runCatching { s.delete() } }
             // Baris MediaStore pendahulu menunjuk path lama yang kini ditempati
             // penerus; hapus HANYA baris URI-nya (filePath dikosongkan agar
@@ -2882,6 +2886,11 @@ class DownloadEngine(appContext: Context) {
         // pendahulu yang baru dipulihkan memang niat pengguna).
         synchronized(pendingReplacements) {
             val pending = pendingReplacements.remove(successorId) ?: return
+            // Tanpa cadangan (pendahulu murni MediaStore, issue #2448):
+            // pendahulu tak pernah disentuh selama publish/verifikasi,
+            // jadi rollback selesai dengan melepas parkiran — baris
+            // MediaStore + entri versi lama tetap utuh.
+            val backupFile = pending.backup ?: return
             val target = pending.predecessor.filePath
                 ?.takeIf { it.isNotEmpty() }?.let { File(it) } ?: return
             // Target yang masih ada di titik ini memuat byte penerus yang
@@ -2914,7 +2923,7 @@ class DownloadEngine(appContext: Context) {
                 if (!restoreOk) {
                     App.logEvent(
                         "REPLACE ROLLBACK: skip delete ${target.name} — target " +
-                            "looks like a newer file, keeping backup ${pending.backup.name}"
+                            "looks like a newer file, keeping backup ${backupFile.name}"
                     )
                 } else {
                     runCatching { target.delete() }
@@ -2925,7 +2934,7 @@ class DownloadEngine(appContext: Context) {
                 // cadangan yang ditukar symlink tak boleh pindah sebagai
                 // tautan ke path pendahulu; gagal-tertutup, cadangan
                 // tetap ada untuk rekonsiliasi start berikutnya (#237).
-                runCatching { fileSaver.renameRegularFile(pending.backup, target) }
+                runCatching { fileSaver.renameRegularFile(backupFile, target) }
                     .getOrDefault(false)
             } else {
                 false
@@ -2934,7 +2943,7 @@ class DownloadEngine(appContext: Context) {
             // atau cadangan memang sudah hilang; bila cadangan masih ada
             // (pemulihan gagal), keduanya dipertahankan agar rekonsiliasi
             // start berikutnya (#237) masih bisa memulihkan versi lama.
-            if (restored || !pending.backup.exists()) {
+            if (restored || !backupFile.exists()) {
                 pending.stale?.let { s -> runCatching { s.delete() } }
             }
         }
