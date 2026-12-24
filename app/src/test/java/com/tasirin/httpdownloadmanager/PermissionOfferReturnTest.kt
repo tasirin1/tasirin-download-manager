@@ -316,4 +316,18 @@ class PermissionOfferReturnTest {
         assertTrue(body.contains("markInvalidFolderRow("))
         assertTrue(body.contains("clearInvalidFolderRowErrors("))
     }
+
+    @Test
+    fun `simpan ulang menunggu Simpan asal sebelum mengklaim kunci`() {
+        // Issue #2482: kembali dari halaman izin bisa mendarat
+        // selagi Simpan asal masih berjalan; retry yang langsung
+        // menaikkan savingSettings berjalan paralel dengannya dan
+        // finally yang selesai duluan melepas kunci selagi yang
+        // lain masih jalan. Retry wajib menunggu kunci bebas dulu,
+        // baru mengklaimnya.
+        val body = memberBody(settingsSource(), "private suspend fun retryPendingFolderSaveAfterGrant()")
+        val waitIdx = body.indexOf("while (savingSettings) delay(50L)")
+        val claimIdx = body.indexOf("savingSettings = true")
+        assertTrue(waitIdx >= 0 && claimIdx > waitIdx)
+    }
 }

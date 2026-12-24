@@ -54,6 +54,7 @@ import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.setupSpinner
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -672,6 +673,18 @@ class SettingsActivity : AppCompatActivity() {
      *  tanpa ini ketikan selama hop IO ikut tersimpan tanpa Simpan
      *  (snapshot terbelah) dan Simpan biasa bisa ditekan bersamaan. */
     private suspend fun retryPendingFolderSaveAfterGrant() {
+        // Tunggu Simpan asal selesai dulu (issue #2482): dialog
+        // tawaran izin tampil di tengah saveSettings, jadi kembali
+        // dari halaman izin bisa mendarat selagi Simpan asal masih
+        // di hop IO berikutnya. Tanpa tunggu ini retry berjalan
+        // paralel dengannya (tulis prefs bersamaan, finally yang
+        // selesai duluan melepas kunci + beku baris selagi yang
+        // lain masih jalan). Cek + klaim kunci di bawah berjalan
+        // dalam satu irisan main thread tanpa suspensi di antara,
+        // jadi ketuk Simpan tak bisa menyela di tengahnya; retry
+        // yang menunggu dibatalkan lifecycleScope bila activity
+        // dihancurkan, sama seperti coroutine UI lain.
+        while (savingSettings) delay(50L)
         savingSettings = true
         binding.btnSave.isEnabled = false
         binding.btnRemovePin.isEnabled = false
