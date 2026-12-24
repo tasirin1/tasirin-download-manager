@@ -43,4 +43,21 @@ class AddDownloadDialogTest {
         assertTrue(src.contains("addScrollCap"))
         assertTrue(src.contains("displayMetrics.heightPixels"))
     }
+
+    @Test
+    fun `toggle advanced focusable dan mengumumkan statusnya`() {
+        // Issue #2483: tanpa focusable eksplisit D-pad API 23-25
+        // melewati toggle; status buka/tutup wajib ada di
+        // contentDescription, bukan hanya arah chevron.
+        val xml = layout()
+        val toggle = xml.indexOf("@+id/advanced_toggle")
+        assertTrue(toggle >= 0)
+        val block = xml.substring(toggle, xml.indexOf(">", toggle))
+        assertTrue(block.contains("android:clickable=\"true\""))
+        assertTrue(block.contains("android:focusable=\"true\""))
+        assertTrue(block.contains("advanced_options_collapsed"))
+        val src = mainSource()
+        assertTrue(src.contains("R.string.advanced_options_expanded"))
+        assertTrue(src.contains("R.string.advanced_options_collapsed"))
+    }
 }

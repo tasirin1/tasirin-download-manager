@@ -729,6 +729,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         advancedToggle.setOnClickListener {
             val expanded = !advancedSection.isVisible
             advancedSection.isVisible = expanded
+            // Status buka/tutup diumumkan ke aksesibilitas (issue
+            // #2483): chevron tak berlabel, jadi tanpa ini pengguna
+            // pembaca layar tak tahu seksi sedang terbuka atau tidak.
+            advancedToggle.contentDescription = getString(
+                if (expanded) R.string.advanced_options_expanded
+                else R.string.advanced_options_collapsed
+            )
             // Chevron berputar mengikuti status buka/tutup.
             advancedChevron.animate().rotation(if (expanded) 180f else 0f).setDuration(200).start()
         }

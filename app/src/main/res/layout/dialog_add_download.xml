@@ -188,11 +188,19 @@
         android:background="@color/line" />
 
     <!-- Advanced toggle -->
+    <!-- clickable + focusable eksplisit (issue #2483): setOnClickListener
+         hanya memasang clickable, jadi di API 23-25 D-pad melewati
+         toggle ini dan seksi Advanced tak bisa dibuka dari remote.
+         contentDescription memuat status buka/tutup untuk
+         aksesibilitas; MainActivity memperbaruinya tiap ketuk. -->
     <LinearLayout
         android:id="@+id/advanced_toggle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="?android:attr/selectableItemBackground"
+        android:clickable="true"
+        android:contentDescription="@string/advanced_options_collapsed"
+        android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="20dp"
