@@ -179,6 +179,52 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_skemaAuthNamaNonstandarDisamarkan() {
+        // Issue #2678: skema dua token pada nama auth/token dan
+        // dump Authorization tanpa kolon tak boleh menyisakan
+        // kredensial sesudah kata skema.
+        val cases = mapOf(
+            "Auth: Bearer SECRET123" to "Auth: <redacted>",
+            "Token: Bearer SECRET123" to "Token: <redacted>",
+            "auth=Basic SECRET123" to "auth=<redacted>",
+            "Authorization Bearer SECRET123"
+                to "Authorization Bearer <redacted>",
+            "proxy-authorization Bearer SECRET123"
+                to "proxy-authorization Bearer <redacted>",
+            "Authorization Basic dXNlcjpwYXNz"
+                to "Authorization Basic <redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Prosa biasa tanpa kredensial tak tersensor berlebihan.
+        for (jinak in listOf(
+            "authorization bearer of the note was checked",
+            "token bearer expired, retry login",
+            "Authorization Bearer credentials were rejected"
+        )) {
+            assertEquals(jinak, ServerSecurity.redactLogTextForExport(jinak))
+        }
+    }
+
+    @Test
+    fun redactLogText_segmenPanjangTanpaGarisMiringTetapDisamarkan() {
+        // Issue #2676: pemeriksaan delimiter hanya menilai ekor
+        // pendek, jadi segmen puluhan ribu karakter tanpa garis
+        // miring tak lagi kuadratik; vonis redaksinya tak berubah,
+        // termasuk delimiter terenkode di ujung segmen panjang.
+        val panjang = "a".repeat(20_000)
+        assertEquals(
+            panjang + " token=<redacted>",
+            ServerSecurity.redactLogTextForExport(panjang + " token=SECRET123")
+        )
+        assertEquals(
+            panjang + "%2526token%253D<redacted>",
+            ServerSecurity.redactQueryForLog(panjang + "%2526token%253DSECRET123")
+        )
+    }
+
+    @Test
     fun redactQuery_pemisahTakLazimDisamarkan() {
         // Issue #2570: pemisah ganda-terenkode dan tak lazim di
         // query bersarang tak lagi meloloskan rahasia pihak ketiga.
@@ -3192,6 +3238,19 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun canReserveLoginAttempt_batchParalelDibatasiAmbang() {
+        // Issue #2677: kegagalan tercatat + verifikasi berjalan
+        // bersama-sama dibatasi ambang, jadi batch paralel dari satu
+        // IP tak lagi memverifikasi lebih dari lima tebakan per siklus.
+        assertTrue(ServerSecurity.canReserveLoginAttempt(1000, 0, 0, 0, 5))
+        assertTrue(ServerSecurity.canReserveLoginAttempt(1000, 0, 4, 0, 5))
+        assertFalse(ServerSecurity.canReserveLoginAttempt(1000, 0, 4, 1, 5))
+        assertFalse(ServerSecurity.canReserveLoginAttempt(1000, 0, 0, 5, 5))
+        assertFalse(ServerSecurity.canReserveLoginAttempt(1000, 2000, 0, 0, 5))
+        assertTrue(ServerSecurity.canReserveLoginAttempt(2000, 2000, 0, 0, 5))
+    }
+
+    @Test
     fun mediaFileWindow_jendelaHalamanMedia() {
         // Issue #1581: halaman atas (5 dir + 100 berkas) dipetakan ke
         // jendela berkas yang diambil provider — halaman yang hanya
@@ -3871,6 +3930,24 @@ class ServerSecurityTest {
             )
         )
         assertFalse(src.contains("dest.removePrefix(MS_PREFIX).trim('/')"))
+    }
+
+    @Test
+    fun isMediaZipUnsupportedSdk_diBawah29Ditolak() {
+        // Issue #2681: folder MediaStore ber-RELATIVE_PATH hanya
+        // ada API 29+; di bawahnya ZIP kosong tersaji sukses.
+        assertTrue(ServerSecurity.isMediaZipUnsupportedSdk(23))
+        assertTrue(ServerSecurity.isMediaZipUnsupportedSdk(28))
+        assertFalse(ServerSecurity.isMediaZipUnsupportedSdk(29))
+        assertFalse(ServerSecurity.isMediaZipUnsupportedSdk(36))
+        // Wiring: fsZip menolak sebelum cap/kreasi ZIP.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val gate = src.indexOf("ServerSecurity.isMediaZipUnsupportedSdk(")
+        val stamp = src.indexOf("memoizedZipStamp(", gate)
+        val create = src.indexOf("openZipStream(", gate)
+        assertTrue(gate >= 0 && stamp > gate && create > gate)
     }
 
     @Test

@@ -119,6 +119,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private var stopGeneration = 0L
     private val itemsCacheLock = Any()
     @Volatile private var galleryCache: Triple<Long, List<String>, MediaLibrary.MediaScanResult>? = null
+    // Generasi cache galeri (issue #2679): naik setiap invalidasi.
+    // Scan berjalan lambat di luar kunci, jadi hasilnya hanya boleh
+    // dipasang bila generasi belum berubah sejak scan dimulai —
+    // kalau tidak, daftar pra-upload/hapus hidup lagi dan menimpa
+    // cache segar sampai TTL habis. Pola yang sama dengan cache
+    // durasi video. Keduanya hanya disentuh di bawah kunci ini
+    // (baca cache tetap @Volatile tanpa kunci).
+    private val galleryCacheLock = Any()
+    private var galleryCacheGeneration = 0L
     // Throttle log "galeri kosong karena filter folder" (maks 1x / 5 menit per
     // sesi server) supaya LogActivity tidak kebanjiran saat pengguna menatap
     // galeri kosong.
@@ -973,50 +982,92 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             return loginPage("Session expired, try again.", loginNonceFor(ip))
         }
         val pin = params["pin"].orEmpty()
-        val stored = storedPinHash()
-        return if (stored != null && StoragePrefs.pinMatches(context, pin)) {
-            val sessionSecret = StoragePrefs.serverSessionSecret(context)
-            synchronized(attempt) {
-                attempt.failures = 0
-                attempt.lockedUntil = 0L
-                attempt.updatedAt = now
-                attempt.lockCount = 0
-            }
-            appendLog("LOGIN OK ($ip)")
-            val r = newFixedLengthResponse(
-                Response.Status.REDIRECT,
-                "text/html",
-                "<html><body>OK</body></html>"
-            )
-            r.addHeader(
-                "Set-Cookie",
-                "dm_pin=$sessionSecret; Max-Age=604800; Path=/; HttpOnly; SameSite=Strict"
-            )
-            r.addHeader("Location", "/")
-            r
-        } else {
-            val failures = synchronized(attempt) {
-                attempt.failures += 1
-                attempt.updatedAt = now
-                val lockUntil = ServerSecurity.pinLockUntilAfter(
-                    attempt.failures, MAX_LOGIN_ATTEMPTS, LOGIN_LOCK_MS, now,
-                    attempt.lockCount
+        // Reservasi slot verifikasi atomik (issue #2677): cek kunci
+        // di awal fungsi tak cukup karena batch paralel dari satu IP
+        // semuanya melewatinya sebelum kegagalan kelima tercatat.
+        // Slot dihitung bersama kegagalan tercatat, jadi satu siklus
+        // paling banyak memverifikasi MAX_LOGIN_ATTEMPTS tebakan.
+        // Reservasi sesudah nonce sah: penolakan nonce/query di atas
+        // tak menggerus throttle pemilik. Body sudah dibaca, jadi
+        // penolakan ini tak men-desync koneksi.
+        val reserved = synchronized(attempt) {
+            if (ServerSecurity.canReserveLoginAttempt(
+                    now, attempt.lockedUntil, attempt.failures,
+                    attempt.inFlight, MAX_LOGIN_ATTEMPTS
                 )
-                if (lockUntil > 0) {
-                    attempt.lockedUntil = lockUntil
-                    attempt.failures = 0
-                    // Backoff progresif (issue #1577): penguncian
-                    // berikutnya lebih lama; direset saat login berhasil.
-                    attempt.lockCount += 1
-                }
-                attempt.failures
-            }
-            if (attempt.lockedUntil > now) {
-                appendLog("LOGIN LOCKED ${attempt.lockedUntil - now} ms (too many attempts, from $ip)")
+            ) {
+                attempt.inFlight += 1
+                attempt.updatedAt = now
+                true
             } else {
-                appendLog("LOGIN FAILED: wrong PIN (attempt $failures, from $ip)")
+                false
             }
-            loginPage("Wrong PIN, try again.", loginNonceFor(ip))
+        }
+        if (!reserved) {
+            appendLog("LOGIN REJECTED: too many parallel attempts (from $ip)")
+            return loginPage(
+                "Too many attempts. Try again in a few seconds.", loginNonceFor(ip)
+            )
+        }
+        // Slot wajib dilepas tepat sekali: di blok hasil sukses/gagal
+        // di bawah, atau di finally bila verifikasi melempar.
+        var settled = false
+        try {
+            val stored = storedPinHash()
+            return if (stored != null && StoragePrefs.pinMatches(context, pin)) {
+                val sessionSecret = StoragePrefs.serverSessionSecret(context)
+                synchronized(attempt) {
+                    attempt.inFlight -= 1
+                    settled = true
+                    attempt.failures = 0
+                    attempt.lockedUntil = 0L
+                    attempt.updatedAt = now
+                    attempt.lockCount = 0
+                }
+                appendLog("LOGIN OK ($ip)")
+                val r = newFixedLengthResponse(
+                    Response.Status.REDIRECT,
+                    "text/html",
+                    "<html><body>OK</body></html>"
+                )
+                r.addHeader(
+                    "Set-Cookie",
+                    "dm_pin=$sessionSecret; Max-Age=604800; Path=/; HttpOnly; SameSite=Strict"
+                )
+                r.addHeader("Location", "/")
+                r
+            } else {
+                val failures = synchronized(attempt) {
+                    attempt.inFlight -= 1
+                    settled = true
+                    attempt.failures += 1
+                    attempt.updatedAt = now
+                    val lockUntil = ServerSecurity.pinLockUntilAfter(
+                        attempt.failures, MAX_LOGIN_ATTEMPTS, LOGIN_LOCK_MS, now,
+                        attempt.lockCount
+                    )
+                    if (lockUntil > 0) {
+                        attempt.lockedUntil = lockUntil
+                        attempt.failures = 0
+                        // Backoff progresif (issue #1577): penguncian
+                        // berikutnya lebih lama; direset saat login berhasil.
+                        attempt.lockCount += 1
+                    }
+                    attempt.failures
+                }
+                if (attempt.lockedUntil > now) {
+                    appendLog("LOGIN LOCKED ${attempt.lockedUntil - now} ms (too many attempts, from $ip)")
+                } else {
+                    appendLog("LOGIN FAILED: wrong PIN (attempt $failures, from $ip)")
+                }
+                loginPage("Wrong PIN, try again.", loginNonceFor(ip))
+            }
+        } finally {
+            if (!settled) {
+                synchronized(attempt) {
+                    if (attempt.inFlight > 0) attempt.inFlight -= 1
+                }
+            }
         }
     }
 
@@ -2464,6 +2515,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     .put("error", "ZIP of the media root is not supported")
             )
         }
+        // Folder MediaStore di API < 29 ditolak jujur (issue #2681),
+        // sejajar penolakan akar di atas dan sebelum cap/pra-cek/
+        // kreasi: zipMedia tak menjalankan query RELATIVE_PATH di
+        // API lama sehingga ZIP kosong tersaji sukses ter-cache.
+        if (raw.startsWith(MS_PREFIX) &&
+            ServerSecurity.isMediaZipUnsupportedSdk(Build.VERSION.SDK_INT)
+        ) {
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "ZIP of media folders requires Android 10 or newer")
+            )
+        }
         val folderName = when {
             raw.startsWith(MS_PREFIX) -> msRelative.substringAfterLast('/')
             else -> File(raw.removePrefix(FS_PREFIX)).name
@@ -2638,14 +2701,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         key: String, create: () -> File?
     ): Triple<java.io.InputStream, Long, Boolean>? {
         repeat(2) {
-            val (tmp, created) = zipCached(key, create) ?: return null
+            val (tmp, created, installed) = zipCached(key, create) ?: return null
             val input = runCatching { FileInputStream(tmp) }.getOrNull()
             if (input == null) {
+                if (!installed) runCatching { tmp.delete() }
                 zipCache.entries.removeIf {
                     it.key == key && it.value.second == tmp
                 }
                 // Entri rusak terbuang = memo cap ikut (issue #990).
-                zipStampMemo.clear()
+                clearZipStampMemo()
                 return@repeat
             }
             val total = runCatching { input.channel.size() }.getOrDefault(-1L)
@@ -2655,10 +2719,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     it.key == key && it.value.second == tmp
                 }
                 // Entri rusak terbuang = memo cap ikut (issue #990).
-                zipStampMemo.clear()
+                clearZipStampMemo()
                 runCatching { tmp.delete() }
                 return null
             }
+            // Hasil kreasi pra-invalidasi tak terpasang di cache
+            // (issue #2680): unlink sesudah stream terbuka — FD
+            // tetap sah di Linux dan berkas tak yatim di cacheDir.
+            if (!installed) runCatching { tmp.delete() }
             return Triple(input, total, created)
         }
         return null
@@ -2672,14 +2740,38 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // atas jendela TTL cache ZIP itu sendiri.
     private val zipStampMemo = ConcurrentHashMap<String, Pair<Long, String>>()
 
+    // Generasi memo cap (issue #2680): naik setiap pembersihan memo
+    // lewat clearZipStampMemo. Hitungan cap dan kreasi ZIP berjalan
+    // lambat di luar kunci, jadi hasil yang dimulai sebelum mutasi
+    // hanya boleh dipasang (memo maupun entri cache) bila generasi
+    // belum berubah — kalau tidak, cap/entri pra-mutasi hidup lagi
+    // sesudah invalidasi dan ZIP basi bisa tersaji di kunci lama.
+    private val zipStampMemoLock = Any()
+    private var zipStampGeneration = 0L
+
+    /** Satu-satunya corong pembersihan memo cap: kosongkan memo dan
+     *  naikkan generasi agar hitungan/kreasi yang sedang berjalan
+     *  tak memasang hasil pra-invalidasi (issue #2680). */
+    private fun clearZipStampMemo() {
+        synchronized(zipStampMemoLock) {
+            zipStampGeneration++
+            zipStampMemo.clear()
+        }
+    }
+
     private fun memoizedZipStamp(id: String, compute: () -> String): String {
         val now = System.currentTimeMillis()
         zipStampMemo[id]?.let { (at, stamp) ->
             if (now - at < ZIP_STAMP_MEMO_TTL_MS) return stamp
         }
+        val generation = synchronized(zipStampMemoLock) { zipStampGeneration }
         val stamp = compute()
-        if (zipStampMemo.size > 64) zipStampMemo.clear()
-        zipStampMemo[id] = now to stamp
+        synchronized(zipStampMemoLock) {
+            if (generation == zipStampGeneration) {
+                if (zipStampMemo.size > 64) zipStampMemo.clear()
+                zipStampMemo[id] = now to stamp
+            }
+        }
         return stamp
     }
 
@@ -2861,21 +2953,26 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     }
 
     /** File ZIP untuk [key] + apakah request ini yang MEMBUATnya
-     *  (issue #1384): pasangan kedua false berarti cache hit — pemanggil
+     *  (issue #1384) + apakah entrinya terpasang di cache (issue
+     *  #2680): komponen kedua false berarti cache hit — pemanggil
      *  yang mencatat log pembuatan wajib membedakannya agar log tak
-     *  mengklaim ZIP dibuat ulang pada tiap request Range/cache hit. */
-    private fun zipCached(key: String, create: () -> File?): Pair<File, Boolean>? {
+     *  mengklaim ZIP dibuat ulang pada tiap request Range/cache hit.
+     *  Komponen ketiga false berarti kreasi dimulai sebelum
+     *  invalidasi sehingga hasilnya tak dipasang di kunci lama;
+     *  pemanggil menyajikannya lalu meng-unlink berkasnya sesudah
+     *  stream terbuka. */
+    private fun zipCached(key: String, create: () -> File?): Triple<File, Boolean, Boolean>? {
         val now = System.currentTimeMillis()
         synchronized(zipLockFor(key)) {
             zipCache[key]?.let { (createdAt, file, _) ->
                 if (now - createdAt < ZIP_CACHE_TTL_MS && file.isFile && file.length() > 0) {
-                    return file to false
+                    return Triple(file, false, true)
                 }
                 zipCache.remove(key)
                 runCatching { file.delete() }
                 // Entri terbuang = memo cap ikut dibuang (issue #990),
                 // sejajar corong invalidasi #974/#986.
-                zipStampMemo.clear()
+                clearZipStampMemo()
             }
             // Tandai sedang-dibuat (issue #885): retainAll hitungan di
             // mediaZip mempertahankan kunci yang entrinya belum sempat
@@ -2900,6 +2997,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 }
                 if (!acquired) throw ZipBusyException()
                 try {
+                    val generation = synchronized(zipStampMemoLock) {
+                        zipStampGeneration
+                    }
                     val file = create() ?: return null
                     // Satu stat saja: dipakai untuk guard ukuran dan disimpan agar
                     // prune berikutnya tak perlu stat ulang tiap entri cache.
@@ -2911,9 +3011,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     // Browser dapat membuka beberapa request Range sekaligus. Kunci per
                     // key benar-benar mencegah ZIP yang sama dibuat dua kali; cukup 8
                     // strip lock agar map kunci tidak tumbuh tanpa batas.
-                    zipCache[key] = Triple(now, file, size)
-                    pruneZipCache(now, key)
-                    return file to true
+                    // Pasang hanya bila tak ada invalidasi selama kreasi
+                    // (issue #2680): entri pra-mutasi di kunci cap lama
+                    // bisa HIT lagi bila cap kembali ke nilai semula.
+                    val installed = synchronized(zipStampMemoLock) {
+                        if (generation == zipStampGeneration) {
+                            zipCache[key] = Triple(now, file, size)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (installed) pruneZipCache(now, key)
+                    return Triple(file, true, installed)
                 } finally {
                     zipCreationSlots.release()
                 }
@@ -2956,7 +3066,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // Prune yang benar-benar membuang entri ikut membuang
             // memo cap (issue #990); prune tanpa buangan tak menyentuh
             // memo agar hemat cap #970 tak terkikis percuma.
-            if (removedAny) zipStampMemo.clear()
+            if (removedAny) clearZipStampMemo()
         }
     }
 
@@ -2969,7 +3079,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // mutasi tersimpan di bawah label cap lama dan perubahan
         // eksternal yang mengembalikan keadaan semula bisa HIT pada
         // isi yang sudah ditinggalkan sampai TTL cache penuh.
-        zipStampMemo.clear()
+        clearZipStampMemo()
         // Per entri dengan CAS, bukan clear() menyeluruh: entri segar yang
         // dipasang zipCached di sela invalidasi tak ikut terbuang dan
         // berkasnya tak yatim (issue #676).
@@ -3892,7 +4002,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  internal (issue #558): penyelesaian unduhan di engine ikut
      *  membuang snapshot ini lewat App.invalidateServerDownloadCaches. */
     internal fun invalidateGalleryCache() {
-        galleryCache = null
+        synchronized(galleryCacheLock) {
+            galleryCacheGeneration++
+            galleryCache = null
+        }
     }
 
     /** Bagian invalidasi cache dari invalidateAfterPublish (issue #660):
@@ -3919,7 +4032,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // Memo cap ikut dibuang seperti di invalidasi global (issue
         // #974): memo tak mengenal cakupan folder, jadi dibersihkan
         // utuh — biayanya hanya hitung ulang cap berikutnya.
-        zipStampMemo.clear()
+        clearZipStampMemo()
         // Bandingkan dalam ejaan KANONIK di kedua sisi: kunci cache sudah
         // kanonik sejak #675, jadi path terbit pun dikanonikkan di sini —
         // folder ketikan alias (mis. /sdcard/... sebagai alias
@@ -3990,7 +4103,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // satu-satunya invalidasi ZIP dari DownloadEngine.move() —
         // tanpa ini rantai salah-saji #974 hidup lagi lewat jalur
         // pindah berkas native.
-        zipStampMemo.clear()
+        clearZipStampMemo()
         // (issue #2004) Keempat field cache root dikosongkan di bawah
         // fsRootsLock yang sama dengan rebuild — invalidasi tak lagi
         // bisa menyelinap di tengah rebuild dan membuat penanda
@@ -4004,7 +4117,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         fsFileListingCache = null
         fsMediaCache.clear()
-        galleryCache = null
+        invalidateGalleryCache()
         synchronized(zipEvictionLock) {
             // Per entri dengan CAS seperti invalidateZipCache (#676):
             // zipCached memasang entri di bawah kunci strip per-key, bukan
@@ -4058,8 +4171,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 cached.third.items.size, cached.third.total, maxEntries
             )
         ) return cached.third
+        val generation = synchronized(galleryCacheLock) { galleryCacheGeneration }
         val result = MediaLibrary.scan(context, maxEntries = maxEntries, selectedFolders = folders)
-        galleryCache = Triple(now, folders, result)
+        // Pasang hanya bila tak ada invalidasi selama scan berjalan
+        // (issue #2679); hasil tetap dikembalikan ke pemanggil ini.
+        synchronized(galleryCacheLock) {
+            if (generation == galleryCacheGeneration) {
+                galleryCache = Triple(now, folders, result)
+            }
+        }
         // Diagnostik galeri kosong (throttle 5 menit): bedakan "filter tidak
         // cocok" (folder salah/mismatch path) vs "storage kosong/tanpa izin"
         // (permission Android 5-9) supaya penyebabnya langsung terlihat.
@@ -6925,6 +7045,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     private class LoginAttempt {
         @Volatile var failures = 0
+        /** Verifikasi PIN yang slotnya sudah direservasi tetapi
+         *  hasilnya belum tercatat (issue #2677); hanya disentuh di
+         *  bawah synchronized(attempt). */
+        @Volatile var inFlight = 0
         @Volatile var lockedUntil = 0L
         // Diisi sejak lahir (issue #2460): updatedAt = 0 membuat entri
         // segar langsung memenuhi syarat prune "kuno" sebelum kegagalan

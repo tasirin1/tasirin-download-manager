@@ -565,7 +565,11 @@ object ServerSecurity {
     private fun hasLogDelimiterBefore(text: String, i: Int): Boolean {
         if (i == 0) return true
         if (text[i - 1] in "?&;,|# \t\r\n{[(\"'/\\=") return true
-        val before = text.substring(0, i).lowercase()
+        // Hanya ekor 6 karakter yang dinilai (akhiran terpanjang
+        // "&#x26;"/"\\u0026"): menyalin seluruh awalan membuat
+        // ekspor log kuadratik pada segmen tanpa garis miring
+        // (issue #2676).
+        val before = text.substring(maxOf(0, i - 6), i).lowercase()
         return before.endsWith("%2526") || before.endsWith("%253f") ||
             before.endsWith("%253b") || before.endsWith("%252c") ||
             before.endsWith("%257c") || before.endsWith("%2523") ||
@@ -585,7 +589,9 @@ object ServerSecurity {
         i: Int
     ): Boolean {
         if (i > 0 && text[i - 1] in "/\\=") return true
-        val before = text.substring(0, i).lowercase()
+        // Ekor 6 karakter saja, sama seperti helper di atas
+        // (issue #2676).
+        val before = text.substring(maxOf(0, i - 6), i).lowercase()
         // Delimiter ganda-terenkode (issue #2617) sejajar bentuk
         // tunggalnya di atas.
         return before.endsWith("%2f") || before.endsWith("%5c") ||
@@ -1075,11 +1081,28 @@ object ServerSecurity {
         val headerRedacted = LOG_HEADER_RE.replace(text) { m ->
             m.groupValues[1] + m.groupValues[2] + "<redacted>"
         }
+        // Skema dua token pada nama nonstandar / tanpa kolon
+        // (issue #2678): `Auth: Bearer …` dan `Token: Bearer …`
+        // sebelumnya hanya menyamarkan kata skemanya dan menyisakan
+        // kredensialnya, `Authorization Bearer …` lolos utuh.
+        val schemeHeaderRedacted = LOG_AUTH_SCHEME_HEADER_RE
+            .replace(headerRedacted) { m ->
+                m.groupValues[1] + m.groupValues[2] + "<redacted>"
+            }
+        val schemeRedacted = LOG_AUTH_SCHEME_BARE_RE
+            .replace(schemeHeaderRedacted) { m ->
+                if (!isCredentialLikeForLog(m.groupValues[5])) {
+                    m.value
+                } else {
+                    m.groupValues[1] + m.groupValues[2] +
+                        m.groupValues[3] + m.groupValues[4] + "<redacted>"
+                }
+            }
         // URUTAN PENTING: URL dulu, baru token path. redactUriForLog
         // menyisipkan "<redacted>" — kurung sudut itu memutus run URL
         // (LOG_URL_IN_TEXT_RE berhenti di < >), sehingga query token
         // sesudah token path yang sudah disensor lolos tak tersensor.
-        val urlRedacted = LOG_URL_IN_TEXT_RE.replace(headerRedacted) { m ->
+        val urlRedacted = LOG_URL_IN_TEXT_RE.replace(schemeRedacted) { m ->
             redactUrlForLog(m.value)
         }
         // JSON `"nama":"nilai"` lalu `nama: nilai`/`nama=nilai`
@@ -1130,6 +1153,36 @@ object ServerSecurity {
      *  supaya ekor sesudah kata skema tak tersisa. */
     private val LOG_HEADER_RE =
         Regex("\\b(authorization|proxy[-_]authorization|cookie|set[-_]cookie|x[-_]api[-_]key|x[-_]auth(?:[-_]token)?|x[-_]csrf[-_]?token|api[-_]key)(\\s*[:=]\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+
+    /** Nama header nonstandar `auth`/`token` yang nilainya diawali
+     *  skema autentikasi (issue #2678): diperlakukan sebagai header
+     *  sampai akhir baris, sama seperti [LOG_HEADER_RE]. Tanpa ini
+     *  tahap nama:nilai berhenti di whitespace sesudah kata skema
+     *  dan kredensialnya tersisa. Nama hitung (`token_count:`)
+     *  tak cocok karena pemisah wajib tepat sesudah nama. */
+    private val LOG_AUTH_SCHEME_HEADER_RE =
+        Regex("\\b(auth|token)(\\s*[:=]\\s*)(?:bearer|basic|token)\\b[^\\r\\n]*", RegexOption.IGNORE_CASE)
+
+    /** Dump header tanpa kolon (issue #2678):
+     *  `Authorization Bearer …` — nama, skema, dan kredensial hanya
+     *  dipisah whitespace. Kredensialnya divonis
+     *  [isCredentialLikeForLog] supaya prosa biasa ("authorization
+     *  bearer of the note") tak tersensor. */
+    private val LOG_AUTH_SCHEME_BARE_RE =
+        Regex("\\b(authorization|proxy[-_]authorization|auth|token)([ \\t]+)(bearer|basic|token)([ \\t]+)([^\\s,;\\]}\"'<>]+)", RegexOption.IGNORE_CASE)
+
+    /** Nilai sesudah skema autentikasi tampak seperti kredensial
+     *  (issue #2678): cukup panjang dan memuat digit/simbol token
+     *  atau campuran huruf besar-kecil; kata prosa huruf kecil
+     *  biasa ("expired", "credentials") bukan kredensial. Nilai
+     *  sangat panjang selalu dianggap kredensial (fail-closed). */
+    private fun isCredentialLikeForLog(value: String): Boolean {
+        if (value.length < 6) return false
+        if (value.length >= 16) return true
+        return value.any { it.isDigit() } ||
+            value.any { it in "-._~+/=" } ||
+            (value.any { it.isUpperCase() } && value.any { it.isLowerCase() })
+    }
 
     /** Pasangan JSON `"nama":"nilai"` / `'nama':123` di teks bebas
      *  (issue #2568); nama divonis [isSecretNameForLog]. Nilai
@@ -2092,6 +2145,15 @@ object ServerSecurity {
     fun isMediaZipRootRejected(relativePath: String): Boolean =
         normalizeMediaRelativePath(relativePath).isEmpty()
 
+    /** ZIP folder MediaStore tak didukung di bawah API 29
+     *  (issue #2681): seleksi folder memakai RELATIVE_PATH yang
+     *  baru ada di API 29, jadi zipMedia di API lama langsung
+     *  mengembalikan nol entri dan arsip kosongnya tersaji
+     *  sebagai unduhan sukses yang ikut ter-cache. Endpoint wajib
+     *  menolak jujur sebelum cap/pra-cek/kreasi. Murni agar bisa
+     *  diuji. */
+    fun isMediaZipUnsupportedSdk(sdkInt: Int): Boolean = sdkInt < 29
+
     /** Token stream parsial berumur pendek (id.expiry.signature HMAC-SHA256).
      *  HMAC (bukan SHA-256 polos) agar tak rentan length-extension. */
     fun createPartialToken(itemId: String, expiresAt: Long, secret: String): String {
@@ -2309,6 +2371,23 @@ object ServerSecurity {
 
     /** Lock PIN masih aktif: percobaan login ditolak. */
     fun isPinLocked(now: Long, lockUntil: Long): Boolean = now < lockUntil
+
+    /** Slot verifikasi PIN boleh direservasi (issue #2677): tidak
+     *  sedang terkunci DAN kegagalan tercatat + verifikasi yang
+     *  sedang berjalan belum mencapai ambang. Tanpa hitungan
+     *  berjalan, batch paralel dari satu IP semuanya melewati cek
+     *  kunci awal sebelum kegagalan kelima tercatat sehingga satu
+     *  siklus memberi tebakan sebanyak jumlah worker, bukan
+     *  [maxAttempts]. Murni agar bisa diuji; reservasi + pencatatan
+     *  hasil wajib di bawah lock attempt yang sama. */
+    fun canReserveLoginAttempt(
+        now: Long,
+        lockedUntil: Long,
+        failures: Int,
+        inFlight: Int,
+        maxAttempts: Int
+    ): Boolean =
+        !isPinLocked(now, lockedUntil) && failures + inFlight < maxAttempts
 
     /** Throttle probe /api/social_options (issue #1578): true bila probe
      *  terakhir dari IP ini masih di dalam jendela [rateMs] — request
