@@ -91,4 +91,23 @@ class UpdateFlowTest {
         )
         assertTrue(present.contains("dismissDialog(target)"))
     }
+
+    @Test
+    fun `bar progres dialog update dibuat dari overlay dialog`() {
+        // Issue #2761: ProgressBar dari konteks activity membaca
+        // colorAccent oranye induk; wajib dari ContextThemeWrapper
+        // overlay dialog agar tint biru primer.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )?.readText()
+        assertTrue("UpdateFlow.kt tidak ditemukan", src != null)
+        val show = src!!.substring(
+            src.indexOf("private fun showProgress"),
+            src.indexOf("private fun progressText")
+        )
+        assertTrue(show.contains("ContextThemeWrapper("))
+        assertTrue(show.contains("ProgressBar(\n            dialogContext"))
+        assertTrue(!show.contains("ProgressBar(\n            activity"))
+    }
 }

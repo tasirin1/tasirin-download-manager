@@ -44,9 +44,9 @@
          dan Add Download — sheet Add Download adalah Dialog polos,
          jadi ia memakai overlay ini lewat ContextThemeWrapper saat
          dibuat dan di-inflate, bukan lewat alertDialogTheme);
-         (3) ProgressBar indeterminate di dalam dialog (saat ini tak
-         ada ProgressBar di dialog mana pun; cakupan ini berlaku bila
-         suatu saat ditambahkan). Jangan mempersempit overlay ini
+         (3) ProgressBar di dalam dialog (bar progres dialog
+         update, yang view-nya dibuat dari overlay ini lewat
+         ContextThemeWrapper agar tint-nya biru primer). Jangan mempersempit overlay ini
          hanya demi tombol:
          widget dialog yang kembali oranye justru inkonsistensi.
          Di luar dialog, colorAccent induk (@color/accent oranye)

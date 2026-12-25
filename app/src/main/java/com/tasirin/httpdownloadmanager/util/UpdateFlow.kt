@@ -11,6 +11,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.view.ContextThemeWrapper
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -436,17 +437,27 @@ object UpdateFlow {
     private fun showProgress(target: Session, activity: AppCompatActivity) {
         val info = target.info
         val pad = (24 * activity.resources.displayMetrics.density).toInt()
+        // View kustom dialog dibuat dari overlay dialog, bukan
+        // konteks activity (issue #2761): tint ProgressBar
+        // membaca colorAccent konteks pembuatnya, jadi dari
+        // activity ia oranye fokus D-pad, bukan biru primer
+        // overlay seperti tombol dialognya. Pola sheet Add
+        // Download.
+        val dialogContext = ContextThemeWrapper(
+            activity, R.style.Theme_HttpDownloadManager_AlertDialog
+        )
         val bar = ProgressBar(
-            activity, null, android.R.attr.progressBarStyleHorizontal
+            dialogContext, null,
+            android.R.attr.progressBarStyleHorizontal
         ).apply {
             max = 100
             isIndeterminate = target.total <= 0L
             progress = UpdateDownload.percentOf(target.done, target.total)
         }
-        val label = TextView(activity).apply {
+        val label = TextView(dialogContext).apply {
             text = progressText(activity, target)
         }
-        val box = LinearLayout(activity).apply {
+        val box = LinearLayout(dialogContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
             addView(label)
