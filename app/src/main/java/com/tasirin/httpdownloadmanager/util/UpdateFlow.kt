@@ -58,6 +58,19 @@ object UpdateFlow {
 
     internal enum class PendingStartAction { START_BOUND, START_UNBOUND }
 
+    /** Progres dialog cukup diperbarui 4x/detik (issue
+     *  #2831): potongan 64 KB di jaringan cepat tiba ratusan
+     *  kali per detik dan tiap satunya dulu memposting
+     *  runnable + format teks ke main thread. Selesai penuh
+     *  selalu ditampilkan. Murni agar bisa di-unit-test. */
+    internal fun shouldRefreshProgressUi(
+        nowMs: Long,
+        lastMs: Long,
+        done: Long,
+        total: Long
+    ): Boolean =
+        (total > 0L && done >= total) || nowMs - lastMs >= 250L
+
     /** Antrean update selalu dimulai sesudah sesi lama selesai
      *  (issue #2821): terikat hanya bila ada activity STARTED
      *  saat itu; tanpa activity terlihat sesi tetap jalan tanpa
@@ -122,6 +135,7 @@ object UpdateFlow {
         val cancelled = AtomicBoolean(false)
         val connection = AtomicReference<HttpURLConnection?>(null)
         @Volatile var done: Long = 0L
+        @Volatile var lastProgressUiMs: Long = 0L
         @Volatile var total: Long = info.apkSize.coerceAtLeast(0L)
         var file: File? = null
         var reason: String = ""
@@ -655,6 +669,14 @@ object UpdateFlow {
     }
 
     private fun refreshProgress(target: Session) {
+        val nowMs = System.nanoTime() / 1_000_000L
+        if (!shouldRefreshProgressUi(
+                nowMs, target.lastProgressUiMs, target.done, target.total
+            )
+        ) {
+            return
+        }
+        target.lastProgressUiMs = nowMs
         val activity = target.dialogActivity?.get() ?: return
         activity.runOnUiThread {
             if (activity.isFinishing || activity.isDestroyed) {

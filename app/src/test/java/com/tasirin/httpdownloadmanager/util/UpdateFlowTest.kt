@@ -111,6 +111,16 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `progres dialog update di-throttle seperempat detik`() {
+        // Ekspektasi port Python 1:1 port-ui6.py (issue #2831).
+        assertTrue(UpdateFlow.shouldRefreshProgressUi(1000, 0, 10, 100))
+        assertTrue(!UpdateFlow.shouldRefreshProgressUi(1100, 1000, 20, 100))
+        assertTrue(UpdateFlow.shouldRefreshProgressUi(1250, 1000, 20, 100))
+        assertTrue(UpdateFlow.shouldRefreshProgressUi(1100, 1000, 100, 100))
+        assertTrue(!UpdateFlow.shouldRefreshProgressUi(1100, 1000, 0, 0))
+    }
+
+    @Test
     fun `apk cache dibuat terbaca installer android enam`() {
         val dir = Files.createTempDirectory("update-flow").toFile()
         try {
