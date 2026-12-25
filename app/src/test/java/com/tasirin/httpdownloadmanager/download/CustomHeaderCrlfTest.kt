@@ -4,7 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Validasi CRLF header kustom sebelum setRequestProperty (issue #1856). */
+/** Validasi header kustom sebelum setRequestProperty (issue #1856/#2673). */
 class CustomHeaderCrlfTest {
 
     @Test
@@ -23,6 +23,26 @@ class CustomHeaderCrlfTest {
     @Test
     fun `nilai ber-LF - ditolak`() {
         assertFalse(isSafeCustomHeader("X-A", "a\nAuthorization: Basic eA=="))
+    }
+
+    @Test
+    fun `nama bukan token RFC 9110 - ditolak bukan menggagalkan unduhan (issue 2673)`() {
+        assertFalse(isSafeCustomHeader("X Foo", "bar"))
+        assertFalse(isSafeCustomHeader("X:Foo", "bar"))
+        assertFalse(isSafeCustomHeader("X(Foo)", "bar"))
+        assertFalse(isSafeCustomHeader("", "bar"))
+        assertFalse(isSafeCustomHeader("X\u00E9", "bar"))
+        // Token sah berkarakter khusus tetap lolos.
+        assertTrue(isSafeCustomHeader("X_A.B~1", "bar"))
+    }
+
+    @Test
+    fun `nilai ber-kontrol selain tab - ditolak (issue 2673)`() {
+        assertFalse(isSafeCustomHeader("X-A", "a\u0000b"))
+        assertFalse(isSafeCustomHeader("X-A", "a\u001Fb"))
+        assertFalse(isSafeCustomHeader("X-A", "a\u007Fb"))
+        // Tab dan obs-text non-ASCII sah di field-value.
+        assertTrue(isSafeCustomHeader("X-A", "a\tb \u00E9"))
     }
 
     @Test

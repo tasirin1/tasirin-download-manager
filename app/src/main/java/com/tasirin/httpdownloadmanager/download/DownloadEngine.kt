@@ -6227,12 +6227,13 @@ class DownloadEngine(appContext: Context) {
                     // pengguna sebelumnya lolos tanpa syarat di sini,
                     // padahal #1964 hanya menutup sisi ekstraktor.
                     if (shouldSendCustomHeader(key, allowBasicAuth)) {
-                        // Validasi CRLF defensif (issue #1856): nama/nilai
-                        // header yang memuat CR/LF dibuang sebelum
-                        // setRequestProperty — jangan mengandalkan
-                        // platform untuk menolaknya. Bila platform
-                        // menolak, kita gagal lebih awal dengan jelas;
-                        // bila tidak menolak, injeksi header tertutup.
+                        // Validasi header defensif (issue #1856/#2673):
+                        // nama bukan token RFC 9110 atau nilai ber-
+                        // kontrol dibuang sebelum setRequestProperty —
+                        // jangan mengandalkan platform menolaknya
+                        // (lemparan platform menggagalkan seluruh
+                        // attempt dan di-retry dengan header sama);
+                        // bila platform tak menolak, injeksi tertutup.
                         if (isSafeCustomHeader(key, value)) {
                             // (issue #1957): baris Cookie memakai nilai
                             // gabungan manual+jar; bila nilai gabungan
@@ -6247,7 +6248,7 @@ class DownloadEngine(appContext: Context) {
                             if (key.equals("Cookie", ignoreCase = true)) cookieHeaderSet = true
                             conn.setRequestProperty(key, effectiveValue)
                         } else {
-                            App.logEvent("HEADER: custom header dropped, CR/LF in name/value")
+                            App.logEvent("HEADER: custom header dropped, invalid name/value")
                         }
                     } else if (key.isNotEmpty()) {
                         // (issue #2000): header kredensial di atas http
@@ -8167,12 +8168,19 @@ internal fun isStoredCookieOriginAcceptable(origin: String?, domain: String): Bo
     return SocialMediaExtractor.isDownloadCookieDomainAcceptable(host, domain)
 }
 
-/** Header kustom aman dipasang (issue #1856): nama dan nilai tidak
- *  boleh memuat CR atau LF — karakter itu bisa menyuntikkan header
- *  tambahan bila platform tidak menolaknya di setRequestProperty.
+/** Header kustom aman dipasang (issue #1856/#2673): nama wajib
+ *  token RFC 9110 tak-kosong (huruf/angka + !#$%&'*+-.^_`|~) —
+ *  nama ber-spasi/titik-dua/kontrol/non-ASCII membuat
+ *  setRequestProperty platform melempar dan menggagalkan seluruh
+ *  attempt yang lalu di-retry dengan header sama, alih-alih header
+ *  itu saja yang dibuang. Nilai boleh HTAB/SP/VCHAR/obs-text;
+ *  kontrol lain (termasuk CR/LF penyuntik header) dan DEL ditolak.
  *  Murni agar bisa di-unit-test. */
 internal fun isSafeCustomHeader(key: String, value: String): Boolean =
-    key.none { it == '\r' || it == '\n' } && value.none { it == '\r' || it == '\n' }
+    key.isNotEmpty() && key.all {
+        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' ||
+            it in "!#$%&'*+-.^_`|~"
+    } && value.none { (it < ' ' && it != '\t') || it == '\u007F' }
 
 /** Peringatan overrun ukuran untuk pengguna (issue #1629): bila byte yang
  *  diterima melebihi klaim Content-Length, kembalikan kalimat peringatan;
