@@ -20,4 +20,19 @@ class MainToolbarLogoTest {
         assertTrue(xml.contains("app:logoDescription=\"@null\""))
         assertTrue(!xml.contains("app:navigationIcon"))
     }
+
+    @Test
+    fun `hitungan summary dibandingkan per komponen bukan hash gabungan`() {
+        // Issue #2585: hash 31 gabungan bertabrakan antar kombinasi
+        // (32 active+0 paused == 31 active+31 paused) sehingga kartu
+        // summary menampilkan angka lama.
+        val found = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"
+        )
+        assertTrue("MainActivity.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        assertTrue(src.contains("active == lastShownActive && paused == lastShownPaused"))
+        assertTrue(src.contains("done == lastShownDone && failed == lastShownFailed"))
+        assertTrue(!src.contains("lastToolbarSig"))
+    }
 }
