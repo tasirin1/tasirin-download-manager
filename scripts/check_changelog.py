@@ -72,7 +72,11 @@ CODE_SUFFIXES = (".kts", ".gradle")
 # #2794): daftar nama persis di akar/app tak digeneralisasi ke
 # modul baru, jadi lib/gradle.properties dan kawan-kawannya lolos
 # tanpa entri. .gitmodules paling tajam: submodule adalah sumber
-# kode eksternal yang ikut build.
+# kode eksternal yang ikut build. Perbandingan tak peka huruf dan
+# ekosistem tetangga ikut (issue #2855): GNU make menerima
+# makefile/GNUmakefile, dockerfile huruf kecil sama berdampaknya,
+# dan berkas build Go/Rust/PHP/Ruby/Python/Meson/Bazel/CI lain
+# mengubah build/rilis yang sama bila modul non-Android masuk.
 CODE_BASENAMES = {
     "gradle.properties", "proguard-rules.pro",
     "consumer-rules.pro", "libs.versions.toml",
@@ -82,7 +86,14 @@ CODE_BASENAMES = {
     "yarn.lock", "pnpm-lock.yaml", "Dockerfile", "Makefile",
     "CMakeLists.txt", ".gitmodules", ".gitattributes",
     "docker-compose.yml", "docker-compose.yaml",
+    "GNUmakefile", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock",
+    "composer.json", "composer.lock", "Gemfile", "Gemfile.lock",
+    "requirements.txt", "pyproject.toml", "Pipfile",
+    "Pipfile.lock", "poetry.lock", "meson.build", "BUILD.bazel",
+    "MODULE.bazel", "WORKSPACE.bazel", ".gitlab-ci.yml",
+    "Jenkinsfile", "local.properties", "keystore.properties",
 }
+_CODE_BASENAMES_RENDAH = {nama.lower() for nama in CODE_BASENAMES}
 
 
 def _butuh_changelog(path: str) -> bool:
@@ -93,11 +104,12 @@ def _butuh_changelog(path: str) -> bool:
     # adalah kode, begitu pula buildSrc/ dan fastlane/ yang
     # mengubah build/rilis.
     nama = path.rsplit("/", 1)[-1]
+    rendah = nama.lower()
     return (path.startswith(CODE_PREFIXES) or path in CODE_EXACT
             or path.endswith(CODE_SUFFIXES)
-            or nama in CODE_BASENAMES
-            or nama.startswith("Dockerfile.")
-            or nama.endswith((".dockerfile", ".pro"))
+            or rendah in _CODE_BASENAMES_RENDAH
+            or rendah.startswith(("dockerfile.", "dockerfile-"))
+            or rendah.endswith((".dockerfile", ".pro"))
             or "/src/" in path or path.startswith("src/")
             or path.startswith(("buildSrc/", "fastlane/")))
 
@@ -795,6 +807,22 @@ def _self_test() -> int:
                       ("Dockerfile", True),
                       ("docker/Dockerfile.dev", True),
                       ("lib/google-services.json", True),
+                      # Varian huruf + ekosistem tetangga (#2855).
+                      ("makefile", True), ("GNUmakefile", True),
+                      ("dockerfile", True),
+                      ("dockerfile.dev", True),
+                      ("Dockerfile-dev", True),
+                      ("go.mod", True), ("go.sum", True),
+                      ("Cargo.toml", True), ("Cargo.lock", True),
+                      ("composer.json", True), ("Gemfile", True),
+                      ("requirements.txt", True),
+                      ("pyproject.toml", True),
+                      ("meson.build", True),
+                      ("BUILD.bazel", True),
+                      (".gitlab-ci.yml", True),
+                      ("Jenkinsfile", True),
+                      ("lib/local.properties", True),
+                      ("lib/keystore.properties", True),
                       ("lib/README.md", False),
                       ("LICENSE", False)):
         harap(f"cakupan {path}", _butuh_changelog(path), mau)
