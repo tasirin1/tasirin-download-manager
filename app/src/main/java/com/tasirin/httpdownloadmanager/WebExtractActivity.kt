@@ -129,8 +129,7 @@ class WebExtractActivity : AppCompatActivity() {
         allowedHostLower = allowedHost.lowercase(Locale.ROOT)
         val blockedLiteral = allowedHost.isNotEmpty() && isBlockedLiteralHost(allowedHost)
         if (watchUrl.isBlank() ||
-            !(watchUrl.startsWith("http://", ignoreCase = true) ||
-                watchUrl.startsWith("https://", ignoreCase = true)) ||
+            !isHttpOrHttpsUrl(watchUrl) ||
             allowedHost.isEmpty() ||
             blockedLiteral
         ) {
@@ -195,7 +194,7 @@ class WebExtractActivity : AppCompatActivity() {
                 // di host asing dihentikan sebelum DOM-nya sempat dibaca
                 // ekstraksi. URL non-http (about:blank dari pemblokiran
                 // ini sendiri) dilewati agar tak berputar.
-                if (url.startsWith("http", ignoreCase = true) && !isAllowedTarget(url)) {
+                if (isHttpOrHttpsUrl(url) && !isAllowedTarget(url)) {
                     view.stopLoading()
                     view.loadUrl("about:blank")
                     statusText.text = getString(R.string.web_extract_failed)
@@ -206,7 +205,7 @@ class WebExtractActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView, url: String) {
                 // Pasangan gerbang #1569: halaman asing/non-http yang
                 // tetap selesai dimuat tak boleh memulai loop ekstraksi.
-                if (!url.startsWith("http", ignoreCase = true) || !isAllowedTarget(url)) {
+                if (!isHttpOrHttpsUrl(url) || !isAllowedTarget(url)) {
                     return
                 }
                 // Batas halaman = batas akumulasi episode (issue
@@ -287,7 +286,7 @@ class WebExtractActivity : AppCompatActivity() {
      *  ditolak. Satu-satunya definisi — dipakai WebViewClient,
      *  startGrabLoop, dan penerimaan hasil grab. */
     private fun isAllowedHostUrl(url: String): Boolean {
-        if (!url.startsWith("http", ignoreCase = true)) return false
+        if (!isHttpOrHttpsUrl(url)) return false
         val host = runCatching { url.toUri() }.getOrNull()?.host.orEmpty()
         if (host.isEmpty() || allowedHost.isEmpty()) return false
         if (host.equals(allowedHost, ignoreCase = true)) return true
@@ -425,7 +424,7 @@ class WebExtractActivity : AppCompatActivity() {
             // hanya di engine hilir. LAN privat sengaja tetap lolos
             // (unduhan NAS); kredensial tontonan tetap dibatasi host
             // sama persis (#1651) di pemanggil.
-            if (src.startsWith("http") && SocialMediaExtractor.isExtractRedirectAllowed(src)) {
+            if (isHttpOrHttpsUrl(src) && SocialMediaExtractor.isExtractRedirectAllowed(src)) {
                 // Akumulasi yang diteruskan, bukan tangkapan tick ini
                 // saja (issue #1512): daftar episode bisa terlihat di
                 // tick awal lalu hilang dari DOM saat player termuat —
@@ -489,7 +488,7 @@ class WebExtractActivity : AppCompatActivity() {
         val current = if (::webView.isInitialized) {
             runCatching { webView.url }.getOrNull().orEmpty()
         } else ""
-        current.takeIf { it.startsWith("http") }?.let { cm.getCookie(it) }?.takeIf { it.isNotEmpty() }
+        current.takeIf { isHttpOrHttpsUrl(it) }?.let { cm.getCookie(it) }?.takeIf { it.isNotEmpty() }
             ?: cm.getCookie(watchUrl)
     }.getOrNull().orEmpty().let { capGrabCookies(it) }
 
@@ -531,6 +530,13 @@ class WebExtractActivity : AppCompatActivity() {
     }
 
 }
+
+/** Skema http/https persis (issue #2891): awalan "http" saja
+ *  meloloskan skema asing sehost seperti httpx:// lewat
+ *  gerbang host. Murni agar bisa di-unit-test. */
+internal fun isHttpOrHttpsUrl(url: String): Boolean =
+    url.startsWith("http://", ignoreCase = true) ||
+        url.startsWith("https://", ignoreCase = true)
 
 /** URL hasil grab berplafon (issue #2312): yang melewati plafon
  *  dibuang utuh, bukan dipangkas jadi URL rusak. Murni. */
