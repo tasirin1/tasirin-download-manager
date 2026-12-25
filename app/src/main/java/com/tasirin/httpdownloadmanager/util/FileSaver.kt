@@ -1679,8 +1679,11 @@ class FileSaver(context: Context) {
                     val cursor = resolver.query(
                         MediaStore.Files.getContentUri("external"),
                         arrayOf(MediaStore.Files.FileColumns._ID),
-                        MediaStore.Files.FileColumns.DATA +
-                            if (fatVolume) "=? COLLATE NOCASE" else "=?",
+                        if (fatVolume) {
+                            "_data=? COLLATE NOCASE"
+                        } else {
+                            "_data=?"
+                        },
                         arrayOf(candidate.absolutePath),
                         null
                     ) ?: throw IOException(
