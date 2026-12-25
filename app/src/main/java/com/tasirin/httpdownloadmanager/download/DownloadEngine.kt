@@ -10421,7 +10421,8 @@ internal fun throttleDelayMs(
     }
 }
 
-private class SpeedThrottle(
+// Internal (bukan private) agar bisa di-unit-test langsung.
+internal class SpeedThrottle(
     limitKbps: Int,
     shared: GlobalRateLimiter?
 ) {
@@ -10440,6 +10441,17 @@ private class SpeedThrottle(
         // bisa melihat limit baru 0 bersama shared lama null lalu
         // membagi dengan nol.
         synchronized(lock) {
+            // Limit baru berlaku MULAI SEKARANG, bukan retroaktif
+            // (issue #2856): basis penagihan (startTime/startBytes
+            // per-item, lastSeen global) di-rebase ke posisi saat
+            // perubahan pada panggilan delayFor berikutnya, jadi byte
+            // yang sah terunduh sebelum limit dipasang/diturunkan
+            // tidak ditagih sebagai utang. Pasangan yang sama persis
+            // (refresh berulang) tidak me-rebase — utang sah yang
+            // sedang berjalan tidak dimaafkan.
+            if (kbps != limitKbps || newShared !== shared) {
+                rebasePending = true
+            }
             limitKbps = kbps
             shared = newShared
         }
@@ -10449,29 +10461,34 @@ private class SpeedThrottle(
     private var startTime = monotonicNow()
     private var startBytes = 0L
     private var lastSeen = 0L
+    private var rebasePending = false
 
-    fun reset(start: Long) {
+    fun reset(start: Long) = reset(start, monotonicNow())
+
+    internal fun reset(start: Long, nowMs: Long) {
         synchronized(lock) {
-            startTime = monotonicNow()
+            startTime = nowMs
             startBytes = start
             lastSeen = start
+            rebasePending = false
         }
     }
 
-    suspend fun sleepIfNeeded(totalDownloaded: () -> Long) {
-        // Utang ditagih penuh tetapi tidur per irisan + vonis ulang
-        // (issue #2499): cap sekali-tidur lama membiarkan segmen
-        // paralel membaca chunk berikutnya sesudah 2 detik berapa
-        // pun utangnya, jadi laju menetap di atas limit minimum.
-        // Irisan menjaga perubahan limit tetap responsif; delay
-        // tetap bisa dibatalkan pause/cancel.
-        while (true) {
-        if (limitKbps <= 0) return
-        // Total dihitung SEBELUM lock: pemindaian daftar item di dalam lock
-        // menahan segmen lain dan memperlebar window kontensi tiap chunk.
-        // Early-return di atas menjaga download tanpa batas tetap tanpa biaya scan.
-        val total = totalDownloaded()
-        val delayMs = synchronized(lock) {
+    /** Vonis tidur untuk [total] saat [nowMs]; memutasi basis
+     *  penagihan. Dipisah dari sleepIfNeeded agar teruji tanpa
+     *  coroutine. Internal agar bisa di-unit-test. */
+    internal fun delayFor(total: Long, nowMs: Long): Long =
+        synchronized(lock) {
+            if (limitKbps <= 0) return@synchronized 0L
+            if (rebasePending) {
+                // Basis baru = posisi persis saat limit berubah
+                // (issue #2856); panggilan ini sendiri tanpa utang.
+                startTime = nowMs
+                startBytes = total
+                lastSeen = total
+                rebasePending = false
+                return@synchronized 0L
+            }
             // Total yang MUNDUR tak boleh menggerakkan lastSeen mundur
             // (issue #1296): total gabungan beberapa aliran (segmen
             // paralel) bisa terlihat mundur antar-panggilan, dan lastSeen
@@ -10490,17 +10507,28 @@ private class SpeedThrottle(
                 // sisa utang global (issue #2499), bukan lolos.
                 g.waitFor(delta)
             } else {
-                // Limit dibaca ulang di dalam kunci (issue #2451): cek
+                // Limit dibaca di dalam kunci (issue #2451): cek
                 // limitKbps <= 0 di luar kunci bisa basi bila pengguna
-                // mematikan batas tepat di antaranya — throttleDelayMs
-                // memvonis limit nonpositif sebagai tanpa tidur, bukan
-                // membagi dengan nol di loop unduhan.
-                throttleDelayMs(
-                    total, startBytes, monotonicNow() - startTime,
-                    limitKbps
-                )
+                // mematikan batas tepat di antaranya — vonis di atas
+                // memulangkan 0, bukan membagi dengan nol.
+                throttleDelayMs(total, startBytes, nowMs - startTime, limitKbps)
             }
         }
+
+    suspend fun sleepIfNeeded(totalDownloaded: () -> Long) {
+        // Utang ditagih penuh tetapi tidur per irisan + vonis ulang
+        // (issue #2499): cap sekali-tidur lama membiarkan segmen
+        // paralel membaca chunk berikutnya sesudah 2 detik berapa
+        // pun utangnya, jadi laju menetap di atas limit minimum.
+        // Irisan menjaga perubahan limit tetap responsif; delay
+        // tetap bisa dibatalkan pause/cancel.
+        while (true) {
+        if (limitKbps <= 0) return
+        // Total dihitung SEBELUM lock: pemindaian daftar item di dalam lock
+        // menahan segmen lain dan memperlebar window kontensi tiap chunk.
+        // Early-return di atas menjaga download tanpa batas tetap tanpa biaya scan.
+        val total = totalDownloaded()
+        val delayMs = delayFor(total, monotonicNow())
         if (delayMs <= 0) return
         delay(minOf(delayMs, THROTTLE_SLEEP_SLICE_MS))
         }
@@ -10681,15 +10709,26 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
 /** Pembatas kecepatan bersama antar item: sliding window 10 dtk.
  *  Window di-reset saat idle > 10 dtk, jadi pause/resume tidak menghentikan
  *  throttle (akumulasi sejak dibuat membuat throttle mati setelah jeda lama). */
-private class GlobalRateLimiter(@Volatile private var limitKbps: Int) {
+// Internal (bukan private) agar bisa di-unit-test langsung.
+internal class GlobalRateLimiter(@Volatile private var limitKbps: Int) {
     private val lock = Any()
     private var windowStart = monotonicNow()
     private var windowBytes = 0L
 
-    /** Ganti batas tanpa mereset window: download yang sedang jalan langsung
-     *  ikut nilai baru (window lama tetap valid sebagai riwayat throughput). */
+    /** Ganti batas: download yang sedang jalan langsung ikut nilai
+     *  baru mulai sekarang. Window di-rebase saat nilai benar-benar
+     *  berubah (issue #2856): byte jendela yang terunduh sah pada
+     *  limit lama tidak ditagih ulang pada limit baru yang lebih
+     *  rendah. Nilai sama (refresh berulang) tidak me-rebase. */
     fun setLimit(kbps: Int) {
-        limitKbps = kbps.coerceAtLeast(1)
+        val coerced = kbps.coerceAtLeast(1)
+        synchronized(lock) {
+            if (coerced != limitKbps) {
+                limitKbps = coerced
+                windowStart = monotonicNow()
+                windowBytes = 0L
+            }
+        }
     }
 
     fun waitFor(bytes: Long): Long {

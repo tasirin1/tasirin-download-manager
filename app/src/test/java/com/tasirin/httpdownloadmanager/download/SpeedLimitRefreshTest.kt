@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.download
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpeedLimitRefreshTest {
@@ -40,5 +41,51 @@ class SpeedLimitRefreshTest {
         assertEquals(4000L, throttleDelayMs(512L * 1024, 0, 0, limitKbps = 128))
         assertEquals(2000L, throttleDelayMs(512L * 1024, 0, 2000, limitKbps = 128))
         assertEquals(0L, throttleDelayMs(512L * 1024, 0, 4000, limitKbps = 128))
+    }
+
+    @Test
+    fun `limit dipasang di tengah jalan - byte lama tak ditagih retroaktif (issue 2856)`() {
+        // 100 MB terunduh tanpa limit, lalu limit per-item 100 KB/s
+        // dipasang: panggilan pertama sesudahnya tanpa utang, byte
+        // sesudahnya ditagih normal dari basis baru.
+        val throttle = SpeedThrottle(0, null)
+        assertEquals(0L, throttle.delayFor(100_000_000L, 10_000L))
+        throttle.updateLimit(100, null)
+        assertEquals(0L, throttle.delayFor(100_000_000L, 10_000L))
+        assertEquals(1000L, throttle.delayFor(100_000_000L + 200L * 1024, 11_000L))
+    }
+
+    @Test
+    fun `update limit sama tak memaafkan utang - yang berubah me-rebase (issue 2856)`() {
+        val throttle = SpeedThrottle(100, null)
+        throttle.reset(0L, 0L)
+        assertEquals(1000L, throttle.delayFor(200L * 1024, 1000L))
+        throttle.updateLimit(100, null)
+        assertEquals(1000L, throttle.delayFor(200L * 1024, 1000L))
+        throttle.updateLimit(50, null)
+        assertEquals(0L, throttle.delayFor(200L * 1024, 1000L))
+    }
+
+    @Test
+    fun `limit global dinyalakan di tengah jalan - delta hanya byte baru (issue 2856)`() {
+        val limiter = GlobalRateLimiter(100)
+        val throttle = SpeedThrottle(0, null)
+        assertEquals(0L, throttle.delayFor(100_000_000L, 5000L))
+        throttle.updateLimit(100, limiter)
+        // Seluruh 100 MB lama tidak masuk limiter global.
+        assertEquals(0L, throttle.delayFor(100_000_000L, 5000L))
+        assertEquals(0L, limiter.waitFor(0L))
+    }
+
+    @Test
+    fun `setLimit global menurunkan batas - window lama tak ditagih ulang (issue 2856)`() {
+        val limiter = GlobalRateLimiter(100_000)
+        assertEquals(0L, limiter.waitFor(10_000_000L))
+        limiter.setLimit(100)
+        assertEquals(0L, limiter.waitFor(0L))
+        // Byte baru tetap ditagih pada batas baru: 200 KiB pada
+        // 100 KiB/dtk = tunggu sekitar 2 detik.
+        val delay = limiter.waitFor(200L * 1024)
+        assertTrue(delay in 1500L..2000L)
     }
 }
