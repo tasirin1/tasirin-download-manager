@@ -65,10 +65,17 @@ object StorageDiagnostics {
         }.getOrElse { it.javaClass.simpleName }
 
     private fun folderReport(context: Context, label: String, path: String): String {
-        // Segmen mentah tak boleh dipakai membangun path probe
-        // (issue #2541): ".." / alias diselesaikan leksikal dulu
-        // agar probe mendarat di folder tujuan sebenarnya.
-        val normalized = VolumePaths.canonicalGrantPath(path)
+        // Folder ber-".." sesudah symlink wajib diselesaikan OS
+        // (issue #2881): penyelesaian leksikal menunjuk saudara
+        // leksikal, bukan folder tujuan sebenarnya, dan probe
+        // menulis di folder yang salah. Tanpa ".." bentuk
+        // leksikal/alias lama dipertahankan (issue #2541).
+        val normalized = diagnosticFolderPath(
+            path,
+            runCatching {
+                File(path.trim()).canonicalFile.absolutePath
+            }.getOrNull()
+        )
         val dir = File(normalized)
         val lines = mutableListOf(
             "$label: ${redactDiagnosticPath(normalized)} (exists=${dir.exists()}, dir=${dir.isDirectory}, " +
@@ -78,6 +85,7 @@ object StorageDiagnostics {
         )
         val segments = normalized.trim('/').split('/').filter { it.isNotEmpty() }
         if (segments.size >= 2 && segments[0] == "storage" &&
+            ".." !in segments &&
             VolumePaths.isSecondaryVolumePath(normalized)
         ) {
             val mediaRw = File("/mnt/media_rw/" + segments.drop(1).joinToString("/"))
@@ -321,6 +329,21 @@ object StorageDiagnostics {
             "extraFolders=${StoragePrefs.getExtraFolders(context).size}"
     }
 }
+
+/** Path folder yang diprobe diagnostik (issue #2881, murni):
+ *  segmen ".." hanya boleh diselesaikan OS lewat kanonikal --
+ *  penyelesaian leksikal sesudah komponen symlink menunjuk
+ *  folder yang salah. Kanonikal gagal = path apa adanya, yang
+ *  tetap diselesaikan OS saat probe membuka berkasnya. */
+internal fun diagnosticFolderPath(
+    path: String,
+    canonical: String?
+): String =
+    if (path.split('/').any { it == ".." }) {
+        canonical ?: path.trim()
+    } else {
+        VolumePaths.canonicalGrantPath(path)
+    }
 
 /** Samarkan identitas volume (issue #2433): awalan pendek saja
  *  agar volume yang sama tetap bisa dicocokkan antar-baris laporan

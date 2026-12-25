@@ -595,6 +595,18 @@ class VolumePathsTest {
         assertEquals(emptyList<String>(), dir.listFiles()!!.map { it.name })
         // Issue #2820: kueri MediaStore diagnostik ber-LIMIT.
         assertEquals("_id ASC LIMIT 20001", diagnosticMediaSortOrder(20_000))
+        // Issue #2881 (port2881.py): ".." sesudah symlink dinilai
+        // dari kanonikal OS, bukan penyelesaian leksikal.
+        assertEquals(
+            "/storage/Y/Download",
+            diagnosticFolderPath(
+                "/storage/X/link/../Download", "/storage/Y/Download"
+            )
+        )
+        assertEquals(
+            "/storage/X/link/../Download",
+            diagnosticFolderPath("/storage/X/link/../Download", null)
+        )
     }
 
     @Test
