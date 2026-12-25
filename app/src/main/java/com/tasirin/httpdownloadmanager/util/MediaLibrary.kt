@@ -22,6 +22,10 @@ import kotlin.concurrent.withLock
 object MediaLibrary {
 
     private const val SCAN_TTL_MS = 30_000L
+    /** Batas tunggu penunggu scan galeri (issue #2897): scan
+     *  pemilik giliran yang macet di IPC provider tak boleh
+     *  mengunci semua permintaan galeri berikutnya selamanya. */
+    internal const val SCAN_WAIT_TIMEOUT_MS = 60_000L
     // TTL fallback panjang (dulu 600_000L) DIHAPUS — issue #1648: ia
     // dibenarkan dengan "perubahan MediaStore membatalkan cache via
     // ContentObserver", tetapi isi hasil fallback BUKAN dari MediaStore —
@@ -740,6 +744,12 @@ object MediaLibrary {
      *  fallback yang terawasi. */
     internal fun scanTtlMs(usedFallback: Boolean, hadError: Boolean): Long = SCAN_TTL_MS
 
+    /** Sisa waktu tunggu scan (issue #2897); <= 0 berarti
+     *  deadline lewat dan penunggu wajib berhenti menunggu.
+     *  Murni. */
+    internal fun scanWaitRemainingMs(deadlineMs: Long, nowMs: Long): Long =
+        deadlineMs - nowMs
+
     /** MediaStore bisa menyimpan baris lama setelah file dihapus/dipindah
      *  langsung oleh filesystem. Galeri hanya percaya URI bila file fisiknya
      *  tetap ada atau item memang hanya memiliki content URI. */
@@ -1090,6 +1100,7 @@ object MediaLibrary {
         // menunggu karena kuncinya hanya dipegang sesaat (issue #1051).
         var genAtStart = -1L
         var ownScan = false
+        var waitDeadlineMs = -1L
         scanLock.withLock {
             while (true) {
                 // Jam monotonik: TTL cache tidak goyah bila jam dinding berubah.
@@ -1114,8 +1125,29 @@ object MediaLibrary {
                     genAtStart = scanCacheGeneration
                     break
                 }
+                // Tunggu berdeadline (issue #2897): lewat batas,
+                // sajikan cache basi/kosong ber-error seperti jalur
+                // interupsi, bukan menggantung selamanya di belakang
+                // scan yang macet.
+                if (waitDeadlineMs < 0L) {
+                    waitDeadlineMs = now + SCAN_WAIT_TIMEOUT_MS
+                }
+                val remainingMs = scanWaitRemainingMs(waitDeadlineMs, now)
+                if (remainingMs <= 0L) {
+                    val stale = scanCache
+                    return if (stale != null && scanCacheFolderKey == selectedFolders) {
+                        MediaScanResult(
+                            stale.items.take(limit), stale.total,
+                            stale.usedFallback, hadError = true
+                        )
+                    } else {
+                        MediaScanResult(emptyList(), 0, hadError = true)
+                    }
+                }
                 try {
-                    scanDone.await()
+                    scanDone.await(
+                        remainingMs, java.util.concurrent.TimeUnit.MILLISECONDS
+                    )
                 } catch (_: InterruptedException) {
                     // Terinterupsi saat menunggu giliran (issue
                     // #2440): JANGAN menjalankan scan berat kedua
