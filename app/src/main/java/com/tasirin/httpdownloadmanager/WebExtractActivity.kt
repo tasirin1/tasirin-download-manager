@@ -51,7 +51,10 @@ class WebExtractActivity : AppCompatActivity() {
         // bisa membebani parse/intent.
         private const val MAX_GRAB_URL_CHARS = 8192
         private const val MAX_GRAB_TITLE_CHARS = 512
-        private const val MAX_EPISODES_JSON_CHARS = 400_000
+        // 262144 char = +-512 KB parcel UTF-16; plafon lama
+        // 400 ribu char saja sudah +-800 KB sebelum cookie
+        // dan extra lain, nyaris batas binder (issue #2689).
+        private const val MAX_EPISODES_JSON_CHARS = 262_144
     }
 
     private lateinit var webView: WebView
@@ -485,7 +488,7 @@ class WebExtractActivity : AppCompatActivity() {
         } else ""
         current.takeIf { it.startsWith("http") }?.let { cm.getCookie(it) }?.takeIf { it.isNotEmpty() }
             ?: cm.getCookie(watchUrl)
-    }.getOrNull().orEmpty()
+    }.getOrNull().orEmpty().let { capGrabCookies(it) }
 
     /** Batasi daftar episode titipan JS agar intent hasil tetap
      *  ringan (issue #2312): jumlah, panjang URL/judul per entri,
@@ -501,7 +504,10 @@ class WebExtractActivity : AppCompatActivity() {
             val url = ep.optString("url")
             if (url.isEmpty() || url.length > MAX_GRAB_URL_CHARS) continue
             val title = capGrabTitle(ep.optString("title"))
-            val entryChars = url.length + title.length + 24
+            // Panjang serialisasi, bukan mentah: escape JSON
+            // bisa menggandakan lebih (issue #2689).
+            val entryChars = jsonEscapedLength(url) +
+                jsonEscapedLength(title) + 24
             if (total + entryChars > MAX_EPISODES_JSON_CHARS) break
             total += entryChars
             out.put(JSONObject().put("url", url).put("title", title))
@@ -530,3 +536,28 @@ internal fun capGrabUrl(url: String): String =
 
 /** Judul hasil grab berplafon (issue #2312). Murni. */
 internal fun capGrabTitle(title: String): String = title.take(512)
+
+/** Panjang string sesudah escape JSON org.json (issue #2689):
+ *  kutip/backslash/kontrol bernama jadi 2 char, kontrol lain
+ *  jadi \\uXXXX 6 char. Murni. */
+internal fun jsonEscapedLength(s: String): Int {
+    var total = 0
+    for (c in s) {
+        total += when {
+            c == '"' || c == '\\' || c == '\b' || c == '\u000C' ||
+                c == '\n' || c == '\r' || c == '\t' -> 2
+            c < ' ' -> 6
+            else -> 1
+        }
+    }
+    return total
+}
+
+/** Cookie hasil grab berplafon 16 ribu char (issue #2689):
+ *  dipotong di batas pasangan terakhir agar tak ada pasangan
+ *  terbelah; tanpa batas sama sekali = dibuang utuh. Murni. */
+internal fun capGrabCookies(cookies: String): String {
+    if (cookies.length <= 16_384) return cookies
+    val cut = cookies.lastIndexOf("; ", 16_382)
+    return if (cut > 0) cookies.substring(0, cut) else ""
+}
