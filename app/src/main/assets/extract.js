@@ -9,12 +9,18 @@ try{for(var fi=0;fi<window.frames.length;fi++){
 try{var fd=window.frames[fi].document;if(fd)docs.push(fd);}catch(fe){}}}catch(ie){}
 function abs(u){try{if(u.indexOf('//')===0)return location.protocol+u;
 return new URL(u,location.href).href;}catch(e){return u;}}
-var mp4=[],hasVideo=false;
+var mp4=[],seenMp4={},hasVideo=false;
+// Plafon kandidat (issue #2609): hasil akhir hanya src pertama,
+// jadi 200 kandidat jauh di atas kebutuhan; tanpa plafon halaman
+// berisi puluhan ribu tautan .mp4 membangun larik raksasa dan
+// dedup indexOf per entri bersifat kuadratik di WebView.
+var MAX_CANDIDATES=200;
 window.__hhBlob=false;
 function collect(u){u=(u||'').trim();if(!u||u.length>8192)return;
 // Penanda blob dicek PERTAMA dari nilai mentah (issue #1520): blob:
 // bukan http, dan abs() atasnya tidak boleh mengubah penanda ini.
 if(u.indexOf('blob:')===0){window.__hhBlob=true;return;}
+if(mp4.length>=MAX_CANDIDATES)return;
 // Absolutkan DULU baru nilai gerbang skema (issue #1520): nilai
 // atribut mentah (data-src/data-video/og:video/...) bisa relatif
 // atau berskema kapital ("HTTPS://...") -- keduanya gugur diam-diam
@@ -24,34 +30,35 @@ u=abs(u);
 // #2353: skema persis http:// atau https:// (httpsevil:// gugur).
 if(!/^https?:\/\//i.test(u))return;
 if(/\.m3u8/i.test(u))return;
-if(mp4.indexOf(u)<0)mp4.push(u);}
+if(!seenMp4[u]){seenMp4[u]=1;mp4.push(u);}}
 docs.forEach(function(doc){try{
 var vs=doc.getElementsByTagName('video');
-for(var i=0;i<vs.length;i++){hasVideo=true;
+for(var i=0;i<vs.length&&mp4.length<MAX_CANDIDATES;i++){hasVideo=true;
 var v=vs[i];
 if(v.currentSrc&&v.currentSrc.indexOf('blob:')!==0)collect(v.currentSrc);
 else if(v.currentSrc)window.__hhBlob=true;
 collect(v.src);collect(v.getAttribute('data-src'));
 collect(v.getAttribute('data-video'));}
 var ss=doc.getElementsByTagName('source');
-for(var j=0;j<ss.length;j++){collect(ss[j].src);
+for(var j=0;j<ss.length&&mp4.length<MAX_CANDIDATES;j++){collect(ss[j].src);
 collect(ss[j].getAttribute('data-src'));}
 var m=doc.querySelector('meta[property="og:video"]');
 if(m)collect(m.content);
 var t=doc.querySelector('meta[name="twitter:player:stream"],meta[property="twitter:player:stream"]');
 if(t)collect(t.content);
 var ls=doc.getElementsByTagName('link');
-for(var k=0;k<ls.length;k++){var hr=ls[k].getAttribute('href')||'';
+for(var k=0;k<ls.length&&mp4.length<MAX_CANDIDATES;k++){var hr=ls[k].getAttribute('href')||'';
 // Samakan dengan jalur lain (issue #1472): regex tak peka huruf
 // (".MP4" tak terlewat) dan href diabsolutkan lebih dulu — atribut
 // href mentah bisa relatif sehingga collect() yang menuntut awalan
 // http selalu menggugurkannya, tidak seperti jalur episode/bucket2.
 if(/\.mp4/i.test(hr))collect(abs(hr));}
 }catch(e){}});
-var mp42=[];
-function bucket2(u){u=abs((u||'').trim());if(u.length>8192||!/^https?:\/\//i.test(u))return;
+var mp42=[],seenMp42={};
+function bucket2(u){if(mp42.length>=MAX_CANDIDATES)return;
+u=abs((u||'').trim());if(u.length>8192||!/^https?:\/\//i.test(u))return;
 if(/\.m3u8/i.test(u))return;
-if(mp42.indexOf(u)<0)mp42.push(u);}
+if(!seenMp42[u]){seenMp42[u]=1;mp42.push(u);}}
 // Serialisasi innerHTML penuh (s.d. 1 MB) + replace global + 2 regex
 // global adalah bagian termahal skrip ini (issue #1440): hasilnya
 // di-cache di window dan hanya dihitung ulang bila DOM berubah sejak
@@ -76,11 +83,16 @@ if(scanCache.dirty){
 scanCache.dirty=false;
 var h='';
 try{h=document.documentElement.innerHTML.slice(0,1000000).replace(/\\\//g,'/');}catch(e){}
-var fm=h.match(/(?:file|src|source)\s*:\s*["'](https?:[^"']+?\.(?:mp4)[^"']*)["']/gi)||[];
-for(var f=0;f<fm.length;f++){var fu=fm[f].replace(/^[^"']*["']/, '').replace(/["'].*$/, '');
-bucket2(fu);}
-var a=h.match(/https?:\/\/[^\s"'<>]+\.mp4[^\s"'<>]*/gi)||[];
-for(var p=0;p<a.length;p++)bucket2(a[p]);
+// Rentang regex dibatasi + exec berhenti di plafon kandidat
+// (issue #2609): pola tak terbatas kuadratik pada innerHTML
+// berisi banyak file:"https:// tanpa .mp4/kutip penutup, dan
+// match() global membangun semua kecocokan sebelum plafon mana pun.
+var fmRe=/(?:file|src|source)\s{0,64}:\s{0,64}["'](https?:[^"']{1,2048}?\.(?:mp4)[^"']{0,2048})["']/gi;
+var fm;
+while(mp42.length<MAX_CANDIDATES&&(fm=fmRe.exec(h))!==null){bucket2(fm[1]);}
+var aRe=/https?:\/\/[^\s"'<>]{1,512}?\.mp4[^\s"'<>]{0,2048}/gi;
+var am;
+while(mp42.length<MAX_CANDIDATES&&(am=aRe.exec(h))!==null){bucket2(am[0]);}
 scanCache.urls=mp42.slice(0);
 }else{
 mp42=scanCache.urls.slice(0);
@@ -90,7 +102,7 @@ var src=mp4.length>0?mp4[0]:'';
 var eps=[],seenEps={};
 docs.forEach(function(doc){try{
 var links=doc.getElementsByTagName('a');
-for(var n=0;n<links.length&&eps.length<50;n++){
+for(var n=0;n<links.length&&n<10000&&eps.length<50;n++){
 var a=links[n];var href=a.getAttribute('href')||'';if(!href)continue;
 var u=abs(href.trim());if(u.length>8192||!/^https?:\/\//i.test(u))continue;
 var host='';try{host=new URL(u).hostname;}catch(e){continue;}
