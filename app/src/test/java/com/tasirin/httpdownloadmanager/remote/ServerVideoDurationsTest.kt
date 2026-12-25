@@ -205,4 +205,30 @@ class ServerVideoDurationsTest {
             1, body.split("staging.renameTo(file)").size - 1
         )
     }
+
+    @Test
+    fun `state cache durasi milik proses bukan instance`() {
+        // Issue #2808: save instance lama tak boleh menghidupkan
+        // invalidasi instance baru — generasi/cache/seq/throttle/
+        // antrean simpan wajib satu untuk semua instance, jadi
+        // deklarasinya hidup di companion (sebelum berkas instance),
+        // bukan di badan kelas.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/ServerVideoDurations.kt"
+        )!!.readText()
+        val fileDecl = src.indexOf("private val file = File(")
+        assertTrue(fileDecl > 0)
+        for (decl in listOf(
+            "private val lock = Any()",
+            "private var generation = 0L",
+            "private var cache: JSONObject? = null",
+            "private var nextSeq = 0L",
+            "private val probeFailAt = HashMap<String, Long>()",
+            "@Volatile private var saveQueued = false"
+        )) {
+            val at = src.indexOf(decl)
+            assertTrue("$decl harus ada sekali di companion", at in 0 until fileDecl)
+            assertEquals(1, src.split(decl).size - 1)
+        }
+    }
 }

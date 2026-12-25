@@ -102,7 +102,7 @@ class ServerVideoDurations(
         }
 
         /** Tulis durasi dengan nomor urut eviksi baru (issue #1388):
-         *  penulis memasok [seq] dari penghitung monoton instance,
+         *  penulis memasok [seq] dari penghitung monoton bersama,
          *  sehingga entri yang baru di-probe ulang membawa seq
          *  terbesar dan selamat dari prune berikutnya — tanpa
          *  bergantung urutan sisip JSONObject sama sekali.
@@ -155,6 +155,22 @@ class ServerVideoDurations(
             }
         private val FILE_LOCK = Any()
 
+        // State cache milik PROSES, bukan instance (issue #2808):
+        // restart/ganti port membuat instance baru sementara tugas
+        // async instance lama masih bisa berjalan. State per-instance
+        // membuat save() lama menghidupkan berkas yang baru
+        // diinvalidasi instance baru (generasinya sendiri tak
+        // berubah), menimpa durasi baru, dan menyajikan cache memori
+        // lama. Dengan state bersama, invalidate instance mana pun
+        // menaikkan generasi yang sama yang dinilai save() instance
+        // mana pun, dan semua instance membaca cache yang sama.
+        private val lock = Any()
+        private var generation = 0L
+        private var cache: JSONObject? = null
+        private var nextSeq = 0L
+        private val probeFailAt = HashMap<String, Long>()
+        @Volatile private var saveQueued = false
+
         /** Kunci cache durasi untuk satu entri galeri: token + cap ubah
          *  sumber (issue #417). Token saja diturunkan murni dari path,
          *  jadi berkas yang DIGANTI di luar aplikasi pada path yang sama
@@ -171,25 +187,17 @@ class ServerVideoDurations(
     }
 
     private val file = File(context.filesDir, "video_durations.json")
-    private val lock = Any()
 
-    /** Nomor generasi cache: naik setiap invalidate(). Probe berjalan
-     *  LAMBAT di luar kunci (retriever), jadi hasil probe hanya boleh
-     *  ditulis bila generasi belum berubah sejak probe dimulai —
-     *  kalau tidak, durasi berkas lama hidup lagi untuk path yang
-     *  sudah berganti isi dan menggagalkan invalidasi (#326). */
-    private var generation = 0L
-
+    /** Nomor generasi cache bersama (issue #2808): naik setiap
+     *  invalidate() instance mana pun. Probe berjalan LAMBAT di
+     *  luar kunci (retriever), jadi hasil probe hanya boleh ditulis
+     *  bila generasi belum berubah sejak probe dimulai — kalau
+     *  tidak, durasi berkas lama hidup lagi untuk path yang sudah
+     *  berganti isi dan menggagalkan invalidasi (#326). Cache
+     *  bersama dimuat malas dari disk (null = belum dimuat) dan
+     *  penghitung nomor urut eviksinya (issue #1388/#1420)
+     *  dilanjutkan dari cacheLocked() sesudah muat. */
     fun currentGeneration(): Long = synchronized(lock) { generation }
-
-    /** Cache durasi per token; null = belum dimuat dari disk (dimuat malas). */
-    private var cache: JSONObject? = null
-
-    /** Penghitung nomor urut eviksi instance (issue #1388): naik pada
-     *  setiap tulis cacheDurationIfCurrent dan setiap baca kena-hit
-     *  of() (issue #1420); sesudah muat dilanjutkan dari cacheLocked()
-     *  supaya melampaui seq semua entri yang ada. */
-    private var nextSeq = 0L
 
     private fun cacheLocked(): JSONObject {
         cache?.let { return it }
@@ -227,9 +235,6 @@ class ServerVideoDurations(
         cache = loaded
         return loaded
     }
-
-    /** Timestamp kegagalan probe per token — probe ulang hanya setelah TTL. */
-    private val probeFailAt = HashMap<String, Long>()
 
     /** Baca durasi token: tanpa prune per-baca (of dipanggil per item galeri,
      *  prune di sini berarti cek batas N kali per request). Prune hanya saat
@@ -315,8 +320,6 @@ class ServerVideoDurations(
         }
     }
 
-    @Volatile private var saveQueued = false
-
     /** Jadwalkan save() di thread khusus (issue #817): pemanggilnya
      *  thread request galeri — tulis disk sinkron di sana menahan
      *  respons dan lock cache sesudah anggaran probe dibayar. Antrean
@@ -343,7 +346,7 @@ class ServerVideoDurations(
     /** Tulis cache ke disk (sedikit & jarang; tidak wajib thread-safe ekstra).
      *  Cache kosong menghapus file: tanpa ini video_durations.json basi
      *  tetap dibaca ulang setelah invalidate() walau tak ada durasi baru.
-     *  Potret string diambil di bawah kunci instance (serialisasi tak
+     *  Potret string diambil di bawah kunci bersama (serialisasi tak
      *  ditimpa mutasi cache di tengah), tulisnya di bawah FILE_LOCK
      *  statis (issue #826: staging dipakai lintas instance). */
     fun save() {
