@@ -138,17 +138,42 @@ class SocialMediaExtractorTest {
     }
 
     @Test
-    fun `url fetch mempertahankan port dan userinfo (issue 2561)`() {
+    fun `url fetch mempertahankan port membuang userinfo (issue 2600)`() {
         assertEquals(
             "https://www.facebook.com:8443/watch?v=1",
             SocialMediaExtractor.socialFetchUrl(
                 "https://www.facebook.com:8443/watch?v=1"
             )
         )
+        // Userinfo adalah kredensial: dibuang sebelum URL diteruskan
+        // ke API pihak ketiga (tikwm/Cobalt) (issue #2600).
         assertEquals(
-            "https://user:pass@www.facebook.com/watch",
+            "https://www.facebook.com/watch",
             SocialMediaExtractor.socialFetchUrl(
                 "https://user:pass@www.facebook.com/watch"
+            )
+        )
+        assertEquals(
+            "https://www.tiktok.com/@x/video/1",
+            SocialMediaExtractor.socialFetchUrl(
+                "https://user:pass@www.tiktok.com/@x/video/1"
+            )
+        )
+        assertEquals(
+            "https://www.facebook.com/watch",
+            SocialMediaExtractor.socialFetchUrl("//user@www.facebook.com/watch")
+        )
+        // @ di path/query bukan userinfo.
+        assertEquals(
+            "https://www.facebook.com/@user/watch?next=a@b",
+            SocialMediaExtractor.socialFetchUrl(
+                "https://www.facebook.com/@user/watch?next=a@b"
+            )
+        )
+        assertEquals(
+            "https://evil.example/watch",
+            SocialMediaExtractor.socialFetchUrl(
+                "https://youtube.com@evil.example/watch"
             )
         )
         // Skema tetap dilengkapi untuk tempelan tanpa skema.
@@ -887,6 +912,13 @@ class SocialMediaExtractorTest {
         assertTrue(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com/x", "https://b.com/x"))
         assertFalse(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com/x", "https://a.com/x"))
         assertFalse(SocialMediaExtractor.redirectDropsExtractCredentials("http://a.com/x", "http://a.com/x"))
+        // Pindah port efektif satu host juga membuang kredensial (#2600);
+        // port standar eksplisit setara tanpa port.
+        assertTrue(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com/x", "https://a.com:8443/x"))
+        assertFalse(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com:443/x", "https://a.com/x"))
+        assertTrue(SocialMediaExtractor.hasNonstandardPort("https://a.com:8443/x"))
+        assertFalse(SocialMediaExtractor.hasNonstandardPort("https://a.com:443/x"))
+        assertFalse(SocialMediaExtractor.hasNonstandardPort("https://a.com/x"))
     }
 
     @Test
@@ -923,6 +955,23 @@ class SocialMediaExtractorTest {
             mapOf("Cookie" to "s=1")
         )
         assertEquals("s=1", broken["Cookie"])
+        // Port non-standar: kredensial tak ikut walau https (#2600).
+        val oddPort = SocialMediaExtractor.initialExtractHeaders(
+            "https://www.facebook.com:8443/watch?v=1",
+            mapOf("Cookie" to "s=1", "User-Agent" to "UA")
+        )
+        assertFalse(oddPort.containsKey("Cookie"))
+        assertEquals("UA", oddPort["User-Agent"])
+        val userOdd = SocialMediaExtractor.userHeadersForFetch(
+            "https://www.facebook.com:8443/watch",
+            mapOf("Cookie" to "s=1", "User-Agent" to "UA")
+        )
+        assertFalse(userOdd.containsKey("Cookie"))
+        val userStd = SocialMediaExtractor.userHeadersForFetch(
+            "https://www.facebook.com/watch",
+            mapOf("Cookie" to "s=1")
+        )
+        assertEquals("s=1", userStd["Cookie"])
     }
 
     @Test

@@ -1418,10 +1418,13 @@ object SocialMediaExtractor {
      *  "youtube.com@evil.example" tetap host evil (bukan YouTube).
      *  Path/query tak disentuh. Murni. */
     /** URL yang benar-benar di-fetch ekstraktor (issue #2561):
-     *  hanya skema yang dilengkapi; port non-standar, userinfo, dan
-     *  titik akhir host tempelan pengguna dipertahankan apa adanya.
-     *  Kanonisasi pembuang port/userinfo hanya untuk penilaian
-     *  regex host (canonicalSocialUrl), bukan target fetch. Murni. */
+     *  skema dilengkapi; port non-standar dan titik akhir host
+     *  tempelan pengguna dipertahankan apa adanya. Userinfo DIBUANG
+     *  (issue #2600): ia kredensial, dan URL fetch diteruskan utuh
+     *  ke API pihak ketiga (tikwm untuk TikTok, Cobalt untuk
+     *  Facebook) sehingga user:pass tempelan bocor ke log mereka.
+     *  Kanonisasi pembuang port hanya untuk penilaian regex host
+     *  (canonicalSocialUrl), bukan target fetch. Murni. */
     internal fun socialFetchUrl(url: String): String {
         var u = url.trim()
         if (u.startsWith("//")) {
@@ -1430,8 +1433,41 @@ object SocialMediaExtractor {
             val first = u.split('/', '?', '#').firstOrNull().orEmpty()
             if (first.contains('.')) u = "https://$u"
         }
+        val schemeEnd = u.indexOf("://")
+        if (schemeEnd >= 0) {
+            val authStart = schemeEnd + 3
+            var authEnd = u.length
+            for (i in authStart until u.length) {
+                if (u[i] == '/' || u[i] == '?' || u[i] == '#') {
+                    authEnd = i
+                    break
+                }
+            }
+            val authority = u.substring(authStart, authEnd)
+            val at = authority.lastIndexOf('@')
+            if (at >= 0) {
+                u = u.substring(0, authStart) + authority.substring(at + 1) +
+                    u.substring(authEnd)
+            }
+        }
         return u
     }
+
+    /** URL memakai port eksplisit non-standar (issue #2600)? Layanan
+     *  di port itu belum tentu operator host yang sama, jadi header
+     *  kredensial user tak boleh ikut ke sana. Murni. */
+    internal fun hasNonstandardPort(urlStr: String): Boolean = runCatching {
+        val u = URL(urlStr)
+        u.port > 0 && u.port != u.defaultPort
+    }.getOrDefault(false)
+
+    /** Header user untuk fetch [fetchUrl] (issue #2600): kredensial
+     *  dibuang bila target berport non-standar. Murni. */
+    internal fun userHeadersForFetch(
+        fetchUrl: String,
+        headers: Map<String, String>
+    ): Map<String, String> =
+        if (hasNonstandardPort(fetchUrl)) stripExtractCredentials(headers) else headers
 
     internal fun canonicalSocialUrl(url: String): String {
         val u = socialFetchUrl(url)
@@ -1515,11 +1551,12 @@ object SocialMediaExtractor {
             // tak pernah mereproduksi hasil pertama. TikTok/Twitter hanya
             // memakai API pihak ketiga sehingga tak menerima header user
             // (cookie tak boleh bocor ke host lain).
-            val user = parseUserHeaders(headers)
-            // Dispatch dinilai dari bentuk kanonis, fetch memakai
-            // URL tempelan apa adanya (issue #2561).
+            // Dispatch dinilai dari bentuk kanonis; fetch memakai
+            // port/titik akhir tempelan, userinfo dibuang, dan
+            // kredensial user tak ikut ke port non-standar (#2600).
             val lower = canonicalSocialUrl(url).lowercase(Locale.ROOT)
             val fetchUrl = socialFetchUrl(url)
+            val user = userHeadersForFetch(fetchUrl, parseUserHeaders(headers))
             when {
                 TT_HOST_RE.containsMatchIn(lower) -> extractTikTok(fetchUrl)
                 IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractInstagram(fetchUrl, user)
@@ -1546,10 +1583,11 @@ object SocialMediaExtractor {
         // dialog probe terlalu lama bila semua mirror lambat/gagal.
         withTimeoutOrNull(EXTRACT_TOTAL_TIMEOUT_MS) {
             try {
-                val user = parseUserHeaders(headers)
-                // Dispatch kanonis, fetch apa adanya (issue #2561).
+                // Dispatch kanonis; userinfo dibuang dari fetch dan
+                // kredensial user tak ikut ke port non-standar (#2600).
                 val lower = canonicalSocialUrl(url).lowercase(Locale.ROOT)
                 val fetchUrl = socialFetchUrl(url)
+                val user = userHeadersForFetch(fetchUrl, parseUserHeaders(headers))
                 // Cap bersama di pintu keluar (issue #2470): semua
                 // situs terplafon sekaligus, termasuk jalur yang
                 // parsernya belum bercap sendiri.
@@ -4507,23 +4545,32 @@ object SocialMediaExtractor {
         } catch (_: Exception) { false }
     }
 
-    /** Kredensial ekstraktor wajib dibuang saat redirect pindah host ATAU
-     *  menurunkan skema https -> http (issue #1924). Murni agar bisa
-     *  di-unit-test. */
+    /** Kredensial ekstraktor wajib dibuang saat redirect pindah host,
+     *  menurunkan skema https -> http (issue #1924), atau pindah port
+     *  efektif (issue #2600: layanan port lain belum tentu operator
+     *  yang sama). Murni agar bisa di-unit-test. */
     internal fun redirectDropsExtractCredentials(from: String, to: String): Boolean {
-        return !isExtractSameHost(from, to) || isExtractSchemeDowngrade(from, to)
+        if (!isExtractSameHost(from, to) || isExtractSchemeDowngrade(from, to)) return true
+        return runCatching {
+            val a = URL(from)
+            val b = URL(to)
+            val pa = if (a.port > 0) a.port else a.defaultPort
+            val pb = if (b.port > 0) b.port else b.defaultPort
+            pa != pb
+        }.getOrDefault(true)
     }
 
     /** Header hop PERTAMA tak boleh membawa kredensial bila URL awal
      *  berskema http (issue #1964): #1924 hanya menutup redirect
      *  https -> http, tetapi URL awal yang ditempel user sudah http
      *  membuat Cookie/Authorization user terkirim plaintext pada GET
-     *  pertama — pengamat jaringan bisa menyadap sesi itu. URL https
-     *  (atau yang tak terbaca skemanya) memakai header apa adanya.
-     *  Murni agar bisa di-unit-test. */
+     *  pertama — pengamat jaringan bisa menyadap sesi itu. Port
+     *  non-standar juga membuang kredensial (issue #2600). URL https
+     *  berport standar (atau yang tak terbaca skemanya) memakai
+     *  header apa adanya. Murni agar bisa di-unit-test. */
     internal fun initialExtractHeaders(urlStr: String, headers: Map<String, String>): Map<String, String> {
         val scheme = runCatching { URL(urlStr).protocol }.getOrNull().orEmpty()
-        return if (scheme.equals("http", ignoreCase = true)) {
+        return if (scheme.equals("http", ignoreCase = true) || hasNonstandardPort(urlStr)) {
             stripExtractCredentials(headers)
         } else {
             headers
