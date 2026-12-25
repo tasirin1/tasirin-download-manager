@@ -25,6 +25,9 @@ import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 
 object SocialMediaExtractor {
@@ -2973,40 +2976,97 @@ object SocialMediaExtractor {
     /** Timeout connect/read satu probe dari sisa anggaran
      *  (issue #2774, murni): masing-masing separuh sisa,
      *  diplafon 6 dtk seperti sebelumnya, sehingga jumlahnya
-     *  tak melewati sisa. Ekspektasi dibuktikan port Python
-     *  1:1 (audit-dm-20261225-5/port-2774.py). */
+     *  tak melewati sisa. Sisa di bawah 2 ms mengembalikan
+     *  sentinel 0 to 0 = jangan probe sama sekali (issue
+     *  #2834): dulu sisa 1 ms menjadi 1+1 ms melewati sisa,
+     *  dan 0 pada HttpURLConnection berarti tak terbatas
+     *  sehingga tak boleh dipasang sebagai timeout. Ekspektasi
+     *  dibuktikan port Python 1:1. */
     internal fun probeTimeoutsMs(remainingMs: Long): Pair<Int, Int> {
+        if (remainingMs < 2L) return 0 to 0
         val each = (remainingMs / 2).coerceIn(1L, 6000L).toInt()
         return each to each
     }
 
+    // Pool probe 403 (issue #2834): probe berjalan di benang
+    // sendiri agar deadline TOTAL sisa anggaran bisa ditegakkan
+    // pemanggil — readTimeout HttpURLConnection hanya batas
+    // inaktivitas per-read (server drip-header meneteskan byte
+    // di bawahnya tanpa batas), dan resolusi DNS di openTlsConn
+    // terjadi sebelum timeout apa pun dipasang. Plafon 4 benang
+    // daemon: probe yang macet di DNS tak menumpuk tanpa batas,
+    // submit berlebih ditolak dan kandidat dipertahankan.
+    private val probeExecutor: ExecutorService by lazy {
+        ThreadPoolExecutor(
+            0,
+            4,
+            60L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+            ThreadFactory { r ->
+                Thread(r, "probe-403").apply { isDaemon = true }
+            }
+        )
+    }
+
     private fun isUrlForbidden(url: String, cookies: String, remainingMs: Long): Boolean {
-        return runCatching {
-            val startNanos = System.nanoTime()
-            val conn = openTlsConn(url)
-            try {
-                // Resolve DNS di openTlsConn ikut menagih sisa
-                // anggaran (issue #2774).
-                val leftMs = remainingMs -
-                    (System.nanoTime() - startNanos) / 1_000_000L
-                if (leftMs <= 0L) return@runCatching false
-                val (connectMs, readMs) = probeTimeoutsMs(leftMs)
-                conn.requestMethod = "HEAD"
-                conn.connectTimeout = connectMs
-                conn.readTimeout = readMs
-                // Jangan ikuti redirect otomatis: Cookie hanya untuk host asal,
-                // redirect manual di sini tidak diteruskan agar tak bocor lintas origin.
-                conn.instanceFollowRedirects = false
-                conn.setRequestProperty("User-Agent",
-                    YT_UA)
-                conn.setRequestProperty("Referer", "https://www.youtube.com/")
-                val probeCookies = probeCookiesForUrl(url, cookies)
-                if (probeCookies.isNotEmpty()) {
-                    conn.setRequestProperty("Cookie", probeCookies)
-                }
-                conn.responseCode == 403
-            } finally { conn.disconnect() }
-        }.getOrDefault(false)
+        if (remainingMs < 2L) return false
+        val connRef = AtomicReference<HttpURLConnection?>()
+        val expired = AtomicBoolean(false)
+        val future = try {
+            probeExecutor.submit(Callable {
+                runCatching {
+                    val startNanos = System.nanoTime()
+                    val conn = openTlsConn(url)
+                    connRef.set(conn)
+                    try {
+                        // Resolve DNS di openTlsConn ikut menagih sisa
+                        // anggaran (issue #2774); deadline totalnya
+                        // ditegakkan Future.get pemanggil (#2834).
+                        val leftMs = remainingMs -
+                            (System.nanoTime() - startNanos) / 1_000_000L
+                        val (connectMs, readMs) = probeTimeoutsMs(leftMs)
+                        if (connectMs <= 0 || expired.get()) {
+                            return@runCatching false
+                        }
+                        conn.requestMethod = "HEAD"
+                        conn.connectTimeout = connectMs
+                        conn.readTimeout = readMs
+                        // Jangan ikuti redirect otomatis: Cookie hanya untuk host asal,
+                        // redirect manual di sini tidak diteruskan agar tak bocor lintas origin.
+                        conn.instanceFollowRedirects = false
+                        conn.setRequestProperty("User-Agent",
+                            YT_UA)
+                        conn.setRequestProperty("Referer", "https://www.youtube.com/")
+                        val probeCookies = probeCookiesForUrl(url, cookies)
+                        if (probeCookies.isNotEmpty()) {
+                            conn.setRequestProperty("Cookie", probeCookies)
+                        }
+                        if (expired.get()) return@runCatching false
+                        conn.responseCode == 403
+                    } finally { conn.disconnect() }
+                }.getOrDefault(false)
+            })
+        } catch (_: Exception) {
+            // Pool penuh = probe dilewati, kandidat dipertahankan.
+            return false
+        }
+        return try {
+            future.get(remainingMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            // Deadline total tercapai (drip-header/DNS lambat):
+            // putuskan koneksi agar benang probe bebas, kandidat
+            // dipertahankan apa adanya seperti probe gagal lain.
+            expired.set(true)
+            connRef.get()?.disconnect()
+            future.cancel(true)
+            false
+        } catch (_: Exception) {
+            expired.set(true)
+            connRef.get()?.disconnect()
+            future.cancel(true)
+            false
+        }
     }
 
     /** Kendali berhenti balapan fallback (issue #1448): Future.cancel(true)

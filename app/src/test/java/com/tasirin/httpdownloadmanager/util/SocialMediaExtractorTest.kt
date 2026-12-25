@@ -553,7 +553,12 @@ class SocialMediaExtractorTest {
         // Timeout probe dari sisa anggaran (issue #2774).
         assertEquals(1000 to 1000, SocialMediaExtractor.probeTimeoutsMs(2000L))
         assertEquals(6000 to 6000, SocialMediaExtractor.probeTimeoutsMs(15_000L))
-        assertEquals(1 to 1, SocialMediaExtractor.probeTimeoutsMs(1L))
+        // Issue #2834: sisa <2 ms = sentinel jangan probe, jumlah
+        // timeout tak pernah melewati sisa anggaran.
+        assertEquals(0 to 0, SocialMediaExtractor.probeTimeoutsMs(1L))
+        assertEquals(0 to 0, SocialMediaExtractor.probeTimeoutsMs(0L))
+        assertEquals(1 to 1, SocialMediaExtractor.probeTimeoutsMs(2L))
+        assertEquals(1 to 1, SocialMediaExtractor.probeTimeoutsMs(3L))
     }
 
     @Test
