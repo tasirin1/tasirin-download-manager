@@ -4458,6 +4458,29 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun deleteGateUriShape_hanyaSatuItem() {
+        // Issue #2811, ekspektasi port-storage-maraton6.py: koleksi
+        // MediaStore tanpa id dan pohon SAF polos ditolak bentuknya.
+        val esp = "com.android.externalstorage.documents"
+        assertFalse(ServerSecurity.isSingleItemContentUriShape(
+            "media", listOf("external", "downloads")))
+        assertTrue(ServerSecurity.isSingleItemContentUriShape(
+            "media", listOf("external", "downloads", "123")))
+        assertFalse(ServerSecurity.isSingleItemContentUriShape(
+            "media", listOf("external", "file", "0")))
+        assertFalse(ServerSecurity.isSingleItemContentUriShape(
+            esp, listOf("tree", "primary:Download")))
+        assertTrue(ServerSecurity.isSingleItemContentUriShape(
+            esp, listOf("document", "primary:Download/film.mp4")))
+        assertTrue(ServerSecurity.isSingleItemContentUriShape(
+            esp, listOf("tree", "primary:Download", "document",
+                "primary:Download/film.mp4")))
+        assertFalse(ServerSecurity.isSingleItemContentUriShape(
+            "com.other.app.provider", listOf("document", "x")))
+        assertFalse(ServerSecurity.isSingleItemContentUriShape("media", emptyList()))
+    }
+
+    @Test
     fun deleteGateMediaStoreOwner_hanyaPaketSendiri() {
         // Issue #1912: baris MediaStore hanya milik aplikasi bila
         // OWNER_PACKAGE_NAME sama dengan paket aplikasi.

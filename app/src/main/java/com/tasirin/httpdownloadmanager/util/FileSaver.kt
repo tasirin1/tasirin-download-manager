@@ -3509,6 +3509,22 @@ class FileSaver(context: Context) {
      *  SAF dibuktikan hibah tulis persisten atas pohon yang
      *  menaunginya. Otoritas lain ditolak. Fail-closed. */
     private fun isOwnedContentUri(uri: Uri, knownDirs: Set<String>): Boolean {
+        // Bentuk URI wajib satu item (issue #2811): URI koleksi
+        // MediaStore / pohon SAF tanaman tak boleh mencapai
+        // delete/update ber-seleksi-null massal; query/fragment
+        // asing juga ditolak fail-closed.
+        if (uri.query != null || uri.fragment != null ||
+            !ServerSecurity.isSingleItemContentUriShape(
+                uri.authority, uri.pathSegments
+            )
+        ) return false
+        // Dokumen SAF yang ternyata FOLDER (termasuk akar pohon
+        // hibahnya sendiri) bukan satu berkas item: hapusnya bisa
+        // rekursif. Mime direktori dari provider menolaknya;
+        // dokumen berkas sah bermime berkas/unknown.
+        if (ServerSecurity.isSafDocumentsDeleteAuthority(uri.authority) &&
+            isSafDirectoryDocument(uri)
+        ) return false
         // (issue #1912): routing otoritas lewat predikat murni agar
         // tabelnya bisa diuji JVM; cabang bukti di bawah tak berubah.
         return when {
@@ -3526,6 +3542,21 @@ class FileSaver(context: Context) {
             ServerSecurity.isSafDocumentsDeleteAuthority(uri.authority) -> isUnderPersistedTree(uri)
             else -> false
         }
+    }
+
+    /** True bila dokumen SAF terbukti direktori (issue #2811):
+     *  mime provider persis tipe direktori DocumentsContract.
+     *  Kueri gagal/tak ada baris bukan bukti folder -- vonis
+     *  kepemilikan cabang lain yang menentukan. */
+    private fun isSafDirectoryDocument(uri: Uri): Boolean {
+        val mime = runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(DocumentsContract.Document.COLUMN_MIME_TYPE),
+                null, null, null
+            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull()
+        return mime == DocumentsContract.Document.MIME_TYPE_DIR
     }
 
     private fun isOwnedMediaStoreUri(uri: Uri, knownDirs: Set<String>): Boolean {
@@ -3561,6 +3592,9 @@ class FileSaver(context: Context) {
         val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
             ?: return false
         val docPath = VolumePaths.treeDocumentIdToPath(docId) ?: return false
+        // Folder ESP yang terbaca sebagai direktori bukan berkas
+        // item (issue #2811), walau mime provider tak terbaca.
+        if (File(docPath).isDirectory) return false
         return isEspDocPathOwned(docPath, knownDirs, canonicalWriteRoots())
     }
 
