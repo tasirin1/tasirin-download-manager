@@ -418,7 +418,12 @@ object SocialMediaExtractor {
      *  quality/mime/fileName ikut diplafon (issue #2641),
      *  URL/cookies sejak issue #2701. */
     internal fun capExtractResults(results: List<Result>): List<Result> =
-        results.take(MAX_EXTRACT_RESULTS).mapNotNull { capExtractResult(it) }
+        // Saring dulu baru potong (issue #2775): memotong 50
+        // sebelum menyaring membuang hasil sah ke-51 bila 50
+        // pertama gugur plafon URL. Sequence malas berhenti
+        // sesudah 50 hasil sah terkumpul.
+        results.asSequence().mapNotNull { capExtractResult(it) }
+            .take(MAX_EXTRACT_RESULTS).toList()
 
     /** Plafon konstruksi kandidat tercapai (issue #2546): loop parser
      *  berhenti SEBELUM membangun Result + cookie per entri, bukan

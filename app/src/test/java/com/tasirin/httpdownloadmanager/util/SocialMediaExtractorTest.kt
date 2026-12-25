@@ -244,6 +244,17 @@ class SocialMediaExtractorTest {
         assertEquals("", cappedUrls.audioUrl)
         assertEquals("https://cdn.example.com/x.mp4", cappedUrls.videoUrl)
         assertEquals("", cappedUrls.cookies)
+        // Saring sebelum potong (issue #2775): 50 hasil raksasa
+        // tak membuang hasil sah ke-51.
+        val fiftyFirst = SocialMediaExtractor.capExtractResults(
+            List(50) {
+                SocialMediaExtractor.Result("x".repeat(9000), "v.mp4", "Judul")
+            } + SocialMediaExtractor.Result(
+                "https://cdn.example.com/v.mp4", "v.mp4", "Judul"
+            )
+        )
+        assertEquals(1, fiftyFirst.size)
+        assertEquals("https://cdn.example.com/v.mp4", fiftyFirst[0].directUrl)
         assertEquals(64, bloated.quality.length)
         assertEquals(128, bloated.mimeType.length)
         assertEquals("a".repeat(236) + ".mp4", bloated.fileName)
