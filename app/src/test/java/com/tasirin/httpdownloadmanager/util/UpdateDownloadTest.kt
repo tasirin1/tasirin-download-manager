@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.util
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,15 +55,35 @@ class UpdateDownloadTest {
     }
 
     @Test
-    fun `ukuran unduhan wajib persis apkSize`() {
+    fun `ukuran unduhan wajib persis dan tak diketahui gagal`() {
+        // Ekspektasi port Python 1:1 port-2633.py (14 kasus OK).
+        assertEquals(
+            100L, UpdateDownload.effectiveExpectedSize(100, 100)
+        )
+        assertEquals(
+            100L, UpdateDownload.effectiveExpectedSize(100, 90)
+        )
+        assertEquals(90L, UpdateDownload.effectiveExpectedSize(0, 90))
+        assertEquals(90L, UpdateDownload.effectiveExpectedSize(-1, 90))
+        assertEquals(0L, UpdateDownload.effectiveExpectedSize(0, 0))
+        assertEquals(0L, UpdateDownload.effectiveExpectedSize(0, -1))
         assertTrue(UpdateDownload.isDownloadSizeOk(100, 100))
         assertFalse(UpdateDownload.isDownloadSizeOk(99, 100))
         assertFalse(UpdateDownload.isDownloadSizeOk(101, 100))
-        assertTrue(UpdateDownload.isDownloadSizeOk(100, 0))
+        // Ukuran tak diketahui tak lagi meloloskan apa pun.
+        assertFalse(UpdateDownload.isDownloadSizeOk(100, 0))
         assertFalse(UpdateDownload.isDownloadSizeOk(0, 0))
+        assertFalse(UpdateDownload.isDownloadSizeOk(0, 100))
+        assertTrue(
+            UpdateDownload.isDownloadSizeOk(
+                UpdateDownload.MAX_APK_BYTES,
+                UpdateDownload.MAX_APK_BYTES
+            )
+        )
         assertFalse(
             UpdateDownload.isDownloadSizeOk(
-                UpdateDownload.MAX_APK_BYTES + 1, 0
+                UpdateDownload.MAX_APK_BYTES + 1,
+                UpdateDownload.MAX_APK_BYTES + 1
             )
         )
     }
@@ -82,6 +103,42 @@ class UpdateDownloadTest {
             UpdateDownload.certDigestsMatch(
                 setOf("aa", "bb"), setOf("bb", "aa")
             )
+        )
+    }
+
+    @Test
+    fun `gerbang single-flight menolak unduhan kedua`() {
+        // Ekspektasi port Python 1:1 port-2628.py (9 kasus OK).
+        val gate = UpdateDownload.SingleFlightGate()
+        assertFalse(gate.isBusy)
+        assertTrue(gate.tryAcquire())
+        assertTrue(gate.isBusy)
+        assertFalse(gate.tryAcquire())
+        assertFalse(gate.tryAcquire())
+        gate.release()
+        assertFalse(gate.isBusy)
+        assertTrue(gate.tryAcquire())
+        gate.release()
+        gate.release()
+        assertTrue(gate.tryAcquire())
+        gate.release()
+    }
+
+    @Test
+    fun `batal selama verifikasi menang atas vonis apa pun`() {
+        // Ekspektasi port Python 1:1 port-2632.py (4 kasus OK).
+        assertNull(UpdateDownload.verdictAfterVerify(false, null))
+        assertEquals(
+            UpdateDownload.Result.Failed("signature mismatch"),
+            UpdateDownload.verdictAfterVerify(false, "signature mismatch")
+        )
+        assertEquals(
+            UpdateDownload.Result.Cancelled,
+            UpdateDownload.verdictAfterVerify(true, null)
+        )
+        assertEquals(
+            UpdateDownload.Result.Cancelled,
+            UpdateDownload.verdictAfterVerify(true, "signature mismatch")
         )
     }
 

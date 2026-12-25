@@ -610,6 +610,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
 
     override fun onResume() {
         super.onResume()
+        // Sesi unduh update yang tertunda (rotasi/Home/kembali
+        // dari installer) ditempel ulang ke layar ini (issue
+        // #2630); tanpa sesi ini no-op.
+        com.tasirin.httpdownloadmanager.util.UpdateFlow
+            .attachPending(this)
         // Setelah kembali dari halaman izin sistem: auto-aktifkan "Full access to
         // main storage" bila izin "All files access" baru saja diberikan.
         if (Permissions.syncFullAccessAfterGrant(this)) {
@@ -1780,6 +1785,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                     return@launch
                 }
                 Updater.CheckOutcome.Latest -> {
+                    // Sudah terbaru (termasuk sesudah instalasi
+                    // sukses): sisa APK update di cache dibuang
+                    // (issue #2631).
+                    com.tasirin.httpdownloadmanager.util.UpdateFlow
+                        .clearCachedUpdate(this@MainActivity)
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle(R.string.update_check)
                         .setMessage(getString(R.string.update_latest))

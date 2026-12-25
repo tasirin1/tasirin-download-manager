@@ -412,6 +412,13 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Sesi unduh update yang tertunda (rotasi/Home/kembali
+        // dari installer) ditempel ulang ke layar ini (issue
+        // #2630); tanpa sesi ini no-op.
+        com.tasirin.httpdownloadmanager.util.UpdateFlow
+            .attachPending(this) { status ->
+                binding.updateStatus.text = status
+            }
         if (Permissions.syncFullAccessAfterGrant(this)) {
             runCatching { App.httpServer.invalidateFsRootsCache() }
         } else {
@@ -1622,6 +1629,16 @@ class SettingsActivity : AppCompatActivity() {
         runCatching {
             File(cacheDir, "thumbs").listFiles()?.forEach { deleteIf(it) }
         }
+        // APK update terverifikasi ikut dibersihkan + dihitung
+        // (issue #2631), kecuali sesi update masih tertunda —
+        // berkasnya masih akan ditawarkan/dipakai.
+        if (!com.tasirin.httpdownloadmanager.util.UpdateFlow
+                .hasPendingUpdate()
+        ) {
+            runCatching {
+                File(cacheDir, "updates").listFiles()?.forEach { deleteIf(it) }
+            }
+        }
         return files to bytes
     }
 
@@ -2458,7 +2475,20 @@ class SettingsActivity : AppCompatActivity() {
                 // tersimpan; bendera itu hanya untuk kolom port.
                 if (value == "CUSTOM") {
                     customUAInput.visibility = View.VISIBLE
-                    if (!isInitial) customUAInput.requestFocus()
+                    if (!isInitial) {
+                        // Memilih Custom lagi sesudah preset wajib
+                        // menerapkan teks yang tampil (issue
+                        // #2634): tanpa bendera kotor, gerbang
+                        // flush #2583 membuat UI menunjukkan
+                        // Custom + teks lama sedangkan UA aktif
+                        // tetap preset. Flush sinkron sejajar
+                        // preset yang langsung tersimpan; penjaga
+                        // nilai-sama di runnable menahan tulis
+                        // bila teks memang sudah aktif.
+                        customUaEdited = true
+                        flushCustomUa?.invoke()
+                        customUAInput.requestFocus()
+                    }
                 } else {
                     customUAInput.visibility = View.GONE
                     // #2242: preset dipilih — ketikan kustom lama
@@ -3751,6 +3781,11 @@ class SettingsActivity : AppCompatActivity() {
                         return@launch
                     }
                     Updater.CheckOutcome.Latest -> {
+                        // Sudah terbaru (termasuk sesudah instalasi
+                        // sukses): sisa APK update di cache dibuang
+                        // (issue #2631).
+                        com.tasirin.httpdownloadmanager.util.UpdateFlow
+                            .clearCachedUpdate(this@SettingsActivity)
                         binding.updateStatus.text = getString(R.string.update_latest)
                         // Sudah terbaru: jangan unduh ulang APK yang sama (buang kuota).
                         return@launch

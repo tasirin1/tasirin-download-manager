@@ -6,8 +6,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import com.tasirin.httpdownloadmanager.download.openPinnedConnection
 import java.io.File
+import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -43,8 +45,25 @@ object UpdateDownload {
     sealed class Result {
         data class Ok(val file: File) : Result()
         object Cancelled : Result()
+        object Busy : Result()
         data class Failed(val reason: String) : Result()
     }
+
+    /** Gerbang single-flight unduhan update (issue #2628):
+     *  hanya satu unduhan boleh menyapu/menulis folder updates
+     *  pada satu waktu. Murni agar bisa di-unit-test. */
+    internal class SingleFlightGate {
+        private val busy = AtomicBoolean(false)
+        fun tryAcquire(): Boolean = busy.compareAndSet(false, true)
+        fun release() { busy.set(false) }
+        val isBusy: Boolean get() = busy.get()
+    }
+
+    private val gate = SingleFlightGate()
+
+    /** True bila unduhan update sedang berjalan (termasuk
+     *  winding-down sesudah Cancel/rotasi). */
+    internal fun isDownloading(): Boolean = gate.isBusy
 
     /** True bila URL redirect unduhan update boleh diikuti: https,
      *  tanpa userinfo/port asing, host persis asset GitHub.
@@ -58,17 +77,43 @@ object UpdateDownload {
         return parsed.host.lowercase(java.util.Locale.ROOT) in REDIRECT_HOSTS
     }
 
+    /** Ukuran yang wajib dicapai persis (issue #2633): apkSize
+     *  resmi utama, Content-Length respons cadangan, keduanya
+     *  tak diketahui = 0. Murni agar bisa di-unit-test. */
+    internal fun effectiveExpectedSize(
+        apkSize: Long,
+        contentLength: Long
+    ): Long = when {
+        apkSize > 0L -> apkSize
+        contentLength > 0L -> contentLength
+        else -> 0L
+    }
+
     /** Vonis ukuran hasil unduhan: tak kosong, di bawah plafon,
-     *  dan persis apkSize bila ukuran resmi diketahui. Murni. */
+     *  dan persis ukuran yang diharapkan. Ukuran tak diketahui
+     *  (expected 0) selalu gagal — gerbang ukuran persis tak
+     *  boleh mati diam-diam (issue #2633). Murni. */
     internal fun isDownloadSizeOk(downloaded: Long, expected: Long): Boolean {
         if (downloaded <= 0L || downloaded > MAX_APK_BYTES) return false
-        return expected <= 0L || downloaded == expected
+        return expected > 0L && downloaded == expected
     }
 
     /** Himpunan sidik sertifikat penandatangan wajib sama persis
      *  dan tak kosong. Murni agar bisa di-unit-test. */
     internal fun certDigestsMatch(archive: Set<String>, installed: Set<String>): Boolean =
         archive.isNotEmpty() && installed.isNotEmpty() && archive == installed
+
+    /** Vonis akhir sesudah verifyApk (issue #2632): batal yang
+     *  ditekan selama verifikasi menang atas vonis apa pun;
+     *  null = lanjut Ok. Murni agar bisa di-unit-test. */
+    internal fun verdictAfterVerify(
+        cancelled: Boolean,
+        verdict: String?
+    ): Result? = when {
+        cancelled -> Result.Cancelled
+        verdict != null -> Result.Failed(verdict)
+        else -> null
+    }
 
     /** Persen progres 0..100, total tak diketahui = 0. Murni. */
     internal fun percentOf(done: Long, total: Long): Int {
@@ -81,13 +126,63 @@ object UpdateDownload {
      * file_paths.xml cache-path "updates"), verifikasi ukuran +
      * paket + versi + tanda tangan. [onProgress] dipanggil dari
      * thread pemanggil (wajib latar); [isCancelled] dinilai tiap
-     * potongan. Berkas parsial/gagal selalu dibersihkan.
+     * potongan. [onConnection] menerima koneksi aktif (null saat
+     * lepas) agar Cancel bisa memutusnya seketika, bukan
+     * menunggu timeout (issue #2632). Berkas parsial/gagal
+     * selalu dibersihkan.
      */
     fun download(
         context: Context,
         info: UpdateInfo,
         isCancelled: () -> Boolean,
-        onProgress: (done: Long, total: Long) -> Unit
+        onProgress: (done: Long, total: Long) -> Unit,
+        onConnection: (HttpURLConnection?) -> Unit = {}
+    ): Result {
+        // Single-flight (issue #2628): penjaga klik pemanggil
+        // dilepas sebelum unduhan selesai dan Cancel menutup
+        // dialog selagi thread lama winding-down, jadi gerbang
+        // wajib hidup di sini — unduhan kedua tak boleh menyapu
+        // folder/menulis .part yang sama dengan yang pertama.
+        if (!gate.tryAcquire()) return Result.Busy
+        try {
+            return downloadLocked(
+                context, info, isCancelled, onProgress, onConnection
+            )
+        } finally {
+            gate.release()
+        }
+    }
+
+    /** APK update terverifikasi yang sudah tinggal di cache
+     *  untuk versi persis [info], atau null (issue #2630):
+     *  rotasi/proses mati sesudah unduh tak memaksa unduh
+     *  ulang. Berkas dinilai ulang penuh (ukuran + paket +
+     *  versi + tanda tangan) sebelum dipercaya lagi. */
+    internal fun verifiedCachedFile(
+        context: Context,
+        info: UpdateInfo
+    ): File? {
+        if (gate.isBusy) return null
+        val target = File(
+            File(context.cacheDir, "updates"),
+            "update-${info.versionCode}.apk"
+        )
+        if (!target.isFile || target.length() <= 0L) return null
+        // Tanpa apkSize resmi tak ada gerbang ukuran persis
+        // untuk berkas cache: unduh ulang agar Content-Length
+        // yang menilai (issue #2633).
+        if (info.apkSize <= 0L || target.length() != info.apkSize) {
+            return null
+        }
+        return target.takeIf { verifyApk(context, it, info) == null }
+    }
+
+    private fun downloadLocked(
+        context: Context,
+        info: UpdateInfo,
+        isCancelled: () -> Boolean,
+        onProgress: (done: Long, total: Long) -> Unit,
+        onConnection: (HttpURLConnection?) -> Unit
     ): Result {
         if (!Updater.isOfficialReleaseDownloadUrl(info.apkUrl)) {
             return Result.Failed("update URL is not an official release")
@@ -101,7 +196,7 @@ object UpdateDownload {
         dir.listFiles()?.forEach { runCatching { it.delete() } }
         val partial = File(dir, "update-${info.versionCode}.apk.part")
         val target = File(dir, "update-${info.versionCode}.apk")
-        val total = if (info.apkSize > 0L) info.apkSize else 0L
+        var total = if (info.apkSize > 0L) info.apkSize else 0L
         try {
             var url = info.apkUrl
             var redirects = 0
@@ -114,7 +209,14 @@ object UpdateDownload {
                 conn.connectTimeout = 20_000
                 conn.readTimeout = 30_000
                 conn.setRequestProperty("User-Agent", UA)
+                // Daftarkan koneksi SEBELUM memblokir di
+                // responseCode/read agar Cancel bisa
+                // disconnect() seketika (issue #2632); cek batal
+                // sesudah registrasi menutup race cancel yang
+                // datang sebelum koneksi terdaftar.
+                onConnection(conn)
                 try {
+                    if (isCancelled()) return cancelled(partial)
                     val code = conn.responseCode
                     if (code in 301..308) {
                         val location = conn.getHeaderField("Location")
@@ -132,6 +234,34 @@ object UpdateDownload {
                         continue
                     }
                     if (code != 200) return failed(partial, "HTTP $code")
+                    // Gerbang ukuran persis wajib punya angka
+                    // sebelum body dibaca (issue #2633): apkSize
+                    // resmi, atau Content-Length bila API/cache
+                    // tak memberi ukuran. Keduanya absen =
+                    // gagal-tertutup, bukan diterima diam-diam.
+                    val contentLength = conn
+                        .getHeaderField("Content-Length")
+                        ?.toLongOrNull() ?: -1L
+                    if (info.apkSize > 0L && contentLength > 0L &&
+                        contentLength != info.apkSize
+                    ) {
+                        return failed(
+                            partial,
+                            "size mismatch: header $contentLength, " +
+                                "expected ${info.apkSize}"
+                        )
+                    }
+                    total = effectiveExpectedSize(
+                        info.apkSize, contentLength
+                    )
+                    if (total <= 0L) {
+                        return failed(partial, "release size unknown")
+                    }
+                    if (total > MAX_APK_BYTES) {
+                        return failed(
+                            partial, "download larger than release size"
+                        )
+                    }
                     var done = 0L
                     conn.inputStream.use { input ->
                         partial.outputStream().use { output ->
@@ -160,6 +290,7 @@ object UpdateDownload {
                         )
                     }
                 } finally {
+                    onConnection(null)
                     conn.disconnect()
                 }
                 break
@@ -169,13 +300,18 @@ object UpdateDownload {
                 return failed(partial, "cannot finalize update file")
             }
             val verdict = verifyApk(context, target, info)
-            if (verdict != null) {
+            val afterVerify = verdictAfterVerify(isCancelled(), verdict)
+            if (afterVerify != null) {
                 runCatching { target.delete() }
-                return Result.Failed(verdict)
+                return afterVerify
             }
             return Result.Ok(target)
         } catch (e: Exception) {
+            // Exception sesudah renameTo (mis. di verifyApk)
+            // meninggalkan target belum-terverifikasi bila hanya
+            // partial yang dihapus (issue #2631).
             runCatching { partial.delete() }
+            runCatching { target.delete() }
             return if (isCancelled()) Result.Cancelled
             else Result.Failed(e.message ?: e.javaClass.simpleName)
         }
