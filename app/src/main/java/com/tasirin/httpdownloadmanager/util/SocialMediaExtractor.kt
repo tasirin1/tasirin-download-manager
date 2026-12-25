@@ -185,8 +185,37 @@ object SocialMediaExtractor {
     private val YT_PLAYER_RESP_RE =
         Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});\s*(?:var\s|</script)""")
     private val YT_PLAYER_RESP_LAX_RE = Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});""")
-    private val YT_VISITOR_DATA_RE = Regex("""VISITOR_DATA"\s*:\s*"([^"]+)""")
-    private val YT_VISITOR_DATA_LOW_RE = Regex("""visitorData"\s*:\s*"([^"]+)""")
+    // Plafon tangkapan visitorData (issue #2605): nilai sah
+    // base64-ish puluhan karakter; tangkapan tak terbatas
+    // mengizinkan backslash/CR/LF menyuntik JSON body youtubei
+    // dan header X-Goog-Visitor-Id.
+    private val YT_VISITOR_DATA_RE =
+        Regex("""VISITOR_DATA"\s{0,64}:\s{0,64}"([^"]{1,512})""")
+    private val YT_VISITOR_DATA_LOW_RE =
+        Regex("""visitorData"\s{0,64}:\s{0,64}"([^"]{1,512})""")
+    private val YT_VISITOR_SAH_RE = Regex("""\A[A-Za-z0-9._~%=-]{1,512}\z""")
+
+    /** visitorData sah (issue #2605): charset base64-ish + plafon
+     *  512, tanpa backslash/kutip/CR/LF/spasi yang bisa merusak
+     *  JSON atau header. Murni. */
+    internal fun validVisitorData(raw: String?): String? =
+        raw?.takeIf { YT_VISITOR_SAH_RE.matches(it) }
+
+    /** visitorData pertama yang sah dari halaman watch (issue
+     *  #2605): kemunculan tak sah dilewati, pindai diplafon.
+     *  Murni. */
+    internal fun extractVisitorData(body: String): String? {
+        for (regex in listOf(YT_VISITOR_DATA_RE, YT_VISITOR_DATA_LOW_RE)) {
+            var examined = 0
+            for (match in regex.findAll(body)) {
+                if (++examined > 20) break
+                validVisitorData(match.groupValues.getOrNull(1))?.let {
+                    return it
+                }
+            }
+        }
+        return null
+    }
     /** Ambil objek JSON `ytInitialPlayerResponse` dengan pencocokan kurung
      *  seimbang (hormati string '"..."' dan escape): regex malas berhenti di
      *  kurung tutup pertama sehingga JSON bersarang selalu terpotong. Murni. */
@@ -2540,8 +2569,7 @@ object SocialMediaExtractor {
             ) + user,
             timeoutMs = PAGE_TIMEOUT_MS
         ) ?: return VisionosFetch(null, null)
-        val visitor = YT_VISITOR_DATA_RE.find(page.body)?.groupValues?.get(1)
-            ?: YT_VISITOR_DATA_LOW_RE.find(page.body)?.groupValues?.get(1)
+        val visitor = extractVisitorData(page.body)
             ?: return VisionosFetch(null, page)
 
         val body = buildString {
@@ -2554,7 +2582,10 @@ object SocialMediaExtractor {
             append("\"osName\":\"visionOS\",")
             append("\"osVersion\":\"26.5.23O471\",")
             append("\"hl\":\"en\",")
-            append("\"visitorData\":\"$visitor\"")
+            // JSONObject.quote sebagai lapis kedua sesudah validasi
+            // charset (issue #2605): interpolasi mentah dilarang.
+            append("\"visitorData\":")
+            append(JSONObject.quote(visitor))
             append("}},\"videoId\":\"$videoId\"}")
         }
         val json = httpPostJson(

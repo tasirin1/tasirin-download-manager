@@ -3784,6 +3784,41 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `visitorData - charset dan plafon ditegakkan (issue 2605)`() {
+        assertEquals(
+            "CgtabcDEF123-_",
+            SocialMediaExtractor.extractVisitorData(
+                "{\"VISITOR_DATA\":\"CgtabcDEF123-_\"}"
+            )
+        )
+        assertEquals(
+            "abc%3D",
+            SocialMediaExtractor.extractVisitorData(
+                "{\"visitorData\":\"abc%3D\"}"
+            )
+        )
+        // Backslash/CR/LF tak boleh menyuntik JSON/header.
+        assertNull(SocialMediaExtractor.extractVisitorData(
+            "{\"VISITOR_DATA\":\"a\\\\b\"}"))
+        assertNull(SocialMediaExtractor.extractVisitorData(
+            "{\"VISITOR_DATA\":\"a\rb\"}"))
+        assertNull(SocialMediaExtractor.extractVisitorData(
+            "{\"VISITOR_DATA\":\"a\nb\"}"))
+        assertNull(SocialMediaExtractor.extractVisitorData(
+            "{\"VISITOR_DATA\":\"" + "a".repeat(513) + "\"}"))
+        // Kemunculan tak sah dilewati ke kemunculan sah berikutnya.
+        assertEquals(
+            "sah123",
+            SocialMediaExtractor.extractVisitorData(
+                "{\"VISITOR_DATA\":\"jahat\\\\\"x\"," +
+                    "\"VISITOR_DATA\":\"sah123\"}"
+            )
+        )
+        assertNull(SocialMediaExtractor.validVisitorData(""))
+        assertNull(SocialMediaExtractor.validVisitorData(null))
+    }
+
+    @Test
     fun `extractBalancedPlayerResponse - kurung seimbang sadar string`() {
         // Issue #1283: pemindai jalur YouTube-dari-halaman ini logika
         // murni tanpa uji. Ekspektasi dibuktikan port Python 1:1.
