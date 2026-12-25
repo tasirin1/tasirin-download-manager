@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(gallery): prefilter folder primer kini eksak kapital** -- LIKE yang tak peka kapital dulu menarik baris sibling beda kapital dan menggerus anggaran pindai galeri; folder primer kini memakai awalan eksak, volume sekunder tetap longgar (issue #2898).
 - **fix(gallery): penunggu scan galeri kini berdeadline** -- satu scan yang macet di provider dulu mengunci semua permintaan galeri berikutnya selamanya; penantian kini dibatasi dan sesudahnya disajikan cache basi atau hasil kosong ber-error (issue #2897).
 - **fix(gallery): baris MediaStore ber-titik-titik kini ditolak** -- prefix mentah folder terpilih dulu meloloskan baris yang sebenarnya menunjuk folder tak terpilih ke daftar dan gerbang serve; bentuk itu kini ditolak fail-closed (issue #2896).
 - **fix(storage): daftar klaim kini berplafon keras dan cap masa depan tak abadi** -- entri segar tetap dilindungi melewati plafon lunak, tetapi pertumbuhan daftar dibatasi plafon keras dengan entri tertua dibuang dan cap waktu masa depan jauh dipangkas (issue #2895).

@@ -550,13 +550,30 @@ object MediaLibrary {
                 args += volume
                 continue
             }
-            // Nama folder asli bisa mengandung "%"/"_" (mis. "100%"):
-            // escape agar LIKE tidak melebar ke folder lain.
-            clauses += "(($volCol = ?) AND " +
-                "($relCol LIKE ? ESCAPE '\\' OR $relCol = ?))"
-            args += volume
-            args += escapeLike(rel) + "/%"
-            args += "$rel/"
+            if (volume == "external_primary") {
+                // Volume primer case-sensitive (issue #2898): LIKE
+                // SQLite tak peka kapital ASCII sehingga sibling
+                // movies/ ikut tertarik dan menggerus anggaran
+                // pindai sebelum ditolak saringan final. Awalan
+                // eksak substr membandingkan persis kapitalnya;
+                // nama ber-%/_ tak butuh escape di bentuk ini.
+                clauses += "(($volCol = ?) AND " +
+                    "(substr($relCol, 1, ?) = ? OR $relCol = ?))"
+                args += volume
+                args += (rel.length + 1).toString()
+                args += "$rel/"
+                args += "$rel/"
+            } else {
+                // Volume sekunder FAT tak membedakan kapital:
+                // LIKE longgar memang semantiknya. Nama folder
+                // asli bisa mengandung "%"/"_" (mis. "100%"):
+                // escape agar LIKE tidak melebar ke folder lain.
+                clauses += "(($volCol = ?) AND " +
+                    "($relCol LIKE ? ESCAPE '\\' OR $relCol = ?))"
+                args += volume
+                args += escapeLike(rel) + "/%"
+                args += "$rel/"
+            }
         }
         if (clauses.isEmpty()) return null
         return clauses.joinToString(" OR ") to args.toTypedArray()
