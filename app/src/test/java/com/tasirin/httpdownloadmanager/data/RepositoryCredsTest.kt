@@ -70,6 +70,15 @@ class RepositoryCredsTest {
     }
 
     @Test
+    fun `snapshot disiapkan sebelum invalidasi wajib encode ulang (issue 2635)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2635.py).
+        assertTrue(shouldRepreparePreparedSave(1L, 2L))
+        assertFalse(shouldRepreparePreparedSave(2L, 2L))
+        assertTrue(shouldRepreparePreparedSave(2L, 1L))
+    }
+
+    @Test
     fun `cache kredensial dibuang saat generasi kunci berubah`() {
         // Issue #2301.
         assertTrue(shouldClearCredCache(1L, 2L))
