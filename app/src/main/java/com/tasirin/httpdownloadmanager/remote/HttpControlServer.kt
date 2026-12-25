@@ -934,8 +934,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 // jadi entri terkunci justru paling tua dan pertama terbuang
                 // bila tak dikecualikan. Bila semua entri terkunci, peta
                 // dibiarkan melebihi batas sementara daripada melepas kunci.
+                // Hanya entri polos yang boleh dieviksi (issue
+                // #2741): entri ber-gagal, ber-reservasi berjalan,
+                // atau ber-riwayat kunci ikut terlindung seperti
+                // entri terkunci — membuangnya me-reset throttle.
                 val oldest = loginAttempts.entries
-                    .filter { it.value.lockedUntil < now }
+                    .filter {
+                        ServerSecurity.isLoginAttemptEvictable(
+                            it.value.lockedUntil, it.value.failures,
+                            it.value.inFlight, it.value.lockCount, now
+                        )
+                    }
                     .minByOrNull { it.value.updatedAt } ?: break
                 loginAttempts.remove(oldest.key)
             }
@@ -946,9 +955,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val ip = session.remoteIpAddress.ifEmpty { "unknown" }
         val now = System.currentTimeMillis()
         pruneLoginAttempts(now)
-        val attempt = loginAttempt(ip)
-        if (ServerSecurity.isPinLocked(now, attempt.lockedUntil)) {
-            val waitSec = ((attempt.lockedUntil - now) / 1000) + 1
+        // Entri throttle TIDAK dibuat di sini (issue #2741): request
+        // tanpa nonce sah sebelumnya ikut melahirkan entri, jadi
+        // banjir alamat lain bisa menggeser entri ber-gagal korban
+        // keluar plafon. Cek kunci cukup mengintip entri yang ada;
+        // entri baru lahir sesudah nonce sah di bawah.
+        val existing = loginAttempts[ip]
+        if (existing != null && ServerSecurity.isPinLocked(now, existing.lockedUntil)) {
+            val waitSec = ((existing.lockedUntil - now) / 1000) + 1
             // Body POST tak dibaca saat terkunci: tutup koneksi agar tak desync.
             return loginPage(
                 "Too many attempts. Try again in $waitSec seconds.", loginNonceFor(ip)
@@ -982,6 +996,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             return loginPage("Session expired, try again.", loginNonceFor(ip))
         }
         val pin = params["pin"].orEmpty()
+        val attempt = loginAttempt(ip)
         // Reservasi slot verifikasi atomik (issue #2677): cek kunci
         // di awal fungsi tak cukup karena batch paralel dari satu IP
         // semuanya melewatinya sebelum kegagalan kelima tercatat.

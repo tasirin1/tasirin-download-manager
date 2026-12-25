@@ -3332,6 +3332,27 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isLoginAttemptEvictable_hanyaEntriPolos() {
+        // Issue #2741: ekspektasi dibuktikan port Python 1:1.
+        val now = 10_000_000L
+        assertTrue(ServerSecurity.isLoginAttemptEvictable(0, 0, 0, 0, now))
+        assertFalse(ServerSecurity.isLoginAttemptEvictable(now + 1, 0, 0, 0, now))
+        assertFalse(ServerSecurity.isLoginAttemptEvictable(0, 4, 0, 0, now))
+        assertFalse(ServerSecurity.isLoginAttemptEvictable(0, 0, 5, 0, now))
+        assertFalse(ServerSecurity.isLoginAttemptEvictable(0, 0, 0, 1, now))
+        // Wiring: eviksi plafon memakai predikat ini dan entri
+        // login baru lahir sesudah nonce sah, bukan sebelumnya.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(src.contains("ServerSecurity.isLoginAttemptEvictable("))
+        val loginStart = src.indexOf("private fun login(session")
+        val nonce = src.indexOf("isLoginNonceValid(", loginStart)
+        val create = src.indexOf("val attempt = loginAttempt(ip)", loginStart)
+        assertTrue("entri login lahir sebelum nonce sah", nonce in loginStart until create)
+    }
+
+    @Test
     fun pinLockUntilAfter_belumAmbang_0() {
         assertEquals(0L, ServerSecurity.pinLockUntilAfter(4, 5, 30_000, 1234))
     }

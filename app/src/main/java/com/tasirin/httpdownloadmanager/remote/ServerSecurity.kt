@@ -2443,6 +2443,23 @@ object ServerSecurity {
     fun isLoginAttemptPrunable(lockedUntil: Long, updatedAt: Long, now: Long, decayMs: Long): Boolean =
         lockedUntil < now && updatedAt > 0 && now - updatedAt > decayMs
 
+    /** Entri throttle login boleh dieviksi plafon jumlah entri
+     *  (issue #2741): hanya entri polos — tidak terkunci, tanpa
+     *  kegagalan tercatat, tanpa reservasi verifikasi berjalan,
+     *  dan tanpa riwayat penguncian (backoff progresif). Membuang
+     *  entri ber-gagal/ber-reservasi me-reset throttle-nya, jadi
+     *  banjir entri dari alamat lain bisa mengencerkan kunci;
+     *  entri terlindung tetap gugur lewat decay
+     *  [isLoginAttemptPrunable]. Murni agar bisa diuji. */
+    fun isLoginAttemptEvictable(
+        lockedUntil: Long,
+        failures: Int,
+        inFlight: Int,
+        lockCount: Int,
+        now: Long
+    ): Boolean =
+        lockedUntil < now && failures == 0 && inFlight == 0 && lockCount == 0
+
     /** Escape argumen LIKE SQLite (`\`, `%`, `_`): path dari request
      *  tidak boleh menjadi wildcard yang menjaring folder lain. Dipakai
      *  bersama klausa `ESCAPE '\\'`. */
