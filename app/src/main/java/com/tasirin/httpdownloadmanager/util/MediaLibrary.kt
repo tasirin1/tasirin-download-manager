@@ -1138,10 +1138,13 @@ object MediaLibrary {
         }
 
         // Iterasi anak datar beranggaran (issue #2539): API 26+
-        // memakai DirectoryStream yang mengalir (tanpa array
-        // raksasa listFiles), API <26 jatuh ke listFiles tetapi
-        // iterasinya tetap berhenti di anggaran kunjungan bersama.
-        // action mengembalikan false untuk berhenti (daftar penuh).
+        // memakai DirectoryStream yang mengalir, API <26 memakai
+        // Os.opendir/readdir yang sama-sama mengalir (issue #2579:
+        // listFiles mematerialkan seluruh anak direktori datar
+        // sebagai array sebelum anggaran sempat dihitung, persis di
+        // STB Android 6 pemilik). Keduanya berhenti di anggaran
+        // kunjungan bersama; action mengembalikan false untuk
+        // berhenti (daftar penuh).
         fun forEachFlatChild(
             dir: File,
             videoOnly: Boolean,
@@ -1159,16 +1162,44 @@ object MediaLibrary {
                     }
                 }
             } else {
-                val children = if (videoOnly) {
-                    dir.listFiles(java.io.FilenameFilter { _, name ->
-                        isGalleryVideo(name)
-                    }).orEmpty()
-                } else {
-                    dir.listFiles().orEmpty()
-                }
-                for (child in children) {
-                    if (scanVisitBudgetExhausted(++visitedNodes)) break
-                    if (!action(child)) break
+                // Os.opendir/readdir/closedir tersedia sejak API 21
+                // (minSdk 23): anak dibaca satu per satu dan anggaran
+                // kunjungan menghentikan enumerasi itu sendiri, bukan
+                // hanya iterasi sesudah array penuh termaterialkan.
+                var handle: android.system.DIR? = null
+                try {
+                    handle = android.system.Os.opendir(dir.absolutePath)
+                    while (true) {
+                        val entry = android.system.Os.readdir(handle)
+                            ?: break
+                        val name = entry.d_name
+                        if (name == "." || name == "..") continue
+                        if (scanVisitBudgetExhausted(++visitedNodes)) break
+                        if (videoOnly && !isGalleryVideo(name)) continue
+                        if (!action(File(dir, name))) break
+                    }
+                } catch (_: android.system.ErrnoException) {
+                    // Folder tak terbaca/hilang di tengah enumerasi:
+                    // sama seperti listFiles yang mengembalikan null
+                    // -- anak yang sudah terkumpul tetap sah.
+                } catch (_: LinkageError) {
+                    // ROM tanpa opendir: jatuh ke listFiles lama,
+                    // iterasinya tetap beranggaran kunjungan.
+                    val children = if (videoOnly) {
+                        dir.listFiles(java.io.FilenameFilter { _, name ->
+                            isGalleryVideo(name)
+                        }).orEmpty()
+                    } else {
+                        dir.listFiles().orEmpty()
+                    }
+                    for (child in children) {
+                        if (scanVisitBudgetExhausted(++visitedNodes)) break
+                        if (!action(child)) break
+                    }
+                } finally {
+                    handle?.let {
+                        runCatching { android.system.Os.closedir(it) }
+                    }
                 }
             }
         }

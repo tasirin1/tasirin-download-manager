@@ -180,4 +180,23 @@ class FlatScanSymlinkTest {
             src.contains("if (rootCanon != null && !staysInScanRoot(f, rootCanon)) return")
         )
     }
+
+    @Test
+    fun `wiring - pindai datar API di bawah 26 mengalir lewat opendir`() {
+        // Issue #2579: cabang API <26 (STB Android 6) wajib
+        // mengalirkan anak lewat Os.opendir/readdir/closedir agar
+        // anggaran kunjungan menghentikan enumerasi itu sendiri;
+        // listFiles hanya fallback bila API itu hilang (LinkageError).
+        val src = mediaLibraryStripped()
+        assertTrue(src.contains("android.system.Os.opendir(dir.absolutePath)"))
+        assertTrue(src.contains("android.system.Os.readdir(handle)"))
+        assertTrue(src.contains("android.system.Os.closedir(it)"))
+        val opendirAt = src.indexOf("android.system.Os.opendir")
+        val linkageAt = src.indexOf("catch (_: LinkageError)")
+        assertTrue(
+            "listFiles datar hanya boleh sesudah gerbang LinkageError",
+            linkageAt > opendirAt &&
+                src.indexOf("dir.listFiles", opendirAt) > linkageAt
+        )
+    }
 }
