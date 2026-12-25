@@ -2619,27 +2619,50 @@ private val URL_TRIM_PLAIN = setOf(
  *  rusak. Murni agar bisa di-unit-test; nilai harapan dibuktikan
  *  port Python 1:1 (audit-dm-20261205/port-1750.py). */
 internal fun trimUrlCandidate(raw: String): String {
-    var s = raw
-    while (s.isNotEmpty()) {
-        val last = s.last()
-        when {
-            last in URL_TRIM_PLAIN -> s = s.dropLast(1)
-            last == ')' || last == ']' || last == '}' -> {
-                val open = when (last) {
-                    ')' -> '('
-                    ']' -> '['
-                    else -> '{'
-                }
-                if (s.count { it == last } > s.count { it == open }) {
-                    s = s.dropLast(1)
-                } else {
-                    return s
-                }
-            }
-            else -> return s
+    // Hitungan kurung dihitung SEKALI lalu dikurangi saat kurung
+    // tutup dibuang, dan ujung dilacak indeks (issue #2757):
+    // count + dropLast per iterasi membuat tempelan puluhan ribu
+    // kurung kuadratik dan membekukan main thread (ANR). Hasil
+    // identik perilaku lama; dibuktikan port Python 1:1
+    // (port-2757.py, 20000 kasus acak + 262 ribu kurung).
+    var end = raw.length
+    var parenOpen = 0
+    var parenClose = 0
+    var bracketOpen = 0
+    var bracketClose = 0
+    var braceOpen = 0
+    var braceClose = 0
+    for (c in raw) {
+        when (c) {
+            '(' -> parenOpen++
+            ')' -> parenClose++
+            '[' -> bracketOpen++
+            ']' -> bracketClose++
+            '{' -> braceOpen++
+            '}' -> braceClose++
         }
     }
-    return s
+    while (end > 0) {
+        when (val last = raw[end - 1]) {
+            in URL_TRIM_PLAIN -> end--
+            ')', ']', '}' -> {
+                val unbalanced = when (last) {
+                    ')' -> parenClose > parenOpen
+                    ']' -> bracketClose > bracketOpen
+                    else -> braceClose > braceOpen
+                }
+                if (!unbalanced) break
+                when (last) {
+                    ')' -> parenClose--
+                    ']' -> bracketClose--
+                    else -> braceClose--
+                }
+                end--
+            }
+            else -> break
+        }
+    }
+    return if (end == raw.length) raw else raw.substring(0, end)
 }
 
 /** Intent peluncur ditangani di onCreate (issue #2307): pembuatan

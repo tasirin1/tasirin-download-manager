@@ -81,4 +81,19 @@ class UrlCandidateTrimTest {
         )
         assertEquals(emptyList<String>(), extractUrls("tanpa url"))
     }
+
+    @Test
+    fun `tempelan kurung raksasa dipangkas linear`() {
+        // Ekspektasi port Python 1:1 port-2757.py.
+        assertEquals(
+            "https://example.com/a",
+            trimUrlCandidate("https://example.com/a" + ")".repeat(100_000))
+        )
+        assertEquals(
+            "https://example.com/(a)",
+            trimUrlCandidate(
+                "https://example.com/(a)" + "]".repeat(50_000) + "."
+            )
+        )
+    }
 }
