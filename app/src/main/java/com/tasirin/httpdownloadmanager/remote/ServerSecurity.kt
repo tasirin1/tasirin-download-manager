@@ -565,7 +565,8 @@ object ServerSecurity {
             before.endsWith("%252f") || before.endsWith("%255c") ||
             before.endsWith("%3f") || before.endsWith("%26") ||
             before.endsWith("%3b") || before.endsWith("%2f") ||
-            before.endsWith("%5c")
+            before.endsWith("%5c") || before.endsWith("\\u0026") ||
+            before.endsWith("&#38;") || before.endsWith("&#x26;")
     }
 
     /** Delimiter bersarang di dalam nilai query (issue #2616:
@@ -583,7 +584,8 @@ object ServerSecurity {
         return before.endsWith("%2f") || before.endsWith("%5c") ||
             before.endsWith("%252c") || before.endsWith("%257c") ||
             before.endsWith("%2523") || before.endsWith("%252f") ||
-            before.endsWith("%255c")
+            before.endsWith("%255c") || before.endsWith("\\u0026") ||
+            before.endsWith("&#38;") || before.endsWith("&#x26;")
     }
 
     private fun isLogNameChar(c: Char): Boolean =
@@ -606,8 +608,15 @@ object ServerSecurity {
                 else -> break
             }
         }
-        val rest = text.substring(k, minOf(k + 5, text.length)).lowercase()
+        val rest = text.substring(k, minOf(k + 8, text.length)).lowercase()
+        // Pemisah entitas HTML/JSON (issue #2618): `&#61;`,
+        // `&equals;`, `\u003d` dan padanan kolonnya.
+        val entity = listOf(
+            "&equals;", "&#61;", "&#x3d;", "&colon;", "&#58;",
+            "&#x3a;", "\\u003d", "\\u003a"
+        ).firstOrNull { rest.startsWith(it) }
         when {
+            entity != null -> k += entity.length
             rest.startsWith("%253d") || rest.startsWith("%253a") -> k += 5
             rest.startsWith("%3d") || rest.startsWith("%3a") -> k += 3
             k < text.length && text[k] in ":=" -> k++
@@ -657,7 +666,8 @@ object ServerSecurity {
                         val rawName = text.substring(i, j)
                         val sep = text.substring(j, sepEnd)
                         if (rawName.contains('%') || sep.contains('%') ||
-                            sep.contains('+') ||
+                            sep.contains('+') || sep.contains('&') ||
+                            sep.contains('\\') ||
                             rawName.first() in "_.-" ||
                             rawName.last() in "_.-" ||
                             rawName.contains('[') ||

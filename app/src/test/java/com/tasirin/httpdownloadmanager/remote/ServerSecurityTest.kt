@@ -463,6 +463,37 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redact_pemisahEntitasHtmlJsonDisamarkan() {
+        // Issue #2618: URL di dalam JSON/HTML yang dikutip
+        // pesan error memakai entitas/escape sebagai pemisah.
+        assertEquals(
+            "12:00 token&#61;<redacted>",
+            ServerSecurity.redactLogTextForExport("12:00 token&#61;SECRET123")
+        )
+        assertEquals(
+            "12:00 token&equals;<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "12:00 token&equals;SECRET123"
+            )
+        )
+        assertEquals(
+            "url https://h/?a=1\\u0026token=<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "url https://h/?a=1\\u0026token=SECRET123"
+            )
+        )
+        // Nama jinak dan penjaga hitung berentitas tetap tampil.
+        assertEquals(
+            "name&#61;hello",
+            ServerSecurity.redactLogTextForExport("name&#61;hello")
+        )
+        assertEquals(
+            "token_count&#61;3",
+            ServerSecurity.redactLogTextForExport("token_count&#61;3")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).
