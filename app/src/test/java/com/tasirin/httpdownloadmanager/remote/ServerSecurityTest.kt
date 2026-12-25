@@ -2167,14 +2167,17 @@ class ServerSecurityTest {
                 "?${name}Hash=<redacted>",
                 ServerSecurity.redactQueryForLog("?${name}Hash=abc123")
             )
-            // Penjaga hitung #2044/#2068 — kecuali
-            // `verification_code`: `count` hanya dibebaskan sebagai
-            // segmen LANGSUNG sesudah kata kunci, dan di sini ada
-            // segmen `code` di tengah (sama seperti
-            // `session_foo_count` pada kata kunci lama).
+            // Penjaga hitung #2044/#2068 — `count` dibebaskan
+            // sebagai segmen LANGSUNG sesudah kata kunci. Sejak
+            // `code` menjadi kata kunci komponen (issue #2567),
+            // `verification_code_count` terbaca awalan
+            // `verification_` + `code_count` sehingga hitungnya
+            // tampil sejajar `code_count`/`access_code_count`;
+            // bentuk `verification_codeCount` tetap tersamar
+            // karena `Count` menempel tanpa pemisah segmen.
             if (name == "verification_code") {
                 assertEquals(
-                    "?verification_code_count=<redacted>",
+                    "?verification_code_count=3",
                     ServerSecurity.redactQueryForLog("?verification_code_count=3")
                 )
                 assertEquals(
