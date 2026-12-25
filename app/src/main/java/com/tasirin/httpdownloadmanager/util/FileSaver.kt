@@ -1639,8 +1639,15 @@ class FileSaver(context: Context) {
         if (!VolumePaths.needsMediaStoreDataWrite(Build.VERSION.SDK_INT)) return null
         val dir = File(folderPath)
         val resolver = appContext.contentResolver
+        // Volume FAT lookup-nya tak peka kapital (issue #2872):
+        // kunci klaim dilipat huruf kecil supaya dua tulis beda
+        // kapital saja terserialisasi pada kunci yang sama.
+        val fatVolume = StoragePrefs.isFatVolumePath(folderPath)
+        val lockKey = FileNames.safe(fileName).let {
+            if (fatVolume) it.lowercase(java.util.Locale.ROOT) else it
+        }
         // Klaim nama atomik dalam proses (issue #2430).
-        val claimed = synchronized(mergeLockFor(FileNames.safe(fileName))) {
+        val claimed = synchronized(mergeLockFor(lockKey)) {
             val recorded = StoragePrefs.externalStagingClaimEntries(appContext)
                 .map(::stagingClaimKey).toSet()
             var queryFailed = false
@@ -1653,7 +1660,8 @@ class FileSaver(context: Context) {
                     val cursor = resolver.query(
                         MediaStore.Files.getContentUri("external"),
                         arrayOf(MediaStore.Files.FileColumns._ID),
-                        MediaStore.Files.FileColumns.DATA + "=?",
+                        MediaStore.Files.FileColumns.DATA +
+                            if (fatVolume) "=? COLLATE NOCASE" else "=?",
                         arrayOf(candidate.absolutePath),
                         null
                     ) ?: throw IOException(
@@ -1666,8 +1674,9 @@ class FileSaver(context: Context) {
             }
             val unique = FileNames.unique(fileName) { candidate ->
                 val f = File(dir, candidate)
-                f.exists() || f.absolutePath in recorded ||
-                    f.absolutePath in inFlightStagingNames || dataRowExists(f)
+                f.exists() || isPathClaimed(f.absolutePath, recorded) ||
+                    isPathClaimed(f.absolutePath, inFlightStagingNames) ||
+                    dataRowExists(f)
             }
             if (queryFailed) {
                 // Keunikan tak terbukti: menolak rute ini sebelum
