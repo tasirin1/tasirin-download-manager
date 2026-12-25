@@ -102,4 +102,25 @@ class MuxDurationTest {
             runSeq(listOf(-5L, 0L, 10L), bFrames = false)
         )
     }
+
+    @Test
+    fun `ingatan PTS muxer berplafon jendela (issue 2800)`() {
+        // Nilai harapan dibuktikan port Python 1:1
+        // (audit-dm-20261225-6/port-2800.py).
+        val writer = MuxPtsWriter()
+        // 50 ribu sampel naik: ingatan berhenti di plafon.
+        repeat(50_000) { i ->
+            assertEquals(i * 16666L, writer.next(i * 16666L, 0L, bFramesSupported = true))
+        }
+        assertEquals(MuxPtsWriter.MAX_REMEMBERED_PTS, writer.rememberedPtsCount)
+        // Duplikat segar dalam jendela tetap dikoreksi naik.
+        val recent = 49_999L * 16666L
+        assertEquals(recent + 1, writer.next(recent, 0L, bFramesSupported = true))
+        // Jalur tanpa B-frame tak menyimpan apa pun.
+        val clamped = MuxPtsWriter()
+        repeat(50_000) { i ->
+            clamped.next(i * 16666L, 0L, bFramesSupported = false)
+        }
+        assertEquals(0, clamped.rememberedPtsCount)
+    }
 }

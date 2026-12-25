@@ -392,13 +392,38 @@ internal fun normalizeMuxPts(pts: Long, ptsBase: Long): Long =
  *  jepitan negatif beruntun. Tanpa dukungan B-frame (API 23-24)
  *  PTS wajib naik: sampel yang mundur dijepit ke PTS terakhir
  *  +1 SAJA, tanpa drift permanen — jangkar berikutnya yang PTS
- *  aslinya melampaui jepitan kembali sinkron. Murni agar bisa
- *  di-unit-test. */
+ *  aslinya melampaui jepitan kembali sinkron. Ingatan PTS
+ *  terpakai dibatasi jendela [MAX_REMEMBERED_PTS] entri terakhir
+ *  (issue #2800): himpunan tak berbatas tumbuh linear terhadap
+ *  durasi (film 2 jam 60 fps = 432 ribu entri) dan menekan
+ *  perangkat ber-RAM kecil, padahal tabrakan PTS hanya mungkin
+ *  dalam jendela reorder/duplikat sempit; duplikat purba di luar
+ *  jendela lolos apa adanya dan muxer yang memvonisnya (temp
+ *  dipertahankan jalur gagal remux). Jalur tanpa B-frame tak
+ *  menyimpan apa pun: keluarannya naik ketat dari lastPts saja.
+ *  Murni agar bisa di-unit-test; nilai harapan dibuktikan port
+ *  Python 1:1 (audit-dm-20261225-6/port-2800.py). */
 internal class MuxPtsWriter {
-    private val usedPts = HashSet<Long>()
+    private val usedPts = LinkedHashSet<Long>()
     private var lastPts = -1L
     private var negativeClampFloor = 0L
     private val nextDuplicateCandidate = HashMap<Long, Long>()
+
+    /** Jumlah PTS yang sedang diingat (seam uji plafon #2800). */
+    internal val rememberedPtsCount: Int get() = usedPts.size
+
+    private fun remember(out: Long) {
+        usedPts.add(out)
+        if (usedPts.size > MAX_REMEMBERED_PTS) {
+            val eldest = usedPts.iterator()
+            eldest.next()
+            eldest.remove()
+        }
+    }
+
+    companion object {
+        internal const val MAX_REMEMBERED_PTS = 8192
+    }
 
     fun next(pts: Long, ptsBase: Long, bFramesSupported: Boolean): Long {
         val normalized = normalizeMuxPts(pts, ptsBase)
@@ -410,7 +435,6 @@ internal class MuxPtsWriter {
             }
             if (out < 0) out = 0
             lastPts = out
-            usedPts.add(out)
             return out
         }
         val out = when {
@@ -424,12 +448,18 @@ internal class MuxPtsWriter {
                 var candidate = nextDuplicateCandidate[normalized]
                     ?: (normalized + 1)
                 while (candidate in usedPts) candidate++
+                // Peta kandidat ikut berplafon (issue #2800):
+                // dibersihkan penuh, kandidat dihitung ulang dari
+                // normalized+1 dan while di atas tetap menjaganya.
+                if (nextDuplicateCandidate.size >= MAX_REMEMBERED_PTS) {
+                    nextDuplicateCandidate.clear()
+                }
                 nextDuplicateCandidate[normalized] = candidate + 1
                 candidate
             }
             else -> normalized
         }
-        usedPts.add(out)
+        remember(out)
         lastPts = out
         return out
     }
