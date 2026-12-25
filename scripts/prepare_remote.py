@@ -1092,6 +1092,9 @@ KASUS_SELF_TEST_CONTENT = (
      '<div data-x="hapus"></div>', True),
     ("content escape CSS", r'.a{content:"\68 apus"}', "", True),
     ("content bersih", '.a{content:"ok"}', "", False),
+    ("content string terpecah", '.a{content:"hap" "us"}', "", True),
+    ("content string+attr terpecah", ".a{content:\"hap\" attr(data-x)}",
+     '<div data-x="us"></div>', True),
 )
 
 
@@ -1154,11 +1157,24 @@ def _self_test() -> int:
          [("application/json", '{"a":1}')]),
         ("<script type='text/javascript'>var b=2;</script>",
          [("text/javascript", "var b=2;")]),
+        ('<script type="text/ecmascript">var c=3;</script>',
+         [("text/ecmascript", "var c=3;")]),
     )
     for html_blok, harap_blok in kasus_blok:
         if script_blocks(html_blok) != harap_blok:
             print("GAGAL: script_blocks %r -> %r (harap %r)"
                   % (html_blok, script_blocks(html_blok), harap_blok))
+            gagal += 1
+    import shutil as _shutil
+    if _shutil.which("node"):
+        if not node_check(
+                '<script type="text/ecmascript">var a =;</script>'):
+            print("GAGAL: node_check ecmascript rusak lolos")
+            gagal += 1
+        if node_check(
+                '<script type="application/ecmascript">'
+                "var a = 1;</script>"):
+            print("GAGAL: node_check ecmascript sah ditolak")
             gagal += 1
     total = (len(KASUS_SELF_TEST_I18N) + len(KASUS_SELF_TEST_MASKIR)
              + len(KASUS_SELF_TEST_UPLOAD) + len(KASUS_SELF_TEST_CSS)
@@ -1200,14 +1216,36 @@ def _hits_content_css(block: str, html: str) -> list:
     for decl in re.finditer(r"content\s*:\s*([^;{}]+)", block,
                             flags=re.IGNORECASE):
         nilai = decl.group(1)
-        for string in re.finditer(
-                r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'", nilai):
-            hits += banned_hits(_dekode_escape_css(string.group(0)[1:-1]))
-        for attr in re.finditer(r"attr\(\s*([\w-]+)", nilai, re.I):
-            nama = re.escape(attr.group(1))
-            for cocok in re.finditer(
-                    nama + r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", html):
-                hits += banned_hits(cocok.group(1) or cocok.group(2) or "")
+        # String content yang berurutan ter-render menyatu
+        # (issue #2725): "hap" "us" tampil sebagai satu kata,
+        # jadi yang dinilai gabungannya, bukan tiap string
+        # sendiri-sendiri. attr() di tengah ikut menyatu dengan
+        # tiap nilai atributnya sebagai varian render.
+        segmen = []
+        for token in re.finditer(
+                r"\"(?:[^\"\\]|\\.)*\"|'([^'\\]|\\.)*'"
+                r"|attr\(\s*([\w-]+)", nilai, re.I):
+            if token.group(2):
+                nama = re.escape(token.group(2))
+                opsi = [cocok.group(1) or cocok.group(2) or ""
+                        for cocok in re.finditer(
+                            nama + r"\s*=\s*(?:\"([^\"]*)\""
+                            r"|'([^']*)')", html)]
+                segmen.append(opsi or [""])
+            else:
+                segmen.append([_dekode_escape_css(
+                    token.group(0)[1:-1])])
+        varian = [""]
+        for opsi in segmen:
+            varian = [awal + pilihan for awal in varian
+                      for pilihan in opsi][:16]
+        for teks_render in varian:
+            hits += banned_hits(teks_render)
+        # Tiap segmen tetap dinilai sendiri: gabungan "ok"+"hapus"
+        # kehilangan batas kata di titik sambungnya.
+        for opsi in segmen:
+            for pilihan in opsi:
+                hits += banned_hits(pilihan)
     return hits
 
 
@@ -1470,6 +1508,8 @@ def node_check(html=None) -> list:
         html = read_utf8(OUT)
     scripts = [(tipe, body) for tipe, body in script_blocks(html)
                if tipe in ("", "text/javascript", "application/javascript",
+                           "text/ecmascript", "application/ecmascript",
+                           "application/x-javascript", "text/jscript",
                            "module") and body.strip()]
     for i, (tipe, script) in enumerate(scripts):
         suffix = ".mjs" if tipe == "module" else ".js"
