@@ -1870,6 +1870,12 @@ object SocialMediaExtractor {
         if (jsonNestingTooDeep(text)) null
         else runCatching { JSONObject(text) }.getOrNull()
 
+    /** Parse JSONArray dengan gerbang kedalaman yang sama
+     *  (issue #2903). */
+    internal fun parseJsonArrayOrNull(text: String): JSONArray? =
+        if (jsonNestingTooDeep(text)) null
+        else runCatching { JSONArray(text) }.getOrNull()
+
     // ── TikTok ───────────────────────────────────────────────────────────
 
     private fun extractTikTok(url: String): Result? {
@@ -1920,7 +1926,7 @@ object SocialMediaExtractor {
                     timeoutMs = budgetMs.toInt(),
                     chainBudgetMs = budgetMs
                 ) ?: continue
-                val parsed = runCatching { JSONObject(json) }.getOrNull() ?: continue
+                val parsed = parseJsonObjectOrNull(json) ?: continue
                 if (parsed.optInt("code", -1) == 0) {
                     found = parsed
                     break
@@ -2798,7 +2804,7 @@ object SocialMediaExtractor {
             timeoutMs = PAGE_TIMEOUT_MS
         ) ?: return VisionosFetch(null, page)
         val player = runCatching {
-            val obj = JSONObject(json)
+            val obj = parseJsonObjectOrNull(json) ?: return@runCatching null
             if (obj.optJSONObject("playabilityStatus")?.optString("status") != "OK") {
                 return@runCatching null
             }
@@ -3308,7 +3314,7 @@ object SocialMediaExtractor {
                     timeoutMs = 4000,
                     race = race
                 ) ?: return@runCatching null
-                val obj = JSONObject(http.body)
+                val obj = parseJsonObjectOrNull(http.body) ?: return@runCatching null
                 val title = capExtractTitle(obj.optString("title", "YouTube_$videoId"))
                 val streams = obj.optJSONArray("videoStreams") ?: return@runCatching null
                 // Pasangan audio untuk stream video-only (issue #537):
@@ -3413,7 +3419,7 @@ object SocialMediaExtractor {
             // (Sebelumnya `return ...?.let { return it }` membuat parse tanpa URL
             // langsung me-return null dari fungsi sehingga loop tak pernah lanjut.)
             val result = runCatching {
-                val obj = JSONObject(resp)
+                val obj = parseJsonObjectOrNull(resp) ?: return@runCatching null
                 val status = obj.optString("status", "")
                 val url = obj.optString("url", "")
                 if (status.isNotEmpty() && isExtractRedirectAllowed(url)) {
@@ -3976,7 +3982,7 @@ object SocialMediaExtractor {
      *  WebExtract) — halaman yang dimanipulasi tak bisa menanam episode
      *  /watch/ dari host asing. Tanpa jangkar, perilaku lama berlaku. */
     internal fun parseEpisodeLinks(json: String, excludeUrl: String = ""): List<EpisodeLink> {
-        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+        val arr = parseJsonArrayOrNull(json) ?: return emptyList()
         val anchorHost = runCatching { URL(excludeUrl).host }
             .getOrDefault("").lowercase(Locale.ROOT)
         val seen = LinkedHashSet<String>()
@@ -5019,7 +5025,7 @@ object SocialMediaExtractor {
                 timeoutMs = 15000
             ) ?: continue
             val result = runCatching {
-                val obj = JSONObject(resp)
+                val obj = parseJsonObjectOrNull(resp) ?: return@runCatching null
                 val status = obj.optString("status", "")
                 val mediaUrl = obj.optString("url", "")
                 if (status.isNotEmpty() && isExtractRedirectAllowed(mediaUrl)) {

@@ -2521,6 +2521,15 @@ class SocialMediaExtractorTest {
             "{\"a\":\"[[[[[[[[[[\"}"))
         assertNull(SocialMediaExtractor.parseJsonObjectOrNull(
             "{\"a\":" + "[".repeat(600) + "]".repeat(600) + "}"))
+        // Issue #2903: gerbang kedalaman yang sama untuk array
+        // dan daftar episode titipan WebView.
+        assertNull(SocialMediaExtractor.parseJsonArrayOrNull(
+            "[".repeat(600) + "]".repeat(600)))
+        assertEquals(
+            emptyList<SocialMediaExtractor.EpisodeLink>(),
+            SocialMediaExtractor.parseEpisodeLinks(
+                "[".repeat(600) + "]".repeat(600))
+        )
         // Domain=<host>.local eksplisit = host-only (#2372).
         assertEquals(true, SocialMediaExtractor
             .isDotlessLocalCookieDomain("nas", "nas.local"))

@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(extract): parse JSON pihak ketiga kini semua bergerbang kedalaman** -- JSON bersarang sangat dalam dari instans pihak ketiga dulu bisa menghabiskan stack thread tahap; semua jalur parse kini melewati gerbang kedalaman yang sama (issue #2903).
 - **fix(extract): path Twitter ber-encoding berlapis kini ditolak** -- encoding lima lapis dan bentuk overlong UTF-8 pemisah dulu lolos ke endpoint; decode kini sampai stabil berplafon dan pola overlong ditolak (issue #2902).
 - **fix(extract): splitter cookie berkutip tak lagi salah belah** -- dua bentuk nilai berkutip sah dulu tergabung atau terbelah salah sehingga sesi bisa ditolak server; batas pasangan dan nilai berawalan sama-dengan kini dinilai benar (issue #2901).
 - **fix(storage): folder teks kini divalidasi seperti daftar folder** -- nilai warisan relatif, akar, atau ber-newline dulu lolos mentah ke publish dan sweep; kini dibuang dan alias dikanonikalisasi (issue #2900).
