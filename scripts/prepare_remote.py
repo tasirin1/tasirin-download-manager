@@ -277,6 +277,32 @@ def minify_js(js: str) -> str:
     return "\n".join(out)
 
 
+# Esensi MIME JavaScript menurut spesifikasi HTML (issue #2788):
+# browser mengeksekusi blok bertipe ini sebagai JS, jadi perisai
+# minifier dan node --check wajib mengenal semuanya, bukan hanya
+# text/javascript/ecmascript. Parameter sesudah ';' bukan bagian
+# esensi (text/javascript; charset=utf-8 tetap JavaScript).
+TIPE_JS = frozenset((
+    "application/ecmascript", "application/javascript",
+    "application/x-ecmascript", "application/x-javascript",
+    "text/ecmascript", "text/javascript", "text/javascript1.0",
+    "text/javascript1.1", "text/javascript1.2",
+    "text/javascript1.3", "text/javascript1.4",
+    "text/javascript1.5", "text/jscript", "text/livescript",
+    "text/x-ecmascript", "text/x-javascript", "module",
+))
+
+
+def _esensi_tipe(tipe) -> str:
+    return (tipe or "").split(";", 1)[0].strip().lower()
+
+
+def _tipe_js(tipe) -> bool:
+    """True bila blok script bertipe ini dieksekusi sebagai JS
+    (tanpa type = klasik)."""
+    return _esensi_tipe(tipe) in TIPE_JS or not _esensi_tipe(tipe)
+
+
 def check_minify_assumptions(src_text: str) -> list:
     """Tegakkan asumsi keamanan minify_js (issue #1069).
 
@@ -291,7 +317,8 @@ def check_minify_assumptions(src_text: str) -> list:
     baris berakhiran backslash (continuation), atau '<!--' di blok
     script (pola ketiga ditambah issue #1102)."""
     problems = []
-    for block in re.findall(r"<script[^>]*>(.*?)</script>", src_text, re.S):
+    for block in re.findall(r"<script[^>]*>(.*?)</script>", src_text,
+                       re.S | re.I):
         if "`" in block:
             problems.append(
                 "blok <script> memuat backtick (template literal) — "
@@ -300,7 +327,8 @@ def check_minify_assumptions(src_text: str) -> list:
                 "perbarui minifier dulu (issue #1069)"
             )
             break
-    for block in re.findall(r"<script[^>]*>(.*?)</script>", src_text, re.S):
+    for block in re.findall(r"<script[^>]*>(.*?)</script>", src_text,
+                       re.S | re.I):
         for line in block.split("\n"):
             if line.rstrip().endswith("\\"):
                 problems.append(
@@ -309,7 +337,8 @@ def check_minify_assumptions(src_text: str) -> list:
                     "isi string yang dilanjutkan; hindari continuation "
                     "di dalam string (issue #1069)"
                 )
-    for block in re.findall(r"<script[^>]*>(.*?)</script>", src_text, re.S):
+    for block in re.findall(r"<script[^>]*>(.*?)</script>", src_text,
+                       re.S | re.I):
         if "<!--" in block:
             problems.append(
                 "blok <script> memuat '<!--' \u2014 minify_html kini melindungi "
@@ -377,9 +406,7 @@ def minify_html(html: str) -> str:
             # diawali // di dalamnya bukan komentar.
             tipe = re.search(
                 r"type\s*=\s*[\"']?([^\"'\s>]+)", inner.group(1), re.I)
-            tipe_js = tipe is None or tipe.group(1).lower() in (
-                "text/javascript", "application/javascript",
-                "module", "text/ecmascript", "application/ecmascript")
+            tipe_js = _tipe_js(tipe.group(1) if tipe else None)
             if tipe_js:
                 block = (inner.group(1) + minify_js(inner.group(2))
                          + inner.group(3))
@@ -793,7 +820,8 @@ def strip_comments(text: str) -> str:
     def bersihkan(match):
         return _buang_komentar_js_src(match.group(0))
 
-    return re.sub(r"<script[^>]*>.*?</script>", bersihkan, text, flags=re.S)
+    return re.sub(r"<script[^>]*>.*?</script>", bersihkan, text,
+                  flags=re.S | re.I)
 
 
 # Kasus self-test guard i18n (issue #2099): (nama, cuplikan JS,
@@ -1176,6 +1204,49 @@ def _self_test() -> int:
                 "var a = 1;</script>"):
             print("GAGAL: node_check ecmascript sah ditolak")
             gagal += 1
+        # Tipe JS MIME tetangga (issue #2788): semua esensi yang
+        # dieksekusi browser wajib di-node-check; tipe data bukan.
+        for tipe in sorted(TIPE_JS - {"module"}):
+            if not node_check(
+                    '<script type="%s">var a =;</script>' % tipe):
+                print("GAGAL: node_check %s rusak lolos" % tipe)
+                gagal += 1
+        if not node_check(
+                '<script type="text/javascript; charset=utf-8">'
+                "var a =;</script>"):
+            print("GAGAL: node_check berparameter rusak lolos")
+            gagal += 1
+        if node_check(
+                '<script type="application/json">var a =;</script>'):
+            print("GAGAL: node_check json bukan JS ditolak")
+            gagal += 1
+    # Tag huruf besar/campuran (issue #2788): guard asumsi dan
+    # pindai content mengikuti perisai minifier yang sudah tak
+    # peka huruf, jadi template literal di <SCRIPT> ditolak
+    # sebelum terkorupsi dan content terpecah di <STYLE> dinilai
+    # gabungannya.
+    for html_asumsi in (
+            "<SCRIPT>var s = `a\n//b`;</SCRIPT>",
+            "<ScRiPt>var s = 'a\\\nb';</sCrIpT>",
+            "<SCRIPT>var s = '<!--';</SCRIPT>"):
+        if not check_minify_assumptions(html_asumsi):
+            print("GAGAL: asumsi tag huruf besar lolos %r"
+                  % html_asumsi)
+            gagal += 1
+    if check_minify_assumptions("<SCRIPT>var a = 1;</SCRIPT>"):
+        print("GAGAL: asumsi SCRIPT sah ditolak")
+        gagal += 1
+    for html_style in ('<STYLE>.a{content:"hap" "us"}</STYLE>',
+                       '<StYlE>.a{content:"hap" "us"}</sTyLe>'):
+        if not scan_remote(html_style):
+            print("GAGAL: scan_remote STYLE terpecah lolos %r"
+                  % html_style)
+            gagal += 1
+    if "// komentar" in minify_html(
+            '<script type="text/livescript">// komentar\n'
+            "var a = 1;</script>"):
+        print("GAGAL: minify livescript tak jalan")
+        gagal += 1
     total = (len(KASUS_SELF_TEST_I18N) + len(KASUS_SELF_TEST_MASKIR)
              + len(KASUS_SELF_TEST_UPLOAD) + len(KASUS_SELF_TEST_CSS)
              + len(KASUS_SELF_TEST_MINIFY) + len(KASUS_SELF_TEST_JS)
@@ -1259,9 +1330,11 @@ def scan_remote(html=None) -> list:
     # properti lain yang bukan teks UI — positif palsu.
     hits = []
     # Tag style boleh beratribut (issue #559).
-    for block in re.findall(r"<style[^>]*>(.*?)</style>", html, flags=re.S):
+    for block in re.findall(r"<style[^>]*>(.*?)</style>", html,
+                       flags=re.S | re.I):
         hits += _hits_content_css(block, html)
-    html = re.sub(r"<style[^>]*>.*?</style>", "", html, flags=re.S)
+    html = re.sub(r"<style[^>]*>.*?</style>", "", html,
+                  flags=re.S | re.I)
     return hits + banned_hits(strip_comments(html))
 
 
@@ -1497,7 +1570,8 @@ def script_blocks(html: str) -> list:
                        attrs, re.I)
         tipe = ""
         if tm:
-            tipe = (tm.group(1) or tm.group(2) or tm.group(3) or "").strip().lower()
+            tipe = _esensi_tipe(
+                tm.group(1) or tm.group(2) or tm.group(3) or "")
         blocks.append((tipe, body))
     return blocks
 
@@ -1507,10 +1581,7 @@ def node_check(html=None) -> list:
     if html is None:
         html = read_utf8(OUT)
     scripts = [(tipe, body) for tipe, body in script_blocks(html)
-               if tipe in ("", "text/javascript", "application/javascript",
-                           "text/ecmascript", "application/ecmascript",
-                           "application/x-javascript", "text/jscript",
-                           "module") and body.strip()]
+               if _tipe_js(tipe) and body.strip()]
     for i, (tipe, script) in enumerate(scripts):
         suffix = ".mjs" if tipe == "module" else ".js"
         with tempfile.NamedTemporaryFile("w", suffix=suffix, delete=False, encoding="utf-8") as f:

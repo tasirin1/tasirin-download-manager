@@ -76,7 +76,6 @@ if(!seenMp42[u]){seenMp42[u]=1;mp42.push(u);}}
 // teks skrip/JSON yang berubah (characterData) menandai kotor, dan
 // elemen media (video/source/meta/link) memang dipindai langsung
 // dari DOM pada setiap evaluasi, di luar cache ini.
-var scanCache=window.__extractScanCache;
 // Cache hidup di halaman tak tepercaya (issue #2721): halaman bisa
 // memasang __extractScanCache racunan sebelum evaluasi pertama.
 // Cache sah hanya yang dibuat skrip ini — properti tak bisa ditulis
@@ -84,18 +83,53 @@ var scanCache=window.__extractScanCache;
 // dibuang dan dibuat ulang. Isi urls tetap divalidasi ulang di
 // jalur bersih di bawah, jadi racunan yang meniru deskriptor pun
 // tak bisa menyuntikkan skema/.m3u8/URL kepanjangan.
+// Properti terkunci tetapi bentuknya tak sah, atau cache sah yang
+// di-freeze halaman sesudahnya (issue #2791), tak bisa diganti di
+// nama yang sama: skrip pindah ke nama cadangan sekali, bukan
+// membuat MutationObserver baru dan memindai innerHTML ulang pada
+// setiap polling. Bila nama cadangan pun terkunci tak sah/beku,
+// evaluasi berjalan tanpa cache dan tanpa pengamat baru — hasil
+// tetap segar, pengamat tak menumpuk.
+function cacheSah(c,desc){
+if(!c||typeof c!=='object'||typeof c.dirty!=='boolean'||
+!Array.isArray(c.urls)||c.urls.length>MAX_CANDIDATES||
+!desc||desc.writable!==false||desc.configurable!==false)return false;
+try{if(Object.isFrozen(c))return false;
+var dd=Object.getOwnPropertyDescriptor(c,'dirty');
+var du=Object.getOwnPropertyDescriptor(c,'urls');
+if(dd&&dd.writable===false)return false;
+if(du&&du.writable===false)return false;}catch(e){return false;}
+return true;}
+function cacheTerkunci(desc){
+return !!desc&&desc.writable===false&&desc.configurable===false;}
+var namaCache='__extractScanCache';
+var scanCache=window[namaCache];
 var cacheDesc=null;
-try{cacheDesc=Object.getOwnPropertyDescriptor(window,'__extractScanCache');}catch(e){}
-if(!scanCache||typeof scanCache!=='object'||typeof scanCache.dirty!=='boolean'||
-!Array.isArray(scanCache.urls)||scanCache.urls.length>MAX_CANDIDATES||
-!cacheDesc||cacheDesc.writable!==false||cacheDesc.configurable!==false){
+try{cacheDesc=Object.getOwnPropertyDescriptor(window,namaCache);}catch(e){}
+if(!cacheSah(scanCache,cacheDesc)&&cacheTerkunci(cacheDesc)){
+namaCache='__extractScanCacheCadangan';
+scanCache=window[namaCache];
+cacheDesc=null;
+try{cacheDesc=Object.getOwnPropertyDescriptor(window,namaCache);}catch(e){}
+}
+if(!cacheSah(scanCache,cacheDesc)){
 scanCache={dirty:true,urls:[]};
-try{Object.defineProperty(window,'__extractScanCache',
+if(!cacheTerkunci(cacheDesc)){
+try{Object.defineProperty(window,namaCache,
 {value:scanCache,writable:false,configurable:false});}
-catch(e){window.__extractScanCache=scanCache;}
-try{new MutationObserver(function(){scanCache.dirty=true;}).observe(
+catch(e){try{window[namaCache]=scanCache;}catch(e2){}}
+// Pengamat hanya dipasang bila cache benar-benar terpasang sah;
+// pemasangan yang gagal senyap tak boleh menumpuk pengamat pada
+// tiap polling (issue #2791).
+var descBaru=null;
+try{descBaru=Object.getOwnPropertyDescriptor(window,namaCache);}catch(e){}
+if(cacheSah(window[namaCache],descBaru)){
+var cacheBaru=scanCache;
+try{new MutationObserver(function(){cacheBaru.dirty=true;}).observe(
 document.documentElement,
 {subtree:true,childList:true,characterData:true});}catch(e){}
+}
+}
 }
 if(scanCache.dirty){
 scanCache.dirty=false;

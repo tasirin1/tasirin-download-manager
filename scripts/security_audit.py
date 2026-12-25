@@ -2423,10 +2423,80 @@ _EXCERPT_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-./+=!~:@#%^*?]{12,}")
 _EXCERPT_USERINFO_RE = re.compile(
     r"(\b[A-Za-z][A-Za-z0-9+.-]*://)[^/@\s:]+(?::[^/@\s]*)?@")
 _EXCERPT_KATA_KUNCI_RE = re.compile(
-    r"(?i)(\b(?:password|passwd|passphrase|pwd|secret|token|"
-    r"api[_-]?key|access[_-]?token|private[_-]?key|credential|"
-    r"authorization|bearer|auth|key|pin)\b\s*(?:[:=]\s*|\s+))"
-    r"(?:\"[^\"]*\"|'[^']*'|[^\s,;)\]}]+)")
+    r"([A-Za-z][A-Za-z0-9_-]*)(\s*(?:[:=]\s*|\s+))"
+    r"(\"[^\"]*\"|'[^']*'|[^\s,;)\]}]+)")
+# Segmen identifier kredensial (issue #2790): kata kunci sebagai
+# ekor/awalan identifier majemuk adalah bentuk paling lazim di kode
+# nyata (keystore_password, client_secret, storePassword) dan
+# batas kata \b lama tak pernah cocok di sana. Yang dinilai segmen
+# identifier (pisah _/- dan camelCase), bukan substring: monkey,
+# keyboard, tokenizer, secretary bukan kredensial.
+_EXCERPT_SEGMEN_KREDENSIAL = {
+    "password", "passwd", "passphrase", "pass", "pwd", "secret",
+    "token", "credential", "credentials", "authorization",
+    "bearer", "auth", "keystore", "key", "pin",
+}
+
+
+def _identifier_kredensial(nama: str) -> bool:
+    # Saring cepat substring: identifier tanpa potongan kata kunci
+    # mana pun tak mungkin ber-segmen kredensial (baris minified
+    # panjang memuat ribuan identifier bukan kredensial).
+    rendah_nama = nama.lower()
+    if not any(kata in rendah_nama
+               for kata in _EXCERPT_SEGMEN_KREDENSIAL):
+        return False
+    segmen = []
+    for bagian in re.split(r"[_-]+", nama):
+        segmen += re.findall(
+            r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+", bagian)
+    rendah = [s.lower().rstrip("0123456789") for s in segmen]
+    if any(s in _EXCERPT_SEGMEN_KREDENSIAL for s in rendah):
+        return True
+    gabungan = "".join(rendah)
+    return gabungan in ("apikey", "accesstoken", "privatekey")
+
+
+def _redaksi_kata_kunci(kutipan: str) -> str:
+    """Samarkan nilai sesudah identifier kredensial (issue #2790).
+
+    Pemindai manual, bukan satu re.sub: kecocokan non-kredensial
+    tak boleh menelan kata kunci sesudahnya sebagai nilainya, dan
+    bentuk Authorization Bearer <token> tanpa titik dua serta
+    password is <nilai> wajib menyamarkan token terakhirnya,
+    bukan kata skema/kopulanya."""
+    hasil = []
+    terakhir = 0
+    pos = 0
+    while True:
+        cocok = _EXCERPT_KATA_KUNCI_RE.search(kutipan, pos)
+        if not cocok:
+            break
+        if not _identifier_kredensial(cocok.group(1)):
+            # Lewati identifier ini saja (bukan satu huruf: sufiks
+            # monkey akan terbaca sebagai identifier key), tetapi
+            # nilainya tetap dinilai ulang sebagai identifier
+            # berikutnya (the password hunter2).
+            pos = cocok.start() + len(cocok.group(1))
+            continue
+        awal_rahasia, akhir_rahasia = cocok.span(3)
+        nilai = cocok.group(3).strip("\"'").lower()
+        # Skema/kopula bukan rahasianya: token sesudahnya yang
+        # disamarkan, skemanya tetap terbaca untuk diagnostik.
+        if nilai in ("bearer", "basic", "digest", "token",
+                     "is", "adalah"):
+            lanjut = re.match(
+                r"\s+(\"[^\"]*\"|'[^']*'|[^\s,;)\]}]+)",
+                kutipan[akhir_rahasia:])
+            if lanjut:
+                awal_rahasia = akhir_rahasia + lanjut.start(1)
+                akhir_rahasia = akhir_rahasia + lanjut.end(1)
+        hasil.append(kutipan[terakhir:awal_rahasia])
+        hasil.append("<redacted>")
+        terakhir = akhir_rahasia
+        pos = akhir_rahasia
+    hasil.append(kutipan[terakhir:])
+    return "".join(hasil)
 _EXCERPT_KUTIP_RE = re.compile(r"([\x22'`])(?:[^\x22'`\\]|\\.)*\1")
 _EXCERPT_PREFIX_RE = re.compile(
     r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat|sk|rk|AKIA|ASIA|AIza|xox[baprse]"
@@ -2448,7 +2518,7 @@ def _excerpt_aman(text: str, rule_id: str) -> str:
         r"(?:bearer|basic|digest|token)\s+)\S+",
         r"\1<redacted>", kutipan)
     kutipan = _EXCERPT_USERINFO_RE.sub(r"\1<redacted>@", kutipan)
-    kutipan = _EXCERPT_KATA_KUNCI_RE.sub(r"\1<redacted>", kutipan)
+    kutipan = _redaksi_kata_kunci(kutipan)
     kutipan = _EXCERPT_PREFIX_RE.sub("<redacted>", kutipan)
     kutipan = _EXCERPT_TOKEN_RE.sub("<redacted>", kutipan)
     if len(kutipan) > 180:
@@ -17122,15 +17192,42 @@ def run_self_test() -> int:
             _baris_2719,
             ("hunter2", "password123", "abcd1234", "abcdefghij",
              "abc123")))
+    # Excerpt kata kunci majemuk + Authorization tanpa titik dua
+    # (issue #2790), plus kontrol substring bukan segmen.
+    _baris_2790 = [
+        "keystore_password = hunter2",
+        "client_secret = abc123",
+        "my_password = hunter2",
+        "storePassword = hunter2",
+        "Authorization Bearer abc123",
+        "Authorization Basic abc123",
+        "keystore = abc123",
+        "pass = hunter2",
+        "clientSecret = abc123",
+        "userPin = 1234",
+        "token_value = abc123",
+        "password is hunter2",
+    ]
+    excerpt_2790_hit = all(
+        rahasia not in _excerpt_aman(baris, "shell_true")
+        for baris, rahasia in zip(
+            _baris_2790,
+            ("hunter2", "abc123", "hunter2", "hunter2", "abc123",
+             "abc123", "abc123", "hunter2", "abc123", "1234",
+             "abc123", "hunter2"))) and all(
+        _excerpt_aman(baris, "shell_true") == baris
+        for baris in ("monkey = banana", "keyboard = abc",
+                      "tokenizer = abc", "secretary = abc",
+                      "passage = abc", "author = john"))
     sql_2277_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_2277.kt"
     } == {1}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not blank_2316_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not secret_2259_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit or not xss_2270_hit or not xss_2271_hit or not trust_2272_hit or not shell_2273_hit or not shell_2654_hit or not shell_2718_hit or not header_2658_hit or not read_2659_hit or not supp_2274_hit or not skipped_2275_hit or not excerpt_2276_hit or not excerpt_2653_hit or not excerpt_2719_hit or not sql_2277_hit or not split_2317_hit or not xml_2318_hit or not fp_2319_hit or not nested_2320_hit or not alias_2321_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not blank_2316_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not secret_2259_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit or not xss_2270_hit or not xss_2271_hit or not trust_2272_hit or not shell_2273_hit or not shell_2654_hit or not shell_2718_hit or not header_2658_hit or not read_2659_hit or not supp_2274_hit or not skipped_2275_hit or not excerpt_2276_hit or not excerpt_2653_hit or not excerpt_2719_hit or not excerpt_2790_hit or not sql_2277_hit or not split_2317_hit or not xml_2318_hit or not fp_2319_hit or not nested_2320_hit or not alias_2321_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, blank_2316_hit={blank_2316_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, secret_2259_hit={secret_2259_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}, xss_2270_hit={xss_2270_hit}, xss_2271_hit={xss_2271_hit}, trust_2272_hit={trust_2272_hit}, shell_2273_hit={shell_2273_hit}, shell_2654_hit={shell_2654_hit}, shell_2718_hit={shell_2718_hit}, header_2658_hit={header_2658_hit}, read_2659_hit={read_2659_hit}, supp_2274_hit={supp_2274_hit}, skipped_2275_hit={skipped_2275_hit}, excerpt_2276_hit={excerpt_2276_hit}, excerpt_2653_hit={excerpt_2653_hit}, excerpt_2719_hit={excerpt_2719_hit}, sql_2277_hit={sql_2277_hit}, split_2317_hit={split_2317_hit}, xml_2318_hit={xml_2318_hit}, fp_2319_hit={fp_2319_hit}, nested_2320_hit={nested_2320_hit}, alias_2321_hit={alias_2321_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, blank_2316_hit={blank_2316_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, secret_2259_hit={secret_2259_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}, xss_2270_hit={xss_2270_hit}, xss_2271_hit={xss_2271_hit}, trust_2272_hit={trust_2272_hit}, shell_2273_hit={shell_2273_hit}, shell_2654_hit={shell_2654_hit}, shell_2718_hit={shell_2718_hit}, header_2658_hit={header_2658_hit}, read_2659_hit={read_2659_hit}, supp_2274_hit={supp_2274_hit}, skipped_2275_hit={skipped_2275_hit}, excerpt_2276_hit={excerpt_2276_hit}, excerpt_2653_hit={excerpt_2653_hit}, excerpt_2719_hit={excerpt_2719_hit}, excerpt_2790_hit={excerpt_2790_hit}, sql_2277_hit={sql_2277_hit}, split_2317_hit={split_2317_hit}, xml_2318_hit={xml_2318_hit}, fp_2319_hit={fp_2319_hit}, nested_2320_hit={nested_2320_hit}, alias_2321_hit={alias_2321_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT

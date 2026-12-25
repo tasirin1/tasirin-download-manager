@@ -829,6 +829,29 @@ mmFsBtn.innerHTML = ICONS.fs;
 mmUnlockOrientation();
 }
 });
+function galleryItemKey(it) {
+if (!it || typeof it !== 'object') return null;
+if (it.token !== undefined && it.token !== null && it.token !== '') {
+return 't:' + it.token;
+}
+return 'n:' + (it.name || '') + '|' + (it.size || 0) + '|' +
+(it.modified || 0);
+}
+function galleryDedupe(items, existing) {
+const seen = new Set();
+for (const it of existing || []) {
+const key = galleryItemKey(it);
+if (key) seen.add(key);
+}
+const out = [];
+for (const it of items || []) {
+const key = galleryItemKey(it);
+if (key && seen.has(key)) continue;
+if (key) seen.add(key);
+out.push(it);
+}
+return out;
+}
 async function loadGallery(reset) {
 if (!reset && galleryLoading) {
 galleryLoadQueued = true;
@@ -947,13 +970,25 @@ if (seq !== gallerySeq) return;
 setGalleryStatus('');
 let items = data.items || [];
 if (!Array.isArray(items)) items = [];
+const galleryTotal = Number(data.total) > 0 ? Number(data.total) : 0;
 if (reset) {
-galleryCache = {items: items, total: data.total || items.length, hasMore: !!data.hasMore, at: Date.now()};
-renderGalleryReset(items, data.total || items.length, data.hasMore);
+items = galleryDedupe(items, []);
+if (galleryTotal > 0) items = items.slice(0, galleryTotal);
+const hasMorePage = !!data.hasMore && items.length > 0 &&
+(galleryTotal === 0 || items.length < galleryTotal);
+galleryCache = {items: items, total: galleryTotal || items.length, hasMore: hasMorePage, at: Date.now()};
+renderGalleryReset(items, galleryTotal || items.length, hasMorePage);
 } else {
-galleryItems = galleryItems.concat(items);
+let freshItems = galleryDedupe(items, galleryItems);
+if (galleryTotal > 0) {
+freshItems = freshItems.slice(0,
+Math.max(0, galleryTotal - galleryItems.length));
+}
+galleryItems = galleryItems.concat(freshItems);
 galleryPage++;
-galleryHasMore = !!data.hasMore && items.length > 0;
+galleryHasMore = !!data.hasMore && freshItems.length > 0 &&
+galleryPage < 500 &&
+(galleryTotal === 0 || galleryItems.length < galleryTotal);
 galleryRetryDone = false;
 if (galSelectMode) updateGalBatch();
 loadMoreGallery();

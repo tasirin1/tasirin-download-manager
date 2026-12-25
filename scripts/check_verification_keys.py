@@ -128,6 +128,35 @@ def _pola_universal(pola: str, kunci: str = "group") -> bool | None:
             if any("[" in a or "\\" in a.replace(r"\.", "")
                    for a in alternatif):
                 return True
+    # Satu segmen TLD saja sebelum ekor luas (issue #2789):
+    # org\..* / com\.(.*) / org\.[a-z.]+ menaungi SELURUH grup di
+    # bawah TLD itu — tetangga persis alternasi (org|com) yang
+    # ditolak di atas, tetapi jangkar 3 hurufnya lolos minimum di
+    # bawah. com[a-z]*\..* dan org?.* sama luasnya (segmen
+    # pertamanya sendiri tak literal persis). Scope grup sah
+    # berjangkar dua segmen (com[.]google, org\.apache\..*) atau
+    # satu segmen panjang spesifik (androidx\..*).
+    if kunci == "group":
+        jangkar_awal = re.match(
+            r"(?:[A-Za-z0-9_-]|\\\.|\[\.\])*", inti)
+        teks_awal = jangkar_awal.group(0).replace(
+            r"\.", ".").replace("[.]", ".")
+        sisa_awal = inti[jangkar_awal.end():]
+        segmen = teks_awal.split(".")
+        tld_panjang = {
+            "online", "store", "cloud", "digital", "network",
+            "company", "systems", "solutions", "technology",
+            "global", "world", "today", "email", "group",
+            "agency", "center", "centre", "support", "services"}
+        segmen_pertama_tld = segmen and (
+            len(segmen[0]) <= 4 or segmen[0].lower() in tld_panjang)
+        ekor_luas = bool(re.search(
+            r"\.\*|\.\+|\[[^\]]+\][+*]|\\[wds][+*]|\(",
+            sisa_awal))
+        if ekor_luas and segmen_pertama_tld and (
+                (len(segmen) >= 2 and segmen[1] == "")
+                or (len(segmen) == 1 and sisa_awal[:1] in "?+*[{")):
+            return True
     # Jangkar literal terlalu pendek sebelum wildcard/kelas:
     # a.* / ab.* menaungi semua nama berawalan itu. Versi cukup
     # satu digit + titik (1\..* dibatasi group+name scope-nya).
@@ -418,7 +447,33 @@ def _self_test() -> int:
          f'<trusted-key id="{fp}" group="org.contoh" name="(.+)" '
          'regex="true"/>', 1),
         ("regex sempit sah",
-         f'<trusted-key id="{fp}" group="org\\.[a-z.]+" regex="true"/>', 0),
+         f'<trusted-key id="{fp}" group="org\\.apache\\.[a-z.]+" '
+         'regex="true"/>', 0),
+        # Satu TLD saja sebelum ekor luas (issue #2789): scope
+        # tercantum di daftar dikenal uji, jadi penolakan
+        # eksplisit inilah yang menggagalkan.
+        ("nyaris-global satu TLD org",
+         f'<trusted-key id="{fp}" group="org\\..*" regex="true"/>', 1),
+        ("nyaris-global satu TLD com",
+         f'<trusted-key id="{fp}" group="com\\..*" regex="true"/>', 1),
+        ("nyaris-global satu TLD grup",
+         f'<trusted-key id="{fp}" group="org\\.(.*)" regex="true"/>', 1),
+        ("nyaris-global TLD kelas",
+         f'<trusted-key id="{fp}" group="com[a-z]*\\..*" '
+         'regex="true"/>', 1),
+        ("nyaris-global TLD opsional",
+         f'<trusted-key id="{fp}" group="org?.*" regex="true"/>', 1),
+        ("nyaris-global TLD kelas segmen",
+         f'<trusted-key id="{fp}" group="org\\.[a-z.]+" '
+         'regex="true"/>', 1),
+        ("nyaris-global satu TLD io",
+         f'<trusted-key id="{fp}" group="io\\..*" regex="true"/>', 1),
+        ("regex satu segmen spesifik sah",
+         f'<trusted-key id="{fp}" group="androidx\\..*" '
+         'regex="true"/>', 0),
+        ("regex dua segmen wildcard sah",
+         f'<trusted-key id="{fp}" group="com\\.google\\..*" '
+         'regex="true"/>', 0),
         # Nyaris-global penghindar sampel (issue #2656).
         ("nyaris-global group",
          f'<trusted-key id="{fp}" group="[a-z]+([.][a-z]+)*" '
@@ -461,7 +516,16 @@ def _self_test() -> int:
             f"{fp} group=.{{0,}} regex=true",
             f"{fp} group=(?s).* regex=true",
             f"{fp} group=org.contoh name=(.+) regex=true",
+            f"{fp} group=org\\.apache\\.[a-z.]+ regex=true",
+            f"{fp} group=org\\..* regex=true",
+            f"{fp} group=com\\..* regex=true",
+            f"{fp} group=org\\.(.*) regex=true",
+            f"{fp} group=com[a-z]*\\..* regex=true",
+            f"{fp} group=org?.* regex=true",
             f"{fp} group=org\\.[a-z.]+ regex=true",
+            f"{fp} group=io\\..* regex=true",
+            f"{fp} group=androidx\\..* regex=true",
+            f"{fp} group=com\\.google\\..* regex=true",
             f"{fp} group=[a-z]+([.][a-z]+)* regex=true",
             f"{fp} group=org.contoh version=[0-9].* regex=true",
             f"{fp} group=(org|com)\\..* regex=true",

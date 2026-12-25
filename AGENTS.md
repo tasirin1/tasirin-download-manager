@@ -334,8 +334,11 @@ kuat dan tanpa diskusi:
     `app/src/test/`, `app/src/androidTest/`, `scripts/`, `tools/`, `gradle/`,
     `.github/`, `.githooks/`, `docs/`, `remote.src.html`, `app/build.gradle.kts`,
     `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradlew`, `gradlew.bat`, atau
-    `app/proguard-rules.pro` wajib menyertakan entri `CHANGELOG.md` — cakupan
-    persis `CODE_PREFIXES` + `CODE_EXACT` di `scripts/check_changelog.py`
+    `app/proguard-rules.pro` wajib menyertakan entri `CHANGELOG.md` — termasuk
+    nama berkas berdampak build/rilis yang sama di direktori modul mana pun
+    (mis. `lib/gradle.properties`, `lib/consumer-rules.pro`, `.gitmodules`,
+    `package.json`, `Dockerfile`); cakupan persis `CODE_PREFIXES` +
+    `CODE_EXACT` + `CODE_BASENAMES` di `scripts/check_changelog.py`
     (sumber kebenaran cakupannya adalah skrip itu; bila skrip berubah,
     perbarui daftar ini). Untuk PR, sebut nomor PR di isi entri setelah dibuat.
     **Dijaga gerbang lokal (`check_repo.py`, mode `--kerja`, issue #1935) dan

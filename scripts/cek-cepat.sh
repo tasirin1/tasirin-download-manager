@@ -88,11 +88,18 @@ fi
 # di saringan kedua di bawah. `.env`, `.env.local`,
 # `.env.example.bak`, `.env.examples` tetap tertangkap: yang
 # dikecualikan hanya tiga nama templat persis itu.
+# Ekstensi/nama kunci tetangga (issue #2795): .p8/.ppk/.pkcs12/
+# .jceks/.bks (keystore biner tanpa header, kelas yang memotivasi
+# .der), .asc/.gpg kunci PGP ter-armor, .kdb, .keytab, .ovpn,
+# JSON kredensial berawalan (gcp-credentials.json,
+# firebase-adminsdk-*.json, service_account garis bawah), dan
+# kunci tanpa ekstensi ssh_key/deploy_key/private_key/signing_key
+# (.pub publiknya tetap lolos, sejajar id_rsa.pub).
 tmp_terlacak=$(mktemp) || { echo "GAGAL: mktemp gagal membuat berkas temp (periksa TMPDIR) — pindai berkas terlarang tak bisa menilai (fail-closed)"; exit 1; }
 if ! git ls-files -z > "$tmp_terlacak" 2>/dev/null; then
   echo "GAGAL: git ls-files gagal — pindai berkas terlarang tak bisa menilai (fail-closed)"; gagal=1;
-elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|p12|pfx|pem|key|kdbx|der)($|[0-9~][^/]*$|\.[^/]*$)|(^|/)[^/]*keystore[^/]*$|\.env($|\.)|(^|/)\.envrc($|\.)|(^|/)([^/]*[_-])?id_(rsa|dsa|ecdsa|ed25519)($|[_-][^/]*$|\.(bak|old|tmp|backup|orig|save|swp|b64|txt|copy|temp|swo)[0-9]*$|\.[0-9]+$)|(^|/)(credentials|google-services|service-account)\.json($|\.[^/]*$)|(^|/) [^/]*$| $' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$|(^|/)\.env\.(example|sample|template)$' | grep -q .; then
-  echo "GAGAL: binary/APK/zip/secret terlacak di repo (jks|keystore|p12|pfx|pem|key|kdbx|der|id_rsa|.env|.envrc dilarang)"; gagal=1;
+elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|truststore|p12|pfx|pem|key|kdbx|kdb|der|p8|ppk|pkcs12|jceks|bks|asc|gpg|keytab|ovpn)($|[0-9~][^/]*$|\.[^/]*$)|(^|/)[^/]*keystore[^/]*$|\.env($|\.)|(^|/)\.envrc($|\.)|(^|/)\.(netrc|npmrc|pypirc)($|\.)|(^|/)([^/]*[_-])?id_(rsa|dsa|ecdsa|ed25519)($|[_-][^/]*$|\.(bak|old|tmp|backup|orig|save|swp|b64|txt|copy|temp|swo)[0-9]*$|\.[0-9]+$)|(^|/)[^/]*(ssh|deploy|private|signing)[_-]key($|[_-][^/]*$|\.[^/]*$)|(^|/)[^/]*(credentials|google-services|service[-_]account|firebase-adminsdk)[^/]*\.json($|\.[^/]*$)|(^|/) [^/]*$| $' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$|(^|/)\.env\.(example|sample|template)$|(^|/)[^/]*(ssh|deploy|private|signing)[_-]key\.pub$' | grep -q .; then
+  echo "GAGAL: binary/APK/zip/secret terlacak di repo (jks|keystore|p12|pfx|pem|key|kdbx|der|p8|ppk|pkcs12|jceks|bks|asc|gpg|kdb|id_rsa|ssh_key|.env|.envrc dilarang)"; gagal=1;
 fi
 rm -f "$tmp_terlacak"
 # 3. Struktur heading README Indonesia vs Inggris wajib sinkron.
