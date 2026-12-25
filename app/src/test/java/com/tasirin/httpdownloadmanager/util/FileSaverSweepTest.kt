@@ -172,6 +172,17 @@ class FileSaverSweepTest {
         assertFalse(isProtectedFinalPath(
             "/storage/6EC3-C749/Lain/film (1).mp4",
             emptySet(), variants))
+        // Issue #2814: klaim/protected beda kapital di FAT cocok,
+        // di primer tetap berkas beda.
+        assertTrue(isPathClaimed(
+            "/storage/6EC3-C749/Download/film.mp4.part",
+            setOf("/storage/6ec3-c749/download/Film.mp4.part")))
+        assertFalse(isPathClaimed(
+            "/storage/emulated/0/Download/film.mp4.part",
+            setOf("/storage/emulated/0/download/Film.mp4.part")))
+        assertTrue(isProtectedFinalPath(
+            "/storage/6ec3-c749/download/FILM (1).MP4",
+            emptySet(), variants))
     }
 
     @Test

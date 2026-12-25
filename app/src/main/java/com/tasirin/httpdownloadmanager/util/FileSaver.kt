@@ -223,7 +223,7 @@ class FileSaver(context: Context) {
                 val f = File(dir, partialName)
                 f.exists() && shouldAdoptExistingPartial(
                     exists = true,
-                    claimed = f.absolutePath in claimedPartials,
+                    claimed = isPathClaimed(f.absolutePath, claimedPartials),
                     isInternal = dir == downloadDir
                 )
             }
@@ -325,9 +325,11 @@ class FileSaver(context: Context) {
             // ASING senama yang sudah ada di folder pengguna
             // sebagai milik aplikasi, sehingga sapuan/penghapusan
             // item ikut menghapus berkas asing itu.
-            val alreadyClaimed = StoragePrefs
-                .externalStagingClaimEntries(appContext)
-                .any { stagingClaimKey(it) == file.absolutePath }
+            val alreadyClaimed = isPathClaimed(
+                file.absolutePath,
+                StoragePrefs.externalStagingClaimEntries(appContext)
+                    .map(::stagingClaimKey)
+            )
             if (!shouldAdoptExistingPartial(
                     exists = file.exists(),
                     claimed = alreadyClaimed,
@@ -997,9 +999,11 @@ class FileSaver(context: Context) {
                     // catatannya yang dilupakan, berkas kosong yang
                     // sah tak dihapus. Klaim final polos tanpa klaim
                     // staging senama tetap tersapu seperti semula.
-                    val stagingClaimed = StoragePrefs
-                        .externalStagingClaimEntries(appContext)
-                        .any { stagingClaimKey(it) == path }
+                    val stagingClaimed = isPathClaimed(
+                        path,
+                        StoragePrefs.externalStagingClaimEntries(appContext)
+                            .map(::stagingClaimKey)
+                    )
                     if (stagingClaimed && dataRowProvesPublished(
                             mediaStoreDataRowSizes(path), f.length()
                         )
@@ -5523,7 +5527,22 @@ internal fun stagingClaimKey(entry: String): String {
  *  hanya mencocokkan nama (isPublishStagingName, kini dihapus).
  *  Murni agar bisa di-unit-test. */
 internal fun shouldSweepExternalStaging(key: String, recordedClaims: Set<String>, ageMs: Long): Boolean =
-    key in recordedClaims && ageMs > EXTERNAL_STAGING_MIN_AGE_MS
+    isPathClaimed(key, recordedClaims) && ageMs > EXTERNAL_STAGING_MIN_AGE_MS
+
+/** Path tercatat sebagai klaim (issue #2814, murni): persis, atau
+ *  beda kapital saja di volume FAT/exFAT yang lookup namanya tak
+ *  peka kapital -- nama hasil resolve/rename yang berubah kapital
+ *  menunjuk .part yang sama di SSD, dan pencocokan persis dulu
+ *  memvonisnya asing lalu progres ditinggalkan. Primer ext4/f2fs
+ *  tetap peka kapital: ejaan beda adalah berkas beda yang sah. */
+internal fun isPathClaimed(path: String, claims: Collection<String>): Boolean {
+    if (path in claims) return true
+    if (!StoragePrefs.isFatVolumePath(path)) return false
+    return claims.any {
+        StoragePrefs.isFatVolumePath(it) &&
+            it.equals(path, ignoreCase = true)
+    }
+}
 
 /** Baris MediaStore DATA membuktikan berkas nama-final sudah terbit
  *  (issue #2748): SIZE baris hanya diperbarui rute DATA sesudah
@@ -5583,11 +5602,18 @@ internal fun isProtectedFinalPath(
     protectedPaths: Set<String>,
     protectedVariants: List<Pair<String, String>>
 ): Boolean {
-    if (path in protectedPaths) return true
+    if (isPathClaimed(path, protectedPaths)) return true
     val parent = path.substringBeforeLast('/', "")
     val name = path.substringAfterLast('/')
+    val fat = StoragePrefs.isFatVolumePath(path)
     return protectedVariants.any { (dir, baseName) ->
-        dir == parent && isUniquifiedVariantOf(name, baseName)
+        (dir == parent ||
+            (fat && dir.equals(parent, ignoreCase = true))) &&
+            (isUniquifiedVariantOf(name, baseName) ||
+                (fat && isUniquifiedVariantOf(
+                    name.lowercase(java.util.Locale.ROOT),
+                    baseName.lowercase(java.util.Locale.ROOT)
+                )))
     }
 }
 
