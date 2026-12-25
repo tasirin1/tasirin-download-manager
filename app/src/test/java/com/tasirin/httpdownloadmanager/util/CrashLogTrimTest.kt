@@ -99,4 +99,25 @@ class CrashLogTrimTest {
         assertTrue(out.length <= 80)
         assertEquals("pendek", CrashLog.capRedactedLogMessage("pendek", 80, 8192, redact))
     }
+
+    @Test
+    fun `rahasia melebihi margin tak lolos sebagian (issue 2648)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2648.py): pola redaksi
+        // menilai nilai utuh berdelimiter; rahasia 20000 char
+        // melintasi margin 64 tak terlihat utuh, fragmennya di
+        // batas potong wajib dibuang.
+        val redact = { s: String ->
+            s.replace(Regex("""token=[A-Za-z0-9]+(?=[\s&])"""), "token=MASKED")
+        }
+        val text = "awal token=" + "A".repeat(20_000) + " akhir " +
+            "b".repeat(500)
+        val out = CrashLog.capAndRedactCrashText(text, 100, 64, redact)
+        assertFalse(out.contains("AAAA"))
+        val msg = CrashLog.capRedactedLogMessage(text, 50, 64, redact)
+        assertFalse(msg.contains("AAAA"))
+        assertEquals(
+            "satu dua", CrashLog.trimPartialTokenHead("satu dua tiga empat", 11)
+        )
+    }
 }
