@@ -4172,7 +4172,25 @@ object SocialMediaExtractor {
                 if (idx > 0) {
                     val key = line.substring(0, idx).trim()
                     val value = line.substring(idx + 1).trim()
-                    if (key.isNotEmpty() && value.isNotEmpty()) out[key] = value
+                    // Validasi + plafon (issue #2904): nama wajib
+                    // token HTTP, nilai tanpa kontrol (CR di
+                    // tengah nilai membuat setRequestProperty
+                    // melempar dan menggagalkan seluruh ekstraksi),
+                    // duplikat beda kapital dimenangkan yang
+                    // terakhir secara deterministik.
+                    if (key.isNotEmpty() && value.isNotEmpty() &&
+                        key.length <= 128 && value.length <= 8192 &&
+                        key.all { isHttpTokenChar(it) } &&
+                        value.none {
+                            (it.code < 32 && it != '\t') || it.code == 127
+                        }
+                    ) {
+                        val existing = out.keys.firstOrNull {
+                            it.equals(key, ignoreCase = true)
+                        }
+                        if (existing != null) out.remove(existing)
+                        if (out.size < 64) out[key] = value
+                    }
                 }
             }
             if (nl < 0) break
@@ -4180,6 +4198,11 @@ object SocialMediaExtractor {
         }
         return out
     }
+
+    /** Karakter token nama header HTTP (issue #2904, murni). */
+    private fun isHttpTokenChar(c: Char): Boolean =
+        c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' ||
+            c in "!#$%&'*+-.^_`|~"
 
     // ── Google Drive ─────────────────────────────────────────────────────
 

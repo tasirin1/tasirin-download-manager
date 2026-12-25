@@ -28,6 +28,24 @@ class SocialMediaExtractorTest {
         // Nilai boleh mengandung ':' (URL, waktu).
         val colon = SocialMediaExtractor.parseUserHeaders("Referer: https://example.com:8080/a?x=1:2")
         assertEquals("https://example.com:8080/a?x=1:2", colon["Referer"])
+        // Issue #2904, ekspektasi port Python 1:1: CR tengah
+        // nilai dan nama ber-spasi dibuang per header, duplikat
+        // beda kapital dimenangkan terakhir, jumlah berplafon.
+        assertEquals(
+            mapOf("cookie" to "y=2"),
+            SocialMediaExtractor.parseUserHeaders("Cookie: x=1\r\ncookie: y=2")
+        )
+        assertEquals(
+            mapOf("Good" to "v"),
+            SocialMediaExtractor.parseUserHeaders("Bad Key: v\nGood: v")
+        )
+        assertTrue(SocialMediaExtractor.parseUserHeaders("X: a\rb").isEmpty())
+        assertEquals(
+            64,
+            SocialMediaExtractor.parseUserHeaders(
+                (0 until 100).joinToString("\n") { "H$it: v" }
+            ).size
+        )
     }
 
     @Test
