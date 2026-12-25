@@ -625,6 +625,28 @@ class StoragePrefsCommitTest {
     }
 
     @Test
+    fun `plafon klaim final dan pending hanya memangkas entri basi`() {
+        // Issue #2754, ekspektasi port-2754.py.
+        val minAge = 2L * 60 * 60 * 1000
+        val now = 10 * minAge
+        val fresh = "a|" + (now - 1000)
+        val stale = "b|" + (now - minAge - 1)
+        val edge = "c|" + (now - minAge)
+        assertEquals(listOf(stale), pruneStaleClaimEntries(listOf(stale), now, 256))
+        assertEquals(listOf(fresh), pruneStaleClaimEntries(listOf(fresh, stale), now, 2))
+        assertEquals(listOf(fresh), pruneStaleClaimEntries(listOf(fresh, edge), now, 2))
+        assertEquals(
+            listOf(fresh),
+            pruneStaleClaimEntries(listOf(fresh, "tanpa-cap-waktu"), now, 2)
+        )
+        assertEquals(
+            listOf(fresh, fresh),
+            pruneStaleClaimEntries(listOf(fresh, fresh), now, 2)
+        )
+        assertEquals(emptyList<String>(), pruneStaleClaimEntries(emptyList(), now, 2))
+    }
+
+    @Test
     fun `saklar keamanan memeriksa hasil commit dan memulihkan memori`() {
         // Issue #2753: kelas yang sama dengan kredensial dan
         // catatan klaim -- edit(commit = true) membuang Boolean,

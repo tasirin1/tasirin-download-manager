@@ -78,6 +78,11 @@ object StoragePrefs {
      *  tersapu), jadi yang menetap hanyalah yatim akibat proses mati —
      *  batas ini hanya pengaman bila sesuatu bocor. */
     private const val MAX_EXTERNAL_STAGING_CLAIMS = 256
+    /** Plafon catatan klaim final/pending (issue #2754), sejajar
+     *  plafon staging eksternal di atas: kebocoran entri akibat
+     *  proses mati berulang di tengah publish tak menumpuk permanen
+     *  di prefs. */
+    private const val MAX_FINAL_AND_PENDING_CLAIMS = 256
     private const val KEY_AUTO_OPEN_COMPLETE = "auto_open_on_complete"
     private const val KEY_BATTERY_EXEMPT = "battery_exempt"
     private const val KEY_SERVER_PIN = "server_pin"
@@ -1152,8 +1157,11 @@ object StoragePrefs {
             // (issue #745): umur sapuan harus mengukur aktivitas tulis
             // terakhir, bukan insert pertama — penulis yang masih aktif
             // menyegarkan catatan ini berkala lewat aliran tulisnya.
-            val kept = pendingMediaStoreRowEntries(context)
-                .filterNot { it.substringBeforeLast('|') == uri }
+            val kept = pruneStaleClaimEntries(
+                pendingMediaStoreRowEntries(context)
+                    .filterNot { it.substringBeforeLast('|') == uri },
+                System.currentTimeMillis(), MAX_FINAL_AND_PENDING_CLAIMS
+            )
             val entry = uri + "|" + System.currentTimeMillis()
             // Commit sinkron (issue #2574): catatan klaim ini ada
             // untuk menyapu yatim sesudah proses mati di tengah
@@ -1263,8 +1271,11 @@ object StoragePrefs {
     fun noteFinalClaim(context: Context, path: String, parentCanon: String): Boolean {
         return synchronized(prefsLock) {
             retryDirtyClaimCommitsLocked(context)
-            val kept = finalClaimEntries(context)
-                .filterNot { finalClaimPathOf(it) == path }
+            val kept = pruneStaleClaimEntries(
+                finalClaimEntries(context)
+                    .filterNot { finalClaimPathOf(it) == path },
+                System.currentTimeMillis(), MAX_FINAL_AND_PENDING_CLAIMS
+            )
             val entry = makeFinalClaimEntry(path, parentCanon, System.currentTimeMillis())
             // Commit sinkron (issue #2574): catatan klaim ini ada
             // untuk menyapu yatim sesudah proses mati di tengah
@@ -1548,3 +1559,22 @@ internal fun dirtyClaimRetryDue(lastAttemptMs: Long, nowMs: Long): Boolean =
  *  Murni agar bisa di-unit-test. */
 internal fun shouldLogClaimCommitFailure(wasDirty: Boolean): Boolean =
     !wasDirty
+
+/** Pangkas entri klaim basi saat plafon tercapai (issue #2754):
+ *  di bawah plafon daftar utuh; mencapai plafon, hanya entri yang
+ *  cap waktunya (segmen sesudah '|' terakhir) sudah melewati
+ *  ambang sapuan 2 jam yang dibuang -- entri segar tak pernah
+ *  dikorbankan demi batas administratif, daftar boleh melewati
+ *  plafon (pola staging eksternal). Cap waktu tak terbaca dinilai
+ *  basi. Murni agar bisa di-unit-test. */
+internal fun pruneStaleClaimEntries(
+    entries: List<String>,
+    nowMs: Long,
+    cap: Int
+): List<String> {
+    if (entries.size < cap) return entries
+    return entries.filter { entry ->
+        val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
+        nowMs - notedAt < EXTERNAL_STAGING_MIN_AGE_MS
+    }
+}
