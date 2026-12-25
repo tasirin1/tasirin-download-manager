@@ -5209,8 +5209,13 @@ object SocialMediaExtractor {
     internal fun watchCredentialsAllowed(videoUrl: String, watchUrl: String): Boolean {
         // Skema/port video dinilai juga (issue #2700): host sama
         // saja tak cukup — cookie tak boleh menempel ke URL http
-        // polos atau layanan port non-standar sehost.
-        return isExtractSameHost(videoUrl, watchUrl) && isStandardHttpsUrl(videoUrl)
+        // polos atau layanan port non-standar sehost. Sisi situs
+        // tontonan dinilai sama (issue #2777): cookie yang
+        // dipanen dari layanan https port non-standar tak boleh
+        // ditempel ke layanan port standar sehost, operatornya
+        // bisa berbeda.
+        return isExtractSameHost(videoUrl, watchUrl) &&
+            isStandardHttpsUrl(videoUrl) && isStandardHttpsUrl(watchUrl)
     }
 
     /** Nama header yang berbau kredensial (issue #1564): tiga nama pasti

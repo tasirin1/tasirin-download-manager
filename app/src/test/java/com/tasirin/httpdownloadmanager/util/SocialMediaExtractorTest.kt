@@ -3862,6 +3862,12 @@ class SocialMediaExtractorTest {
             "http://watch.example.com/v.mp4", "https://watch.example.com/watch/1"))
         assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
             "https://watch.example.com:8443/v.mp4", "https://watch.example.com/watch/1"))
+        // Sisi tontonan port non-standar / http juga ditolak
+        // (issue #2777).
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://watch.example.com/v.mp4", "https://watch.example.com:8443/watch/1"))
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://watch.example.com/v.mp4", "http://watch.example.com/watch/1"))
         // Host tak peka huruf besar-kecil.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
             "https://WATCH.example.com/v.mp4", "https://watch.example.com/"))
