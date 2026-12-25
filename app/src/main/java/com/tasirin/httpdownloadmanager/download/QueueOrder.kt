@@ -104,6 +104,26 @@ internal fun hasActiveMonitorSuccessor(
 internal fun isMonitorTargetStillValid(fresh: DownloadItem?): Boolean =
     fresh != null && fresh.monitor && fresh.state == DownloadState.COMPLETED
 
+/** Rotasi daftar mulai indeks [start] melingkar (issue #2663):
+ *  tick monitor yang kehabisan anggaran melanjutkan dari item
+ *  tertunda, bukan mengulang dari kepala — tanpa rotasi, item
+ *  ekor kelaparan probe selamanya bila item terawal selalu
+ *  timeout. [start] di luar rentang (daftar menyusut antar-tick)
+ *  dilipat modulo. Murni agar bisa di-unit-test. */
+internal fun <T> rotateFrom(items: List<T>, start: Int): List<T> {
+    if (items.isEmpty()) return items
+    val s = start % items.size
+    return if (s == 0) items else items.subList(s, items.size) + items.subList(0, s)
+}
+
+/** Kursor tick monitor berikut (issue #2663): indeks item
+ *  tertunda pertama sesudah [processed] item diproses dari
+ *  [start], melingkar melewati ekor daftar. Semua terproses
+ *  (processed == size) kembali ke kepala; daftar kosong 0.
+ *  Murni agar bisa di-unit-test. */
+internal fun nextMonitorCursor(start: Int, processed: Int, size: Int): Int =
+    if (size <= 0) 0 else (start + processed) % size
+
 /** Nama [name] sudah terpakai item lain bagi pengklaim [itemId]
  *  (issue #2662)? Pendahulu yang digantikan pengklaim
  *  (replacesItemId) dikecualikan: penerus monitor mengambil alih

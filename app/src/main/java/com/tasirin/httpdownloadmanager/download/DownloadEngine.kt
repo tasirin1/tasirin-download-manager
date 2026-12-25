@@ -355,6 +355,13 @@ class DownloadEngine(appContext: Context) {
     private val monitorSentuhanPengguna: MutableSet<String> =
         Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
+    /** Kursor rotasi tick monitor (issue #2663): indeks target
+     *  tertunda pertama tick sebelumnya. Hanya disentuh
+     *  monitorLoop (satu coroutine), jadi Int polos cukup. Murni
+     *  memori — proses mati mulai dari kepala lagi, bukan regresi
+     *  kelaparan (rotasi berjalan lagi sejak tick pertama). */
+    private var monitorCursor = 0
+
     /** URL sosial media original per item (YouTube/TikTok/etc) — disimpan saat ekstraksi
      *  menghasilkan URL langsung; dipakai untuk re-extract saat URL CDN kedaluwarsa. */
     private val originalSocialUrls = ConcurrentHashMap<String, String>()
@@ -2362,12 +2369,25 @@ class DownloadEngine(appContext: Context) {
         // terprobe ikut tick berikutnya. Jam monotonik (kebal lompatan
         // jam dinding) seperti penghitung progres.
         val deadline = monotonicNow() + MONITOR_TICK_BUDGET_MS
-        for ((index, item) in targets.withIndex()) {
+        // Rotasi antartick (issue #2663): mulai dari item tertunda
+        // tick sebelumnya, bukan selalu kepala daftar — item
+        // terawal yang selalu timeout tak lagi menghabiskan
+        // anggaran dan membuat ekor daftar kelaparan probe
+        // selamanya. Kursor diperbarui di kepala tiap iterasi ke
+        // item saat ini, jadi break anggaran maupun pembatalan
+        // scope sama-sama melanjutkan dari item yang belum
+        // terprobe; tick yang tuntas kembali ke kepala.
+        val start = if (targets.isEmpty()) 0 else monitorCursor % targets.size
+        val ordered = rotateFrom(targets, monitorCursor)
+        var deferred = false
+        for ((index, item) in ordered.withIndex()) {
+            monitorCursor = nextMonitorCursor(start, index, targets.size)
             if (monotonicNow() >= deadline) {
                 App.logEvent(
                     "MONITOR: tick budget ${MONITOR_TICK_BUDGET_MS / 1000}s reached, " +
-                        "${targets.size - index} item(s) deferred to next tick"
+                        "${ordered.size - index} item(s) deferred to next tick"
                 )
+                deferred = true
                 break
             }
             // Pembatalan scope harus menghentikan tick di antara item
@@ -2472,6 +2492,9 @@ class DownloadEngine(appContext: Context) {
                 App.logEvent("MONITOR: probe failed for ${item.fileName}: ${e.message?.take(120)}")
             }
         }
+        // Tick tuntas tanpa tertunda: tick berikut mulai dari
+        // kepala lagi (issue #2663).
+        if (!deferred) monitorCursor = 0
     }
 
     @Volatile private var sharedLimiter: GlobalRateLimiter? = null
