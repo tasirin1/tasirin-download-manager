@@ -32,4 +32,19 @@ class RepositoryProgressEpochTest {
     fun `epoch masa depan - ditolak`() {
         assertFalse(isProgressWriteFresh(writeEpoch = 5, currentEpoch = 4))
     }
+
+    @Test
+    fun `commit progres gagal tidak menaikkan versi (issue 2547)`() {
+        assertTrue(progressVersionAfterSave(3, commitOk = true) == 4L)
+        assertTrue(progressVersionAfterSave(3, commitOk = false) == 3L)
+    }
+
+    @Test
+    fun `utang penghapusan invalidate memaksa hapus blob dan lewati overlay`() {
+        assertTrue(shouldClearProgressBlob(3, 3, invalidationPending = false))
+        assertTrue(shouldClearProgressBlob(5, 3, invalidationPending = true))
+        assertFalse(shouldClearProgressBlob(5, 3, invalidationPending = false))
+        assertTrue(shouldOverlayStoredProgress(invalidationPending = false))
+        assertFalse(shouldOverlayStoredProgress(invalidationPending = true))
+    }
 }
