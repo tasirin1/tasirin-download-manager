@@ -1619,6 +1619,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // nama file (spoofing "video.mp4" yang sebenarnya berekstensi lain).
         val rawName = session.param("name")?.trim()?.filterNot { c ->
             c.isISOControl() || c in '\u200E'..'\u200F' || c in '\u202A'..'\u202E' ||
+                c == '\u061C' || c in '\u200B'..'\u200D' ||
+                c == '\uFEFF' || c in '\u2028'..'\u2029' ||
                 c in '\u2066'..'\u2069'
         }?.take(180)
             ?.replace("/", "_")?.replace("\\", "_")?.replace("\"", "_")

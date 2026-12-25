@@ -612,9 +612,28 @@ class DownloadItemCodecTest {
         )
         assertEquals("unknown", DownloadItemCodec.decodedFileName(".."))
         assertEquals("_CON.mp4", DownloadItemCodec.decodedFileName("CON.mp4"))
-        // Nama sah panjang sesudah sufiks unik tidak dipangkas 200.
-        val longName = "x".repeat(300) + ".mp4"
+        // Nama sah sesudah sufiks unik s.d. 255 byte tidak
+        // dipangkas 200; lewat plafon byte dipangkas basisnya
+        // dengan ekstensi utuh (issue #2643). Ekspektasi
+        // dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2643.py).
+        val longName = "x".repeat(251) + ".mp4"
         assertEquals(longName, DownloadItemCodec.decodedFileName(longName))
+        assertEquals(
+            longName,
+            DownloadItemCodec.decodedFileName("x".repeat(300) + ".mp4")
+        )
+        assertTrue(
+            DownloadItemCodec.decodedFileName("\u6f22".repeat(512))
+                .toByteArray(Charsets.UTF_8).size <= 255
+        )
+        // Pemformat tak terlihat tambahan ikut dinetralkan.
+        assertEquals(
+            "a_b_c_d_e_f.mp4",
+            DownloadItemCodec.decodedFileName(
+                "a\u061Cb\u200Bc\uFEFFd\u2028e\u2029f.mp4"
+            )
+        )
         val hash = "a".repeat(64)
         assertTrue(
             DownloadItemCodec.decodedChecksumVerified(

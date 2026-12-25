@@ -436,14 +436,18 @@ object DownloadItemCodec {
      *  dinetralkan. Sengaja TANPA pangkas 200 char safe(): nama
      *  sah sesudah sufiks unik bisa sampai 255 byte, dan
      *  memangkasnya saat muat memutus kaitan ke berkas/.part di
-     *  disk. Plafon decode 512 char tetap berlaku. Murni;
-     *  ekspektasi dibuktikan port Python 1:1. */
+     *  disk. Plafon byte filesystem 255 tetap ditegakkan
+     *  (issue #2643): 512 char CJK = 1536 byte dulu lolos dan
+     *  gagal ENAMETOOLONG sebagai kunci .part/nama terbit.
+     *  Murni; ekspektasi dibuktikan port Python 1:1. */
     internal fun decodedFileName(raw: String): String {
         val capped = FileNames.take(raw, MAX_FILE_NAME_CHARS)
         val sb = StringBuilder(capped.length)
         for (c in capped) {
             if (c == '/' || c == '\\' || c.isISOControl() ||
                 c in '\u200E'..'\u200F' || c in '\u202A'..'\u202E' ||
+                c == '\u061C' || c in '\u200B'..'\u200D' ||
+                c == '\uFEFF' || c in '\u2028'..'\u2029' ||
                 c in '\u2066'..'\u2069' ||
                 c == ':' || c == '*' || c == '?' || c == '"' ||
                 c == '<' || c == '>' || c == '|'
@@ -455,7 +459,17 @@ object DownloadItemCodec {
         val base = clean.substringBefore('.').trimEnd('.', ' ')
             .uppercase(Locale.ROOT)
         if (base in RESERVED_NAMES) clean = "_$clean"
-        return clean
+        // Plafon byte 255, ekstensi dipertahankan (issue #2643).
+        if (clean.toByteArray(Charsets.UTF_8).size <= 255) return clean
+        val dot = clean.lastIndexOf('.')
+        var stem = if (dot > 0) clean.substring(0, dot) else clean
+        var ext = if (dot > 0) clean.substring(dot) else ""
+        if (ext.toByteArray(Charsets.UTF_8).size >= 255) {
+            stem = clean
+            ext = ""
+        }
+        val budget = 255 - ext.toByteArray(Charsets.UTF_8).size
+        return FileNames.truncateToBytes(stem, budget) + ext
     }
 
     /** Checksum tersimpan adalah SHA-256 sah (issue #2597):
