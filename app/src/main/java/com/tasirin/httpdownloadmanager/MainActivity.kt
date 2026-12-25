@@ -2137,7 +2137,9 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         val spinnerSpeed = view.findViewById<Spinner>(R.id.spinner_speed_limit_per)
         setupSpinner(this, spinnerSpeed, speedPerOptions)
         val speedIndex = speedKbps.indexOf(itemSpeed)
-        spinnerSpeed.setSelection(if (speedIndex >= 0) speedIndex else speedPerOptions.size - 1)
+        val initialSpeedIndex =
+            if (speedIndex >= 0) speedIndex else speedPerOptions.size - 1
+        spinnerSpeed.setSelection(initialSpeedIndex)
 
         val priorityValues = PRIORITY_VALUES
         val spinnerPriority = view.findViewById<Spinner>(R.id.spinner_priority)
@@ -2146,33 +2148,35 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             spinnerPriority,
             resources.getStringArray(R.array.priority_options).toList()
         )
-        spinnerPriority.setSelection(
+        val initialPriorityIndex =
             priorityValues.indexOf(item.priority).coerceAtLeast(0)
-        )
+        spinnerPriority.setSelection(initialPriorityIndex)
 
         AlertDialog.Builder(this)
             .setTitle(item.fileName)
             .setView(view)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.save) { _, _ ->
-                val selSpeed = spinnerSpeed.selectedItemPosition
-                // Nilai fallback dibaca SEGAR dari engine (issue
-                // #1010): snapshot saat dialog dibuka bisa sudah
-                // diganti dari remote (limit_priority), dan menulis
-                // balik snapshot menimpa perubahan itu diam-diam
-                // untuk field yang tak disentuh pengguna di dialog.
+                // Nilai segar dibaca dari engine (issue #1010):
+                // snapshot saat dialog dibuka bisa sudah diganti
+                // dari remote (limit_priority). Field yang tak
+                // disentuh (posisi spinner = awal) memakai nilai
+                // segar itu, bukan snapshot (issue #2889) —
+                // mengubah prioritas saja tak lagi menulis balik
+                // limit lama, dan sebaliknya.
                 val fresh = App.engine.items.value.find { it.id == item.id }
-                App.engine.setLimitAndPriority(
-                    item.id,
-                    // Guard dua arah: selectedItemPosition -1 (tak ada
-                    // seleksi) dulu lolos syarat '< size' lalu mengindeks
-                    // negatif; spinner prioritas kini dijaga juga (issue #208).
-                    if (selSpeed in speedKbps.indices) speedKbps[selSpeed]
-                    else fresh?.speedLimitKbps ?: itemSpeed,
-                    priorityValues.getOrElse(spinnerPriority.selectedItemPosition) {
-                        fresh?.priority ?: item.priority
-                    }
+                val (speed, priority) = SpeedOptions.resolveLimitPrioritySave(
+                    initialSpeedIndex,
+                    spinnerSpeed.selectedItemPosition,
+                    itemSpeed,
+                    fresh?.speedLimitKbps,
+                    initialPriorityIndex,
+                    spinnerPriority.selectedItemPosition,
+                    priorityValues,
+                    item.priority,
+                    fresh?.priority
                 )
+                App.engine.setLimitAndPriority(item.id, speed, priority)
             }
             .show()
     }
