@@ -647,6 +647,17 @@ class StoragePrefsCommitTest {
     }
 
     @Test
+    fun `lupa batch sapuan hanya membuang entri snapshot persis`() {
+        // Issue #2813, ekspektasi port-storage-maraton6.py: klaim
+        // baru senama selama sapuan ber-cap waktu beda, selamat.
+        val old = "k|1000"
+        val fresh = "k|9999999"
+        assertEquals(listOf(fresh), filterForgottenClaimEntries(listOf(fresh), listOf(old)))
+        assertEquals(listOf(fresh), filterForgottenClaimEntries(listOf(old, fresh), listOf(old)))
+        assertEquals(emptyList<String>(), filterForgottenClaimEntries(listOf(old), listOf(old)))
+    }
+
+    @Test
     fun `saklar keamanan memeriksa hasil commit dan memulihkan memori`() {
         // Issue #2753: kelas yang sama dengan kredensial dan
         // catatan klaim -- edit(commit = true) membuang Boolean,

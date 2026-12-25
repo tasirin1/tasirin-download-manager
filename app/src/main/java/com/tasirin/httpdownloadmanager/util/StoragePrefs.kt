@@ -1433,22 +1433,24 @@ object StoragePrefs {
     }
 
     /** Lupakan banyak klaim staging sekaligus dalam satu commit
-     *  (issue #2750): sapuan dulu memanggil forget per entri --
+     *  (issue #2750), persis ENTRI snapshot sapuan (issue #2813):
+     *  klaim BARU senama yang dicatat selama sapuan berjalan
+     *  ber-cap waktu beda sehingga tak ikut terhapus batch ini.
+     *  Sapuan dulu memanggil forget per entri --
      *  tiap entri menulis ulang seluruh daftar + fsync, kuadratik
      *  terhadap jumlah entri basi dan membanjiri I/O saat disk
      *  penuh. Proses mati sebelum batch ini mendarat aman: klaim
      *  menetap dan sapuan berikutnya menilai ulang berkas yang
      *  sudah hilang. */
-    fun forgetExternalStagingClaims(
+    fun forgetExternalStagingClaimEntries(
         context: Context,
-        keys: Collection<String>
+        dropEntries: Collection<String>
     ): Boolean {
-        if (keys.isEmpty()) return true
-        val drop = keys.toSet()
+        if (dropEntries.isEmpty()) return true
         return synchronized(prefsLock) {
             retryDirtyClaimCommitsLocked(context)
             val entries = externalStagingClaimEntries(context)
-            val kept = entries.filterNot { stagingClaimKey(it) in drop }
+            val kept = filterForgottenClaimEntries(entries, dropEntries)
             if (kept.size == entries.size) {
                 return@synchronized KEY_EXTERNAL_STAGING_CLAIMS !in dirtyClaimKeys
             }
@@ -1465,16 +1467,15 @@ object StoragePrefs {
 
     /** Pasangan batch [forgetFinalClaim] untuk sapuan (issue
      *  #2750): satu commit untuk semua entri basi. */
-    fun forgetFinalClaims(
+    fun forgetFinalClaimEntries(
         context: Context,
-        paths: Collection<String>
+        dropEntries: Collection<String>
     ): Boolean {
-        if (paths.isEmpty()) return true
-        val drop = paths.toSet()
+        if (dropEntries.isEmpty()) return true
         return synchronized(prefsLock) {
             retryDirtyClaimCommitsLocked(context)
             val entries = finalClaimEntries(context)
-            val kept = entries.filterNot { finalClaimPathOf(it) in drop }
+            val kept = filterForgottenClaimEntries(entries, dropEntries)
             if (kept.size == entries.size) {
                 return@synchronized KEY_PENDING_FINAL_CLAIMS !in dirtyClaimKeys
             }
@@ -1490,18 +1491,15 @@ object StoragePrefs {
 
     /** Pasangan batch [forgetPendingMediaStoreRow] untuk sapuan
      *  (issue #2750): satu commit untuk semua baris basi. */
-    fun forgetPendingMediaStoreRows(
+    fun forgetPendingMediaStoreRowEntries(
         context: Context,
-        uris: Collection<String>
+        dropEntries: Collection<String>
     ): Boolean {
-        if (uris.isEmpty()) return true
-        val drop = uris.toSet()
+        if (dropEntries.isEmpty()) return true
         return synchronized(prefsLock) {
             retryDirtyClaimCommitsLocked(context)
             val entries = pendingMediaStoreRowEntries(context)
-            val kept = entries.filterNot {
-                it.substringBeforeLast('|') in drop
-            }
+            val kept = filterForgottenClaimEntries(entries, dropEntries)
             if (kept.size == entries.size) {
                 return@synchronized KEY_PENDING_MEDIASTORE_ROWS !in dirtyClaimKeys
             }
@@ -1598,4 +1596,16 @@ internal fun pruneStaleClaimEntries(
         val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
         nowMs - notedAt < EXTERNAL_STAGING_MIN_AGE_MS
     }
+}
+
+/** Saring entri klaim yang dilupakan batch sapuan (issue #2813):
+ *  hanya entri PERSIS snapshot awal sapuan yang dibuang; entri
+ *  senama ber-cap waktu baru (klaim segar selama sapuan) selamat.
+ *  Murni agar bisa di-unit-test. */
+internal fun filterForgottenClaimEntries(
+    entries: List<String>,
+    dropEntries: Collection<String>
+): List<String> {
+    val drop = dropEntries.toSet()
+    return entries.filterNot { it in drop }
 }
