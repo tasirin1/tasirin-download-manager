@@ -3,8 +3,7 @@
 ## [Catatan awal — sebelum konvensi seksi]
 
 Entri-entri pada bagian ini tercatat sebelum CHANGELOG memakai seksi
-`## [Unreleased]`- **fix(download): komentar probe tak lagi membuka komentar bersarang** -- urutan garis miring-bintang pada contoh header di komentar Kotlin membuka komentar blok bersarang dan menelan deklarasi sesudahnya; contohnya ditulis ulang tanpa urutan itu.
-; mereka menumpuk tanpa heading apa pun di kepala
+`## [Unreleased]`; mereka menumpuk tanpa heading apa pun di kepala
 berkas (667 bullet) sehingga parser/ekstraktor catatan rilis berbasis
 seksi bisa melewatkannya seluruhnya (issue #1087). Kini mereka berada
 di bawah heading ini; urutan dan isi entri tak diubah.
@@ -677,6 +676,8 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(test): anotasi uji ganda hasil gabungan antar-area dibuang** -- dua pekerja maraton menyisipkan uji di titik yang sama dan anotasi @Test tertumpuk; satu dibuang agar kompilasi unit test jalan.
+- **fix(download): komentar probe tak lagi membuka komentar bersarang** -- urutan garis miring-bintang pada contoh header di komentar Kotlin membuka komentar blok bersarang dan menelan deklarasi sesudahnya; contohnya ditulis ulang tanpa urutan itu.
 - **fix(download): pause, cancel, dan pause-all kini berefek samping sesudah vonis status segar** -- ketiganya membatalkan job dan memutus koneksi sebelum memeriksa status terbaru sehingga aksi yang kalah balapan melawan finalisasi mengembalikan gagal tetapi sudah memasang bendera pembatalan koneksi yang bocor dan membuang keadaan retry; vonis segar kini berjalan lebih dulu dan efek samping hanya untuk transisi yang benar-benar terjadi, dikunci uji struktural urutan (issue #2675).
 - **fix(download): total dan persen progres mux tak lagi meluap pada Content-Length raksasa** -- penjumlahan total video dan audio serta perkalian persen dengan seratus bisa membungkus Long jadi negatif atau kacau bila server mengiklankan ukuran mendekati batas Long; total kini dijumlah jenuh dan persen dihitung eksak tanpa luapan, dibuktikan port Python dan dikunci uji unit (issue #2674).
 - **fix(download): header kustom tak valid kini dibuang, bukan menggagalkan unduhan** -- saringan header hanya menolak CR/LF sehingga nama ber-spasi atau berkarakter kontrol lain lolos lalu setRequestProperty platform melempar dan seluruh attempt gagal berulang dengan header yang sama; nama kini wajib token RFC 9110 dan nilai bebas karakter kontrol selain tab, dibuktikan port Python dan dikunci uji unit (issue #2673).

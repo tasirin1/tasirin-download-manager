@@ -3787,7 +3787,6 @@ class SocialMediaExtractorTest {
     }
 
     @Test
-@Test
     fun `watchCredentialsAllowed - hanya host video sama persis dengan host tontonan`() {
         // Host sama persis: Cookie + Referer boleh dikirim.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
