@@ -24,7 +24,12 @@
     <color name="primary_alpha_15">#261565C0</color>
     <color name="primary_alpha_10">#1A1565C0</color>
     <color name="primary_alpha_05">#0D1565C0</color>
-    <color name="accent_alpha_33">#55F57C00</color>
+    <!-- Cucian fokus kartu unduhan (issue #2519): 33% (#55) di atas
+         putih menurunkan teks sekunder ke 3,72:1 dan teks
+         speed/error/checksum di bawah 4,5:1; 10% (#1A, komposit
+         #FEF2E5) menjaga semuanya >=4,65:1. Ring oranye 3dp tetap
+         penanda fokus utamanya. -->
+    <color name="accent_alpha_10">#1AF57C00</color>
     <color name="accent_alpha_20">#33F57C00</color>
     <color name="sheet_handle">#C9D4E4</color>
     <color name="icon_tint_gray">#9E9E9E</color>
