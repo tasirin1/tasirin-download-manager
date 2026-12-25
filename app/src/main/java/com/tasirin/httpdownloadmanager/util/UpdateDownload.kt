@@ -120,6 +120,27 @@ object UpdateDownload {
         }
     }
 
+    /** APK update terverifikasi yang sudah tinggal di cache
+     *  untuk versi persis [info], atau null (issue #2630):
+     *  rotasi/proses mati sesudah unduh tak memaksa unduh
+     *  ulang. Berkas dinilai ulang penuh (ukuran + paket +
+     *  versi + tanda tangan) sebelum dipercaya lagi. */
+    internal fun verifiedCachedFile(
+        context: Context,
+        info: UpdateInfo
+    ): File? {
+        if (gate.isBusy) return null
+        val target = File(
+            File(context.cacheDir, "updates"),
+            "update-${info.versionCode}.apk"
+        )
+        if (!target.isFile || target.length() <= 0L) return null
+        if (info.apkSize > 0L && target.length() != info.apkSize) {
+            return null
+        }
+        return target.takeIf { verifyApk(context, it, info) == null }
+    }
+
     private fun downloadLocked(
         context: Context,
         info: UpdateInfo,

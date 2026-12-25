@@ -412,6 +412,13 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Sesi unduh update yang tertunda (rotasi/Home/kembali
+        // dari installer) ditempel ulang ke layar ini (issue
+        // #2630); tanpa sesi ini no-op.
+        com.tasirin.httpdownloadmanager.util.UpdateFlow
+            .attachPending(this) { status ->
+                binding.updateStatus.text = status
+            }
         if (Permissions.syncFullAccessAfterGrant(this)) {
             runCatching { App.httpServer.invalidateFsRootsCache() }
         } else {

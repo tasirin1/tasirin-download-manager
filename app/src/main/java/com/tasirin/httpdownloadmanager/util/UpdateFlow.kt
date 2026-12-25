@@ -1,9 +1,11 @@
 package com.tasirin.httpdownloadmanager.util
 
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -11,12 +13,15 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
-import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
 import com.tasirin.httpdownloadmanager.App
 import com.tasirin.httpdownloadmanager.R
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -28,17 +33,68 @@ import kotlinx.coroutines.withContext
  * lebih baru = unduhan langsung jalan dengan dialog progres
  * yang bisa dibatalkan; selesai + terverifikasi = tombol
  * pasang menembak installer sistem.
+ *
+ * Sesi hidup di scope aplikasi, bukan lifecycleScope activity
+ * (issue #2630): rotasi/kematian activity tak membuang hasil
+ * unduhan — dialog progres/tawaran/gagal ditempel ulang ke
+ * activity berikutnya lewat [attachPending] dari onResume.
  */
 object UpdateFlow {
 
-    /** Penjaga satu alur unduh update aktif (issue #2628):
-     *  dilepas hanya sesudah hasil ditangani, bukan saat
-     *  coroutine diluncurkan. */
-    private val flowBusy = AtomicBoolean(false)
+    internal enum class SessionPhase { DOWNLOADING, READY, FAILED }
+
+    internal enum class AttachAction {
+        SHOW_PROGRESS, SHOW_OFFER, SHOW_FAILURE, CLEAR_AND_IGNORE, IGNORE
+    }
+
+    /** Keputusan tempel-ulang sesi ke activity baru (issue
+     *  #2630). Murni agar bisa di-unit-test. */
+    internal fun attachAction(
+        phase: SessionPhase,
+        cancelRequested: Boolean,
+        fileExists: Boolean,
+        installedVersionCode: Long,
+        readyVersionCode: Int
+    ): AttachAction = when (phase) {
+        SessionPhase.DOWNLOADING ->
+            if (cancelRequested) AttachAction.IGNORE
+            else AttachAction.SHOW_PROGRESS
+        SessionPhase.READY ->
+            if (!fileExists || installedVersionCode >= readyVersionCode) {
+                AttachAction.CLEAR_AND_IGNORE
+            } else {
+                AttachAction.SHOW_OFFER
+            }
+        SessionPhase.FAILED -> AttachAction.SHOW_FAILURE
+    }
+
+    private class Session(val info: UpdateInfo) {
+        var phase: SessionPhase = SessionPhase.DOWNLOADING
+        val cancelled = AtomicBoolean(false)
+        @Volatile var done: Long = 0L
+        @Volatile var total: Long = info.apkSize.coerceAtLeast(0L)
+        var file: File? = null
+        var reason: String = ""
+        var activityRef: WeakReference<AppCompatActivity>? = null
+        var onStatus: ((String) -> Unit)? = null
+        var dialog: AlertDialog? = null
+        var dialogActivity: WeakReference<AppCompatActivity>? = null
+        var progressBar: ProgressBar? = null
+        var progressLabel: TextView? = null
+    }
+
+    /** Satu sesi update aktif untuk seluruh aplikasi
+     *  (single-flight issue #2628 + tahan rotasi #2630). */
+    @Volatile
+    private var session: Session? = null
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     /**
-     * Mulai unduh [info] sekarang. [onStatus] menerima teks
-     * status Inggris untuk baris status pemanggil (Settings).
+     * Mulai unduh [info] sekarang, atau tempel ke sesi yang
+     * sudah berjalan/siap untuk versi yang sama. [onStatus]
+     * menerima teks status Inggris untuk baris status
+     * pemanggil (Settings).
      */
     fun downloadAndOfferInstall(
         activity: AppCompatActivity,
@@ -46,27 +102,252 @@ object UpdateFlow {
         onStatus: (String) -> Unit = {}
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
-        if (!flowBusy.compareAndSet(false, true)) {
-            onStatus(activity.getString(R.string.update_already_downloading))
-            Toast.makeText(
-                activity,
-                R.string.update_already_downloading,
-                Toast.LENGTH_SHORT
-            ).show()
+        val existing = session
+        if (existing != null) {
+            when {
+                existing.phase == SessionPhase.DOWNLOADING -> {
+                    bind(existing, activity, onStatus)
+                    if (existing.cancelled.get()) {
+                        onStatus(
+                            activity.getString(
+                                R.string.update_already_downloading
+                            )
+                        )
+                        Toast.makeText(
+                            activity,
+                            R.string.update_already_downloading,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        attach(existing, activity)
+                    }
+                    return
+                }
+                existing.phase == SessionPhase.READY &&
+                    existing.info.versionCode == info.versionCode -> {
+                    bind(existing, activity, onStatus)
+                    attach(existing, activity)
+                    return
+                }
+                else -> clearSession(existing)
+            }
+        }
+        val fresh = Session(info)
+        session = fresh
+        bind(fresh, activity, onStatus)
+        showProgress(fresh, activity)
+        onStatus(
+            activity.getString(R.string.update_downloading, info.versionName)
+        )
+        val appContext = activity.applicationContext
+        scope.launch { runSession(fresh, appContext) }
+    }
+
+    /** Tempel ulang sesi yang tertunda (progres/tawaran/gagal)
+     *  ke [activity] yang baru resume — jalan pulih sesudah
+     *  rotasi, Home, atau kembali dari installer (issue #2630). */
+    fun attachPending(
+        activity: AppCompatActivity,
+        onStatus: ((String) -> Unit)? = null
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val pending = session ?: return
+        bind(pending, activity, onStatus)
+        attach(pending, activity)
+    }
+
+    private fun bind(
+        target: Session,
+        activity: AppCompatActivity,
+        onStatus: ((String) -> Unit)?
+    ) {
+        val previous = target.activityRef?.get()
+        target.activityRef = WeakReference(activity)
+        // Callback status menunjuk binding activity pemiliknya:
+        // activity berganti tanpa callback baru = callback lama
+        // gugur, jangan menulis ke binding yang sudah mati.
+        if (onStatus != null || previous !== activity) {
+            target.onStatus = onStatus
+        }
+    }
+
+    private suspend fun runSession(target: Session, appContext: Context) {
+        val info = target.info
+        val result = withContext(Dispatchers.IO) {
+            // APK terverifikasi dari percobaan sebelumnya (rotasi/
+            // proses mati sesudah unduh) dipakai lagi, tak diunduh
+            // ulang dari nol (issue #2630).
+            UpdateDownload.verifiedCachedFile(appContext, info)
+                ?.let { UpdateDownload.Result.Ok(it) }
+                ?: withUpdateWakeLock(appContext) {
+                    UpdateDownload.download(
+                        appContext,
+                        info,
+                        isCancelled = { target.cancelled.get() },
+                        onProgress = { done, total ->
+                            target.done = done
+                            target.total = total
+                            refreshProgress(target)
+                        }
+                    )
+                }
+        }
+        if (session !== target) return
+        dismissDialog(target)
+        when (result) {
+            is UpdateDownload.Result.Ok -> {
+                target.phase = SessionPhase.READY
+                target.file = result.file
+                App.logEvent("UPDATE downloaded ${info.versionName}")
+                statusOf(target)?.let { status ->
+                    liveActivity(target)?.let { activity ->
+                        status(
+                            activity.getString(
+                                R.string.update_ready, info.versionName
+                            )
+                        )
+                    }
+                }
+                present(target)
+            }
+            UpdateDownload.Result.Cancelled -> {
+                val activity = liveActivity(target)
+                val status = statusOf(target)
+                clearSession(target)
+                if (activity != null) {
+                    status?.invoke(
+                        activity.getString(R.string.update_cancelled)
+                    )
+                    Toast.makeText(
+                        activity,
+                        R.string.update_cancelled,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            is UpdateDownload.Result.Failed -> {
+                target.phase = SessionPhase.FAILED
+                target.reason = result.reason
+                App.logEvent("UPDATE download failed: ${result.reason}")
+                statusOf(target)?.let { status ->
+                    liveActivity(target)?.let { activity ->
+                        status(
+                            activity.getString(
+                                R.string.update_download_failed, result.reason
+                            )
+                        )
+                    }
+                }
+                present(target)
+            }
+            UpdateDownload.Result.Busy -> {
+                val activity = liveActivity(target)
+                val status = statusOf(target)
+                clearSession(target)
+                if (activity != null) {
+                    status?.invoke(
+                        activity.getString(
+                            R.string.update_already_downloading
+                        )
+                    )
+                    Toast.makeText(
+                        activity,
+                        R.string.update_already_downloading,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    /** Wake lock parsial selama unduh agar layar mati/Home tak
+     *  menyerahkan unduhan ke doze (issue #2630); izin
+     *  WAKE_LOCK sudah ada di manifest untuk DownloadService. */
+    private fun <T> withUpdateWakeLock(context: Context, block: () -> T): T {
+        val lock = runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE)
+                as PowerManager
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "httpdm:update")
+                .apply {
+                    setReferenceCounted(false)
+                    acquire(30L * 60L * 1000L)
+                }
+        }.getOrNull()
+        try {
+            return block()
+        } finally {
+            runCatching {
+                if (lock?.isHeld == true) lock.release()
+            }
+        }
+    }
+
+    private fun liveActivity(target: Session): AppCompatActivity? =
+        target.activityRef?.get()?.takeIf {
+            !it.isFinishing && !it.isDestroyed
+        }
+
+    private fun statusOf(target: Session): ((String) -> Unit)? =
+        target.onStatus
+
+    /** Tampilkan hasil sesi bila activity pemiliknya masih
+     *  hidup dan terlihat; selain itu sesi menunggu
+     *  [attachPending] dari onResume berikutnya. */
+    private fun present(target: Session) {
+        val activity = liveActivity(target) ?: return
+        if (!activity.lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+        ) {
             return
         }
-        val cancelled = AtomicBoolean(false)
+        attach(target, activity)
+    }
+
+    private fun attach(target: Session, activity: AppCompatActivity) {
+        if (target.dialog?.isShowing == true &&
+            target.dialogActivity?.get() === activity
+        ) {
+            return
+        }
+        dismissDialog(target)
+        val installed = if (target.phase == SessionPhase.READY) {
+            runCatching {
+                activity.packageManager
+                    .packageInfoCompat(activity.packageName)
+                    .versionCodeCompat()
+            }.getOrDefault(0L)
+        } else {
+            0L
+        }
+        when (
+            attachAction(
+                target.phase,
+                target.cancelled.get(),
+                target.file?.isFile == true,
+                installed,
+                target.info.versionCode
+            )
+        ) {
+            AttachAction.SHOW_PROGRESS -> showProgress(target, activity)
+            AttachAction.SHOW_OFFER -> offerInstall(target, activity)
+            AttachAction.SHOW_FAILURE -> showFailure(target, activity)
+            AttachAction.CLEAR_AND_IGNORE -> clearSession(target)
+            AttachAction.IGNORE -> Unit
+        }
+    }
+
+    private fun showProgress(target: Session, activity: AppCompatActivity) {
+        val info = target.info
         val pad = (24 * activity.resources.displayMetrics.density).toInt()
         val bar = ProgressBar(
             activity, null, android.R.attr.progressBarStyleHorizontal
         ).apply {
             max = 100
-            isIndeterminate = info.apkSize <= 0L
+            isIndeterminate = target.total <= 0L
+            progress = UpdateDownload.percentOf(target.done, target.total)
         }
         val label = TextView(activity).apply {
-            text = activity.getString(
-                R.string.update_downloading, info.versionName
-            )
+            text = progressText(activity, target)
         }
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -80,108 +361,87 @@ object UpdateFlow {
                 .setView(box)
                 .setCancelable(false)
                 .setNegativeButton(R.string.cancel) { _, _ ->
-                    cancelled.set(true)
+                    target.cancelled.set(true)
                 }
                 .show()
-        }.getOrElse {
-            flowBusy.set(false)
-            return
-        }
-        onStatus(
+        }.getOrNull() ?: return
+        target.dialog = dialog
+        target.dialogActivity = WeakReference(activity)
+        target.progressBar = bar
+        target.progressLabel = label
+        dialog.setOnDismissListener { forgetDialog(target, dialog) }
+    }
+
+    private fun progressText(
+        activity: AppCompatActivity,
+        target: Session
+    ): String {
+        val info = target.info
+        return if (target.done <= 0L) {
             activity.getString(R.string.update_downloading, info.versionName)
-        )
-        activity.lifecycleScope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    UpdateDownload.download(
-                        activity.applicationContext,
-                        info,
-                        isCancelled = { cancelled.get() },
-                        onProgress = { done, total ->
-                            activity.runOnUiThread {
-                                if (activity.isFinishing || activity.isDestroyed) {
-                                    return@runOnUiThread
-                                }
-                                val pct = UpdateDownload.percentOf(done, total)
-                                if (total > 0L) bar.progress = pct
-                                label.text = activity.getString(
-                                    R.string.update_download_progress,
-                                    info.versionName,
-                                    Formats.bytes(done),
-                                    Formats.bytes(total),
-                                    pct
-                                )
-                            }
-                        }
-                    )
-                }
-                runCatching { dialog.dismiss() }
-                if (activity.isFinishing || activity.isDestroyed) return@launch
-                when (result) {
-                    is UpdateDownload.Result.Ok -> {
-                        App.logEvent("UPDATE downloaded ${info.versionName}")
-                        onStatus(
-                            activity.getString(
-                                R.string.update_ready, info.versionName
-                            )
-                        )
-                        offerInstall(activity, info, result.file)
-                    }
-                    UpdateDownload.Result.Cancelled -> {
-                        onStatus(activity.getString(R.string.update_cancelled))
-                        Toast.makeText(
-                            activity,
-                            R.string.update_cancelled,
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    is UpdateDownload.Result.Failed -> {
-                        App.logEvent("UPDATE download failed: ${result.reason}")
-                        onStatus(
-                            activity.getString(
-                                R.string.update_download_failed, result.reason
-                            )
-                        )
-                        showFailure(activity, info, result.reason)
-                    }
-                    UpdateDownload.Result.Busy -> {
-                        onStatus(
-                            activity.getString(
-                                R.string.update_already_downloading
-                            )
-                        )
-                        Toast.makeText(
-                            activity,
-                            R.string.update_already_downloading,
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-            } finally {
-                flowBusy.set(false)
+        } else {
+            activity.getString(
+                R.string.update_download_progress,
+                info.versionName,
+                Formats.bytes(target.done),
+                Formats.bytes(target.total),
+                UpdateDownload.percentOf(target.done, target.total)
+            )
+        }
+    }
+
+    private fun refreshProgress(target: Session) {
+        val activity = target.dialogActivity?.get() ?: return
+        activity.runOnUiThread {
+            if (activity.isFinishing || activity.isDestroyed) {
+                return@runOnUiThread
             }
+            if (target.dialogActivity?.get() !== activity) {
+                return@runOnUiThread
+            }
+            val bar = target.progressBar ?: return@runOnUiThread
+            val label = target.progressLabel ?: return@runOnUiThread
+            bar.isIndeterminate = target.total <= 0L
+            if (target.total > 0L) {
+                bar.progress =
+                    UpdateDownload.percentOf(target.done, target.total)
+            }
+            label.text = progressText(activity, target)
         }
     }
 
     /** Dialog pasang: tombol Install tetap hidup bila izin
      *  install unknown apps belum diberikan — pengguna diarahkan
      *  ke halaman sistem lalu bisa menekan Install lagi tanpa
-     *  mengunduh ulang. */
-    private fun offerInstall(
-        activity: AppCompatActivity,
-        info: UpdateInfo,
-        file: File
-    ) {
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle(R.string.update_title)
-            .setMessage(
-                activity.getString(
-                    R.string.update_ready, info.versionName
+     *  mengunduh ulang. Sesi tetap READY sesudah installer
+     *  ditembakkan: kembali tanpa memasang = tawaran muncul
+     *  lagi lewat onResume, sudah terpasang = sesi dibersihkan
+     *  oleh [attachAction]. */
+    private fun offerInstall(target: Session, activity: AppCompatActivity) {
+        val info = target.info
+        val file = target.file
+        if (file == null) {
+            clearSession(target)
+            return
+        }
+        val dialog = runCatching {
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.update_title)
+                .setMessage(
+                    activity.getString(
+                        R.string.update_ready, info.versionName
+                    )
                 )
-            )
-            .setNegativeButton(R.string.update_later, null)
-            .setPositiveButton(R.string.update_install, null)
-            .show()
+                .setCancelable(false)
+                .setNegativeButton(R.string.update_later) { _, _ ->
+                    clearSession(target)
+                }
+                .setPositiveButton(R.string.update_install, null)
+                .show()
+        }.getOrNull() ?: return
+        target.dialog = dialog
+        target.dialogActivity = WeakReference(activity)
+        dialog.setOnDismissListener { forgetDialog(target, dialog) }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (Permissions.needsInstallPermission(activity)) {
                 val launched = Permissions.requestInstallPermission(activity)
@@ -193,28 +453,34 @@ object UpdateFlow {
                 ).show()
                 return@setOnClickListener
             }
-            dialog.dismiss()
-            installApk(activity, file)
+            dismissDialog(target)
+            if (!installApk(activity, file)) {
+                // Installer tak terjangkau: tawaran kembali tampil
+                // agar pengguna tak terjebak tanpa jalan (issue
+                // #2629), bukan dibuang diam-diam.
+                attach(target, activity)
+            }
         }
     }
 
-    private fun showFailure(
-        activity: AppCompatActivity,
-        info: UpdateInfo,
-        reason: String
-    ) {
-        val dialog = AlertDialog.Builder(activity)
+    private fun showFailure(target: Session, activity: AppCompatActivity) {
+        val info = target.info
+        val builder = AlertDialog.Builder(activity)
             .setTitle(R.string.update_title)
             .setMessage(
                 activity.getString(
-                    R.string.update_download_failed, reason
+                    R.string.update_download_failed, target.reason
                 )
             )
-            .setNegativeButton(R.string.ok, null)
+            .setCancelable(false)
+            .setNegativeButton(R.string.ok) { _, _ ->
+                clearSession(target)
+            }
         // Cadangan jujur: halaman rilis resmi tetap ditawarkan
         // bila URL-nya lolos validasi (issue #1685).
         if (info.pageUrl.isNotBlank()) {
-            dialog.setPositiveButton(R.string.update_open_release) { _, _ ->
+            builder.setPositiveButton(R.string.update_open_release) { _, _ ->
+                clearSession(target)
                 runCatching {
                     activity.startActivity(
                         Intent(Intent.ACTION_VIEW, info.pageUrl.toUri())
@@ -222,7 +488,32 @@ object UpdateFlow {
                 }
             }
         }
-        dialog.show()
+        val dialog = runCatching { builder.show() }.getOrNull() ?: return
+        target.dialog = dialog
+        target.dialogActivity = WeakReference(activity)
+        dialog.setOnDismissListener { forgetDialog(target, dialog) }
+    }
+
+    private fun forgetDialog(target: Session, dialog: AlertDialog) {
+        if (target.dialog === dialog) {
+            target.dialog = null
+            target.dialogActivity = null
+            target.progressBar = null
+            target.progressLabel = null
+        }
+    }
+
+    private fun dismissDialog(target: Session) {
+        val dialog = target.dialog ?: return
+        forgetDialog(target, dialog)
+        runCatching { dialog.dismiss() }
+    }
+
+    private fun clearSession(target: Session) {
+        if (session === target) session = null
+        dismissDialog(target)
+        target.onStatus = null
+        target.activityRef = null
     }
 
     /** Buat APK di cache privat terbaca installer sistem
@@ -248,8 +539,9 @@ object UpdateFlow {
      *  (issue #2629; installer lama tak andal dengan
      *  content://), Android 7+ FileProvider. Bila chmod gagal,
      *  FileProvider jadi cadangan juga di Android 6 karena
-     *  file_paths.xml sudah mencakup cache-path updates. */
-    private fun installApk(activity: AppCompatActivity, file: File) {
+     *  file_paths.xml sudah mencakup cache-path updates.
+     *  True bila installer berhasil diluncurkan. */
+    private fun installApk(activity: AppCompatActivity, file: File): Boolean {
         val uri: Uri = if (
             Build.VERSION.SDK_INT < 24 && makeInstallerReadable(file)
         ) {
@@ -267,7 +559,7 @@ object UpdateFlow {
                     R.string.no_app_to_open,
                     Toast.LENGTH_SHORT
                 ).show()
-                return
+                return false
             }
         }
         val intents = listOf(
@@ -281,7 +573,7 @@ object UpdateFlow {
                     Intent.FLAG_ACTIVITY_NEW_TASK
             )
             if (runCatching { activity.startActivity(intent) }.isSuccess) {
-                return
+                return true
             }
         }
         Toast.makeText(
@@ -289,5 +581,6 @@ object UpdateFlow {
             R.string.no_app_to_open,
             Toast.LENGTH_SHORT
         ).show()
+        return false
     }
 }
