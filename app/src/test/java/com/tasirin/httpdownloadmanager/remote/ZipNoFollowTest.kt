@@ -138,6 +138,29 @@ class ZipNoFollowTest {
     }
 
     @Test
+    fun `induk ZIP dinilai ulang sesudah buka bukan sebelumnya`() {
+        // Issue #2867: cek induk sebelum buka menyisakan jendela
+        // balapan parent-swap; kedua jalur wajib membuka dulu
+        // baru menilai ulang induk (pola jalur serve), menutup
+        // stream dan melewati entri/token bila induk berubah.
+        val src = zipStripped()
+        val openFileAt = src.indexOf("openInput(file)")
+        val checkFileAt = src.indexOf("dirStillCanonical(parent, parentCanon)")
+        assertTrue("zipFile harus membuka sebelum cek induk", openFileAt >= 0)
+        assertTrue(
+            "cek induk zipFile harus sesudah openInput(file) (issue #2867)",
+            checkFileAt > openFileAt
+        )
+        val openTokenAt = src.indexOf("openInput(f)")
+        val checkTokenAt = src.indexOf("dirStillCanonical(tokenParent, tokenParentCanon)")
+        assertTrue("zipTokens harus membuka sebelum cek induk", openTokenAt >= 0)
+        assertTrue(
+            "cek induk zipTokens harus sesudah openInput(f) (issue #2867)",
+            checkTokenAt > openTokenAt
+        )
+    }
+
+    @Test
     fun `bawaan openInput adalah openNoFollowInput`() {
         val src = zipStripped()
         assertEquals(

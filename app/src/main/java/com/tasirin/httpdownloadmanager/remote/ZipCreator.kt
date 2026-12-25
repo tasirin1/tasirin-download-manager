@@ -309,21 +309,32 @@ object ZipCreator {
             // dan berkas terlewat, bukan isi target luar root yang
             // ter-zip seperti File.inputStream() polos.
             val expected = file.length()
-            // Verifikasi ulang kanonikal induk sebelum buka
-            // (issue #2284, kelas parent-swap #2265): O_NOFOLLOW
-            // hanya menjaga komponen akhir; folder induk yang
-            // ditukar symlink keluar root sesudah vonis kanonik
-            // di atas membuat buka membaca target luar. Induk
-            // tepercaya diturunkan dari kanonikal yang sudah
+            // Verifikasi ulang kanonikal induk SESUDAH buka
+            // (issue #2867, kelas parent-swap): O_NOFOLLOW hanya
+            // menjaga komponen akhir; folder induk yang ditukar
+            // symlink keluar root di antara cek dan buka membuat
+            // buka membaca target luar. Pola sama dengan jalur
+            // serve: buka dulu, nilai ulang induk, tutup + lewati
+            // entri bila berubah — penukaran sebelum buka tertangkap
+            // kanonikal segar yang berbeda, penukaran sesudah buka
+            // tak berpengaruh karena stream terikat fd yang benar.
+            // Induk tepercaya diturunkan dari kanonikal yang sudah
             // dinilai, bukan dihitung ulang dari path mentah.
             val parent = file.parentFile
             val parentCanon = File(canonicalForAllow).parent
-            val input = if (parent == null || parentCanon == null ||
-                !dirStillCanonical(parent, parentCanon)
-            ) {
+            val opened = if (parent == null || parentCanon == null) {
                 null
             } else {
                 runCatching { openInput(file) }.getOrNull()
+            }
+            val input = if (opened != null && (parent == null ||
+                    parentCanon == null ||
+                    !dirStillCanonical(parent, parentCanon))
+            ) {
+                runCatching { opened.close() }
+                null
+            } else {
+                opened
             }
             if (input == null) {
                 // Lepas reservasi dedup yang sudah ditanam sebelum buka
@@ -492,14 +503,15 @@ object ZipCreator {
                         expectedSize = f.length()
                         expectedStrictZero = true
                     }
-                    // Verifikasi ulang kanonikal induk sebelum
-                    // buka (issue #2284): sama seperti zipFile —
-                    // induk tepercaya dari kanonikal terdinilai.
+                    // Verifikasi ulang kanonikal induk SESUDAH buka
+                    // (issue #2867): sama seperti zipFile — buka
+                    // dulu, nilai ulang induk, tutup + lewati token
+                    // bila berubah; induk tepercaya dari kanonikal
+                    // yang sudah dinilai.
                     val tokenParent = f.parentFile
                     val tokenParentCanon = File(canon).parent
-                    input = if (f.isFile && tokenParent != null &&
-                        tokenParentCanon != null &&
-                        dirStillCanonical(tokenParent, tokenParentCanon)
+                    val openedToken = if (f.isFile && tokenParent != null &&
+                        tokenParentCanon != null
                     ) {
                         // Bukaan lewat openInput (issue #2034): bawaan
                         // openNoFollowInput (O_RDONLY|O_NOFOLLOW atomik,
@@ -509,6 +521,15 @@ object ZipCreator {
                         // (#857), bukan isi target luar root yang ter-zip.
                         runCatching { openInput(f) }.getOrNull()
                     } else null
+                    input = if (openedToken != null && (tokenParent == null ||
+                            tokenParentCanon == null ||
+                            !dirStillCanonical(tokenParent, tokenParentCanon))
+                    ) {
+                        runCatching { openedToken.close() }
+                        null
+                    } else {
+                        openedToken
+                    }
                 } else {
                     if (!raw.startsWith("u:")) {
                         skippedItems++
