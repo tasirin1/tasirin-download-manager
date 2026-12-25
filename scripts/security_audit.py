@@ -1652,8 +1652,10 @@ RULES = [
         "header_comparison_case_sensitive",
         "warning",
         "HTTP header compared without ignoreCase (Accept-Ranges, Content-Type, etc.)",
-        # Bentuk != dan terbalik sama peka hurufnya (issue #2658).
-        r"""getHeaderField\s*\([^)]+\)\s*(?:==|!=)\s*"[^"]+"|"[^"]+"\s*(?:==|!=)\s*[\w.]*getHeaderField\s*\([^)]+\)""" ,
+        # Bentuk != dan terbalik sama peka hurufnya (issue #2658);
+        # ===/!== dan argumen bersarang getHeaderField(name())
+        # tetangganya (issue #2724).
+        r"""getHeaderField\s*\((?:[^()]|\([^()]*\))*\)\s*(?:===|!==|==|!=)\s*"[^"]+"|"[^"]+"\s*(?:===|!==|==|!=)\s*[\w.]*getHeaderField\s*\((?:[^()]|\([^()]*\))*\)""" ,
         frozenset({"kotlin", "java"}),
     ),
 
@@ -1679,7 +1681,9 @@ RULES = [
         # TAK ditangkap (lihat self-test extra.kt baris 20).
         # Files.readString/readAllLines (issue #2659): sama-sama
         # memuat seluruh berkas tanpa batas byte.
-        r"[.](?:readText|readBytes|readLines|readAllBytes|readString|readAllLines)\s*\((?s:[^)]{0,200})\)",
+        # Tetangga (issue #2724): static-import tanpa receiver,
+        # Files.lines, argumen panjang >200, dan transferTo.
+        r"(?:(?<![\w.])(?:readAllBytes|readString|readAllLines)\s*\(|\bFiles\.lines\s*\(|[.](?:readText|readBytes|readLines|readAllBytes|readString|readAllLines|transferTo)\s*\((?s:[^)]{0,2000})\))",
         frozenset({"kotlin", "java"}),
         excluded_paths=frozenset({"app/src/test/"}),
         multiline=True,
@@ -1692,7 +1696,10 @@ RULES = [
         # rentang multi-baris berhenti di kurung tak seimbang, jadi
         # tanpa ini .equals di baris berikut sesudah ')' tak tertangkap
         # (issue #345).
-        "getHeaderField[(][^;\\n]*[)][^;\\n]*[.]equals[(]\\s*\"[^\"]*\"\\s*[)]",
+        # Bentuk terbalik "bytes".equals(getHeaderField(...))
+        # sama peka hurufnya (issue #2724); equals(..., true)
+        # ber-ignoreCase tetap bersih.
+        "getHeaderField[(][^;\\n]*[)][^;\\n]*[.]equals[(]\\s*\"[^\"]*\"\\s*[)]|\"[^\"]*\"\\s*[.]equals[(][^;\\n]*getHeaderField[(][^;\\n]*[)]\\s*[)]",
         frozenset({"kotlin", "java"}),
         multiline=True,
     ),
@@ -12331,6 +12338,10 @@ def run_self_test() -> int:
             'val b = conn.getHeaderField("Accept-Ranges") != "bytes"',
             'val c = "bytes" != conn.getHeaderField("Accept-Ranges")',
             'val d = conn.getHeaderField("Accept-Ranges")?.equals("bytes", true)',
+            'val e = conn.getHeaderField("Accept-Ranges") === "bytes"',
+            'val f = "bytes".equals(conn.getHeaderField("Accept-Ranges"))',
+            'val g = conn.getHeaderField(name()) == "bytes"',
+            'val h = "bytes".equals(conn.getHeaderField("Accept-Ranges"), true)',
         ],
         Path("sample_read_2659.kt"): [
             "val a = file.readText()",
@@ -12338,6 +12349,10 @@ def run_self_test() -> int:
             "val c = Files.readString(path, charset)",
             "val d = Files.readAllLines(path)",
             "val e = conn.inputStream.readNBytes(4096)",
+            "val f = readAllBytes(path)",
+            "val g = Files.lines(path)",
+            "val h = file.readText(" + "x" * 210 + ")",
+            "val i = input.transferTo(out)",
         ],
         Path("sample_supp_2274.js"): [
             # Penanda di string tak menekan; di komentar menekan
@@ -17050,13 +17065,13 @@ def run_self_test() -> int:
         for item in findings
         if item["rule_id"] == "header_comparison_case_sensitive"
         and item["path"] == "sample_header_2658.kt"
-    } == {1, 2, 3}
+    } == {1, 2, 3, 5, 7}
     read_2659_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "unbounded_read_text"
         and item["path"] == "sample_read_2659.kt"
-    } == {1, 2, 3, 4}
+    } == {1, 2, 3, 4, 6, 7, 8, 9}
     supp_2274_hit = {
         int(item["line"])
         for item in findings
