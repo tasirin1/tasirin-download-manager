@@ -2921,6 +2921,26 @@ class DownloadEngine(appContext: Context) {
             publishItemLocked(saver, partial, fileName, item)
         }
 
+    /** Ruang bebas tujuan publish deterministik (issue #2860):
+     *  folderPath path polos/f: dinilai StatFs path itu, m: dan
+     *  tujuan download/internal volume utama; kaskade bawaan tak
+     *  deterministik = null (tanpa pra-cek, catatan agregat saja). */
+    private fun publishDestinationFreeBytes(
+        saver: FileSaver,
+        item: DownloadItem
+    ): Long? {
+        val fp = item.folderPath.trim()
+        return when {
+            fp.startsWith("m:") -> saver.freeBytesOrNull()
+            fp.isNotEmpty() -> runCatching {
+                android.os.StatFs(fp.removePrefix("f:")).availableBytes
+            }.getOrNull()
+            item.destination == "download" || item.destination == "internal" ->
+                saver.freeBytesOrNull()
+            else -> null
+        }
+    }
+
     private fun publishItemLocked(
         saver: FileSaver,
         partial: File,
@@ -2928,6 +2948,42 @@ class DownloadEngine(appContext: Context) {
         item: DownloadItem
     ): FileSaver.PublishResult {
         val cleanName = FileNames.safe(fileName)
+        val publishBytes = runCatching { partial.length() }.getOrDefault(0L)
+        // Salinan publish dicatat SEBELUM penyalinan berjalan (issue
+        // #2860, residu #2799): mencatat sesudahnya membuat penulis
+        // paralel baru menilai ruang segar sesudah salinan besar
+        // selesai, bukan selama salinan menggerus ruang. Vonis
+        // catatan diabaikan seperti sebelumnya — yang berhenti
+        // adalah tulis berikutnya, bukan publish ini.
+        if (publishBytes > 0) {
+            val buckets = publishAggregateBuckets(
+                item.folderPath, item.destination,
+                StoragePrefs.getTextFolder(context)
+            )
+            // Salin lintas volume yang jelas tak muat digagalkan
+            // SEBELUM menyalin (partial utuh untuk retry), bukan
+            // ENOSPC di tengah salin: hanya bila tujuan deterministik
+            // (satu ember) dan embernya beda dari ember partial —
+            // sevolume bisa rename tanpa byte baru.
+            val partialBucket = aggregateVolumeKey(
+                partial.absoluteFile.parent ?: ""
+            )
+            if (buckets.size == 1 && buckets[0] != partialBucket) {
+                val destFree = publishDestinationFreeBytes(saver, item)
+                if (destFree != null && destFree < publishBytes + MIN_FREE_BYTES) {
+                    throw IOException(
+                        "Storage almost full at destination " +
+                            "(free ${Formats.bytes(destFree)}, " +
+                            "need ${Formats.bytes(publishBytes)})"
+                    )
+                }
+            }
+            for (bucket in buckets) {
+                aggregateSpaceGuard.noteWritten(bucket, publishBytes) {
+                    saver.freeBytesOrNull()
+                }
+            }
+        }
         // Penerus monitor (#199, diperketat #215): berkas terbit pendahulu
         // TIDAK dihapus di muka — versi lama adalah satu-satunya salinan
         // bagus sampai penerus terbukti terbit DAN lolos checksum. Bila
@@ -3034,7 +3090,6 @@ class DownloadEngine(appContext: Context) {
                 }
             }
         }
-        val publishBytes = runCatching { partial.length() }.getOrDefault(0L)
         val result = try {
             if (item.folderPath.isNotBlank()) {
                 saver.publishToPath(partial, cleanName, item.folderPath)
@@ -3093,13 +3148,22 @@ class DownloadEngine(appContext: Context) {
         val publishedParent = result.filePath
             ?.takeIf { it.startsWith("/") }
             ?.let { File(it).parent }
-        if (publishedParent != null && publishBytes > 0) {
+        if (publishBytes > 0) {
+            // Publish MediaStore/SAF murni ber-filePath null tetap
+            // tercatat (issue #2860): ember internal sebagai
+            // pendekatan volume utama; catatan berlebih hanya
+            // memajukan cek segar penulis paralel.
             aggregateSpaceGuard.noteWritten(
-                aggregateVolumeKey(publishedParent), publishBytes
+                publishedParent?.let { aggregateVolumeKey(it) } ?: "internal",
+                publishBytes
             ) {
-                runCatching {
-                    android.os.StatFs(publishedParent).availableBytes
-                }.getOrNull()
+                if (publishedParent != null) {
+                    runCatching {
+                        android.os.StatFs(publishedParent).availableBytes
+                    }.getOrNull()
+                } else {
+                    saver.freeBytesOrNull()
+                }
             }
         }
         return result
@@ -3371,9 +3435,23 @@ class DownloadEngine(appContext: Context) {
     private fun organizeIfEnabled(
         saver: FileSaver,
         result: FileSaver.PublishResult,
-        fileName: String
+        fileName: String,
+        bytes: Long = 0L
     ): FileSaver.PublishResult {
         if (!StoragePrefs.isAutoSortEnabled(context)) return result
+        // Relokasi auto-sort bisa menyalin penuh lintas folder/volume
+        // (issue #2860): catat byte-nya ke ember tujuan SEBELUM
+        // relokasi berjalan, sejajar catatan publish. Vonis
+        // diabaikan — yang berhenti tulis berikutnya.
+        if (bytes > 0) {
+            val parent = result.filePath
+                ?.takeIf { it.startsWith("/") }
+                ?.let { File(it).parent }
+            aggregateSpaceGuard.noteWritten(
+                parent?.let { aggregateVolumeKey(it) } ?: "internal",
+                bytes
+            ) { saver.freeBytesOrNull() }
+        }
         val organized = saver.organizeByType(result, fileName)
         // Relokasi ke subfolder jenis terjadi SESUDAH invalidasi ZIP
         // terarah publishItem (#668): ZIP subfolder tujuan adalah
@@ -5058,6 +5136,9 @@ class DownloadEngine(appContext: Context) {
         source: File,
         fileName: String
     ): Pair<FileSaver.PublishResult, String> {
+        // Ukuran sumber ditangkap sebelum publish memindahkannya,
+        // untuk catatan agregat relokasi organize (issue #2860).
+        val sourceBytes = runCatching { source.length() }.getOrDefault(0L)
         val published0 = publishItem(saver, source, fileName, item)
         val finalName = published0.fileName ?: fileName
         verifyChecksum(item.id, published0, saver)?.let {
@@ -5079,7 +5160,7 @@ class DownloadEngine(appContext: Context) {
             ensurePresentForCommit(item.id, published0)
             commitReplacement(item.id)
         }
-        val published = organizeIfEnabled(saver, published0, finalName)
+        val published = organizeIfEnabled(saver, published0, finalName, sourceBytes)
         ensurePublishedKept(item.id, published0, published)
         return published to finalName
     }
@@ -8072,8 +8153,47 @@ internal fun aggregateVolumeKey(path: String): String {
             return if (tail[0] == "emulated" || tail[0] == "self") "internal"
             else "storage:" + tail[0].lowercase(Locale.ROOT)
         }
+        // Pandangan per-pengguna (issue #2860): /mnt/user/<uid>/
+        // emulated/<uid> adalah volume internal yang sama, dan
+        // /mnt/user/<uid>/<id-volume> volume sekunder yang sama —
+        // tanpa ini keduanya berember sendiri dari pandangan
+        // /storage-nya.
+        if (seg[1] == "user" && seg.size >= 4) {
+            val tail = seg.drop(3)
+            return if (tail[0] == "emulated" || tail[0] == "self") "internal"
+            else "storage:" + tail[0].lowercase(Locale.ROOT)
+        }
     }
     return "path:/" + seg.take(2).joinToString("/")
+}
+
+/** Ember volume tujuan publish SEBELUM salinan berjalan (issue
+ *  #2860): folderPath eksplisit menentukan embernya (m: = MediaStore
+ *  volume utama); tujuan download/internal = internal; kaskade
+ *  bawaan bisa mendarat di folder teks atau internal (folder kustom
+ *  SAF tak dikenal volumenya dari sini) jadi kedua kandidat dicatat
+ *  — catatan berlebih hanya memajukan cek ruang segar penulis
+ *  paralel, vonis berhenti tetap mensyaratkan ruang segar sungguhan
+ *  di bawah cadangan. Murni agar bisa di-unit-test. */
+internal fun publishAggregateBuckets(
+    folderPath: String,
+    destination: String,
+    textFolder: String?
+): List<String> {
+    val fp = folderPath.trim()
+    if (fp.isNotEmpty()) {
+        if (fp.startsWith("m:")) return listOf("internal")
+        return listOf(aggregateVolumeKey(fp.removePrefix("f:")))
+    }
+    if (destination == "download" || destination == "internal") {
+        return listOf("internal")
+    }
+    val buckets = mutableListOf<String>()
+    textFolder?.takeIf { it.isNotBlank() }?.let {
+        buckets += aggregateVolumeKey(it.trim().removePrefix("f:"))
+    }
+    buckets += "internal"
+    return buckets.distinct()
 }
 
 /** Penjaga ruang AGREGAT antar unduhan paralel (issue #2736):

@@ -139,6 +139,38 @@ class StorageGuardTest {
         assertEquals("path:/custom/folder", aggregateVolumeKey("/custom/folder/sub"))
         assertEquals("", aggregateVolumeKey(""))
         assertEquals("", aggregateVolumeKey("/"))
+        // Pandangan /mnt/user (issue #2860): volume yang sama dengan
+        // pandangan /storage-nya, bukan ember sendiri.
+        assertEquals("internal", aggregateVolumeKey("/mnt/user/0/emulated/0/Download"))
+        assertEquals(
+            "storage:6ec3-c749",
+            aggregateVolumeKey("/mnt/user/0/6EC3-C749/Download")
+        )
+    }
+
+    @Test
+    fun `ember tujuan publish sebelum salinan berjalan (issue 2860)`() {
+        assertEquals(
+            listOf("internal"),
+            publishAggregateBuckets("m:Download", "", null)
+        )
+        assertEquals(
+            listOf("storage:6ec3-c749"),
+            publishAggregateBuckets("f:/storage/6EC3-C749/DL", "", null)
+        )
+        assertEquals(
+            listOf("internal"),
+            publishAggregateBuckets("", "download", "/storage/6EC3-C749/DL")
+        )
+        // Kaskade bawaan: kandidat folder teks + internal.
+        assertEquals(
+            listOf("storage:6ec3-c749", "internal"),
+            publishAggregateBuckets("", "", "/storage/6EC3-C749/DL")
+        )
+        assertEquals(
+            listOf("internal"),
+            publishAggregateBuckets("", "", null)
+        )
     }
 
     @Test
