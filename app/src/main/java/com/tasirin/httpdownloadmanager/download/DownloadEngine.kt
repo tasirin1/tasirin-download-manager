@@ -1043,23 +1043,30 @@ class DownloadEngine(appContext: Context) {
         } else if (item.state != DownloadState.PAUSED && item.state != DownloadState.FAILED &&
             item.state != DownloadState.CANCELLED
         ) return false
-        retryAttempts.remove(id)
-        pendingRetryTokens.remove(id)
-        clearSegProgress(id)
-        // Cek ulang status SEGAR di dalam transform (pola #220, issue
-        // #1616): item yang selesai (COMPLETED) di antara find() dan
-        // updateItem ini tidak boleh dipaksa PENDING — tanpa cek ulang,
-        // resume atas item COMPLETED mengantrekan ulang unduhan yang
-        // sudah selesai (dan bisa mengunduh ulang dari nol).
-        val resumed = updateItem(id) {
-            if (isResumableState(it.state, jobs[it.id]?.isActive == true)) {
-                // Siklus baru (issue #1623): counter retry direset di atas,
-                // tampilan retryCount ikut direset supaya tak menunjukkan
-                // hitungan siklus lama ("attempt 2/2") pada attempt ke-1.
-                it.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
-            } else {
-                it
+        // Vonis status SEGAR dulu, efek samping sesudahnya (issue
+        // #2735, pola #2675): membersihkan retry/token/progres
+        // sebelum transform membuat resume yang kalah balapan
+        // tetap mencabut penahan backoff yang baru didaftarkan
+        // handleFailure. Blok synchronized yang sama dengan
+        // registrasi token handleFailure membuat vonis +
+        // pembersihan atomik terhadap pendaftaran token itu.
+        val resumed = synchronized(this) {
+            val verdict = updateItem(id) {
+                if (isResumableState(it.state, jobs[it.id]?.isActive == true)) {
+                    // Siklus baru (issue #1623): counter retry dan
+                    // tampilan retryCount sama-sama direset supaya
+                    // tak menunjukkan hitungan siklus lama.
+                    it.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
+                } else {
+                    it
+                }
             }
+            if (verdict?.state == DownloadState.PENDING) {
+                retryAttempts.remove(id)
+                pendingRetryTokens.remove(id)
+                clearSegProgress(id)
+            }
+            verdict
         }
         if (resumed?.state != DownloadState.PENDING) return false
         App.logEvent("DOWNLOAD RESUMED: ${item.fileName}")
@@ -1915,23 +1922,34 @@ class DownloadEngine(appContext: Context) {
         }
         if (targets.isEmpty()) return
         val ids = targets.map { it.id }.toSet()
-        targets.forEach { item ->
-            retryAttempts.remove(item.id)
-            pendingRetryTokens.remove(item.id)
-            clearSegProgress(item.id)
-        }
-        updateTransformed { daftar ->
-            daftar.map { item ->
-                // Periksa ulang status di daftar SEGAR (#220): item yang berubah
-                // di antara filter dan update (selesai lewat resume per-item atau
-                // baru di-pause) tidak boleh dipaksa kembali ke PENDING.
-                val stillTarget = item.id in ids &&
-                    (item.state == DownloadState.PAUSED ||
-                        item.state == DownloadState.FAILED ||
-                        item.state == DownloadState.CANCELLED ||
-                        (item.state == DownloadState.DOWNLOADING &&
-                            jobs[item.id]?.isActive != true))
-                if (stillTarget) item.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0) else item
+        // Efek samping hanya untuk item yang benar-benar bertransisi
+        // pada vonis segar (issue #2735), atomik terhadap registrasi
+        // token handleFailure di monitor yang sama.
+        synchronized(this) {
+            val transitioned = mutableListOf<String>()
+            updateTransformed { daftar ->
+                daftar.map { item ->
+                    // Periksa ulang status di daftar SEGAR (#220): item yang berubah
+                    // di antara filter dan update (selesai lewat resume per-item atau
+                    // baru di-pause) tidak boleh dipaksa kembali ke PENDING.
+                    val stillTarget = item.id in ids &&
+                        (item.state == DownloadState.PAUSED ||
+                            item.state == DownloadState.FAILED ||
+                            item.state == DownloadState.CANCELLED ||
+                            (item.state == DownloadState.DOWNLOADING &&
+                                jobs[item.id]?.isActive != true))
+                    if (stillTarget) {
+                        transitioned.add(item.id)
+                        item.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
+                    } else {
+                        item
+                    }
+                }
+            }
+            transitioned.forEach { id ->
+                retryAttempts.remove(id)
+                pendingRetryTokens.remove(id)
+                clearSegProgress(id)
             }
         }
         // Persist segera (issue #1810, pola doPauseAll #1739/#1558):
@@ -2020,28 +2038,33 @@ class DownloadEngine(appContext: Context) {
         }.map { it.id }
         if (ids.isEmpty()) return
         val idSet = ids.toSet()
-        ids.forEach { id ->
-            retryAttempts.remove(id)
-            pendingRetryTokens.remove(id)
-        }
-        updateTransformed { daftar ->
-            daftar.map { item ->
-                // Cek ulang status SEGAR (pola #220): item FAILED dari
-                // snapshot yang sudah di-resume manual lalu selesai
-                // tidak boleh dipaksa PENDING lagi (unduh ulang ganda).
-                val stillTarget = item.id in idSet &&
-                    (item.state == DownloadState.FAILED ||
-                        item.state == DownloadState.CANCELLED)
-                if (stillTarget) {
-                    // Retry manual = awal baru oleh pengguna (issue #1613):
-                    // hitungan siklus jeda-jaringan ikut direset supaya
-                    // item yang pernah zombie tidak langsung FAILED lagi
-                    // pada jeda jaringan pertamanya sesudah retry.
-                    // Tampilan retryCount ikut direset (issue #1623).
-                    item.copy(state = DownloadState.PENDING, autoResume = true, error = null, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
-                } else {
-                    item
+        // Efek samping sesudah vonis segar (issue #2735).
+        synchronized(this) {
+            val transitioned = mutableListOf<String>()
+            updateTransformed { daftar ->
+                daftar.map { item ->
+                    // Cek ulang status SEGAR (pola #220): item FAILED dari
+                    // snapshot yang sudah di-resume manual lalu selesai
+                    // tidak boleh dipaksa PENDING lagi (unduh ulang ganda).
+                    val stillTarget = item.id in idSet &&
+                        (item.state == DownloadState.FAILED ||
+                            item.state == DownloadState.CANCELLED)
+                    if (stillTarget) {
+                        transitioned.add(item.id)
+                        // Retry manual = awal baru oleh pengguna (issue #1613):
+                        // hitungan siklus jeda-jaringan ikut direset supaya
+                        // item yang pernah zombie tidak langsung FAILED lagi
+                        // pada jeda jaringan pertamanya sesudah retry.
+                        // Tampilan retryCount ikut direset (issue #1623).
+                        item.copy(state = DownloadState.PENDING, autoResume = true, error = null, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
+                    } else {
+                        item
+                    }
                 }
+            }
+            transitioned.forEach { id ->
+                retryAttempts.remove(id)
+                pendingRetryTokens.remove(id)
             }
         }
         // Persist segera (issue #1810, pola doPauseAll #1739/#1558):
@@ -2074,25 +2097,30 @@ class DownloadEngine(appContext: Context) {
         // updateItem saat NetworkCallback.onAvailable menembak berulang
         // (sama seperti pauseAll/resumeAll/retryFailed).
         val idSet = ids.toSet()
-        ids.forEach { id ->
-            retryAttempts.remove(id)
-            pendingRetryTokens.remove(id)
-            clearSegProgress(id)
-        }
-        updateTransformed { daftar ->
-            daftar.map { item ->
-                // Cek ulang status SEGAR (pola #220): pemicu otomatis
-                // NetworkCallback tidak boleh menghidupkan lagi item
-                // yang sudah selesai/diambil alih sejak snapshot.
-                val stillTarget = item.id in idSet && item.autoResume &&
-                    item.state == DownloadState.PAUSED
-                if (stillTarget) {
-                    // Siklus baru (issue #1623): counter retry direset di
-                    // atas, tampilan retryCount ikut direset.
-                    item.copy(state = DownloadState.PENDING, autoResume = true, error = null, retryCount = 0)
-                } else {
-                    item
+        // Efek samping sesudah vonis segar (issue #2735).
+        synchronized(this) {
+            val transitioned = mutableListOf<String>()
+            updateTransformed { daftar ->
+                daftar.map { item ->
+                    // Cek ulang status SEGAR (pola #220): pemicu otomatis
+                    // NetworkCallback tidak boleh menghidupkan lagi item
+                    // yang sudah selesai/diambil alih sejak snapshot.
+                    val stillTarget = item.id in idSet && item.autoResume &&
+                        item.state == DownloadState.PAUSED
+                    if (stillTarget) {
+                        transitioned.add(item.id)
+                        // Siklus baru (issue #1623): counter retry dan
+                        // tampilan retryCount sama-sama direset.
+                        item.copy(state = DownloadState.PENDING, autoResume = true, error = null, retryCount = 0)
+                    } else {
+                        item
+                    }
                 }
+            }
+            transitioned.forEach { id ->
+                retryAttempts.remove(id)
+                pendingRetryTokens.remove(id)
+                clearSegProgress(id)
             }
         }
         startQueued()
@@ -3554,7 +3582,6 @@ class DownloadEngine(appContext: Context) {
             return
         }
         if (maxRetries > 0 && attempts <= maxRetries && item.autoResume) {
-            retryAttempts[id] = attempts
             val baseBackoff = (RETRY_DELAY_1_MS shl (attempts - 1))
                 .coerceAtMost(RETRY_DELAY_MAX_MS)
             // Jitter 0-25% agar beberapa item tidak retry serentak (thundering herd).
@@ -3565,19 +3592,35 @@ class DownloadEngine(appContext: Context) {
             // state/error ditulis lewat dua updateItem berurutan — dua
             // salinan daftar + dua emisi StateFlow + dua peluncuran ulang
             // debounce simpan untuk satu transisi yang sama.
-            updateItem(id) {
-                // Penjaga status segar (issue #1769): tanpa ini, retry
-                // menimpa PAUSED pengguna menjadi PENDING dan jadwal di
-                // bawah menghidupkan lagi unduhan yang baru dijeda.
-                if (isFailureOverwritableState(it.state)) {
-                    it.copy(retryCount = attempts, state = DownloadState.PENDING, error = retryInfo)
+            // Token penahan hanya didaftarkan bila transisi PENDING
+            // benar-benar mendarat (issue #2735): transform yang
+            // kalah balapan (PAUSED/CANCELLED/hilang) dulu tetap
+            // meninggalkan token yatim yang menahan startQueued
+            // sampai backoff habis. Registrasi atomik terhadap
+            // pembersihan token resume di monitor yang sama.
+            val retryToken = synchronized(this) {
+                val retried = updateItem(id) {
+                    // Penjaga status segar (issue #1769): tanpa ini, retry
+                    // menimpa PAUSED pengguna menjadi PENDING dan jadwal di
+                    // bawah menghidupkan lagi unduhan yang baru dijeda.
+                    if (isFailureOverwritableState(it.state)) {
+                        it.copy(retryCount = attempts, state = DownloadState.PENDING, error = retryInfo)
+                    } else {
+                        it
+                    }
+                }
+                if (retried?.state != DownloadState.PENDING ||
+                    retried.retryCount != attempts
+                ) {
+                    null
                 } else {
-                    it
+                    retryAttempts[id] = attempts
+                    retryTokenSeq.incrementAndGet().also { token ->
+                        pendingRetryTokens[id] = token
+                    }
                 }
             }
-            val retryToken = retryTokenSeq.incrementAndGet()
-            pendingRetryTokens[id] = retryToken
-            scope.launch {
+            if (retryToken != null) scope.launch {
                 delay(backoff)
                 // remove(id, token) atomik: hanya bertindak bila jadwal
                 // ini masih yang terdaftar (issue #865).

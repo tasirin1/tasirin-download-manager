@@ -113,6 +113,36 @@ class PauseResumeStateTest {
     }
 
     @Test
+    fun `resume dan token retry berefek samping sesudah vonis segar (issue 2735)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val body = src!!
+        // resume per-item: pembersihan token sesudah vonis PENDING.
+        val resumeAt = body.indexOf("fun resume(id: String): Boolean")
+        val resumeVerdict = body.indexOf("val verdict = updateItem(id)", resumeAt)
+        val resumeCleanup = body.indexOf("pendingRetryTokens.remove(id)", resumeAt)
+        assertTrue(resumeAt >= 0 && resumeVerdict > resumeAt)
+        assertTrue("pembersihan resume harus sesudah vonis", resumeCleanup > resumeVerdict)
+        // Batch resume/retry/auto-paused: hanya id bertransisi
+        // yang dibersihkan, sesudah updateTransformed.
+        for (fn in listOf("private fun doResumeAll()", "private fun doRetryFailed()",
+            "private fun doResumeAutoPaused()")) {
+            val at = body.indexOf(fn)
+            assertTrue(fn, at >= 0)
+            val transform = body.indexOf("updateTransformed", at)
+            val cleanup = body.indexOf("transitioned.forEach", at)
+            assertTrue(fn, transform > at && cleanup > transform)
+        }
+        // Token retry handleFailure hanya bila transisi mendarat.
+        val failureAt = body.indexOf("private fun handleFailureInner")
+        val tokenGuard = body.indexOf("retried?.state != DownloadState.PENDING", failureAt)
+        val tokenRegister = body.indexOf("pendingRetryTokens[id] = token", failureAt)
+        assertTrue(failureAt >= 0 && tokenGuard > failureAt)
+        assertTrue("registrasi token harus sesudah vonis", tokenRegister > tokenGuard)
+    }
+
+    @Test
     fun `runSingle melacak koneksi sebelum menyelaraskan partial (issue 2450)`() {
         // Penjaga struktural: trackOpenedConnection wajib mendahului
         // prepareResumeOffset di runSingle agar pause/cancel di jendela
