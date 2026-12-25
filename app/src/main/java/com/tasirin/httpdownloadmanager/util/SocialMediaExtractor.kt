@@ -3543,6 +3543,13 @@ object SocialMediaExtractor {
     internal fun parseXVideosPage(html: String): List<Result> =
         parseHtml5PlayerPage(html, "XVideos", "XVideos_video", " - XVIDEOS")
 
+    /** URL manifes HLS (issue #2839, murni): dinilai tanpa
+     *  membedakan kapital di SEMUA jalur parser — filter
+     *  case-sensitive di og-video/Pornhub/HentaiHaven dulu
+     *  meloloskan video.M3U8 berlabel MP4 progresif. */
+    internal fun isManifestUrl(url: String): Boolean =
+        url.contains(".m3u8", ignoreCase = true)
+
     /** Parser murni halaman watch XNXX (tanpa I/O) agar bisa di-unit-test. */
     internal fun parseXnxxPage(html: String): List<Result> =
         parseHtml5PlayerPage(html, "XNXX", "XNXX_video", " - XNXX")
@@ -3562,20 +3569,20 @@ object SocialMediaExtractor {
         // progresif sehingga unduhan menyimpan teks playlist.
         val high = HP_URL_HIGH_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
         if (!high.isNullOrEmpty() && isExtractRedirectAllowed(high) &&
-            !high.contains(".m3u8", ignoreCase = true)
+            !isManifestUrl(high)
         ) {
             options.add(Result(high, "${namePrefix}_${safeName}_HD.mp4", title, "HD", MIME_MP4))
         }
         val low = HP_URL_LOW_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
         if (!low.isNullOrEmpty() && isExtractRedirectAllowed(low) && low != high &&
-            !low.contains(".m3u8", ignoreCase = true)
+            !isManifestUrl(low)
         ) {
             options.add(Result(low, "${namePrefix}_${safeName}_SD.mp4", title, "SD", MIME_MP4))
         }
         if (options.isEmpty()) {
             val ogVideo = HP_OG_VIDEO_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
             if (!ogVideo.isNullOrEmpty() && isExtractRedirectAllowed(ogVideo)) {
-                if (!ogVideo.contains(".m3u8")) {
+                if (!isManifestUrl(ogVideo)) {
                     options.add(Result(ogVideo, "${namePrefix}_${safeName}.mp4", title, "Video", MIME_MP4))
                 }
             }
@@ -3744,7 +3751,7 @@ object SocialMediaExtractor {
         // yang ditawarkan hanya berkas MP4 progresif langsung.
         val usedLabels = mutableMapOf<String, Int>()
         return capExtractResults(found.entries.sortedByDescending { it.value }
-            .filter { (url, _) -> !url.contains(".m3u8") }
+            .filter { (url, _) -> !isManifestUrl(url) }
             .map { (url, quality) ->
                 // Label selalu memuat tinggi aktual (issue #1461):
                 // label "HD" bersama untuk semua >= 720 membuat 720p
@@ -3815,7 +3822,7 @@ object SocialMediaExtractor {
             val url = cleanHentaiHavenUrl(raw) ?: return
             // Kandidat manifes (m3u8) dibuang: aplikasi hanya mengunduh
             // yang ditawarkan hanya berkas media langsung.
-            if (url.contains(".m3u8")) return
+            if (isManifestUrl(url)) return
             if (candidates.size >= MAX_EXTRACT_CANDIDATES) return
             candidates.add(url)
         }

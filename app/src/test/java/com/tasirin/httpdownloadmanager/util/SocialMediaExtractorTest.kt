@@ -389,6 +389,14 @@ class SocialMediaExtractorTest {
             "<script>html5player.setVideoUrlHigh('https://cdn.example.com/hls.M3U8?token=1');" +
             "</script></body></html>"
         assertTrue(SocialMediaExtractor.parseXVideosPage(onlyManifest).isEmpty())
+        // Issue #2839: og-video manifes kapital ikut dibuang.
+        val ogManifest = "<html><head>" +
+            "<meta property=\"og:title\" content=\"OG\"/>" +
+            "<meta property=\"og:video\" content=\"https://cdn.example.com/og.M3U8\"/>" +
+            "</head><body></body></html>"
+        assertTrue(SocialMediaExtractor.parseXVideosPage(ogManifest).isEmpty())
+        assertTrue(SocialMediaExtractor.isManifestUrl("https://x/v.M3u8?t=1"))
+        assertFalse(SocialMediaExtractor.isManifestUrl("https://x/v.mp4"))
     }
 
     @Test
@@ -754,7 +762,7 @@ class SocialMediaExtractorTest {
     fun `parseHentaiHavenPage - og m3u8 dibuang`() {
         val html = "<html><head>" +
             "<meta property=\"og:title\" content=\"OG Title\"/>" +
-            "<meta property=\"og:video\" content=\"https://cdn.example.com/og.m3u8\"/>" +
+            "<meta property=\"og:video\" content=\"https://cdn.example.com/og.M3U8\"/>" +
             "</head><body>watch</body></html>"
         val opts = SocialMediaExtractor.parseHentaiHavenPage(html)
         assertTrue(opts.isEmpty())
@@ -980,7 +988,7 @@ class SocialMediaExtractorTest {
     fun `preferProgressiveMp4 - kandidat m3u8 dibuang parser, MP4 dipilih`() {
         val html = "<html><head><title>Clip - Pornhub.com</title></head><body><script>" +
             "{\"mediaDefinitions\":[{\"videoUrl\":\"https://cdn.ph.com/a.mp4\",\"quality\":\"480\"}," +
-            "{\"videoUrl\":\"https://cdn.ph.com/master.m3u8\",\"quality\":\"1080\"}]}" +
+            "{\"videoUrl\":\"https://cdn.ph.com/master.M3U8\",\"quality\":\"1080\"}]}" +
             "</script></body></html>"
         val opts = SocialMediaExtractor.parsePornhubPage(html)
         assertEquals(1, opts.size)
