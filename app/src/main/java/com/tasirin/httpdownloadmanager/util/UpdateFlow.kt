@@ -1,6 +1,11 @@
 package com.tasirin.httpdownloadmanager.util
 
-import android.app.AlertDialog
+// AlertDialog AppCompat, BUKAN android.app.AlertDialog: yang platform
+// mengabaikan overlay alertDialogTheme tema aplikasi, sehingga dialog
+// update tampil abu gelap + tombol oranye colorAccent induk (keluhan
+// owner 2026-12-25 "jelek amat"). AppCompat menyamakan panel terang
+// + tombol biru primer dengan dialog lain di aplikasi.
+import androidx.appcompat.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
