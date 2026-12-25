@@ -104,6 +104,36 @@ object UpdateFlow {
         SessionPhase.FAILED -> AttachAction.SHOW_FAILURE
     }
 
+    /** Vonis tempel-ulang saat dialog sesi mungkin sudah tampil
+     *  di activity yang sama (issue #2884): dialog yang tampil
+     *  dipertahankan, kecuali vonis bersih-bersih — tawaran
+     *  pasang yang masih tampil sesudah kembali dari installer
+     *  (atau berkas cache-nya hilang) wajib dinilai ulang, bukan
+     *  pulang di gerbang dialog-tampil sebelum [attachAction]
+     *  sempat menilai versi terpasang/keberadaan berkas.
+     *  Murni agar bisa di-unit-test. */
+    internal fun resolveAttachAction(
+        phase: SessionPhase,
+        cancelRequested: Boolean,
+        fileExists: Boolean,
+        installedVersionCode: Long,
+        readyVersionCode: Int,
+        dialogShowingOnSameActivity: Boolean
+    ): AttachAction {
+        val action = attachAction(
+            phase, cancelRequested, fileExists,
+            installedVersionCode, readyVersionCode
+        )
+        return if (
+            dialogShowingOnSameActivity &&
+            action != AttachAction.CLEAR_AND_IGNORE
+        ) {
+            AttachAction.IGNORE
+        } else {
+            action
+        }
+    }
+
     /** Permintaan cek baru wajib diantre, bukan dibuang (issue
      *  #2763): sesi lama sedang winding-down sesudah batal,
      *  atau sedang mengunduh versi lain dari yang baru
@@ -564,12 +594,13 @@ object UpdateFlow {
     }
 
     private fun attach(target: Session, activity: AppCompatActivity) {
-        if (target.dialog?.isShowing == true &&
-            target.dialogActivity?.get() === activity
-        ) {
-            return
-        }
-        dismissDialog(target)
+        // Vonis dinilai DULU sebelum gerbang dialog-tampil
+        // (issue #2884): dialog tawaran yang masih tampil
+        // sesudah kembali dari installer tak boleh menutupi
+        // vonis bersih-bersih versi yang sudah terpasang.
+        val showingOnSameActivity =
+            target.dialog?.isShowing == true &&
+                target.dialogActivity?.get() === activity
         val installed = if (target.phase == SessionPhase.READY) {
             runCatching {
                 activity.packageManager
@@ -579,15 +610,22 @@ object UpdateFlow {
         } else {
             0L
         }
-        when (
-            attachAction(
-                target.phase,
-                target.cancelled.get(),
-                target.file?.isFile == true,
-                installed,
-                target.info.versionCode
-            )
-        ) {
+        val action = resolveAttachAction(
+            target.phase,
+            target.cancelled.get(),
+            target.file?.isFile == true,
+            installed,
+            target.info.versionCode,
+            showingOnSameActivity
+        )
+        if (action == AttachAction.IGNORE) {
+            // Dialog di activity lain tetap dilepas; dialog di
+            // activity ini dipertahankan apa adanya.
+            if (!showingOnSameActivity) dismissDialog(target)
+            return
+        }
+        dismissDialog(target)
+        when (action) {
             AttachAction.SHOW_PROGRESS -> showProgress(target, activity)
             AttachAction.SHOW_OFFER -> offerInstall(target, activity)
             AttachAction.SHOW_FAILURE -> showFailure(target, activity)
