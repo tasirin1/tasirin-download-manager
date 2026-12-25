@@ -311,6 +311,25 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `plafon konstruksi kandidat ekstraksi 200 (issue 2546)`() {
+        assertTrue(!SocialMediaExtractor.extractCandidateCapReached(0))
+        assertTrue(!SocialMediaExtractor.extractCandidateCapReached(199))
+        assertTrue(SocialMediaExtractor.extractCandidateCapReached(200))
+        assertTrue(SocialMediaExtractor.extractCandidateCapReached(50_000))
+        // Wiring: loop IG/YouTube/Piped/Twitter berhenti sebelum
+        // konstruksi Result per entri (5 titik: edges, formats,
+        // adaptiveFormats, streams Piped, media Twitter) ditambah
+        // pengumpulan allFormats.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/SocialMediaExtractor.kt"
+        val found = com.tasirin.httpdownloadmanager.SourceLocator.findSource(rel)
+        assertTrue("SocialMediaExtractor.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val uses = src.split("extractCandidateCapReached(").size - 1
+        // 1 definisi + 6 pemakaian loop.
+        assertEquals(7, uses)
+    }
+
+    @Test
     fun `url hasil ekstrak - host terblokir dibuang dari opsi`() {
         // Issue #1559: URL dari respons API perantara tak cukup dicek
         // startsWith("http") — loopback/metadata harus gugur di gerbang

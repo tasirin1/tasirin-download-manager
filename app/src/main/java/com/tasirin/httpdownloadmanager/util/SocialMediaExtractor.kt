@@ -303,6 +303,12 @@ object SocialMediaExtractor {
         if (results.size <= MAX_EXTRACT_RESULTS) results
         else results.take(MAX_EXTRACT_RESULTS)
 
+    /** Plafon konstruksi kandidat tercapai (issue #2546): loop parser
+     *  berhenti SEBELUM membangun Result + cookie per entri, bukan
+     *  hanya memangkas di pintu keluar. Murni. */
+    internal fun extractCandidateCapReached(size: Int): Boolean =
+        size >= MAX_EXTRACT_CANDIDATES
+
     internal fun isExtractJarEntryCapAllowed(existing: Boolean, size: Int): Boolean =
         existing || size < MAX_EXTRACT_JAR_ENTRIES
 
@@ -2093,6 +2099,7 @@ object SocialMediaExtractor {
         val edges = sidecar?.optJSONArray("edges")
         if (edges != null && edges.length() > 0) {
             for (i in 0 until edges.length()) {
+                if (extractCandidateCapReached(results.size)) break
                 val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
                 if (node.optBoolean("is_video", false)) {
                     val cv = node.optString("video_url", "")
@@ -2240,7 +2247,12 @@ object SocialMediaExtractor {
             val muxedFormats = streamingData.optJSONArray("formats")
             val adaptiveFormats = streamingData.optJSONArray("adaptiveFormats")
             val allFormats = mutableListOf<JSONObject>()
-            muxedFormats?.let { for (i in 0 until it.length()) it.optJSONObject(i)?.let { f -> allFormats.add(f) } }
+            muxedFormats?.let {
+                for (i in 0 until it.length()) {
+                    if (extractCandidateCapReached(allFormats.size)) break
+                    it.optJSONObject(i)?.let { f -> allFormats.add(f) }
+                }
+            }
             if (allFormats.isEmpty() && adaptiveFormats == null) return emptyList()
             val options = mutableListOf<Result>()
             // Nama aman dihitung SEKALI di luar loop (issue #1178):
@@ -2249,6 +2261,7 @@ object SocialMediaExtractor {
             val safeName = sanitizeFileName(title)
 
             for (fmt in allFormats) {
+                if (extractCandidateCapReached(options.size)) break
                 val videoUrl = fmt.optString("url", "")
                 if (isExtractRedirectAllowed(videoUrl)) {
                     val quality = fmt.optString("qualityLabel", "Unknown")
@@ -2270,6 +2283,7 @@ object SocialMediaExtractor {
             if (adaptiveFormats != null) {
                 val audioAd = bestAdaptivePair(streamingData).second
                 for (i in 0 until adaptiveFormats.length()) {
+                    if (extractCandidateCapReached(options.size)) break
                     val fmt = adaptiveFormats.optJSONObject(i) ?: continue
                     val videoUrl = fmt.optString("url", "")
                     if (!isExtractRedirectAllowed(videoUrl)) continue
@@ -2897,6 +2911,7 @@ object SocialMediaExtractor {
                 val options = mutableListOf<Result>()
                 val safeName = sanitizeFileName(title)
                 for (i in 0 until streams.length()) {
+                    if (extractCandidateCapReached(options.size)) break
                     val s = streams.optJSONObject(i) ?: continue
                     val u = s.optString("url", "")
                     if (isExtractRedirectAllowed(u)) {
@@ -3565,6 +3580,7 @@ object SocialMediaExtractor {
         // tak bisa dibedakan di daftar pilihan (Instagram sudah memberi
         // indeks). Media tunggal mempertahankan nama lama tanpa nomor.
         for (i in 0 until media.length()) {
+            if (extractCandidateCapReached(options.size)) break
             val item = media.optJSONObject(i) ?: continue
             val suffix = if (media.length() > 1) "_${i + 1}" else ""
             when (item.optString("type")) {
