@@ -9,14 +9,19 @@
 
     <!-- Topbar ramping: logo ikon launcher + judul satu baris, tanpa
          teks versi/build; latar biru Vaultwarden dari style toolbar
-         (permintaan owner 2026-11-08: topbar biru dikembalikan). -->
+         (permintaan owner 2026-11-08: topbar biru dikembalikan).
+         Logo memakai app:logo, BUKAN navigationIcon (issue #2518):
+         navigationIcon memasang ImageButton focusable tanpa aksi
+         dan tanpa label (perhentian D-pad mati + tombol tanpa nama
+         di TalkBack), sedangkan logo hanya gambar dekoratif. -->
     <androidx.appcompat.widget.Toolbar
         android:id="@+id/toolbar"
         style="@style/Toolbar.Theme.HttpDownloadManager"
         android:layout_width="match_parent"
         android:layout_height="56dp"
         android:elevation="0dp"
-        app:navigationIcon="@drawable/ic_topbar_logo"
+        app:logo="@drawable/ic_topbar_logo"
+        app:logoDescription="@null"
         app:title="@string/app_name"
         app:titleTextAppearance="@style/HomeToolbarTitle"
         app:titleTextColor="@color/white" />
