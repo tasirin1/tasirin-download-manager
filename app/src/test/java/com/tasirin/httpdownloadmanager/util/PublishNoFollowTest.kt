@@ -276,4 +276,20 @@ class PublishNoFollowTest {
             1, countOccurrences(body, "renameRegularFile(staging, target)")
         )
     }
+
+    @Test
+    fun `publishFileIntoDir mencatat klaim staging di dalam try finally-nya`() {
+        // Issue #2871: cek catat klaim di luar try membocorkan staging
+        // + penanda in-flight selamanya saat commit klaim gagal.
+        val body = bodyOf(saverStripped(), "fun publishFileIntoDir(")
+            .replace(Regex("\\s+"), "")
+        assertEquals(
+            "kedua cabang publishFileIntoDir harus mencatat klaim staging di dalam try",
+            2, countOccurrences(
+                body,
+                "inFlightStagingNames.add(staging.absolutePath)try{" +
+                    "if(!StoragePrefs.noteExternalStagingClaim("
+            )
+        )
+    }
 }

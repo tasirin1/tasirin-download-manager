@@ -3276,15 +3276,17 @@ class FileSaver(context: Context) {
                     // Catat staging milik aplikasi (issue #1682) — lihat
                     // writePlainFileStaged untuk alasannya.
                     inFlightStagingNames.add(staging.absolutePath)
-                    if (!StoragePrefs.noteExternalStagingClaim(
-                            appContext, staging.absolutePath
-                        )
-                    ) {
-                        // Issue #2682: finally membuang staging,
-                        // catch membuang klaim final, partial utuh.
-                        throw IOException("Staging claim note commit failed")
-                    }
                     try {
+                        // Issue #2871: cek catat klaim di DALAM try
+                        // supaya finally membuang staging + melepas
+                        // in-flight; catch luar membuang klaim final,
+                        // partial utuh.
+                        if (!StoragePrefs.noteExternalStagingClaim(
+                                appContext, staging.absolutePath
+                            )
+                        ) {
+                            throw IOException("Staging claim note commit failed")
+                        }
                         // Buka TANPA mengikuti symlink (#1892); sumber
                         // dibaca TANPA mengikuti symlink (#1947).
                         openClaimedNoFollowOutput(staging).use { out -> openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) } }
@@ -3347,13 +3349,14 @@ class FileSaver(context: Context) {
                 // Catat staging milik aplikasi (issue #1682) — lihat
                 // writePlainFileStaged untuk alasannya.
                 inFlightStagingNames.add(staging.absolutePath)
-                if (!StoragePrefs.noteExternalStagingClaim(
-                        appContext, staging.absolutePath
-                    )
-                ) {
-                    throw IOException("Staging claim note commit failed")
-                }
                 try {
+                    // Issue #2871: lihat cabang same-dir di atas.
+                    if (!StoragePrefs.noteExternalStagingClaim(
+                            appContext, staging.absolutePath
+                        )
+                    ) {
+                        throw IOException("Staging claim note commit failed")
+                    }
                     // Buka TANPA mengikuti symlink (#1892); sumber
                     // dibaca TANPA mengikuti symlink (#1947).
                     openClaimedNoFollowOutput(staging).use { out -> openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) } }
