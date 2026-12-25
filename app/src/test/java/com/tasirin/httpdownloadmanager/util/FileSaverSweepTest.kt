@@ -186,6 +186,16 @@ class FileSaverSweepTest {
     }
 
     @Test
+    fun `kunci staging SAF ber-pipa dibelah di pipa pertama`() {
+        // Issue #2818, ekspektasi port-storage-maraton6.py.
+        assertEquals(
+            "content://x/tree/primary%3ADownload" to "film|part.mp4.part",
+            splitSafStagingKey(
+                "content://x/tree/primary%3ADownload|film|part.mp4.part"))
+        assertEquals("" to "", splitSafStagingKey("tanpa-pipa"))
+    }
+
+    @Test
     fun `area bawaan hanya segmen pertama persis Download`() {
         // Issue #1500: startsWith string utuh keliru menilai folder
         // kustom "Downloads/..." sebagai area bawaan. Ekspektasi

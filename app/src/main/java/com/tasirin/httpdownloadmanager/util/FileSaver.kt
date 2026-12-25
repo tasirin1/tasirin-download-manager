@@ -2914,8 +2914,7 @@ class FileSaver(context: Context) {
                 recordedStaging.forEach { key ->
                     if (!key.startsWith("content://")) return@forEach
                     if (key in inFlightStagingNames) return@forEach
-                    val treeUri = key.substringBeforeLast('|', "")
-                    val stagingName = key.substringAfterLast('|', "")
+                    val (treeUri, stagingName) = splitSafStagingKey(key)
                     if (treeUri.isEmpty() || stagingName.isEmpty()) return@forEach
                     runCatching {
                         val tree = DocumentFile.fromTreeUri(
@@ -5520,6 +5519,17 @@ internal fun stagingClaimEntry(key: String, notedAtMs: Long): String =
  *  dipisah pada '|' TERAKHIR — kunci boleh memuat '|' (path berkas /
  *  URI SAF), stempel waktu di akhir tidak (pola issue #1140). Murni
  *  agar bisa di-unit-test. */
+/** Belah kunci staging SAF "<uriPohon>|<nama>" (issue #2818,
+ *  murni): URI pohon tak pernah memuat '|' mentah (ter-encode
+ *  %7C), sedangkan nama staging sah bisa ber-'|' -- belah di
+ *  pipa PERTAMA, bukan terakhir yang memotong di pipa nama dan
+ *  membuat klaimnya tak pernah tersapu. */
+internal fun splitSafStagingKey(key: String): Pair<String, String> {
+    val idx = key.indexOf('|')
+    return if (idx <= 0) "" to "" else
+        key.substring(0, idx) to key.substring(idx + 1)
+}
+
 internal fun stagingClaimKey(entry: String): String {
     val raw = entry.substringBeforeLast('|')
     if (!raw.startsWith("u:")) return raw
