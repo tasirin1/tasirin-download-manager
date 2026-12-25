@@ -2830,11 +2830,6 @@ class FileSaver(context: Context) {
                 StoragePrefs.externalStagingClaimEntries(appContext)
             val recordedStaging = recordedStagingEntries
                 .map(::stagingClaimKey).toSet()
-            // Snapshot entri per kunci (issue #2813): batch lupa di
-            // akhir sapuan hanya membuang entri snapshot ini, bukan
-            // klaim baru senama yang dicatat selama sapuan.
-            val recordedEntryByKey = recordedStagingEntries
-                .associateBy(::stagingClaimKey)
             val sweepDirs = mutableSetOf<File>()
             fun addSweepDir(dir: File) {
                 sweepDirs.add(dir)
@@ -3083,7 +3078,9 @@ class FileSaver(context: Context) {
             }
             StoragePrefs.forgetExternalStagingClaimEntries(
                 appContext,
-                sweptStagingKeys.mapNotNull { recordedEntryByKey[it] }
+                sweptStagingEntries(
+                    recordedStagingEntries, sweptStagingKeys
+                )
             )
         }
         // Partial video di downloadDir adalah entri galeri sungguhan
@@ -5604,6 +5601,27 @@ internal fun stagingClaimKey(entry: String): String {
  *  Murni agar bisa di-unit-test. */
 internal fun shouldSweepExternalStaging(key: String, recordedClaims: Set<String>, ageMs: Long): Boolean =
     isPathClaimed(key, recordedClaims) && ageMs > EXTERNAL_STAGING_MIN_AGE_MS
+
+/** Entri snapshot klaim yang kuncinya tersapu (issue #2877,
+ *  murni): kunci tersapu dieja menurut berkas di disk, entri
+ *  menurut ejaan saat klaim dicatat -- di volume FAT keduanya
+ *  bisa beda kapital, dan pemetaan persis dulu membuangnya
+ *  sehingga klaim tak dilupakan. Entri duplikat sekunci ikut
+ *  semua; hanya entri snapshot yang dinilai (issue #2813). */
+internal fun sweptStagingEntries(
+    entries: Collection<String>,
+    sweptKeys: Collection<String>
+): List<String> {
+    val exact = sweptKeys.toSet()
+    val fatLower = sweptKeys
+        .filter { StoragePrefs.isFatVolumePath(it) }
+        .mapTo(mutableSetOf()) { it.lowercase(java.util.Locale.ROOT) }
+    return entries.filter { entry ->
+        val key = stagingClaimKey(entry)
+        key in exact || (StoragePrefs.isFatVolumePath(key) &&
+            key.lowercase(java.util.Locale.ROOT) in fatLower)
+    }
+}
 
 /** Path tercatat sebagai klaim (issue #2814, murni): persis, atau
  *  beda kapital saja di volume FAT/exFAT yang lookup namanya tak

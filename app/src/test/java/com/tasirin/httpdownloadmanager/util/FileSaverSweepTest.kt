@@ -228,4 +228,33 @@ class FileSaverSweepTest {
         assertFalse(FileSaver.isDefaultDownloadArea("DownloadSaya/X"))
         assertFalse(FileSaver.isDefaultDownloadArea("Downloads"))
     }
+
+    @Test
+    fun `entri klaim tersapu cocok beda kapital FAT dan duplikat ikut`() {
+        // Issue #2877, ekspektasi port2877.py.
+        val entries = listOf(
+            "/storage/6EC3-C749/Download/Film.mp4.part|100",
+            "/storage/6EC3-C749/Download/Film.mp4.part|200",
+            "/storage/emulated/0/Download/Film.mp4.part|300",
+            "content://x/tree/p|a.part|400"
+        )
+        assertEquals(
+            entries.take(2),
+            sweptStagingEntries(
+                entries,
+                listOf("/storage/6ec3-c749/download/film.mp4.part")
+            )
+        )
+        assertEquals(
+            emptyList<String>(),
+            sweptStagingEntries(
+                entries,
+                listOf("/storage/emulated/0/download/film.mp4.part")
+            )
+        )
+        assertEquals(
+            listOf(entries[3]),
+            sweptStagingEntries(entries, listOf("content://x/tree/p|a.part"))
+        )
+    }
 }
