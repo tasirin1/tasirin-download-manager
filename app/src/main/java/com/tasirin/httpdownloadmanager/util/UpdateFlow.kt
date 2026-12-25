@@ -225,12 +225,34 @@ object UpdateFlow {
         dialog.show()
     }
 
+    /** Buat APK di cache privat terbaca installer sistem
+     *  (uid lain) di Android 6 (issue #2629): berkas update
+     *  tinggal di cacheDir privat, bukan folder unduhan publik
+     *  seperti openApk, jadi file:// tanpa chmod tak bisa
+     *  dibuka installer. Folder induk dibuat bisa dilintasi
+     *  (execute saja, tak bisa didaftar). APK rilis resmi yang
+     *  sudah terverifikasi memang publik, jadi world-readable
+     *  sesaat sampai dibersihkan tak membocorkan apa pun. */
+    internal fun makeInstallerReadable(file: File): Boolean {
+        val dirOk = file.parentFile?.let {
+            runCatching { it.setExecutable(true, false) }.getOrDefault(false)
+        } ?: true
+        val fileOk = runCatching {
+            file.setReadable(true, false)
+        }.getOrDefault(false)
+        return dirOk && fileOk
+    }
+
     /** Tembak installer sistem untuk APK update terverifikasi.
-     *  Android 6 memakai file:// (installer lama tak andal
-     *  dengan content://), Android 7+ FileProvider — pola yang
-     *  sama dengan openApk daftar unduhan. */
+     *  Android 6 memakai file:// sesudah chmod terbaca
+     *  (issue #2629; installer lama tak andal dengan
+     *  content://), Android 7+ FileProvider. Bila chmod gagal,
+     *  FileProvider jadi cadangan juga di Android 6 karena
+     *  file_paths.xml sudah mencakup cache-path updates. */
     private fun installApk(activity: AppCompatActivity, file: File) {
-        val uri: Uri = if (Build.VERSION.SDK_INT < 24) {
+        val uri: Uri = if (
+            Build.VERSION.SDK_INT < 24 && makeInstallerReadable(file)
+        ) {
             Uri.fromFile(file)
         } else {
             runCatching {
