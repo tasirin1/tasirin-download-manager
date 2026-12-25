@@ -1054,6 +1054,19 @@ KASUS_SELF_TEST_JS = (
 )
 
 
+# Kasus self-test kotlin_literals (issue #2528): (nama, kotlin, literal).
+KASUS_SELF_TEST_KOTLIN = (
+    ("komentar bersarang ber-kutip",
+     '/* /* */ " */\nval label = "hapus"', ["hapus"]),
+    ("komentar bersarang tiga lapis",
+     '/* /* /* */ " */ " */ val x = "ok"', ["ok"]),
+    ("komentar blok biasa",
+     '/* "hapus" */ val x = "ok"', ["ok"]),
+    ("komentar bersarang dalam template",
+     'val s = "${/* /* */ "x" */ 1} hapus"', ["", " hapus"]),
+)
+
+
 KASUS_SELF_TEST_CONTENT = (
     ("content string kedua", '.a{content:"ok" "hapus"}', "", True),
     ("content attr", ".a{content:attr(data-x)}",
@@ -1103,6 +1116,12 @@ def _self_test() -> int:
             print("GAGAL: minify_js %s -> %r (harap %r)"
                   % (nama, dapat, harap))
             gagal += 1
+    for nama, kotlin, harap in KASUS_SELF_TEST_KOTLIN:
+        dapat = kotlin_literals(kotlin)
+        if dapat != harap:
+            print("GAGAL: kotlin_literals %s -> %r (harap %r)"
+                  % (nama, dapat, harap))
+            gagal += 1
     for nama, masukan, harap in KASUS_SELF_TEST_MINIFY:
         dapat = minify_html(masukan)
         if dapat != harap:
@@ -1125,6 +1144,7 @@ def _self_test() -> int:
     total = (len(KASUS_SELF_TEST_I18N) + len(KASUS_SELF_TEST_MASKIR)
              + len(KASUS_SELF_TEST_UPLOAD) + len(KASUS_SELF_TEST_CSS)
              + len(KASUS_SELF_TEST_MINIFY) + len(KASUS_SELF_TEST_JS)
+             + len(KASUS_SELF_TEST_KOTLIN)
              + len(KASUS_SELF_TEST_CONTENT) + len(kasus_blok))
     if gagal:
         print("SELF TEST GAGAL: %d dari %d kasus meleset"
@@ -1274,8 +1294,23 @@ def kotlin_literals(src: str) -> list:
         return i
 
     def skip_block_comment(i):
-        end = src.find("*/", i + 2)
-        return n if end < 0 else end + 2
+        # Komentar blok Kotlin boleh bersarang (issue #2528):
+        # berhenti di */ pertama membuat kutip yang masih di dalam
+        # komentar luar terbaca membuka string, sehingga literal
+        # UI sesudahnya tertelan string semu dan kata terlarang di
+        # dalamnya tak sampai ke guard bahasa.
+        kedalaman = 1
+        i += 2
+        while i < n and kedalaman:
+            if src.startswith("/*", i):
+                kedalaman += 1
+                i += 2
+            elif src.startswith("*/", i):
+                kedalaman -= 1
+                i += 2
+            else:
+                i += 1
+        return i
 
     def scan_raw(i):
         # src[i:i+3] == '"""'; isi raw string dipindai sebagai satu
