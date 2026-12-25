@@ -126,12 +126,18 @@ object DownloadItemCodec {
     // 3 byte/char (BMP; pasangan surrogate 2 byte/char), jadi
     // panjang v1: maksimum = 20 + 4*ceil((3*cap+16)/3). Nilai legacy
     // tanpa prefix tetap dinilai plafon plaintext apa adanya.
+    // Aritmetika Long + saturasi (perbaikan CI maraton 4):
+    // plafon default shouldRestoreStored adalah Int.MAX_VALUE,
+    // dan plainCap + 6 / 3 * plainCap dalam Int meluap jadi
+    // negatif sehingga plaintext pendek divonis melewati plafon
+    // dan kredensial yang dikosongkan bangkit lagi (issue #2708).
     internal fun maxStoredEncryptedChars(plainCap: Int): Int =
-        20 + 4 * ((3 * plainCap + 16 + 2) / 3)
+        minOf(20L + 4L * ((3L * plainCap + 16L + 2L) / 3L), Int.MAX_VALUE.toLong())
+            .toInt()
 
     internal fun storedFieldWithinCap(value: String, plainCap: Int): Boolean = when {
         value.startsWith("v1:") -> value.length <= maxStoredEncryptedChars(plainCap)
-        value.startsWith("plain:") -> value.length <= plainCap + 6
+        value.startsWith("plain:") -> value.length.toLong() <= plainCap.toLong() + 6L
         else -> value.length <= plainCap
     }
 
