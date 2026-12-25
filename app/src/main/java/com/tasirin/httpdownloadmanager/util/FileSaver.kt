@@ -693,6 +693,7 @@ class FileSaver(context: Context) {
         // "<final>.part" sudah ada, jadi rekonstruksi
         // "target.name + .part" di finally akan salah.
         var stagingPath: String? = null
+        var published = false
         try {
             // Klaim nama staging juga (pola publishFileIntoDir): "<final>.part"
             // adalah namespace partial unduhan, jadi nama polos + delete() buta
@@ -793,16 +794,24 @@ class FileSaver(context: Context) {
                     throw e
                 }
             }
+            published = true
             return PublishResult(filePath = target.absolutePath, fileName = target.name, parentCanon = trustedDir)
         } finally {
-            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            // Issue #2533: klaim hanya dilupakan bila terbit atau
+            // terbukti hilang; hapus gagal = catatan dipertahankan
+            // agar sapuan bisa membuang yatimnya.
+            if (claimForgetAllowed(published, target.exists())) {
+                StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            }
             // Staging di titik ini sudah tak ada (rename sukses / dibuang di
             // cabang gagal) — lupakan klaimnya (issue #1682); bila proses
             // mati sebelum finally ini, klaim menetap dan sapuan folder
             // luar membuang staging yatimnya berdasar catatan ini.
             stagingPath?.let {
                 inFlightStagingNames.remove(it)
-                StoragePrefs.forgetExternalStagingClaim(appContext, it)
+                if (!File(it).exists()) {
+                    StoragePrefs.forgetExternalStagingClaim(appContext, it)
+                }
             }
         }
     }
@@ -967,8 +976,13 @@ class FileSaver(context: Context) {
                 fileName = mediaStoreActualName(uri, unique)
             )
         } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
-            StoragePrefs.forgetPendingMediaStoreRow(appContext, uri.toString())
+            // Issue #2533: baris pending yang gagal dihapus tetap
+            // tercatat agar sapuan yatim bisa membuangnya.
+            val deleted = runCatching { resolver.delete(uri, null, null) }
+                .getOrDefault(0)
+            if (deleted > 0) {
+                StoragePrefs.forgetPendingMediaStoreRow(appContext, uri.toString())
+            }
             throw e
         }
     }
@@ -992,20 +1006,28 @@ class FileSaver(context: Context) {
             runCatching {
                 val uri = Uri.parse(uriStr)
                 var stillPending = false
+                var proven = false
                 resolver.query(
                     uri, arrayOf(MediaStore.Downloads.IS_PENDING), null, null, null
                 )?.use { c ->
+                    proven = true
                     if (c.moveToFirst()) stillPending = c.getInt(0) == 1
                 }
+                var swept = proven && !stillPending
                 if (stillPending) {
                     // Hapus bersyarat dalam satu panggilan: baris yang
                     // diterbitkan (IS_PENDING=0) tepat di celah antara
                     // query di atas dan delete ini tidak ikut terhapus
                     // (issue #745).
-                    resolver.delete(uri, MediaStore.Downloads.IS_PENDING + "=1", null)
+                    swept = resolver.delete(
+                        uri, MediaStore.Downloads.IS_PENDING + "=1", null
+                    ) > 0
                 }
-                // Terbit, tersapu, atau memang sudah hilang: catatan selesai.
-                StoragePrefs.forgetPendingMediaStoreRow(appContext, uriStr)
+                // Issue #2533: hapus gagal = catatan dipertahankan
+                // untuk sapuan berikutnya, bukan dilupakan.
+                if (swept) {
+                    StoragePrefs.forgetPendingMediaStoreRow(appContext, uriStr)
+                }
             }
         }
     }
@@ -1167,6 +1189,7 @@ class FileSaver(context: Context) {
         } ?: return StageResult.Unavailable
         var stagingDipertahankan = false
         var renamedDoc: DocumentFile = stagingDoc
+        var renameSucceeded = false
         var renamedName = unique
         // Nama staging AKTUAL dari provider (issue #2441): provider
         // yang menormalisasi/mengunikkkan nama membuat kunci
@@ -1218,6 +1241,7 @@ class FileSaver(context: Context) {
                 stagingDipertahankan = true
                 return StageResult.RenameFailed(stagingDoc)
             }
+            renameSucceeded = true
             renamedDoc = runCatching {
                 DocumentFile.fromSingleUri(appContext, renamedUri)
             }.getOrNull() ?: stagingDoc
@@ -1230,7 +1254,11 @@ class FileSaver(context: Context) {
             // di cabang gagal) — lupakan klaimnya (issue #1682); bila
             // proses mati sebelum finally ini, klaim menetap dan sapuan
             // folder luar membuang staging yatimnya berdasar catatan ini.
-            if (!stagingDipertahankan) {
+            // Issue #2533: staging yang gagal dihapus tetap
+            // tercatat; rename sukses membuat kunci .part usang.
+            if (!stagingDipertahankan && (renameSucceeded ||
+                    !runCatching { stagingDoc.exists() }.getOrDefault(true))
+            ) {
                 StoragePrefs.forgetExternalStagingClaim(appContext, stagingKey)
             }
         }
@@ -1392,7 +1420,13 @@ class FileSaver(context: Context) {
         fun deleteRowAndForget(uri: android.net.Uri) {
             val deleted = runCatching { resolver.delete(uri, null, null) }
                 .getOrDefault(0)
-            if (deleted > 0 || !target.exists()) {
+            // Issue #2533: baris DAN berkas wajib sama-sama terbukti
+            // hilang; salah satu tertinggal = klaim dipertahankan.
+            val rowGone = deleted > 0 || runCatching {
+                resolver.query(uri, arrayOf("_id"), null, null, null)
+                    ?.use { c -> !c.moveToFirst() } ?: false
+            }.getOrDefault(false)
+            if (dataClaimForgetAllowed(deleted, rowGone, target.exists())) {
                 forgetClaims()
             } else {
                 // Baris/berkas tertinggal: klaim dipertahankan agar
@@ -2738,7 +2772,9 @@ class FileSaver(context: Context) {
                     } finally {
                         runCatching { staging.delete() }
                         inFlightStagingNames.remove(staging.absolutePath)
-                        StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
+                        if (!staging.exists()) {
+                            StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
+                        }
                     }
                     partial.delete()
                 }
@@ -2803,7 +2839,9 @@ class FileSaver(context: Context) {
                     // sesudah salinan fallback staging dibuang di sini.
                     runCatching { staging.delete() }
                     inFlightStagingNames.remove(staging.absolutePath)
-                    StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
+                    if (!staging.exists()) {
+                        StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
+                    }
                 }
                 partial.delete()
             }
@@ -2815,7 +2853,14 @@ class FileSaver(context: Context) {
             // atau bukaan O_EXCL jalan terakhir gagal berarti nama itu
             // mungkin milik operasi lain.
             if (!completed && !targetCleanupUnsafe) runCatching { target.delete() }
-            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            // Issue #2533: klaim dipertahankan bila target gagal
+            // dihapus (kecuali nama sudah jadi klaim asing).
+            if (claimForgetAllowed(
+                    completed || targetCleanupUnsafe, target.exists()
+                )
+            ) {
+                StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            }
             throw e
         }
         StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
@@ -4906,6 +4951,20 @@ internal fun grantPruneDeferred(notedAt: Long?, nowMs: Long): Boolean =
  *  nama yang diminta. */
 internal fun actualNameOrFallback(actual: String?, fallback: String): String =
     actual?.takeIf { it.isNotBlank() } ?: fallback
+
+/** Klaim boleh dilupakan hanya bila terbit atau terbukti hilang
+ *  (issue #2533, murni): hapus yang gagal meninggalkan yatim yang
+ *  masih tercatat sehingga sapuan berikutnya bisa membuangnya. */
+internal fun claimForgetAllowed(completed: Boolean, existsAfter: Boolean): Boolean =
+    completed || !existsAfter
+
+/** Klaim rute MediaStore DATA boleh dilupakan hanya bila baris DAN
+ *  berkas fisik sama-sama terbukti hilang (issue #2533, murni). */
+internal fun dataClaimForgetAllowed(
+    deletedRows: Int,
+    rowGone: Boolean,
+    fileExists: Boolean
+): Boolean = (deletedRows > 0 || rowGone) && !fileExists
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
     read == null -> current

@@ -615,6 +615,18 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `klaim hanya dilupakan sesudah penghapusan terbukti`() {
+        // Issue #2533; ekspektasi port Python 1:1 (/tmp/port_2533.py).
+        assertTrue(claimForgetAllowed(completed = true, existsAfter = true))
+        assertTrue(claimForgetAllowed(completed = false, existsAfter = false))
+        assertFalse(claimForgetAllowed(completed = false, existsAfter = true))
+        assertTrue(dataClaimForgetAllowed(1, rowGone = false, fileExists = false))
+        assertFalse(dataClaimForgetAllowed(1, rowGone = false, fileExists = true))
+        assertFalse(dataClaimForgetAllowed(0, rowGone = false, fileExists = false))
+        assertTrue(dataClaimForgetAllowed(0, rowGone = true, fileExists = false))
+    }
+
+    @Test
     fun `anggaran kunjungan scan galeri terbatas`() {
         // Issue #2440.
         assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))
