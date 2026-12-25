@@ -75,6 +75,28 @@ SAMPEL_UNIVERSAL = {
 }
 
 
+def _ekor_luas(teks: str, grup: bool = True) -> bool:
+    """True bila teks memuat atom luas berkuantifier: wildcard,
+    kelas, atau escape kelas yang diulang +/* atau kuantifier
+    kurung kurawal tak terbatas/berbatas besar (issue #2922:
+    .{1,} dan [a-z]{2,100} sama luasnya dengan .+ dan [a-z]+,
+    sedangkan {2} persis dan {2,3} sempit tetap sempit). Grup
+    kurung ikut luas bila [grup] — alternasi TLD menilai ekornya
+    tanpa itu agar (org|com)\\.(?:abc) yang sempit tak tertolak.
+    Murni."""
+    pola = (r"(?:\.|\[[^\]]+\]|\\[wds])"
+            r"(?:[*+]|\{(\d*),(\d*)\})")
+    if grup:
+        pola += r"|\("
+    for cocok in re.finditer(pola, teks):
+        bawah, atas = cocok.group(1), cocok.group(2)
+        if bawah is None:
+            return True
+        if atas == "" or int(atas) >= 10:
+            return True
+    return False
+
+
 def _pola_universal(pola: str, kunci: str = "group") -> bool | None:
     """True bila regex cocok penuh dengan mayoritas sampel
     realistis atribut [kunci] (kepercayaan nyaris-global), False
@@ -121,9 +143,7 @@ def _pola_universal(pola: str, kunci: str = "group") -> bool | None:
                 re.fullmatch(r"[A-Za-z0-9_-]+(?:(?:\\\.|\[\.\])"
                              r"[A-Za-z0-9_-]+)+", a)
                 for a in alternatif)
-            if not spesifik and re.search(
-                    r"\.\*|\.\+|\[[^\]]+\][+*]|\\[wds][+*]",
-                    ekor):
+            if not spesifik and _ekor_luas(ekor, grup=False):
                 return True
             if any("[" in a or "\\" in a.replace(r"\.", "")
                    for a in alternatif):
@@ -168,9 +188,7 @@ def _pola_universal(pola: str, kunci: str = "group") -> bool | None:
                 break
             ada_pemisah_ekor = False
         sisa_awal = inti[posisi:]
-        ekor_luas = bool(re.search(
-            r"\.\*|\.\+|\[[^\]]+\][+*]|\\[wds][+*]|\(",
-            sisa_awal))
+        ekor_luas = _ekor_luas(sisa_awal)
         if segmen and len(segmen) == 1 \
                 and segmen[0].lower() not in segmen_diizinkan \
                 and ekor_luas and (
@@ -187,9 +205,7 @@ def _pola_universal(pola: str, kunci: str = "group") -> bool | None:
                   .replace("[.]", ".")) if jangkar else 0
     sisa = inti[jangkar.end():] if jangkar else inti
     minimum = 2 if kunci == "version" else 3
-    if panjang < minimum and re.search(
-            r"\.\*|\.\+|\[[^\]]+\][+*]|\\[wds][+*]|\(",
-            sisa):
+    if panjang < minimum and _ekor_luas(sisa):
         return True
     return False
 
@@ -511,6 +527,35 @@ def _self_test() -> int:
         ("nyaris-global TLD panjang software",
          f'<trusted-key id="{fp}" group="software\\..*" '
          'regex="true"/>', 1),
+        # Kuantifier kurung kurawal sama luasnya dengan +/*
+        # (issue #2922); kontrol sempit/dua segmen tetap sah.
+        ("nyaris-global kuantifier kurawal",
+         f'<trusted-key id="{fp}" group="org\\..{{1,}}" '
+         'regex="true"/>', 1),
+        ("nyaris-global kuantifier kurawal berbatas besar",
+         f'<trusted-key id="{fp}" group="org\\..{{2,100}}" '
+         'regex="true"/>', 1),
+        ("nyaris-global kelas kuantifier kurawal",
+         f'<trusted-key id="{fp}" group="org\\.[a-z]{{1,}}" '
+         'regex="true"/>', 1),
+        ("nyaris-global kelas kata kuantifier kurawal",
+         f'<trusted-key id="{fp}" group="museum\\.[\\w.]{{0,}}" '
+         'regex="true"/>', 1),
+        ("nyaris-global alternasi kuantifier kurawal",
+         f'<trusted-key id="{fp}" group="(org|com)\\..{{1,}}" '
+         'regex="true"/>', 1),
+        ("nyaris-global name kuantifier kurawal",
+         f'<trusted-key id="{fp}" group="org.contoh" '
+         'name="ab.{{1,}}" regex="true"/>', 1),
+        ("regex androidx kuantifier kurawal sah",
+         f'<trusted-key id="{fp}" group="androidx\\..{{1,}}" '
+         'regex="true"/>', 0),
+        ("regex dua segmen kuantifier kurawal sah",
+         f'<trusted-key id="{fp}" group="org\\.apache\\..{{1,}}" '
+         'regex="true"/>', 0),
+        ("regex kuantifier kurawal sempit sah",
+         f'<trusted-key id="{fp}" group="org\\.[a-z]{{2,3}}" '
+         'regex="true"/>', 0),
         ("regex androidx titik polos sah",
          f'<trusted-key id="{fp}" group="androidx.*" '
          'regex="true"/>', 0),
@@ -577,6 +622,15 @@ def _self_test() -> int:
             f"{fp} group=org\\u002e.* regex=true",
             f"{fp} group=museum\\..* regex=true",
             f"{fp} group=software\\..* regex=true",
+            f"{fp} group=org\\..{{1,}} regex=true",
+            f"{fp} group=org\\..{{2,100}} regex=true",
+            f"{fp} group=org\\.[a-z]{{1,}} regex=true",
+            f"{fp} group=museum\\.[\\w.]{{0,}} regex=true",
+            f"{fp} group=(org|com)\\..{{1,}} regex=true",
+            f"{fp} group=org.contoh name=ab.{{1,}} regex=true",
+            f"{fp} group=androidx\\..{{1,}} regex=true",
+            f"{fp} group=org\\.apache\\..{{1,}} regex=true",
+            f"{fp} group=org\\.[a-z]{{2,3}} regex=true",
             f"{fp} group=androidx.* regex=true",
             f"{fp} group=org.apache.* regex=true",
             f"{fp} group=com\\.google\\..* regex=true",

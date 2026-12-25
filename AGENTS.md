@@ -402,7 +402,11 @@ kuat dan tanpa diskusi:
   `tasirin-download-manager-v<versi>.apk` (`versi = 1.<run/1000>.<run%1000>`,
   `code = 100000 + run_number`; rilis lama dipertahankan sebagai riwayat).
 - **Dependabot** → update dikelompokkan (`androidx`, `kotlinx`,
-  `jvm-libs`, `gradle-tools`, `actions`). Sejak issue #1772 langkah
+  `jvm-libs`, `gradle-tools`, `actions`) dan ber-cooldown eksplisit
+  per ekosistem (issue #2928: gradle default 7 hari, major 14,
+  patch 3; github-actions 7 hari — rilis upstream baru tak langsung
+  menjadi PR pada hari rilisnya, update keamanan tak ditunda).
+  Sejak issue #1772 langkah
   merge di `auto-merge.yml` PRAKTIS TAK TERJANGKAU: dependabot.yml
   hanya mengenal ekosistem gradle (PR-nya selalu kena flag
   GRADLE_DEPS) dan github-actions (PR-nya selalu menyentuh
@@ -519,8 +523,12 @@ luput dilabeli tertutup otomatis sesudah 59 hari diam (45 stale + 14
 tutup) tanpa ada yang sadar. Workflow ini menutup celah disiplin itu:
 setiap issue audit dikenali dari sidiknya sendiri — judul diawali
 `"[audit] "` (tracking audit) atau isi diawali `"Audit Putaran "`
-(temuan audit) — lalu diberi label `audit` + `security` yang hilang,
-otomatis, tanpa menunggu manusia. Dua pemicu, keduanya perlu:
+(temuan audit, keduanya tak peka huruf dan whitespace awal isi
+diabaikan) — lalu diberi label `audit` + `security` yang hilang,
+otomatis, tanpa menunggu manusia. Pelabelan juga wajib penulis
+tepercaya (`author_association` OWNER/MEMBER/COLLABORATOR, issue
+#2927): sidik teks saja bisa dipalsukan akun luar demi label
+pengecualian stale. Dua pemicu, keduanya perlu:
 `issues.opened` (melabeli saat issue dibuat, jauh sebelum stale sempat
 menandainya) dan sapuan harian 03:00 (untuk issue yang sudah telanjur
 terbuka tanpa label — dibuat sebelum workflow ini ada, atau labelnya

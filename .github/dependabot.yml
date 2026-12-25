@@ -6,6 +6,15 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Cooldown (issue #2928): versi upstream yang terkompromi
+    # (akun penerbit dibajak, rilis jahat ditarik beberapa jam
+    # kemudian) tak langsung menjadi PR pada hari rilisnya.
+    # Update keamanan tak ditunda cooldown oleh GitHub.
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+      semver-minor-days: 7
+      semver-patch-days: 3
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps)"
@@ -56,6 +65,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Cooldown yang sama (issue #2928): PR ini mengubah SHA
+    # action yang ter-pin, jadi rilis action baru wajib berumur
+    # seminggu dulu sebelum diusulkan.
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 3
     commit-message:
       prefix: "chore(ci)"

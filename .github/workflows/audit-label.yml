@@ -9,6 +9,12 @@ name: Label audit otomatis
 # judul diawali "[audit] " (tracking audit) atau isi diawali
 # "Audit Putaran " (temuan audit) — lalu diberi label `audit` +
 # `security` yang hilang, otomatis, tanpa menunggu manusia.
+# Sidik teks saja bisa dipalsukan siapa pun (issue #2927): issue
+# luar yang meniru sidik itu ikut kebal stale selamanya. Karena
+# itu pelabelan juga wajib penulis tepercaya repo ini
+# (author_association OWNER/MEMBER/COLLABORATOR) — issue audit
+# sungguhan selalu dibuat koordinator/owner, laporan luar tidak
+# pernah mendapat label pengecualian dari workflow ini.
 #
 # Dua pemicu, keduanya perlu:
 # - issues.opened: melabeli saat issue dibuat, jauh sebelum stale
@@ -43,7 +49,7 @@ jobs:
           # terlindung dan hilang diam-diam 59 hari kemudian.
           REPO="${{ github.repository }}"
           if [ "${{ github.event_name }}" = "issues" ]; then
-            if ! DAFTAR=$(gh issue view "${{ github.event.issue.number }}" -R "$REPO" --json number,title,body,labels); then
+            if ! DAFTAR=$(gh api "repos/$REPO/issues/${{ github.event.issue.number }}"); then
               echo "::error::Gagal membaca issue #${{ github.event.issue.number }} - pelabelan audit dibatalkan."
               exit 1
             fi
@@ -65,7 +71,7 @@ jobs:
               echo "::error::Gagal membaca daftar issue terbuka - pelabelan audit dibatalkan."
               exit 1
             fi
-            if ! DAFTAR=$(printf '%s' "$MENTAH" | jq -s '[.[][] | select(.pull_request == null) | {number, title, body, labels}]'); then
+            if ! DAFTAR=$(printf '%s' "$MENTAH" | jq -s '[.[][] | select(.pull_request == null) | {number, title, body, labels, author_association}]'); then
               echo "::error::Gagal menggabung daftar issue terbuka - pelabelan audit dibatalkan."
               exit 1
             fi
@@ -75,8 +81,12 @@ jobs:
           # "[audit] ...", tak satu pun tanpa keduanya): judul tracking
           # atau isi temuan. Laporan pengguna lewat template bug
           # ("[bug] " + "Deskripsi masalah") tak cocok keduanya, jadi
-          # tak pernah ikut terlabeli audit.
-          if ! PERLU=$(printf '%s' "$DAFTAR" | jq -r '.[] | select((.title | startswith("[audit] ")) or ((.body // "") | startswith("Audit Putaran "))) | select((.labels | map(.name) | index("audit") == null) or (.labels | map(.name) | index("security") == null)) | .number'); then
+          # tak pernah ikut terlabeli audit. Sidik dinormalisasi
+          # (huruf kecil + whitespace awal isi dibuang, issue #2927)
+          # agar "[Audit] " dan isi berawalan baris kosong tetap
+          # dikenali, dan penulis wajib tepercaya agar sidik tak
+          # bisa dipalsukan akun luar demi kebal stale.
+          if ! PERLU=$(printf '%s' "$DAFTAR" | jq -r '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select((.title | ascii_downcase | startswith("[audit] ")) or ((.body // "") | sub("^\\s+"; "") | ascii_downcase | startswith("audit putaran "))) | select((.labels | map(.name) | index("audit") == null) or (.labels | map(.name) | index("security") == null)) | .number'); then
             echo "::error::Gagal menyaring issue audit - pelabelan audit dibatalkan."
             exit 1
           fi
