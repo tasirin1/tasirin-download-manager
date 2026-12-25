@@ -1365,7 +1365,13 @@ object MediaLibrary {
                                 nomediaFound = true
                             }
                         }
-                        examined += extra
+                        // Baris ekstra nama-saja SENGAJA tak
+                        // dibebankan ke anggaran global (issue
+                        // #2704): pencarian .nomedia satu folder
+                        // raksasa tak boleh membakar anggaran
+                        // blok scan berikutnya berkali lipat;
+                        // yang dibebankan hanya jendela anak
+                        // yang benar-benar dikumpulkan.
                     }
                     visitedNodes += examined
                     // (issue #2237): folder berisi .nomedia disembunyikan
