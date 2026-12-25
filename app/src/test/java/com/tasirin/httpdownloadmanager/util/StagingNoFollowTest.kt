@@ -346,6 +346,10 @@ class StagingNoFollowTest {
         // Issue #2443.
         val esp = bodyOf(fileSaverStripped(), "fun writeViaExternalStorageProvider(")
         assertTrue(esp.contains("fromSingleUri"))
+        // Issue #2626: pesan diagnostik ESP menyamarkan volume dan
+        // docId di sumbernya, bukan mengandalkan redaksi teks bebas.
+        assertTrue(esp.contains("redactDiagnosticVolume(volume)"))
+        assertTrue(esp.contains("redactDiagnosticDocId(docId)"))
         val data = bodyOf(fileSaverStripped(), "fun writeViaMediaStoreData(")
         assertTrue(data.contains("DISPLAY_NAME"))
         assertTrue(data.contains("actualData"))

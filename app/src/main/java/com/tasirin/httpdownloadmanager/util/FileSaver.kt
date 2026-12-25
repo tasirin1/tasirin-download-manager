@@ -1646,15 +1646,21 @@ class FileSaver(context: Context) {
                 child != null && child.isDirectory -> child
                 child == null -> runCatching { tree.createDirectory(segment) }
                     .getOrNull() ?: run {
+                        // Segmen + volume disamarkan di sumber
+                        // (issue #2626): pesan tanpa garis miring
+                        // lolos mentah dari redactDiagnosticText,
+                        // jadi nama subfolder pribadi + UUID volume
+                        // penuh ikut ke ekspor log.
                         noteSecondaryDiagnostic(
                             "ExternalStorageProvider cannot create subfolder " +
-                                "$segment under $volume:"
+                                "… under ${redactDiagnosticVolume(volume)}:"
                         )
                         return null
                     }
                 else -> {
                     noteSecondaryDiagnostic(
-                        "ExternalStorageProvider $segment under $volume: is not a directory"
+                        "ExternalStorageProvider … under " +
+                            "${redactDiagnosticVolume(volume)}: is not a directory"
                     )
                     return null
                 }
@@ -1663,7 +1669,8 @@ class FileSaver(context: Context) {
         val result = writeCustomFolderTree(fileName, tree, writer)
         if (result == null) {
             noteSecondaryDiagnostic(
-                "ExternalStorageProvider tree $docId: create/write refused"
+                "ExternalStorageProvider tree " +
+                    "${redactDiagnosticDocId(docId)}: create/write refused"
             )
         }
         // Baca balik nama AKTUAL dokumen (issue #2443) sebelum

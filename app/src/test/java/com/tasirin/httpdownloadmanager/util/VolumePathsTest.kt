@@ -531,6 +531,14 @@ class VolumePathsTest {
                 "probe /storage/ABCD-1234/Film/f.mp4: IOException: rahasia.mp4"
             )
         )
+        // Issue #2626; ekspektasi port Python 1:1
+        // (audit-dm-20261225-3/port-2626.py): pesan ESP tanpa garis
+        // miring awal disamarkan di sumbernya lewat kedua helper ini.
+        assertEquals("6EC3…", redactDiagnosticVolume("6EC3-C749"))
+        assertEquals(
+            "6EC3…:…/…", redactDiagnosticDocId("6EC3-C749:Movies/Pribadi")
+        )
+        assertEquals("6EC3…:", redactDiagnosticDocId("6EC3-C749:"))
         assertEquals(
             "content://com.android.externalstorage.documents/…/ABCD…:…/…",
             redactDiagnosticUri(
