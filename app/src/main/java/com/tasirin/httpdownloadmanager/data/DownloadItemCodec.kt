@@ -489,19 +489,26 @@ object DownloadItemCodec {
     internal fun decodedFileName(raw: String): String {
         val capped = FileNames.take(raw, MAX_FILE_NAME_CHARS)
         val sb = StringBuilder(capped.length)
-        for (c in capped) {
+        var idx = 0
+        while (idx < capped.length) {
+            val cp = Character.codePointAt(capped, idx)
+            val c = capped[idx]
             if (c == '/' || c == '\\' || c.isISOControl() ||
                 c in '\u200E'..'\u200F' || c in '\u202A'..'\u202E' ||
                 c == '\u061C' || c in '\u200B'..'\u200D' ||
                 c == '\uFEFF' || c in '\u2028'..'\u2029' ||
-                c in '\u2066'..'\u2069' ||
+                c in '\u2066'..'\u206F' || c == '\u2060' ||
+                c == '\u00AD' || c == '\u034F' ||
+                c in '\uFFF9'..'\uFFFB' ||
+                cp == 0xE0001 || cp in 0xE0020..0xE007F ||
                 c == ':' || c == '*' || c == '?' || c == '"' ||
                 c == '<' || c == '>' || c == '|'
-            ) sb.append('_') else sb.append(c)
+            ) sb.append('_') else sb.appendCodePoint(cp)
+            idx += Character.charCount(cp)
         }
         var clean = sb.toString().trim().trimEnd('.', ' ')
         if (clean.isEmpty() || clean == "." || clean == "..") return "unknown"
-        if (clean.startsWith("..")) clean = "_$clean"
+        if (clean.startsWith(".")) clean = "_$clean"
         val base = clean.substringBefore('.').trimEnd('.', ' ')
             .uppercase(Locale.ROOT)
         if (base in RESERVED_NAMES) clean = "_$clean"

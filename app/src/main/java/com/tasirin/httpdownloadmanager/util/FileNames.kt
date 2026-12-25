@@ -91,7 +91,10 @@ object FileNames {
     fun safe(fileName: String): String {
         var clean = fileName.replace('/', '_').replace('\\', '_')
         val sb = StringBuilder(clean.length)
-        for (c in clean) {
+        var idx = 0
+        while (idx < clean.length) {
+            val cp = Character.codePointAt(clean, idx)
+            val c = clean[idx]
             // Karakter yang diganti '_' — selaras validator
             // ServerSecurity.isFileNameValid (#1681): kontrol ISO C0+C1
             // (dulu hanya C0+DEL, sehingga kontrol C1 0x80-0x9F lolos)
@@ -100,13 +103,21 @@ object FileNames {
             // (U+200E-200F, U+202A-202E, U+2066-2069 — mis. server jahat
             // menamai unduhan "film.mp4<U+202E>apk" agar tampil seolah
             // video padahal APK).
+            // Residu pemformat tak terlihat (issue #2710):
+            // U+2060, U+00AD, U+034F, U+206A-206F, U+FFF9-FFFB,
+            // dan tag chars U+E0001/U+E0020-E007F ikut
+            // dinetralkan per titik kode.
             if (c.isISOControl() || c in '\u200E'..'\u200F' ||
                 c in '\u202A'..'\u202E' || c == '\u061C' || c in '\u200B'..'\u200D' ||
                 c == '\uFEFF' || c in '\u2028'..'\u2029' ||
-                c in '\u2066'..'\u2069' ||
+                c in '\u2066'..'\u206F' || c == '\u2060' ||
+                c == '\u00AD' || c == '\u034F' ||
+                c in '\uFFF9'..'\uFFFB' ||
+                cp == 0xE0001 || cp in 0xE0020..0xE007F ||
                 c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|'
             ) sb.append('_')
-            else sb.append(c)
+            else sb.appendCodePoint(cp)
+            idx += Character.charCount(cp)
         }
         clean = sb.toString().trim()
         clean = clean.trimEnd('.', ' ')
@@ -116,7 +127,9 @@ object FileNames {
         // path — bukan traversal — tetapi menyesatkan dan jalur rename
         // (FileSaver.rename) sampai harus menolaknya sendiri. Sejajar
         // perlakuan nama reserved Windows di bawah.
-        if (clean.startsWith("..")) clean = "_$clean"
+        // Awalan satu titik pun dinetralkan (issue #2710):
+        // nama berawalan titik menjadi berkas tersembunyi.
+        if (clean.startsWith(".")) clean = "_$clean"
         // Basis untuk cek reserved ikut dipangkas ekor '.'/' '-nya
         // (issue #1477): Windows menilai "con .mp4" sebagai perangkat
         // CON (ia memangkas spasi/titik ekor komponen nama), tetapi
