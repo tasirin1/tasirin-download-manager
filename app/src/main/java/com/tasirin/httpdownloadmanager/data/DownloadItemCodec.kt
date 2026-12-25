@@ -358,8 +358,7 @@ object DownloadItemCodec {
                 // Pesan error raksasa dari blob lama dipangkas saat decode
                 // (issue #1675): tanpa ini nilai yang pernah tersimpan
                 // utuh sebelum plafon ikut ter-encode ulang selamanya.
-                error = o.optString("error").ifEmpty { null }
-                    ?.let { FileNames.take(it, MAX_ERROR_CHARS) },
+                error = decodedError(o.optString("error")),
                 contentUri = o.optString("contentUri")
                     .takeIf { it.length <= MAX_PATH_CHARS }?.ifEmpty { null },
                 filePath = o.optString("filePath")
@@ -463,6 +462,30 @@ object DownloadItemCodec {
      *  (issue #2643): 512 char CJK = 1536 byte dulu lolos dan
      *  gagal ENAMETOOLONG sebagai kunci .part/nama terbit.
      *  Murni; ekspektasi dibuktikan port Python 1:1. */
+    /** Pesan error dari blob disanitasi (issue #2709):
+     *  kontrol, newline, bidi, dan pemformat tak terlihat
+     *  diganti spasi agar tak menypoofing tampilan status di
+     *  UI/notifikasi/log; plafon panjang tetap berlaku.
+     *  Murni; ekspektasi dibuktikan port Python 1:1. */
+    internal fun decodedError(raw: String): String? {
+        if (raw.isEmpty()) return null
+        val sb = StringBuilder(minOf(raw.length, MAX_ERROR_CHARS))
+        var i = 0
+        while (i < raw.length) {
+            val cp = Character.codePointAt(raw, i)
+            val bad = cp < 0x20 || cp in 0x7F..0x9F ||
+                cp == 0x061C || cp == 0xFEFF || cp == 0x2060 ||
+                cp == 0x00AD || cp == 0x034F ||
+                cp in 0x200B..0x200F || cp in 0x2028..0x202E ||
+                cp in 0x2066..0x206F || cp in 0xFFF9..0xFFFB ||
+                cp == 0xE0001 || cp in 0xE0020..0xE007F
+            if (bad) sb.append(' ') else sb.appendCodePoint(cp)
+            i += Character.charCount(cp)
+        }
+        return FileNames.take(sb.toString(), MAX_ERROR_CHARS)
+            .trim().ifEmpty { null }
+    }
+
     internal fun decodedFileName(raw: String): String {
         val capped = FileNames.take(raw, MAX_FILE_NAME_CHARS)
         val sb = StringBuilder(capped.length)
