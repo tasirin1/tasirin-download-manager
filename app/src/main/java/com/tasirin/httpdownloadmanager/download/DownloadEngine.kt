@@ -5027,6 +5027,22 @@ class DownloadEngine(appContext: Context) {
             }
         }
 
+        // Plafon byte attempt ini (issue #2666): cek pra-unduh di
+        // atas hanya menilai klaim total, sedangkan loop dulu
+        // menulis tanpa batas (200/chunked tanpa rangeBudget)
+        // sampai penjaga berkala 1 detik menyadari ruang habis —
+        // koneksi cepat bisa melewati cadangan ratusan MB.
+        // Snapshot ruang tersempit volume partial+tujuan dikurangi
+        // cadangan menjadi plafon tulis per-baca; klaim yang sah
+        // tetap boleh ditulis penuh walau ruang sempit (cap tak
+        // pernah di bawah needBytes). Baca ruang gagal total =
+        // tanpa plafon snapshot, penjaga berkala tetap jalan.
+        val freeAtStart = listOfNotNull(
+            saver.partialFreeBytesOrNullMemoized(item),
+            saver.destinationFreeBytesOrNull(item.folderPath)
+        ).minOrNull()
+        val byteCap = singleStreamByteCap(freeAtStart, needBytes, MIN_FREE_BYTES)
+        var writtenThisAttempt = 0L
         throttle.reset(downloaded)
         val input = conn.inputStream
         // Tulis TANPA mengikuti symlink (#1921): FileOutputStream polos
@@ -5058,6 +5074,16 @@ class DownloadEngine(appContext: Context) {
                 // tulis penuh seperti sebelumnya.
                 val budget = rangeBudget
                 val toWrite = if (budget == null) read else cappedSegmentWrite(read, budget)
+                // Plafon snapshot per-baca (issue #2666): chunk yang
+                // melewati plafon tak ditulis sama sekali, partial
+                // dipertahankan untuk resume sesudah ruang lega.
+                if (byteCap != null && writtenThisAttempt > byteCap - toWrite) {
+                    throw IOException(
+                        "Storage almost full (single-stream cap " +
+                            "${Formats.bytes(byteCap)} reached)"
+                    )
+                }
+                writtenThisAttempt += toWrite
                 output.write(buffer, 0, toWrite)
                 downloaded += toWrite
                 if (budget != null) {
@@ -7089,9 +7115,26 @@ internal fun cappedSegmentWrite(read: Int, budgetLeft: Long): Int =
 /** Budget tulis resume single-stream (issue #1369): hanya respons 206 yang
  *  totalnya berasal dari Content-Range yang bersifat otoritatif — sisanya
  *  (total - sudah terunduh) boleh ditulis, selebihnya byte ekstra server.
- *  Respons lain / 206 tanpa total rentang -> null (tanpa budget): total di
- *  sana diturunkan dari klaim Content-Length yang bisa basi dan verifySize
- *  memang mentoleransinya. Murni agar bisa di-unit-test. */
+ *  Respons lain / 206 tanpa total rentang -> null (tanpa budget rentang):
+ *  total di sana diturunkan dari klaim Content-Length yang bisa basi dan
+ *  verifySize memang mentoleransinya — plafon ruangnya dijaga terpisah
+ *  oleh singleStreamByteCap (issue #2666). Murni agar bisa di-unit-test. */
+/** Plafon byte tulis satu attempt single-stream (issue #2666):
+ *  ruang bebas snapshot dikurangi cadangan, tetapi tak pernah di
+ *  bawah [needBytes] klaim sah attempt ini (ruang sempit yang
+ *  masih memuat klaim tak boleh menggagalkan unduhan pas).
+ *  Chunked tanpa klaim (needBytes 0) berplafon ruang-cadangan.
+ *  Snapshot tak terbaca (null) = tanpa plafon — penjaga ruang
+ *  berkala tetap menilai, kegagalan StatFs tak memvonis palsu
+ *  (issue #810). Murni agar bisa di-unit-test. */
+internal fun singleStreamByteCap(
+    freeAtStart: Long?,
+    needBytes: Long,
+    minFreeBytes: Long
+): Long? = freeAtStart?.let {
+    maxOf(needBytes, (it - minFreeBytes).coerceAtLeast(0))
+}
+
 internal fun singleStreamRangeBudget(
     responseCode: Int,
     contentRangeTotal: Long?,
