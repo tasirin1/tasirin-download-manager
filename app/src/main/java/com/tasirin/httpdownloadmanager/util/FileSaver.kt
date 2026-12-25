@@ -4077,9 +4077,14 @@ class FileSaver(context: Context) {
             FileNames.unique(fileName) { nameExists(it) }
         }.getOrElse {
             // Kueri keunikan gagal (issue #2441): jangan kembalikan
-            // nama mentah yang bisa duplikat DISPLAY_NAME -- pakai
-            // kandidat unik pertama berikutnya.
-            FileNames.unique(fileName) { it == fileName }
+            // nama mentah yang bisa duplikat DISPLAY_NAME. Kandidat
+            // deterministik " (1)" pun bisa sudah dipakai dan tak
+            // terbukti unik (issue #2576), jadi fallback memakai
+            // sufiks acak yang tabrakannya praktis mustahil.
+            FileNames.suffixed(
+                fileName,
+                java.util.UUID.randomUUID().toString().take(8)
+            )
         }
     }
 
@@ -5182,7 +5187,12 @@ internal fun mediaStoreNameSelection(
             " AND (relative_path='' OR relative_path IS NULL" +
             " OR relative_path='/')" to emptyList()
     }
-    return base + " AND relative_path=? COLLATE NOCASE" to listOf("$rel/")
+    // Bentuk tanpa garis miring ekor ikut cocok (issue #2576):
+    // baris lama provider bisa menyimpan relative_path='Movies'
+    // dan folder yang sama tak boleh lolos sebagai nama bebas.
+    return base +
+        " AND (relative_path=? COLLATE NOCASE" +
+        " OR relative_path=? COLLATE NOCASE)" to listOf("$rel/", rel)
 }
 
 /** Path folder aplikasi volume sekunder dari folder tujuan

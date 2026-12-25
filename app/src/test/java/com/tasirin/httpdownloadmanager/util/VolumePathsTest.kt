@@ -690,9 +690,14 @@ class VolumePathsTest {
         val root = mediaStoreNameSelection("")
         assertTrue(root.first.contains("relative_path IS NULL"))
         assertEquals(emptyList<String>(), root.second)
+        // Issue #2576: bentuk RELATIVE_PATH tanpa garis miring ekor
+        // ikut cocok; ekspektasi port Python 1:1
+        // (audit-dm-20261225-2/port-2576.py).
         assertEquals(
             "_display_name=? COLLATE NOCASE AND " +
-                "relative_path=? COLLATE NOCASE" to listOf("Movies/"),
+                "(relative_path=? COLLATE NOCASE OR " +
+                "relative_path=? COLLATE NOCASE)" to
+                listOf("Movies/", "Movies"),
             mediaStoreNameSelection("/Movies/")
         )
     }

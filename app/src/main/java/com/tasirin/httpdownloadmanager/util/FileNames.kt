@@ -6,27 +6,35 @@ object FileNames {
 
     private const val UNIQUE_MAX_SUFFIX = 999
 
-    fun unique(fileName: String, taken: (String) -> Boolean): String {
-        if (!taken(fileName)) return fileName
+    /** Nama [fileName] bersufiks " ([suffix])" sebelum ekstensi,
+     *  dipangkas agar muat batas byte filesystem 255 (issue #2480).
+     *  Dipakai fallback keunikan yang tak bisa memeriksa kandidat ke
+     *  provider: sufiks acak pemanggil membuat tabrakan praktis
+     *  mustahil, tak seperti kandidat deterministik " (1)" yang bisa
+     *  sudah dipakai (issue #2576). */
+    fun suffixed(fileName: String, suffix: String): String =
+        candidate(fileName, " ($suffix)")
+
+    private fun candidate(fileName: String, suffix: String): String {
         val dot = fileName.lastIndexOf('.')
         val base = if (dot > 0) fileName.substring(0, dot) else fileName
         val ext = if (dot > 0) fileName.substring(dot) else ""
-        // Kandidat bersufiks wajib muat batas byte filesystem 255
-        // (issue #2480): nama 253 byte yang bertabrakan dulu
-        // menghasilkan kandidat 257+ byte -> ENAMETOOLONG.
-        fun candidate(suffix: String): String {
-            val suffixBytes = suffix.toByteArray(Charsets.UTF_8).size
-            val extBytes = ext.toByteArray(Charsets.UTF_8).size
-            // Ekstensi yang sendirinya nyaris memenuhi batas byte
-            // (issue #2550): budget basis negatif dan kandidat lama
-            // " (1)" + ekstensi tetap >255 byte. Ekstensi raksasa
-            // diperlakukan sebagai bagian nama biasa (sejajar safe()):
-            // nama utuh dipangkas per byte lalu sufiks di ekor.
-            if (extBytes + suffixBytes >= 255) {
-                return truncateToBytes(fileName, 255 - suffixBytes) + suffix
-            }
-            return truncateToBytes(base, 255 - suffixBytes - extBytes) + suffix + ext
+        val suffixBytes = suffix.toByteArray(Charsets.UTF_8).size
+        val extBytes = ext.toByteArray(Charsets.UTF_8).size
+        // Ekstensi yang sendirinya nyaris memenuhi batas byte
+        // (issue #2550): budget basis negatif dan kandidat lama
+        // " (1)" + ekstensi tetap >255 byte. Ekstensi raksasa
+        // diperlakukan sebagai bagian nama biasa (sejajar safe()):
+        // nama utuh dipangkas per byte lalu sufiks di ekor.
+        if (extBytes + suffixBytes >= 255) {
+            return truncateToBytes(fileName, 255 - suffixBytes) + suffix
         }
+        return truncateToBytes(base, 255 - suffixBytes - extBytes) + suffix + ext
+    }
+
+    fun unique(fileName: String, taken: (String) -> Boolean): String {
+        if (!taken(fileName)) return fileName
+        fun candidate(suffix: String): String = candidate(fileName, suffix)
         var i = 1
         while (i <= UNIQUE_MAX_SUFFIX && taken(candidate(" ($i)"))) i++
         if (i <= UNIQUE_MAX_SUFFIX) return candidate(" ($i)")
