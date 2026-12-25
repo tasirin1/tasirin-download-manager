@@ -2966,6 +2966,7 @@ class DownloadEngine(appContext: Context) {
                 }
             }
         }
+        val publishBytes = runCatching { partial.length() }.getOrDefault(0L)
         val result = try {
             if (item.folderPath.isNotBlank()) {
                 saver.publishToPath(partial, cleanName, item.folderPath)
@@ -3015,6 +3016,24 @@ class DownloadEngine(appContext: Context) {
         // terinvalidasi finalisasi upload, jadi unduhan biasa yang
         // selesai tak muncul di sana sampai TTL berakhir.
         App.invalidateServerDownloadCaches(result.filePath)
+        // Salinan publish ikut terhitung penjaga agregat (issue
+        // #2799): byte-nya dicatat ke ember volume TUJUAN agar
+        // penulis paralel berikutnya menilai ruang segar lebih
+        // awal. Vonisnya sengaja diabaikan — publish sudah sukses,
+        // melempar di sini akan memvonis unduhan terbit sebagai
+        // gagal; yang berhenti adalah tulis berikutnya.
+        val publishedParent = result.filePath
+            ?.takeIf { it.startsWith("/") }
+            ?.let { File(it).parent }
+        if (publishedParent != null && publishBytes > 0) {
+            aggregateSpaceGuard.noteWritten(
+                aggregateVolumeKey(publishedParent), publishBytes
+            ) {
+                runCatching {
+                    android.os.StatFs(publishedParent).availableBytes
+                }.getOrNull()
+            }
+        }
         return result
     }
 
@@ -4501,7 +4520,7 @@ class DownloadEngine(appContext: Context) {
                         }
                         out.write(buffer, 0, toWrite)
                         noteAggregateWritten(
-                            target.absoluteFile.parent ?: "",
+                            aggregateVolumeKey(target.absoluteFile.parent ?: ""),
                             toWrite.toLong()
                         ) { fileSaver.freeBytesOrNull() }
                         // Penagihan throttle lewat penghitung bersama
@@ -4709,6 +4728,12 @@ class DownloadEngine(appContext: Context) {
                 )
             }
             val mergeStartPercent = flushMuxProgress(item, progress)
+            // Keluaran MediaMuxer ikut penjaga agregat (issue #2799):
+            // delta byte tersalin dilaporkan per progres; vonis
+            // berhenti melempar dari callback dan remux gagal jelas
+            // dengan temp dipertahankan, bukan ENOSPC diam-diam.
+            var muxNotedBytes = 0L
+            val muxParentPath = mp4.absoluteFile.parent ?: ""
             // Job ditangkap di badan coroutine: coroutineContext tidak sah
             // diakses dari lambda non-suspend isCancelled milik muxer.
             val mergeJob = coroutineContext[Job]
@@ -4716,6 +4741,17 @@ class DownloadEngine(appContext: Context) {
                 AdaptiveMp4Muxer.remuxMp4s(
                     videoMp4, audioM4a, mp4,
                     onProgress = { copied, total ->
+                        val delta = copied - muxNotedBytes
+                        if (delta > 0) {
+                            muxNotedBytes = copied
+                            noteAggregateWritten(
+                                aggregateVolumeKey(muxParentPath), delta
+                            ) {
+                                runCatching {
+                                    android.os.StatFs(muxParentPath).availableBytes
+                                }.getOrNull()
+                            }
+                        }
                         reportMuxMergeProgress(item, progress, copied, total, mergeStartPercent)
                     },
                     isCancelled = { mergeJob?.isActive != true }
@@ -5319,7 +5355,7 @@ class DownloadEngine(appContext: Context) {
                 writtenThisAttempt += toWrite
                 output.write(buffer, 0, toWrite)
                 noteAggregateWritten(
-                    partialFile.absoluteFile.parent ?: "",
+                    aggregateVolumeKey(partialFile.absoluteFile.parent ?: ""),
                     toWrite.toLong()
                 ) { saver.partialFreeBytesOrNull(item) }
                 downloaded += toWrite
@@ -6067,7 +6103,7 @@ class DownloadEngine(appContext: Context) {
                     }
                     raf.write(buffer, 0, capped)
                     noteAggregateWritten(
-                        partial.absoluteFile.parent ?: "",
+                        aggregateVolumeKey(partial.absoluteFile.parent ?: ""),
                         capped.toLong()
                     ) { fileSaver.partialFreeBytesOrNull(item) }
                     downloaded += capped
@@ -7850,6 +7886,38 @@ internal fun isStorageAlmostFull(freeBytes: Long?, minFreeBytes: Long): Boolean 
  *  Murni agar bisa di-unit-test. */
 internal fun muxOutputFitsTemp(freeBytes: Long, muxBytes: Long, minFreeBytes: Long): Boolean =
     muxBytes <= (freeBytes - minFreeBytes).coerceAtLeast(0)
+
+/** Kunci ember penjaga ruang agregat dari path direktori tulis
+ *  (issue #2799): per VOLUME, bukan per direktori — kunci lama
+ *  path induk membuat lima unduhan di lima folder sevolume
+ *  masing-masing berember sendiri dan overshoot cadangan membengkak
+ *  sebanding jumlah folder. Internal (emulated/self/sdcard/data,
+ *  satu partisi userdata) satu ember; volume sekunder per segmen
+ *  /storage/<id> (termasuk pandangan /mnt/media_rw dan
+ *  /mnt/runtime); path tak dikenal per dua segmen pertama.
+ *  Murni agar bisa di-unit-test; nilai harapan dibuktikan port
+ *  Python 1:1 (audit-dm-20261225-6/port-2799.py). */
+internal fun aggregateVolumeKey(path: String): String {
+    val seg = path.trim().trimEnd('/').split('/').filter { it.isNotEmpty() }
+    if (seg.isEmpty()) return ""
+    if (seg[0] == "storage" && seg.size >= 2) {
+        return if (seg[1] == "emulated" || seg[1] == "self") "internal"
+        else "storage:" + seg[1].lowercase(Locale.ROOT)
+    }
+    if (seg[0] == "sdcard" || seg[0] == "data") return "internal"
+    if (seg[0] == "mnt" && seg.size >= 2) {
+        if (seg[1] == "media_rw" && seg.size >= 3) {
+            return "storage:" + seg[2].lowercase(Locale.ROOT)
+        }
+        if (seg[1] == "sdcard" || seg[1] == "emulated") return "internal"
+        if (seg[1] == "runtime" && seg.size >= 4) {
+            val tail = seg.drop(3)
+            return if (tail[0] == "emulated" || tail[0] == "self") "internal"
+            else "storage:" + tail[0].lowercase(Locale.ROOT)
+        }
+    }
+    return "path:/" + seg.take(2).joinToString("/")
+}
 
 /** Penjaga ruang AGREGAT antar unduhan paralel (issue #2736):
  *  plafon snapshot per-attempt tak dijumlah antar attempt, jadi

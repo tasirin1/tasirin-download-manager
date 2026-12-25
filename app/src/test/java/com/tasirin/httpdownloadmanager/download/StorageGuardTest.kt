@@ -114,6 +114,34 @@ class StorageGuardTest {
     }
 
     @Test
+    fun `kunci ember agregat per volume bukan per direktori (issue 2799)`() {
+        // Nilai harapan dibuktikan port Python 1:1
+        // (audit-dm-20261225-6/port-2799.py). Lima folder internal
+        // berbeda = satu ember yang sama.
+        for (dir in listOf(
+            "/storage/emulated/0/Download", "/storage/emulated/0/Movies/Action",
+            "/data/user/0/com.tasirin.app/files/downloads", "/sdcard/Download",
+            "/storage/self/primary/Download",
+            "/mnt/runtime/default/emulated/0/Download"
+        )) {
+            assertEquals(dir, "internal", aggregateVolumeKey(dir))
+        }
+        // Volume sekunder sama lewat pandangan path mana pun.
+        assertEquals("storage:6ec3-c749", aggregateVolumeKey("/storage/6EC3-C749/Download"))
+        assertEquals("storage:6ec3-c749", aggregateVolumeKey("/storage/6EC3-C749/Movies"))
+        assertEquals("storage:6ec3-c749", aggregateVolumeKey("/mnt/media_rw/6EC3-C749/Download"))
+        assertEquals(
+            "storage:6ec3-c749",
+            aggregateVolumeKey("/mnt/runtime/default/6EC3-C749/Download")
+        )
+        // Volume lain ember lain; path tak dikenal per dua segmen.
+        assertEquals("storage:abcd-1234", aggregateVolumeKey("/storage/ABCD-1234/Download"))
+        assertEquals("path:/custom/folder", aggregateVolumeKey("/custom/folder/sub"))
+        assertEquals("", aggregateVolumeKey(""))
+        assertEquals("", aggregateVolumeKey("/"))
+    }
+
+    @Test
     fun `baca ruang gagal - lewati cek, jangan vonis palsu`() {
         // Kegagalan StatFs sesaat tak boleh terbaca ruang 0 (issue #810).
         assertFalse(isStorageAlmostFull(null, minFree))
