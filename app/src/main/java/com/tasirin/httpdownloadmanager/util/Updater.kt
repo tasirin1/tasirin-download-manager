@@ -51,7 +51,11 @@ object Updater {
         // menemukan APK terbaru yang sebenarnya; gagal jaringan baru
         // pakai cache.
         var listChecked = false
-        get(context, LIST_API)?.let { body ->
+        // Deadline total bersama dua endpoint (issue #2697):
+        // plafon 512 KB membatasi volume, bukan waktu — drip
+        // 1 char per <15 detik menahan penjaga cek tanpa batas.
+        val deadlineMs = System.nanoTime() / 1_000_000L + 60_000L
+        get(context, LIST_API, deadlineMs)?.let { body ->
             // Satu parse: body bukan-array = respons aneh sehingga fallback
             // cache. Daftar sukses tapi tanpa APK BUKAN fakta final: rilis
             // teratas bisa penuh prerelease/draft/mapping-only,
@@ -67,7 +71,7 @@ object Updater {
                 return best
             }
         }
-        val body = get(context, LATEST_API)
+        val body = get(context, LATEST_API, deadlineMs)
             ?: return if (listChecked) null else loadCached(context)
         val best = runCatching { bestFromRelease(JSONObject(body)) }.getOrNull()
         if (best != null) {
@@ -289,7 +293,26 @@ object Updater {
         return codeFromTagTriple(triple) == code
     }
 
-    private fun get(context: Context, url: String): String? = runCatching {
+    /** Timeout per-operasi dari sisa deadline total (issue
+     *  #2697), dikurung 1..15000 ms. Murni. */
+    internal fun checkTimeoutMs(remainingMs: Long): Int =
+        remainingMs.coerceIn(1L, 15_000L).toInt()
+
+    /** Deadline total cek tercapai (issue #2697). Murni. */
+    internal fun isCheckDeadlineExceeded(
+        nowMs: Long,
+        deadlineMs: Long
+    ): Boolean = nowMs >= deadlineMs
+
+    private fun get(
+        context: Context,
+        url: String,
+        deadlineMs: Long
+    ): String? = runCatching {
+        fun nowMs(): Long = System.nanoTime() / 1_000_000L
+        if (isCheckDeadlineExceeded(nowMs(), deadlineMs)) {
+            return null
+        }
         // Jalur cek update kini lewat pinning DNS #2001 (issue #2053):
         // dulu ini satu-satunya openConnection() mentah yang tersisa di
         // app/src/main — cek dan konek me-resolve dua kali sehingga
@@ -308,8 +331,9 @@ object Updater {
             if (c is HttpsURLConnection) TlsCompat.apply(c, context)
         }
         conn.instanceFollowRedirects = false
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 15_000
+        val timeoutMs = checkTimeoutMs(deadlineMs - nowMs())
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
         conn.setRequestProperty("Accept", "application/vnd.github+json")
         conn.setRequestProperty("User-Agent", UA)
         if (conn.responseCode != 200) {
@@ -324,6 +348,9 @@ object Updater {
                 while (true) {
                     val n = r.read(buf)
                     if (n < 0) break
+                    if (isCheckDeadlineExceeded(nowMs(), deadlineMs)) {
+                        return null
+                    }
                     total += n
                     // Respons > 512 KB ditolak agar JSON setengah jadi tak salah
                     // pilih asset: kembalikan null supaya pemanggil memakai cache
