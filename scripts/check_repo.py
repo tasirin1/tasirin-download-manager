@@ -410,7 +410,8 @@ def _segmen_bersih(teks: str) -> str:
     while berubah:
         berubah = False
         for pola in (r"^(?:then|do|else)\s+", r"^[{(]\s*",
-                     r"^[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\"|\S*)\s+"):
+                     r"^[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\""
+                     r"|[^\s'\"]*)\s+(?=\S)"):
             baru = _re_seg.sub(pola, "", s)
             if baru != s:
                 s, berubah = baru, True
@@ -476,6 +477,28 @@ def _bukti_rantai(segmen: list, terakhir: bool,
                 continue  # hanya ekor pipa yang menentukan status
             s = _segmen_bersih(teks)
             if not s or s.startswith("! "):
+                continue
+            # Penugasan murni tak mengeksekusi apa pun — needle di
+            # dalam string-nya bukan bukti (issue #2652). Builtin
+            # deklarasi menutupi status command substitution-nya.
+            if _re_rantai.fullmatch(
+                    r"(?:[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\""
+                    r"|[^\s'\"]*)\s*)+", s):
+                continue
+            if _re_rantai.match(
+                    r"(?:local|declare|typeset|export|readonly)\b", s):
+                continue
+            # Penelan kegagalan di dalam string shell bersarang
+            # (bash -c/eval) tak terlihat pemecah segmen luar.
+            if _re_rantai.match(
+                    r"(?:eval\s+|(?:\S*/)?(?:bash|sh|dash|zsh|ash|ksh)"
+                    r"\s+(?:-\w+\s+)*-c\s+)", s) and (
+                    _re_rantai.search(
+                        r"\|\|\s*(?!(?:exit|return)\s+[1-9]\d*\b"
+                        r"|false\b)", s)
+                    or _re_rantai.search(
+                        r";\s*(?:true|:|exit\s+0)\b", s)
+                    or "set +e" in s):
                 continue
             if s in ("true", ":", "false") or s.startswith(
                     ("echo ", "echo\t", "printf ", "printf\t")):
@@ -712,8 +735,12 @@ def _run_nyata(data: dict) -> str:
                     j += 1
                 continue
             if _re_run.match(r"trap(?:\s|$)", bersih):
-                if _re_run.search(r"\bERR\s*$", bersih):
-                    if _re_run.match(r"trap\s+(?:-|'')\s+ERR\s*$", bersih):
+                # ERR boleh di posisi mana pun dalam daftar sinyal:
+                # trap 'exit 0' ERR EXIT sama menelannya (issue
+                # #2652), bukan hanya ERR di ujung baris.
+                if _re_run.search(r"\bERR\b", bersih):
+                    if _re_run.match(
+                            r"trap\s+(?:-|''|\"\")(?:\s|$)", bersih):
                         trap_mati = False
                     elif _re_run.search(
                             r"(?:exit|return)\s+0\b", bersih):
@@ -1353,7 +1380,28 @@ def _uji_gerbang_workflow() -> list:
             ("pipa tanpa pipefail",
              "set +o pipefail\n" + perintah + " | tee log", False),
             ("case", "case x in\ny) " + perintah + ";;\nesac", False),
-            ("exit sebaris sebelum", "exit 0; " + perintah, False)):
+            ("exit sebaris sebelum", "exit 0; " + perintah, False),
+            # Varian tetangga bukti palsu (issue #2652).
+            ("bash -c penelan", "bash -c '" + perintah + " || true'",
+             False),
+            ("bash -c polos", "bash -c '" + perintah + "'", True),
+            ("eval penelan", 'eval "' + perintah + ' || true"', False),
+            ("eval polos", 'eval "' + perintah + '"', True),
+            ("local substitution", "local x=$(" + perintah + ")", False),
+            ("declare substitution",
+             "declare x=$(" + perintah + ")", False),
+            ("export substitution", "export x=$(" + perintah + ")",
+             False),
+            ("readonly substitution",
+             "readonly x=$(" + perintah + ")", False),
+            ("trap ERR EXIT", "trap 'exit 0' ERR EXIT\n" + perintah,
+             False),
+            ("trap EXIT saja", "trap 'rm -f x' EXIT\n" + perintah,
+             True),
+            ("assignment needle",
+             'x="python3 scripts/check_verification_keys.py"', False),
+            ("assignment lalu perintah",
+             'x="1" ' + perintah, True)):
         harap("run " + nama, run_nyata(run), hidup)
     harap("coe langkah", run_nyata(
         perintah, {"continue-on-error": True}), False)
