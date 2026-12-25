@@ -456,7 +456,40 @@ object MediaLibrary {
      *  /mnt/sdcard, /storage/emulated/legacy) ke bentuk kanonik
      *  /storage/emulated/0 (issue #2542, murni). */
     internal fun canonicalPrimaryFolder(folder: String): String {
-        val clean = VolumePaths.canonicalGrantPath(folder.trim())
+        // Segmen ".." sesudah symlink wajib diselesaikan OS, bukan
+        // leksikal (issue #2893): link/../Movies dengan link ->
+        // Private/Sub adalah Private/Movies (yang di-walk blok
+        // filesystem), sedangkan penyelesaian string menunjuk
+        // Movies senama yang tak dipilih. canonicalPath mengikuti
+        // symlink; awalan internal hasil resolusi dipetakan balik
+        // ke bentuk /storage/emulated/0 agar cocok dengan
+        // RELATIVE_PATH/DATA MediaStore. Tanpa ".." tak ada I/O.
+        val trimmed = folder.trim()
+        val resolved = if (trimmed.split('/').any { it == ".." }) {
+            runCatching { File(trimmed).canonicalPath }.getOrNull()
+                ?.let { canon ->
+                    var mapped = canon
+                    for (internal in listOf(
+                        "/data/media/0",
+                        "/mnt/user/0/emulated/0",
+                        "/mnt/runtime/default/emulated/0",
+                        "/mnt/runtime/read/emulated/0",
+                        "/mnt/runtime/write/emulated/0"
+                    )) {
+                        if (mapped == internal ||
+                            mapped.startsWith("$internal/")
+                        ) {
+                            mapped = "/storage/emulated/0" +
+                                mapped.substring(internal.length)
+                            break
+                        }
+                    }
+                    mapped
+                } ?: trimmed
+        } else {
+            trimmed
+        }
+        val clean = VolumePaths.canonicalGrantPath(resolved)
         val legacy = "/storage/emulated/legacy"
         return when {
             clean == legacy -> "/storage/emulated/0"
@@ -751,7 +784,7 @@ object MediaLibrary {
         // Folder alias primer dinilai dari bentuk kanoniknya
         // (issue #2542): /sdcard/Movies adalah folder primer yang
         // sama dengan /storage/emulated/0/Movies.
-        private val canonRaw: String =
+        val canonRaw: String =
             canonicalPrimaryFolder(raw).trimEnd('/')
         // Batas segmen (issue #2436): sibling berawalan sama
         // (/storage/emulated/0evil) bukan di bawah root.
@@ -983,6 +1016,13 @@ object MediaLibrary {
      *  dengan cabang relativePath yang menolak volume non-primer. */
     private fun pathMatchesFolder(fp: String, folder: AllowedFolder): Boolean {
         if (fp == folder.raw || fp.startsWith(folder.prefix)) return true
+        // Bentuk kanonik hasil resolusi OS (issue #2893): DATA baris
+        // target sebenarnya (Private/Movies/...) wajib cocok walau
+        // ejaan folder terpilih memuat symlink + "..".
+        if (folder.canonRaw.isNotEmpty() &&
+            (fp == folder.canonRaw ||
+                fp.startsWith(folder.canonRaw + "/"))
+        ) return true
         // Awalan case-insensitive tanpa alokasi lowercase (panas: per baris scan),
         // hanya untuk volume sekunder FAT (issue #2833).
         if (!folder.caseSensitive && fp.length >= folder.raw.length &&

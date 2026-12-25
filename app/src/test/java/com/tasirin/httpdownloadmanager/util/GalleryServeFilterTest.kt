@@ -1,8 +1,11 @@
 package com.tasirin.httpdownloadmanager.util
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 /** Tes serve M1 (#1644, T12 #1704): vonis jalur serve untuk video
  *  galeri — token media untuk video di luar folder terpilih DITOLAK
@@ -92,5 +95,35 @@ class GalleryServeFilterTest {
     fun `seluruh root terpilih - semua video lolos`() {
         assertTrue(sajikan(null, "WhatsApp/Media/", listOf(root), "external_primary"))
         assertTrue(sajikan("$root/Telegram/a.mp4", null, listOf(root)))
+    }
+
+    @Test
+    fun `folder symlink titik-titik dinilai ke target OS bukan leksikal`() {
+        // Issue #2893: link -> Private/Sub, jadi link/../Movies
+        // adalah Private/Movies; folder Movies senama tak dipilih.
+        val base = Files.createTempDirectory("galeri2893").toFile().canonicalFile
+        try {
+            File(base, "Private/Sub").mkdirs()
+            File(base, "Private/Movies").mkdirs()
+            File(base, "Movies").mkdirs()
+            Files.createSymbolicLink(
+                File(base, "link").toPath(), File(base, "Private/Sub").toPath()
+            )
+            val selected = listOf("${base.path}/link/../Movies")
+            fun allowed(data: String?, rel: String?): Boolean =
+                MediaLibrary.isGalleryVideoAllowed(
+                    selected, data, rel, "external_primary", base.path
+                )
+            assertTrue(allowed(null, "Private/Movies/"))
+            assertFalse(allowed(null, "Movies/"))
+            assertTrue(allowed("${base.path}/Private/Movies/a.mp4", null))
+            assertFalse(allowed("${base.path}/Movies/a.mp4", null))
+            assertEquals(
+                "external_primary" to "Private/Movies",
+                MediaLibrary.folderVolumeRelative(selected[0], base.path)
+            )
+        } finally {
+            base.deleteRecursively()
+        }
     }
 }
