@@ -465,10 +465,32 @@ object ServerSecurity {
      *  mewajibkan komponen alfanumerik sebelum pemisah pertama
      *  sehingga bentuk berawalan pemisah tak pernah cocok. */
     private fun isSecretNameForLog(name: String): Boolean {
+        // Escape unicode JSON (issue #2614: `tok\u0065n` dibaca
+        // parser penerima sebagai `token`) di-decode dulu, dan
+        // spasi pada nama JSON (`api key`, `access token`)
+        // dibaca pemisah komponen.
+        val unescaped = StringBuilder(name.length)
+        var i = 0
+        while (i < name.length) {
+            if (name[i] == '\\' && i + 5 < name.length &&
+                name[i + 1] == 'u'
+            ) {
+                val code = name.substring(i + 2, i + 6).toIntOrNull(16)
+                if (code != null) {
+                    unescaped.append(code.toChar())
+                    i += 6
+                    continue
+                }
+            }
+            unescaped.append(name[i])
+            i++
+        }
         // Kurung form bersarang (issue #2612: `user[token]`,
         // `token[]`) dibaca pemisah komponen, sama seperti
         // server PHP/Rails mem-parse parameter itu.
-        val trimmed = name.replace('[', '_').replace(']', '_')
+        val trimmed = unescaped.toString()
+            .replace('[', '_').replace(']', '_')
+            .replace(' ', '_').replace('\t', '_')
             .trim('_', '.', '-')
         if (trimmed.isEmpty()) return false
         val probe = "?$trimmed=x"
@@ -1041,9 +1063,11 @@ object ServerSecurity {
      *  (issue #2568); nama divonis [isSecretNameForLog]. Nilai
      *  string ditangkap per potongan kelas karakter (perbaikan
      *  CI #2568): grup alternasi per karakter berekursi di mesin
-     *  regex Java pada nilai JSON raksasa. */
+     *  regex Java pada nilai JSON raksasa. Nama boleh ber-spasi
+     *  dan ber-escape unicode, nilai boleh array/objek bersarang
+     *  dan angka negatif (issue #2614). */
     private val LOG_JSON_VALUE_RE =
-        Regex("([\"'])([A-Za-z_.-][A-Za-z0-9_.-]*)\\1(\\s*:\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[0-9]+)", RegexOption.IGNORE_CASE)
+        Regex("([\"'])((?:[A-Za-z_.-]|\\\\u[0-9A-Fa-f]{4})(?:[A-Za-z0-9_.\\- ]|\\\\u[0-9A-Fa-f]{4})*)\\1(\\s*:\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|\\[(?:[^\\[\\]]|\\[[^\\]]*\\])*\\]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)", RegexOption.IGNORE_CASE)
 
     /** `nama: nilai` / `nama=nilai` telanjang di teks bebas
      *  (issue #2568); nilai berhenti di whitespace/pemisah supaya

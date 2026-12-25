@@ -342,6 +342,36 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_varianJsonDisamarkan() {
+        // Issue #2614: nama JSON ber-spasi/escape-unicode,
+        // nilai array/objek bersarang, dan PIN negatif
+        // sebelumnya lolos ekspor.
+        val cases = mapOf(
+            "{\"api key\":\"SECRET123\"}" to "{\"api key\":\"<redacted>\"}",
+            "{\"access token\":\"SECRET123\"}"
+                to "{\"access token\":\"<redacted>\"}",
+            "{\"tok\\u0065n\":\"SECRET123\"}"
+                to "{\"tok\\u0065n\":\"<redacted>\"}",
+            "{\"token\":[\"SECRET123\"]}" to "{\"token\":<redacted>}",
+            "{\"credentials\":{\"value\":\"SECRET123\"}}"
+                to "{\"credentials\":<redacted>}",
+            "{\"pin\":-987654}" to "{\"pin\":<redacted>}"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Nama jinak ber-spasi dan array jinak tetap tampil.
+        assertEquals(
+            "{\"hello world\":\"SECRET123\"}",
+            ServerSecurity.redactLogTextForExport("{\"hello world\":\"SECRET123\"}")
+        )
+        assertEquals(
+            "{\"items\":[1,2,3]}",
+            ServerSecurity.redactLogTextForExport("{\"items\":[1,2,3]}")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).
