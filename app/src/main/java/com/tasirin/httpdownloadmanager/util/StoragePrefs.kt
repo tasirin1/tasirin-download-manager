@@ -301,15 +301,27 @@ object StoragePrefs {
         folders.map { it.trim() }
             .filter { it.isNotEmpty() }
             .filterNot { it.contains('\n') || it.contains('\r') }
+            // Entri relatif warisan dibuang (issue #2817):
+            // File("Download") relatif terhadap direktori kerja
+            // proses, bukan folder pengguna mana pun.
+            .filter { it.startsWith("/") }
             // Normalkan bentuk path (issue #2756): garis miring
             // ekor, alias primer (/sdcard vs /storage/emulated/0),
-            // dan segmen ./..// dulu lolos sebagai entri berbeda
+            // dan segmen .// dulu lolos sebagai entri berbeda
             // sehingga folder yang sama tersimpan ganda, dipindai
-            // dan diprobe dua kali. canonicalGrantPath sudah
-            // menormalkan bentuk-bentuk itu untuk pencocokan
-            // hibah; ejaan ternormalisasi kemunculan pertama yang
-            // dipertahankan.
-            .map { VolumePaths.canonicalGrantPath(it) }
+            // dan diprobe dua kali. Segmen ".." TIDAK diselesaikan
+            // leksikal (issue #2817): sesudah komponen symlink,
+            // "link/../Download" menunjuk folder saudara target
+            // tautan, bukan "Download" leksikal -- entri ber-..
+            // dipertahankan apa adanya agar OS yang
+            // menyelesaikannya menembus symlink dengan benar.
+            .map {
+                if (it.split('/').any { seg -> seg == ".." }) {
+                    it.trimEnd('/').ifEmpty { "/" }
+                } else {
+                    VolumePaths.canonicalGrantPath(it)
+                }
+            }
             .distinctBy { if (isFatVolumePath(it)) it.lowercase(Locale.ROOT) else it }
 
     fun setExtraFolders(context: Context, folders: List<String>) {
@@ -1381,16 +1393,15 @@ object StoragePrefs {
                 // membuang klaim SEGAR diam-diam saat daftar penuh —
                 // staging yang masih hidup lalu hilang perlindungannya
                 // dan bisa disapu sebagai yatim. Ambang sama dengan
-                // sapuan FileSaver (EXTERNAL_STAGING_MIN_AGE_MS, 2 jam):
-                // entri yang lebih tua dari itu memang sudah tak
-                // melindungi apa pun. Bila semua entri masih segar,
+                // ambang pangkas plafon (issue #2815, 30 hari --
+                // BUKAN ambang sapuan 2 jam: klaim aktif publish/
+                // unduhan panjang berumur >2 jam masih hidup).
+                // Bila semua entri belum melewati ambang itu,
                 // daftar DIBIARKAN melewati cap — klaim segar tak boleh
                 // dikorbankan demi batas administratif.
-                val now = System.currentTimeMillis()
-                kept = kept.filter { entry ->
-                    val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
-                    now - notedAt < EXTERNAL_STAGING_MIN_AGE_MS
-                }
+                kept = pruneStaleClaimEntries(
+                    kept, System.currentTimeMillis(), 0
+                )
             }
             val entry = stagingClaimEntry(key, System.currentTimeMillis())
             // Commit sinkron (issue #2574): catatan klaim ini ada
@@ -1433,22 +1444,24 @@ object StoragePrefs {
     }
 
     /** Lupakan banyak klaim staging sekaligus dalam satu commit
-     *  (issue #2750): sapuan dulu memanggil forget per entri --
+     *  (issue #2750), persis ENTRI snapshot sapuan (issue #2813):
+     *  klaim BARU senama yang dicatat selama sapuan berjalan
+     *  ber-cap waktu beda sehingga tak ikut terhapus batch ini.
+     *  Sapuan dulu memanggil forget per entri --
      *  tiap entri menulis ulang seluruh daftar + fsync, kuadratik
      *  terhadap jumlah entri basi dan membanjiri I/O saat disk
      *  penuh. Proses mati sebelum batch ini mendarat aman: klaim
      *  menetap dan sapuan berikutnya menilai ulang berkas yang
      *  sudah hilang. */
-    fun forgetExternalStagingClaims(
+    fun forgetExternalStagingClaimEntries(
         context: Context,
-        keys: Collection<String>
+        dropEntries: Collection<String>
     ): Boolean {
-        if (keys.isEmpty()) return true
-        val drop = keys.toSet()
+        if (dropEntries.isEmpty()) return true
         return synchronized(prefsLock) {
             retryDirtyClaimCommitsLocked(context)
             val entries = externalStagingClaimEntries(context)
-            val kept = entries.filterNot { stagingClaimKey(it) in drop }
+            val kept = filterForgottenClaimEntries(entries, dropEntries)
             if (kept.size == entries.size) {
                 return@synchronized KEY_EXTERNAL_STAGING_CLAIMS !in dirtyClaimKeys
             }
@@ -1465,16 +1478,15 @@ object StoragePrefs {
 
     /** Pasangan batch [forgetFinalClaim] untuk sapuan (issue
      *  #2750): satu commit untuk semua entri basi. */
-    fun forgetFinalClaims(
+    fun forgetFinalClaimEntries(
         context: Context,
-        paths: Collection<String>
+        dropEntries: Collection<String>
     ): Boolean {
-        if (paths.isEmpty()) return true
-        val drop = paths.toSet()
+        if (dropEntries.isEmpty()) return true
         return synchronized(prefsLock) {
             retryDirtyClaimCommitsLocked(context)
             val entries = finalClaimEntries(context)
-            val kept = entries.filterNot { finalClaimPathOf(it) in drop }
+            val kept = filterForgottenClaimEntries(entries, dropEntries)
             if (kept.size == entries.size) {
                 return@synchronized KEY_PENDING_FINAL_CLAIMS !in dirtyClaimKeys
             }
@@ -1490,18 +1502,15 @@ object StoragePrefs {
 
     /** Pasangan batch [forgetPendingMediaStoreRow] untuk sapuan
      *  (issue #2750): satu commit untuk semua baris basi. */
-    fun forgetPendingMediaStoreRows(
+    fun forgetPendingMediaStoreRowEntries(
         context: Context,
-        uris: Collection<String>
+        dropEntries: Collection<String>
     ): Boolean {
-        if (uris.isEmpty()) return true
-        val drop = uris.toSet()
+        if (dropEntries.isEmpty()) return true
         return synchronized(prefsLock) {
             retryDirtyClaimCommitsLocked(context)
             val entries = pendingMediaStoreRowEntries(context)
-            val kept = entries.filterNot {
-                it.substringBeforeLast('|') in drop
-            }
+            val kept = filterForgottenClaimEntries(entries, dropEntries)
             if (kept.size == entries.size) {
                 return@synchronized KEY_PENDING_MEDIASTORE_ROWS !in dirtyClaimKeys
             }
@@ -1581,12 +1590,23 @@ internal fun dirtyClaimRetryDue(lastAttemptMs: Long, nowMs: Long): Boolean =
 internal fun shouldLogClaimCommitFailure(wasDirty: Boolean): Boolean =
     !wasDirty
 
+/** Umur minimum entri klaim boleh dipangkas plafon (issue
+ *  #2815): jauh di atas ambang sapuan 2 jam karena klaim final
+ *  publish salinan raksasa, baris pending penulis macet, dan
+ *  klaim .part unduhan panjang dicatat sekali lalu tetap aktif
+ *  berjam-jam -- memangkasnya hanya karena >2 jam menghilangkan
+ *  catatan yang masih hidup. Sapuan berkala tetap melupakan
+ *  yatim sungguhan jauh sebelum ambang ini; plafon hanya
+ *  pengaman kebocoran permanen. */
+internal const val CLAIM_PRUNE_MIN_AGE_MS =
+    30L * 24 * 60 * 60 * 1000
+
 /** Pangkas entri klaim basi saat plafon tercapai (issue #2754):
  *  di bawah plafon daftar utuh; mencapai plafon, hanya entri yang
  *  cap waktunya (segmen sesudah '|' terakhir) sudah melewati
- *  ambang sapuan 2 jam yang dibuang -- entri segar tak pernah
- *  dikorbankan demi batas administratif, daftar boleh melewati
- *  plafon (pola staging eksternal). Cap waktu tak terbaca dinilai
+ *  [CLAIM_PRUNE_MIN_AGE_MS] yang dibuang -- entri yang mungkin
+ *  masih aktif tak pernah dikorbankan demi batas administratif,
+ *  daftar boleh melewati plafon. Cap waktu tak terbaca dinilai
  *  basi. Murni agar bisa di-unit-test. */
 internal fun pruneStaleClaimEntries(
     entries: List<String>,
@@ -1596,6 +1616,18 @@ internal fun pruneStaleClaimEntries(
     if (entries.size < cap) return entries
     return entries.filter { entry ->
         val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
-        nowMs - notedAt < EXTERNAL_STAGING_MIN_AGE_MS
+        nowMs - notedAt < CLAIM_PRUNE_MIN_AGE_MS
     }
+}
+
+/** Saring entri klaim yang dilupakan batch sapuan (issue #2813):
+ *  hanya entri PERSIS snapshot awal sapuan yang dibuang; entri
+ *  senama ber-cap waktu baru (klaim segar selama sapuan) selamat.
+ *  Murni agar bisa di-unit-test. */
+internal fun filterForgottenClaimEntries(
+    entries: List<String>,
+    dropEntries: Collection<String>
+): List<String> {
+    val drop = dropEntries.toSet()
+    return entries.filterNot { it in drop }
 }

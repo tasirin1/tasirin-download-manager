@@ -138,10 +138,19 @@ class GalleryFolderDedupTest {
                 )
             )
         )
+        // Issue #2817: ".." tak diselesaikan leksikal (bisa
+        // menembus symlink ke folder saudara target tautan) dan
+        // entri relatif warisan dibuang.
         assertEquals(
-            listOf("/storage/emulated/0/Movies"),
+            listOf("/storage/emulated/0/Download/../Movies"),
             StoragePrefs.cleanFolderList(
                 listOf("/storage/emulated/0/Download/../Movies", other)
+            )
+        )
+        assertEquals(
+            listOf("/storage/emulated/0/Download"),
+            StoragePrefs.cleanFolderList(
+                listOf("Download", "/storage/emulated/0/Download")
             )
         )
         assertEquals(

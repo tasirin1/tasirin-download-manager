@@ -2575,8 +2575,16 @@ object ServerSecurity {
         ) {
             return false
         }
-        return documentId == treeDocumentId ||
-            documentId.startsWith("$treeDocumentId/")
+        // Volume FAT/exFAT tak peka kapital (issue #2816): docId
+        // "6EC3-C749:download/film.mp4" di bawah hibah
+        // "6EC3-C749:Download" adalah dokumen sah yang sama;
+        // pencocokan persis dulu menolak hapus/rename-nya.
+        // Primer "primary:" tetap peka kapital.
+        val volume = documentId.substringBefore(':', "")
+        val fold = volume.matches(Regex("^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$"))
+        val doc = if (fold) documentId.lowercase() else documentId
+        val tree = if (fold) treeDocumentId.lowercase() else treeDocumentId
+        return doc == tree || doc.startsWith("$tree/")
     }
 
     /** Vonis murni gerbang hapus filePath (issue #1912): inti
@@ -2611,6 +2619,37 @@ object ServerSecurity {
         authority == "com.android.externalstorage.documents" ||
             authority == "com.android.providers.downloads.documents"
 
+    /** Bentuk URI satu item (issue #2811, murni): gerbang kepemilikan
+     *  dulu hanya menilai otoritas + pemilik baris pertama, sehingga
+     *  URI KOLEKSI MediaStore (tanpa id) lolos ke delete/update
+     *  ber-seleksi-null atas seluruh koleksi, dan URI POHON SAF lolos
+     *  ke hapus rekursif folder. MediaStore wajib ber-id numerik
+     *  positif di segmen terakhir; SAF wajib bentuk dokumen
+     *  (document/<id> atau tree/<id>/document/<id>), bukan pohon
+     *  polos. Dokumen yang ternyata folder ditolak pemanggil lewat
+     *  mime/akar pohon. */
+    fun isSingleItemContentUriShape(
+        authority: String?,
+        pathSegments: List<String>
+    ): Boolean {
+        if (pathSegments.isEmpty()) return false
+        return when {
+            isMediaStoreDeleteAuthority(authority) ->
+                pathSegments.size >= 2 &&
+                    (pathSegments.last().toLongOrNull() ?: 0L) > 0L
+            isSafDocumentsDeleteAuthority(authority) -> when {
+                pathSegments[0] == "document" ->
+                    pathSegments.size == 2 && pathSegments[1].isNotEmpty()
+                pathSegments[0] == "tree" ->
+                    pathSegments.size == 4 &&
+                        pathSegments[2] == "document" &&
+                        pathSegments[3].isNotEmpty()
+                else -> false
+            }
+            else -> false
+        }
+    }
+
     /** Bukti kepemilikan baris MediaStore (issue #1912): inti
      *  `FileSaver.isOwnedMediaStoreUri` di API 29+ — baris hanya
      *  milik aplikasi bila kolom OWNER_PACKAGE_NAME-nya sama dengan
@@ -2635,10 +2674,19 @@ object ServerSecurity {
         targetAuthority: String?,
         grantedUris: Collection<Pair<String, String?>>,
         documentId: String,
-        grantedTrees: Collection<Pair<String, String?>>
+        grantedTrees: Collection<Pair<String, String?>>,
+        grantedDocumentIds: Collection<Pair<String, String?>> = emptyList()
     ): Boolean =
         grantedUris.any { (uri, authority) ->
             uri == targetUri && authority == targetAuthority
+        } || grantedDocumentIds.any { (grantedId, authority) ->
+            // Hibah dokumen tunggal (issue #2816): bentuk
+            // pengkodean URI lain dari dokumen yang sama
+            // (tree/.../document/... vs document/..., %3A vs :)
+            // cocok lewat docId-nya, bukan string URI persis.
+            authority == targetAuthority &&
+                isDocumentIdUnderTree(documentId, grantedId) &&
+                isDocumentIdUnderTree(grantedId, documentId)
         } || grantedTrees.any { (treeId, authority) ->
             authority == targetAuthority &&
                 isDocumentIdUnderTree(documentId, treeId)

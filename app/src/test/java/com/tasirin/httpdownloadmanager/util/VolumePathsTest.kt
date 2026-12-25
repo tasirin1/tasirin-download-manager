@@ -530,6 +530,8 @@ class VolumePathsTest {
         assertTrue(probeWritableDirectory(dir) { leftover = it })
         assertNull(leftover)
         assertEquals(emptyList<String>(), dir.listFiles()!!.map { it.name })
+        // Issue #2820: kueri MediaStore diagnostik ber-LIMIT.
+        assertEquals("_id ASC LIMIT 20001", diagnosticMediaSortOrder(20_000))
     }
 
     @Test
@@ -766,6 +768,11 @@ class VolumePathsTest {
         // (audit-dm-20261225-2/port-2581.py).
         assertEquals("film.mp4", claimedDocName("", "film.mp4", 0L))
         assertEquals("film.mp4", claimedDocName("   ", "film.mp4", 0L))
+        // Issue #2819: dokumen ditolak hanya dibuang bila cek
+        // ulang terbukti kosong.
+        assertTrue(rejectedDocDeletable(0L))
+        assertFalse(rejectedDocDeletable(5L))
+        assertFalse(rejectedDocDeletable(null))
     }
 
     @Test

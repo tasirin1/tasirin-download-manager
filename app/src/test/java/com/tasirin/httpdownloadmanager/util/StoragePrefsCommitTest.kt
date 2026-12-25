@@ -626,10 +626,12 @@ class StoragePrefsCommitTest {
 
     @Test
     fun `plafon klaim final dan pending hanya memangkas entri basi`() {
-        // Issue #2754, ekspektasi port-2754.py.
-        val minAge = 2L * 60 * 60 * 1000
+        // Issue #2754 + #2815, ekspektasi port-storage-maraton6.py:
+        // ambang pangkas 30 hari, bukan ambang sapuan 2 jam --
+        // klaim aktif berumur 3 jam selamat dari plafon.
+        val minAge = CLAIM_PRUNE_MIN_AGE_MS
         val now = 10 * minAge
-        val fresh = "a|" + (now - 1000)
+        val fresh = "a|" + (now - 3L * 60 * 60 * 1000)
         val stale = "b|" + (now - minAge - 1)
         val edge = "c|" + (now - minAge)
         assertEquals(listOf(stale), pruneStaleClaimEntries(listOf(stale), now, 256))
@@ -644,6 +646,17 @@ class StoragePrefsCommitTest {
             pruneStaleClaimEntries(listOf(fresh, fresh), now, 2)
         )
         assertEquals(emptyList<String>(), pruneStaleClaimEntries(emptyList(), now, 2))
+    }
+
+    @Test
+    fun `lupa batch sapuan hanya membuang entri snapshot persis`() {
+        // Issue #2813, ekspektasi port-storage-maraton6.py: klaim
+        // baru senama selama sapuan ber-cap waktu beda, selamat.
+        val old = "k|1000"
+        val fresh = "k|9999999"
+        assertEquals(listOf(fresh), filterForgottenClaimEntries(listOf(fresh), listOf(old)))
+        assertEquals(listOf(fresh), filterForgottenClaimEntries(listOf(old, fresh), listOf(old)))
+        assertEquals(emptyList<String>(), filterForgottenClaimEntries(listOf(old), listOf(old)))
     }
 
     @Test

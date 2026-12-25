@@ -4533,6 +4533,29 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun deleteGateUriShape_hanyaSatuItem() {
+        // Issue #2811, ekspektasi port-storage-maraton6.py: koleksi
+        // MediaStore tanpa id dan pohon SAF polos ditolak bentuknya.
+        val esp = "com.android.externalstorage.documents"
+        assertFalse(ServerSecurity.isSingleItemContentUriShape(
+            "media", listOf("external", "downloads")))
+        assertTrue(ServerSecurity.isSingleItemContentUriShape(
+            "media", listOf("external", "downloads", "123")))
+        assertFalse(ServerSecurity.isSingleItemContentUriShape(
+            "media", listOf("external", "file", "0")))
+        assertFalse(ServerSecurity.isSingleItemContentUriShape(
+            esp, listOf("tree", "primary:Download")))
+        assertTrue(ServerSecurity.isSingleItemContentUriShape(
+            esp, listOf("document", "primary:Download/film.mp4")))
+        assertTrue(ServerSecurity.isSingleItemContentUriShape(
+            esp, listOf("tree", "primary:Download", "document",
+                "primary:Download/film.mp4")))
+        assertFalse(ServerSecurity.isSingleItemContentUriShape(
+            "com.other.app.provider", listOf("document", "x")))
+        assertFalse(ServerSecurity.isSingleItemContentUriShape("media", emptyList()))
+    }
+
+    @Test
     fun deleteGateMediaStoreOwner_hanyaPaketSendiri() {
         // Issue #1912: baris MediaStore hanya milik aplikasi bila
         // OWNER_PACKAGE_NAME sama dengan paket aplikasi.
@@ -4571,6 +4594,20 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), doc, listOf(tree to "com.other.provider")))
         assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), "primary:Download/../DCIM/korban.jpg", listOf(tree to esp)))
         assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, null, listOf(uri to esp), doc, listOf(tree to esp)))
+        // Issue #2816: docId FAT beda kapital di bawah hibahnya
+        // sah; primer tetap peka kapital; hibah dokumen tunggal
+        // cocok lewat docId walau bentuk URI-nya beda pengkodean.
+        assertTrue(ServerSecurity.isDocumentIdUnderTree(
+            "6EC3-C749:download/film.mp4", "6EC3-C749:Download"))
+        assertFalse(ServerSecurity.isDocumentIdUnderTree(
+            "primary:download/film.mp4", "primary:Download"))
+        assertTrue(ServerSecurity.isUriUnderPersistedGrant(
+            "content://com.android.externalstorage.documents/tree/primary%3ADownload/document/primary%3ADownload%2Ffilm.mp4",
+            esp, emptyList(), doc, emptyList(),
+            listOf(doc to esp)))
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(
+            uri, esp, emptyList(), "primary:Download/lain.mp4",
+            emptyList(), listOf(doc to esp)))
     }
 
     @Test
