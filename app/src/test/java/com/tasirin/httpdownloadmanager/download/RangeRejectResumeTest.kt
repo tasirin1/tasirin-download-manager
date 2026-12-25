@@ -98,6 +98,19 @@ class RangeRejectResumeTest {
         assertFalse(rangeFallbackAcceptable(500, null))
     }
 
+    @Test fun singleStreamOnlyAccepts200And206() {
+        // Issue #2497: 204/201/202 bukan pengiriman berkas.
+        assertTrue(isSingleStreamBodyCode(200))
+        assertTrue(isSingleStreamBodyCode(206))
+        assertFalse(isSingleStreamBodyCode(201))
+        assertFalse(isSingleStreamBodyCode(202))
+        assertFalse(isSingleStreamBodyCode(204))
+        assertFalse(isSingleStreamBodyCode(205))
+        assertFalse(isSingleStreamBodyCode(299))
+        assertFalse(isSingleStreamBodyCode(404))
+        assertFalse(isSingleStreamBodyCode(416))
+    }
+
     @Test fun retryResumeMessageIsNotFinalReject() {
         assertFalse(
             isRangeRejectError(

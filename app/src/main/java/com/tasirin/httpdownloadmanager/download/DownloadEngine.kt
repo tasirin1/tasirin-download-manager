@@ -4668,7 +4668,11 @@ class DownloadEngine(appContext: Context) {
         conn.connect()
 
         val code = conn.responseCode
-        if (code !in 200..299) throw IOException("HTTP $code")
+        // Hanya 200/206 yang mengirim badan berkas (issue #2497):
+        // 2xx lain (204 tanpa badan, 201/202 halaman proksi) ditolak
+        // SEBELUM partial disentuh, agar resume tak hancur dan berkas
+        // kosong/kecil tak diterbitkan COMPLETED.
+        if (!isSingleStreamBodyCode(code)) throw IOException("HTTP $code")
 
         // Klaim atomik (issue #1955): nama diklaim + dicatat di daftar
         // dalam satu kunci — resolver unduhan lain melihatnya terpakai.
@@ -6779,6 +6783,12 @@ internal fun shouldKeepPartialOnRangeReject(keptBytes: Long): Boolean = keptByte
  *  dijalankan SEBELUM partial dihapus; yang tak layak melempar
  *  "HTTP <kode>" dengan partial utuh untuk retry tersegmen. Murni
  *  agar bisa di-unit-test. */
+/** Kode respons yang benar-benar mengirim badan berkas di jalur
+ *  single-stream (issue #2497): hanya 200 (isi penuh) dan 206
+ *  (sisa resume). 2xx lain bukan pengiriman berkas. Murni agar
+ *  bisa di-unit-test. */
+internal fun isSingleStreamBodyCode(code: Int): Boolean = code == 200 || code == 206
+
 internal fun rangeFallbackAcceptable(code: Int, contentRangeStart: Long?): Boolean {
     if (code == 200) return true
     if (code == 206) return contentRangeStart == 0L
