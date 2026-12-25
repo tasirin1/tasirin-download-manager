@@ -148,15 +148,12 @@ object Permissions {
                 false
             }
             "activate" -> {
-                // Hasil commit dikonsumsi (issue #2843): gagal
-                // simpan = belum aktif, pending dipertahankan
-                // agar sinkron berikutnya mencoba lagi.
-                val activated =
-                    StoragePrefs.setFsFullAccessEnabled(context, true)
-                if (activated) {
-                    StoragePrefs.setFullAccessPending(context, false)
-                }
-                activated
+                // Satu commit atomik (issue #2843/#2883):
+                // aktivasi + pembersihan pending bersama, jadi
+                // tak ada commit kedua yang hasilnya terbuang dan
+                // aktivasi terulang tiap resume. Gagal simpan =
+                // belum aktif, pending utuh untuk percobaan berikut.
+                StoragePrefs.setFsFullAccessEnabled(context, true)
             }
             else -> false
         }

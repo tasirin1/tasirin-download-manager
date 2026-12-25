@@ -696,6 +696,19 @@ class StoragePrefsCommitTest {
     }
 
     @Test
+    fun `aktivasi full access membersihkan pending dalam commit yang sama`() {
+        // Issue #2883.
+        val body = bodyOf(
+            stripNonCode(prefsSource()), "fun setFsFullAccessEnabled("
+        )
+        assertTrue(
+            "pending wajib dibersihkan tanpa syarat arah saklar",
+            body.contains("putBoolean(KEY_FS_FULL_ACCESS_PENDING, false)") &&
+                !body.contains("if (!enabled)")
+        )
+    }
+
+    @Test
     fun `coba ulang klaim kotor berbackoff dan log hanya kegagalan pertama`() {
         // Issue #2750, ekspektasi port-2750.py.
         assertTrue(dirtyClaimRetryDue(0L, 1_000_000L))

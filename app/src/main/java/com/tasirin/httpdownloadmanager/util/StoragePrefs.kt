@@ -847,13 +847,13 @@ object StoragePrefs {
                 prefs(context).safeLong(KEY_FS_FULL_ACCESS_PENDING_AT, 0L)
             val editor = prefs(context).edit()
             editor.putBoolean(KEY_FS_FULL_ACCESS, enabled)
-            // Mematikan saklar membatalkan niat pending (issue
-            // #2442): pemberian izin manual belakangan tak boleh
-            // menghidupkan lagi pref yang sengaja dimatikan.
-            if (!enabled) {
-                editor.putBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
-                editor.remove(KEY_FS_FULL_ACCESS_PENDING_AT)
-            }
+            // Niat pending selesai pada kedua arah dalam commit
+            // yang sama (issue #2442/#2883): mematikan membatalkan
+            // niat, mengaktifkan memenuhinya. Pembersihan terpisah
+            // sesudah aktivasi yang commit-nya gagal dulu membuat
+            // sinkron mengulang aktivasi tiap resume.
+            editor.putBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
+            editor.remove(KEY_FS_FULL_ACCESS_PENDING_AT)
             commitSecuritySwitchLocked(context, "fs full access", editor) {
                 it.putBoolean(KEY_FS_FULL_ACCESS, old)
                 it.putBoolean(KEY_FS_FULL_ACCESS_PENDING, oldPending)
