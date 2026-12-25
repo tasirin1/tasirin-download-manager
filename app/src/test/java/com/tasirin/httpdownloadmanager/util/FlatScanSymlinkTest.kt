@@ -188,11 +188,11 @@ class FlatScanSymlinkTest {
         // anggaran kunjungan menghentikan enumerasi itu sendiri;
         // listFiles hanya fallback bila API itu hilang (LinkageError).
         val src = mediaLibraryStripped()
-        assertTrue(src.contains("android.system.Os.opendir(dir.absolutePath)"))
-        assertTrue(src.contains("android.system.Os.readdir(handle)"))
-        assertTrue(src.contains("android.system.Os.closedir(it)"))
-        val opendirAt = src.indexOf("android.system.Os.opendir")
-        val linkageAt = src.indexOf("catch (_: LinkageError)")
+        assertTrue(src.contains("getMethod(\"opendir\", String::class.java)"))
+        assertTrue(src.contains("getMethod(\"readdir\", dirClass)"))
+        assertTrue(src.contains("\"closedir\""))
+        val opendirAt = src.indexOf("getMethod(\"opendir\"")
+        val linkageAt = src.indexOf("catch (_: Exception)")
         assertTrue(
             "listFiles datar hanya boleh sesudah gerbang LinkageError",
             linkageAt > opendirAt &&

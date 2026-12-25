@@ -1184,43 +1184,59 @@ object MediaLibrary {
                     }
                 }
             } else {
-                // Os.opendir/readdir/closedir tersedia sejak API 21
-                // (minSdk 23): anak dibaca satu per satu dan anggaran
-                // kunjungan menghentikan enumerasi itu sendiri, bukan
-                // hanya iterasi sesudah array penuh termaterialkan.
-                var handle: android.system.DIR? = null
+                // Os.opendir/readdir/closedir ada sejak API 21 tetapi
+                // @hide di SDK publik, jadi dipanggil lewat refleksi:
+                // anak dibaca satu per satu dan anggaran kunjungan
+                // menghentikan enumerasi itu sendiri, bukan hanya
+                // iterasi sesudah array penuh termaterialkan. Cabang
+                // ini hanya API <26, sebelum pembatasan hidden API.
+                var handle: Any? = null
+                var osClass: Class<*>? = null
                 try {
-                    handle = android.system.Os.opendir(dir.absolutePath)
+                    osClass = Class.forName("android.system.Os")
+                    handle = osClass.getMethod("opendir", String::class.java)
+                        .invoke(null, dir.absolutePath)
+                    val dirClass = Class.forName("android.system.DIR")
+                    val readdir = osClass.getMethod("readdir", dirClass)
                     while (true) {
-                        val entry = android.system.Os.readdir(handle)
-                            ?: break
-                        val name = entry.d_name
+                        val entry = readdir.invoke(null, handle) ?: break
+                        val name = entry.javaClass.getField("d_name")
+                            .get(entry) as? String ?: continue
                         if (name == "." || name == "..") continue
                         if (scanVisitBudgetExhausted(++visitedNodes)) break
                         if (videoOnly && !isGalleryVideo(name)) continue
                         if (!action(File(dir, name))) break
                     }
-                } catch (_: android.system.ErrnoException) {
-                    // Folder tak terbaca/hilang di tengah enumerasi:
-                    // sama seperti listFiles yang mengembalikan null
-                    // -- anak yang sudah terkumpul tetap sah.
-                } catch (_: LinkageError) {
-                    // ROM tanpa opendir: jatuh ke listFiles lama,
-                    // iterasinya tetap beranggaran kunjungan.
-                    val children = if (videoOnly) {
-                        dir.listFiles(java.io.FilenameFilter { _, name ->
-                            isGalleryVideo(name)
-                        }).orEmpty()
-                    } else {
-                        dir.listFiles().orEmpty()
-                    }
-                    for (child in children) {
-                        if (scanVisitBudgetExhausted(++visitedNodes)) break
-                        if (!action(child)) break
+                } catch (_: Exception) {
+                    // Folder tak terbaca/hilang di tengah enumerasi
+                    // (ErrnoException terbungkus InvocationTargetException)
+                    // atau ROM tanpa opendir: jatuh ke listFiles lama,
+                    // iterasinya tetap beranggaran kunjungan. Anak yang
+                    // sudah terkumpul bisa terulang di fallback; dedupe
+                    // pemanggil menelan pengulangan itu.
+                    if (handle == null) {
+                        val children = if (videoOnly) {
+                            dir.listFiles(java.io.FilenameFilter { _, name ->
+                                isGalleryVideo(name)
+                            }).orEmpty()
+                        } else {
+                            dir.listFiles().orEmpty()
+                        }
+                        for (child in children) {
+                            if (scanVisitBudgetExhausted(++visitedNodes)) break
+                            if (!action(child)) break
+                        }
                     }
                 } finally {
-                    handle?.let {
-                        runCatching { android.system.Os.closedir(it) }
+                    val h = handle
+                    val oc = osClass
+                    if (h != null && oc != null) {
+                        runCatching {
+                            oc.getMethod(
+                                "closedir",
+                                Class.forName("android.system.DIR")
+                            ).invoke(null, h)
+                        }
                     }
                 }
             }
