@@ -923,10 +923,24 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // getOrPut Kotlin tidak atomik di ConcurrentHashMap sehingga brute-force
     // paralel bisa membuat dua instans dan merusak hitungan throttle; kunci
     // eksplisit di bawah lock (aman minSdk 23, tanpa API 24+).
-    private fun loginAttempt(ip: String): LoginAttempt {
+    /** Entri throttle [ip], dibuat bila belum ada; null bila peta
+     *  sudah di plafon keras dan alamat ini belum tercatat
+     *  (issue #2804) — pemanggil menolak percobaan itu tanpa
+     *  membuat entri baru. Cek plafon + buat di bawah kunci yang
+     *  sama agar banjir paralel tak sama-sama lolos plafon. */
+    private fun loginAttempt(ip: String): LoginAttempt? {
         val key = ip.ifEmpty { "unknown" }
         loginAttempts[key]?.let { return it }
         synchronized(loginAttempts) {
+            loginAttempts[key]?.let { return it }
+            if (!ServerSecurity.canCreateLoginAttempt(
+                    existing = false,
+                    size = loginAttempts.size,
+                    hardCap = MAX_LOGIN_ATTEMPT_ENTRIES_HARD
+                )
+            ) {
+                return null
+            }
             return loginAttempts.getOrPut(key) { LoginAttempt() }
         }
     }
@@ -1016,7 +1030,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             return loginPage("Session expired, try again.", loginNonceFor(ip))
         }
         val pin = params["pin"].orEmpty()
-        val attempt = loginAttempt(ip)
+        val attempt = loginAttempt(ip) ?: run {
+            // Plafon keras peta throttle (issue #2804): alamat baru
+            // ditolak sampai decay membebaskan ruang, bukan membuat
+            // entri ke-2049 yang terlindung eviksi. Body sudah
+            // dibaca, jadi penolakan ini tak men-desync koneksi.
+            appendLog("LOGIN REJECTED: throttle table full (from $ip)")
+            return loginPage(
+                "Too many attempts. Try again in a few minutes.", loginNonceFor(ip)
+            )
+        }
         // Reservasi slot verifikasi atomik (issue #2677): cek kunci
         // di awal fungsi tak cukup karena batch paralel dari satu IP
         // semuanya melewatinya sebelum kegagalan kelima tercatat.
@@ -7309,6 +7332,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
          *  dipakai periodicCleanup untuk peta yang sama. */
         private const val LOGIN_ATTEMPT_DECAY_MS = 15 * 60 * 1000L
         private const val MAX_LOGIN_ATTEMPT_ENTRIES = 512
+        /** Plafon keras entri throttle login (issue #2804): empat
+         *  kali plafon lunak eviksi — entri terlindung (ber-gagal/
+         *  terkunci) boleh melewati plafon lunak sampai decay,
+         *  tetapi jumlah total tak pernah melewati angka ini. */
+        private const val MAX_LOGIN_ATTEMPT_ENTRIES_HARD = 2048
         private const val MAX_SHARE_TOKENS = 256
         private const val ZIP_DL_TTL_MS = 120_000L
         /** Umur nonce CSRF halaman login (issue #1219). */

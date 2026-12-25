@@ -2485,6 +2485,17 @@ object ServerSecurity {
     ): Boolean =
         lockedUntil < now && failures == 0 && inFlight == 0 && lockCount == 0
 
+    /** Entri throttle login BARU boleh dibuat (issue #2804):
+     *  entri terlindung dari eviksi plafon lunak hanya gugur lewat
+     *  decay, jadi tanpa plafon keras peta tumbuh tanpa batas
+     *  selama jendela decay oleh banjir alamat sumber yang masing-
+     *  masing mencatat satu kegagalan. Di plafon keras, alamat
+     *  yang belum tercatat ditolak (fail-closed) sampai decay
+     *  membebaskan ruang; alamat yang sudah tercatat tak pernah
+     *  ditolak predikat ini. Murni agar bisa diuji. */
+    fun canCreateLoginAttempt(existing: Boolean, size: Int, hardCap: Int): Boolean =
+        existing || size < hardCap
+
     /** Escape argumen LIKE SQLite (`\`, `%`, `_`): path dari request
      *  tidak boleh menjadi wildcard yang menjaring folder lain. Dipakai
      *  bersama klausa `ESCAPE '\\'`. */

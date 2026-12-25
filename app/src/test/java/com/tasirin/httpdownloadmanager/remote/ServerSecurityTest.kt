@@ -3353,6 +3353,26 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun canCreateLoginAttempt_plafonKerasMenolakAlamatBaruSaja() {
+        // Issue #2804: ekspektasi dibuktikan port-maraton6-remote.py.
+        assertTrue(ServerSecurity.canCreateLoginAttempt(false, 0, 2048))
+        assertTrue(ServerSecurity.canCreateLoginAttempt(false, 2047, 2048))
+        assertFalse(ServerSecurity.canCreateLoginAttempt(false, 2048, 2048))
+        assertFalse(ServerSecurity.canCreateLoginAttempt(false, 5000, 2048))
+        // Alamat yang sudah tercatat tak pernah ditolak plafon.
+        assertTrue(ServerSecurity.canCreateLoginAttempt(true, 2048, 2048))
+        assertTrue(ServerSecurity.canCreateLoginAttempt(true, 99999, 2048))
+        // Wiring: pembuatan entri menilai plafon keras di bawah
+        // kunci peta dan login menolak alamat baru saat penuh.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(src.contains("ServerSecurity.canCreateLoginAttempt("))
+        assertTrue(src.contains("MAX_LOGIN_ATTEMPT_ENTRIES_HARD = 2048"))
+        assertTrue(src.contains("throttle table full"))
+    }
+
+    @Test
     fun login_jamDisegarkanSesudahBacaBody() {
         // Issue #2743: vonis nonce/reservasi/kunci memakai jam
         // sesudah readForm, bukan jam mulai request.
