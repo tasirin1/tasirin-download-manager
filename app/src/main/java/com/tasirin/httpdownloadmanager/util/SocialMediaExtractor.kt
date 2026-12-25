@@ -4408,16 +4408,15 @@ object SocialMediaExtractor {
                                     }, currentScheme
                                 )
                             ) return@forEach
-                            // Hapus semua Path untuk nama+domain
-                            // ini (issue #2772): Set-Cookie
-                            // penghapus tanpa Path / ber-Path
-                            // berbeda dulu tak menghapus entri
-                            // lama ber-Path lain.
+                            // Hapus hanya Path penghapus ini
+                            // (issue #2842): cookie nama sama
+                            // di Path lain adalah cookie berbeda.
                             for (dead in extractJarDeleteKeys(
                                 cookieJar.keys + secureJarKeys +
                                     hostOnlyJarKeys + jarPaths.keys +
                                     jarOrigins.keys,
-                                key.first, key.second
+                                key.first, key.second,
+                                parsed.path, currentPath
                             )) {
                                 cookieJar.remove(dead)
                                 secureJarKeys.remove(dead)
@@ -5325,18 +5324,41 @@ object SocialMediaExtractor {
     ): Triple<String, String, String> =
         Triple(name, effectiveDomain, path ?: "/")
 
+    /** Default-path RFC 6265 §5.1.4 dari path permintaan
+     *  (issue #2842, murni). */
+    internal fun cookieDefaultPath(requestPath: String): String {
+        if (!requestPath.startsWith("/") ||
+            requestPath.count { it == '/' } <= 1
+        ) return "/"
+        return requestPath.substringBeforeLast('/')
+    }
+
     /** Kunci jar yang wajib ikut terhapus oleh Set-Cookie
-     *  penghapus (issue #2772): semua Path untuk nama+domain
-     *  yang sama, selaras pemeriksaan secure-delete any-path.
-     *  Murni; ekspektasi dibuktikan port Python 1:1
-     *  (audit-dm-20261225-5/port-2772.py). */
+     *  penghapus (issue #2842): identitas cookie adalah
+     *  nama+domain+Path, jadi penghapus ber-Path eksplisit
+     *  hanya membuang Path itu — cookie sah nama sama di
+     *  Path lain tetap hidup. Penghapus tanpa Path membuang
+     *  entri "/" (bentuk simpan tanpa Path di jar ini) dan
+     *  entri default-path permintaannya, bukan semua Path
+     *  seperti perbaikan #2772 yang terlalu lebar.
+     *  Murni; ekspektasi dibuktikan port Python 1:1. */
     internal fun extractJarDeleteKeys(
         keys: Collection<Triple<String, String, String>>,
         name: String,
-        effectiveDomain: String
-    ): List<Triple<String, String, String>> =
-        keys.filter { it.first == name && it.second == effectiveDomain }
-            .distinct()
+        effectiveDomain: String,
+        path: String?,
+        requestPath: String
+    ): List<Triple<String, String, String>> {
+        val allowedPaths = if (path != null) {
+            setOf(path)
+        } else {
+            setOf("/", cookieDefaultPath(requestPath))
+        }
+        return keys.filter {
+            it.first == name && it.second == effectiveDomain &&
+                it.third in allowedPaths
+        }.distinct()
+    }
 
     /** Visibilitas cookie untuk HASIL ekstraksi (issue #2711):
      *  path halaman final tak menyaring — cookie ber-Path
@@ -5556,16 +5578,15 @@ object SocialMediaExtractor {
                                     }, currentScheme
                                 )
                             ) return@forEach
-                            // Hapus semua Path untuk nama+domain
-                            // ini (issue #2772): Set-Cookie
-                            // penghapus tanpa Path / ber-Path
-                            // berbeda dulu tak menghapus entri
-                            // lama ber-Path lain.
+                            // Hapus hanya Path penghapus ini
+                            // (issue #2842): cookie nama sama
+                            // di Path lain adalah cookie berbeda.
                             for (dead in extractJarDeleteKeys(
                                 cookieJar.keys + secureJarKeys +
                                     hostOnlyJarKeys + jarPaths.keys +
                                     jarOrigins.keys,
-                                key.first, key.second
+                                key.first, key.second,
+                                parsed.path, currentPath
                             )) {
                                 cookieJar.remove(dead)
                                 secureJarKeys.remove(dead)

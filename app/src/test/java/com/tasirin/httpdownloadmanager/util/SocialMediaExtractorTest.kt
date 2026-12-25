@@ -3917,14 +3917,33 @@ class SocialMediaExtractorTest {
             true, "a.example", "a.example"))
         assertFalse(SocialMediaExtractor.isExtractJarEntryVisibleForResult(
             true, "a.example", "cdn.a.example"))
-        // Issue #2772: penghapusan tanpa Path membuang semua
-        // Path nama+domain sama, bukan nama/domain lain.
+        // Issue #2842: penghapusan ber-Path eksplisit hanya
+        // membuang Path itu; tanpa Path membuang entri akar
+        // dan default-path permintaan, bukan semua Path.
         val other = SocialMediaExtractor.extractJarKey("other", "a.example", "/")
         val foreign = SocialMediaExtractor.extractJarKey("session", "b.example", "/")
+        val watch = SocialMediaExtractor.extractJarKey(
+            "session", "a.example", "/watch"
+        )
         assertEquals(
-            listOf(dl, root),
+            listOf(watch),
             SocialMediaExtractor.extractJarDeleteKeys(
-                listOf(dl, root, other, foreign), "session", "a.example"
+                listOf(dl, root, watch, other, foreign),
+                "session", "a.example", "/watch", "/watch/page"
+            )
+        )
+        assertEquals(
+            listOf(root, watch),
+            SocialMediaExtractor.extractJarDeleteKeys(
+                listOf(dl, root, watch, other, foreign),
+                "session", "a.example", null, "/watch/page"
+            )
+        )
+        assertEquals(
+            listOf(root),
+            SocialMediaExtractor.extractJarDeleteKeys(
+                listOf(dl, root, watch), "session", "a.example",
+                null, "/"
             )
         )
     }
