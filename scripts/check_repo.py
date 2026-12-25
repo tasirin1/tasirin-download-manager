@@ -1728,14 +1728,65 @@ def _uji_gerbang_workflow() -> list:
         (akar_uji / "tools" / "lain.sh").write_text("true\n")
         harap("daftar shell generik", _daftar_skrip_shell(akar_uji),
               ["scripts/baru.sh", "tools/lain.sh"])
-    harap("run composite panjang", bool(_masalah_run_panjang(
-        "action.yml", _langkah_composite(
-            {"runs": {"using": "composite",
-                      "steps": [{"run": "x" * 20001}]}}))), True)
-    harap("run composite pendek", bool(_masalah_run_panjang(
-        "action.yml", _langkah_composite(
-            {"runs": {"using": "composite",
-                      "steps": [{"run": "true"}]}}))), False)
+    harap("run composite panjang", bool(_masalah_nilai_panjang(
+        "action.yml",
+        {"runs": {"using": "composite",
+                  "steps": [{"run": "x" * 20001}]}})), True)
+    harap("run composite pendek", bool(_masalah_nilai_panjang(
+        "action.yml",
+        {"runs": {"using": "composite",
+                  "steps": [{"run": "true"}]}})), False)
+    # Nilai non-run + rujukan lokal (issue #2792): batas ekspresi
+    # berlaku untuk field mana pun dan local action di path mana
+    # pun yang dirujuk uses:.
+    _panjang = "x" * 20001
+    for nama_field, data_field in (
+            ("if", {"jobs": {"j": {"if": _panjang}}}),
+            ("env", {"env": {"A": _panjang}}),
+            ("with", {"jobs": {"j": {"steps": [
+                {"uses": "a/b@v1", "with": {"x": _panjang}}]}}}),
+            ("name", {"name": _panjang}),
+            ("concurrency", {"concurrency": {"group": _panjang}}),
+            ("outputs", {"jobs": {"j": {
+                "outputs": {"x": _panjang}}}}),
+            ("matriks", {"jobs": {"j": {"strategy": {
+                "matrix": {"x": [_panjang]}}}}}),
+            ("kunci", {_panjang: "x"}),
+            ("emoji utf16", {"name": "\U0001F600" * 11000})):
+        harap(f"nilai panjang {nama_field}",
+              bool(_masalah_nilai_panjang("w.yml", data_field)),
+              True)
+    harap("nilai tepat ambang", bool(_masalah_nilai_panjang(
+        "w.yml", {"name": "x" * 20000})), False)
+    with _tempfile.TemporaryDirectory() as _tmp:
+        akar_uji = _Path(_tmp)
+        (akar_uji / "tools" / "aksi").mkdir(parents=True)
+        (akar_uji / "tools" / "aksi" / "action.yaml").write_text(
+            "runs:\n  using: composite\n  steps: []\n")
+        (akar_uji / ".github" / "actions" / "foo" / "bar").mkdir(
+            parents=True)
+        (akar_uji / ".github" / "actions" / "foo" / "bar"
+         / "action.yml").write_text(
+            "runs:\n  using: composite\n  steps: []\n")
+        harap("rujukan lokal tools",
+              _aksi_lokal_dirujuk({"jobs": {"j": {"steps": [
+                  {"uses": "./tools/aksi"}]}}}),
+              ["./tools/aksi"])
+        harap("berkas lokal tools",
+              str(_berkas_rujukan_lokal(
+                  akar_uji, ".github/workflows/w.yml",
+                  "./tools/aksi").relative_to(akar_uji)),
+              "tools/aksi/action.yaml")
+        harap("berkas lokal bersarang",
+              str(_berkas_rujukan_lokal(
+                  akar_uji, ".github/workflows/w.yml",
+                  "./.github/actions/foo/bar").relative_to(
+                      akar_uji)),
+              ".github/actions/foo/bar/action.yml")
+        harap("berkas lokal hilang",
+              _berkas_rujukan_lokal(
+                  akar_uji, ".github/workflows/w.yml",
+                  "./tools/tidak-ada"), None)
     harap("publish PR-target ditambah", bool(_masalah_gerbang_publish(
         {"if": "github.event_name != 'pull_request' && "
                "github.ref == 'refs/heads/main'"},
@@ -2435,20 +2486,91 @@ def _daftar_skrip_shell(akar) -> list:
         for p in akar.glob(pola))
 
 
-def _masalah_run_panjang(rel: str, langkah_list: list) -> list:
-    """Langkah run: melewati ambang 20.000 (batas GitHub 21.000)."""
+def _masalah_nilai_panjang(rel: str, data) -> list:
+    """Nilai string YAML melewati ambang 20.000 (batas ekspresi
+    GitHub 21.000, issue #2792).
+
+    Batas itu berlaku untuk nilai templat mana pun, bukan hanya
+    run: langkah: if:/env:/with:/name:/concurrency.group/
+    outputs:/matriks yang raksasa membuat workflow utuh ditolak
+    0 job sama persis. Seluruh pohon YAML dinilai rekursif,
+    termasuk kunci. Panjang dihitung dalam unit UTF-16 (cara
+    GitHub/.NET menghitung string) agar teks penuh emoji di
+    bawah 20.000 code point tak lolos melewati 21.000 unit."""
     masalah = []
-    for langkah in langkah_list:
-        if not isinstance(langkah, dict):
-            continue
-        run_teks = langkah.get("run")
-        if isinstance(run_teks, str) and len(run_teks) > 20000:
-            masalah.append(
-                f"{rel}: langkah run: {len(run_teks)} "
-                "karakter melewati ambang 20000 "
-                "(batas GitHub 21000) — pindahkan ke "
-                "berkas skrip")
+
+    def jalan(nilai, jalur):
+        if isinstance(nilai, str):
+            panjang = len(nilai.encode("utf-16-le")) // 2
+            if panjang > 20000:
+                masalah.append(
+                    f"{rel}: nilai {jalur or '(akar)'} {panjang} "
+                    "karakter melewati ambang 20000 "
+                    "(batas GitHub 21000) — pindahkan ke "
+                    "berkas skrip")
+        elif isinstance(nilai, dict):
+            for kunci, isi in nilai.items():
+                jalan(kunci, jalur + "/(kunci)")
+                jalan(isi, jalur + "/" + str(kunci))
+        elif isinstance(nilai, list):
+            for i, isi in enumerate(nilai):
+                jalan(isi, f"{jalur}[{i}]")
+
+    jalan(data, "")
     return masalah
+
+
+def _aksi_lokal_dirujuk(data) -> list:
+    """Path uses: lokal (./...) dari langkah workflow/composite.
+
+    Local action boleh tinggal di direktori mana pun repo
+    (issue #2792), jadi penemuannya mengikuti rujukan uses:,
+    bukan glob .github/actions/*/action.yml satu tingkat yang
+    melewatkan composite bersarang dan action di tools/."""
+    rujukan = []
+    langkah = _langkah_workflow(data) if isinstance(data, dict) \
+        else []
+    langkah += _langkah_composite(data)
+    for satu in langkah:
+        uses = satu.get("uses")
+        if isinstance(uses, str) and uses.startswith("./"):
+            rujukan.append(uses)
+    # Job reusable workflow lokal (jobs.<id>.uses: ./...) bukan
+    # action, tetapi berkasnya workflow yang sama-sama dinilai
+    # panjang nilainya.
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    if isinstance(jobs, dict):
+        for job in jobs.values():
+            if isinstance(job, dict):
+                uses = job.get("uses")
+                if isinstance(uses, str) and uses.startswith("./"):
+                    rujukan.append(uses)
+    return rujukan
+
+
+def _berkas_rujukan_lokal(akar, rel_dari: str, uses: str):
+    """Berkas action/workflow lokal yang dirujuk uses:, atau None.
+
+    uses: ./dir berarti dir/action.yml|yaml; uses: ./berkas.yml
+    adalah reusable workflow. Path dinilai dari akar repo, lalu
+    relatif berkas perujuk sebagai cadangan."""
+    bersih = uses[2:].split("@", 1)[0].rstrip("/")
+    kandidat = []
+    for basis in (akar, akar / Path(rel_dari).parent):
+        tujuan = basis / bersih
+        if bersih.endswith((".yml", ".yaml")):
+            kandidat.append(tujuan)
+        else:
+            kandidat += [tujuan / "action.yml",
+                         tujuan / "action.yaml"]
+    for berkas in kandidat:
+        try:
+            berkas.resolve().relative_to(akar.resolve())
+        except (OSError, ValueError):
+            continue
+        if berkas.is_file():
+            return berkas
+    return None
 
 
 def _langkah_composite(data: dict) -> list:
@@ -2535,40 +2657,39 @@ def tool_syntax() -> Result:
     # admin_consistency (ketiadaannya sudah problem di sana).
     try:
         import yaml as _yaml
-        yaml_files = sorted((ROOT / ".github/workflows").glob("*.yml"))
-        yaml_files += sorted((ROOT / ".github/workflows").glob("*.yaml"))
-        for extra in (".github/dependabot.yml", ".github/labeler.yml"):
-            if (ROOT / extra).exists():
-                yaml_files.append(ROOT / extra)
-        # Composite action (issue #2726): action.yml tak di-parse
-        # dan run:-nya tak dinilai panjang, jadi kerusakan baru
-        # ketahuan di CI.
-        yaml_files += sorted(
-            (ROOT / ".github/actions").glob("*/action.yml"))
-        yaml_files += sorted(
-            (ROOT / ".github/actions").glob("*/action.yaml"))
+        # Seluruh YAML .github rekursif (issue #2792): workflow,
+        # composite bersarang/di akar actions, dependabot, labeler,
+        # config CodeQL, template issue. Local action di luar
+        # .github menyusul lewat rujukan uses: di bawah.
+        yaml_files = sorted(
+            list((ROOT / ".github").rglob("*.yml"))
+            + list((ROOT / ".github").rglob("*.yaml")))
         if not yaml_files:
             problems.append("tak ada berkas YAML .github ditemukan untuk divalidasi")
-        for yf in yaml_files:
-            rel = str(yf.relative_to(ROOT))
+        antre = list(yaml_files)
+        sudah = set()
+        while antre:
+            yf = antre.pop(0)
+            kunci_berkas = str(yf.resolve())
+            if kunci_berkas in sudah:
+                continue
+            sudah.add(kunci_berkas)
+            try:
+                rel = str(yf.relative_to(ROOT))
+            except ValueError:
+                rel = str(yf)
             try:
                 data_yaml = _yaml.safe_load(yf.read_text(encoding="utf-8"))
                 # Isi wajib (issue #2329): berkas kosong 0 byte
                 # ter-parse sebagai None dan dulu lolos.
                 if not isinstance(data_yaml, dict) or not data_yaml:
                     problems.append(f"{rel}: YAML kosong/bukan mapping")
-                elif yf.parent.name == "workflows" and not (
+                    continue
+                if yf.parent.name == "workflows" and not (
                         isinstance(data_yaml.get("jobs"), dict)
                         and data_yaml["jobs"]):
                     problems.append(f"{rel}: workflow tanpa jobs")
-                elif yf.parent.name == "workflows":
-                    # Panjang run: (issue #2340): GitHub menolak
-                    # workflow utuh (0 job) bila nilai run: melewati
-                    # batas ekspresi 21.000 karakter; gagal di
-                    # 20.000 agar ada margin sebelum mepet.
-                    problems += _masalah_run_panjang(
-                        rel, _langkah_workflow(data_yaml))
-                elif yf.name in ("action.yml", "action.yaml"):
+                if yf.name in ("action.yml", "action.yaml"):
                     runs = data_yaml.get("runs")
                     if not isinstance(runs, dict) or not runs.get(
                             "using"):
@@ -2578,8 +2699,20 @@ def tool_syntax() -> Result:
                             _langkah_composite(data_yaml):
                         problems.append(
                             f"{rel}: composite action tanpa runs.steps")
-                    problems += _masalah_run_panjang(
-                        rel, _langkah_composite(data_yaml))
+                # Panjang nilai (issue #2340, digeneralisasi
+                # #2792): GitHub menolak workflow utuh (0 job)
+                # bila nilai templat mana pun melewati batas
+                # ekspresi 21.000 karakter; gagal di 20.000 agar
+                # ada margin sebelum mepet.
+                problems += _masalah_nilai_panjang(rel, data_yaml)
+                for uses in _aksi_lokal_dirujuk(data_yaml):
+                    berkas = _berkas_rujukan_lokal(ROOT, rel, uses)
+                    if berkas is None:
+                        problems.append(
+                            f"{rel}: rujukan lokal {uses} tak "
+                            "ditemukan berkas action/workflow-nya")
+                    elif str(berkas.resolve()) not in sudah:
+                        antre.append(berkas)
             except Exception as exc:
                 problems.append(f"{rel}: YAML tak terbaca/ter-parse: {exc}")
     except ImportError:
