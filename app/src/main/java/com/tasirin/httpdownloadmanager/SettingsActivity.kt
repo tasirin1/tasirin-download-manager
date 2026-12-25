@@ -2681,7 +2681,16 @@ class SettingsActivity : AppCompatActivity() {
         ) return false
         val grantDocIds = runCatching {
             contentResolver.persistedUriPermissions
-                .filter { it.isWritePermission }
+                .filter {
+                    it.isWritePermission &&
+                        // Hanya hibah ExternalStorageProvider yang
+                        // dihitung jalur tulis FileSaver (issue
+                        // #2517): hibah provider dokumen lain dengan
+                        // docId berbentuk sama dulu meredam toast
+                        // peringatan padahal tulis tetap gagal.
+                        it.uri.authority ==
+                        "com.android.externalstorage.documents"
+                }
                 .mapNotNull {
                     runCatching { DocumentsContract.getTreeDocumentId(it.uri) }.getOrNull()
                 }

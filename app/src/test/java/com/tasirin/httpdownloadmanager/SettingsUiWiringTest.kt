@@ -67,6 +67,24 @@ class SettingsUiWiringTest {
     }
 
     @Test
+    fun `pemeriksaan hibah Extra hanya menghitung hibah ESP`() {
+        // Issue #2517: jalur tulis FileSaver mengabaikan hibah
+        // provider non-ESP; pemeriksaan peringatan di Settings
+        // wajib menyaring authority yang sama agar toast tak
+        // teredam hibah yang tak bisa dipakai menulis.
+        val src = settingsSource()
+        val fn = src.indexOf("private fun extraFolderNeedsSafGrant()")
+        assertTrue(fn >= 0)
+        val body = src.substring(fn, src.indexOf("private fun showVolumeChooser()", fn))
+        assertTrue(body.contains("it.isWritePermission"))
+        assertTrue(
+            body.contains(
+                "it.uri.authority ==\n                        \"com.android.externalstorage.documents\""
+            )
+        )
+    }
+
+    @Test
     fun `ikon ujung toggle ber-bounds dan padding dalam dp`() {
         // Issue #2488: kontrak setCompoundDrawables* mewajibkan
         // bounds dipasang pemanggil; padding piksel mentah menyusut
