@@ -9385,11 +9385,17 @@ data class UrlProbe(
     val etag: String? = null
 )
 
-private const val MAX_THROTTLE_SLEEP_MS = 2_000L
+// Irisan tidur throttle (issue #2499): utang byte ditagih PENUH,
+// tetapi tidur dijalankan per irisan ini lalu divonis ulang, agar
+// perubahan limit di tengah tidur tetap responsif tanpa cap yang
+// membiarkan laju menetap di atas limit minimum.
+private const val THROTTLE_SLEEP_SLICE_MS = 2_000L
 
 /** Tidur throttle per-item dalam milidetik (issue #2451): byte yang
  *  sudah melewati jatah [limitKbps] selama [elapsedMs] sejak
- *  [startBytes] ditagih sebagai waktu tunggu, dicap [maxSleepMs].
+ *  [startBytes] ditagih sebagai waktu tunggu PENUH tanpa cap
+ *  (issue #2499: cap 2 detik membuat lantai laju segmen paralel
+ *  melampaui limit minimum secara menetap).
  *  Limit nonpositif = tanpa batas = 0 — vonis ini wajib ada di sini
  *  karena limit bisa dimatikan pengguna di tengah attempt sesudah cek
  *  awal sleepIfNeeded lolos, dan aritmetika lamanya membagi dengan
@@ -9398,14 +9404,13 @@ internal fun throttleDelayMs(
     total: Long,
     startBytes: Long,
     elapsedMs: Long,
-    limitKbps: Int,
-    maxSleepMs: Long
+    limitKbps: Int
 ): Long {
     if (limitKbps <= 0) return 0L
     val limit = limitKbps * 1024L
     val expected = startBytes + (elapsedMs * limit) / 1000L
     return if (total > expected) {
-        (((total - expected) * 1000L) / limit).coerceAtMost(maxSleepMs)
+        ((total - expected) * 1000L) / limit
     } else {
         0L
     }
@@ -9449,6 +9454,13 @@ private class SpeedThrottle(
     }
 
     suspend fun sleepIfNeeded(totalDownloaded: () -> Long) {
+        // Utang ditagih penuh tetapi tidur per irisan + vonis ulang
+        // (issue #2499): cap sekali-tidur lama membiarkan segmen
+        // paralel membaca chunk berikutnya sesudah 2 detik berapa
+        // pun utangnya, jadi laju menetap di atas limit minimum.
+        // Irisan menjaga perubahan limit tetap responsif; delay
+        // tetap bisa dibatalkan pause/cancel.
+        while (true) {
         if (limitKbps <= 0) return
         // Total dihitung SEBELUM lock: pemindaian daftar item di dalam lock
         // menahan segmen lain dan memperlebar window kontensi tiap chunk.
@@ -9469,7 +9481,9 @@ private class SpeedThrottle(
             }
             val g = shared
             if (g != null) {
-                if (delta <= 0) 0L else g.waitFor(delta)
+                // Delta 0 pada irisan berikutnya tetap menanyakan
+                // sisa utang global (issue #2499), bukan lolos.
+                g.waitFor(delta)
             } else {
                 // Limit dibaca ulang di dalam kunci (issue #2451): cek
                 // limitKbps <= 0 di luar kunci bisa basi bila pengguna
@@ -9478,11 +9492,13 @@ private class SpeedThrottle(
                 // membagi dengan nol di loop unduhan.
                 throttleDelayMs(
                     total, startBytes, monotonicNow() - startTime,
-                    limitKbps, MAX_THROTTLE_SLEEP_MS
+                    limitKbps
                 )
             }
         }
-        if (delayMs > 0) delay(delayMs)
+        if (delayMs <= 0) return
+        delay(minOf(delayMs, THROTTLE_SLEEP_SLICE_MS))
+        }
     }
 }
 
@@ -9613,15 +9629,22 @@ private class GlobalRateLimiter(@Volatile private var limitKbps: Int) {
     fun waitFor(bytes: Long): Long {
         synchronized(lock) {
             val now = monotonicNow()
-            if (now - windowStart > GLOBAL_WINDOW_MS) {
+            val limit = limitKbps * 1024L
+            // Window kedaluwarsa hanya di-reset bila utangnya sudah
+            // lunas (issue #2499): reset membabi buta memaafkan sisa
+            // utang >10 detik dan membuka burst baru di atas limit.
+            if (now - windowStart > GLOBAL_WINDOW_MS &&
+                (windowBytes * 1000L) / limit <= now - windowStart
+            ) {
                 windowStart = now
                 windowBytes = 0
             }
             windowBytes += bytes
-            val limit = limitKbps * 1024L
             val elapsed = now - windowStart
             val targetMs = (windowBytes * 1000L) / limit
-            return if (targetMs > elapsed) (targetMs - elapsed).coerceAtMost(MAX_THROTTLE_SLEEP_MS) else 0L
+            // Utang penuh tanpa cap (issue #2499); pemanggil tidur
+            // per irisan lalu menanyakan sisa lewat waitFor(0).
+            return if (targetMs > elapsed) targetMs - elapsed else 0L
         }
     }
 

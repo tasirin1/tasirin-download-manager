@@ -24,15 +24,21 @@ class SpeedLimitRefreshTest {
 
     @Test
     fun `limit dimatikan di tengah jalan - tanpa tidur, bukan bagi nol (issue 2451)`() {
-        assertEquals(0L, throttleDelayMs(10_000_000, 0, 1000, limitKbps = 0, maxSleepMs = 2000))
-        assertEquals(0L, throttleDelayMs(10_000_000, 0, 1000, limitKbps = -1, maxSleepMs = 2000))
+        assertEquals(0L, throttleDelayMs(10_000_000, 0, 1000, limitKbps = 0))
+        assertEquals(0L, throttleDelayMs(10_000_000, 0, 1000, limitKbps = -1))
     }
 
     @Test
-    fun `tidur throttle - kelebihan byte ditagih, di bawah jatah nol, tercap (issue 2451)`() {
+    fun `tidur throttle - kelebihan byte ditagih penuh tanpa cap (issue 2499)`() {
         // 100 KiB/dtk, 1 dtk berlalu, sudah 200 KiB: tunggu 1000 ms.
-        assertEquals(1000L, throttleDelayMs(200L * 1024, 0, 1000, limitKbps = 100, maxSleepMs = 2000))
-        assertEquals(0L, throttleDelayMs(50L * 1024, 0, 1000, limitKbps = 100, maxSleepMs = 2000))
-        assertEquals(2000L, throttleDelayMs(10_000_000, 0, 0, limitKbps = 1, maxSleepMs = 2000))
+        assertEquals(1000L, throttleDelayMs(200L * 1024, 0, 1000, limitKbps = 100))
+        assertEquals(0L, throttleDelayMs(50L * 1024, 0, 1000, limitKbps = 100))
+        // Utang besar tak lagi dicap 2 detik.
+        assertEquals(9_765_625L, throttleDelayMs(10_000_000, 0, 0, limitKbps = 1))
+        // Burst 8 segmen x 64 KiB pada limit minimum 128: utang 4
+        // detik; sesudah irisan tidur 2 detik sisanya 2 detik, lalu lunas.
+        assertEquals(4000L, throttleDelayMs(512L * 1024, 0, 0, limitKbps = 128))
+        assertEquals(2000L, throttleDelayMs(512L * 1024, 0, 2000, limitKbps = 128))
+        assertEquals(0L, throttleDelayMs(512L * 1024, 0, 4000, limitKbps = 128))
     }
 }
