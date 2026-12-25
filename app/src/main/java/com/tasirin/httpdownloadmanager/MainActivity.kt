@@ -1748,8 +1748,9 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    /** Cek versi terbaru dari GitHub (cek-saja: aplikasi tidak mengunduh
-     *  APK sendiri agar tidak dicurigai Play Protect sebagai dropper). */
+    /** Cek versi terbaru dari GitHub; ada yang lebih baru =
+     *  langsung unduh + tawarkan pasang (keputusan owner
+     *  2026-12-25 gaya SmartTube, lihat UpdateFlow). */
     private fun checkUpdateFromAbout() {
         // Tanpa penjaga, ketukan berulang selama cek jaringan berjalan
         // (timeout 15 dtk) melahirkan cek paralel dan dialog hasil
@@ -1787,27 +1788,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                     return@launch
                 }
                 is Updater.CheckOutcome.Available -> {
-                    val info = outcome.info
-                    // Halaman rilis kosong (URL dari API tak lolos
-                    // validasi resmi, issue #1685) = tak ada tombol
-                    // buka: jangan tawarkan membuka tautan yang tak ada
-                    // / tak tepercaya.
-                    val dialog = AlertDialog.Builder(this@MainActivity)
-                        .setTitle(R.string.update_check)
-                        .setMessage(
-                            getString(
-                                R.string.update_available, info.versionName, info.versionCode
-                            ) + "\n\n" + getString(R.string.update_browser_note)
+                    // Langsung unduh versi terbaru (keputusan owner
+                    // 2026-12-25): progres + batal + verifikasi +
+                    // tawaran pasang ditangani UpdateFlow bersama.
+                    com.tasirin.httpdownloadmanager.util.UpdateFlow
+                        .downloadAndOfferInstall(
+                            this@MainActivity, outcome.info
                         )
-                        .setNegativeButton(R.string.update_later, null)
-                    if (info.pageUrl.isNotBlank()) {
-                        dialog.setPositiveButton(R.string.update_open_release) { _, _ ->
-                            runCatching {
-                                startActivity(Intent(Intent.ACTION_VIEW, info.pageUrl.toUri()))
-                            }
-                        }
-                    }
-                    dialog.show()
                 }
             }
             } finally {

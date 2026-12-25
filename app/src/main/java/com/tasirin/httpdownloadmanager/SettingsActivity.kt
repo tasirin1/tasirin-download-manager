@@ -3762,32 +3762,19 @@ class SettingsActivity : AppCompatActivity() {
                         )
                         // Penjaga seumur activity (pola refreshLanIpsAsync, #300):
                         // cek update menunggu jaringan — pengguna bisa menekan Back
-                        // di tengah jalan, dan show() pada activity yang sedang
+                        // di tengah jalan, dan dialog pada activity yang sedang
                         // finishing melempar BadTokenException.
                         if (isFinishing || isDestroyed) return@launch
-                        // Aplikasi tidak pernah mengunduh APK sendiri (pola dropper yang
-                        // dicurigai Play Protect): pengguna mengambil versi baru lewat
-                        // browser dari halaman rilis resmi.
-                        // Halaman rilis kosong (URL dari API tak lolos
-                        // validasi resmi, issue #1685) = tak ada tombol
-                        // buka: jangan tawarkan membuka tautan yang tak ada
-                        // / tak tepercaya.
-                        val dialog = AlertDialog.Builder(this@SettingsActivity)
-                            .setTitle(R.string.update_title)
-                            .setMessage(
-                                getString(
-                                    R.string.update_available, info.versionName, info.versionCode
-                                ) + "\n\n" + getString(R.string.update_browser_note)
-                            )
-                            .setNegativeButton(R.string.update_later, null)
-                        if (info.pageUrl.isNotBlank()) {
-                            dialog.setPositiveButton(R.string.update_open_release) { _, _ ->
-                                runCatching {
-                                    startActivity(Intent(Intent.ACTION_VIEW, info.pageUrl.toUri()))
-                                }
+                        // Langsung unduh versi terbaru (keputusan
+                        // owner 2026-12-25 gaya SmartTube): progres
+                        // + batal + verifikasi + tawaran pasang di
+                        // UpdateFlow bersama.
+                        com.tasirin.httpdownloadmanager.util.UpdateFlow
+                            .downloadAndOfferInstall(
+                                this@SettingsActivity, info
+                            ) { status ->
+                                binding.updateStatus.text = status
                             }
-                        }
-                        dialog.showOnce()
                     }
                 }
             } finally {

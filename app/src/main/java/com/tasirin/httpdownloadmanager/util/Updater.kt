@@ -14,10 +14,12 @@ data class UpdateInfo(
     val pageUrl: String = ""
 )
 
-/** Cek rilis terbaru dari GitHub (cek-saja, tanpa mengunduh APK).
- *  Aplikasi tidak pernah memegang byte APK update sendiri (pola dropper yang
- *  dicurigai Play Protect): pengguna mengambil versi baru lewat browser dari
- *  halaman rilis resmi, lalu memasang manual. */
+/** Cek rilis terbaru dari GitHub. Ada versi lebih baru saat
+ *  pengguna menekan cek update = APK rilis resmi langsung
+ *  diunduh dan pemasangan ditawarkan (keputusan owner
+ *  2026-12-25 gaya SmartTube, membalik cek-saja lama);
+ *  unduhan + verifikasi di [UpdateDownload], alur UI di
+ *  [UpdateFlow]. */
 object Updater {
     // Format asset baru (pendek): tasirin-download-manager-v<X>.<a>.<b>.apk.
     // Kode versi dibaca dari tag rilis: nomor lari = a*1000+b (skema

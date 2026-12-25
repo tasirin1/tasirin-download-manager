@@ -1,0 +1,95 @@
+package com.tasirin.httpdownloadmanager.util
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Logika murni unduh update langsung (keputusan owner
+ *  2026-12-25); ekspektasi dibuktikan port Python 1:1
+ *  port_update_download.py (22 kasus OK). */
+class UpdateDownloadTest {
+
+    @Test
+    fun `redirect hanya host asset github https`() {
+        assertTrue(
+            UpdateDownload.isAllowedRedirectUrl(
+                "https://github.com/tasirin1/x/releases/download/v1/a.apk"
+            )
+        )
+        assertTrue(
+            UpdateDownload.isAllowedRedirectUrl(
+                "https://objects.githubusercontent.com/" +
+                    "github-production-release-asset/1/a?sig=x"
+            )
+        )
+        assertTrue(
+            UpdateDownload.isAllowedRedirectUrl(
+                "https://release-assets.githubusercontent.com/a"
+            )
+        )
+        assertFalse(
+            UpdateDownload.isAllowedRedirectUrl("https://evil.example/a.apk")
+        )
+        assertFalse(
+            UpdateDownload.isAllowedRedirectUrl(
+                "http://objects.githubusercontent.com/a"
+            )
+        )
+        assertFalse(
+            UpdateDownload.isAllowedRedirectUrl(
+                "https://x@objects.githubusercontent.com/a"
+            )
+        )
+        assertFalse(
+            UpdateDownload.isAllowedRedirectUrl(
+                "https://objects.githubusercontent.com:8443/a"
+            )
+        )
+        assertFalse(
+            UpdateDownload.isAllowedRedirectUrl(
+                "https://objects.githubusercontent.com\\@evil.example/a"
+            )
+        )
+    }
+
+    @Test
+    fun `ukuran unduhan wajib persis apkSize`() {
+        assertTrue(UpdateDownload.isDownloadSizeOk(100, 100))
+        assertFalse(UpdateDownload.isDownloadSizeOk(99, 100))
+        assertFalse(UpdateDownload.isDownloadSizeOk(101, 100))
+        assertTrue(UpdateDownload.isDownloadSizeOk(100, 0))
+        assertFalse(UpdateDownload.isDownloadSizeOk(0, 0))
+        assertFalse(
+            UpdateDownload.isDownloadSizeOk(
+                UpdateDownload.MAX_APK_BYTES + 1, 0
+            )
+        )
+    }
+
+    @Test
+    fun `sidik sertifikat wajib sama persis tak kosong`() {
+        assertTrue(
+            UpdateDownload.certDigestsMatch(setOf("aa"), setOf("aa"))
+        )
+        assertFalse(
+            UpdateDownload.certDigestsMatch(setOf("aa"), setOf("bb"))
+        )
+        assertFalse(
+            UpdateDownload.certDigestsMatch(emptySet(), setOf("aa"))
+        )
+        assertTrue(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa", "bb"), setOf("bb", "aa")
+            )
+        )
+    }
+
+    @Test
+    fun `persen progres terkurung nol sampai seratus`() {
+        assertEquals(25, UpdateDownload.percentOf(50, 200))
+        assertEquals(100, UpdateDownload.percentOf(300, 200))
+        assertEquals(0, UpdateDownload.percentOf(10, 0))
+        assertEquals(0, UpdateDownload.percentOf(0, 200))
+    }
+}

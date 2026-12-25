@@ -1,0 +1,281 @@
+package com.tasirin.httpdownloadmanager.util
+
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import com.tasirin.httpdownloadmanager.download.openPinnedConnection
+import java.io.File
+import java.net.URL
+import java.security.MessageDigest
+import javax.net.ssl.HttpsURLConnection
+
+/**
+ * Unduh APK update langsung (keputusan owner 2026-12-25, gaya
+ * SmartTube): menekan cek update dan ada versi lebih baru =
+ * APK rilis resmi langsung diunduh, lalu pemasangan ditawarkan
+ * lewat installer sistem. Ini membalik keputusan lama cek-saja
+ * anti pola dropper Play Protect atas perintah eksplisit owner.
+ *
+ * Jalur khusus (bukan antrean DownloadEngine): berkas update tak
+ * mengotori daftar unduhan pengguna dan tak menyentuh mesin
+ * segmen/resume. Keamanan berlapis: URL awal wajib rilis resmi
+ * repo ini (validasi [Updater.isOfficialReleaseDownloadUrl]
+ * yang sama), redirect hanya ke host asset GitHub, ukuran wajib
+ * persis apkSize, dan tanda tangan APK wajib sama dengan
+ * aplikasi terpasang sebelum install ditawarkan.
+ */
+object UpdateDownload {
+
+    /** Plafon keras ukuran APK update bila apkSize tak diketahui. */
+    internal const val MAX_APK_BYTES = 200L * 1024 * 1024
+
+    private const val MAX_REDIRECTS = 5
+    private const val UA = "TasirinDownloadManager"
+
+    /** Host tujuan redirect asset rilis GitHub yang sah. */
+    private val REDIRECT_HOSTS = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
+
+    sealed class Result {
+        data class Ok(val file: File) : Result()
+        object Cancelled : Result()
+        data class Failed(val reason: String) : Result()
+    }
+
+    /** True bila URL redirect unduhan update boleh diikuti: https,
+     *  tanpa userinfo/port asing, host persis asset GitHub.
+     *  Murni agar bisa di-unit-test. */
+    internal fun isAllowedRedirectUrl(url: String): Boolean {
+        if (url.any { it == '\\' || it <= ' ' }) return false
+        val parsed = runCatching { URL(url) }.getOrNull() ?: return false
+        if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+        if (parsed.userInfo != null) return false
+        if (parsed.port != -1 && parsed.port != 443) return false
+        return parsed.host.lowercase(java.util.Locale.ROOT) in REDIRECT_HOSTS
+    }
+
+    /** Vonis ukuran hasil unduhan: tak kosong, di bawah plafon,
+     *  dan persis apkSize bila ukuran resmi diketahui. Murni. */
+    internal fun isDownloadSizeOk(downloaded: Long, expected: Long): Boolean {
+        if (downloaded <= 0L || downloaded > MAX_APK_BYTES) return false
+        return expected <= 0L || downloaded == expected
+    }
+
+    /** Himpunan sidik sertifikat penandatangan wajib sama persis
+     *  dan tak kosong. Murni agar bisa di-unit-test. */
+    internal fun certDigestsMatch(archive: Set<String>, installed: Set<String>): Boolean =
+        archive.isNotEmpty() && installed.isNotEmpty() && archive == installed
+
+    /** Persen progres 0..100, total tak diketahui = 0. Murni. */
+    internal fun percentOf(done: Long, total: Long): Int {
+        if (total <= 0L) return 0
+        return (done * 100 / total).coerceIn(0L, 100L).toInt()
+    }
+
+    /**
+     * Unduh APK [info] ke cacheDir/updates (sudah tercakup
+     * file_paths.xml cache-path "updates"), verifikasi ukuran +
+     * paket + versi + tanda tangan. [onProgress] dipanggil dari
+     * thread pemanggil (wajib latar); [isCancelled] dinilai tiap
+     * potongan. Berkas parsial/gagal selalu dibersihkan.
+     */
+    fun download(
+        context: Context,
+        info: UpdateInfo,
+        isCancelled: () -> Boolean,
+        onProgress: (done: Long, total: Long) -> Unit
+    ): Result {
+        if (!Updater.isOfficialReleaseDownloadUrl(info.apkUrl)) {
+            return Result.Failed("update URL is not an official release")
+        }
+        val dir = File(context.cacheDir, "updates")
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            return Result.Failed("cannot create update folder")
+        }
+        // Sisa update lama dibersihkan: hanya satu APK update
+        // yang boleh tinggal di cache.
+        dir.listFiles()?.forEach { runCatching { it.delete() } }
+        val partial = File(dir, "update-${info.versionCode}.apk.part")
+        val target = File(dir, "update-${info.versionCode}.apk")
+        val total = if (info.apkSize > 0L) info.apkSize else 0L
+        try {
+            var url = info.apkUrl
+            var redirects = 0
+            while (true) {
+                if (isCancelled()) return cancelled(partial)
+                val conn = openPinnedConnection(url) { c ->
+                    if (c is HttpsURLConnection) TlsCompat.apply(c, context)
+                }
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 20_000
+                conn.readTimeout = 30_000
+                conn.setRequestProperty("User-Agent", UA)
+                try {
+                    val code = conn.responseCode
+                    if (code in 301..308) {
+                        val location = conn.getHeaderField("Location")
+                            ?: return failed(partial, "redirect without location")
+                        val next = runCatching {
+                            URL(URL(url), location).toString()
+                        }.getOrNull() ?: return failed(partial, "bad redirect")
+                        if (!isAllowedRedirectUrl(next)) {
+                            return failed(partial, "redirect to untrusted host")
+                        }
+                        if (++redirects > MAX_REDIRECTS) {
+                            return failed(partial, "too many redirects")
+                        }
+                        url = next
+                        continue
+                    }
+                    if (code != 200) return failed(partial, "HTTP $code")
+                    var done = 0L
+                    conn.inputStream.use { input ->
+                        partial.outputStream().use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                if (isCancelled()) return cancelled(partial)
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                done += n
+                                // Lewat ukuran resmi/plafon = berhenti
+                                // sekarang, jangan penuhi cache.
+                                if (done > MAX_APK_BYTES ||
+                                    (total > 0L && done > total)
+                                ) {
+                                    return failed(partial, "download larger than release size")
+                                }
+                                output.write(buf, 0, n)
+                                onProgress(done, total)
+                            }
+                        }
+                    }
+                    if (!isDownloadSizeOk(done, total)) {
+                        return failed(
+                            partial,
+                            "size mismatch: got $done, expected $total"
+                        )
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+                break
+            }
+            if (isCancelled()) return cancelled(partial)
+            if (!partial.renameTo(target)) {
+                return failed(partial, "cannot finalize update file")
+            }
+            val verdict = verifyApk(context, target, info)
+            if (verdict != null) {
+                runCatching { target.delete() }
+                return Result.Failed(verdict)
+            }
+            return Result.Ok(target)
+        } catch (e: Exception) {
+            runCatching { partial.delete() }
+            return if (isCancelled()) Result.Cancelled
+            else Result.Failed(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun cancelled(partial: File): Result {
+        runCatching { partial.delete() }
+        return Result.Cancelled
+    }
+
+    private fun failed(partial: File, reason: String): Result {
+        runCatching { partial.delete() }
+        return Result.Failed(reason)
+    }
+
+    /** Null bila APK sah dipasang: paket sama, versi persis info
+     *  dan lebih baru dari terpasang, tanda tangan sama. Selain
+     *  itu alasan penolakan jujur untuk ditampilkan. */
+    private fun verifyApk(context: Context, file: File, info: UpdateInfo): String? {
+        val pm = context.packageManager
+        val archive = archiveInfo(pm, file.absolutePath)
+            ?: return "downloaded file is not a readable APK"
+        if (archive.packageName != context.packageName) {
+            return "APK package does not match this app"
+        }
+        if (archive.versionCodeCompat().toInt() != info.versionCode) {
+            return "APK version does not match the release"
+        }
+        val installed = installedInfo(pm, context.packageName)
+            ?: return "cannot read installed app info"
+        if (archive.versionCodeCompat() <= installed.versionCodeCompat()) {
+            return "APK is not newer than the installed version"
+        }
+        if (!certDigestsMatch(certDigests(archive), certDigests(installed))) {
+            return "APK signature does not match the installed app"
+        }
+        return null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun archiveInfo(pm: PackageManager, path: String): PackageInfo? {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    path,
+                    PackageManager.PackageInfoFlags.of(flags.toLong())
+                )
+            } else {
+                pm.getPackageArchiveInfo(path, flags)
+            }
+        }.getOrNull()
+    }
+
+    /** Info terpasang wajib dibaca dengan flag tanda tangan yang
+     *  sama; packageInfoCompat memakai flag 0 jadi tak cukup. */
+    @Suppress("DEPRECATION")
+    private fun installedInfo(pm: PackageManager, packageName: String): PackageInfo? {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(flags.toLong())
+                )
+            } else {
+                pm.getPackageInfo(packageName, flags)
+            }
+        }.getOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun certDigests(info: PackageInfo): Set<String> {
+        val certs: List<ByteArray> = if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        ) {
+            val signing = info.signingInfo ?: return emptySet()
+            // APK dengan rotasi kunci: riwayat penandatangan ikut
+            // dinilai agar update sah pasca-rotasi tak ditolak,
+            // tetapi himpunannya tetap wajib sama persis.
+            val all = if (signing.hasMultipleSigners()) {
+                signing.apkContentsSigners
+            } else {
+                signing.signingCertificateHistory
+            }
+            all?.map { it.toByteArray() } ?: emptyList()
+        } else {
+            info.signatures?.map { it.toByteArray() } ?: emptyList()
+        }
+        return certs.map { bytes ->
+            MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+}

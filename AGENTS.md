@@ -91,7 +91,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 │       ├── remote/ShareToken.kt      # Token berbagi file sementara
 │       ├── ui/DownloadAdapter.kt     # RecyclerView adapter daftar download
 │       └── util/
-│           ├── Updater.kt            # Cek rilis terbaru (cek-saja; tanpa unduh/pasang APK)
+│           ├── Updater.kt            # Cek rilis terbaru; unduh langsung gaya SmartTube (owner 2026-12-25)
 │           ├── FileSaver.kt          # Simpan file (MediaStore / folder, auto-sort)
 │           ├── MediaLibrary.kt       # Scan video + thumbnail (kondisional API 29+)
 │           ├── StoragePrefs.kt       # Semua kunci SharedPreferences ("storage_settings")
@@ -134,10 +134,12 @@ Catatan: `widget/SpeedChartView.kt` tidak ada lagi. Kecepatan ditampilkan sebaga
 - **MediaLibrary** memindai **video saja** dari MediaStore/file (kolom `DURATION`
   bila tersedia; `RELATIVE_PATH` hanya API ≥ 29), TTL 30 detik, thumbnail 16:9
   di-cache, dan akses cache scan dilindungi lock agar tidak scan paralel duplikat.
-- **Updater** membaca release GitHub dan memilih asset APK dengan kode tertinggi
-  (**cek-saja**: aplikasi tidak pernah mengunduh/memegang byte APK update —
-  pengguna mengambil versi baru lewat browser dari halaman rilis). Instalasi
-  tetap manual oleh pengguna.
+- **Updater** membaca release GitHub dan memilih asset APK dengan kode tertinggi.
+  Menekan cek update dan ada versi lebih baru = APK rilis resmi langsung
+  diunduh (`UpdateDownload.kt`: URL resmi + redirect host asset GitHub +
+  ukuran persis + tanda tangan sama dengan terpasang) lalu pemasangan
+  ditawarkan lewat installer sistem (`UpdateFlow.kt`) — keputusan owner
+  2026-12-25 gaya SmartTube, membalik cek-saja lama.
 - **Kunci SharedPreferences aktif** (`storage_settings`): `folder_uri`,
   `text_folder_path`, `extra_folders`, `background_download`, `auto_start_boot`,
   `server_background`, `server_autostart_boot`, `server_port`, `server_pin`,
@@ -158,11 +160,14 @@ kuat dan tanpa diskusi:
 - **Android SDK lokal** — DILARANG meng-install SDK (sdkmanager/platform/
   build-tools) di mesin kerja: boros RAM/disk; build/lint/test resmi via CI.
   `scripts/check_repo.py` memblokir bila penanda SDK lokal terdeteksi (non-CI).
-- **Unduh & pasang APK oleh aplikasi** — `Updater.kt` tetap cek-saja tanpa mengunduh APK
-  (anti-sinyal Play Protect), tapi installer dari daftar unduhan DIKEMBALIKAN atas
-  permintaan owner (2026-09-29): izin `REQUEST_INSTALL_PACKAGES` ada lagi di manifest,
-  ketuk item APK menembak installer via `openApk()` (3 fallback intent) dan auto-open APK
-  aktif lagi. JANGAN kembalikan alur unduh-APK-dalam-aplikasi tanpa diskusi.
+- **Unduh & pasang APK oleh aplikasi** — dulu cek-saja anti-sinyal Play
+  Protect; DICABUT owner 2026-12-25 ("saat pencet cek update kalau ada versi
+  terbaru langsung download versi terbaru kayak smarttube"): cek update
+  kini mengunduh APK rilis resmi langsung dan menawarkan pemasangan.
+  Syarat keamanannya tak boleh dilemahkan: URL rilis resmi repo ini saja,
+  redirect hanya host asset GitHub, ukuran persis apkSize, tanda tangan
+  APK wajib sama dengan aplikasi terpasang. Installer dari daftar unduhan
+  (`openApk()`, izin `REQUEST_INSTALL_PACKAGES` sejak 2026-09-29) tetap.
 - **Tema terang biru-putih native** — keputusan tema gelap menyeluruh
   2026-10-30 DICABUT owner 2026-11-08: app kini tema TERANG biru-putih
   elegan gaya Vaultwarden Host (palet token diterangkan: latar #F2F4F8,
@@ -565,11 +570,14 @@ dipakai CI bukan yang resmi — perbaiki sebelum rilis.
 - **Galeri / thumbnail** → `MediaLibrary.kt`.
 - **Pengaturan baru** → `SettingsActivity.kt` + `StoragePrefs.kt`
   (simpan kunci baru di sana) + `remote.html` bila perlu ditampilkan remote.
-- **Self-update APK** → `Updater.kt` — **cek-saja** (format nama asset
-  kode versi dibaca `Updater` dari tag rilis (`v1.<a>.<b>` → `100000 + a*1000 + b`;
-  tag lama `v1.0.<n>` terbaca lewat rumus yang sama); nama file lawas `…-<code>.apk` tetap diterima sebagai fallback). Jangan kembalikan
-  unduh-APK-dalam-aplikasi. Izin `REQUEST_INSTALL_PACKAGES` dipakai hanya untuk installer
-  dari daftar unduhan (`openApk()`), bukan untuk unduh-pasangan otomatis.
+- **Self-update APK** → `Updater.kt` (cek) + `UpdateDownload.kt` (unduh +
+  verifikasi) + `UpdateFlow.kt` (UI bersama About/Settings) — unduh langsung
+  gaya SmartTube atas keputusan owner 2026-12-25. Format nama asset/kode
+  versi dibaca `Updater` dari tag rilis (`v1.<a>.<b>` → `100000 + a*1000 + b`;
+  tag lama `v1.0.<n>` terbaca lewat rumus yang sama); nama file lawas
+  `…-<code>.apk` tetap diterima sebagai fallback. Izin
+  `REQUEST_INSTALL_PACKAGES` dipakai installer daftar unduhan (`openApk()`)
+  dan tawaran pasang update.
 - **Log server** → `LogActivity.kt` + buffer log (lihat `App.kt`/engine).
 - **Versi app** → jangan manual; CI yang mengatur (lihat aturan di atas).
 
