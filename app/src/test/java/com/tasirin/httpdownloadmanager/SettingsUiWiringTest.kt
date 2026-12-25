@@ -85,6 +85,35 @@ class SettingsUiWiringTest {
     }
 
     @Test
+    fun `setiap spinner terhubung ke labelnya lewat labelFor`() {
+        // Issue #2520: label spinner hanya TextView tetangga tanpa
+        // asosiasi programatik, jadi TalkBack yang mendarat di
+        // spinner hanya mendengar nilai terpilih tanpa nama
+        // pengaturannya. Setiap spinner di ketiga layout wajib
+        // punya labelFor yang menunjuk id-nya.
+        for (rel in listOf(
+            "src/main/res/layout/activity_settings.xml",
+            "src/main/res/layout/dialog_add_download.xml",
+            "src/main/res/layout/dialog_limit_priority.xml"
+        )) {
+            val found = SourceLocator.findSource(rel)
+            assertTrue("$rel tidak ditemukan", found != null)
+            val xml = found!!.readText()
+            val spinnerIds = Regex(
+                """<Spinner[^>]*android:id="@\+id/(spinner_[a-z_]+)"""",
+                RegexOption.DOT_MATCHES_ALL
+            ).findAll(xml).map { it.groupValues[1] }.toList()
+            assertTrue("$rel tanpa spinner", spinnerIds.isNotEmpty())
+            for (id in spinnerIds) {
+                assertTrue(
+                    "$rel: $id tanpa labelFor",
+                    xml.contains("android:labelFor=\"@id/$id\"")
+                )
+            }
+        }
+    }
+
+    @Test
     fun `ikon ujung toggle ber-bounds dan padding dalam dp`() {
         // Issue #2488: kontrak setCompoundDrawables* mewajibkan
         // bounds dipasang pemanggil; padding piksel mentah menyusut
