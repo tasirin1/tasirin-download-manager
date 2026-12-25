@@ -218,35 +218,39 @@ class ServerSecurityTest {
     }
 
     @Test
-    fun redactLogText_parameterDigestBarisLanjutanDisamarkan() {
-        // Issue #2809: ekspektasi dibuktikan port-maraton6-remote.py.
-        // Header terlipat: parameter di baris kelanjutan berindentasi
-        // ikut ditelan pola header/digest.
+    fun redactLogText_digestTerlipatBerindentasi() {
         assertEquals(
             "Authorization Digest <redacted>",
-            ServerSecurity.redactLogTextForExport(
-                "Authorization Digest username=x\n response=abc123hash"
-            )
+            ServerSecurity.redactLogTextForExport("Authorization Digest username=x\n response=abc123hash")
         )
+    }
+
+    @Test
+    fun redactLogText_headerDigestTerlipatBerindentasi() {
         assertEquals(
             "Authorization: <redacted>\nnext line",
-            ServerSecurity.redactLogTextForExport(
-                "Authorization: Digest username=x\n response=abc123hash\nnext line"
-            )
+            ServerSecurity.redactLogTextForExport("Authorization: Digest username=x\n response=abc123hash\nnext line")
         )
-        // Baris lanjutan tak berindentasi ditutup vonis nama
-        // parameter Digest.
+    }
+
+    @Test
+    fun redactLogText_digestBarisTakBerindentasi() {
         assertEquals(
             "Authorization Digest <redacted>\nresponse=<redacted>",
-            ServerSecurity.redactLogTextForExport(
-                "Authorization Digest username=x\nresponse=abc123hash"
-            )
+            ServerSecurity.redactLogTextForExport("Authorization Digest username=x\nresponse=abc123hash")
         )
+    }
+
+    @Test
+    fun redactLogText_namaDigestTelanjang() {
         assertEquals(
             "cnonce=<redacted> opaque=<redacted>",
             ServerSecurity.redactLogTextForExport("cnonce=deadbeef opaque=xyz")
         )
-        // Baris berikut tak berindentasi bukan kelanjutan header.
+    }
+
+    @Test
+    fun redactLogText_cookieBarisBerikutBukanKelanjutan() {
         assertEquals(
             "Cookie: <redacted>\nLOGIN OK",
             ServerSecurity.redactLogTextForExport("Cookie: a=b\nLOGIN OK")
