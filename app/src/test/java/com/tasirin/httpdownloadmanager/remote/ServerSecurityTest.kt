@@ -314,6 +314,34 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_namaTelanjangNilaiBerkutipDisamarkan() {
+        // Issue #2613: campuran nama telanjang + nilai berkutip
+        // (dump objek JS/Python) sebelumnya lolos ekspor.
+        val cases = mapOf(
+            "12:00 token: 'SECRET123'" to "12:00 token: '<redacted>'",
+            "12:00 token: \"SECRET123\"" to "12:00 token: \"<redacted>\"",
+            "12:00 token='SECRET123'" to "12:00 token='<redacted>'",
+            "12:00 password = \"SECRET123\""
+                to "12:00 password = \"<redacted>\"",
+            "12:00 {token: 'SECRET123'}" to "12:00 {token: '<redacted>'}",
+            "headers={token: 'SECRET123', name: 'bob'}"
+                to "headers={token: '<redacted>', name: 'bob'}"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Nama hitung dan nama jinak bernilai berkutip tetap tampil.
+        assertEquals(
+            "token_count: '3'",
+            ServerSecurity.redactLogTextForExport("token_count: '3'")
+        )
+        assertEquals(
+            "name: 'hello'",
+            ServerSecurity.redactLogTextForExport("name: 'hello'")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).

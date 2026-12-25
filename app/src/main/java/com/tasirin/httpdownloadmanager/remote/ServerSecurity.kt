@@ -1015,8 +1015,17 @@ object ServerSecurity {
             if (!isSecretNameForLog(m.groupValues[2])) {
                 m.value
             } else {
-                m.groupValues[1] + m.groupValues[2] + m.groupValues[3] +
+                // Nilai berkutip (issue #2613) kutipnya dipertahankan,
+                // sejajar tahap JSON di atas.
+                val rawValue = m.groupValues[4]
+                val masked = if (rawValue.firstOrNull() == '"' ||
+                    rawValue.firstOrNull() == '\''
+                ) {
+                    rawValue.first() + "<redacted>" + rawValue.first()
+                } else {
                     "<redacted>"
+                }
+                m.groupValues[1] + m.groupValues[2] + m.groupValues[3] + masked
             }
         }
         return redactTokenValues(redactUriForLog(namedRedacted))
@@ -1045,9 +1054,14 @@ object ServerSecurity {
      *  nilai rahasia berawalan `<` tetap tertutup tahap segmen URI.
      *  Nama boleh berawalan pemisah (issue #2611: `_token=…`,
      *  `-token: …`) — awalan ditangkap grup terpisah karena `\b`
-     *  tak ada di depan `-`/`.`; vonis memangkas tepi pemisah. */
+     *  tak ada di depan `-`/`.`; vonis memangkas tepi pemisah.
+     *  Nilai berkutip diterima (issue #2613: `token: '…'`,
+     *  `{token: "…"}` dump objek JS/Python) dengan kutip
+     *  dipertahankan callback; nilai telanjang tak boleh memuat
+     *  `{[(` supaya nama bersarang di `headers={token: '…'}`
+     *  tak tertelan match nama luar yang jinak. */
     private val LOG_NAME_VALUE_RE =
-        Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*[:=]\\s*)([^\\s,;\\]}\"'<][^\\s,;\\]}\"']*)", RegexOption.IGNORE_CASE)
+        Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*[:=]\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[^\\s,;\\]}\"'<{\\[(][^\\s,;\\]}\"'{\\[(]*)", RegexOption.IGNORE_CASE)
 
     /** URL di dalam teks bebas (issue #2568: skema apa pun +
      *  protocol-relative, bukan hanya http — userinfo
