@@ -127,7 +127,12 @@ fun readBoundedFlagged(
     // 0-byte juga pemotongan (issue #2471): stream belum EOF, badan
     // parsial tak boleh dilaporkan utuh ke pemanggil yang memvonis
     // dari ekor badan.
+    // Probe satu byte pun menilai deadline dulu (issue
+    // #2706): read terakhir yang melewati deadline tak boleh
+    // ditambah satu read blocking lagi; kelengkapan tak
+    // terbukti jadi fail-closed terpotong tanpa membaca.
     val truncated = stalled || (remaining == 0 &&
-        runCatching { input.read() }.getOrDefault(0) != -1)
+        (nowNanos() >= deadlineNanos ||
+            runCatching { input.read() }.getOrDefault(0) != -1))
     return BoundedRead(String(out.toByteArray(), Charsets.UTF_8), truncated)
 }
