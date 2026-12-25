@@ -1924,10 +1924,16 @@ class FileSaver(context: Context) {
                     )
                 }
                 // Writer bisa diputar ulang (publish): staging utuh
-                // dibuang + klaimnya dilupakan sebelum rute berikut
-                // menulis salinan kedua, agar tak yatim permanen.
+                // dibuang sebelum rute berikut menulis salinan kedua,
+                // agar tak yatim permanen. Klaimnya hanya dilupakan
+                // bila dokumen terbukti hilang (issue #2575): hapus
+                // yang gagal meninggalkan staging yang masih tercatat
+                // sehingga sapuan klaim bisa membuangnya.
+                val stagingName = r.doc.name
                 runCatching { r.doc.delete() }
-                r.doc.name?.let { stagingName ->
+                if (stagingName != null &&
+                    !runCatching { r.doc.exists() }.getOrDefault(true)
+                ) {
                     StoragePrefs.forgetExternalStagingClaim(
                         appContext, tree.uri.toString() + "|" + stagingName
                     )
@@ -3574,7 +3580,11 @@ class FileSaver(context: Context) {
                     if (renameParent == null || !dirStillCanonical(renameParent, trustedParentCanon)) {
                         App.logEvent("RENAME SKIPPED: parent directory changed for ${item.filePath}")
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
-                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        // Issue #2575: klaim hanya dilupakan bila
+                        // berkas klaim terbukti hilang.
+                        if (claimForgetAllowed(false, target.exists())) {
+                            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        }
                         return null
                     }
                     // (issue #2007): sumber bisa ditukar symlink di antara
@@ -3600,7 +3610,9 @@ class FileSaver(context: Context) {
                         // Klaim kosong dari uniqueTargetFile tertinggal bila
                         // rename gagal (mis. beda volume): hapus bila masih kosong.
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
-                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        if (claimForgetAllowed(false, target.exists())) {
+                            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        }
                         null
                     }
                 }
@@ -4336,7 +4348,9 @@ class FileSaver(context: Context) {
                         App.logEvent("ORGANIZE SKIPPED: source parent directory changed for ${result.filePath}")
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
                         cleanupNewSubDir()
-                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        if (claimForgetAllowed(false, target.exists())) {
+                            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        }
                         return result
                     }
                     // (issue #2200): sumber kini divalidasi di atas
@@ -4391,7 +4405,9 @@ class FileSaver(context: Context) {
                         // gagal: hapus bila masih kosong seperti rename().
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
                         cleanupNewSubDir()
-                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        if (claimForgetAllowed(false, target.exists())) {
+                            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        }
                         result
                     }
                 }

@@ -281,6 +281,22 @@ class StagingNoFollowTest {
     }
 
     @Test
+    fun `cabang gagal rename organize dan staging SAF tak melupakan klaim tanpa bukti hapus`() {
+        // Issue #2575: hapus yang gagal wajib meninggalkan catatan
+        // klaim agar sapuan berbasis klaim tetap menjangkau yatimnya.
+        val rename = bodyOf(fileSaverStripped(), "fun rename(item:")
+        assertEquals(
+            2, countOccurrences(rename, "claimForgetAllowed(false, target.exists())")
+        )
+        val organize = bodyOf(fileSaverStripped(), "fun organizeByType(")
+        assertEquals(
+            2, countOccurrences(organize, "claimForgetAllowed(false, target.exists())")
+        )
+        val custom = bodyOf(fileSaverStripped(), "fun writeCustomFolderTree(")
+        assertTrue(custom.contains("r.doc.exists()"))
+    }
+
+    @Test
     fun `hasil ESP dan MediaStore DATA membaca balik nama aktual provider`() {
         // Issue #2443.
         val esp = bodyOf(fileSaverStripped(), "fun writeViaExternalStorageProvider(")
