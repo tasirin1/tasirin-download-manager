@@ -30,6 +30,21 @@ class SettingsUiWiringTest {
     }
 
     @Test
+    fun `header seksi mengumumkan status buka tutup`() {
+        // Issue #2515: chevron header seksi disembunyikan dari
+        // aksesibilitas; status wajib ada di contentDescription
+        // header (pola toggle Advanced #2483) untuk keempat seksi.
+        val src = settingsSource()
+        assertTrue(src.contains("R.string.settings_section_expanded"))
+        assertTrue(src.contains("R.string.settings_section_collapsed"))
+        assertTrue(src.contains("header.contentDescription = getString("))
+        assertTrue(src.contains("R.string.settings_section_server"))
+        assertTrue(src.contains("R.string.settings_section_download"))
+        assertTrue(src.contains("R.string.settings_section_storage"))
+        assertTrue(src.contains("R.string.settings_nav_other"))
+    }
+
+    @Test
     fun `ikon ujung toggle ber-bounds dan padding dalam dp`() {
         // Issue #2488: kontrak setCompoundDrawables* mewajibkan
         // bounds dipasang pemanggil; padding piksel mentah menyusut
