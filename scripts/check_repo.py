@@ -800,10 +800,24 @@ def _token_ekspresi(teks: str) -> list | None:
     return token
 
 
+class _NilaiBebas:
+    """Nilai konteks yang dipilih pihak luar (nama branch PR/push):
+    tak dikenal persisnya, hanya daftar nilai yang mustahil baginya
+    (issue #2714). Kesamaan dengan nilai mustahil terbukti False;
+    kesamaan/perbandingan lain tak terbukti (None) — sampling dua
+    nama literal dulu menilai kondisi atas nama branch ketiga
+    sebagai terbukti mati padahal penyerang menamai branch-nya
+    persis literal itu."""
+
+    def __init__(self, mustahil=()):
+        self.mustahil = {str(x).lower() for x in mustahil}
+
+
 def _kebenaran(nilai):
     """Nilai -> True/False/None (None = tak terbukti)."""
-    if nilai is None or isinstance(nilai, bool):
-        return nilai
+    if nilai is None or isinstance(nilai, bool) \
+            or isinstance(nilai, _NilaiBebas):
+        return None if isinstance(nilai, _NilaiBebas) else nilai
     if isinstance(nilai, (int, float)):
         return nilai != 0
     if isinstance(nilai, str):
@@ -817,6 +831,12 @@ def _sama_github(a, b):
     """Kesamaan longgar GitHub: tak peka huruf, bool/angka vs string."""
     if a is None or b is None:
         return None
+    for bebas, lain in ((a, b), (b, a)):
+        if isinstance(bebas, _NilaiBebas):
+            if isinstance(lain, _NilaiBebas):
+                return None
+            return False if str(lain).strip().lower() \
+                in bebas.mustahil else None
     def normal(nilai):
         if isinstance(nilai, bool):
             return "true" if nilai else "false"
@@ -897,7 +917,9 @@ def _nilai_kondisi(kondisi, konteks: dict):
                 sama = _sama_github(nilai, kanan)
                 nilai = sama if op == "==" else (
                     None if sama is None else not sama)
-            elif nilai is None or kanan is None:
+            elif nilai is None or kanan is None or isinstance(
+                    nilai, _NilaiBebas) or isinstance(
+                    kanan, _NilaiBebas):
                 nilai = None
             else:
                 try:
@@ -1022,10 +1044,13 @@ def _varian_pr(konteks: dict) -> list:
     yang dikendalikan pembuat PR — PR bisa datang dari branch
     bernama main dan bisa menarget branch selain main, jadi satu
     sampel tunggal tak membuktikan kondisi mati di semua PR."""
-    return [{**konteks, "github.head_ref": head,
-             "github.base_ref": base}
-            for head in ("cabang-fitur", "main")
-            for base in ("main", "cabang-lain")]
+    # Simbolik, bukan sampling (issue #2714): head/base adalah
+    # string bebas tak-kosong pilihan pembuat PR, jadi kondisi apa
+    # pun yang bergantung padanya tak terbukti mati kecuali sisi
+    # lain rantai && sudah False.
+    return [{**konteks,
+             "github.head_ref": _NilaiBebas(("",)),
+             "github.base_ref": _NilaiBebas(("",))}]
 
 
 def _terbukti_mati_di_pr(kondisi, skenario: list) -> bool:
@@ -1142,7 +1167,13 @@ def _masalah_gerbang_publish(job_publish: dict,
     skenario = [
         ("PR", _SKENARIO_PR["pull_request"], False),
         ("push cabang lain",
-         _konteks_skenario("push", "refs/heads/cabang-fitur"), False),
+         {**_konteks_skenario("push", "refs/heads/cabang-fitur"),
+          # Nama cabang push bebas asal bukan main (issue #2714):
+          # kondisi ref == refs/heads/develop tak boleh dinilai
+          # mati hanya karena sampelnya cabang-fitur.
+          "github.ref": _NilaiBebas(("refs/heads/main",)),
+          "github.ref_name": _NilaiBebas(("main",)),
+          "github.head_ref": "", "github.base_ref": ""}, False),
         ("push main",
          _konteks_skenario("push", "refs/heads/main"), True),
     ]
@@ -1269,6 +1300,27 @@ def _uji_gerbang_workflow() -> list:
     harap("gerbang branch PR-target", bool(wf(
         "pull_request_target",
         {**langkah_secret, "if": "github.head_ref == 'main'"})), True)
+    for kondisi in ("github.head_ref == 'fitur-x'",
+                    "startsWith(github.head_ref, 'fitur-')",
+                    "contains(github.head_ref, 'xyz')",
+                    "github.base_ref == 'develop'",
+                    "github.head_ref < 'b'",
+                    "github.event_name == 'pull_request' && "
+                    "github.head_ref == 'fitur-x'",
+                    "github.head_ref != 'fitur-x'"):
+        harap(f"gerbang branch bebas {kondisi}", bool(wf(
+            "pull_request", {**langkah_secret, "if": kondisi})), True)
+    harap("gerbang branch + event push", bool(wf(
+        "pull_request", {**langkah_secret,
+                         "if": "github.event_name == 'push' && "
+                               "github.head_ref == 'fitur-x'"})), False)
+    for kondisi in ("github.event_name != 'pull_request' && "
+                    "github.ref == 'refs/heads/main' || "
+                    "github.head_ref == 'fitur-x'",
+                    "github.ref == 'refs/heads/main' || "
+                    "github.ref == 'refs/heads/develop'"):
+        harap(f"publish branch bebas {kondisi}",
+              bool(_masalah_gerbang_publish({"if": kondisi})), True)
     harap("gerbang target di PR", bool(wf("pull_request", {
         **langkah_secret,
         "if": "github.event_name != 'pull_request_target'"})), True)
