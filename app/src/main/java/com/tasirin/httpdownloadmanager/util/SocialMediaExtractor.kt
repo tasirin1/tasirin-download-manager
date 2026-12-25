@@ -188,11 +188,14 @@ object SocialMediaExtractor {
     // Plafon tangkapan visitorData (issue #2605): nilai sah
     // base64-ish puluhan karakter; tangkapan tak terbatas
     // mengizinkan backslash/CR/LF menyuntik JSON body youtubei
-    // dan header X-Goog-Visitor-Id.
+    // dan header X-Goog-Visitor-Id. Kutip penutup ditulis
+    // kelas karakter (perbaikan CI #2605): kutip polos di ujung
+    // pola tertelan delimiter raw string sehingga tangkapan
+    // 513 karakter terpotong diam-diam menjadi 512 yang sah.
     private val YT_VISITOR_DATA_RE =
-        Regex("""VISITOR_DATA"\s{0,64}:\s{0,64}"([^"]{1,512})""")
+        Regex("""VISITOR_DATA"\s{0,64}:\s{0,64}"([^"]{1,512})["]""")
     private val YT_VISITOR_DATA_LOW_RE =
-        Regex("""visitorData"\s{0,64}:\s{0,64}"([^"]{1,512})""")
+        Regex("""visitorData"\s{0,64}:\s{0,64}"([^"]{1,512})["]""")
     private val YT_VISITOR_SAH_RE = Regex("""\A[A-Za-z0-9._~%=-]{1,512}\z""")
 
     /** visitorData sah (issue #2605): charset base64-ish + plafon
