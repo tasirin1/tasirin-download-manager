@@ -199,4 +199,29 @@ class PauseResumeStateTest {
         assertTrue("token didaftarkan di dalam blok atomik", token > delete)
         assertTrue(src.contains("if (mirrorToken == null) return"))
     }
+
+    @Test
+    fun `job unwind memblokir attempt kedua - selesai membuka (issue 2857)`() {
+        // Dibatalkan tetapi belum completed = masih unwind seksi
+        // blocking; attempt kedua harus menunggu.
+        assertTrue(launchBlockedByExistingJob(hasJob = true, jobCompleted = false))
+        assertFalse(launchBlockedByExistingJob(hasJob = true, jobCompleted = true))
+        assertFalse(launchBlockedByExistingJob(hasJob = false, jobCompleted = false))
+    }
+
+    @Test
+    fun `attempt nama sama yang unwind memblokir id baru (issue 2857)`() {
+        val attempts = listOf(
+            Triple("old", "film.mp4", false),
+            Triple("x", "lain.mp4", false)
+        )
+        assertTrue(hasBlockingSameNameAttempt(attempts, "new", "film.mp4"))
+        assertFalse(
+            hasBlockingSameNameAttempt(
+                listOf(Triple("old", "film.mp4", true)), "new", "film.mp4"
+            )
+        )
+        // Attempt sendiri tidak memblokir dirinya.
+        assertFalse(hasBlockingSameNameAttempt(attempts, "old", "film.mp4"))
+    }
 }

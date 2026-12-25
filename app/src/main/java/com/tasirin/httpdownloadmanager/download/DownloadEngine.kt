@@ -313,6 +313,25 @@ class DownloadEngine(appContext: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, Job>()
 
+    // Nama berkas attempt terdaftar per id (issue #2857): partial
+    // diturunkan dari nama, jadi attempt baru bernama sama (id baru
+    // sesudah cancel + tambah ulang) tak boleh jalan selagi attempt
+    // lama bernama sama masih unwind. Dicabut berpasangan-nilai dari
+    // invokeOnCompletion job pemiliknya, sejajar jobs.
+    private val attemptFileNames = ConcurrentHashMap<String, String>()
+
+    /** Batalkan job attempt TANPA mencabut registrasinya (issue
+     *  #2857): pembatalan coroutine tidak menginterupsi seksi
+     *  blocking (DNS, publish, checksum, remux), jadi job lama bisa
+     *  masih menulis partial/publish sesudah pause/cancel. Entri
+     *  jobs yang dipertahankan membuat launchItem menolak attempt
+     *  kedua sampai invokeOnCompletion job lama benar-benar jalan
+     *  (yang lalu memanggil startQueued untuk item PENDING hasil
+     *  resume cepat). */
+    private fun cancelAttemptJob(id: String) {
+        jobs[id]?.cancel()
+    }
+
     // Penerus monitor yang menunggu hasil verifikasi checksum (#215):
     // id penerus -> penggantian terparkir. Dipensiunkan commitReplacement,
     // dipulihkan rollbackReplacement.
@@ -1036,7 +1055,7 @@ class DownloadEngine(appContext: Context) {
         retryAttempts.remove(id)
         pendingRetryTokens.remove(id)
         speedTracker.reset(id)
-        jobs.remove(id)?.cancel()
+        cancelAttemptJob(id)
         disconnectActive(id)
         App.logEvent("DOWNLOAD PAUSED: ${target.fileName}")
         clearSegProgress(id)
@@ -1190,7 +1209,7 @@ class DownloadEngine(appContext: Context) {
         originalSocialUrls.remove(id)
         speedTracker.reset(id)
         clearSegProgress(id)
-        jobs.remove(id)?.cancel()
+        cancelAttemptJob(id)
         disconnectActive(id)
         App.logEvent("DOWNLOAD CANCELLED: ${target.fileName}")
         if (activeConns[id] == null) cancelledConns.remove(id)
@@ -1254,7 +1273,7 @@ class DownloadEngine(appContext: Context) {
         originalSocialUrls.remove(id)
         speedTracker.reset(id)
         clearSegProgress(id)
-        jobs.remove(id)?.cancel()
+        cancelAttemptJob(id)
         disconnectActive(id)
         // Keputusan parkiran diserialkan terhadap commitReplacement
         // lewat monitor yang sama (issue #1377): commit menahan monitor
@@ -1406,7 +1425,7 @@ class DownloadEngine(appContext: Context) {
             originalSocialUrls.remove(it.id)
             speedTracker.reset(it.id)
             clearSegProgress(it.id)
-            jobs.remove(it.id)?.cancel()
+            cancelAttemptJob(it.id)
             disconnectActive(it.id)
             // Seperti clearFailed: flag koneksi dipertahankan bila masih ada
             // koneksi aktif (segmen yang datang terlambat tetap diputus).
@@ -1452,7 +1471,7 @@ class DownloadEngine(appContext: Context) {
             originalSocialUrls.remove(item.id)
             speedTracker.reset(item.id)
             clearSegProgress(item.id)
-            jobs.remove(item.id)?.cancel()
+            cancelAttemptJob(item.id)
             disconnectActive(item.id)
             if (activeConns[item.id] == null) cancelledConns.remove(item.id)
             App.logEvent("DOWNLOAD DELETED: ${item.fileName}")
@@ -1929,7 +1948,7 @@ class DownloadEngine(appContext: Context) {
             retryAttempts.remove(item.id)
             pendingRetryTokens.remove(item.id)
             speedTracker.reset(item.id)
-            jobs.remove(item.id)?.cancel()
+            cancelAttemptJob(item.id)
             disconnectActive(item.id)
             clearSegProgress(item.id)
         }
@@ -2765,12 +2784,33 @@ class DownloadEngine(appContext: Context) {
         // bawah sehingga unduhan jalan lagi melawan perintah user.
         val fresh = _items.value.find { it.id == item.id } ?: return false
         if (fresh.state != DownloadState.PENDING) return false
-        cancelledConns.remove(item.id)
         synchronized(jobs) {
-            if (jobs[item.id]?.isActive == true) return false
+            // Job yang sedang unwind sesudah cancel (isActive false,
+            // isCompleted false) tetap memblokir attempt kedua untuk
+            // id yang sama maupun nama partial yang sama (issue
+            // #2857); item tetap PENDING dan diluncurkan
+            // startQueued dari invokeOnCompletion job lama.
+            if (launchBlockedByExistingJob(
+                    jobs.containsKey(item.id),
+                    jobs[item.id]?.isCompleted == true
+                )
+            ) return false
+            if (hasBlockingSameNameAttempt(
+                    attemptFileNames.entries.map { (id, name) ->
+                        Triple(id, name, jobs[id]?.isCompleted == true)
+                    },
+                    item.id,
+                    fresh.fileName
+                )
+            ) return false
             if (jobs.size >= cachedMaxConcurrent && jobs.values.count { it.isActive } >= cachedMaxConcurrent) {
                 return false
             }
+            // Bendera batal hanya dibersihkan bila attempt benar-benar
+            // meluncur (issue #2857): percobaan launch yang terblokir
+            // unwind job lama tak boleh membuka gerbang koneksi job
+            // lama itu.
+            cancelledConns.remove(item.id)
             val job = scope.launch {
                 try {
                     // Transisi bersyarat di dalam kunci updateItem
@@ -2817,12 +2857,16 @@ class DownloadEngine(appContext: Context) {
                 }
             }
             jobs[item.id] = job
+            attemptFileNames[item.id] = fresh.fileName
             job.invokeOnCompletion {
-                // Hapus hanya bila masih job ini: pause/cancel menghapus job
-                // lama dari map lalu resume bisa meluncurkan job pengganti
-                // sebelum handler ini jalan; remove() buta akan menendang job
-                // baru yang hidup (tak terhentikan + tak terhitung konkuren).
+                // Hapus hanya bila masih job ini (berpasangan-nilai):
+                // remove() buta bisa menendang registrasi job lain
+                // untuk id yang sama. Registrasi dipertahankan selama
+                // unwind (issue #2857), jadi handler inilah yang
+                // membuka gerbang attempt berikutnya lewat
+                // startQueued.
                 jobs.remove(item.id, job)
+                attemptFileNames.remove(item.id, fresh.fileName)
                 startQueued()
             }
             return true
@@ -8716,6 +8760,28 @@ internal fun isResumableState(state: DownloadState, hasActiveJob: Boolean): Bool
     state == DownloadState.PAUSED || state == DownloadState.FAILED ||
         state == DownloadState.CANCELLED ||
         (state == DownloadState.DOWNLOADING && !hasActiveJob)
+
+/** Attempt lama memblokir peluncuran attempt baru (issue #2857)?
+ *  Job yang dibatalkan tetapi masih unwind (seksi blocking tak
+ *  terinterupsi cancel) berstatus tidak aktif namun belum
+ *  completed — attempt kedua untuk item yang sama harus menunggu
+ *  invokeOnCompletion-nya. Murni agar bisa di-unit-test. */
+internal fun launchBlockedByExistingJob(hasJob: Boolean, jobCompleted: Boolean): Boolean =
+    hasJob && !jobCompleted
+
+/** Attempt lain bernama berkas sama yang belum completed memblokir
+ *  peluncuran (issue #2857): partial diturunkan dari nama, jadi
+ *  cancel lalu tambah ulang nama yang sama (id baru) selagi job
+ *  lama unwind berarti dua attempt menulis partial yang sama.
+ *  [attempts] = (id, fileName, jobCompleted). Murni agar bisa
+ *  di-unit-test. */
+internal fun hasBlockingSameNameAttempt(
+    attempts: List<Triple<String, String, Boolean>>,
+    itemId: String,
+    fileName: String
+): Boolean = attempts.any { (id, name, completed) ->
+    id != itemId && name == fileName && !completed
+}
 
 /** Status yang boleh di-cancel (issue #1616, pola #220): semua kecuali
  *  COMPLETED — berkas selesai hanya boleh dihapus lewat remove/delete,
