@@ -127,6 +127,18 @@ object DownloadItemCodec {
     private fun plausibleProgress(raw: Long): Long =
         if (raw in 0..MAX_PLAUSIBLE_PROGRESS_BYTES) raw else 0
 
+    /** Cap waktu tersimpan (issue #2558): stempel masa depan raksasa
+     *  dari blob korup/hand-edit selalu menang sortir keterkinian
+     *  prune riwayat dan mengusir riwayat sah selamanya. Waktu
+     *  sesudah sekarang dijepit ke sekarang; tak positif tetap 0
+     *  (pemanggil addedAt menggantinya dengan waktu decode).
+     *  Murni; ekspektasi dibuktikan port Python 1:1. */
+    internal fun cappedTimestamp(raw: Long, now: Long): Long = when {
+        raw <= 0 -> 0
+        raw > now -> now
+        else -> raw
+    }
+
     fun encode(items: List<DownloadItem>): String {
         val arr = JSONArray()
         items.forEach { item ->
@@ -283,6 +295,7 @@ object DownloadItemCodec {
             // totalBytes dihitung dulu: parseSegments memakainya untuk
             // menilai ujung rencana (issue #1674).
             val totalBytes = plausibleProgress(o.optLong("totalBytes", 0))
+            val decodeNow = System.currentTimeMillis()
             DownloadItem(
                 id = id,
                 url = url,
@@ -308,14 +321,14 @@ object DownloadItemCodec {
                 // format lama) diganti waktu decode (issue #1391):
                 // default model adalah waktu pembuatan, jadi 0 di sini
                 // membuat item tampil berumur sejak epoch di UI/sortir.
-                addedAt = o.optLong("addedAt", 0).takeIf { it > 0 }
-                    ?: System.currentTimeMillis(),
+                addedAt = cappedTimestamp(o.optLong("addedAt", 0), decodeNow)
+                    .takeIf { it > 0 } ?: decodeNow,
                 // Tiga field hitungan/waktu dijepit minimal 0 (issue
                 // #1752): blob korup/hand-edit bisa memuat negatif —
                 // finishedAt negatif tampil sebagai selesai-sejak-epoch,
                 // speedLimitKbps negatif dan retryCount negatif tak
                 // bermakna; sejajar penjaga field byte #1095.
-                finishedAt = o.optLong("finishedAt", 0).coerceAtLeast(0),
+                finishedAt = cappedTimestamp(o.optLong("finishedAt", 0), decodeNow),
                 nameIsCustom = o.optBoolean("nameIsCustom", false),
                 autoResume = o.optBoolean("autoResume", false),
                 // Username/password raksasa dari blob lama dibuang
@@ -331,8 +344,11 @@ object DownloadItemCodec {
                     .takeIf { it.length <= MAX_PATH_CHARS }.orEmpty(),
                 folderPath = o.optString("folderPath")
                     .takeIf { it.length <= MAX_PATH_CHARS }.orEmpty(),
-                speedLimitKbps = o.optInt("speedLimitKbps", 0).coerceAtLeast(0),
-                priority = o.optInt("priority", 0),
+                // Plafon hitungan sejajar produsen sah (issue #2558):
+                // speed limit admission/prefs 0..100_000, prioritas
+                // hanya -1/0/1 di UI dan remote.
+                speedLimitKbps = o.optInt("speedLimitKbps", 0).coerceIn(0, 100_000),
+                priority = o.optInt("priority", 0).coerceIn(-1, 1),
                 checksum = checksum,
                 checksumVerified = o.optBoolean("checksumVerified", false),
                 mirrors = parseStringList(o.optJSONArray("mirrors")),
@@ -358,10 +374,14 @@ object DownloadItemCodec {
                 segments = parseSegments(o, totalBytes),
                 preferredHeight = o.optInt("preferredHeight", 0),
                 preferredAudioLang = o.optString("preferredAudioLang"),
-                progressPercentOverride = o.optInt("progressPercentOverride", -1),
-                retryCount = o.optInt("retryCount", 0).coerceAtLeast(0),
-                networkPauseCycles = o.optInt("networkPauseCycles", 0).coerceAtLeast(0),
-                networkPauseBytes = o.optLong("networkPauseBytes", 0).coerceAtLeast(0),
+                progressPercentOverride = o.optInt("progressPercentOverride", -1)
+                    .coerceIn(-1, 100),
+                retryCount = o.optInt("retryCount", 0).coerceIn(0, 10_000),
+                networkPauseCycles = o.optInt("networkPauseCycles", 0)
+                    .coerceIn(0, 10_000),
+                networkPauseBytes = plausibleProgress(
+                    o.optLong("networkPauseBytes", 0)
+                ),
                 totalBytesEstimated = o.optBoolean("totalBytesEstimated", false),
                 publishedToFallback = o.optBoolean("publishedToFallback", false),
                 movedSourceLeft = o.optBoolean("movedSourceLeft", false),
