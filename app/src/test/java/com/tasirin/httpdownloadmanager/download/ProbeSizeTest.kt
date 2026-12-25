@@ -1,6 +1,8 @@
 package com.tasirin.httpdownloadmanager.download
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProbeSizeTest {
@@ -25,5 +27,21 @@ class ProbeSizeTest {
         assertEquals(500L, probeFallbackSizeBytes(200, "bytes 0-0/*", 500L))
         assertEquals(-1L, probeFallbackSizeBytes(200, null, -1L))
         assertEquals(-1L, probeFallbackSizeBytes(200, null, 0L))
+    }
+
+    @Test
+    fun `kegagalan HEAD jatuh ke fallback GET kecuali penolakan definitif (issue 2865)`() {
+        assertTrue(probeHeadFailureFallsBack("timeout"))
+        assertTrue(probeHeadFailureFallsBack("Connection reset"))
+        assertTrue(probeHeadFailureFallsBack(null))
+        // Penolakan yang sama persis untuk GET tak diulang.
+        assertFalse(
+            probeHeadFailureFallsBack("Host resolves to loopback — refusing to connect")
+        )
+        assertFalse(
+            probeHeadFailureFallsBack(
+                "Basic auth requires HTTPS — refusing credentials over plain http"
+            )
+        )
     }
 }

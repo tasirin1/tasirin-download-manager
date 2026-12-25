@@ -1559,13 +1559,18 @@ class DownloadEngine(appContext: Context) {
         val clean = url.trim()
         if (clean.isEmpty()) return null
         if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) return null
-        return runCatching {
+        // HEAD dinilai dalam runCatching SENDIRI (issue #2865):
+        // kegagalan membuka/membaca HEAD (timeout, reset, server
+        // menolak HEAD di tingkat koneksi) dulu keluar ke
+        // runCatching terluar dan probe pulang null tanpa mencoba
+        // fallback GET Range yang mungkin berhasil.
+        var headCode = 0
+        var headProbe: UrlProbe? = null
+        val headFailure = runCatching {
             val conn = openAuthenticatedConnection(
                 clean, method = "HEAD",
                 username = username, password = password, headers = headers
             )
-            var headCode = 0
-            var headProbe: UrlProbe? = null
             try {
                 headCode = conn.responseCode
                 if (headCode in 200..299) {
@@ -1579,8 +1584,13 @@ class DownloadEngine(appContext: Context) {
             } finally {
                 releaseProbeConnection(conn, headCode in 200..299)
             }
-            if (headProbe != null) return headProbe
-            if (headCode in 200..299) return null
+        }.exceptionOrNull()
+        if (headProbe != null) return headProbe
+        if (headCode in 200..299) return null
+        if (headFailure != null && !probeHeadFailureFallsBack(headFailure.message)) {
+            return null
+        }
+        return runCatching {
             val fallback = openAuthenticatedConnection(
                 clean, method = "GET", username = username, password = password, headers = headers
             ) { c, _, _ -> c.setRequestProperty("Range", "bytes=0-0") }
@@ -10720,6 +10730,18 @@ internal fun probeFallbackSizeBytes(
         ?.takeIf { it > 0 } ?: -1L
 } else {
     contentLength.takeIf { it > 0 } ?: -1L
+}
+
+/** Kegagalan membuka/membaca HEAD probe jatuh ke fallback GET
+ *  Range (issue #2865)? Server yang memutus koneksi HEAD tetapi
+ *  melayani GET normal dulu membuat probe selalu null. Penolakan
+ *  definitif yang sama persis untuk GET (host loopback, kredensial
+ *  Basic lewat http polos) tidak diulang — hanya membuang satu
+ *  timeout lagi. Murni agar bisa di-unit-test. */
+internal fun probeHeadFailureFallsBack(message: String?): Boolean {
+    val m = message ?: return true
+    return !m.contains("loopback", ignoreCase = true) &&
+        !m.contains("Basic auth requires HTTPS", ignoreCase = true)
 }
 
 // Irisan tidur throttle (issue #2499): utang byte ditagih PENUH,
