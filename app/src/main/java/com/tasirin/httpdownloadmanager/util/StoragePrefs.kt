@@ -427,7 +427,6 @@ object StoragePrefs {
             .joinToString("/")
         return if (isFatVolumePath(key)) key.lowercase(Locale.ROOT) else key
     }
->>>>>>> maraton7-util1
 
     fun setExtraFolders(context: Context, folders: List<String>) {
         prefs(context).edit {

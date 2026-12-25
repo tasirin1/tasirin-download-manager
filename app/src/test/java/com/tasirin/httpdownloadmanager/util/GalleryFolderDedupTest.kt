@@ -271,14 +271,14 @@ class GalleryFolderDedupTest {
         // Issue #2874: baca tanpa plafon mempertahankan semua
         // folder warisan (ekspektasi port2874.py).
         assertEquals(
-            200, StoragePrefs.cleanFolderList(many, capRows = false).size
+            200, StoragePrefs.cleanFolderList(many, Int.MAX_VALUE).size
         )
         assertTrue(
             "getter folder harus membaca tanpa plafon baris",
             getterBody("fun getExtraFolders(")
-                .contains("cleanFolderList(it, capRows = false)") &&
+                .contains("cleanFolderList(it, Int.MAX_VALUE)") &&
                 getterBody("fun getGalleryFolders(")
-                    .contains("cleanFolderList(it, capRows = false)")
+                    .contains("cleanFolderList(it, Int.MAX_VALUE)")
         )
         assertEquals(
             emptyList<String>(),
