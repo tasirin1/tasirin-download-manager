@@ -3752,8 +3752,10 @@ class FileSaver(context: Context) {
             // Hibah dokumen tunggal (bukan pohon): docId-nya agar
             // bentuk pengkodean URI lain tetap cocok (issue #2816).
             writePerms.filterNot {
-                runCatching { DocumentsContract.isTreeUri(it.uri) }
-                    .getOrDefault(false)
+                // Bentuk pohon dinilai predikat murni yang sama
+                // dengan penjaga folder kustom: DocumentsContract
+                // .isTreeUri baru ada API 24, minSdk aplikasi 23.
+                StoragePrefs.isValidTreeUriString(it.uri.toString())
             }.mapNotNull { perm ->
                 runCatching { DocumentsContract.getDocumentId(perm.uri) }
                     .getOrNull()?.let { it to perm.uri.authority }
