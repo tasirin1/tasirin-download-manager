@@ -123,6 +123,33 @@ class RepositoryCredsTest {
     }
 
     @Test
+    fun `plaintext warisan di atas plafon dienkripsi ulang bukan verbatim (issue 2768)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-5/port-2768.py).
+        val cap = DownloadItemCodec.MAX_ADD_AUTH_CHARS
+        assertEquals(
+            RestoredFieldAction.KEEP_STORED,
+            restoredFieldAction("", "v1:" + "x".repeat(2000), cap)
+        )
+        assertEquals(
+            RestoredFieldAction.REENCRYPT_STORED,
+            restoredFieldAction("", "plain:" + "y".repeat(300), cap)
+        )
+        assertEquals(
+            RestoredFieldAction.REENCRYPT_STORED,
+            restoredFieldAction("", "z".repeat(300), cap)
+        )
+        assertEquals(
+            RestoredFieldAction.ENCRYPT_CURRENT,
+            restoredFieldAction("", "plain:secret", cap)
+        )
+        assertEquals(
+            RestoredFieldAction.ENCRYPT_CURRENT,
+            restoredFieldAction("user", "plain:" + "y".repeat(300), cap)
+        )
+    }
+
+    @Test
     fun `cache kredensial dibuang saat generasi kunci berubah`() {
         // Issue #2301.
         assertTrue(shouldClearCredCache(1L, 2L))
