@@ -54,6 +54,34 @@ class AddAdmissionTest {
     }
 
     @Test
+    fun `segmen dot path diruntuhkan untuk dedup (issue 2599)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-2/port_2599_dedup_dot.py).
+        val items = listOf(item("a", url, DownloadState.PENDING))
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(items, "https://example.com/x/../file.mp4")
+        )
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(items, "https://example.com/./file.mp4")
+        )
+        assertEquals(
+            AddRejection.DUPLICATE,
+            checkAddAdmission(items, "https://example.com/%2e%2e/file.mp4")
+        )
+        assertEquals("/b", normalizeUrlForDedup("https://h/a/../b")
+            .removePrefix("https://h"))
+        assertEquals(
+            "https://h/a/b",
+            normalizeUrlForDedup("https://h/a//../b")
+        )
+        // Segmen kosong dan path beda tetap resource berbeda.
+        assertNull(checkAddAdmission(items, "https://example.com//file.mp4"))
+        assertNull(checkAddAdmission(items, "https://example.com/x/../other.mp4"))
+    }
+
+    @Test
     fun `persen non-ascii tak dinormalkan ke literal (issue 2551)`() {
         // %B2 adalah byte persen, bukan literal superscript dua
         // (yang ter-encode UTF-8 sebagai %C2%B2): URL berbeda.
