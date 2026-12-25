@@ -945,14 +945,15 @@ if (!res.ok) throw new Error('HTTP ' + res.status);
 const data = await res.json();
 if (seq !== gallerySeq) return;
 setGalleryStatus('');
-const items = data.items || [];
+let items = data.items || [];
+if (!Array.isArray(items)) items = [];
 if (reset) {
 galleryCache = {items: items, total: data.total || items.length, hasMore: !!data.hasMore, at: Date.now()};
 renderGalleryReset(items, data.total || items.length, data.hasMore);
 } else {
 galleryItems = galleryItems.concat(items);
 galleryPage++;
-galleryHasMore = !!data.hasMore;
+galleryHasMore = !!data.hasMore && items.length > 0;
 galleryRetryDone = false;
 if (galSelectMode) updateGalBatch();
 loadMoreGallery();

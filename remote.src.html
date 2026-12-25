@@ -3417,14 +3417,19 @@ async function loadGalleryRequest(reset) {
     const data = await res.json();
     if (seq !== gallerySeq) return;
     setGalleryStatus('');
-    const items = data.items || [];
+    let items = data.items || [];
+    if (!Array.isArray(items)) items = [];
     if (reset) {
       galleryCache = {items: items, total: data.total || items.length, hasMore: !!data.hasMore, at: Date.now()};
       renderGalleryReset(items, data.total || items.length, data.hasMore);
     } else {
       galleryItems = galleryItems.concat(items);
       galleryPage++;
-      galleryHasMore = !!data.hasMore;
+      // Halaman kosong ber-hasMore benar (bug server/respons
+      // termodifikasi) tak boleh berputar meminta halaman
+      // berikutnya tanpa henti (issue #2729): tanpa item baru
+      // tak ada kemajuan, jadi anggap habis.
+      galleryHasMore = !!data.hasMore && items.length > 0;
       galleryRetryDone = false;
       // Label batch wajib segar sesudah concat (issue #955): tanpa ini
       // label 'Cancel all' basi bertahan padahal item baru tidak

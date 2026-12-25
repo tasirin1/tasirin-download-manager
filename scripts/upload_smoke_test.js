@@ -178,6 +178,7 @@ const uploadState = {}; // id -> { name, path, chunks, total, sizes, offsets } (
 // resolver /api/downloads ditahan agar tes bisa menyelesaikan
 // snapshot yang basi SESUDAH SSE yang lebih baru diterapkan.
 const eventSources = [];
+let galleryRequests = 0;
 const downloadsResolvers = [];
 function snapItem(id, name) {
   return {
@@ -207,6 +208,10 @@ function stubFetch(url) {
   // loadFs awal tak memicu fsMsg error (issue #2403).
   if (u.indexOf('/api/fs?') >= 0) {
     return Promise.resolve(jsonRes({ items: [], total: 0 }));
+  }
+  if (u.indexOf('/api/gallery') >= 0) {
+    galleryRequests++;
+    return Promise.resolve(jsonRes({ items: [], total: 1, hasMore: true }));
   }
   if (u.indexOf('/api/pin_enabled') >= 0) {
     return Promise.resolve(jsonRes({ enabled: false }));
@@ -577,6 +582,18 @@ async function runSnapshotTests() {
   if (es.onopen) es.onopen();
   fsExpect(vm.runInContext('sseFailCount', sandbox) === 0,
     'SSE onopen mereset sseFailCount');
+  // Galeri: halaman kosong ber-hasMore benar berhenti (issue
+  // #2729), bukan berputar meminta halaman berikutnya.
+  vm.runInContext(
+    "galleryItems = [{ token: 'x', isVideo: false }];" +
+    'galleryLoaded = 1; galleryPage = 1; galleryHasMore = true;',
+    sandbox);
+  await sandbox.loadGallery(false);
+  await new Promise(function (r) { setTimeout(r, 20); });
+  fsExpect(galleryRequests === 1
+    && vm.runInContext('galleryHasMore', sandbox) === false,
+    'halaman galeri kosong menghentikan hasMore (request: '
+    + galleryRequests + ')');
   snapshotDone = true;
 }
 runSnapshotTests().catch(function (e) {
