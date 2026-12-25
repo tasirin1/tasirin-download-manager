@@ -301,15 +301,27 @@ object StoragePrefs {
         folders.map { it.trim() }
             .filter { it.isNotEmpty() }
             .filterNot { it.contains('\n') || it.contains('\r') }
+            // Entri relatif warisan dibuang (issue #2817):
+            // File("Download") relatif terhadap direktori kerja
+            // proses, bukan folder pengguna mana pun.
+            .filter { it.startsWith("/") }
             // Normalkan bentuk path (issue #2756): garis miring
             // ekor, alias primer (/sdcard vs /storage/emulated/0),
-            // dan segmen ./..// dulu lolos sebagai entri berbeda
+            // dan segmen .// dulu lolos sebagai entri berbeda
             // sehingga folder yang sama tersimpan ganda, dipindai
-            // dan diprobe dua kali. canonicalGrantPath sudah
-            // menormalkan bentuk-bentuk itu untuk pencocokan
-            // hibah; ejaan ternormalisasi kemunculan pertama yang
-            // dipertahankan.
-            .map { VolumePaths.canonicalGrantPath(it) }
+            // dan diprobe dua kali. Segmen ".." TIDAK diselesaikan
+            // leksikal (issue #2817): sesudah komponen symlink,
+            // "link/../Download" menunjuk folder saudara target
+            // tautan, bukan "Download" leksikal -- entri ber-..
+            // dipertahankan apa adanya agar OS yang
+            // menyelesaikannya menembus symlink dengan benar.
+            .map {
+                if (it.split('/').any { seg -> seg == ".." }) {
+                    it.trimEnd('/').ifEmpty { "/" }
+                } else {
+                    VolumePaths.canonicalGrantPath(it)
+                }
+            }
             .distinctBy { if (isFatVolumePath(it)) it.lowercase(Locale.ROOT) else it }
 
     fun setExtraFolders(context: Context, folders: List<String>) {
