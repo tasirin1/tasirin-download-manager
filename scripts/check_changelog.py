@@ -83,6 +83,91 @@ def _butuh_changelog(path: str) -> bool:
             or path.startswith(("buildSrc/", "fastlane/")))
 
 
+def _gaya_menyembunyikan(tag: str) -> bool:
+    """Style inline wadah menyembunyikan isinya (issue #2793).
+
+    Model gerbang memperlakukan style penyembunyi sebagai tak
+    ter-render; varian CSS tetangga wajib ikut: opacity 0%/0.0/
+    !important, font-size 0, escape dan komentar CSS di dalam
+    nilai, warna transparan, skala/clip nol, kotak nol ber-
+    overflow hidden, dan posisi/indent jauh di luar layar.
+    Deklarasi dinilai per properti sesudah komentar dibuang dan
+    escape CSS di-decode, bukan substring mentah."""
+    cocok = re.search(
+        r"\bstyle\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", tag)
+    if not cocok:
+        return False
+    gaya = next(g for g in cocok.groups() if g is not None)
+    gaya = re.sub(r"/\*.*?\*/", "", gaya, flags=re.S)
+
+    def dekode_escape(m):
+        if m.group(1):
+            try:
+                return chr(int(m.group(1), 16))
+            except (ValueError, OverflowError):
+                return m.group(0)
+        return m.group(2)
+
+    gaya = re.sub(r"\\(?:([0-9a-f]{1,6})\s?|(.))", dekode_escape,
+                  gaya, flags=re.S)
+    deklarasi = {}
+    for bagian in gaya.split(";"):
+        prop, sep, nilai = bagian.partition(":")
+        if sep:
+            deklarasi[prop.strip()] = re.sub(
+                r"\s*!important\s*$", "", nilai.strip())
+    nilai = deklarasi.get
+
+    def nol(teks):
+        return bool(teks) and bool(re.fullmatch(
+            r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:e[+-]?\d+)?"
+            r"(?:%|px|em|rem|pt|pc|in|cm|mm|vh|vw|vmin|vmax|"
+            r"ch|ex|lh)?", teks.replace(" ", "")))
+
+    def jauh_negatif(teks):
+        m = re.fullmatch(
+            r"-(\d+(?:\.\d+)?)(px|em|rem|vw|vh|%)",
+            (teks or "").replace(" ", ""))
+        return bool(m) and float(m.group(1)) >= 100
+
+    if nilai("display") == "none" \
+            or nilai("visibility") in ("hidden", "collapse") \
+            or nilai("content-visibility") == "hidden":
+        return True
+    if nol(nilai("opacity")) or nol(nilai("font-size")):
+        return True
+    warna = (nilai("color") or "").replace(" ", "")
+    if warna in ("transparent", "#0000", "#00000000") or re.fullmatch(
+            r"(?:rgba|hsla)\([^)]*[,/]0+(?:\.0*)?%?\)", warna):
+        return True
+    transform = (nilai("transform") or "").replace(" ", "")
+    if re.search(r"scale[xy]?\(0+(?:\.0*)?(?:,0+(?:\.0*)?)?\)",
+                 transform) or re.search(
+            r"translate[xy]?\(-\d{3,}(?:\.\d+)?(?:px|em|rem|vw|vh)",
+            transform):
+        return True
+    clip_path = (nilai("clip-path") or "").replace(" ", "")
+    m = re.fullmatch(r"inset\((\d+(?:\.\d+)?)%[^)]*\)", clip_path)
+    if (m and float(m.group(1)) >= 50) or clip_path in (
+            "circle(0)", "circle(0%)", "ellipse(0 0)",
+            "ellipse(0%0%)"):
+        return True
+    if re.fullmatch(r"rect\(0[,\s]+0[,\s]+0[,\s]+0\)",
+                    nilai("clip") or ""):
+        return True
+    if nilai("overflow") == "hidden" and (
+            nol(nilai("height")) or nol(nilai("width"))
+            or nol(nilai("max-height")) or nol(nilai("max-width"))):
+        return True
+    if nilai("position") in ("absolute", "fixed") and (
+            jauh_negatif(nilai("left"))
+            or jauh_negatif(nilai("top"))
+            or jauh_negatif(nilai("right"))
+            or jauh_negatif(nilai("bottom"))):
+        return True
+    return jauh_negatif(nilai("text-indent"))
+
+
 def _baris_terlihat(lines):
     """(nomor, baris) yang ter-render Markdown (issue #2525,
     diperluas #2606 dan #2655): pagar kode tingkat-blok, komentar
@@ -188,11 +273,7 @@ def _baris_terlihat(lines):
                                 "script", "style", "textarea"))
                             or re.search(r"\bhidden\b",
                                          _html.unescape(rendah))
-                            or re.search(
-                                r"display\s*:\s*none"
-                                r"|visibility\s*:\s*(?:hidden|collapse)"
-                                r"|opacity\s*:\s*0(?:\.0+)?(?:\s|;|\"|')"
-                                r"|content-visibility\s*:\s*hidden",
+                            or _gaya_menyembunyikan(
                                 _html.unescape(rendah))):
                         tumpukan_sembunyi.append(nama)
                 sisa = sisa[cocok.end():]
@@ -750,6 +831,29 @@ def _self_test() -> int:
              ["<details", "open>",
               "- **fix(b): sembunyi** -- isi baru.", "</details>"])):
         harap(nama, _ada_bullet_baru(lama, lama + tambahan), False)
+    # Varian CSS penyembunyi tetangga (issue #2793) + kontrol
+    # gaya terlihat yang tak boleh ikut tersembunyi.
+    for gaya in ("opacity:0%", "opacity:.0", "opacity:0!important",
+                 "font-size:0", "font-size:0px",
+                 "display:\\6e one", "display:/**/none",
+                 "color:transparent", "color:rgba(0,0,0,0)",
+                 "height:0;overflow:hidden",
+                 "width:0;overflow:hidden",
+                 "transform:scale(0)", "clip-path:inset(100%)",
+                 "clip:rect(0,0,0,0)",
+                 "position:absolute;left:-9999px",
+                 "text-indent:-9999px"):
+        harap(f"bullet gaya {gaya}", _ada_bullet_baru(
+            lama, lama + [f'<div style="{gaya}">',
+                          "- **fix(b): sembunyi** -- isi baru.",
+                          "</div>"]), False)
+    for gaya in ("opacity:.5", "font-size:12px", "color:red",
+                 "transform:scale(1)", "position:absolute;left:0",
+                 "height:0", "display:block"):
+        harap(f"bullet gaya terlihat {gaya}", _ada_bullet_baru(
+            lama, lama + [f'<div style="{gaya}">',
+                          "- **fix(b): baru** -- isi baru yang "
+                          "menjelaskan.", "</div>"]), True)
     lama_rilis = lama + ["## [v1]",
                          "- **fix(r): rilis** -- isi rilis lama."]
     harap("retitle bullet rilis lama", _ada_bullet_baru(
