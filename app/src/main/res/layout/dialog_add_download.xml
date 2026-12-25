@@ -148,7 +148,11 @@
             android:id="@+id/spinner_social_quality"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp" />
+            android:layout_marginTop="4dp"
+            android:background="@drawable/bg_spinner_tv"
+            android:minHeight="40dp"
+            android:paddingLeft="10dp"
+            android:paddingRight="36dp" />
     </LinearLayout>
 
     <!-- Photo carousel card -->
@@ -177,7 +181,11 @@
             android:id="@+id/spinner_social_carousel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp" />
+            android:layout_marginTop="4dp"
+            android:background="@drawable/bg_spinner_tv"
+            android:minHeight="40dp"
+            android:paddingLeft="10dp"
+            android:paddingRight="36dp" />
     </LinearLayout>
 
     <!-- Divider -->
@@ -376,7 +384,11 @@
                     android:id="@+id/spinner_speed_limit_per"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp" />
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_spinner_tv"
+                    android:minHeight="40dp"
+                    android:paddingLeft="10dp"
+                    android:paddingRight="36dp" />
             </LinearLayout>
 
             <View
@@ -402,7 +414,11 @@
                     android:id="@+id/spinner_priority"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp" />
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_spinner_tv"
+                    android:minHeight="40dp"
+                    android:paddingLeft="10dp"
+                    android:paddingRight="36dp" />
             </LinearLayout>
         </LinearLayout>
 
