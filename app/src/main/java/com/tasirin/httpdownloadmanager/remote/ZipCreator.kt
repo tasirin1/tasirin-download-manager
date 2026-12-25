@@ -887,7 +887,9 @@ object ZipCreator {
     // agar fsZip bisa melaporkan isi arsipnya dengan jujur (issue #886).
     fun zipMedia(zos: ZipOutputStream, relative: String, context: Context): Pair<Int, Int> {
         if (Build.VERSION.SDK_INT < 29) return 0 to 0
-        val base = relative.trim('/')
+        // Normalisasi yang sama dengan penjaga izin/akar (issue #2508):
+        // folder yang dicari wajib folder yang dinilai izin.
+        val base = ServerSecurity.normalizeMediaRelativePath(relative)
         val folder = base + "/"
         val resolver = context.contentResolver
         val collection = MediaLibrary.mediaCollectionForRoot(base)

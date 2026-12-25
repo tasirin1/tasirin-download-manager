@@ -1563,13 +1563,27 @@ object ServerSecurity {
      *  pemanggil berulang tak membayar canonicalize per panggilan — varian
      *  List<File> yang mendelegasikan ke sini dihapus pada issue #1387
      *  (tak ada pemanggil produksi; polanya sama dengan #1017). */
+    /** Normalisasi SATU-SATUNYA path relatif MediaStore (issue #2508):
+     *  whitespace + slash di kedua tepi dibuang berurutan, spasi
+     *  internal nama folder utuh. Semua penjaga (izin, penolakan akar
+     *  ZIP) dan semua kreasi/pencarian (zipMedia, stamp, pra-cek
+     *  ukuran, listing) wajib memakai hasil yang sama — dulu izin
+     *  memangkas whitespace sedangkan penolakan akar/kreasi hanya
+     *  memangkas slash, jadi `m:%20` lolos sebagai akar kosong yang
+     *  diizinkan lalu tersaji ZIP kosong sukses, dan `m:Download%20`
+     *  dinilai izin sebagai `Download` tetapi dicari kreasi sebagai
+     *  folder ber-whitespace. Murni agar bisa diuji; nilai harapan
+     *  dibuktikan port Python 1:1 (port2508.py). */
+    fun normalizeMediaRelativePath(relativePath: String): String =
+        relativePath.trim().trim('/').trim()
+
     fun isMediaStorePathAllowedFast(
         relativePath: String,
         canonicalRoots: List<String>,
         fullAccess: Boolean,
         mediaRoot: String = "/storage/emulated/0"
     ): Boolean {
-        val clean = relativePath.trim().trim('/')
+        val clean = normalizeMediaRelativePath(relativePath)
         if (clean.isEmpty()) return fullAccess
         if (clean.contains('\\') || hasBadSegment(clean)) {
             return false
@@ -1604,7 +1618,7 @@ object ServerSecurity {
         mediaRoot: String = "/storage/emulated/0",
         storageRoot: String = "/storage"
     ): Boolean {
-        val clean = relativePath.trim().trim('/')
+        val clean = normalizeMediaRelativePath(relativePath)
         if (clean.isNotEmpty() && (clean.contains('\\') || hasBadSegment(clean))) {
             return false
         }
@@ -1623,14 +1637,15 @@ object ServerSecurity {
         return isPathAllowedFast("$volumeRoot/$clean", canonicalRoots)
     }
 
-    /** ZIP folder MediaStore berrelatif kosong (akar volume) wajib
+    /** ZIP folder MediaStore berrelatif kosong (akar volume, termasuk
+     *  yang hanya whitespace/slash sesudah normalisasi #2508) wajib
      *  ditolak jujur (issue #2465): zipMedia membangun folder "/"
      *  sehingga seleksi RELATIVE_PATH LIKE '/%' tak pernah cocok dan
      *  ZIP kosong 22 byte tersaji sebagai sukses ter-cache. Akar juga
      *  bukan satu koleksi MediaStore, jadi isinya tak bisa dijanjikan
      *  utuh. Murni agar bisa diuji. */
     fun isMediaZipRootRejected(relativePath: String): Boolean =
-        relativePath.trim('/').isEmpty()
+        normalizeMediaRelativePath(relativePath).isEmpty()
 
     /** Token stream parsial berumur pendek (id.expiry.signature HMAC-SHA256).
      *  HMAC (bukan SHA-256 polos) agar tak rentan length-extension. */

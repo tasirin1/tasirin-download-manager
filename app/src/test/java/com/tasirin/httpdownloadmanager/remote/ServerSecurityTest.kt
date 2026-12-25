@@ -3265,13 +3265,34 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isMediaZipRootRejected("Download"))
         assertFalse(ServerSecurity.isMediaZipRootRejected("/Download/"))
         assertFalse(ServerSecurity.isMediaZipRootRejected("Download/Sub"))
-        // Wiring: fsZip menolak akar sebelum kreasi ZIP.
+        // Issue #2508 (port2508.py): akar yang hanya whitespace ikut
+        // ditolak — dulu izin menilainya akar kosong yang lolos akses
+        // penuh, penolakan akar tak menolaknya, dan ZIP kosong
+        // tersaji sukses ter-cache.
+        assertTrue(ServerSecurity.isMediaZipRootRejected(" "))
+        assertTrue(ServerSecurity.isMediaZipRootRejected("  /  "))
+        assertTrue(ServerSecurity.isMediaZipRootRejected("/ /"))
+        assertFalse(ServerSecurity.isMediaZipRootRejected("Download "))
+        assertFalse(ServerSecurity.isMediaZipRootRejected(" Download"))
+        // Normalisasi satu definisi: tepi whitespace/slash dibuang,
+        // spasi internal nama folder utuh.
+        assertEquals("", ServerSecurity.normalizeMediaRelativePath(" / "))
+        assertEquals("Download", ServerSecurity.normalizeMediaRelativePath(" Download/ "))
+        assertEquals("Download", ServerSecurity.normalizeMediaRelativePath("/ Download /"))
+        assertEquals(
+            "Download/Sub Folder",
+            ServerSecurity.normalizeMediaRelativePath("Download/Sub Folder")
+        )
+        // Wiring: fsZip menolak akar sebelum kreasi ZIP, dan relatif
+        // m: dinormalkan sekali untuk izin/kunci/kreasi.
         val src = SourceLocator.findSource(
             "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
         )!!.readText()
         val gate = src.indexOf("ServerSecurity.isMediaZipRootRejected(")
         val create = src.indexOf("openZipStream(", gate)
         assertTrue(gate >= 0 && create > gate)
+        assertTrue(src.contains("val msRelative = if (raw.startsWith(MS_PREFIX))"))
+        assertTrue(src.contains("ZipCreator.zipMedia(zos, msRelative, context)"))
     }
 
     @Test

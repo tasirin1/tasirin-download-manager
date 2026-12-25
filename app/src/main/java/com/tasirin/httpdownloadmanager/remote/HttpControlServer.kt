@@ -2414,13 +2414,23 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (raw.startsWith(FS_PREFIX) && !isFsPathAllowed(raw.removePrefix(FS_PREFIX))) {
             return notFound()
         }
-        if (raw.startsWith(MS_PREFIX) && !isMediaStorePathAllowed(raw.removePrefix(MS_PREFIX))) {
+        // Relatif m: dinormalkan SEKALI (issue #2508) dan hasil yang
+        // sama dipakai izin, penolakan akar, nama folder, kunci cache,
+        // cap, pra-cek ukuran, dan kreasi — ejaan whitespace varian
+        // tak lagi dinilai folder lain oleh kreasi.
+        val msRelative = if (raw.startsWith(MS_PREFIX)) {
+            ServerSecurity.normalizeMediaRelativePath(raw.removePrefix(MS_PREFIX))
+        } else {
+            ""
+        }
+        if (raw.startsWith(MS_PREFIX) && !isMediaStorePathAllowed(msRelative)) {
             return notFound()
         }
-        // Akar MediaStore (m: kosong) ditolak jujur (issue #2465),
-        // sebelum cap/pra-cek/kreasi: dulu ZIP kosong tersaji sukses.
+        // Akar MediaStore (m: kosong/whitespace) ditolak jujur
+        // (issue #2465 + #2508), sebelum cap/pra-cek/kreasi: dulu ZIP
+        // kosong tersaji sukses.
         if (raw.startsWith(MS_PREFIX) &&
-            ServerSecurity.isMediaZipRootRejected(raw.removePrefix(MS_PREFIX))
+            ServerSecurity.isMediaZipRootRejected(msRelative)
         ) {
             return jsonResponse(
                 JSONObject().put("ok", false)
@@ -2428,7 +2438,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             )
         }
         val folderName = when {
-            raw.startsWith(MS_PREFIX) -> raw.removePrefix(MS_PREFIX).trim('/').substringAfterLast('/')
+            raw.startsWith(MS_PREFIX) -> msRelative.substringAfterLast('/')
             else -> File(raw.removePrefix(FS_PREFIX)).name
         }.ifEmpty { "folder" }
         // Kunci cache memakai path KANONIK untuk berkas biasa: izin sudah
@@ -2441,8 +2451,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // jadi kunci path saja menyajikan ZIP basi sampai TTL 60 detik.
         // Parser kunci di invalidateZipCacheFor memotong segmen ini.
         val key = if (raw.startsWith(MS_PREFIX)) {
-            "fs:" + raw + "|s:" + memoizedZipStamp("ms:$raw") {
-                zipMediaFolderStamp(raw.removePrefix(MS_PREFIX))
+            // Kunci dari ejaan ternormalisasi: varian whitespace/slash
+            // folder yang sama berbagi satu entri cache (issue #2508).
+            val msRaw = MS_PREFIX + msRelative
+            "fs:" + msRaw + "|s:" + memoizedZipStamp("ms:$msRaw") {
+                zipMediaFolderStamp(msRelative)
             }
         } else {
             val canon = runCatching {
@@ -2494,7 +2507,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // memakai kolom SIZE yang sama dengan zipMedia (stat saja,
             // tanpa buka/kompres); null = ukuran tak bisa dibaca, pra-cek
             // dilewati dan ZIP gagal alami seperti sebelumnya.
-            val mediaSize = zipMediaFolderSize(raw.removePrefix(MS_PREFIX))
+            val mediaSize = zipMediaFolderSize(msRelative)
             if (mediaSize != null &&
                 ServerSecurity.isZipSourceTooLarge(mediaSize.first, mediaSize.second, ZIP_SOURCE_MAX_BYTES)
             ) {
@@ -2515,7 +2528,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     // sama seperti mediaZip (issue #886): ditulis di dalam
                     // lambda pembuat, dibaca untuk header/log di bawah.
                     val counts = if (raw.startsWith(MS_PREFIX)) {
-                        ZipCreator.zipMedia(zos, raw.removePrefix(MS_PREFIX), context)
+                        ZipCreator.zipMedia(zos, msRelative, context)
                     } else {
                         ZipCreator.zipFile(
                             zos, File(raw.removePrefix(FS_PREFIX)), "",
@@ -2685,7 +2698,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  jendela basi menyusut dari 60 detik menjadi sekitar satu detik. */
     private fun zipMediaFolderStamp(relative: String): String {
         if (Build.VERSION.SDK_INT < 29) return "pre29"
-        val base = relative.trim('/')
+        val base = ServerSecurity.normalizeMediaRelativePath(relative)
         val folder = base + "/"
         val collection = MediaLibrary.mediaCollectionForRoot(base)
         val projection = arrayOf(
@@ -2747,7 +2760,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  bukan 0. */
     private fun zipMediaFolderSize(relative: String): Pair<Long, Boolean>? {
         if (Build.VERSION.SDK_INT < 29) return null
-        val base = relative.trim('/')
+        val base = ServerSecurity.normalizeMediaRelativePath(relative)
         val folder = base + "/"
         val collection = MediaLibrary.mediaCollectionForRoot(base)
         val projection = arrayOf(
@@ -4391,7 +4404,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             JSONObject().put("items", items).put("total", total)
         )
         if (Build.VERSION.SDK_INT >= 29) {
-            val base = relative.trim('/')
+            val base = ServerSecurity.normalizeMediaRelativePath(relative)
             val folder = if (base.isEmpty()) "" else base + "/"
             val now = System.currentTimeMillis()
             // Nama subfolder + jumlah berkas langsung (issue #1581):
@@ -4574,7 +4587,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             JSONObject().put("items", items).put("total", total)
         )
         if (Build.VERSION.SDK_INT >= 29) {
-            val base = relative.trim('/')
+            val base = ServerSecurity.normalizeMediaRelativePath(relative)
             val folder = if (base.isEmpty()) "" else base + "/"
             val resolver = context.contentResolver
             val collection = MediaLibrary.mediaCollectionForRoot(base)
