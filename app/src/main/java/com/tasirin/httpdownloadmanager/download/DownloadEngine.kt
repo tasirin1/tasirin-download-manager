@@ -10068,7 +10068,7 @@ data class UrlProbe(
 /** Ukuran dari probe fallback GET Range bytes=0-0 (issue #2665):
  *  pada 206 Content-Length adalah panjang rentang (=1), BUKAN
  *  ukuran berkas — total hanya sah dari Content-Range
- *  `bytes 0-0/<total>`. Bentuk sah `bytes 0-0/*` (total tak
+ *  `bytes 0-0/<total>`. Bentuk sah total bintang (total tak
  *  diketahui), header hilang/rusak, atau total nonpositif wajib
  *  -1 (tak diketahui; monitor mengabaikannya), bukan jatuh ke
  *  Content-Length 1 yang membuat monitor mengira versi baru dan

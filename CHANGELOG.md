@@ -3,7 +3,8 @@
 ## [Catatan awal — sebelum konvensi seksi]
 
 Entri-entri pada bagian ini tercatat sebelum CHANGELOG memakai seksi
-`## [Unreleased]`; mereka menumpuk tanpa heading apa pun di kepala
+`## [Unreleased]`- **fix(download): komentar probe tak lagi membuka komentar bersarang** -- urutan garis miring-bintang pada contoh header di komentar Kotlin membuka komentar blok bersarang dan menelan deklarasi sesudahnya; contohnya ditulis ulang tanpa urutan itu.
+; mereka menumpuk tanpa heading apa pun di kepala
 berkas (667 bullet) sehingga parser/ekstraktor catatan rilis berbasis
 seksi bisa melewatkannya seluruhnya (issue #1087). Kini mereka berada
 di bawah heading ini; urutan dan isi entri tak diubah.
