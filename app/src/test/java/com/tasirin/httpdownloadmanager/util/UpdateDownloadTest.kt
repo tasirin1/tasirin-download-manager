@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.util
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -101,6 +102,24 @@ class UpdateDownloadTest {
         gate.release()
         assertTrue(gate.tryAcquire())
         gate.release()
+    }
+
+    @Test
+    fun `batal selama verifikasi menang atas vonis apa pun`() {
+        // Ekspektasi port Python 1:1 port-2632.py (4 kasus OK).
+        assertNull(UpdateDownload.verdictAfterVerify(false, null))
+        assertEquals(
+            UpdateDownload.Result.Failed("signature mismatch"),
+            UpdateDownload.verdictAfterVerify(false, "signature mismatch")
+        )
+        assertEquals(
+            UpdateDownload.Result.Cancelled,
+            UpdateDownload.verdictAfterVerify(true, null)
+        )
+        assertEquals(
+            UpdateDownload.Result.Cancelled,
+            UpdateDownload.verdictAfterVerify(true, "signature mismatch")
+        )
     }
 
     @Test

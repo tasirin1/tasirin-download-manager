@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import com.tasirin.httpdownloadmanager.download.openPinnedConnection
 import java.io.File
+import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
@@ -88,6 +89,18 @@ object UpdateDownload {
     internal fun certDigestsMatch(archive: Set<String>, installed: Set<String>): Boolean =
         archive.isNotEmpty() && installed.isNotEmpty() && archive == installed
 
+    /** Vonis akhir sesudah verifyApk (issue #2632): batal yang
+     *  ditekan selama verifikasi menang atas vonis apa pun;
+     *  null = lanjut Ok. Murni agar bisa di-unit-test. */
+    internal fun verdictAfterVerify(
+        cancelled: Boolean,
+        verdict: String?
+    ): Result? = when {
+        cancelled -> Result.Cancelled
+        verdict != null -> Result.Failed(verdict)
+        else -> null
+    }
+
     /** Persen progres 0..100, total tak diketahui = 0. Murni. */
     internal fun percentOf(done: Long, total: Long): Int {
         if (total <= 0L) return 0
@@ -99,13 +112,17 @@ object UpdateDownload {
      * file_paths.xml cache-path "updates"), verifikasi ukuran +
      * paket + versi + tanda tangan. [onProgress] dipanggil dari
      * thread pemanggil (wajib latar); [isCancelled] dinilai tiap
-     * potongan. Berkas parsial/gagal selalu dibersihkan.
+     * potongan. [onConnection] menerima koneksi aktif (null saat
+     * lepas) agar Cancel bisa memutusnya seketika, bukan
+     * menunggu timeout (issue #2632). Berkas parsial/gagal
+     * selalu dibersihkan.
      */
     fun download(
         context: Context,
         info: UpdateInfo,
         isCancelled: () -> Boolean,
-        onProgress: (done: Long, total: Long) -> Unit
+        onProgress: (done: Long, total: Long) -> Unit,
+        onConnection: (HttpURLConnection?) -> Unit = {}
     ): Result {
         // Single-flight (issue #2628): penjaga klik pemanggil
         // dilepas sebelum unduhan selesai dan Cancel menutup
@@ -114,7 +131,9 @@ object UpdateDownload {
         // folder/menulis .part yang sama dengan yang pertama.
         if (!gate.tryAcquire()) return Result.Busy
         try {
-            return downloadLocked(context, info, isCancelled, onProgress)
+            return downloadLocked(
+                context, info, isCancelled, onProgress, onConnection
+            )
         } finally {
             gate.release()
         }
@@ -145,7 +164,8 @@ object UpdateDownload {
         context: Context,
         info: UpdateInfo,
         isCancelled: () -> Boolean,
-        onProgress: (done: Long, total: Long) -> Unit
+        onProgress: (done: Long, total: Long) -> Unit,
+        onConnection: (HttpURLConnection?) -> Unit
     ): Result {
         if (!Updater.isOfficialReleaseDownloadUrl(info.apkUrl)) {
             return Result.Failed("update URL is not an official release")
@@ -172,7 +192,14 @@ object UpdateDownload {
                 conn.connectTimeout = 20_000
                 conn.readTimeout = 30_000
                 conn.setRequestProperty("User-Agent", UA)
+                // Daftarkan koneksi SEBELUM memblokir di
+                // responseCode/read agar Cancel bisa
+                // disconnect() seketika (issue #2632); cek batal
+                // sesudah registrasi menutup race cancel yang
+                // datang sebelum koneksi terdaftar.
+                onConnection(conn)
                 try {
+                    if (isCancelled()) return cancelled(partial)
                     val code = conn.responseCode
                     if (code in 301..308) {
                         val location = conn.getHeaderField("Location")
@@ -218,6 +245,7 @@ object UpdateDownload {
                         )
                     }
                 } finally {
+                    onConnection(null)
                     conn.disconnect()
                 }
                 break
@@ -227,9 +255,10 @@ object UpdateDownload {
                 return failed(partial, "cannot finalize update file")
             }
             val verdict = verifyApk(context, target, info)
-            if (verdict != null) {
+            val afterVerify = verdictAfterVerify(isCancelled(), verdict)
+            if (afterVerify != null) {
                 runCatching { target.delete() }
-                return Result.Failed(verdict)
+                return afterVerify
             }
             return Result.Ok(target)
         } catch (e: Exception) {

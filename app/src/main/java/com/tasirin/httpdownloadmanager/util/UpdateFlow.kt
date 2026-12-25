@@ -18,7 +18,9 @@ import com.tasirin.httpdownloadmanager.App
 import com.tasirin.httpdownloadmanager.R
 import java.io.File
 import java.lang.ref.WeakReference
+import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -71,6 +73,7 @@ object UpdateFlow {
     private class Session(val info: UpdateInfo) {
         var phase: SessionPhase = SessionPhase.DOWNLOADING
         val cancelled = AtomicBoolean(false)
+        val connection = AtomicReference<HttpURLConnection?>(null)
         @Volatile var done: Long = 0L
         @Volatile var total: Long = info.apkSize.coerceAtLeast(0L)
         var file: File? = null
@@ -212,13 +215,28 @@ object UpdateFlow {
                             target.done = done
                             target.total = total
                             refreshProgress(target)
+                        },
+                        onConnection = { conn ->
+                            target.connection.set(conn)
                         }
                     )
                 }
         }
         if (session !== target) return
         dismissDialog(target)
-        when (result) {
+        // Cancel yang ditekan selagi verifikasi cache/berkas
+        // selesai tetap dihormati: tawaran pasang tak muncul
+        // (issue #2632). Berkas terverifikasi tetap di cache
+        // untuk cek berikutnya.
+        val effective = if (
+            target.cancelled.get() &&
+            result !is UpdateDownload.Result.Busy
+        ) {
+            UpdateDownload.Result.Cancelled
+        } else {
+            result
+        }
+        when (effective) {
             is UpdateDownload.Result.Ok -> {
                 target.phase = SessionPhase.READY
                 target.file = result.file
@@ -306,6 +324,15 @@ object UpdateFlow {
         }
     }
 
+    /** Batalkan unduhan seketika (issue #2632): pasang bendera
+     *  lalu putus koneksi aktif agar thread yang terblokir di
+     *  responseCode/read bangun sekarang, bukan sesudah
+     *  timeout 20-30 detik. */
+    private fun requestCancel(target: Session) {
+        target.cancelled.set(true)
+        runCatching { target.connection.get()?.disconnect() }
+    }
+
     private fun liveActivity(target: Session): AppCompatActivity? =
         target.activityRef?.get()?.takeIf {
             !it.isFinishing && !it.isDestroyed
@@ -390,7 +417,7 @@ object UpdateFlow {
                 .setView(box)
                 .setCancelable(false)
                 .setNegativeButton(R.string.cancel) { _, _ ->
-                    target.cancelled.set(true)
+                    requestCancel(target)
                 }
                 .show()
         }.getOrNull() ?: return
