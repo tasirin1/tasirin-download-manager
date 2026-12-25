@@ -539,6 +539,23 @@ class VolumePathsTest {
             "6EC3…:…/…", redactDiagnosticDocId("6EC3-C749:Movies/Pribadi")
         )
         assertEquals("6EC3…:", redactDiagnosticDocId("6EC3-C749:"))
+        // Issue #2687; ekspektasi port Python 1:1
+        // (audit-dm-20261225-4/port-2687.py): segmen tunggal dan
+        // segmen pertama path non-storage ikut disamarkan, akar
+        // sistem yang dikenal tetap terbaca.
+        assertEquals("/…", redactDiagnosticPath("/NamaFolderPribadi"))
+        assertEquals("/…/…", redactDiagnosticPath("/NamaPribadi/sub"))
+        assertEquals(
+            "/…/…/…", redactDiagnosticPath("/home/pribadi/film.mp4")
+        )
+        assertEquals(
+            "/data/…/…/…/…",
+            redactDiagnosticPath("/data/data/com.x/files/a")
+        )
+        assertEquals("/mnt/…/…", redactDiagnosticPath("/mnt/usb/Film"))
+        assertEquals(
+            "/sdcard/…/…", redactDiagnosticPath("/sdcard/Download/rahasia")
+        )
         assertEquals(
             "content://com.android.externalstorage.documents/…/ABCD…:…/…",
             redactDiagnosticUri(

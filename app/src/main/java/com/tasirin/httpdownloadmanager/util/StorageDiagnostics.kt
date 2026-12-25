@@ -278,6 +278,14 @@ internal fun redactDiagnosticVolume(volume: String?): String {
  *  pribadi tak terkirim. Struktur folder aplikasi
  *  (Android/data/<paket>/files) dipertahankan karena itu identitas
  *  aplikasi sendiri, bukan data pengguna. Murni. */
+/** Akar path sistem Android yang namanya sendiri bukan data
+ *  pengguna (issue #2687); di luar daftar ini segmen pertama
+ *  path diagnostik ikut disamarkan. */
+private val DIAGNOSTIC_KNOWN_ROOTS = setOf(
+    "data", "mnt", "system", "vendor", "product", "odm",
+    "apex", "dev", "proc", "sys", "cache", "sdcard"
+)
+
 internal fun redactDiagnosticPath(path: String): String {
     val normalized = VolumePaths.normalizeLexically(path.trim())
     if (!normalized.startsWith("/")) return "…"
@@ -310,9 +318,20 @@ internal fun redactDiagnosticPath(path: String): String {
             )
             rest = segments.drop(3)
         }
-        else -> {
+        segments[0] in DIAGNOSTIC_KNOWN_ROOTS -> {
+            // Akar sistem yang dikenal (issue #2687): namanya
+            // sendiri bukan data pengguna, segmen di bawahnya
+            // tetap disamarkan.
             rootSegments = listOf(segments[0])
             rest = segments.drop(1)
+        }
+        else -> {
+            // Path non-storage / segmen tunggal (issue #2687):
+            // segmen pertama bisa nama folder pribadi warisan
+            // ketik manual yang tak melewati admission, jadi
+            // SEMUA segmen disamarkan, bukan hanya ekornya.
+            rootSegments = emptyList()
+            rest = segments
         }
     }
     val appStructure = rest.size >= 4 && rest[0] == "Android" &&
