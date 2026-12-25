@@ -257,6 +257,20 @@ class DownloadAdapter(private val listener: Listener) :
                 b.btnQuickSecondary.setOnClickListener { listener.onAction(item, Action.OPEN_FOLDER) }
             }
         }
+        // Identitas berkas untuk pembaca layar (issue #2890):
+        // tanpa ini navigasi per kontrol hanya mendengar
+        // "Pause", "Cancel" berurutan tanpa tahu milik unduhan
+        // mana. Deskripsi mengikuti teks tombol + nama berkas;
+        // bindStatic berjalan ulang saat state/nama berubah
+        // (keduanya dibandingkan getChangePayload).
+        b.btnQuickPrimary.contentDescription = ctx.getString(
+            R.string.quick_action_file_desc,
+            b.btnQuickPrimary.text, item.fileName
+        )
+        b.btnQuickSecondary.contentDescription = ctx.getString(
+            R.string.quick_action_file_desc,
+            b.btnQuickSecondary.text, item.fileName
+        )
         b.quickActions.visibility = View.VISIBLE
 
         b.root.setOnClickListener { listener.onTap(item) }

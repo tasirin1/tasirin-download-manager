@@ -158,6 +158,21 @@ class DownloadFolderWriteProbeTest {
     }
 
     @Test
+    fun `tombol aksi cepat beridentitas berkas untuk pembaca layar`() {
+        // Issue #2890: tanpa contentDescription bernama berkas,
+        // navigasi TalkBack per kontrol hanya mendengar
+        // "Pause", "Cancel" berurutan tanpa tahu milik siapa.
+        val adapter = stripComments(
+            source("src/main/java/com/tasirin/httpdownloadmanager/ui/DownloadAdapter.kt")
+        )
+        val body = functionBody(adapter, "private fun bindStatic")
+        assertTrue(body.contains("b.btnQuickPrimary.contentDescription"))
+        assertTrue(body.contains("b.btnQuickSecondary.contentDescription"))
+        assertTrue(body.contains("R.string.quick_action_file_desc"))
+        assertTrue(body.contains("item.fileName"))
+    }
+
+    @Test
     fun `penanda lokasi ikut signature daftar dan payload adapter`() {
         // Issue #2489: field yang dibaca bindStatic wajib ikut
         // perbandingan tampil gerbang submitList dan perbandingan

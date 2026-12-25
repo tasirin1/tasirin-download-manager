@@ -56,6 +56,7 @@
     <string name="resume">Resume</string>
     <string name="open">Open</string>
     <string name="delete">Delete</string>
+    <string name="quick_action_file_desc">%1$s: %2$s</string>
     <string name="empty_hint">No downloads yet</string>
     <string name="empty_subtitle">Paste a link to get started</string>
     <string name="paste_clipboard">Paste from Clipboard</string>
