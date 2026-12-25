@@ -274,6 +274,46 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redact_namaFormBerkurungDisamarkan() {
+        // Issue #2612: parameter bersarang PHP/Rails
+        // (user[password], auth[token]) sebelumnya lolos
+        // query, path, dan ekspor.
+        val cases = mapOf(
+            "?user[token]=SECRET123" to "?user[token]=<redacted>",
+            "?token[]=SECRET123" to "?token[]=<redacted>",
+            "?token[0]=SECRET123" to "?token[0]=<redacted>",
+            "?[token]=SECRET123" to "?[token]=<redacted>",
+            "?user[password]=SECRET123" to "?user[password]=<redacted>",
+            "?auth[token]=SECRET123&x=1" to "?auth[token]=<redacted>&x=1",
+            "?user%5Btoken%5D=SECRET123" to "?user%5Btoken%5D=<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        assertEquals(
+            "/user[token]=<redacted>",
+            ServerSecurity.redactUriForLog("/user[token]=SECRET123")
+        )
+        assertEquals(
+            "/token[]=<redacted>",
+            ServerSecurity.redactUriForLog("/token[]=SECRET123")
+        )
+        assertEquals(
+            "12:00 user[token]=<redacted>",
+            ServerSecurity.redactLogTextForExport("12:00 user[token]=SECRET123")
+        )
+        // Nama jinak dan penjaga hitung berkurung tetap tampil.
+        assertEquals(
+            "?user[name]=hello",
+            ServerSecurity.redactQueryForLog("?user[name]=hello")
+        )
+        assertEquals(
+            "?items[token_count]=3",
+            ServerSecurity.redactQueryForLog("?items[token_count]=3")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).

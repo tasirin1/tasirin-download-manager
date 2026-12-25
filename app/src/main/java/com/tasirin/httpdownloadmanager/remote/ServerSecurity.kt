@@ -465,7 +465,11 @@ object ServerSecurity {
      *  mewajibkan komponen alfanumerik sebelum pemisah pertama
      *  sehingga bentuk berawalan pemisah tak pernah cocok. */
     private fun isSecretNameForLog(name: String): Boolean {
-        val trimmed = name.trim('_', '.', '-')
+        // Kurung form bersarang (issue #2612: `user[token]`,
+        // `token[]`) dibaca pemisah komponen, sama seperti
+        // server PHP/Rails mem-parse parameter itu.
+        val trimmed = name.replace('[', '_').replace(']', '_')
+            .trim('_', '.', '-')
         if (trimmed.isEmpty()) return false
         val probe = "?$trimmed=x"
         val redacted = LOG_SECRET_CAMEL_RE.replace(
@@ -532,7 +536,8 @@ object ServerSecurity {
 
     private fun isLogNameChar(c: Char): Boolean =
         c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' ||
-            c == '.' || c == '_' || c == '-' || c == '%'
+            c == '.' || c == '_' || c == '-' || c == '%' ||
+            c == '[' || c == ']'
 
     /** Akhir pemisah nama/nilai yang mulai di [j], atau -1:
      *  whitespace literal/terenkode (`%20`/`%09`/`+`) opsional,
@@ -598,13 +603,16 @@ object ServerSecurity {
                         if (rawName.contains('%') || sep.contains('%') ||
                             sep.contains('+') ||
                             rawName.first() in "_.-" ||
-                            rawName.last() in "_.-"
+                            rawName.last() in "_.-" ||
+                            rawName.contains('[') ||
+                            rawName.contains(']')
                         ) {
                             val decoded = percentDecodeNameForLog(rawName)
                             if (decoded.isNotEmpty() && decoded.all {
                                     it in 'A'..'Z' || it in 'a'..'z' ||
                                         it in '0'..'9' || it == '_' ||
-                                        it == '.' || it == '-'
+                                        it == '.' || it == '-' ||
+                                        it == '[' || it == ']'
                                 } &&
                                 verdictCache.getOrPut(decoded) {
                                     isSecretNameForLog(decoded)
