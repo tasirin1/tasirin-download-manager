@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(util): User-Agent kustom dibersihkan dari CRLF dan kontrol** -- tempelan multi-baris tak lagi menggagalkan unduhan atau menyuntikkan header, termasuk nilai warisan yang dibaca ulang (issue #2913).
 - **fix(util): cek storage ber-throttle sebelum StatFs** -- antrean besar tak lagi membayar StatFs semua folder tiap item selesai, dan kegagalan sub-cleanup tak mengonsumsi jendela throttle maupun berpropagasi ke engine (issue #2912).
 - **fix(util): keadaan jaringan menilai kapabilitas internet** -- network lokal atau captive tanpa internet tak lagi terhitung online, perubahan kapabilitas di tengah jalan dipelihara, dan registrasi callback yang gagal dicoba ulang terbatas (issue #2911).
 - **fix(util): pemangkasan nama membersihkan ekor ekstensi dan basis reserved** -- hasil tak lagi berakhir titik atau spasi, basis reserved Windows diberi awalan aman, dan plafon nol dihormati (issue #2910).

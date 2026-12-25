@@ -1,6 +1,7 @@
 package com.tasirin.httpdownloadmanager.util
 
 import com.tasirin.httpdownloadmanager.SourceLocator
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -39,9 +40,10 @@ class UserAgentCapTest {
         val src = prefsSource()
         assertTrue(src.contains("MAX_USER_AGENT_LENGTH = 512"))
         // Jalur simpan memotong, bukan menyimpan mentah.
-        assertTrue(src.contains("value.take(MAX_USER_AGENT_LENGTH)"))
+        assertTrue(src.contains("sanitizeUserAgent(value)"))
         // Jalur baca memangkas nilai warisan yang tersimpan sebelum cap.
         assertTrue(src.contains(".take(MAX_USER_AGENT_LENGTH)"))
+        assertTrue(src.contains("sanitizeUserAgent("))
     }
 
     @Test
@@ -54,5 +56,18 @@ class UserAgentCapTest {
         val editEnd = layout.indexOf("/>", editStart)
         assertTrue(editEnd > editStart)
         assertTrue(layout.substring(editStart, editEnd).contains("android:maxLength=\"512\""))
+    }
+
+    @Test
+    fun `User-Agent multi-baris dibersihkan dari CRLF dan kontrol`() {
+        assertEquals(
+            "Mozilla/5.0 X-Injected: 1",
+            StoragePrefs.sanitizeUserAgent("Mozilla/5.0\r\nX-Injected: 1")
+        )
+        assertEquals("AB", StoragePrefs.sanitizeUserAgent(" A\u0000B\t "))
+        assertEquals(
+            512,
+            StoragePrefs.sanitizeUserAgent("x".repeat(600)).length
+        )
     }
 }
