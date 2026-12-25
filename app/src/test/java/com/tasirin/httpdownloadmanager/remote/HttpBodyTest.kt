@@ -56,6 +56,37 @@ class HttpBodyTest {
     }
 
     @Test
+    fun `tenggat form memotong slow-loris pra-auth dan multipart ditolak semua endpoint`() {
+        // Issue #2803: ekspektasi dibuktikan port-maraton6-remote.py.
+        assertFalse(isFormBodyTooSlow(15_000, 0))
+        assertTrue(isFormBodyTooSlow(15_001, 0))
+        assertTrue(isFormBodyTooSlow(59_000, 1))
+        assertFalse(isFormBodyTooSlow(18_662, 60_000))
+        assertTrue(isFormBodyTooSlow(18_663, 60_000))
+        // Plafon absolut: form 4 MiB tak lagi menahan worker 68 menit.
+        assertFalse(isFormBodyTooSlow(180_000, 4L * 1024 * 1024))
+        assertTrue(isFormBodyTooSlow(180_001, 4L * 1024 * 1024))
+        assertTrue(isFormBodyTooSlow(4_096_000, 4L * 1024 * 1024))
+        // Form maksimum pada 32 KiB/detik tetap selesai.
+        assertFalse(isFormBodyTooSlow(128_000, 4L * 1024 * 1024))
+        // Wiring: tak ada endpoint form yang mengizinkan multipart
+        // (parseBody tanpa titik cek tenggat), dan loop urlencoded
+        // readForm memakai tenggat form, bukan tenggat unggahan.
+        val server = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertFalse(server.contains("readForm(session)"))
+        assertEquals(
+            7,
+            server.split("readForm(session, allowMultipart = false)").size - 1
+        )
+        val body = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpBody.kt"
+        )!!.readText()
+        assertTrue(body.contains("isFormBodyTooSlow(bodyElapsedMs(startedAt)"))
+    }
+
+    @Test
     fun `chunked body detected case-insensitively`() {
         assertTrue(isChunkedBody(mapOf("transfer-encoding" to "chunked")))
         assertTrue(isChunkedBody(mapOf("Transfer-Encoding" to "Chunked")))

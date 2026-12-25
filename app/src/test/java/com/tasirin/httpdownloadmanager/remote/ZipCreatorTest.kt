@@ -732,4 +732,33 @@ class ZipCreatorTest {
         val (smallTotal, smallTruncated) = ZipCreator.sumZipSourceSizes(sequenceOf(10L, 20L), max)
         assertFalse(ServerSecurity.isZipSourceTooLarge(smallTotal, smallTruncated, max))
     }
+
+    @Test
+    fun `pra-cek ZIP tak meluap oleh total folder jenuh sesudah token kecil`() {
+        // Issue #2806: ekspektasi dibuktikan port-maraton6-remote.py.
+        // Urutan pemicu: 1 byte lalu folder sparse Long.MAX_VALUE —
+        // penjumlahan biasa meluap ke Long.MIN_VALUE dan lolos.
+        val max = 200L * 1024 * 1024
+        val (total, truncated) =
+            ZipCreator.sumZipSourceSizes(sequenceOf(1L, Long.MAX_VALUE), max)
+        assertEquals(Long.MAX_VALUE, total)
+        assertFalse(truncated)
+        assertTrue(ServerSecurity.isZipSourceTooLarge(total, truncated, max))
+        val (total2, _) =
+            ZipCreator.sumZipSourceSizes(sequenceOf(Long.MAX_VALUE, 1L), max)
+        assertEquals(Long.MAX_VALUE, total2)
+        // Wiring: penjumlahan antar-token zipTokensSourceSize juga
+        // jenuh di ketiga cabangnya, bukan hanya sumZipSourceSizes.
+        val src = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val start = src.indexOf("private fun zipTokensSourceSize(")
+        assertTrue(start >= 0)
+        val body = src.substring(start, src.indexOf("\n    private fun ", start + 1))
+        assertEquals(
+            3,
+            body.split("ServerSecurity.saturatingAddSizes(total,").size - 1
+        )
+        assertFalse(body.contains("total +="))
+    }
 }

@@ -29,6 +29,27 @@ private const val BODY_MIN_BYTES_PER_SEC = 1024L
 internal fun isBodyReadTooSlow(elapsedMs: Long, receivedBytes: Long): Boolean =
     elapsedMs > BODY_BASE_BUDGET_MS + receivedBytes * 1000L / BODY_MIN_BYTES_PER_SEC
 
+/** Tenggat khusus body FORM (issue #2803): form resmi paling besar
+ *  4 MiB dan dikirim browser di LAN, jadi lajunya dituntut jauh
+ *  lebih tinggi daripada unggahan berkas dan totalnya diplafon
+ *  absolut. Rumus lama (1 KiB/detik) membiarkan satu body login
+ *  pra-auth 4 MiB menahan worker ±68 menit; kini tetesan kecil
+ *  gugur sesudah anggaran dasar 15 detik dan body form apa pun
+ *  gugur sesudah 180 detik, sedangkan form maksimum pada
+ *  32 KiB/detik (selesai 128 detik) tetap lolos. */
+private const val FORM_BASE_BUDGET_MS = 15_000L
+private const val FORM_MIN_BYTES_PER_SEC = 16_384L
+private const val FORM_MAX_BUDGET_MS = 180_000L
+
+/** True bila baca body form melewati tenggatnya (issue #2803).
+ *  Murni agar bisa di-unit-test; nilai harapan dibuktikan port
+ *  Python 1:1 (port-maraton6-remote.py). */
+internal fun isFormBodyTooSlow(elapsedMs: Long, receivedBytes: Long): Boolean =
+    elapsedMs > minOf(
+        FORM_MAX_BUDGET_MS,
+        FORM_BASE_BUDGET_MS + receivedBytes * 1000L / FORM_MIN_BYTES_PER_SEC
+    )
+
 private fun bodyElapsedMs(startNanos: Long): Long =
     (System.nanoTime() - startNanos) / 1_000_000L
 
@@ -108,9 +129,10 @@ internal fun readForm(
     val contentType = session.headers["content-type"].orEmpty()
     if (contentType.startsWith("multipart/form-data", ignoreCase = true)) {
         // parseBody membaca di dalam NanoHTTPD tanpa titik cek
-        // tenggat laju (issue #2742), jadi jalur pra-auth (login,
-        // formulir resminya urlencoded) menolak multipart di pintu
-        // daripada membiarkan tetesan menahan worker.
+        // tenggat laju (issue #2742), dan semua formulir resmi
+        // klien remote berbentuk urlencoded, jadi SEMUA endpoint
+        // form menolak multipart di pintu (issue #2803) daripada
+        // membiarkan tetesan tanpa tenggat menahan worker.
         if (!allowMultipart) throw IOException("Multipart body not allowed here")
         // parseBody NanoHTTPD menulis file tmp tanpa batas internal — tolak
         // sejak awal bila Content-Length deklarasi melebihi batas form.
@@ -175,7 +197,7 @@ internal fun readForm(
         while (remaining > 0) {
             val toRead = minOf(buf.size, remaining)
             val read = session.inputStream.read(buf, 0, toRead)
-            if (isBodyReadTooSlow(bodyElapsedMs(startedAt), (length - remaining).toLong())) {
+            if (isFormBodyTooSlow(bodyElapsedMs(startedAt), (length - remaining).toLong())) {
                 throw IOException("Request body too slow")
             }
             // Stream putus sebelum Content-Length terpenuhi: jangan parse

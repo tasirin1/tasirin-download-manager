@@ -500,6 +500,13 @@ object ServerSecurity {
         ) {
             return true
         }
+        // Parameter Digest (issue #2809): response adalah hash
+        // kredensial, cnonce/opaque nilai sesi autentikasi —
+        // ketiganya tak dikenal pola nama utama, jadi parameter
+        // di baris lanjutan dump header terlipat bocor ke log.
+        if (trimmed.lowercase() in setOf("response", "cnonce", "opaque")) {
+            return true
+        }
         // Komponen authorization di akhir nama (issue #2615:
         // `proxy_authorization`) — kata itu hanya ada di daftar
         // fused pola utama, jadi bentuk bersegmennya tak cocok.
@@ -1160,7 +1167,7 @@ object ServerSecurity {
      *  `proxy_authorization: …`, `x-auth: …`, `set_cookie: …`)
      *  supaya ekor sesudah kata skema tak tersisa. */
     private val LOG_HEADER_RE =
-        Regex("\\b(authorization|proxy[-_]authorization|cookie|set[-_]cookie|x[-_]api[-_]key|x[-_]auth(?:[-_]token)?|x[-_]csrf[-_]?token|api[-_]key)(\\s*[:=]\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+        Regex("\\b(authorization|proxy[-_]authorization|cookie|set[-_]cookie|x[-_]api[-_]key|x[-_]auth(?:[-_]token)?|x[-_]csrf[-_]?token|api[-_]key)(\\s*[:=]\\s*)(?:[^\\r\\n]*(?:\\r?\\n[ \\t]+[^\\r\\n]*)*)", RegexOption.IGNORE_CASE)
 
     /** Nama header nonstandar `auth`/`token` yang nilainya diawali
      *  skema autentikasi (issue #2678): diperlakukan sebagai header
@@ -1169,15 +1176,19 @@ object ServerSecurity {
      *  dan kredensialnya tersisa. Nama hitung (`token_count:`)
      *  tak cocok karena pemisah wajib tepat sesudah nama. */
     private val LOG_AUTH_SCHEME_HEADER_RE =
-        Regex("\\b(auth|token)(\\s*[:=]\\s*)(?:bearer|basic|token|digest|negotiate)\\b[^\\r\\n]*", RegexOption.IGNORE_CASE)
+        Regex("\\b(auth|token)(\\s*[:=]\\s*)(?:bearer|basic|token|digest|negotiate)\\b(?:[^\\r\\n]*(?:\\r?\\n[ \\t]+[^\\r\\n]*)*)", RegexOption.IGNORE_CASE)
 
     /** Dump header Digest tanpa kolon (issue #2740):
      *  `Authorization Digest username=… response=<hash>` —
      *  seluruh daftar parameter sampai akhir baris disamarkan,
      *  bukan hanya token pertama. Pemisah whitespace umum
-     *  termasuk newline header terlipat. */
+     *  termasuk newline header terlipat, dan baris kelanjutan
+     *  berindentasi ikut ditelan (issue #2809) — parameter di
+     *  baris lanjutan tak berindentasi ditutup vonis nama
+     *  response/cnonce/opaque di isSecretNameForLog. Pola
+     *  header berkolon di atas memakai kelanjutan yang sama. */
     private val LOG_AUTH_DIGEST_BARE_RE =
-        Regex("\\b(authorization|proxy[-_]authorization|auth|token)(\\s+)(digest)(\\s+)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+        Regex("\\b(authorization|proxy[-_]authorization|auth|token)(\\s+)(digest)(\\s+)(?:[^\\r\\n]*(?:\\r?\\n[ \\t]+[^\\r\\n]*)*)", RegexOption.IGNORE_CASE)
 
     /** Dump header tanpa kolon (issue #2678, diperluas #2740):
      *  `Authorization Bearer …` — nama, skema, dan kredensial hanya
@@ -2287,10 +2298,20 @@ object ServerSecurity {
      *  gerbang, dan saat finalisasi selesai — upload >1 jam di LAN
      *  lambat tak lagi kehilangan ikatannya di tengah jalan lalu
      *  retry sahnya ditolak "session mismatch". Batas tegas `>`:
-     *  tepat di TTL belum kedaluwarsa. Murni agar bisa diuji; nilai
-     *  harapan dibuktikan port Python 1:1 (port2510.py). */
-    fun isUploadSessionBindingExpired(lastActivityMs: Long, nowMs: Long, ttlMs: Long): Boolean =
-        nowMs - lastActivityMs > ttlMs
+     *  tepat di TTL belum kedaluwarsa. Chunk yang SEDANG ditulis
+     *  tak pernah kedaluwarsa (issue #2810): stempel hanya
+     *  disegarkan di awal chunk, jadi satu chunk terakhir yang
+     *  ditulis lebih dari TTL kehilangan ikatannya di tengah
+     *  penulisan dan retry sah sesudah finalisasi ditolak.
+     *  Murni agar bisa diuji; nilai harapan dibuktikan port
+     *  Python 1:1 (port2510.py + port-maraton6-remote.py). */
+    fun isUploadSessionBindingExpired(
+        lastActivityMs: Long,
+        nowMs: Long,
+        ttlMs: Long,
+        activeChunks: Int = 0
+    ): Boolean =
+        activeChunks == 0 && nowMs - lastActivityMs > ttlMs
 
     /** Lock upload boleh dibuang cleanup (issue #2744): hanya bila
      *  diam melewati retensi DAN tak ada chunk yang sedang
@@ -2484,6 +2505,17 @@ object ServerSecurity {
         now: Long
     ): Boolean =
         lockedUntil < now && failures == 0 && inFlight == 0 && lockCount == 0
+
+    /** Entri throttle login BARU boleh dibuat (issue #2804):
+     *  entri terlindung dari eviksi plafon lunak hanya gugur lewat
+     *  decay, jadi tanpa plafon keras peta tumbuh tanpa batas
+     *  selama jendela decay oleh banjir alamat sumber yang masing-
+     *  masing mencatat satu kegagalan. Di plafon keras, alamat
+     *  yang belum tercatat ditolak (fail-closed) sampai decay
+     *  membebaskan ruang; alamat yang sudah tercatat tak pernah
+     *  ditolak predikat ini. Murni agar bisa diuji. */
+    fun canCreateLoginAttempt(existing: Boolean, size: Int, hardCap: Int): Boolean =
+        existing || size < hardCap
 
     /** Escape argumen LIKE SQLite (`\`, `%`, `_`): path dari request
      *  tidak boleh menjadi wildcard yang menjaring folder lain. Dipakai

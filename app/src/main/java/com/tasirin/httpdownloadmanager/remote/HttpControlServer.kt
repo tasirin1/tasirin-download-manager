@@ -284,13 +284,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Pool pekerja HTTP global (issue #1563): thread tetap + antrean
      *  terbatas. Tak pernah di-shutdown (preseden ProbePool) agar
      *  stop/start pada instance yang sama tetap aman — closeAll pada
-     *  runner hanya menutup handler yang sedang berjalan. */
+     *  runner hanya menutup handler yang sedang berjalan. Thread
+     *  inti boleh kedaluwarsa saat menganggur (issue #2807):
+     *  instance yang diganti saat ganti port tak lagi meninggalkan
+     *  sampai 32 thread yatim seumur proses, sedangkan pool yang
+     *  sama tetap menerima tugas sesudah stop/start karena ia
+     *  tidak di-shutdown, hanya thread menganggurnya yang mati
+     *  dan dibuat lagi saat tugas berikutnya datang. */
     private val httpWorkerPool = ThreadPoolExecutor(
         HTTP_WORKER_THREADS, HTTP_WORKER_THREADS,
-        0L, TimeUnit.MILLISECONDS,
+        HTTP_WORKER_KEEP_ALIVE_MS, TimeUnit.MILLISECONDS,
         java.util.concurrent.ArrayBlockingQueue(HTTP_WORKER_QUEUE_MAX),
         { r -> Thread(r, "http-worker").apply { isDaemon = true } }
-    )
+    ).apply { allowCoreThreadTimeOut(true) }
 
     /** AsyncRunner NanoHTTPD berbatas koneksi (issue #1563): runner
      *  bawaan membuat thread baru per koneksi tanpa batas, jadi banjir
@@ -712,7 +718,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // upload panjang yang masih aktif.
         if (uploadSessionBindings.size > 8) {
             uploadSessionBindings.entries.removeIf {
-                ServerSecurity.isUploadSessionBindingExpired(it.value.second, now, 3_600_000L)
+                // Chunk yang sedang ditulis melindungi ikatannya
+                // (issue #2810, penanda aktif yang sama dengan
+                // perlindungan lock upload).
+                ServerSecurity.isUploadSessionBindingExpired(
+                    it.value.second, now, 3_600_000L,
+                    uploadLocks[it.key]?.active?.get() ?: 0
+                )
             }
         }
         // completedUploads: entry > 1 jam
@@ -923,10 +935,24 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // getOrPut Kotlin tidak atomik di ConcurrentHashMap sehingga brute-force
     // paralel bisa membuat dua instans dan merusak hitungan throttle; kunci
     // eksplisit di bawah lock (aman minSdk 23, tanpa API 24+).
-    private fun loginAttempt(ip: String): LoginAttempt {
+    /** Entri throttle [ip], dibuat bila belum ada; null bila peta
+     *  sudah di plafon keras dan alamat ini belum tercatat
+     *  (issue #2804) — pemanggil menolak percobaan itu tanpa
+     *  membuat entri baru. Cek plafon + buat di bawah kunci yang
+     *  sama agar banjir paralel tak sama-sama lolos plafon. */
+    private fun loginAttempt(ip: String): LoginAttempt? {
         val key = ip.ifEmpty { "unknown" }
         loginAttempts[key]?.let { return it }
         synchronized(loginAttempts) {
+            loginAttempts[key]?.let { return it }
+            if (!ServerSecurity.canCreateLoginAttempt(
+                    existing = false,
+                    size = loginAttempts.size,
+                    hardCap = MAX_LOGIN_ATTEMPT_ENTRIES_HARD
+                )
+            ) {
+                return null
+            }
             return loginAttempts.getOrPut(key) { LoginAttempt() }
         }
     }
@@ -1016,7 +1042,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             return loginPage("Session expired, try again.", loginNonceFor(ip))
         }
         val pin = params["pin"].orEmpty()
-        val attempt = loginAttempt(ip)
+        val attempt = loginAttempt(ip) ?: run {
+            // Plafon keras peta throttle (issue #2804): alamat baru
+            // ditolak sampai decay membebaskan ruang, bukan membuat
+            // entri ke-2049 yang terlindung eviksi. Body sudah
+            // dibaca, jadi penolakan ini tak men-desync koneksi.
+            appendLog("LOGIN REJECTED: throttle table full (from $ip)")
+            return loginPage(
+                "Too many attempts. Try again in a few minutes.", loginNonceFor(ip)
+            )
+        }
         // Reservasi slot verifikasi atomik (issue #2677): cek kunci
         // di awal fungsi tak cukup karena batch paralel dari satu IP
         // semuanya melewatinya sebelum kegagalan kelima tercatat.
@@ -1481,7 +1516,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // tambah/aksi unduhan, share, dan logout lolos. Nama setelannya
         // "Read-only server": tak ada perubahan state apa pun.
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val url = params["url"]?.trim().orEmpty()
         if (url.isEmpty()) {
             return jsonResponse(JSONObject().put("ok", false).put("error", "empty url"))
@@ -2231,10 +2266,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             lock.binding?.let {
                 uploadSessionBindings[id] = it to System.currentTimeMillis()
             }
-            return writeUploadChunk(
+            val chunkResponse = writeUploadChunk(
                 session, id, name, storage, folderPath,
                 chunkIdx, chunks, length, offset, lock.chunkTracker
             )
+            // Selesai menulis chunk = aktivitas terakhir pengirim
+            // sah (issue #2810): segarkan (atau hidupkan lagi)
+            // stempel ikatan sesudah chunk yang sangat lambat,
+            // supaya jendela completed/finalizing tak mewarisi
+            // stempel awal chunk yang sudah melewati TTL.
+            lock.binding?.let {
+                uploadSessionBindings[id] = it to System.currentTimeMillis()
+            }
+            return chunkResponse
         }
         } finally {
             lock.active.decrementAndGet()
@@ -3000,10 +3044,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 raw.startsWith(FS_PREFIX) -> {
                     val f = File(raw.removePrefix(FS_PREFIX))
                     if (f.isFile) {
-                        total += f.length()
+                        // Penjumlahan jenuh (issue #2806): total
+                        // folder fsStats bisa Long.MAX_VALUE, dan
+                        // penjumlahan biasa sesudah token kecil
+                        // meluap negatif sehingga pra-cek lolos.
+                        total = ServerSecurity.saturatingAddSizes(total, f.length())
                     } else if (f.isDirectory) {
                         val (_, folderTotal, folderTruncated) = fsStats(f.absolutePath)
-                        total += folderTotal
+                        total = ServerSecurity.saturatingAddSizes(total, folderTotal)
                         if (folderTruncated) truncated = true
                     }
                     // Path hilang di antara validasi dan pra-cek: zipTokens
@@ -3012,7 +3060,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 }
                 raw.startsWith("u:") -> {
                     val size = ZipCreator.mediaUriSize(context, raw.removePrefix("u:").toUri())
-                    if (size < 0) truncated = true else total += size
+                    if (size < 0) {
+                        truncated = true
+                    } else {
+                        total = ServerSecurity.saturatingAddSizes(total, size)
+                    }
                 }
             }
             if (total > ZIP_SOURCE_MAX_BYTES) break
@@ -3350,7 +3402,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     private fun runAction(session: IHTTPSession): Response {
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val id = params["id"].orEmpty()
         // Aksi no-op (id tak dikenal / state tak cocok / rename gagal) dibalas
         // ok:false supaya klien tahu tidak ada yang berubah — bukan sukses palsu.
@@ -3779,14 +3831,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         runCatching { input.close() }
                         null
                     } else {
-                        input to total
+                        // Penanda placeholder dinilai dari berkas yang
+                        // benar-benar dibuka (issue #2805) agar header
+                        // cache di bawah tak menyamakan placeholder
+                        // dengan thumbnail asli.
+                        Triple(input, total, isThumbPlaceholderFile(thumb))
                     }
                 }
             }
             if (opened == null) {
                 notFound()
             } else {
-                val (input, total) = opened
+                val (input, total, isPlaceholder) = opened
                 newFixedLengthResponse(
                     Response.Status.OK,
                     "image/jpeg",
@@ -3801,7 +3857,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     // private, bukan public (issue #2747): endpoint
                     // ber-PIN, jadi cache bersama/proksi LAN tak boleh
                     // menyimpan salinannya melewati logout/rotasi.
-                    ).also { it.addHeader("Cache-Control", "private, max-age=300") }
+                    // Placeholder no-store (issue #2805) supaya
+                    // request berikut mengulang decode aslinya.
+                    ).also {
+                        it.addHeader("Cache-Control", thumbCacheControl(isPlaceholder))
+                    }
             }
         } ?: notFound()
     }
@@ -5210,7 +5270,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // Body form belum dibaca di titik ini: tutup koneksi pada penolakan
         // read-only agar sisa byte tak merusak request keep-alive berikutnya.
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val action = params["action"].orEmpty()
         val path = params["path"].orEmpty()
         val name = params["name"]?.trim().orEmpty()
@@ -6827,7 +6887,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     private fun createShare(session: IHTTPSession): Response {
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val id = params["id"].orEmpty()
         val item = App.engine.items.value.find {
             it.id == id && it.state == DownloadState.COMPLETED
@@ -6874,7 +6934,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  jangan dicatat ke log. */
     private fun revokeShare(session: IHTTPSession): Response {
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val token = params["token"].orEmpty()
         if (token.isEmpty()) {
             return jsonResponse(JSONObject().put("ok", false).put("error", "token required"))
@@ -6918,7 +6978,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  tak boleh mencabut tautan yang salah). */
     private fun revokeShareById(session: IHTTPSession): Response {
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val sid = params["sid"].orEmpty()
         if (sid.isEmpty()) {
             return jsonResponse(JSONObject().put("ok", false).put("error", "id required"))
@@ -7208,6 +7268,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
          *  jumlah thread/koneksi yang bisa ditahan satu server. */
         private const val HTTP_WORKER_THREADS = 32
         private const val HTTP_WORKER_QUEUE_MAX = 32
+        /** Umur menganggur thread inti pool HTTP sebelum mati
+         *  (issue #2807): cukup panjang agar burst request tak
+         *  membuat ulang thread terus-menerus, cukup pendek agar
+         *  pool instance lama tak bocor seumur proses. */
+        private const val HTTP_WORKER_KEEP_ALIVE_MS = 60_000L
         private const val FS_PREFIX = "f:"
         private const val MS_PREFIX = "m:"
         private const val MAX_UPLOAD_BYTES = 2L * 1024 * 1024 * 1024
@@ -7309,6 +7374,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
          *  dipakai periodicCleanup untuk peta yang sama. */
         private const val LOGIN_ATTEMPT_DECAY_MS = 15 * 60 * 1000L
         private const val MAX_LOGIN_ATTEMPT_ENTRIES = 512
+        /** Plafon keras entri throttle login (issue #2804): empat
+         *  kali plafon lunak eviksi — entri terlindung (ber-gagal/
+         *  terkunci) boleh melewati plafon lunak sampai decay,
+         *  tetapi jumlah total tak pernah melewati angka ini. */
+        private const val MAX_LOGIN_ATTEMPT_ENTRIES_HARD = 2048
         private const val MAX_SHARE_TOKENS = 256
         private const val ZIP_DL_TTL_MS = 120_000L
         /** Umur nonce CSRF halaman login (issue #1219). */

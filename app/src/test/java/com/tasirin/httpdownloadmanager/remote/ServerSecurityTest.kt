@@ -218,6 +218,42 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_parameterDigestBarisLanjutanDisamarkan() {
+        // Issue #2809: ekspektasi dibuktikan port-maraton6-remote.py.
+        // Header terlipat: parameter di baris kelanjutan berindentasi
+        // ikut ditelan pola header/digest.
+        assertEquals(
+            "Authorization Digest <redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "Authorization Digest username=x\n response=abc123hash"
+            )
+        )
+        assertEquals(
+            "Authorization: <redacted>\nnext line",
+            ServerSecurity.redactLogTextForExport(
+                "Authorization: Digest username=x\n response=abc123hash\nnext line"
+            )
+        )
+        // Baris lanjutan tak berindentasi ditutup vonis nama
+        // parameter Digest.
+        assertEquals(
+            "Authorization Digest <redacted>\nresponse=<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "Authorization Digest username=x\nresponse=abc123hash"
+            )
+        )
+        assertEquals(
+            "cnonce=<redacted> opaque=<redacted>",
+            ServerSecurity.redactLogTextForExport("cnonce=deadbeef opaque=xyz")
+        )
+        // Baris berikut tak berindentasi bukan kelanjutan header.
+        assertEquals(
+            "Cookie: <redacted>\nLOGIN OK",
+            ServerSecurity.redactLogTextForExport("Cookie: a=b\nLOGIN OK")
+        )
+    }
+
+    @Test
     fun redactLogText_segmenPanjangTanpaGarisMiringTetapDisamarkan() {
         // Issue #2676: pemeriksaan delimiter hanya menilai ekor
         // pendek, jadi segmen puluhan ribu karakter tanpa garis
@@ -3353,6 +3389,26 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun canCreateLoginAttempt_plafonKerasMenolakAlamatBaruSaja() {
+        // Issue #2804: ekspektasi dibuktikan port-maraton6-remote.py.
+        assertTrue(ServerSecurity.canCreateLoginAttempt(false, 0, 2048))
+        assertTrue(ServerSecurity.canCreateLoginAttempt(false, 2047, 2048))
+        assertFalse(ServerSecurity.canCreateLoginAttempt(false, 2048, 2048))
+        assertFalse(ServerSecurity.canCreateLoginAttempt(false, 5000, 2048))
+        // Alamat yang sudah tercatat tak pernah ditolak plafon.
+        assertTrue(ServerSecurity.canCreateLoginAttempt(true, 2048, 2048))
+        assertTrue(ServerSecurity.canCreateLoginAttempt(true, 99999, 2048))
+        // Wiring: pembuatan entri menilai plafon keras di bawah
+        // kunci peta dan login menolak alamat baru saat penuh.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(src.contains("ServerSecurity.canCreateLoginAttempt("))
+        assertTrue(src.contains("MAX_LOGIN_ATTEMPT_ENTRIES_HARD = 2048"))
+        assertTrue(src.contains("throttle table full"))
+    }
+
+    @Test
     fun login_jamDisegarkanSesudahBacaBody() {
         // Issue #2743: vonis nonce/reservasi/kunci memakai jam
         // sesudah readForm, bukan jam mulai request.
@@ -3764,6 +3820,17 @@ class ServerSecurityTest {
         assertTrue(ServerSecurity.isUploadSessionBindingExpired(0L, ttl + 1, ttl))
         assertFalse(ServerSecurity.isUploadSessionBindingExpired(ttl, ttl, ttl))
         assertFalse(ServerSecurity.isUploadSessionBindingExpired(2 * ttl, ttl, ttl))
+        // Issue #2810: chunk yang sedang ditulis tak pernah
+        // kedaluwarsa walau stempelnya jauh melewati TTL.
+        assertFalse(
+            ServerSecurity.isUploadSessionBindingExpired(0L, ttl + 1, ttl, activeChunks = 1)
+        )
+        assertFalse(
+            ServerSecurity.isUploadSessionBindingExpired(0L, 10 * ttl, ttl, activeChunks = 2)
+        )
+        assertTrue(
+            ServerSecurity.isUploadSessionBindingExpired(0L, 10 * ttl, ttl, activeChunks = 0)
+        )
         // Wiring: stempel disegarkan pada chunk yang cocok, retry
         // cabang cepat, dan finalisasi selesai; prune berkala memakai
         // predikat yang sama terhadap stempel aktivitas terakhir.
@@ -3778,6 +3845,14 @@ class ServerSecurityTest {
         assertTrue(
             src.contains("uploadSessionBindings[id] = it to System.currentTimeMillis()")
         )
+        // Wiring #2810: cleanup menilai penanda aktif lock dan
+        // stempel disegarkan lagi sesudah chunk selesai ditulis.
+        assertTrue(src.contains("uploadLocks[it.key]?.active?.get() ?: 0"))
+        val write = src.indexOf("val chunkResponse = writeUploadChunk(")
+        val refresh = src.indexOf(
+            "uploadSessionBindings[id] = it to System.currentTimeMillis()", write
+        )
+        assertTrue(write >= 0 && refresh > write)
     }
 
     @Test
