@@ -186,17 +186,36 @@ class FlatScanSymlinkTest {
         // Issue #2579: cabang API <26 (STB Android 6) wajib
         // mengalirkan anak lewat Os.opendir/readdir/closedir agar
         // anggaran kunjungan menghentikan enumerasi itu sendiri;
-        // listFiles hanya fallback bila API itu hilang (LinkageError).
+        // listFiles hanya fallback bila enumerasi refleksi gagal
+        // sebelum handle terbuka. Penstrip mengosongkan isi
+        // literal string, jadi struktur dinilai dari penanda yang
+        // bertahan sesudah kupas (getMethod/Class.forName dengan
+        // string kosong) dan nama metode refleksinya dinilai dari
+        // sumber mentah dengan bentuk panggilan persisnya.
         val src = mediaLibraryStripped()
-        assertTrue(src.contains("getMethod(\"opendir\", String::class.java)"))
-        assertTrue(src.contains("getMethod(\"readdir\", dirClass)"))
-        assertTrue(src.contains("\"closedir\""))
-        val opendirAt = src.indexOf("getMethod(\"opendir\"")
-        val linkageAt = src.indexOf("catch (_: Exception)")
+        val raw = source(
+            "src/main/java/com/tasirin/httpdownloadmanager/util/MediaLibrary.kt"
+        )
+        assertTrue(raw.contains("getMethod(\"opendir\", String::class.java)"))
+        assertTrue(raw.contains("getMethod(\"readdir\", dirClass)"))
+        assertTrue(raw.contains("\"closedir\""))
+        assertTrue(src.contains("osClass = Class.forName(\"\")"))
+        assertTrue(src.contains("val dirClass = Class.forName(\"\")"))
+        assertTrue(src.contains("val readdir = osClass.getMethod(\"\", dirClass)"))
+        assertTrue(src.contains("oc.getMethod("))
+        val opendirAt = src.indexOf(
+            "handle = osClass.getMethod(\"\", String::class.java)"
+        )
+        assertTrue("panggilan opendir refleksi tidak ditemukan", opendirAt >= 0)
+        val catchAt = src.indexOf("catch (_: Exception)", opendirAt)
+        val listAt = src.indexOf("dir.listFiles", opendirAt)
         assertTrue(
-            "listFiles datar hanya boleh sesudah gerbang LinkageError",
-            linkageAt > opendirAt &&
-                src.indexOf("dir.listFiles", opendirAt) > linkageAt
+            "listFiles datar hanya boleh sesudah catch enumerasi refleksi",
+            catchAt > opendirAt && listAt > catchAt
+        )
+        assertTrue(
+            "fallback listFiles hanya bila handle belum terbuka",
+            src.indexOf("if (handle == null)", catchAt) in (catchAt + 1) until listAt
         )
     }
 }
