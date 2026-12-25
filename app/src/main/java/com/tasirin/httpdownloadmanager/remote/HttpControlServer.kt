@@ -5594,15 +5594,21 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     isMediaStorePathAllowed(relative)
                 }
                 if (!destAllowed) return false
-                val rel = dest.removePrefix(MS_PREFIX).trim('/') + "/"
+                // Tulis ejaan yang sama dengan yang dinilai vonis
+                // (issue #2571, residu #2508): trim('/') saja
+                // membiarkan `Download ` (spasi ekor) lolos sebagai
+                // folder saudara di luar root yang dinilai.
+                val relativeNorm = ServerSecurity.normalizeMediaRelativePath(relative)
+                val rel = relativeNorm + "/"
                     // Nama ikut diunikkkan di folder tujuan (issue #459):
                     // pindah dulu lolos tanpa cek apa pun, sehingga berkas
                     // bisa mendarat persis di atas nama yang sudah dipakai
                     // berkas lain di koleksi yang sama (DISPLAY_NAME
                     // kembar). Koleksi dinilai dari URI berkas sendiri.
                     val currentName = mediaStoreName(uri)
-                    val sameFolder = mediaStoreRelativePath(uri)?.trim('/')
-                        ?.equals(relative.trim('/'), ignoreCase = true) == true
+                    val sameFolder = mediaStoreRelativePath(uri)
+                        ?.let { ServerSecurity.normalizeMediaRelativePath(it) }
+                        ?.equals(relativeNorm, ignoreCase = true) == true
                     // Klaim nama tujuan + update terkunci (issue #658); nama
                     // sumber null = tak ada nama diklaim, kunci kosong hanya
                     // menyerialkan jalur langka itu.
@@ -5612,7 +5618,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         } else {
                             currentName?.let {
                                 FileSaver(context).uniqueMediaStoreName(
-                                    it, relative.trim('/'),
+                                    it, relativeNorm,
                                     MediaLibrary.mediaCollectionForUri(uri)
                                 )
                             }
@@ -5660,7 +5666,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         } ?: return MsMoveOutcome.FAILED
         // (issue #2265) Nilai tangkapan terhadap root.
         if (!isFsPathAllowed(parentCanon)) return MsMoveOutcome.FAILED
-        val rel = relative.trim('/')
+        // Ejaan tulis = ejaan vonis (issue #2571, residu #2508).
+        val rel = ServerSecurity.normalizeMediaRelativePath(relative)
         val resolver = context.contentResolver
         val mime = MimeTypes.forFile(file.name)
         val collection = MediaLibrary.mediaCollectionFor(rel, mime)

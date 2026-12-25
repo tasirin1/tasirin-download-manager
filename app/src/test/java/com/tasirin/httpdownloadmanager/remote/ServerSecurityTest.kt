@@ -3452,6 +3452,21 @@ class ServerSecurityTest {
         assertTrue(gate >= 0 && create > gate)
         assertTrue(src.contains("val msRelative = if (raw.startsWith(MS_PREFIX))"))
         assertTrue(src.contains("ZipCreator.zipMedia(zos, msRelative, context)"))
+        // Issue #2571 (residu #2508): tujuan move MediaStore ditulis
+        // dengan normalisasi yang sama seperti vonisnya — bukan
+        // trim('/') saja yang membiarkan spasi ekor jadi folder
+        // saudara di luar root yang dinilai.
+        assertTrue(
+            src.contains(
+                "val relativeNorm = ServerSecurity.normalizeMediaRelativePath(relative)"
+            )
+        )
+        assertTrue(
+            src.contains(
+                "val rel = ServerSecurity.normalizeMediaRelativePath(relative)"
+            )
+        )
+        assertFalse(src.contains("dest.removePrefix(MS_PREFIX).trim('/')"))
     }
 
     @Test
