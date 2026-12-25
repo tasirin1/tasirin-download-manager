@@ -1513,15 +1513,13 @@ class DownloadEngine(appContext: Context) {
             try {
                 val fcode = fallback.responseCode
                 if (fcode != 200 && fcode != 206) return null
-                val totalFromRange = if (fcode == 206) {
-                    // 206 untuk Range bytes=0-0 membawa total di Content-Range (bytes 0-0/<total>),
-                    // bukan di Content-Length (=1). Tanpa ini probe lapor 1 byte lalu monitor
-                    // mengira versi baru dan mengunduh ulang tiap 30 menit.
-                    fallback.getHeaderField("Content-Range")?.substringAfter('/')?.trim()?.toLongOrNull()?.takeIf { it > 0 }
-                } else null
                 UrlProbe(
                     fileName = contentDispositionName(fallback.getHeaderField("Content-Disposition")),
-                    sizeBytes = totalFromRange ?: contentLength(fallback).takeIf { it > 0 } ?: -1L,
+                    sizeBytes = probeFallbackSizeBytes(
+                        fcode,
+                        fallback.getHeaderField("Content-Range"),
+                        contentLength(fallback)
+                    ),
                     contentType = fallback.getHeaderField("Content-Type"),
                     etag = fallback.getHeaderField("ETag")
                 )
@@ -9827,6 +9825,27 @@ data class UrlProbe(
     val contentType: String?,
     val etag: String? = null
 )
+
+/** Ukuran dari probe fallback GET Range bytes=0-0 (issue #2665):
+ *  pada 206 Content-Length adalah panjang rentang (=1), BUKAN
+ *  ukuran berkas — total hanya sah dari Content-Range
+ *  `bytes 0-0/<total>`. Bentuk sah `bytes 0-0/*` (total tak
+ *  diketahui), header hilang/rusak, atau total nonpositif wajib
+ *  -1 (tak diketahui; monitor mengabaikannya), bukan jatuh ke
+ *  Content-Length 1 yang membuat monitor mengira versi baru dan
+ *  mengunduh ulang tiap tick. Pada 200 (Range diabaikan server)
+ *  Content-Length adalah ukuran penuh. Murni agar bisa
+ *  di-unit-test. */
+internal fun probeFallbackSizeBytes(
+    code: Int,
+    contentRange: String?,
+    contentLength: Long
+): Long = if (code == 206) {
+    contentRange?.substringAfter('/')?.trim()?.toLongOrNull()
+        ?.takeIf { it > 0 } ?: -1L
+} else {
+    contentLength.takeIf { it > 0 } ?: -1L
+}
 
 // Irisan tidur throttle (issue #2499): utang byte ditagih PENUH,
 // tetapi tidur dijalankan per irisan ini lalu divonis ulang, agar
