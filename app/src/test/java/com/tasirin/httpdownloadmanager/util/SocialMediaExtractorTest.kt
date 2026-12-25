@@ -2228,6 +2228,26 @@ class SocialMediaExtractorTest {
             "a=\"x;y\"; b=2",
             SocialMediaExtractor.mergeCookiePairs("a=\"x;y\"", "b=2")
         )
+        // Issue #2906, ekspektasi port Python 1:1: scope mengikuti
+        // pasangan pemenang per nama, bukan union kedua tahap.
+        val hostOnlyWins = SocialMediaExtractor.mergeScopedCookies(
+            "session=p", setOf("session"), emptyMap(),
+            "session=s; other=o", emptySet(),
+            mapOf("session" to "facebook.com", "other" to "facebook.com")
+        )
+        assertEquals("session=p; other=o", hostOnlyWins.cookies)
+        assertEquals(setOf("session"), hostOnlyWins.hostOnlyNames)
+        assertEquals(
+            mapOf("other" to "facebook.com"), hostOnlyWins.cookieDomains
+        )
+        val domainWins = SocialMediaExtractor.mergeScopedCookies(
+            "session=p", emptySet(), mapOf("session" to "facebook.com"),
+            "session=s", setOf("session"), emptyMap()
+        )
+        assertEquals(emptySet<String>(), domainWins.hostOnlyNames)
+        assertEquals(
+            mapOf("session" to "facebook.com"), domainWins.cookieDomains
+        )
         assertEquals(
             "a=\"x;y\"",
             SocialMediaExtractor.stripNamedCookiePairs(

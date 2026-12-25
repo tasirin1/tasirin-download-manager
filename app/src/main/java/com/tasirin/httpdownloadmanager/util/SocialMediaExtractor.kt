@@ -606,6 +606,46 @@ object SocialMediaExtractor {
         return merged.joinToString("; ")
     }
 
+    /** Hasil gabungan cookie beserta scope pemenang per nama
+     *  (issue #2906). */
+    internal data class MergedCookieScope(
+        val cookies: String,
+        val hostOnlyNames: Set<String>,
+        val cookieDomains: Map<String, String>
+    )
+
+    /** Gabung cookie dua tahap dengan scope mengikuti pasangan
+     *  PEMENANG per nama (issue #2906): pasangan primer menang
+     *  atas ekstra bernama sama, jadi host-only/Domain yang
+     *  berlaku adalah milik sumber pemenang -- bukan union
+     *  kedua sumber yang membuat cookie ber-Domain tercopot
+     *  sebagai host-only, atau cookie host-only dinilai
+     *  ber-Domain milik pasangan yang kalah. Murni. */
+    internal fun mergeScopedCookies(
+        primaryCookies: String,
+        primaryHostOnly: Set<String>,
+        primaryDomains: Map<String, String>,
+        extraCookies: String,
+        extraHostOnly: Set<String>,
+        extraDomains: Map<String, String>
+    ): MergedCookieScope {
+        fun namesOf(cookies: String): List<String> =
+            splitResultCookiePairs(cookies)
+                .map { it.substringBefore('=').trim() }
+        val primaryNames = namesOf(primaryCookies).toSet()
+        val extraWinnerNames = namesOf(extraCookies)
+            .filter { it !in primaryNames }.toSet()
+        val hostOnly = primaryHostOnly.filter { it in primaryNames }.toSet() +
+            extraHostOnly.filter { it in extraWinnerNames }
+        val domains = extraDomains.filterKeys { it in extraWinnerNames } +
+            primaryDomains.filterKeys { it in primaryNames }
+        return MergedCookieScope(
+            mergeCookiePairs(primaryCookies, extraCookies),
+            hostOnly,
+            domains
+        )
+    }
+
     /** Peta header memuat [name] dengan kapitalisasi apa pun (issue
      *  #2473): nama header HTTP tak peka huruf, jadi cek containsKey
      *  persis "User-Agent" melewatkan "user-agent" tempelan gaya curl
@@ -4831,11 +4871,17 @@ object SocialMediaExtractor {
             // plugin membuang seluruh cookie sesi tahap 1. Nama yang
             // dipasang plugin menang (lebih segar/spesifik halaman),
             // sisanya diisi tahap 1 lewat mergeCookiePairs.
+            val pluginScope = mergeScopedCookies(
+                pluginRes?.cookies.orEmpty(),
+                pluginRes?.hostOnlyNames.orEmpty(),
+                pluginRes?.cookieDomains.orEmpty(),
+                cookies, fbHostOnly, fbDomains
+            )
             val fromPlugin = parseFacebookPage(
                 plugin, nameId,
-                mergeCookiePairs(pluginRes?.cookies.orEmpty(), cookies),
-                pluginRes?.hostOnlyNames.orEmpty() + fbHostOnly,
-                fbDomains + pluginRes?.cookieDomains.orEmpty()
+                pluginScope.cookies,
+                pluginScope.hostOnlyNames,
+                pluginScope.cookieDomains
             )
             if (fromPlugin.isNotEmpty()) return fromPlugin
         }
@@ -4851,11 +4897,17 @@ object SocialMediaExtractor {
             if (embed.isNotEmpty()) {
                 // Sama seperti plugin: cookie halaman embed digabung
                 // dengan cookie tahap 1, bukan menggantikannya.
+                val embedScope = mergeScopedCookies(
+                    embedRes?.cookies.orEmpty(),
+                    embedRes?.hostOnlyNames.orEmpty(),
+                    embedRes?.cookieDomains.orEmpty(),
+                    cookies, fbHostOnly, fbDomains
+                )
                 val fromEmbed = parseFacebookPage(
                     embed, nameId,
-                    mergeCookiePairs(embedRes?.cookies.orEmpty(), cookies),
-                    embedRes?.hostOnlyNames.orEmpty() + fbHostOnly,
-                    fbDomains + embedRes?.cookieDomains.orEmpty()
+                    embedScope.cookies,
+                    embedScope.hostOnlyNames,
+                    embedScope.cookieDomains
                 )
                 if (fromEmbed.isNotEmpty()) return fromEmbed
             }
