@@ -2750,6 +2750,20 @@ class SettingsActivity : AppCompatActivity() {
                 addExtraFolderRow(box, "")
             }
         }
+        // Overflow warisan di atas plafon baris (issue #2887):
+        // entri ke-65+ tak tampil, jadi keberadaannya wajib
+        // diberitahukan — bukan terpotong senyap lalu terhapus
+        // permanen oleh Simpan berikutnya (setter kini
+        // melestarikannya di belakang daftar tampil).
+        val folderOverflow = StoragePrefs.getExtraFoldersOverflow(this).size +
+            StoragePrefs.getGalleryFoldersOverflow(this).size
+        if (folderOverflow > 0) {
+            Toast.makeText(
+                this,
+                getString(R.string.folder_overflow_kept, folderOverflow),
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun addExtraFolderRow(box: LinearLayout, path: String, atIndex: Int = -1) {

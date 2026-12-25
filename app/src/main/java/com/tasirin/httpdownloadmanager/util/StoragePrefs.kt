@@ -308,7 +308,10 @@ object StoragePrefs {
      *  pertahanan terakhir — Simpan menolak entri itu lebih dulu di
      *  validasi (normalizeFolderPaths) supaya barisnya ditandai,
      *  bukan hilang diam-diam. */
-    internal fun cleanFolderList(folders: List<String>): List<String> =
+    internal fun cleanFolderList(
+        folders: List<String>,
+        cap: Int = MAX_FOLDER_ROWS
+    ): List<String> =
         folders.map { it.trim() }
             .filter { it.isNotEmpty() }
             .filter { it.length <= MAX_FOLDER_PATH_CHARS }
@@ -335,13 +338,57 @@ object StoragePrefs {
                 }
             }
             .distinctBy { if (isFatVolumePath(it)) it.lowercase(Locale.ROOT) else it }
-            .take(MAX_FOLDER_ROWS)
+            .take(cap)
+
+    /** Gabung daftar baru dengan overflow warisan tersimpan
+     *  (issue #2887): entri di atas plafon baris tak tampil di
+     *  UI Settings, jadi Simpan dari baris tampil saja dulu
+     *  menghapusnya permanen tanpa pernah ditampilkan.
+     *  Overflow kini lestari di belakang daftar baru — begitu
+     *  baris tampil berkurang, entri overflow berikutnya
+     *  masuk 64 pertama dan tampil untuk dikelola. Murni agar
+     *  bisa di-unit-test. */
+    internal fun mergeFolderOverflow(
+        folders: List<String>,
+        stored: List<String>
+    ): List<String> = cleanFolderList(
+        folders + cleanFolderList(stored, Int.MAX_VALUE)
+            .drop(MAX_FOLDER_ROWS),
+        Int.MAX_VALUE
+    )
+
+    /** Daftar folder tersimpan mentah per kunci (belum
+     *  dibersihkan/diplafon) untuk pelestarian overflow. */
+    private fun storedFolderEntries(
+        context: Context,
+        key: String
+    ): List<String> =
+        prefs(context).safeString(key, null)?.split("\n").orEmpty()
+
+    /** Overflow folder Extra warisan di atas plafon baris
+     *  (issue #2887): tak tampil di UI, wajib diberitahukan
+     *  dan dilestarikan saat Simpan. */
+    fun getExtraFoldersOverflow(context: Context): List<String> =
+        cleanFolderList(
+            storedFolderEntries(context, KEY_EXTRA_FOLDERS),
+            Int.MAX_VALUE
+        ).drop(MAX_FOLDER_ROWS)
+
+    /** Overflow folder Galeri warisan, sejajar Extra. */
+    fun getGalleryFoldersOverflow(context: Context): List<String> =
+        cleanFolderList(
+            storedFolderEntries(context, KEY_GALLERY_FOLDERS),
+            Int.MAX_VALUE
+        ).drop(MAX_FOLDER_ROWS)
 
     fun setExtraFolders(context: Context, folders: List<String>) {
         prefs(context).edit {
             putString(
                 KEY_EXTRA_FOLDERS,
-                cleanFolderList(folders).joinToString("\n")
+                mergeFolderOverflow(
+                    folders,
+                    storedFolderEntries(context, KEY_EXTRA_FOLDERS)
+                ).joinToString("\n")
             )
         }
     }
@@ -1099,7 +1146,15 @@ object StoragePrefs {
             ?: emptyList()
 
     fun setGalleryFolders(context: Context, folders: List<String>) {
-        prefs(context).edit { putString(KEY_GALLERY_FOLDERS, cleanFolderList(folders).joinToString("\n")) }
+        prefs(context).edit {
+            putString(
+                KEY_GALLERY_FOLDERS,
+                mergeFolderOverflow(
+                    folders,
+                    storedFolderEntries(context, KEY_GALLERY_FOLDERS)
+                ).joinToString("\n")
+            )
+        }
     }
 
     /** Entri baris MediaStore yang sedang IS_PENDING=1 milik aplikasi ini,

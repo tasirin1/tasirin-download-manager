@@ -70,14 +70,44 @@ class GalleryFolderDedupTest {
     }
 
     @Test
-    fun `setGalleryFolders - simpan lewat cleanFolderList`() {
-        assertTrue("setGalleryFolders harus memakai cleanFolderList", setterBody("fun setGalleryFolders(").contains("cleanFolderList(folders)"))
+    fun `setGalleryFolders - simpan lewat mergeFolderOverflow`() {
+        // Setter wajib melestarikan overflow warisan di atas
+        // plafon baris (issue #2887), bukan cleanFolderList
+        // berplafon yang menghapusnya permanen.
+        assertTrue("setGalleryFolders harus memakai mergeFolderOverflow", setterBody("fun setGalleryFolders(").contains("mergeFolderOverflow("))
         assertTrue("setGalleryFolders tak boleh lagi join mentah", !setterBody("fun setGalleryFolders(").contains("folders.joinToString"))
     }
 
     @Test
-    fun `setExtraFolders - tetap lewat cleanFolderList yang sama`() {
-        assertTrue("setExtraFolders harus memakai cleanFolderList", setterBody("fun setExtraFolders(").contains("cleanFolderList(folders)"))
+    fun `setExtraFolders - tetap lewat mergeFolderOverflow yang sama`() {
+        assertTrue("setExtraFolders harus memakai mergeFolderOverflow", setterBody("fun setExtraFolders(").contains("mergeFolderOverflow("))
+    }
+
+    @Test
+    fun `overflow folder warisan lestari sesudah simpan dari baris tampil`() {
+        // Ekspektasi port Python 1:1 port-2887.py (5 kasus OK,
+        // issue #2887): 80 tersimpan, hapus 1 baris tampil lalu
+        // Simpan = 63 tampil + 16 overflow utuh, bukan 63 saja.
+        val stored = (0 until 80).map { "/storage/emulated/0/f$it" }
+        val saved = StoragePrefs.mergeFolderOverflow(stored.take(63), stored)
+        assertEquals(79, saved.size)
+        assertEquals(stored.drop(64), saved.drop(63))
+        assertEquals(
+            listOf(folder, other),
+            StoragePrefs.mergeFolderOverflow(listOf(folder, other), listOf(folder, other))
+        )
+        val withOverflow = StoragePrefs.mergeFolderOverflow(
+            stored.take(63) + stored[70], stored
+        )
+        assertEquals(1, withOverflow.count { it == stored[70] })
+        assertEquals(
+            stored.drop(64),
+            StoragePrefs.mergeFolderOverflow(emptyList(), stored)
+        )
+        assertEquals(
+            stored.take(10),
+            StoragePrefs.mergeFolderOverflow(stored.take(10), stored.take(64))
+        )
     }
 
     @Test
