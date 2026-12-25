@@ -865,10 +865,21 @@ class _NilaiBebas:
     kesamaan/perbandingan lain tak terbukti (None) — sampling dua
     nama literal dulu menilai kondisi atas nama branch ketiga
     sebagai terbukti mati padahal penyerang menamai branch-nya
-    persis literal itu."""
+    persis literal itu.
 
-    def __init__(self, mustahil=()):
+    Awalan/akhiran tetap (issue #2787): ref PR-target berbentuk
+    refs/heads/<base bebas>, jadi kesamaan dengan refs/tags/...
+    terbukti False sedangkan refs/heads/develop tak terbukti.
+    Daftar boleh (filter branches: literal pada trigger) membatasi
+    nilai ke himpunan itu persis."""
+
+    def __init__(self, mustahil=(), awalan="", akhiran="",
+                 boleh=None):
         self.mustahil = {str(x).lower() for x in mustahil}
+        self.awalan = str(awalan).lower()
+        self.akhiran = str(akhiran).lower()
+        self.boleh = None if boleh is None else {
+            str(x).lower() for x in boleh}
 
 
 def _kebenaran(nilai):
@@ -893,8 +904,18 @@ def _sama_github(a, b):
         if isinstance(bebas, _NilaiBebas):
             if isinstance(lain, _NilaiBebas):
                 return None
-            return False if str(lain).strip().lower() \
-                in bebas.mustahil else None
+            teks = str(lain).strip().lower()
+            if bebas.boleh is not None:
+                if teks not in bebas.boleh:
+                    return False
+                return True if len(bebas.boleh) == 1 else None
+            if teks in bebas.mustahil:
+                return False
+            if bebas.awalan and not teks.startswith(bebas.awalan):
+                return False
+            if bebas.akhiran and not teks.endswith(bebas.akhiran):
+                return False
+            return None
     def normal(nilai):
         if isinstance(nilai, bool):
             return "true" if nilai else "false"
@@ -1056,6 +1077,35 @@ def _fungsi_github(nama: str, argumen: list):
         a, b = argumen[0].lower(), argumen[1].lower()
         return {"contains": b in a, "startswith": a.startswith(b),
                 "endswith": a.endswith(b)}[nama]
+    if nama in ("contains", "startswith", "endswith") \
+            and len(argumen) == 2 \
+            and isinstance(argumen[0], _NilaiBebas) \
+            and isinstance(argumen[1], str):
+        # Nilai bebas berawalan/berakhiran tetap (issue #2787):
+        # startsWith(refs/heads/<bebas>, 'refs/tags/') terbukti
+        # False, startsWith(..., 'refs/heads/develop/') tak
+        # terbukti karena base bebas bisa persis develop.
+        bebas, b = argumen[0], argumen[1].lower()
+        if bebas.boleh is not None:
+            hasil = {{"contains": b in nilai,
+                      "startswith": nilai.startswith(b),
+                      "endswith": nilai.endswith(b)}[nama]
+                     for nilai in bebas.boleh}
+            return hasil.pop() if len(hasil) == 1 else None
+        if b == "":
+            return True
+        if nama == "startswith":
+            if bebas.awalan.startswith(b):
+                return True
+            return None if b.startswith(bebas.awalan) else False
+        if nama == "endswith":
+            if bebas.akhiran.endswith(b):
+                return True
+            if not bebas.akhiran:
+                return None
+            return None if b.endswith(bebas.akhiran) else False
+        return True if b in bebas.awalan or b in bebas.akhiran \
+            else None
     return None
 
 
@@ -1157,7 +1207,37 @@ def _pemicu_nama(data: dict) -> set:
     return set()
 
 
-def _varian_pr(konteks: dict) -> list:
+def _filter_cabang(data: dict, nama: str):
+    """Filter branches:/branches-ignore: literal satu pemicu.
+
+    Mengembalikan (boleh, abaikan): boleh = daftar nama branch
+    dasar yang diizinkan filter branches: bila semuanya literal
+    (tanpa glob), selain itu None; abaikan = nama literal pada
+    branches-ignore:. Glob tak dimodelkan — dinilai bebas penuh
+    (gagal-tertutup), bukan ditebak."""
+    pemicu = data.get(True, data.get("on"))
+    if not isinstance(pemicu, dict):
+        return None, ()
+    config = pemicu.get(nama)
+    if not isinstance(config, dict):
+        return None, ()
+
+    def literal(kunci):
+        nilai = config.get(kunci)
+        if isinstance(nilai, str):
+            nilai = [nilai]
+        if not isinstance(nilai, list) or not nilai:
+            return None
+        nama_list = [str(x) for x in nilai]
+        if any(any(c in x for c in "*?![") for x in nama_list):
+            return None
+        return nama_list
+
+    return literal("branches"), tuple(literal("branches-ignore")
+                                       or ())
+
+
+def _varian_pr(konteks: dict, boleh=None, abaikan=()) -> list:
     """Varian head/base PR (issue #2650): keduanya nama branch
     yang dikendalikan pembuat PR — PR bisa datang dari branch
     bernama main dan bisa menarget branch selain main, jadi satu
@@ -1166,21 +1246,57 @@ def _varian_pr(konteks: dict) -> list:
     # string bebas tak-kosong pilihan pembuat PR, jadi kondisi apa
     # pun yang bergantung padanya tak terbukti mati kecuali sisi
     # lain rantai && sudah False.
-    if konteks.get("github.event_name") not in (
+    # ref/ref_name ikut simbolik (issue #2787): pada PR-target dan
+    # review, ref ADALAH branch dasar pilihan pembuat PR
+    # (refs/heads/<base>) dan ref_name nama dasarnya; pada
+    # merge_group segmen base antreannya bebas; pada pull_request
+    # nomor PR pada refs/pull/<nomor>/merge bebas. Filter
+    # branches: literal mempersempit base ke daftar boleh.
+    event = konteks.get("github.event_name")
+    if event == "merge_group":
+        return [{**konteks,
+                 "github.ref": _NilaiBebas(
+                     awalan="refs/heads/gh-readonly-queue/"),
+                 "github.ref_name": _NilaiBebas(
+                     awalan="gh-readonly-queue/")}]
+    if event not in (
             "pull_request", "pull_request_target",
             "pull_request_review", "pull_request_review_comment"):
         return [konteks]
-    return [{**konteks,
-             "github.head_ref": _NilaiBebas(("",)),
-             "github.base_ref": _NilaiBebas(("",))}]
+    base = _NilaiBebas(("",) + tuple(abaikan), boleh=boleh)
+    varian = {**konteks,
+              "github.head_ref": _NilaiBebas(("",)),
+              "github.base_ref": base}
+    if event == "pull_request":
+        varian["github.ref"] = _NilaiBebas(
+            awalan="refs/pull/", akhiran="/merge")
+        varian["github.ref_name"] = _NilaiBebas(akhiran="/merge")
+    else:
+        varian["github.ref"] = _NilaiBebas(
+            tuple("refs/heads/" + x for x in abaikan),
+            awalan="refs/heads/",
+            boleh=None if boleh is None else [
+                "refs/heads/" + x for x in boleh])
+        varian["github.ref_name"] = _NilaiBebas(
+            ("",) + tuple(abaikan), boleh=boleh)
+    return [varian]
 
 
 def _terbukti_mati_di_pr(kondisi, skenario: list) -> bool:
     """True bila kondisi terbukti False di SEMUA skenario PR,
-    termasuk varian head/base yang dikendalikan pembuat PR."""
+    termasuk varian head/base yang dikendalikan pembuat PR.
+    Entri skenario boleh berupa konteks polos atau tuple
+    (konteks, boleh, abaikan) dari filter branches: trigger."""
+    def varian_semua():
+        for entri in skenario:
+            if isinstance(entri, tuple):
+                konteks, boleh, abaikan = entri
+            else:
+                konteks, boleh, abaikan = entri, None, ()
+            yield from _varian_pr(konteks, boleh, abaikan)
+
     return all(_nilai_kondisi(kondisi, varian) is False
-               for konteks in skenario
-               for varian in _varian_pr(konteks))
+               for varian in varian_semua())
 
 
 def _secret_signing(teks: str) -> str | None:
@@ -1243,7 +1359,8 @@ def _masalah_secret_workflow(nama_berkas: str, data: dict) -> list:
     env tingkat workflow, field job di luar steps (env/outputs/
     uses+secrets reusable/with), dan tiap langkah; gerbangnya
     wajib terbukti False pada skenario PR (evaluator di atas)."""
-    skenario = [konteks for nama in _pemicu_nama(data)
+    skenario = [(konteks, *_filter_cabang(data, nama))
+                for nama in _pemicu_nama(data)
                 for konteks in _skenario_pemicu(nama)]
     if not skenario:
         return []
@@ -1515,6 +1632,63 @@ def _uji_gerbang_workflow() -> list:
         "pull_request_target", {
             **langkah_secret,
             "if": "startsWith(github.ref, 'refs/heads/')"})), True)
+    # ref/ref_name cabang dasar simbolik (issue #2787): gerbang
+    # cabang lain pada target/review/merge_group dan nomor PR
+    # lain pada pull_request tak terbukti mati; bentuk yang
+    # mustahil (tag pada target, heads pada PR) tetap terbukti
+    # mati, dan filter branches: literal mempersempit base.
+    for pemicu, kondisi in (
+            ("pull_request_target",
+             "github.ref == 'refs/heads/develop'"),
+            ("pull_request_target", "github.ref_name == 'develop'"),
+            ("pull_request_review",
+             "github.ref == 'refs/heads/develop'"),
+            ("pull_request_review_comment",
+             "github.ref_name == 'develop'"),
+            ("merge_group",
+             "startsWith(github.ref, "
+             "'refs/heads/gh-readonly-queue/develop/')"),
+            ("merge_group",
+             "github.ref_name == "
+             "'gh-readonly-queue/develop/pr-1-abc'"),
+            ("pull_request", "github.ref == 'refs/pull/2/merge'"),
+            ("pull_request", "github.ref_name == '2/merge'")):
+        harap(f"gerbang ref bebas {pemicu} {kondisi}",
+              bool(wf(pemicu, {**langkah_secret, "if": kondisi})),
+              True)
+    for pemicu, kondisi in (
+            ("pull_request_target",
+             "startsWith(github.ref, 'refs/tags/')"),
+            ("pull_request_target",
+             "github.ref == 'refs/tags/v1'"),
+            ("pull_request_target", "github.ref_name == ''"),
+            ("pull_request",
+             "startsWith(github.ref, 'refs/heads/')"),
+            ("merge_group",
+             "startsWith(github.ref, 'refs/tags/')"),
+            ("pull_request_target",
+             "github.event_name == 'push' && "
+             "github.ref == 'refs/heads/develop'")):
+        harap(f"gerbang ref mustahil {pemicu} {kondisi}",
+              bool(wf(pemicu, {**langkah_secret, "if": kondisi})),
+              False)
+    harap("filter branches main gerbang develop", bool(wf(
+        {"pull_request_target": {"branches": ["main"]}},
+        {**langkah_secret,
+         "if": "github.ref == 'refs/heads/develop'"})), False)
+    harap("filter branches main gerbang main", bool(wf(
+        {"pull_request_target": {"branches": ["main"]}},
+        {**langkah_secret,
+         "if": "github.ref == 'refs/heads/main'"})), True)
+    harap("filter branches glob gerbang develop", bool(wf(
+        {"pull_request_target": {"branches": ["main", "dev*"]}},
+        {**langkah_secret,
+         "if": "github.ref == 'refs/heads/develop'"})), True)
+    harap("filter branches-ignore gerbang develop", bool(wf(
+        {"pull_request_target":
+         {"branches-ignore": ["develop"]}},
+        {**langkah_secret,
+         "if": "github.ref == 'refs/heads/develop'"})), False)
     harap("env job secret", bool(wf(
         "pull_request", {"name": "s", "run": "true"},
         job_extra={"env": {"K": "${{ secrets.KEY_PASSWORD }}"}})), True)
