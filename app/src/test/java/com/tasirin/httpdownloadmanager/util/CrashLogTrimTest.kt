@@ -83,4 +83,20 @@ class CrashLogTrimTest {
             CrashLog.capAndRedactCrashText("token=abc", 100, 64, redact)
         )
     }
+
+    @Test
+    fun `ringkasan log teredaksi sebelum dipotong (issue 2642)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2642.py): pola redaksi
+        // menilai nilai utuh berdelimiter, potongan parsial di
+        // batas take() lolos.
+        val redact = { s: String ->
+            s.replace(Regex("""token=[A-Za-z0-9]+(?=[\s&])"""), "token=MASKED")
+        }
+        val msg = "x".repeat(70) + " token=ABCDEFGHIJ " + "y".repeat(100)
+        val out = CrashLog.capRedactedLogMessage(msg, 80, 8192, redact)
+        assertFalse(out.contains("ABC"))
+        assertTrue(out.length <= 80)
+        assertEquals("pendek", CrashLog.capRedactedLogMessage("pendek", 80, 8192, redact))
+    }
 }

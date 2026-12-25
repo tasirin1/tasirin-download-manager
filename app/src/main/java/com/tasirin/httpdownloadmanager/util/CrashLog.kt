@@ -83,6 +83,19 @@ object CrashLog {
         return head + "\n... [crash log truncated] ...\n" + tail
     }
 
+    /** Ringkasan pesan log berplafon tanpa membelah rahasia di
+     *  batas potong (issue #2642): redaksi berjalan atas jendela
+     *  [limit] + [margin] char, baru hasilnya dipangkas ke
+     *  [limit] — memotong dulu menyisakan potongan parsial token
+     *  yang tak dikenali pola redaksi. Murni dengan redactor
+     *  disuntikkan agar bisa di-unit-test. */
+    internal fun capRedactedLogMessage(
+        text: String,
+        limit: Int,
+        margin: Int = 8192,
+        redact: (String) -> String
+    ): String = redact(text.take(limit + margin)).take(limit)
+
     fun append(context: Context, tag: String, t: Throwable) {
         synchronized(trimLock) {
             runCatching {
