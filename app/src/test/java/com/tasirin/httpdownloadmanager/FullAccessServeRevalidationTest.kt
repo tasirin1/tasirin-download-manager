@@ -98,9 +98,10 @@ class FullAccessServeRevalidationTest {
         assertTrue(body.contains("serveTextFolder("))
         assertTrue(body.contains("Permissions.hasFullAccess(context)"))
         assertFalse(body.contains("getTextFolder(context)?.let"))
-        // Validasi ulang terjadi SEBELUM listFiles blok 1 berjalan.
+        // Validasi ulang terjadi SEBELUM pindai datar blok 1 berjalan
+        // (forEachFlatChild menggantikan listFiles sejak #2539).
         val gate = body.indexOf("serveTextFolder(")
-        val scan = body.indexOf("listFiles(videoFilter)")
+        val scan = body.indexOf("forEachFlatChild(f, videoOnly = true)")
         assertTrue(gate >= 0)
         assertTrue(scan > gate)
     }
