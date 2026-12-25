@@ -528,17 +528,9 @@ object DownloadItemCodec {
         val base = clean.substringBefore('.').trimEnd('.', ' ')
             .uppercase(Locale.ROOT)
         if (base in RESERVED_NAMES) clean = "_$clean"
-        // Plafon byte 255, ekstensi dipertahankan (issue #2643).
-        if (clean.toByteArray(Charsets.UTF_8).size <= 255) return clean
-        val dot = clean.lastIndexOf('.')
-        var stem = if (dot > 0) clean.substring(0, dot) else clean
-        var ext = if (dot > 0) clean.substring(dot) else ""
-        if (ext.toByteArray(Charsets.UTF_8).size >= 255) {
-            stem = clean
-            ext = ""
-        }
-        val budget = 255 - ext.toByteArray(Charsets.UTF_8).size
-        return FileNames.truncateToBytes(stem, budget) + ext
+        // Plafon byte 255, ekstensi dipertahankan (issue #2643);
+        // basis terpotong habis diganti '_' (issue #2838).
+        return FileNames.capNameBytes(clean, 255)
     }
 
     /** Checksum tersimpan adalah SHA-256 sah (issue #2597):

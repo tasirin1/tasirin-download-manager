@@ -25,6 +25,9 @@ import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 
 object SocialMediaExtractor {
@@ -367,19 +370,9 @@ object SocialMediaExtractor {
      *  dipertahankan (issue #2641): tag/host raksasa dari API
      *  tak menjadi nama berkas raksasa sebelum admission hilir.
      *  Murni; ekspektasi dibuktikan port Python 1:1. */
-    internal fun capExtractFileName(name: String?): String? {
-        if (name == null) return null
-        if (name.toByteArray(Charsets.UTF_8).size <= 240) return name
-        val dot = name.lastIndexOf('.')
-        var base = if (dot > 0) name.substring(0, dot) else name
-        var ext = if (dot > 0) name.substring(dot) else ""
-        if (ext.toByteArray(Charsets.UTF_8).size >= 240) {
-            base = name
-            ext = ""
-        }
-        val budget = 240 - ext.toByteArray(Charsets.UTF_8).size
-        return FileNames.truncateToBytes(base, budget) + ext
-    }
+    internal fun capExtractFileName(name: String?): String? =
+        // Basis terpotong habis diganti '_' (issue #2838).
+        name?.let { FileNames.capNameBytes(it, 240) }
 
     /** Plafon URL hasil ekstraksi (issue #2701): URL tak boleh
      *  dipangkas di tengah (jadi URL lain), jadi directUrl yang
@@ -449,7 +442,9 @@ object SocialMediaExtractor {
         val cur = StringBuilder()
         var inQuote = false
         var escaped = false
-        for (c in cookies) {
+        var seenEquals = false
+        var valueStarted = false
+        for ((index, c) in cookies.withIndex()) {
             when {
                 escaped -> {
                     cur.append(c)
@@ -459,20 +454,55 @@ object SocialMediaExtractor {
                     cur.append(c)
                     escaped = true
                 }
-                c == '"' -> {
-                    inQuote = !inQuote
+                c == '"' && inQuote -> {
+                    inQuote = false
+                    cur.append(c)
+                }
+                c == '"' && seenEquals && !valueStarted &&
+                    hasClosingQuote(cookies, index) -> {
+                    // Kutip hanya membuka nilai berkutip di awal
+                    // nilai dan bila penutupnya ada (issue #2841):
+                    // kutip mentah di tengah nilai atau tak
+                    // berpasangan tak boleh menelan ';' pemisah
+                    // pasangan berikutnya.
+                    inQuote = true
+                    valueStarted = true
                     cur.append(c)
                 }
                 c == ';' && !inQuote -> {
                     cur.toString().trim().takeIf { it.isNotEmpty() }
                         ?.let { out.add(it) }
                     cur.setLength(0)
+                    seenEquals = false
+                    valueStarted = false
                 }
-                else -> cur.append(c)
+                else -> {
+                    cur.append(c)
+                    if (c == '=' && !seenEquals) {
+                        seenEquals = true
+                    } else if (seenEquals && !c.isWhitespace()) {
+                        valueStarted = true
+                    }
+                }
             }
         }
         cur.toString().trim().takeIf { it.isNotEmpty() }?.let { out.add(it) }
         return out
+    }
+
+    /** Ada kutip penutup tak ter-escape sesudah [from]
+     *  (issue #2841, murni). */
+    private fun hasClosingQuote(text: String, from: Int): Boolean {
+        var escaped = false
+        for (i in from + 1 until text.length) {
+            val c = text[i]
+            when {
+                escaped -> escaped = false
+                c == '\\' -> escaped = true
+                c == '"' -> return true
+            }
+        }
+        return false
     }
 
     /** Gabung pasangan cookie "nama=nilai" dengan plafon panjang total
@@ -517,8 +547,9 @@ object SocialMediaExtractor {
             if (line.isEmpty()) continue
             val key = line.substringBefore(':', "").trim()
             if (key.equals("Cookie", ignoreCase = true)) {
-                userPairs += line.substringAfter(':', "").split(';')
-                    .map { it.trim() }.filter { it.isNotEmpty() }
+                userPairs += splitResultCookiePairs(
+                    line.substringAfter(':', "")
+                )
             } else {
                 others += line
             }
@@ -539,15 +570,16 @@ object SocialMediaExtractor {
      *  didahulukan; pasangan [extra] hanya ditambahkan bila namanya belum
      *  ada. Murni. */
     internal fun mergeCookiePairs(user: String, extra: String): String {
-        val merged = user.split(';').map { it.trim() }
-            .filter { it.isNotEmpty() }.toMutableList()
+        // Pembelahan sadar kutip yang sama di semua jalur
+        // cookie (issue #2841).
+        val merged = splitResultCookiePairs(user).toMutableList()
         // Nama cookie peka huruf besar/kecil (RFC 6265, issue #2473):
         // "Session" dan "session" adalah dua cookie berbeda, dedup
         // lowercase membuang salah satunya.
         val seen = merged
             .map { it.substringBefore('=').trim() }
             .toMutableSet()
-        for (pair in extra.split(';').map { it.trim() }.filter { it.isNotEmpty() }) {
+        for (pair in splitResultCookiePairs(extra)) {
             val name = pair.substringBefore('=').trim()
             if (seen.add(name)) merged += pair
         }
@@ -638,9 +670,8 @@ object SocialMediaExtractor {
     internal fun stripNamedCookiePairs(cookies: String, names: Set<String>): String {
         if (names.isEmpty() || cookies.isEmpty()) return cookies
         val kept = ArrayList<String>()
-        for (pair in cookies.split(';')) {
-            val trimmed = pair.trim()
-            if (trimmed.isEmpty()) continue
+        for (pair in splitResultCookiePairs(cookies)) {
+            val trimmed = pair
             val name = trimmed.substringBefore('=').trim()
             if (name.isNotEmpty() && name in names) continue
             kept += trimmed
@@ -2973,40 +3004,97 @@ object SocialMediaExtractor {
     /** Timeout connect/read satu probe dari sisa anggaran
      *  (issue #2774, murni): masing-masing separuh sisa,
      *  diplafon 6 dtk seperti sebelumnya, sehingga jumlahnya
-     *  tak melewati sisa. Ekspektasi dibuktikan port Python
-     *  1:1 (audit-dm-20261225-5/port-2774.py). */
+     *  tak melewati sisa. Sisa di bawah 2 ms mengembalikan
+     *  sentinel 0 to 0 = jangan probe sama sekali (issue
+     *  #2834): dulu sisa 1 ms menjadi 1+1 ms melewati sisa,
+     *  dan 0 pada HttpURLConnection berarti tak terbatas
+     *  sehingga tak boleh dipasang sebagai timeout. Ekspektasi
+     *  dibuktikan port Python 1:1. */
     internal fun probeTimeoutsMs(remainingMs: Long): Pair<Int, Int> {
+        if (remainingMs < 2L) return 0 to 0
         val each = (remainingMs / 2).coerceIn(1L, 6000L).toInt()
         return each to each
     }
 
+    // Pool probe 403 (issue #2834): probe berjalan di benang
+    // sendiri agar deadline TOTAL sisa anggaran bisa ditegakkan
+    // pemanggil — readTimeout HttpURLConnection hanya batas
+    // inaktivitas per-read (server drip-header meneteskan byte
+    // di bawahnya tanpa batas), dan resolusi DNS di openTlsConn
+    // terjadi sebelum timeout apa pun dipasang. Plafon 4 benang
+    // daemon: probe yang macet di DNS tak menumpuk tanpa batas,
+    // submit berlebih ditolak dan kandidat dipertahankan.
+    private val probeExecutor: ExecutorService by lazy {
+        ThreadPoolExecutor(
+            0,
+            4,
+            60L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+            ThreadFactory { r ->
+                Thread(r, "probe-403").apply { isDaemon = true }
+            }
+        )
+    }
+
     private fun isUrlForbidden(url: String, cookies: String, remainingMs: Long): Boolean {
-        return runCatching {
-            val startNanos = System.nanoTime()
-            val conn = openTlsConn(url)
-            try {
-                // Resolve DNS di openTlsConn ikut menagih sisa
-                // anggaran (issue #2774).
-                val leftMs = remainingMs -
-                    (System.nanoTime() - startNanos) / 1_000_000L
-                if (leftMs <= 0L) return@runCatching false
-                val (connectMs, readMs) = probeTimeoutsMs(leftMs)
-                conn.requestMethod = "HEAD"
-                conn.connectTimeout = connectMs
-                conn.readTimeout = readMs
-                // Jangan ikuti redirect otomatis: Cookie hanya untuk host asal,
-                // redirect manual di sini tidak diteruskan agar tak bocor lintas origin.
-                conn.instanceFollowRedirects = false
-                conn.setRequestProperty("User-Agent",
-                    YT_UA)
-                conn.setRequestProperty("Referer", "https://www.youtube.com/")
-                val probeCookies = probeCookiesForUrl(url, cookies)
-                if (probeCookies.isNotEmpty()) {
-                    conn.setRequestProperty("Cookie", probeCookies)
-                }
-                conn.responseCode == 403
-            } finally { conn.disconnect() }
-        }.getOrDefault(false)
+        if (remainingMs < 2L) return false
+        val connRef = AtomicReference<HttpURLConnection?>()
+        val expired = AtomicBoolean(false)
+        val future = try {
+            probeExecutor.submit(Callable {
+                runCatching {
+                    val startNanos = System.nanoTime()
+                    val conn = openTlsConn(url)
+                    connRef.set(conn)
+                    try {
+                        // Resolve DNS di openTlsConn ikut menagih sisa
+                        // anggaran (issue #2774); deadline totalnya
+                        // ditegakkan Future.get pemanggil (#2834).
+                        val leftMs = remainingMs -
+                            (System.nanoTime() - startNanos) / 1_000_000L
+                        val (connectMs, readMs) = probeTimeoutsMs(leftMs)
+                        if (connectMs <= 0 || expired.get()) {
+                            return@runCatching false
+                        }
+                        conn.requestMethod = "HEAD"
+                        conn.connectTimeout = connectMs
+                        conn.readTimeout = readMs
+                        // Jangan ikuti redirect otomatis: Cookie hanya untuk host asal,
+                        // redirect manual di sini tidak diteruskan agar tak bocor lintas origin.
+                        conn.instanceFollowRedirects = false
+                        conn.setRequestProperty("User-Agent",
+                            YT_UA)
+                        conn.setRequestProperty("Referer", "https://www.youtube.com/")
+                        val probeCookies = probeCookiesForUrl(url, cookies)
+                        if (probeCookies.isNotEmpty()) {
+                            conn.setRequestProperty("Cookie", probeCookies)
+                        }
+                        if (expired.get()) return@runCatching false
+                        conn.responseCode == 403
+                    } finally { conn.disconnect() }
+                }.getOrDefault(false)
+            })
+        } catch (_: Exception) {
+            // Pool penuh = probe dilewati, kandidat dipertahankan.
+            return false
+        }
+        return try {
+            future.get(remainingMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            // Deadline total tercapai (drip-header/DNS lambat):
+            // putuskan koneksi agar benang probe bebas, kandidat
+            // dipertahankan apa adanya seperti probe gagal lain.
+            expired.set(true)
+            connRef.get()?.disconnect()
+            future.cancel(true)
+            false
+        } catch (_: Exception) {
+            expired.set(true)
+            connRef.get()?.disconnect()
+            future.cancel(true)
+            false
+        }
     }
 
     /** Kendali berhenti balapan fallback (issue #1448): Future.cancel(true)
@@ -3493,6 +3581,13 @@ object SocialMediaExtractor {
     internal fun parseXVideosPage(html: String): List<Result> =
         parseHtml5PlayerPage(html, "XVideos", "XVideos_video", " - XVIDEOS")
 
+    /** URL manifes HLS (issue #2839, murni): dinilai tanpa
+     *  membedakan kapital di SEMUA jalur parser — filter
+     *  case-sensitive di og-video/Pornhub/HentaiHaven dulu
+     *  meloloskan video.M3U8 berlabel MP4 progresif. */
+    internal fun isManifestUrl(url: String): Boolean =
+        url.contains(".m3u8", ignoreCase = true)
+
     /** Parser murni halaman watch XNXX (tanpa I/O) agar bisa di-unit-test. */
     internal fun parseXnxxPage(html: String): List<Result> =
         parseHtml5PlayerPage(html, "XNXX", "XNXX_video", " - XNXX")
@@ -3512,20 +3607,20 @@ object SocialMediaExtractor {
         // progresif sehingga unduhan menyimpan teks playlist.
         val high = HP_URL_HIGH_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
         if (!high.isNullOrEmpty() && isExtractRedirectAllowed(high) &&
-            !high.contains(".m3u8", ignoreCase = true)
+            !isManifestUrl(high)
         ) {
             options.add(Result(high, "${namePrefix}_${safeName}_HD.mp4", title, "HD", MIME_MP4))
         }
         val low = HP_URL_LOW_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
         if (!low.isNullOrEmpty() && isExtractRedirectAllowed(low) && low != high &&
-            !low.contains(".m3u8", ignoreCase = true)
+            !isManifestUrl(low)
         ) {
             options.add(Result(low, "${namePrefix}_${safeName}_SD.mp4", title, "SD", MIME_MP4))
         }
         if (options.isEmpty()) {
             val ogVideo = HP_OG_VIDEO_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
             if (!ogVideo.isNullOrEmpty() && isExtractRedirectAllowed(ogVideo)) {
-                if (!ogVideo.contains(".m3u8")) {
+                if (!isManifestUrl(ogVideo)) {
                     options.add(Result(ogVideo, "${namePrefix}_${safeName}.mp4", title, "Video", MIME_MP4))
                 }
             }
@@ -3694,7 +3789,7 @@ object SocialMediaExtractor {
         // yang ditawarkan hanya berkas MP4 progresif langsung.
         val usedLabels = mutableMapOf<String, Int>()
         return capExtractResults(found.entries.sortedByDescending { it.value }
-            .filter { (url, _) -> !url.contains(".m3u8") }
+            .filter { (url, _) -> !isManifestUrl(url) }
             .map { (url, quality) ->
                 // Label selalu memuat tinggi aktual (issue #1461):
                 // label "HD" bersama untuk semua >= 720 membuat 720p
@@ -3765,7 +3860,7 @@ object SocialMediaExtractor {
             val url = cleanHentaiHavenUrl(raw) ?: return
             // Kandidat manifes (m3u8) dibuang: aplikasi hanya mengunduh
             // yang ditawarkan hanya berkas media langsung.
-            if (url.contains(".m3u8")) return
+            if (isManifestUrl(url)) return
             if (candidates.size >= MAX_EXTRACT_CANDIDATES) return
             candidates.add(url)
         }
@@ -3896,17 +3991,51 @@ object SocialMediaExtractor {
      *  vxtwitter (issue #2783, murni): segmen titik (termasuk
      *  bentuk ter-encode) ditolak agar normalisasi server
      *  tak bisa menggeser permintaan keluar /twitter/...
-     *  Ekspektasi dibuktikan port Python 1:1
-     *  (audit-dm-20261225-5/port-2783.py). */
+     *  Decode persen diulang per segmen (issue #2840):
+     *  encoded-slash, double-encoding, dan parameter titik
+     *  koma sesudah segmen titik ikut ditolak, bukan hanya
+     *  bentuk titik persis. Ekspektasi port Python 1:1. */
     internal fun twitterApiPath(path: String): String? {
         if (!path.startsWith("/") || path.contains('\\')) return null
         for (segment in path.split('/')) {
-            val lower = segment.lowercase(Locale.ROOT)
-            if (lower == "." || lower == ".." || lower == "%2e" ||
-                lower == "%2e%2e" || lower == ".%2e" || lower == "%2e."
-            ) return null
+            var decoded = segment
+            repeat(4) {
+                val next = percentDecodeSegment(decoded)
+                if (next == decoded) return@repeat
+                decoded = next
+            }
+            if (decoded.any { it == '/' || it == '\\' || it == '?' || it == '#' }) {
+                return null
+            }
+            val bare = decoded.substringBefore(';')
+            if (bare == "." || bare == "..") return null
         }
         return path
+    }
+
+    /** Decode %XX satu lintasan; % tak valid dibiarkan
+     *  harfiah (issue #2840, murni). */
+    private fun percentDecodeSegment(segment: String): String {
+        if (!segment.contains('%')) return segment
+        val sb = StringBuilder(segment.length)
+        var i = 0
+        while (i < segment.length) {
+            val c = segment[i]
+            val hi = if (c == '%' && i + 2 < segment.length) {
+                Character.digit(segment[i + 1], 16)
+            } else {
+                -1
+            }
+            val lo = if (hi >= 0) Character.digit(segment[i + 2], 16) else -1
+            if (hi >= 0 && lo >= 0) {
+                sb.append((hi * 16 + lo).toChar())
+                i += 3
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
     }
 
     private fun extractAllTwitter(url: String): List<Result> {
@@ -4038,14 +4167,20 @@ object SocialMediaExtractor {
     private val GD_FORM_FIELD_B_RE =
         Regex("<input[^><]{1,1024}value=\"([^\"]{0,4096})\"[^><]{1,1024}name=\"([^\"]{1,256})\"", RegexOption.IGNORE_CASE)
 
-    /** Action form konfirmasi Drive yang sah (#1633): URL absolut ke
-     *  host `drive.usercontent.google.com` dengan path persis `/download`.
-     *  Cek substring lama lolos untuk host menipu yang menempelkan
-     *  `usercontent.google.com/download` di path/query. Murni. */
+    /** Action form konfirmasi Drive yang sah (#1633): URL absolut
+     *  https port standar tanpa userinfo ke host
+     *  `drive.usercontent.google.com` dengan path persis
+     *  `/download` (issue #2846: http/userinfo/port lain dulu
+     *  lolos dan parameter konfirmasi terkirim plaintext atau
+     *  ke layanan lain sehost). Cek substring lama lolos untuk
+     *  host menipu yang menempelkan
+     *  `usercontent.google.com/download` di path/query. Murni;
+     *  ekspektasi dibuktikan port Python 1:1. */
     internal fun isDriveConfirmAction(action: String): Boolean = runCatching {
         val u = URL(action)
-        val scheme = u.protocol.lowercase(Locale.ROOT)
-        (scheme == "http" || scheme == "https") &&
+        u.protocol.equals("https", ignoreCase = true) &&
+            u.userInfo.isNullOrEmpty() &&
+            (u.port == -1 || u.port == 443) &&
             u.host.equals("drive.usercontent.google.com", ignoreCase = true) &&
             u.path == "/download"
     }.getOrDefault(false)
@@ -4284,16 +4419,15 @@ object SocialMediaExtractor {
                                     }, currentScheme
                                 )
                             ) return@forEach
-                            // Hapus semua Path untuk nama+domain
-                            // ini (issue #2772): Set-Cookie
-                            // penghapus tanpa Path / ber-Path
-                            // berbeda dulu tak menghapus entri
-                            // lama ber-Path lain.
+                            // Hapus hanya Path penghapus ini
+                            // (issue #2842): cookie nama sama
+                            // di Path lain adalah cookie berbeda.
                             for (dead in extractJarDeleteKeys(
                                 cookieJar.keys + secureJarKeys +
                                     hostOnlyJarKeys + jarPaths.keys +
                                     jarOrigins.keys,
-                                key.first, key.second
+                                key.first, key.second,
+                                parsed.path, currentPath
                             )) {
                                 cookieJar.remove(dead)
                                 secureJarKeys.remove(dead)
@@ -5201,18 +5335,41 @@ object SocialMediaExtractor {
     ): Triple<String, String, String> =
         Triple(name, effectiveDomain, path ?: "/")
 
+    /** Default-path RFC 6265 §5.1.4 dari path permintaan
+     *  (issue #2842, murni). */
+    internal fun cookieDefaultPath(requestPath: String): String {
+        if (!requestPath.startsWith("/") ||
+            requestPath.count { it == '/' } <= 1
+        ) return "/"
+        return requestPath.substringBeforeLast('/')
+    }
+
     /** Kunci jar yang wajib ikut terhapus oleh Set-Cookie
-     *  penghapus (issue #2772): semua Path untuk nama+domain
-     *  yang sama, selaras pemeriksaan secure-delete any-path.
-     *  Murni; ekspektasi dibuktikan port Python 1:1
-     *  (audit-dm-20261225-5/port-2772.py). */
+     *  penghapus (issue #2842): identitas cookie adalah
+     *  nama+domain+Path, jadi penghapus ber-Path eksplisit
+     *  hanya membuang Path itu — cookie sah nama sama di
+     *  Path lain tetap hidup. Penghapus tanpa Path membuang
+     *  entri "/" (bentuk simpan tanpa Path di jar ini) dan
+     *  entri default-path permintaannya, bukan semua Path
+     *  seperti perbaikan #2772 yang terlalu lebar.
+     *  Murni; ekspektasi dibuktikan port Python 1:1. */
     internal fun extractJarDeleteKeys(
         keys: Collection<Triple<String, String, String>>,
         name: String,
-        effectiveDomain: String
-    ): List<Triple<String, String, String>> =
-        keys.filter { it.first == name && it.second == effectiveDomain }
-            .distinct()
+        effectiveDomain: String,
+        path: String?,
+        requestPath: String
+    ): List<Triple<String, String, String>> {
+        val allowedPaths = if (path != null) {
+            setOf(path)
+        } else {
+            setOf("/", cookieDefaultPath(requestPath))
+        }
+        return keys.filter {
+            it.first == name && it.second == effectiveDomain &&
+                it.third in allowedPaths
+        }.distinct()
+    }
 
     /** Visibilitas cookie untuk HASIL ekstraksi (issue #2711):
      *  path halaman final tak menyaring — cookie ber-Path
@@ -5437,16 +5594,15 @@ object SocialMediaExtractor {
                                     }, currentScheme
                                 )
                             ) return@forEach
-                            // Hapus semua Path untuk nama+domain
-                            // ini (issue #2772): Set-Cookie
-                            // penghapus tanpa Path / ber-Path
-                            // berbeda dulu tak menghapus entri
-                            // lama ber-Path lain.
+                            // Hapus hanya Path penghapus ini
+                            // (issue #2842): cookie nama sama
+                            // di Path lain adalah cookie berbeda.
                             for (dead in extractJarDeleteKeys(
                                 cookieJar.keys + secureJarKeys +
                                     hostOnlyJarKeys + jarPaths.keys +
                                     jarOrigins.keys,
-                                key.first, key.second
+                                key.first, key.second,
+                                parsed.path, currentPath
                             )) {
                                 cookieJar.remove(dead)
                                 secureJarKeys.remove(dead)

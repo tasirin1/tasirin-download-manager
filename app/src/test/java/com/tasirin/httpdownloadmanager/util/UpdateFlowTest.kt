@@ -121,6 +121,22 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `vonis latest membuang antrean update`() {
+        // Issue #2845: clearCachedUpdate wajib membuang
+        // pendingRequest sebelum kembali dini untuk sesi
+        // DOWNLOADING, agar antrean lama tak dimulai sesudah
+        // sesi berjalan selesai.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/util/UpdateFlow.kt"
+        )!!.readText()
+        val clearAt = src.indexOf("fun clearCachedUpdate")
+        assertTrue(clearAt >= 0)
+        val body = src.substring(clearAt, src.indexOf("private fun deleteUpdatesDir", clearAt))
+        assertTrue(body.indexOf("pendingRequest = null") in 0 until
+            body.indexOf("SessionPhase.DOWNLOADING"))
+    }
+
+    @Test
     fun `apk cache dibuat terbaca installer android enam`() {
         val dir = Files.createTempDirectory("update-flow").toFile()
         try {

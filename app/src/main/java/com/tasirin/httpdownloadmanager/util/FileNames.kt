@@ -84,6 +84,29 @@ object FileNames {
         return text.substring(0, cut)
     }
 
+    /** Nama dipangkas ke [maxBytes] byte UTF-8, ekstensi
+     *  dipertahankan (issue #2838, murni): basis yang terpotong
+     *  habis (emoji 4 byte melawan budget 1) diganti '_' agar
+     *  hasilnya bukan nama hanya-ekstensi berawalan titik
+     *  (berkas tersembunyi), dan basis tak berakhir titik/spasi.
+     *  Ekstensi yang sendirinya mencapai plafon diperlakukan
+     *  sebagai bagian nama biasa. Satu helper untuk codec
+     *  antrean dan hasil ekstraksi agar cermin perbaikan tak
+     *  tertinggal di satu jalur. Ekspektasi port Python 1:1. */
+    internal fun capNameBytes(name: String, maxBytes: Int): String {
+        if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name
+        val dot = name.lastIndexOf('.')
+        var base = if (dot > 0) name.substring(0, dot) else name
+        var ext = if (dot > 0) name.substring(dot) else ""
+        if (ext.toByteArray(Charsets.UTF_8).size >= maxBytes) {
+            base = name
+            ext = ""
+        }
+        val budget = maxBytes - ext.toByteArray(Charsets.UTF_8).size
+        val stem = truncateToBytes(base, budget).trimEnd('.', ' ')
+        return (if (stem.isEmpty()) "_" else stem) + ext
+    }
+
     // Sanitasi nama file: buang separator, karakter kontrol, karakter
     // terlarang Windows (: * ? " < > |) dan nama reserved "." / ".." /
     // CON/PRN/AUX/NUL/COM1-9/LPT1-9; pangkas titik/spasi akhir dan batasi

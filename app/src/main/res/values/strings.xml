@@ -236,6 +236,7 @@
     <string name="settings_pin_save_failed">Failed to save PIN — storage may be full. PIN unchanged; other settings were saved</string>
     <string name="settings_folders_not_saved">Some folders were not saved — fix them and save again; other settings were saved</string>
     <string name="settings_pin_remove_failed">Failed to remove PIN — storage may be full. PIN unchanged.</string>
+    <string name="settings_switch_save_failed">Failed to save this switch — storage may be full. The previous value still applies.</string>
     <string name="settings_pin_remove">Remove PIN</string>
     <string name="pause_all">Pause all</string>
     <string name="resume_all">Resume all</string>

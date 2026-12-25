@@ -266,6 +266,14 @@ class SocialMediaExtractorTest {
                 "\u6f22".repeat(200) + ".mp4"
             )!!.toByteArray(Charsets.UTF_8).size <= 240
         )
+        // Issue #2838: cermin codec, basis terpotong habis
+        // diganti garis bawah. Port Python 1:1.
+        assertEquals(
+            "_." + "a".repeat(238),
+            SocialMediaExtractor.capExtractFileName(
+                "\uD83D\uDE00." + "a".repeat(238)
+            )
+        )
     }
 
     @Test
@@ -381,6 +389,14 @@ class SocialMediaExtractorTest {
             "<script>html5player.setVideoUrlHigh('https://cdn.example.com/hls.M3U8?token=1');" +
             "</script></body></html>"
         assertTrue(SocialMediaExtractor.parseXVideosPage(onlyManifest).isEmpty())
+        // Issue #2839: og-video manifes kapital ikut dibuang.
+        val ogManifest = "<html><head>" +
+            "<meta property=\"og:title\" content=\"OG\"/>" +
+            "<meta property=\"og:video\" content=\"https://cdn.example.com/og.M3U8\"/>" +
+            "</head><body></body></html>"
+        assertTrue(SocialMediaExtractor.parseXVideosPage(ogManifest).isEmpty())
+        assertTrue(SocialMediaExtractor.isManifestUrl("https://x/v.M3u8?t=1"))
+        assertFalse(SocialMediaExtractor.isManifestUrl("https://x/v.mp4"))
     }
 
     @Test
@@ -553,7 +569,12 @@ class SocialMediaExtractorTest {
         // Timeout probe dari sisa anggaran (issue #2774).
         assertEquals(1000 to 1000, SocialMediaExtractor.probeTimeoutsMs(2000L))
         assertEquals(6000 to 6000, SocialMediaExtractor.probeTimeoutsMs(15_000L))
-        assertEquals(1 to 1, SocialMediaExtractor.probeTimeoutsMs(1L))
+        // Issue #2834: sisa <2 ms = sentinel jangan probe, jumlah
+        // timeout tak pernah melewati sisa anggaran.
+        assertEquals(0 to 0, SocialMediaExtractor.probeTimeoutsMs(1L))
+        assertEquals(0 to 0, SocialMediaExtractor.probeTimeoutsMs(0L))
+        assertEquals(1 to 1, SocialMediaExtractor.probeTimeoutsMs(2L))
+        assertEquals(1 to 1, SocialMediaExtractor.probeTimeoutsMs(3L))
     }
 
     @Test
@@ -711,6 +732,13 @@ class SocialMediaExtractorTest {
         assertNull(SocialMediaExtractor.twitterApiPath("/%2e%2e/admin"))
         assertNull(SocialMediaExtractor.twitterApiPath("/user/./status/1"))
         assertNull(SocialMediaExtractor.twitterApiPath("user/status/1"))
+        // Issue #2840: encoded-slash, double-encoding, dan
+        // parameter titik koma ikut ditolak. Port Python 1:1.
+        assertNull(SocialMediaExtractor.twitterApiPath("/%2e%2e%2fadmin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/..%2fadmin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/%252e%252e/admin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/..;param/admin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/user/%5c..%5cadmin"))
     }
 
     @Test
@@ -741,7 +769,7 @@ class SocialMediaExtractorTest {
     fun `parseHentaiHavenPage - og m3u8 dibuang`() {
         val html = "<html><head>" +
             "<meta property=\"og:title\" content=\"OG Title\"/>" +
-            "<meta property=\"og:video\" content=\"https://cdn.example.com/og.m3u8\"/>" +
+            "<meta property=\"og:video\" content=\"https://cdn.example.com/og.M3U8\"/>" +
             "</head><body>watch</body></html>"
         val opts = SocialMediaExtractor.parseHentaiHavenPage(html)
         assertTrue(opts.isEmpty())
@@ -967,7 +995,7 @@ class SocialMediaExtractorTest {
     fun `preferProgressiveMp4 - kandidat m3u8 dibuang parser, MP4 dipilih`() {
         val html = "<html><head><title>Clip - Pornhub.com</title></head><body><script>" +
             "{\"mediaDefinitions\":[{\"videoUrl\":\"https://cdn.ph.com/a.mp4\",\"quality\":\"480\"}," +
-            "{\"videoUrl\":\"https://cdn.ph.com/master.m3u8\",\"quality\":\"1080\"}]}" +
+            "{\"videoUrl\":\"https://cdn.ph.com/master.M3U8\",\"quality\":\"1080\"}]}" +
             "</script></body></html>"
         val opts = SocialMediaExtractor.parsePornhubPage(html)
         assertEquals(1, opts.size)
@@ -1663,11 +1691,18 @@ class SocialMediaExtractorTest {
             SocialMediaExtractor.parseDriveConfirmUrl(
                 form("https://evil.example/usercontent.google.com/download") + good)
         )
-        // Predikatnya sendiri: host sah + skema http lolos, sisanya tidak.
-        assertEquals(true, SocialMediaExtractor.isDriveConfirmAction(
+        // Predikatnya sendiri (issue #2846): hanya https port
+        // standar tanpa userinfo yang lolos.
+        assertEquals(false, SocialMediaExtractor.isDriveConfirmAction(
             "http://drive.usercontent.google.com/download?at=xyz"))
         assertEquals(true, SocialMediaExtractor.isDriveConfirmAction(
             "https://DRIVE.USERCONTENT.GOOGLE.COM/download"))
+        assertEquals(true, SocialMediaExtractor.isDriveConfirmAction(
+            "https://drive.usercontent.google.com:443/download"))
+        assertEquals(false, SocialMediaExtractor.isDriveConfirmAction(
+            "https://user@drive.usercontent.google.com/download"))
+        assertEquals(false, SocialMediaExtractor.isDriveConfirmAction(
+            "https://drive.usercontent.google.com:8443/download"))
         assertEquals(false, SocialMediaExtractor.isDriveConfirmAction(
             "https://drive.usercontent.google.com/dl#frag"))
     }
@@ -2120,6 +2155,27 @@ class SocialMediaExtractorTest {
         assertEquals(
             listOf("a=\"x;y\"", "b=2"),
             SocialMediaExtractor.splitResultCookiePairs("a=\"x;y\"; b=2")
+        )
+        // Issue #2841: kutip mentah di tengah nilai dan kutip
+        // tak berpasangan tak menelan pasangan berikutnya;
+        // merge/strip memakai pembelahan yang sama.
+        assertEquals(
+            listOf("a=b\"c", "d=e"),
+            SocialMediaExtractor.splitResultCookiePairs("a=b\"c;d=e")
+        )
+        assertEquals(
+            listOf("a=\"b", "d=e"),
+            SocialMediaExtractor.splitResultCookiePairs("a=\"b;d=e")
+        )
+        assertEquals(
+            "a=\"x;y\"; b=2",
+            SocialMediaExtractor.mergeCookiePairs("a=\"x;y\"", "b=2")
+        )
+        assertEquals(
+            "a=\"x;y\"",
+            SocialMediaExtractor.stripNamedCookiePairs(
+                "a=\"x;y\"; b=2", setOf("b")
+            )
         )
         assertEquals(
             "b=2",
@@ -3885,14 +3941,33 @@ class SocialMediaExtractorTest {
             true, "a.example", "a.example"))
         assertFalse(SocialMediaExtractor.isExtractJarEntryVisibleForResult(
             true, "a.example", "cdn.a.example"))
-        // Issue #2772: penghapusan tanpa Path membuang semua
-        // Path nama+domain sama, bukan nama/domain lain.
+        // Issue #2842: penghapusan ber-Path eksplisit hanya
+        // membuang Path itu; tanpa Path membuang entri akar
+        // dan default-path permintaan, bukan semua Path.
         val other = SocialMediaExtractor.extractJarKey("other", "a.example", "/")
         val foreign = SocialMediaExtractor.extractJarKey("session", "b.example", "/")
+        val watch = SocialMediaExtractor.extractJarKey(
+            "session", "a.example", "/watch"
+        )
         assertEquals(
-            listOf(dl, root),
+            listOf(watch),
             SocialMediaExtractor.extractJarDeleteKeys(
-                listOf(dl, root, other, foreign), "session", "a.example"
+                listOf(dl, root, watch, other, foreign),
+                "session", "a.example", "/watch", "/watch/page"
+            )
+        )
+        assertEquals(
+            listOf(root, watch),
+            SocialMediaExtractor.extractJarDeleteKeys(
+                listOf(dl, root, watch, other, foreign),
+                "session", "a.example", null, "/watch/page"
+            )
+        )
+        assertEquals(
+            listOf(root),
+            SocialMediaExtractor.extractJarDeleteKeys(
+                listOf(dl, root, watch), "session", "a.example",
+                null, "/"
             )
         )
     }

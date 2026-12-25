@@ -191,14 +191,12 @@ class LogActivity : AppCompatActivity() {
                     appendLine()
                     append(if (log.isBlank()) "(No server activity yet)\n" else log)
                     val crashText = runCatching {
-                        // Baca dari folder data eksternal (sinkron dengan CrashLog).
+                        // Baca dari folder data eksternal (sinkron
+                        // dengan CrashLog, termasuk .bak yatim
+                        // sesudah restore gagal — issue #2837).
                         val dir = getExternalFilesDir(null) ?: filesDir
-                        val f = File(dir, App.CRASH_LOG_FILE)
-                        // Ekor berplafon (issue #2830): berkas
-                        // eksternal bisa diganti raksasa, plafon
-                        // penulis tak menjamin ukuran berkas.
                         com.tasirin.httpdownloadmanager.util.CrashLog
-                            .readCrashLogTail(f).trim()
+                            .readExportText(dir)
                     }.getOrDefault("")
                     if (crashText.isNotEmpty()) {
                         appendLine()

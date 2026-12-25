@@ -99,11 +99,18 @@ class GalleryFolderFilterTest {
     }
 
     @Test
-    fun `path absolut - beda huruf besar masih cocok (SQLite LIKE & FAT)`() {
-        // Android 6 MediaStore DATA kadang beda kapitalisasi dari folder
-        // yang diketik user; SQLite LIKE sendiri case-insensitive.
-        assertTrue(tampil("$root/dcim/camera/VID.mp4", null, root, listOf(folder)))
-        assertTrue(tampil("$root/DCIM/Camera/Sub/VID.mp4", null, root, listOf(folder.lowercase())))
+    fun `path absolut - beda huruf besar primer ditolak, sekunder FAT cocok`() {
+        // Issue #2833: volume primer case-sensitive sehingga sibling
+        // beda kapital adalah folder lain; hanya volume sekunder
+        // FAT/exFAT yang tetap longgar.
+        assertFalse(tampil("$root/dcim/camera/VID.mp4", null, root, listOf(folder)))
+        assertFalse(tampil("$root/DCIM/Camera/Sub/VID.mp4", null, root, listOf(folder.lowercase())))
+        assertTrue(
+            tampil(
+                "/storage/ABCD-1234/dcim/camera/VID.mp4", null, root,
+                listOf("/storage/ABCD-1234/DCIM/Camera")
+            )
+        )
     }
 
     @Test
@@ -137,8 +144,10 @@ class GalleryFolderFilterTest {
     }
 
     @Test
-    fun `relative path MediaStore - beda huruf besar masih cocok`() {
-        assertTrue(tampil(null, "dcim/camera/VID.mp4", root, listOf(folder)))
+    fun `relative path MediaStore - beda huruf besar primer ditolak`() {
+        // Issue #2833: RELATIVE_PATH primer dinilai eksak juga.
+        assertFalse(tampil(null, "dcim/camera/VID.mp4", root, listOf(folder)))
+        assertTrue(tampil(null, "DCIM/Camera/VID.mp4", root, listOf(folder)))
     }
 
     @Test

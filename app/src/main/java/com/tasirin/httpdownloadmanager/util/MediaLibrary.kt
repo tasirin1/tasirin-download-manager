@@ -114,6 +114,33 @@ object MediaLibrary {
         else -> wrapExamined
     }
 
+    /** Lintasan bungkus cleanup tuntas (issue #2835, murni):
+     *  enumerate mengembalikan false BAIK saat anggaran habis
+     *  MAUPUN saat lambda menghentikannya sesudah seluruh
+     *  entri sebelum kursor terperiksa — yang kedua adalah
+     *  cakupan penuh dan kursor wajib reset 0, bukan menetap
+     *  di start. [wrapIndex] menghitung entri yang terlihat
+     *  di lintasan bungkus termasuk entri penghenti sesudah
+     *  start; EOF enumerate (folder menyusut di bawah start)
+     *  juga tuntas. Ekspektasi dibuktikan port Python 1:1. */
+    internal fun thumbWrapCompleted(
+        wrapIndex: Int,
+        start: Int,
+        enumerateCompleted: Boolean
+    ): Boolean = enumerateCompleted || wrapIndex > start
+
+    /** Kursor sesudah enumerasi cleanup gagal (issue #2836,
+     *  murni): lewati satu titik gagalnya. Kegagalan
+     *  deterministik di posisi tetap (entri rusak/izin
+     *  berubah) dulu memacetkan kursor selamanya — API >= 26
+     *  exception keluar sebelum kursor disimpan, API < 26
+     *  kegagalan saat melewati entri sebelum kursor
+     *  mengembalikan kursor yang sama. [seen] = entri yang
+     *  sudah terlihat di lintasan yang gagal; entri yang
+     *  terlewati dinilai lagi pada siklus bungkus berikut.
+     *  Ekspektasi dibuktikan port Python 1:1. */
+    internal fun thumbCleanupCursorAfterError(seen: Int): Int = seen + 1
+
     /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
      *  plafon entri diterima saja tak membatasi traversal -- pohon
      *  SAF/folder raksasa berisi sedikit video ditelusuri penuh
@@ -716,7 +743,8 @@ object MediaLibrary {
     /** Folder izin dengan bentuk turunan yang dihitung SEKALI per scan:
      *  loop per-entry (ribuan baris MediaStore) sebelumnya mengalokasi
      *  `lowercase()` untuk tiap folder di tiap baris — boros GC di HP kentang.
-     *  Perbandingan case-insensitive memakai regionMatches agar tanpa alokasi. */
+     *  Perbandingan case-insensitive (volume sekunder saja, issue
+     *  #2833) memakai regionMatches agar tanpa alokasi. */
     internal class AllowedFolder(val raw: String, root: String) {
         val cleanRoot: String = root.trim().trimEnd('/')
         val prefix: String = "$raw/"
@@ -727,13 +755,13 @@ object MediaLibrary {
             canonicalPrimaryFolder(raw).trimEnd('/')
         // Batas segmen (issue #2436): sibling berawalan sama
         // (/storage/emulated/0evil) bukan di bawah root.
-        val relLc: String? = when {
+        val relExact: String? = when {
             canonRaw == cleanRoot -> ""
             canonRaw.startsWith("$cleanRoot/") ->
                 canonRaw.substring(cleanRoot.length + 1)
-                    .lowercase(java.util.Locale.ROOT)
             else -> null
         }
+        val relLc: String? = relExact?.lowercase(java.util.Locale.ROOT)
         val isWholeRoot: Boolean = canonRaw == cleanRoot
         // Volume + rel folder ini (issue #2436): saringan final
         // baris DATA-null menilai RELATIVE_PATH terhadap volume
@@ -741,8 +769,17 @@ object MediaLibrary {
         private val volumeRelative: Pair<String, String>? =
             folderVolumeRelative(canonRaw, cleanRoot)
         val volumeName: String? = volumeRelative?.first
+        val volumeRelExact: String? = volumeRelative?.second
         val volumeRelLc: String? = volumeRelative?.second
             ?.lowercase(java.util.Locale.ROOT)
+        // Volume primer (ext4/f2fs) case-SENSITIVE (issue #2833):
+        // folder Movies dan movies adalah folder berbeda, jadi
+        // pencocokan longgar mengekspos sibling yang tak dipilih.
+        // Hanya volume sekunder (FAT/exFAT, memang tak membedakan
+        // kapital) yang tetap longgar; folder tak dikenal dinilai
+        // sensitif (fail-closed untuk batas privasi pilihan folder).
+        val caseSensitive: Boolean = volumeName == null ||
+            volumeName == "external_primary"
         val isWholeVolumeRoot: Boolean = volumeRelative?.second?.isEmpty() == true
     }
 
@@ -897,10 +934,16 @@ object MediaLibrary {
         return allowed.any { folder ->
             if (folder.volumeName != rowVolume) return@any false
             if (folder.isWholeVolumeRoot) return@any true
-            val relFolderLc = folder.volumeRelLc ?: return@any false
-            relFolderLc.isEmpty() || rel.equals(relFolderLc, ignoreCase = true) ||
-                rel.regionMatches(0, relFolderLc, 0, relFolderLc.length, ignoreCase = true) &&
-                rel.length > relFolderLc.length && rel[relFolderLc.length] == '/'
+            if (folder.caseSensitive) {
+                val relFolder = folder.volumeRelExact ?: return@any false
+                relFolder.isEmpty() || rel == relFolder ||
+                    rel.startsWith("$relFolder/")
+            } else {
+                val relFolderLc = folder.volumeRelLc ?: return@any false
+                relFolderLc.isEmpty() || rel.equals(relFolderLc, ignoreCase = true) ||
+                    rel.regionMatches(0, relFolderLc, 0, relFolderLc.length, ignoreCase = true) &&
+                    rel.length > relFolderLc.length && rel[relFolderLc.length] == '/'
+            }
         }
         return false
     }
@@ -928,8 +971,9 @@ object MediaLibrary {
 
     /** Cocokkan path absolut file dengan folder galeri. Tiga strategi:
      *  1) awalan langsung (kasus standar);
-     *  2) case-insensitive — konsisten dengan SQLite LIKE NOCASE di API < 29
-     *     dan filesystem FAT/SD;
+     *  2) case-insensitive HANYA volume sekunder FAT/SD — volume
+     *     primer case-sensitive, sibling beda kapital adalah folder
+     *     lain yang tak dipilih pemilik (issue #2833);
      *  3) bila path memakai alias root primer (/sdcard, /mnt/sdcard, ...),
      *     bandingkan bagian relatifnya terhadap folder — menutup DATA Android
      *     5-6 yang memakai symlink lama.
@@ -939,12 +983,14 @@ object MediaLibrary {
      *  dengan cabang relativePath yang menolak volume non-primer. */
     private fun pathMatchesFolder(fp: String, folder: AllowedFolder): Boolean {
         if (fp == folder.raw || fp.startsWith(folder.prefix)) return true
-        // Awalan case-insensitive tanpa alokasi lowercase (panas: per baris scan).
-        if (fp.length >= folder.raw.length &&
+        // Awalan case-insensitive tanpa alokasi lowercase (panas: per baris scan),
+        // hanya untuk volume sekunder FAT (issue #2833).
+        if (!folder.caseSensitive && fp.length >= folder.raw.length &&
             fp.regionMatches(0, folder.raw, 0, folder.raw.length, ignoreCase = true) &&
             (fp.length == folder.raw.length || fp[folder.raw.length] == '/')
         ) return true
         val relLc = folder.relLc ?: return false
+        val relExact = folder.relExact ?: return false
         if (folder.isWholeRoot) {
             // Seluruh root dipilih (issue #2070): awalan root sudah
             // diperiksa di atas (tepat + case-insensitive), jadi yang
@@ -968,6 +1014,11 @@ object MediaLibrary {
                 fp[alias.length] == '/'
             ) {
                 val rel = fp.substring(alias.length + 1)
+                // Awalan alias sistem boleh beda kapital, tetapi bagian
+                // folder primer sesudahnya wajib eksak (issue #2833).
+                if (folder.caseSensitive) {
+                    return rel == relExact || rel.startsWith("$relExact/")
+                }
                 if (rel.length < relLc.length) return false
                 return rel.regionMatches(0, relLc, 0, relLc.length, ignoreCase = true) &&
                     (rel.length == relLc.length || rel[relLc.length] == '/')
@@ -1916,6 +1967,7 @@ object MediaLibrary {
             // titik mulai agar ekor tak starvation.
             // True bila enumerasi mencapai EOF; false bila
             // action menghentikannya (anggaran penuh).
+            var enumerateFailed = false
             fun enumerate(action: (File) -> Boolean): Boolean {
                 if (Build.VERSION.SDK_INT >= 26) {
                     java.nio.file.Files.newDirectoryStream(dir.toPath())
@@ -1951,7 +2003,13 @@ object MediaLibrary {
                         // entri sudah terkirim, JANGAN putar ulang
                         // dari awal (issue #2770): action yang sudah
                         // berjalan tak boleh diulang.
-                        if (delivered > 0) return false
+                        if (delivered > 0) {
+                            // Kegagalan sebagian (issue #2836):
+                            // bedakan dari berhenti-anggaran agar
+                            // kursor maju melewati titik gagal.
+                            enumerateFailed = true
+                            return false
+                        }
                         for (f in dir.listFiles().orEmpty()) {
                             if (!action(f)) return false
                         }
@@ -1979,26 +2037,56 @@ object MediaLibrary {
             // ke awal untuk sisa anggaran.
             val start = StoragePrefs.thumbCleanupCursor(context)
             var index = 0
-            val firstCompleted = enumerate { f ->
-                if (index++ < start) true else consider(f)
-            }
-            val examinedFirst = examined
-            var wrapExamined = 0
-            var wrapCompleted = false
-            if (firstCompleted && start > 0 && examined < MAX_THUMB_CLEANUP_EXAMINED) {
-                var wrapIndex = 0
-                val before = examined
-                wrapCompleted = enumerate { f ->
-                    if (wrapIndex++ >= start) false else consider(f)
-                }
+            // Exception enumerasi ditangkap lokal (issue #2836)
+            // agar penyimpanan kursor di bawah tetap berjalan
+            // dan maju melewati titik gagal.
+            enumerateFailed = false
+            val firstCompleted = runCatching {
+                enumerate { f ->
+                        if (index++ < start) true else consider(f)
+                    }
+                }.getOrElse { enumerateFailed = true; false }
+                val firstFailed = enumerateFailed
+                val examinedFirst = examined
+                var wrapExamined = 0
+                var wrapCompleted = false
+                var wrapFailed = false
+                var wrapSeen = 0
+                if (firstCompleted && start > 0 && examined < MAX_THUMB_CLEANUP_EXAMINED) {
+                    var wrapIndex = 0
+                    val before = examined
+                    enumerateFailed = false
+                    val wrapEnumerated = runCatching {
+                        enumerate { f ->
+                        // Berhenti tepat sesudah entri sebelum kursor
+                        // habis terperiksa: jangan enumerasi ulang
+                        // ekornya (issue #2835).
+                        if (wrapIndex >= start) {
+                            wrapIndex++
+                            false
+                        } else {
+                            wrapIndex++
+                            consider(f)
+                        }
+                    }
+                }.getOrElse { enumerateFailed = true; false }
+                wrapFailed = enumerateFailed
+                wrapSeen = wrapIndex
+                wrapCompleted = !wrapFailed && thumbWrapCompleted(
+                    wrapIndex, start, wrapEnumerated
+                )
                 wrapExamined = examined - before
             }
             StoragePrefs.setThumbCleanupCursor(
                 context,
-                nextThumbCleanupCursor(
-                    start, examinedFirst, firstCompleted,
-                    wrapExamined, wrapCompleted
-                )
+                when {
+                    firstFailed -> thumbCleanupCursorAfterError(index)
+                    wrapFailed -> thumbCleanupCursorAfterError(wrapSeen)
+                    else -> nextThumbCleanupCursor(
+                        start, examinedFirst, firstCompleted,
+                        wrapExamined, wrapCompleted
+                    )
+                }
             )
         }
         return freed

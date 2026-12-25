@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.HttpsURLConnection
 
@@ -183,24 +184,27 @@ object UpdateDownload {
      *  #2758): satu-satunya cara menembus responseCode yang
      *  terblokir di drip header, pola yang sama dengan Cancel
      *  #2632. [onFire] ditandai sebelum disconnect agar
-     *  pemanggil bisa memvonis timeout, bukan pesan socket. */
+     *  pemanggil bisa memvonis timeout, bukan pesan socket.
+     *  Balapan watchdog vs stop diputuskan SATU CAS (issue
+     *  #2844): fungsi stop mengembalikan true bila watchdog
+     *  yang menang (sudah/akan memutus), false bila stop
+     *  menang dan watchdog tak akan pernah memutus — cek
+     *  done-lalu-aksi lama bisa memutus sesudah header tiba
+     *  dan pemanggil melihat bendera belum terpasang. */
     internal fun disconnectAfter(
         conn: HttpURLConnection,
         delayMs: Long,
         onFire: () -> Unit = {}
-    ): () -> Unit {
-        val done = AtomicBoolean(false)
+    ): () -> Boolean {
+        // 0 = menunggu, 1 = watchdog menang, 2 = stop menang.
+        val state = AtomicInteger(0)
         val watchdog = Thread {
             try {
                 Thread.sleep(delayMs.coerceAtLeast(1L))
             } catch (e: InterruptedException) {
                 return@Thread
             }
-            // CAS satu pemenang (issue #2824): cek-lalu-aksi
-            // lama bisa memutus koneksi yang headernya baru
-            // saja selesai dan badannya mulai dibaca, bila
-            // penghenti berjalan di antara cek dan disconnect.
-            if (done.compareAndSet(false, true)) {
+            if (state.compareAndSet(0, 1)) {
                 onFire()
                 runCatching { conn.disconnect() }
             }
@@ -209,8 +213,9 @@ object UpdateDownload {
         watchdog.name = "update-header-watchdog"
         watchdog.start()
         return {
-            done.compareAndSet(false, true)
+            val stopped = state.compareAndSet(0, 2)
             watchdog.interrupt()
+            !stopped
         }
     }
 
@@ -337,12 +342,13 @@ object UpdateDownload {
                         conn,
                         headerWatchdogDelayMs(elapsedMs(), total)
                     ) { headerWatchdogFired.set(true) }
+                    var watchdogWon = false
                     val code = try {
                         conn.responseCode
                     } finally {
-                        stopWatchdog()
+                        watchdogWon = stopWatchdog()
                     }
-                    if (headerWatchdogFired.get()) {
+                    if (watchdogWon || headerWatchdogFired.get()) {
                         return failed(partial, "download timed out")
                     }
                     if (code in 301..308) {

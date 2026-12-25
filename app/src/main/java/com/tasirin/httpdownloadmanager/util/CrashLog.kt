@@ -178,6 +178,37 @@ object CrashLog {
     internal fun crashLogAppendTarget(restored: Boolean): String =
         if (restored) "file" else "bak"
 
+    /** Sumber teks crash untuk ekspor (issue #2837, murni):
+     *  .bak di samping crash.log adalah cadangan basi jalur
+     *  trim (jangan diduplikat), tetapi .bak yatim tanpa
+     *  crash.log adalah log sungguhan sesudah restore gagal
+     *  permanen — entri terbaru menempel di sana dan wajib
+     *  terlihat ekspor. Ekspektasi dibuktikan port Python. */
+    internal fun crashLogExportSource(
+        fileExists: Boolean,
+        bakExists: Boolean
+    ): String = when {
+        fileExists -> "file"
+        bakExists -> "bak"
+        else -> "none"
+    }
+
+    /** Teks crash untuk ekspor log dari [dir] (issue #2837):
+     *  membaca sumber menurut [crashLogExportSource]; kedua
+     *  berkas dibatasi trim append sehingga bacaan terbatas. */
+    fun readExportText(dir: File): String {
+        val file = File(dir, FILE_NAME)
+        val bak = File(dir, "$FILE_NAME.bak")
+        val source = when (crashLogExportSource(file.exists(), bak.exists())) {
+            "file" -> file
+            "bak" -> bak
+            else -> return ""
+        }
+        // Ekor berplafon (issue #2830): berkas eksternal bisa
+        // diganti raksasa, plafon penulis tak menjamin ukuran.
+        return readCrashLogTail(source).trim()
+    }
+
     fun append(context: Context, tag: String, t: Throwable) {
         synchronized(trimLock) {
             runCatching {
@@ -232,24 +263,34 @@ object CrashLog {
                 ).use { it.write(safeText) }
                 // Trim bila melebihi batas: baca dari akhir file (RandomAccessFile)
                 // supaya tidak perlu load seluruh file ke memori.
-                // Trim hanya untuk crash.log sungguhan: target
-                // .bak (restore gagal) tak boleh masuk jalur
-                // trim yang memakai .bak sebagai cadangan.
-                if (target == file && shouldTrimCrashLog(file.length())) {
+                // Trim target mana pun (issue #2837): append ke
+                // .bak sesudah restore gagal permanen dulu tak
+                // pernah di-trim sehingga tumbuh tanpa batas.
+                if (shouldTrimCrashLog(target.length())) {
                     val buf = ByteArray(MAX_BYTES)
-                    java.io.RandomAccessFile(file, "r").use { raf ->
+                    java.io.RandomAccessFile(target, "r").use { raf ->
                         raf.seek(raf.length() - MAX_BYTES)
                         raf.readFully(buf)
                     }
                     val start = crashLogTrimStart(buf)
                     // Trim atomik (issue #2480): tulis jendela ke
                     // berkas sementara lalu rename — proses mati di
-                    // tengah tak menyisakan crash.log terpotong/nol.
+                    // tengah tak menyisakan berkas terpotong/nol.
                     val tmp = File(dir, "$FILE_NAME.tmp")
                     FileOutputStream(tmp).use {
                         it.write(buf, start, buf.size - start)
                     }
-                    if (!tmp.renameTo(file)) {
+                    if (target == bak && !tmp.renameTo(bak)) {
+                        // Rename menimpa .bak gagal: tulis jendela
+                        // langsung ke .bak agar tetap berplafon
+                        // (cadangan trim tak bisa memakai dirinya).
+                        runCatching {
+                            FileOutputStream(bak).use {
+                                it.write(buf, start, buf.size - start)
+                            }
+                        }
+                        tmp.delete()
+                    } else if (target == file && !tmp.renameTo(file)) {
                         // Fallback tanpa jendela kehilangan log
                         // (issue #2648): geser asli ke cadangan,
                         // pasang tmp, pulihkan cadangan bila

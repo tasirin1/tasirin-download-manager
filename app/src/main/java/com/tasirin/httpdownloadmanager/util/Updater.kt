@@ -348,7 +348,8 @@ object Updater {
         val stopWatchdog = UpdateDownload.disconnectAfter(
             conn, (deadlineMs - nowMs()).coerceAtLeast(1L)
         )
-        try {
+        var watchdogWon = false
+        val bodyText = try {
             val responseCode = conn.responseCode
             if (isCheckDeadlineExceeded(nowMs(), deadlineMs)) {
                 conn.disconnect()
@@ -385,9 +386,13 @@ object Updater {
                 sb.toString()
             }
         } finally {
-            stopWatchdog()
+            // Watchdog menang = deadline tercapai di tengah
+            // header/badan (issue #2844): badan parsial yang
+            // kebetulan terbaca tak boleh diparse sebagai rilis.
+            watchdogWon = stopWatchdog()
             conn.disconnect()
         }
+        if (watchdogWon) null else bodyText
     }.getOrNull()
 
     private const val CACHE_PREFS = "updater_cache"

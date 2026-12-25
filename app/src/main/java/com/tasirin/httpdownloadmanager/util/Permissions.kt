@@ -148,9 +148,15 @@ object Permissions {
                 false
             }
             "activate" -> {
-                StoragePrefs.setFullAccessPending(context, false)
-                StoragePrefs.setFsFullAccessEnabled(context, true)
-                true
+                // Hasil commit dikonsumsi (issue #2843): gagal
+                // simpan = belum aktif, pending dipertahankan
+                // agar sinkron berikutnya mencoba lagi.
+                val activated =
+                    StoragePrefs.setFsFullAccessEnabled(context, true)
+                if (activated) {
+                    StoragePrefs.setFullAccessPending(context, false)
+                }
+                activated
             }
             else -> false
         }
@@ -163,7 +169,12 @@ object Permissions {
         if (Build.VERSION.SDK_INT < 30) return false
         // Tandai niat: auto-aktifkan "Full access to main storage" begitu izin
         // sistem "All files access" benar-benar diberikan (lihat onResume sinkron).
-        StoragePrefs.setFullAccessPending(context, true)
+        // Niat wajib tersimpan sebelum halaman izin dibuka
+        // (issue #2843): commit gagal = jangan berangkat,
+        // pemanggil memperingatkan pengguna.
+        if (!StoragePrefs.setFullAccessPending(context, true)) {
+            return false
+        }
         // NEW_TASK hanya bila bukan Activity: startActivity dari app context
         // tanpa flag melempar AndroidRuntimeException di Android 6+; dari
         // Activity justru jangan pakai flag agar tombol back kembali ke app.

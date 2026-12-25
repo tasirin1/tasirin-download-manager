@@ -937,6 +937,18 @@ class VolumePathsTest {
         assertEquals(4096, MediaLibrary.nextThumbCleanupCursor(8192, 0, true, 4096, false))
         assertEquals(0, MediaLibrary.nextThumbCleanupCursor(4096, 100, true, 4096, true))
         assertEquals(0, MediaLibrary.nextThumbCleanupCursor(0, 100, true, 0, false))
+        // Issue #2835: bungkus yang berhenti sesudah start
+        // terperiksa adalah tuntas (kursor reset 0), anggaran
+        // habis sebelum start bukan. Port Python 1:1.
+        assertTrue(MediaLibrary.thumbWrapCompleted(51, 50, false))
+        assertTrue(MediaLibrary.thumbWrapCompleted(50, 50, true))
+        assertFalse(MediaLibrary.thumbWrapCompleted(50, 50, false))
+        assertFalse(MediaLibrary.thumbWrapCompleted(10, 50, false))
+        // Issue #2836: kegagalan enumerasi memajukan kursor
+        // melewati titik gagal, bukan memacetkannya.
+        assertEquals(11, MediaLibrary.thumbCleanupCursorAfterError(10))
+        assertEquals(151, MediaLibrary.thumbCleanupCursorAfterError(150))
+        assertEquals(1, MediaLibrary.thumbCleanupCursorAfterError(0))
     }
 
     @Test

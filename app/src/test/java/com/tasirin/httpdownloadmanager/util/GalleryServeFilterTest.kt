@@ -66,9 +66,26 @@ class GalleryServeFilterTest {
     }
 
     @Test
-    fun `alias root dan beda huruf - lolos seperti scan`() {
+    fun `alias root lolos, sibling beda kapital primer ditolak`() {
+        // Issue #2833: volume primer case-sensitive, folder movies
+        // adalah folder lain yang tak dipilih pemilik.
         assertTrue(sajikan("/sdcard/Movies/a.mp4", null, listOf(movies)))
-        assertTrue(sajikan(null, "movies/", listOf(movies), "external_primary"))
+        assertFalse(sajikan(null, "movies/", listOf(movies), "external_primary"))
+        assertFalse(sajikan("$root/movies/privat.mp4", null, listOf(movies)))
+        assertFalse(sajikan("/sdcard/movies/privat.mp4", null, listOf(movies)))
+        // Volume sekunder FAT memang tak membedakan kapital.
+        assertTrue(
+            sajikan(
+                null, "movies/", listOf("/storage/ABCD-1234/Movies"),
+                volumeName = "ABCD-1234"
+            )
+        )
+        assertTrue(
+            sajikan(
+                "/storage/ABCD-1234/movies/a.mp4", null,
+                listOf("/storage/ABCD-1234/Movies")
+            )
+        )
     }
 
     @Test

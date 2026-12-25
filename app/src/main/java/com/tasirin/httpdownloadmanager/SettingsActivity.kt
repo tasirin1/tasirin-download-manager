@@ -1988,6 +1988,9 @@ class SettingsActivity : AppCompatActivity() {
         // tiap kali pengguna kembali ke layar ini.
         val fullAccessNow = hasFullStorageAccess()
         if (StoragePrefs.isFsFullAccessEnabled(this) != fullAccessNow) {
+            // Rekonsiliasi diam (issue #2843): tampilan mengikuti
+            // izin live dan render berikutnya mencoba lagi,
+            // jadi kegagalan commit di sini tak di-toast berulang.
             StoragePrefs.setFsFullAccessEnabled(this, fullAccessNow)
         }
         renderToggle(
@@ -2049,6 +2052,15 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
+    /** Peringatan eksplisit commit saklar keamanan gagal
+     *  (issue #2843): saklar kembali ke nilai lama tanpa
+     *  penjelasan dulu membingungkan pemilik. */
+    private fun warnSwitchSaveFailed() {
+        Toast.makeText(
+            this, R.string.settings_switch_save_failed, Toast.LENGTH_LONG
+        ).show()
+    }
+
     private fun wireServerChecks() {
         binding.checkServerAutostart.setOnClickListener {
             val next = !StoragePrefs.isServerAutoStartEnabled(this)
@@ -2069,12 +2081,21 @@ class SettingsActivity : AppCompatActivity() {
                 // membuka server ke LAN tanpa login — konfirmasi
                 // dulu (issue #1652); batal = pref tak berubah.
                 confirmWidenAccess(R.string.confirm_pin_enforced_off) {
-                    StoragePrefs.setPinEnforced(this, false)
+                    if (!StoragePrefs.setPinEnforced(this, false)) {
+                        warnSwitchSaveFailed()
+                    }
                     renderChecks()
                 }
                 return@setOnClickListener
             }
-            StoragePrefs.setPinEnforced(this, next)
+            // Efek samping hanya bila commit saklar sukses
+            // (issue #2843): gagal simpan tak boleh menghentikan
+            // server/background/autostart.
+            if (!StoragePrefs.setPinEnforced(this, next)) {
+                warnSwitchSaveFailed()
+                renderChecks()
+                return@setOnClickListener
+            }
             if (next && StoragePrefs.getServerPin(this).isNullOrEmpty()) {
                 StoragePrefs.setServerBackgroundEnabled(this, false)
                 StoragePrefs.setServerAutoStartEnabled(this, false)
@@ -2111,16 +2132,22 @@ class SettingsActivity : AppCompatActivity() {
                     // melebarkan root server — konfirmasi dulu
                     // (issue #1652); batal = pref tak berubah.
                     confirmWidenAccess(R.string.confirm_fs_full_access_on) {
-                        StoragePrefs.setFsFullAccessEnabled(this, true)
-                        runCatching { App.httpServer.invalidateFsRootsCache() }
+                        if (StoragePrefs.setFsFullAccessEnabled(this, true)) {
+                            runCatching { App.httpServer.invalidateFsRootsCache() }
+                        } else {
+                            warnSwitchSaveFailed()
+                        }
                         renderChecks()
                     }
                 }
             } else if (Permissions.fullAccessOffByPrefForSdk(Build.VERSION.SDK_INT)) {
                 // API <30: pref-lah akses yang berlaku, jadi mematikan
                 // saklar benar-benar mempersempit akses.
-                StoragePrefs.setFsFullAccessEnabled(this, false)
-                runCatching { App.httpServer.invalidateFsRootsCache() }
+                if (StoragePrefs.setFsFullAccessEnabled(this, false)) {
+                    runCatching { App.httpServer.invalidateFsRootsCache() }
+                } else {
+                    warnSwitchSaveFailed()
+                }
             } else {
                 // API 30+: saklar TIDAK BISA mencabut
                 // MANAGE_EXTERNAL_STORAGE secara programatik — menulis
@@ -2138,17 +2165,23 @@ class SettingsActivity : AppCompatActivity() {
                 // Mematikan read-only langsung membuka tulis/hapus
                 // remote — konfirmasi dulu (issue #1652).
                 confirmWidenAccess(R.string.confirm_server_read_only_off) {
-                    StoragePrefs.setServerReadOnly(this, false)
-                    // Status readOnly di-cache server: invalidasi agar remote web
-                    // langsung menampilkan status baru (tanpa ini basi sampai restart).
-                    App.httpServer.invalidateStatusCache()
+                    if (StoragePrefs.setServerReadOnly(this, false)) {
+                        // Status readOnly di-cache server: invalidasi agar remote web
+                        // langsung menampilkan status baru (tanpa ini basi sampai restart).
+                        App.httpServer.invalidateStatusCache()
+                    } else {
+                        warnSwitchSaveFailed()
+                    }
                     renderChecks()
                 }
             } else {
-                StoragePrefs.setServerReadOnly(this, true)
-                // Status readOnly di-cache server: invalidasi agar remote web
-                // langsung menampilkan status baru (tanpa ini basi sampai restart).
-                App.httpServer.invalidateStatusCache()
+                if (StoragePrefs.setServerReadOnly(this, true)) {
+                    // Status readOnly di-cache server: invalidasi agar remote web
+                    // langsung menampilkan status baru (tanpa ini basi sampai restart).
+                    App.httpServer.invalidateStatusCache()
+                } else {
+                    warnSwitchSaveFailed()
+                }
                 renderChecks()
             }
         }
