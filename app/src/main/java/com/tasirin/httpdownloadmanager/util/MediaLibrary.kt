@@ -92,27 +92,10 @@ object MediaLibrary {
      *  (issue #2645); sisanya dibersihkan startup berikut. */
     private const val MAX_THUMB_CLEANUP_EXAMINED = 4096
 
-    /** Jendela indeks cleanup thumbs yang bergilir (issue
-     *  #2705): anggaran periksa tetap, tetapi titik mulainya
-     *  berputar per benih waktu agar kelompok pertama yang
-     *  masih segar tak membuat ekor lama tak pernah diperiksa.
-     *  Rentang [awal, akhir) boleh membungkus ke awal. Murni;
-     *  ekspektasi dibuktikan port Python 1:1. */
-    internal fun thumbCleanupRanges(
-        total: Int,
-        seed: Long
-    ): List<Pair<Int, Int>> {
-        if (total <= 0) return emptyList()
-        if (total <= MAX_THUMB_CLEANUP_EXAMINED) return listOf(0 to total)
-        val offset = ((seed * MAX_THUMB_CLEANUP_EXAMINED) % total).toInt()
-        val end = offset + MAX_THUMB_CLEANUP_EXAMINED
-        return if (end <= total) {
-            listOf(offset to end)
-        } else {
-            listOf(offset to total, 0 to end - total)
-        }
-    }
-    /** Kursor cleanup berikutnya (issue #2770, murni):
+    /** Kursor cleanup berikutnya (issue #2770, murni;
+     *  benih waktu lama dibuang issue #2771 karena selaras
+     *  cadence mingguan dan ekor bisa starvation permanen —
+     *  kursor maju per run, tak peduli jarak antar-run):
      *  lintasan pertama berhenti karena anggaran -> lanjut dari
      *  start+terperiksa; mencapai EOF lalu membungkus -> lanjut
      *  dari jumlah terperiksa sesudah bungkus, atau 0 bila
