@@ -315,6 +315,20 @@ class DownloadEngine(appContext: Context) {
 
     private val pendingReplacements =
         ConcurrentHashMap<String, PendingReplacement>()
+    /** Id penerus yang penggantiannya SUDAH di-commit (cadangan +
+     *  entri pendahulu sudah dibuang) tetapi finalisasinya belum
+     *  ditandai COMPLETED (issue #2661): berkas terbit penerus kini
+     *  satu-satunya salinan versi mana pun, jadi remove() pada
+     *  jendela ini (organize auto-sort bisa berdetik-detik) ditolak
+     *  alih-alih menghapus kedua versi sekaligus — finalisasi
+     *  dituntaskan menjadi COMPLETED (pola #780), sesudah itu
+     *  remove sah lagi. Penanda dicabut completePublished sesudah
+     *  penulisan COMPLETED dan handleFailure bila finalisasi gagal
+     *  sesudah commit. Murni memori: proses mati di jendela ini
+     *  kembali ke keadaan lama (penerus belum COMPLETED, berkas
+     *  terbit ada di disk). */
+    private val committedReplacements: MutableSet<String> =
+        Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val retryAttempts = ConcurrentHashMap<String, Int>()
 
 
@@ -1150,6 +1164,21 @@ class DownloadEngine(appContext: Context) {
 
     private fun removeLocked(id: String): Boolean {
         val item = _items.value.find { it.id == id } ?: return false
+        // Penggantian penerus sudah di-commit (issue #2661): versi
+        // lama + cadangannya sudah dibuang commitReplacement dan
+        // berkas terbit penerus adalah satu-satunya salinan —
+        // remove di sini menghapusnya sebagai yatim di
+        // ensurePublishedKept/completePublished sehingga kedua
+        // versi hilang sekaligus. Tolak sampai finalisasi
+        // menandai COMPLETED (atau gagal lewat handleFailure);
+        // sesudah itu remove berjalan normal.
+        if (id in committedReplacements) {
+            App.logEvent(
+                "DOWNLOAD DELETE DEFERRED: ${item.fileName} " +
+                    "(replacement committed, finalizing)"
+            )
+            return false
+        }
         App.logEvent("DOWNLOAD DELETED: ${item.fileName}")
         retryAttempts.remove(id)
         pendingRetryTokens.remove(id)
@@ -2987,6 +3016,11 @@ class DownloadEngine(appContext: Context) {
         // berkas penerus di path bersama.
         synchronized(pendingReplacements) {
             val pending = pendingReplacements.remove(successorId) ?: return
+            // Tandai SEBELUM cadangan dibuang (issue #2661): sejak
+            // titik ini remove penerus wajib ditolak sampai
+            // finalisasi tuntas. Di bawah fileOpsLock yang sama
+            // dengan remove(), jadi tak ada jendela di antaranya.
+            committedReplacements.add(successorId)
             val predecessor = pending.predecessor
             pending.backup?.let { b -> runCatching { b.delete() } }
             pending.stale?.let { s -> runCatching { s.delete() } }
@@ -3173,6 +3207,12 @@ class DownloadEngine(appContext: Context) {
     }
 
     private fun handleFailure(id: String, message: String?) {
+        // Finalisasi gagal sesudah commit penggantian (issue
+        // #2661, mis. organize melempar): penanda commit dicabut
+        // agar item yang kini FAILED/retry bisa dihapus pengguna
+        // lagi — penghapusan sesudah titik ini adalah niat
+        // eksplisit atas item gagal, bukan yatim finalisasi.
+        committedReplacements.remove(id)
         // Jaring pengaman parkiran penggantian (issue #896) berjalan
         // SEBELUM penilaian item (issue #908): rollback tak bergantung
         // pada item, dan item yang sudah terhapus dari daftar (dihapus
@@ -4647,6 +4687,11 @@ class DownloadEngine(appContext: Context) {
         // penulisan COMPLETED ini (issue #2506): remove() menghapus
         // entri menurut snapshot lama yang belum memuat path
         // terbitan, jadi terbitan dibuang di sini agar tak yatim.
+        // Penulisan COMPLETED sudah mendarat (atau item memang
+        // sudah hilang): penanda commit #2661 dicabut di sini,
+        // bukan di awal corong — mencabut lebih awal membuka lagi
+        // jendela remove sebelum COMPLETED tertulis.
+        committedReplacements.remove(item.id)
         if (finished == null) {
             deletePublished(published)
             return null

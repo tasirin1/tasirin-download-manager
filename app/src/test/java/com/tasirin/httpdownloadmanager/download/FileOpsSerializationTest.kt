@@ -79,4 +79,25 @@ class FileOpsSerializationTest {
             )
         )
     }
+
+    @Test
+    fun `remove penerus sesudah commit penggantian ditolak sampai finalisasi tuntas (issue 2661)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val body = src!!
+        // Penanda commit ada dan dipasang commitReplacement sebelum
+        // cadangan pendahulu dibuang.
+        assertTrue(body.contains("private val committedReplacements: MutableSet<String>"))
+        val commitAt = body.indexOf("committedReplacements.add(successorId)")
+        val backupAt = body.indexOf("pending.backup?.let { b -> runCatching { b.delete() } }")
+        assertTrue(commitAt >= 0 && backupAt > commitAt)
+        // remove menolak penerus berpenanda commit.
+        assertTrue(body.contains("if (id in committedReplacements) {"))
+        // Penanda dicabut sesudah penulisan COMPLETED di
+        // completePublished dan di handleFailure (finalisasi gagal
+        // sesudah commit tak boleh mengunci item selamanya).
+        assertTrue(body.contains("committedReplacements.remove(item.id)"))
+        assertTrue(body.contains("committedReplacements.remove(id)"))
+    }
 }
