@@ -109,6 +109,50 @@ class GalleryFolderDedupTest {
     }
 
     @Test
+    fun `alias dan garis miring ekor - folder sama tersimpan sekali`() {
+        // Issue #2756, ekspektasi port-2756.py.
+        assertEquals(
+            listOf("/storage/6EC3-C749/Download"),
+            StoragePrefs.cleanFolderList(
+                listOf("/storage/6EC3-C749/Download/", "/storage/6EC3-C749/Download")
+            )
+        )
+        assertEquals(
+            listOf("/storage/emulated/0/Download"),
+            StoragePrefs.cleanFolderList(
+                listOf("/sdcard/Download", "/storage/emulated/0/Download")
+            )
+        )
+        assertEquals(
+            listOf("/storage/emulated/0/Download"),
+            StoragePrefs.cleanFolderList(
+                listOf("/storage/emulated/0/Download", "/mnt/sdcard/Download")
+            )
+        )
+        assertEquals(
+            listOf("/storage/emulated/0/Download/Video"),
+            StoragePrefs.cleanFolderList(
+                listOf(
+                    "/storage/emulated/0//Download/./Video",
+                    "/storage/emulated/0/Download/Video"
+                )
+            )
+        )
+        assertEquals(
+            listOf("/storage/emulated/0/Movies"),
+            StoragePrefs.cleanFolderList(
+                listOf("/storage/emulated/0/Download/../Movies", other)
+            )
+        )
+        assertEquals(
+            listOf("/storage/6EC3-C749/Download"),
+            StoragePrefs.cleanFolderList(
+                listOf("/storage/6EC3-C749/Download/", "/storage/6ec3-c749/download")
+            )
+        )
+    }
+
+    @Test
     fun `isFatVolumePath - hanya segmen ID FAT XXXX-XXXX`() {
         assertTrue(StoragePrefs.isFatVolumePath("/storage/6EC3-C749/Download"))
         assertTrue(StoragePrefs.isFatVolumePath("/storage/6EC3-C749"))

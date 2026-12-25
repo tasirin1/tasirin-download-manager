@@ -300,6 +300,15 @@ object StoragePrefs {
         folders.map { it.trim() }
             .filter { it.isNotEmpty() }
             .filterNot { it.contains('\n') || it.contains('\r') }
+            // Normalkan bentuk path (issue #2756): garis miring
+            // ekor, alias primer (/sdcard vs /storage/emulated/0),
+            // dan segmen ./..// dulu lolos sebagai entri berbeda
+            // sehingga folder yang sama tersimpan ganda, dipindai
+            // dan diprobe dua kali. canonicalGrantPath sudah
+            // menormalkan bentuk-bentuk itu untuk pencocokan
+            // hibah; ejaan ternormalisasi kemunculan pertama yang
+            // dipertahankan.
+            .map { VolumePaths.canonicalGrantPath(it) }
             .distinctBy { if (isFatVolumePath(it)) it.lowercase(Locale.ROOT) else it }
 
     fun setExtraFolders(context: Context, folders: List<String>) {
