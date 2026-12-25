@@ -4728,6 +4728,11 @@ object SocialMediaExtractor {
             val u = URL(target)
             val scheme = u.protocol.lowercase(Locale.ROOT)
             if (scheme != "http" && scheme != "https") return false
+            // Userinfo ditolak (issue #2646): URL hasil/redirect
+            // pihak ketiga ber-userinfo akan tersimpan sebagai
+            // item.url tak terenkripsi, tampil di UI/log, dan
+            // dikirim sebagai Basic auth oleh stack HTTP.
+            if (u.userInfo != null) return false
             !com.tasirin.httpdownloadmanager.download.isBlockedRedirectHost(u.host.orEmpty())
         } catch (_: Exception) { false }
     }

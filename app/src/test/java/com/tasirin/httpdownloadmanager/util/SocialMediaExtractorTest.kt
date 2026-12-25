@@ -1180,6 +1180,13 @@ class SocialMediaExtractorTest {
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("ftp://cdn.example.com/v.mp4"))
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("file:///etc/passwd"))
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("bukan url"))
+        // Userinfo pihak ketiga ditolak (issue #2646);
+        // ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2646.py).
+        assertFalse(SocialMediaExtractor.isExtractRedirectAllowed(
+            "https://user:pass@cdn.example.com/v.mp4"))
+        assertFalse(SocialMediaExtractor.isExtractRedirectAllowed(
+            "https://user@cdn.example.com/v.mp4"))
     }
 
     @Test
