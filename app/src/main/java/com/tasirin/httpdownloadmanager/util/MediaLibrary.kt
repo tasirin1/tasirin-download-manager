@@ -346,18 +346,23 @@ object MediaLibrary {
         volumeName: String? = null
     ): String {
         if (filePath != null) {
-            val root = galleryRoot.trimEnd('/')
-            if (filePath.startsWith("$root/")) {
-                return "rel:" + filePath.substring(root.length + 1)
+            // Alias root primer dinormalkan (issue #2779):
+            // kandidat folder terpilih /sdcard/Movies/x.mp4 dan
+            // baris MediaStore /storage/emulated/0/Movies/x.mp4
+            // adalah berkas sama dan wajib satu kunci.
+            val canonicalPath = canonicalPrimaryFolder(filePath)
+            val root = canonicalPrimaryFolder(galleryRoot).trimEnd('/')
+            if (canonicalPath.startsWith("$root/")) {
+                return "rel:" + canonicalPath.substring(root.length + 1)
             }
             // Volume sekunder (#1646): DATA /storage/<UUID>/... dipetakan
             // ke kunci berlingkup volume agar menyatu dengan pasangan SAF /
             // MediaStore ber-DATA null di volume yang sama — dan tak pernah
             // menabrak berkas senama di volume lain (lindungan #532).
-            secondaryVolumeRelative(filePath)?.let { (vol, rel) ->
+            secondaryVolumeRelative(canonicalPath)?.let { (vol, rel) ->
                 return "vol:$vol:$rel"
             }
-            return "abs:$filePath"
+            return "abs:$canonicalPath"
         }
         // Volume non-primer (issue #532): relativePath entri ini
         // relatif terhadap volume ASALNYA (mis. SD card), bukan
