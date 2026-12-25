@@ -1597,6 +1597,13 @@ class DownloadEngine(appContext: Context) {
         headers: String,
         presetRange: Long? = null,
         authAnchorUrl: String = url,
+        // URL efektif hop terakhir dalam bentuk HOSTNAME (issue
+        // #2797): conn.url koneksi ter-pin adalah literal IP hasil
+        // pinning — menangkapnya sebagai URL efektif membuat koneksi
+        // berikutnya kehilangan Host/SNI/verifikasi hostname (POST
+        // https gagal terminal, HTTP bisa kena vhost salah). Nilai
+        // yang benar adalah `current` rantai redirect ini.
+        onEffectiveUrl: ((String) -> Unit)? = null,
         configure: (HttpURLConnection, String, String) -> Unit = { _, _, _ -> }
     ): HttpURLConnection {
         var current = url
@@ -1750,7 +1757,10 @@ class DownloadEngine(appContext: Context) {
             val (conn, code) = checkNotNull(hopResult)
             // Hanya redirect asli yang diikuti: 304 (Not Modified) serta
             // 305/306 (proxy/unused) bukan redirect dan tidak punya Location.
-            if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) return conn
+            if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) {
+                onEffectiveUrl?.invoke(current)
+                return conn
+            }
 
             val location = conn.getHeaderField("Location")
             conn.disconnect()
@@ -3959,10 +3969,12 @@ class DownloadEngine(appContext: Context) {
             // harus berarti "probe tak ok" — sama seperti kegagalan
             // membaca respons di try bawah — bukan menggagalkan seluruh
             // attempt. Pola yang sama seperti refreshExpiredCdnUrl.
+            var segProbeEffectiveUrl: String? = null
             val segProbe = runCatching {
                 openAuthenticatedConnection(
                     item.url, method = "HEAD",
-                    username = item.username, password = item.password, headers = item.headers
+                    username = item.username, password = item.password, headers = item.headers,
+                    onEffectiveUrl = { segProbeEffectiveUrl = it }
                 )
             }.getOrNull()
             var segHeaders: ServerHeaders? = null
@@ -3970,7 +3982,7 @@ class DownloadEngine(appContext: Context) {
             if (segProbe != null) {
                 try {
                     if (segProbe.responseCode in 200..299) {
-                        capturedAttemptUrl = segProbe.url?.toString()
+                        capturedAttemptUrl = segProbeEffectiveUrl
                         val h = headersOf(segProbe)
                         segHeaders = h
                         segFreshHeaders = h
@@ -4026,12 +4038,14 @@ class DownloadEngine(appContext: Context) {
             // sama seperti blok segmen di atas: kegagalan membuka
             // koneksi HEAD berarti "probe tak ok" (lanjut GET biasa),
             // bukan menggagalkan seluruh attempt.
+            var probeEffectiveUrl: String? = null
             val probe = runCatching {
                 openAuthenticatedConnection(
                     item.url, method = "HEAD",
                     username = item.username,
                     password = item.password,
-                    headers = item.headers
+                    headers = item.headers,
+                    onEffectiveUrl = { probeEffectiveUrl = it }
                 )
             }.getOrNull()
             var probeOk = false
@@ -4039,7 +4053,7 @@ class DownloadEngine(appContext: Context) {
                 try {
                     val code = probe.responseCode
                     if (code in 200..299) {
-                        capturedAttemptUrl = probe.url?.toString()
+                        capturedAttemptUrl = probeEffectiveUrl
                         probeHeaders = headersOf(probe)
                         freshTotal = contentLength(probe)
                         freshRanges = probe.getHeaderField("Accept-Ranges")
@@ -7663,15 +7677,31 @@ internal fun muxMergePercent(copiedBytes: Long, totalBytes: Long, startPercent: 
  *  sejak awal attempt ([currentItemUrl] masih sama dengan
  *  [attemptOriginUrl]) — URL item yang diganti di tengah attempt (mis.
  *  re-extract URL segar) membuat tangkapan basi dan harus dibuang.
+ *  Tangkapan literal IP dari asal ber-hostname juga dibuang: itu
+ *  literal pinning, bukan URL efektif (issue #2797).
  *  Murni agar bisa di-unit-test; nilai harapan dibuktikan port Python
- *  1:1 (audit-dm-r15/port-1446.py). */
+ *  1:1 (audit-dm-r15/port-1446.py, audit-dm-20261225-6/port-2797.py). */
 internal fun attemptConnectionUrl(
     currentItemUrl: String,
     attemptOriginUrl: String,
     capturedUrl: String?
-): String =
-    if (!capturedUrl.isNullOrEmpty() && currentItemUrl == attemptOriginUrl) capturedUrl
-    else currentItemUrl
+): String {
+    if (capturedUrl.isNullOrEmpty() || currentItemUrl != attemptOriginUrl) {
+        return currentItemUrl
+    }
+    // Tangkapan literal IP dari asal ber-hostname adalah literal
+    // hasil pinning (conn.url), bukan URL efektif (issue #2797):
+    // memakainya membuang Host/SNI/verifikasi hostname. Asal yang
+    // memang literal IP tetap boleh menangkap literal lain.
+    val capturedHost = urlHostOf(capturedUrl)
+    val originHost = urlHostOf(attemptOriginUrl)
+    if (capturedHost.isNotEmpty() && originHost.isNotEmpty() &&
+        isIpLiteral(capturedHost) && !isIpLiteral(originHost)
+    ) {
+        return currentItemUrl
+    }
+    return capturedUrl
+}
 
 /** Penolakan resume sejati dari lapis koneksi (server/proxy tak layani Range).
  *  SENGAJA tidak mencakup "stopped supporting Range" — itu pesan retry-able
