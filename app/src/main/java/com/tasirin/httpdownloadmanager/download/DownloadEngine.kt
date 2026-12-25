@@ -4347,7 +4347,47 @@ class DownloadEngine(appContext: Context) {
                 throw IOException("Malformed Content-Range: $cr")
             }
             val rangeTotal = cr?.substringAfter('/')?.trim()?.toLongOrNull()?.takeIf { it > 0 }
-            val action = adaptiveResumeAction(existing, code, rangeStart, rangeTotal)
+            // Identitas resource temp (issue #2858): vonis APPEND/
+            // COMPLETE atas temp lama wajib cocok dengan sidecar
+            // identitas attempt yang menulis temp itu — URL kaki
+            // ekstraksi ulang bisa menunjuk encode lain yang totalnya
+            // lebih besar sehingga lolos vonis rentang saja. Tak cocok
+            // / tak terverifikasi = RESTART (buang temp, dari nol).
+            val identityFile = File(target.absoluteFile.parentFile, target.name + ".id")
+            val respEtag = cappedEtag(conn.getHeaderField("ETag"))
+            val respLenEarly = contentLength(conn)
+            val respTotal = rangeTotal ?: when {
+                respLenEarly <= 0 -> 0L
+                code == 206 && rangeStart == existing && existing > 0 ->
+                    existing + respLenEarly
+                else -> respLenEarly
+            }
+            val baseAction = adaptiveResumeAction(existing, code, rangeStart, rangeTotal)
+            val action = if (
+                existing > 0 &&
+                (baseAction == AdaptiveResumeAction.APPEND ||
+                    baseAction == AdaptiveResumeAction.COMPLETE)
+            ) {
+                val stored = runCatching {
+                    identityFile.takeIf { it.isFile && it.length() in 1..4096 }
+                        ?.readText()
+                        ?.let { parseAdaptiveIdentity(it) }
+                }.getOrNull()
+                if (stored != null && adaptiveIdentityMatches(
+                        stored.etag, stored.total, respEtag, respTotal
+                    )
+                ) {
+                    baseAction
+                } else {
+                    App.logEvent(
+                        "DOWNLOAD ${item.fileName}: adaptive temp identity " +
+                            "changed or unverifiable — restarting from zero"
+                    )
+                    AdaptiveResumeAction.RESTART
+                }
+            } else {
+                baseAction
+            }
             when (action) {
                 AdaptiveResumeAction.COMPLETE -> {
                     // 416 + total server == ukuran temp: berkas sudah
@@ -4391,6 +4431,7 @@ class DownloadEngine(appContext: Context) {
                     if (existing > 0) addThrottleTotal(item.id, -existing)
                     runCatching { conn.disconnect() }
                     target.delete()
+                    identityFile.delete()
                     return downloadAdaptiveFile(
                         item, url, target, buffer, throttle, progress,
                         mayResume = false, totalSink = totalSink,
@@ -4510,6 +4551,15 @@ class DownloadEngine(appContext: Context) {
                         )
                     }
                 }
+            }
+            // Sidecar identitas ditulis SEBELUM byte pertama attempt
+            // ini mendarat (issue #2858): proses mati di tengah tulis
+            // tetap meninggalkan temp + identitas resource yang
+            // benar. Kegagalan tulis sidecar tak menggagalkan unduhan
+            // — resume berikutnya saja yang tak terverifikasi dan
+            // mengulang dari nol.
+            runCatching {
+                identityFile.writeText(encodeAdaptiveIdentity(respEtag, total))
             }
             val byteCap = (freeAtStart - MIN_FREE_BYTES).coerceAtLeast(0)
             // Temp adaptif tinggal di dir internal aplikasi (paparan
@@ -7683,6 +7733,50 @@ internal fun adaptiveResumeAction(
     // progres yang bisa dilanjutkan. FAIL mempertahankan temp.
     code == 200 -> AdaptiveResumeAction.FRESH
     else -> AdaptiveResumeAction.FAIL
+}
+
+/** Identitas resource temp adaptif yang disimpan di sidecar
+ *  `<temp>.id` (issue #2858): ETag + total respons yang menghasilkan
+ *  byte temp. Temp dipertahankan antar-attempt (#1434) tetapi URL
+ *  kaki hasil ekstraksi ulang bisa menunjuk encode/bitrate lain —
+ *  tanpa pembanding ini byte encode baru menempel ke prefix encode
+ *  lama. Murni agar bisa di-unit-test. */
+internal data class AdaptiveTempIdentity(val etag: String?, val total: Long)
+
+/** Boleh menempelkan byte respons ini ke temp lama (issue #2858)?
+ *  ETag kedua pihak ada = ETag yang memutuskan (total boleh beda
+ *  klaim); selain itu total kedua pihak dikenal wajib sama persis.
+ *  Tak ada pembanding yang bisa dinilai (temp warisan tanpa
+ *  sidecar, server tanpa ETag/total) = TIDAK boleh — temp dibuang
+ *  dan diunduh ulang dari nol daripada menempel buta. Murni agar
+ *  bisa di-unit-test. */
+internal fun adaptiveIdentityMatches(
+    storedEtag: String?,
+    storedTotal: Long,
+    respEtag: String?,
+    respTotal: Long
+): Boolean {
+    val stored = normalizeEtagForCompare(storedEtag)
+    val resp = normalizeEtagForCompare(respEtag)
+    if (stored != null && resp != null) return stored == resp
+    if (storedTotal > 0 && respTotal > 0) return storedTotal == respTotal
+    return false
+}
+
+/** Serialisasi sidecar identitas: baris total lalu ETag mentah
+ *  (boleh kosong). Murni agar bisa di-unit-test. */
+internal fun encodeAdaptiveIdentity(etag: String?, total: Long): String =
+    "$total\n${etag?.trim().orEmpty()}"
+
+/** Baca sidecar identitas; bentuk rusak = null (tak terverifikasi,
+ *  vonis adaptiveIdentityMatches menolak tempel). Murni agar bisa
+ *  di-unit-test. */
+internal fun parseAdaptiveIdentity(text: String): AdaptiveTempIdentity? {
+    val lines = text.split("\n", limit = 2)
+    val total = lines[0].trim().toLongOrNull() ?: return null
+    if (total < 0) return null
+    val etag = lines.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    return AdaptiveTempIdentity(etag, total)
 }
 
 /** Total efektif progres adaptif (issue #1428, diperluas diagnosis

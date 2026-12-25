@@ -1,6 +1,9 @@
 package com.tasirin.httpdownloadmanager.download
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AdaptiveResumeTest {
@@ -122,5 +125,37 @@ class AdaptiveResumeTest {
             AdaptiveResumeAction.FRESH,
             adaptiveResumeAction(existing = 900, code = 200, rangeStart = null, rangeTotal = null)
         )
+    }
+
+    @Test
+    fun `identitas temp adaptif - etag memutuskan, total cadangan (issue 2858)`() {
+        // ETag sama (weak/strong dinormalisasi) = resource sama.
+        assertTrue(adaptiveIdentityMatches("\"a\"", 500, "W/\"a\"", 999))
+        // ETag beda = encode lain walau total kebetulan sama.
+        assertFalse(adaptiveIdentityMatches("\"a\"", 500, "\"b\"", 500))
+        // Tanpa ETag: total wajib sama persis.
+        assertTrue(adaptiveIdentityMatches(null, 500, null, 500))
+        assertFalse(adaptiveIdentityMatches(null, 500, null, 900))
+        // ETag tersimpan, respons tanpa ETag: total yang menilai.
+        assertTrue(adaptiveIdentityMatches("\"a\"", 500, null, 500))
+        // Tak terverifikasi (temp warisan tanpa sidecar / tanpa
+        // pembanding) = jangan tempel buta.
+        assertFalse(adaptiveIdentityMatches(null, 0, null, 500))
+        assertFalse(adaptiveIdentityMatches("\"a\"", 0, null, 0))
+    }
+
+    @Test
+    fun `sidecar identitas adaptif - encode parse bolak-balik (issue 2858)`() {
+        assertEquals(
+            AdaptiveTempIdentity("\"abc\"", 12345L),
+            parseAdaptiveIdentity(encodeAdaptiveIdentity("\"abc\"", 12345L))
+        )
+        assertEquals(
+            AdaptiveTempIdentity(null, 0L),
+            parseAdaptiveIdentity(encodeAdaptiveIdentity(null, 0L))
+        )
+        assertNull(parseAdaptiveIdentity("bukan-angka\n\"abc\""))
+        assertNull(parseAdaptiveIdentity("-5\n"))
+        assertNull(parseAdaptiveIdentity(""))
     }
 }
