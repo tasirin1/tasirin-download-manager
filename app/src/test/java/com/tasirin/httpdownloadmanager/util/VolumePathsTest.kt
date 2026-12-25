@@ -541,6 +541,47 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `hibah SAF cocok beda kapital FAT dan alias primer`() {
+        // Issue #2529; ekspektasi port Python 1:1 (/tmp/port_2529.py).
+        assertEquals(
+            "6EC3-C749:Movies" to listOf("APK"),
+            VolumePaths.safGrantForPath(
+                "/storage/6ec3-c749/movies/APK", listOf("6EC3-C749:Movies")
+            )
+        )
+        assertEquals(
+            "primary:Download" to listOf("APK"),
+            VolumePaths.safGrantForPath(
+                "/sdcard/./Download//APK", listOf("primary:Download")
+            )
+        )
+        // Primer peka kapital: folder beda kapital adalah folder lain.
+        assertEquals(
+            null,
+            VolumePaths.safGrantForPath(
+                "/storage/emulated/0/download", listOf("primary:Download")
+            )
+        )
+        assertTrue(
+            grantStillNeeded(
+                "/storage/6EC3-C749/Movies",
+                listOf("/storage/6ec3-c749/movies/Sub"), false
+            )
+        )
+        assertTrue(
+            grantStillNeeded(
+                "/storage/emulated/0/Movies", listOf("/sdcard/Movies/Sub"), false
+            )
+        )
+        assertFalse(
+            grantStillNeeded(
+                "/storage/emulated/0/Movies",
+                listOf("/storage/emulated/0/movies"), false
+            )
+        )
+    }
+
+    @Test
     fun `anggaran kunjungan scan galeri terbatas`() {
         // Issue #2440.
         assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))

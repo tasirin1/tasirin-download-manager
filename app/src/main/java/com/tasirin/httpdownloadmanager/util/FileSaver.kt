@@ -4788,9 +4788,9 @@ internal fun grantStillNeeded(
     if (grant.isEmpty()) return false
     return configuredPaths.any { raw ->
         val path = raw.trim().trimEnd('/')
-        path.isNotEmpty() &&
-            (path == grant || path.startsWith("$grant/") ||
-                grant.startsWith("$path/"))
+        // Issue #2529: kapital FAT + alias primer + segmen ./ //
+        // tak boleh membuat hibah sah terlihat yatim lalu dilepas.
+        path.isNotEmpty() && VolumePaths.grantPathsOverlap(path, grant)
     }
 }
 
