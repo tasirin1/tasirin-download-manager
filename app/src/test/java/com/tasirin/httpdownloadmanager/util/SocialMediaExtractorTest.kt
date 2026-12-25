@@ -1691,11 +1691,18 @@ class SocialMediaExtractorTest {
             SocialMediaExtractor.parseDriveConfirmUrl(
                 form("https://evil.example/usercontent.google.com/download") + good)
         )
-        // Predikatnya sendiri: host sah + skema http lolos, sisanya tidak.
-        assertEquals(true, SocialMediaExtractor.isDriveConfirmAction(
+        // Predikatnya sendiri (issue #2846): hanya https port
+        // standar tanpa userinfo yang lolos.
+        assertEquals(false, SocialMediaExtractor.isDriveConfirmAction(
             "http://drive.usercontent.google.com/download?at=xyz"))
         assertEquals(true, SocialMediaExtractor.isDriveConfirmAction(
             "https://DRIVE.USERCONTENT.GOOGLE.COM/download"))
+        assertEquals(true, SocialMediaExtractor.isDriveConfirmAction(
+            "https://drive.usercontent.google.com:443/download"))
+        assertEquals(false, SocialMediaExtractor.isDriveConfirmAction(
+            "https://user@drive.usercontent.google.com/download"))
+        assertEquals(false, SocialMediaExtractor.isDriveConfirmAction(
+            "https://drive.usercontent.google.com:8443/download"))
         assertEquals(false, SocialMediaExtractor.isDriveConfirmAction(
             "https://drive.usercontent.google.com/dl#frag"))
     }

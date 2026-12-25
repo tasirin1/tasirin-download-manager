@@ -4167,14 +4167,20 @@ object SocialMediaExtractor {
     private val GD_FORM_FIELD_B_RE =
         Regex("<input[^><]{1,1024}value=\"([^\"]{0,4096})\"[^><]{1,1024}name=\"([^\"]{1,256})\"", RegexOption.IGNORE_CASE)
 
-    /** Action form konfirmasi Drive yang sah (#1633): URL absolut ke
-     *  host `drive.usercontent.google.com` dengan path persis `/download`.
-     *  Cek substring lama lolos untuk host menipu yang menempelkan
-     *  `usercontent.google.com/download` di path/query. Murni. */
+    /** Action form konfirmasi Drive yang sah (#1633): URL absolut
+     *  https port standar tanpa userinfo ke host
+     *  `drive.usercontent.google.com` dengan path persis
+     *  `/download` (issue #2846: http/userinfo/port lain dulu
+     *  lolos dan parameter konfirmasi terkirim plaintext atau
+     *  ke layanan lain sehost). Cek substring lama lolos untuk
+     *  host menipu yang menempelkan
+     *  `usercontent.google.com/download` di path/query. Murni;
+     *  ekspektasi dibuktikan port Python 1:1. */
     internal fun isDriveConfirmAction(action: String): Boolean = runCatching {
         val u = URL(action)
-        val scheme = u.protocol.lowercase(Locale.ROOT)
-        (scheme == "http" || scheme == "https") &&
+        u.protocol.equals("https", ignoreCase = true) &&
+            u.userInfo.isNullOrEmpty() &&
+            (u.port == -1 || u.port == 443) &&
             u.host.equals("drive.usercontent.google.com", ignoreCase = true) &&
             u.path == "/download"
     }.getOrDefault(false)
