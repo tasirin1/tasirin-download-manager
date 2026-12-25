@@ -364,11 +364,25 @@ object MediaLibrary {
      *  pernah cocok dengan RELATIVE_PATH baris SSD "Movies/").
      *  Batas segmen ditegakkan: sibling berawalan sama
      *  (/storage/emulated/0evil) bukan di bawah root. */
+    /** Folder alias primer (/sdcard, /storage/self/primary,
+     *  /mnt/sdcard, /storage/emulated/legacy) ke bentuk kanonik
+     *  /storage/emulated/0 (issue #2542, murni). */
+    internal fun canonicalPrimaryFolder(folder: String): String {
+        val clean = VolumePaths.canonicalGrantPath(folder.trim())
+        val legacy = "/storage/emulated/legacy"
+        return when {
+            clean == legacy -> "/storage/emulated/0"
+            clean.startsWith("$legacy/") ->
+                "/storage/emulated/0" + clean.substring(legacy.length)
+            else -> clean
+        }
+    }
+
     internal fun folderVolumeRelative(
         folder: String,
         galleryRoot: String
     ): Pair<String, String>? {
-        val clean = folder.trim().trimEnd('/')
+        val clean = canonicalPrimaryFolder(folder).trimEnd('/')
         val root = galleryRoot.trim().trimEnd('/')
         if (clean.isEmpty()) return null
         if (clean == root) return "external_primary" to ""
@@ -631,21 +645,26 @@ object MediaLibrary {
     internal class AllowedFolder(val raw: String, root: String) {
         val cleanRoot: String = root.trim().trimEnd('/')
         val prefix: String = "$raw/"
+        // Folder alias primer dinilai dari bentuk kanoniknya
+        // (issue #2542): /sdcard/Movies adalah folder primer yang
+        // sama dengan /storage/emulated/0/Movies.
+        private val canonRaw: String =
+            canonicalPrimaryFolder(raw).trimEnd('/')
         // Batas segmen (issue #2436): sibling berawalan sama
         // (/storage/emulated/0evil) bukan di bawah root.
         val relLc: String? = when {
-            raw == cleanRoot -> ""
-            raw.startsWith("$cleanRoot/") ->
-                raw.substring(cleanRoot.length + 1)
+            canonRaw == cleanRoot -> ""
+            canonRaw.startsWith("$cleanRoot/") ->
+                canonRaw.substring(cleanRoot.length + 1)
                     .lowercase(java.util.Locale.ROOT)
             else -> null
         }
-        val isWholeRoot: Boolean = raw == cleanRoot
+        val isWholeRoot: Boolean = canonRaw == cleanRoot
         // Volume + rel folder ini (issue #2436): saringan final
         // baris DATA-null menilai RELATIVE_PATH terhadap volume
         // folder terpilih, bukan selalu root primer.
         private val volumeRelative: Pair<String, String>? =
-            folderVolumeRelative(raw, cleanRoot)
+            folderVolumeRelative(canonRaw, cleanRoot)
         val volumeName: String? = volumeRelative?.first
         val volumeRelLc: String? = volumeRelative?.second
             ?.lowercase(java.util.Locale.ROOT)
@@ -734,9 +753,8 @@ object MediaLibrary {
     // me-rescan (umum di Android 6 saat berkas dicolok via USB/PC).
     // Kasus DATA absolut: folder induk berkas, root pindai = root
     // volume path itu (primer atau volume lain). Kasus DATA null
-    // (Android 11+): folder = root primer + RELATIVE_PATH — hanya
-    // bila volumenya primer; baris volume non-primer tanpa DATA tak
-    // bisa dipetakan ke path filesystem, jadi tak divonis (residu).
+    // (Android 11+): folder = akar volume baris itu +
+    // RELATIVE_PATH (primer maupun sekunder, issue #2542).
     // Murni kecuali stat filesystem lewat `hasNomediaAncestor`.
     internal fun isMediaStoreRowNomediaHidden(
         filePath: String?,
@@ -751,9 +769,20 @@ object MediaLibrary {
                 dir, scanRootCanonFor(filePath, galleryRoot, galleryRootCanon)
             )
         }
-        if (volumeName != null && volumeName != "external_primary") return false
         val rel = relativePath?.trim('/')?.trimEnd('/').orEmpty()
-        return hasNomediaAncestor(File(galleryRoot, rel), galleryRootCanon)
+        // Issue #2542: baris volume sekunder DATA-null terpetakan
+        // langsung ke /storage/<volume>/<rel> (volume FAT), jadi
+        // .nomedia di sana wajib dihormati seperti primer. Nama
+        // volume tak sah (memuat pemisah/traversal) tak divonis.
+        val vol = volumeName?.trim().orEmpty()
+        if (vol.isEmpty() || vol == "external" ||
+            vol == "external_primary"
+        ) {
+            return hasNomediaAncestor(File(galleryRoot, rel), galleryRootCanon)
+        }
+        if (vol.contains('/') || vol == "." || vol == "..") return false
+        val volumeRoot = "/storage/$vol"
+        return hasNomediaAncestor(File(volumeRoot, rel), volumeRoot)
     }
 
     // internal (bukan private) agar uji galeri menyusun jalur produksi
