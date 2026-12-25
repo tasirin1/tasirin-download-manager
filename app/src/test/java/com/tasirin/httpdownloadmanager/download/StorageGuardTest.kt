@@ -93,6 +93,27 @@ class StorageGuardTest {
     }
 
     @Test
+    fun `penjaga ruang agregat menilai tiap ambang gabungan (issue 2736)`() {
+        var checks = 0
+        val guard = AggregateSpaceGuard(minFreeBytes = 2L, thresholdBytes = 4L)
+        // Lima penulis paralel 1 byte: cek segar tepat pada
+        // agregat ke-4, bukan per penulis.
+        repeat(5) {
+            assertFalse(guard.noteWritten("vol", 1L) { checks++; 100L })
+        }
+        assertEquals(1, checks)
+        // Ruang di bawah cadangan: berhenti pada ambang berikut
+        // (sisa penghitung 1 dari putaran pertama).
+        val verdicts = (1..4).map { guard.noteWritten("vol", 1L) { 1L } }
+        assertEquals(listOf(false, false, true, false), verdicts)
+        // Volume lain berpenghitung sendiri; baca gagal tak memvonis.
+        val other = AggregateSpaceGuard(minFreeBytes = 2L, thresholdBytes = 4L)
+        assertFalse(other.noteWritten("a", 3L) { 0L })
+        assertFalse(other.noteWritten("b", 3L) { 0L })
+        assertFalse(other.noteWritten("a", 1L) { null })
+    }
+
+    @Test
     fun `baca ruang gagal - lewati cek, jangan vonis palsu`() {
         // Kegagalan StatFs sesaat tak boleh terbaca ruang 0 (issue #810).
         assertFalse(isStorageAlmostFull(null, minFree))

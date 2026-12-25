@@ -86,6 +86,21 @@ class DownloadEngine(appContext: Context) {
         .also { SocialMediaExtractor.init(it) }
     private val fileSaver by lazy { FileSaver(context) }
 
+    // Penjaga ruang agregat antar unduhan paralel (issue #2736).
+    private val aggregateSpaceGuard = AggregateSpaceGuard(MIN_FREE_BYTES)
+
+    /** Catat tulis [bytes] ke volume [volumeKey]; lempar bila
+     *  ruang segar volume itu sudah di bawah cadangan. */
+    private fun noteAggregateWritten(
+        volumeKey: String,
+        bytes: Long,
+        freeBytes: () -> Long?
+    ) {
+        if (aggregateSpaceGuard.noteWritten(volumeKey, bytes, freeBytes)) {
+            throw IOException("Storage almost full (aggregate guard)")
+        }
+    }
+
     // Cookie manager in-memory: store per-host cookies so subsequent requests
     // can carry server-set session cookies (helps sites that require cookies,
     // but does not bypass Cloudflare JS challenges).
@@ -4456,6 +4471,10 @@ class DownloadEngine(appContext: Context) {
                             throw IOException("adaptive file exceeds available storage")
                         }
                         out.write(buffer, 0, toWrite)
+                        noteAggregateWritten(
+                            target.absoluteFile.parent ?: "",
+                            toWrite.toLong()
+                        ) { fileSaver.freeBytesOrNull() }
                         // Penagihan throttle lewat penghitung bersama
                         // per item (issue #1460, pola segmen): kedua
                         // sisi adaptif berbagi SATU anggaran kecepatan —
@@ -5270,6 +5289,10 @@ class DownloadEngine(appContext: Context) {
                 }
                 writtenThisAttempt += toWrite
                 output.write(buffer, 0, toWrite)
+                noteAggregateWritten(
+                    partialFile.absoluteFile.parent ?: "",
+                    toWrite.toLong()
+                ) { saver.partialFreeBytesOrNull(item) }
                 downloaded += toWrite
                 if (budget != null) {
                     rangeBudget = budget - toWrite
@@ -6014,6 +6037,10 @@ class DownloadEngine(appContext: Context) {
                         throw IOException("Segment ${segment.index} exceeded requested range")
                     }
                     raf.write(buffer, 0, capped)
+                    noteAggregateWritten(
+                        partial.absoluteFile.parent ?: "",
+                        capped.toLong()
+                    ) { fileSaver.partialFreeBytesOrNull(item) }
                     downloaded += capped
                     budget -= capped
                     val sharedTotal = addThrottleTotal(id, capped.toLong())
@@ -7778,6 +7805,44 @@ internal fun isStorageAlmostFull(freeBytes: Long?, minFreeBytes: Long): Boolean 
  *  Murni agar bisa di-unit-test. */
 internal fun muxOutputFitsTemp(freeBytes: Long, muxBytes: Long, minFreeBytes: Long): Boolean =
     muxBytes <= (freeBytes - minFreeBytes).coerceAtLeast(0)
+
+/** Penjaga ruang AGREGAT antar unduhan paralel (issue #2736):
+ *  plafon snapshot per-attempt tak dijumlah antar attempt, jadi
+ *  lima unduhan chunked/segmen dari server cepat masing-masing
+ *  berplafon ruang-cadangan yang sama dan penjaga berkala
+ *  1 detik adalah satu-satunya rem gabungan — agregat tulis
+ *  cepat bisa melewati cadangan jauh sebelum tick berikutnya.
+ *  Penjaga ini menghitung byte tertulis gabungan per volume;
+ *  tiap [thresholdBytes] byte agregat, ruang bebas SEGAR volume
+ *  itu dinilai sekali dan tulis berhenti bila sudah di bawah
+ *  cadangan. Overshoot melewati cadangan dengan demikian
+ *  terikat ±satu ambang + chunk berjalan, berapa pun kecepatan
+ *  dan jumlah unduhan paralelnya. Baca ruang gagal (null) tak
+ *  memvonis (pola #810). Murni agar bisa di-unit-test. */
+internal class AggregateSpaceGuard(
+    private val minFreeBytes: Long,
+    private val thresholdBytes: Long = 4L * 1024 * 1024
+) {
+    private val sinceCheckByVolume = HashMap<String, Long>()
+
+    /** True bila tulis harus berhenti: ambang agregat tercapai
+     *  dan ruang segar di bawah cadangan. */
+    @Synchronized
+    fun noteWritten(
+        volumeKey: String,
+        bytes: Long,
+        freeBytes: () -> Long?
+    ): Boolean {
+        val total = (sinceCheckByVolume[volumeKey] ?: 0L) + bytes
+        if (total < thresholdBytes) {
+            sinceCheckByVolume[volumeKey] = total
+            return false
+        }
+        sinceCheckByVolume[volumeKey] = 0L
+        val free = freeBytes()
+        return free != null && free < minFreeBytes
+    }
+}
 
 /** Anggaran ruang BERSAMA video+audio adaptif paralel (issue
  *  #2667): kedua sisi dulu masing-masing menilai klaimnya terhadap
