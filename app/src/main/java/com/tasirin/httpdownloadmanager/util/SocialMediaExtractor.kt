@@ -1914,7 +1914,10 @@ object SocialMediaExtractor {
         collect(media)
         val edges = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
         if (edges != null) {
-            for (i in 0 until edges.length()) {
+            // Plafon pindai (issue #2603): carousel sah <= 20 node;
+            // edges raksasa dari respons pihak ketiga tak dipindai
+            // seluruhnya.
+            for (i in 0 until minOf(edges.length(), MAX_EXTRACT_CANDIDATES)) {
                 collect(edges.optJSONObject(i)?.optJSONObject("node"))
             }
         }
@@ -1941,29 +1944,37 @@ object SocialMediaExtractor {
         // utama masuk keranjang utama, sisanya cadangan. Pilihan akhir
         // persis perilaku lama: utama bila tak kosong, selain itu
         // cadangan — tanpa memindai halaman dua kali.
-        val primary = mutableListOf<String>()
-        val fallback = mutableListOf<String>()
-        IG_IMG_URL_FALLBACK_RE.findAll(html).forEach { match ->
+        // Dedup per ID file SELAMA pindai dengan plafon konstruksi
+        // (issue #2603): halaman 16 MB berisi ratusan ribu URL
+        // scontent dulu membangun ratusan ribu String + peta dedup
+        // sebelum take(20). Kini distinct per keranjang diplafon
+        // MAX_EXTRACT_CANDIDATES dan kecocokan yang diperiksa
+        // diplafon 2000; ID konteks (onlyFileIds) selalu diterima
+        // agar pembatasan atribusi #1568 tak kehilangan targetnya,
+        // dan varian ID yang sudah ada tetap boleh menang.
+        // Pemenang per ID adalah varian berdimensi terbesar (issue
+        // #1414) — tanpa penanda (resolusi penuh) selalu terbesar,
+        // seri mempertahankan kemunculan pertama.
+        val primary = linkedMapOf<String, String>()
+        val fallback = linkedMapOf<String, String>()
+        var examined = 0
+        for (match in IG_IMG_URL_FALLBACK_RE.findAll(html)) {
+            if (++examined > 2000) break
             val raw = unescapePlayer(match.value)
-            if (raw.startsWith("http") && isExtractRedirectAllowed(raw) && !raw.contains("/t51.2885-")) {
-                if (IG_IMG_URL_RE.containsMatchIn(match.value)) {
-                    primary.add(raw)
-                } else {
-                    fallback.add(raw)
-                }
+            if (!raw.startsWith("http") || !isExtractRedirectAllowed(raw) ||
+                raw.contains("/t51.2885-")) continue
+            val bucket = if (IG_IMG_URL_RE.containsMatchIn(match.value)) {
+                primary
+            } else {
+                fallback
+            }
+            val fid = IG_FILE_ID_RE.find(raw)?.groupValues?.get(1) ?: raw
+            if (fid in bucket || bucket.size < MAX_EXTRACT_CANDIDATES ||
+                fid in onlyFileIds) {
+                bucket[fid] = pickIgVariant(bucket[fid], raw)
             }
         }
-        val decoded = if (primary.isNotEmpty()) primary else fallback
-        // Dedup per ID file (contoh: 774314790_18387324052161_1234):
-        // pemenang per ID adalah varian berdimensi terbesar (issue
-        // #1414) — tanpa penanda (resolusi penuh) selalu terbesar, seri
-        // mempertahankan kemunculan pertama.
-        val byFileId = linkedMapOf<String, String>()
-        val idRegex = IG_FILE_ID_RE
-        decoded.forEach { url ->
-            val fid = idRegex.find(url)?.groupValues?.get(1) ?: url
-            byFileId[fid] = pickIgVariant(byFileId[fid], url)
-        }
+        val byFileId = if (primary.isNotEmpty()) primary else fallback
         val all = byFileId.values.take(20).toList()
         // Pembatasan atribusi (issue #1568): bila ID milik post dari
         // konteks tersedia dan beririsan dengan hasil pindai, hanya ID
@@ -2599,7 +2610,8 @@ object SocialMediaExtractor {
  *  dari hasil `bestAdaptivePair`). */
     private fun adaptiveFormatByUrl(adaptive: JSONArray?, url: String): JSONObject? {
         if (adaptive == null || url.isEmpty()) return null
-        for (i in 0 until adaptive.length()) {
+        // Plafon pindai entri (issue #2603), sejajar bestAdaptivePair.
+        for (i in 0 until minOf(adaptive.length(), MAX_EXTRACT_CANDIDATES)) {
             val fmt = adaptive.optJSONObject(i) ?: continue
             if (fmt.optString("url", "") == url) return fmt
         }
@@ -2620,7 +2632,9 @@ object SocialMediaExtractor {
         var videoBitrate = -1
         var audioRank = Int.MAX_VALUE
         var audioBitrate = -1
-        for (i in 0 until adaptive.length()) {
+        // Plafon pindai entri (issue #2603): adaptiveFormats sah
+        // puluhan entri; array raksasa respons API tak dipindai utuh.
+        for (i in 0 until minOf(adaptive.length(), MAX_EXTRACT_CANDIDATES)) {
             val fmt = adaptive.optJSONObject(i) ?: continue
             val mime = fmt.optString("mimeType", "")
             val url = fmt.optString("url", "")
@@ -2909,7 +2923,8 @@ object SocialMediaExtractor {
         if (audioStreams == null) return ""
         var best = ""
         var bestBitrate = -1
-        for (i in 0 until audioStreams.length()) {
+        // Plafon pindai entri (issue #2603), sejajar bestAdaptivePair.
+        for (i in 0 until minOf(audioStreams.length(), MAX_EXTRACT_CANDIDATES)) {
             val a = audioStreams.optJSONObject(i) ?: continue
             val u = a.optString("url", "")
             if (!isExtractRedirectAllowed(u)) continue
@@ -3373,7 +3388,10 @@ object SocialMediaExtractor {
         // tanpa '}' sesudahnya memindai sisa dokumen (kuadratik).
         var braceCache = -2
         var nextVideoCache = -2
-        PH_MEDIA_VIDEO_URL_RE.findAll(html).forEach { match ->
+        for (match in PH_MEDIA_VIDEO_URL_RE.findAll(html)) {
+            // Berhenti memindai sesudah plafon kandidat (issue
+            // #2603): addCandidate saja tak menghentikan findAll.
+            if (found.size >= MAX_EXTRACT_CANDIDATES) break
             val afterUrl = match.range.last + 1
             if (braceCache != -1 && braceCache < afterUrl) {
                 braceCache = html.indexOf('}', afterUrl)
@@ -3400,8 +3418,9 @@ object SocialMediaExtractor {
                 )
             }
         }
-        PH_FLASHVARS_Q_RE.findAll(html).forEach {
-            addCandidate(it.groupValues.getOrNull(2), it.groupValues.getOrNull(1)?.toIntOrNull() ?: 0)
+        for (m in PH_FLASHVARS_Q_RE.findAll(html)) {
+            if (found.size >= MAX_EXTRACT_CANDIDATES) break
+            addCandidate(m.groupValues.getOrNull(2), m.groupValues.getOrNull(1)?.toIntOrNull() ?: 0)
         }
         if (found.isEmpty()) {
             addCandidate(PH_VIDEO_URL_RE.find(html)?.groupValues?.getOrNull(1), 0)
@@ -3418,7 +3437,10 @@ object SocialMediaExtractor {
         // TIDAK membawa cookie sesi.
         var fromGenericFallback = false
         if (found.isEmpty()) {
-            HH_GENERIC_MEDIA_RE.findAll(html).forEach { addCandidate(it.value, 0) }
+            for (m in HH_GENERIC_MEDIA_RE.findAll(html)) {
+                if (found.size >= MAX_EXTRACT_CANDIDATES) break
+                addCandidate(m.value, 0)
+            }
             fromGenericFallback = found.isNotEmpty()
         }
         // Kandidat manifes (m3u8) dibuang: aplikasi hanya mengunduh
@@ -3500,10 +3522,16 @@ object SocialMediaExtractor {
             if (candidates.size >= MAX_EXTRACT_CANDIDATES) return
             candidates.add(url)
         }
-        HH_VIDEO_TAG_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
-        HH_SOURCE_TAG_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
-        HH_DATA_SRC_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
-        HH_JWPLAYER_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
+        // Tiap lintasan berhenti memindai sesudah plafon kandidat
+        // (issue #2603), bukan hanya berhenti menambah.
+        for (regex in listOf(HH_VIDEO_TAG_RE, HH_SOURCE_TAG_RE,
+                             HH_DATA_SRC_RE, HH_JWPLAYER_RE)) {
+            for (m in regex.findAll(html)) {
+                if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                addCandidate(m.groupValues.getOrNull(1))
+            }
+            if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+        }
         if (candidates.isEmpty()) {
             addCandidate(HP_OG_VIDEO_RE.find(html)?.groupValues?.getOrNull(1))
         }
@@ -3511,10 +3539,16 @@ object SocialMediaExtractor {
             addCandidate(HH_TWITTER_STREAM_RE.find(html)?.groupValues?.getOrNull(1))
         }
         if (candidates.isEmpty()) {
-            HH_PRELOAD_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
+            for (m in HH_PRELOAD_RE.findAll(html)) {
+                if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                addCandidate(m.groupValues.getOrNull(1))
+            }
         }
         if (candidates.isEmpty()) {
-            HH_GENERIC_MEDIA_RE.findAll(html).forEach { addCandidate(it.value) }
+            for (m in HH_GENERIC_MEDIA_RE.findAll(html)) {
+                if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                addCandidate(m.value)
+            }
         }
         val seen = mutableSetOf<String>()
         val distinct = candidates
@@ -3760,15 +3794,20 @@ object SocialMediaExtractor {
         // dulu. Field juga hanya dibaca dari DALAM form itu — field asing
         // bernama sama (mis. id) di luar form tidak boleh mencemari query
         // atau menimpa nilai aslinya.
+        var formsExamined = 0
         for (form in GD_FORM_BLOCK_RE.findAll(html)) {
+            // Plafon pindai form (issue #2603).
+            if (++formsExamined > 64) break
             val action = form.groupValues[1].replace("&amp;", "&")
             if (!isDriveConfirmAction(action)) continue
             val body = form.groupValues[2]
             val fields = LinkedHashMap<String, String>()
             for (m in GD_FORM_FIELD_A_RE.findAll(body)) {
+                if (fields.size >= 64) break
                 fields[m.groupValues[1]] = m.groupValues[2]
             }
             for (m in GD_FORM_FIELD_B_RE.findAll(body)) {
+                if (fields.size >= 64) break
                 fields.putIfAbsent(m.groupValues[2], m.groupValues[1])
             }
             if (fields["id"].isNullOrBlank() || fields["uuid"].isNullOrBlank()) {

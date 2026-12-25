@@ -1208,6 +1208,28 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `extractAllDisplayUrlsFromPage - plafon konstruksi dan ID konteks (issue 2603)`() {
+        // Ratusan URL distinct: hasil tetap 20 pertama; ID konteks
+        // yang muncul sesudah plafon distinct tetap diterima.
+        val urls = (0 until 500).map {
+            "https://scontent.cdninstagram.com/v/t51.82787-15/${1000 + it}_222_333_n.jpg"
+        }
+        val target =
+            "https://scontent.cdninstagram.com/v/t51.82787-15/777_888_999_n.jpg"
+        val html = (urls + target).joinToString(" ") { "\"$it\"" }
+        assertEquals(
+            urls.take(20),
+            SocialMediaExtractor.extractAllDisplayUrlsFromPage(html)
+        )
+        assertEquals(
+            listOf(target),
+            SocialMediaExtractor.extractAllDisplayUrlsFromPage(
+                html, setOf("777_888_999")
+            )
+        )
+    }
+
+    @Test
     fun `extractAllDisplayUrlsFromPage - URL dengan query panjang tetap terekstrak (issue 1874)`() {
         // Batas segmen 2000 jauh di atas query URL gambar nyata: URL
         // dengan query ~1500 karakter tetap cocok penuh (bukan terpotong
