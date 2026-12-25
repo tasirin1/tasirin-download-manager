@@ -223,16 +223,34 @@ class FileSaver(context: Context) {
      * bisa dipakai tulis.
      */
     private fun secondaryAppPartialDir(destPath: String, create: Boolean): File? {
-        if (!VolumePaths.isSecondaryVolumePath(destPath)) return null
-        val segments = destPath.trim('/').split('/').filter { it.isNotEmpty() }
-        if (segments.size < 2 || segments[0] != "storage") return null
-        val dir = File(
-            "/storage/${segments[1]}/Android/data/" +
-                "${appContext.packageName}/files"
+        // Segmen volume dari path ternormalisasi (issue #2544):
+        // bentuk mentah ber-.. tak boleh menghasilkan folder
+        // aplikasi di luar volume tujuan.
+        val dirPath = secondaryAppDirPath(destPath, appContext.packageName)
+            ?: return null
+        val dir = File(dirPath)
+        val volumeRoot = File(dirPath).parentFile?.parentFile
+            ?.parentFile?.parentFile ?: return null
+        val segments = listOf(
+            "Android", "data", appContext.packageName, "files"
         )
         if (create) {
-            runCatching { dir.mkdirs() }
+            // Buat segmen demi segmen; komponen symlink yang
+            // ditanam di volume ext4 adopsi ditolak, bukan diikuti
+            // ke folder korban (issue #2544).
+            if (!ensureDirSegments(volumeRoot, segments)) return null
             if (!dir.isDirectory || !dir.canWrite()) return null
+        } else {
+            // Varian baca-saja: hanya direktori yang benar-benar ada
+            // dan bebas symlink komponen yang dikembalikan.
+            if (!dir.isDirectory) return null
+            var current = volumeRoot
+            for (segment in segments) {
+                current = File(current, segment)
+                if (!current.isDirectory || isPlantedSymlink(current)) {
+                    return null
+                }
+            }
         }
         return dir
     }
@@ -5109,6 +5127,21 @@ internal fun mediaStoreNameSelection(
             " OR relative_path='/')" to emptyList()
     }
     return base + " AND relative_path=? COLLATE NOCASE" to listOf("$rel/")
+}
+
+/** Path folder aplikasi volume sekunder dari folder tujuan
+ *  (issue #2544, murni): tujuan dinormalisasi leksikal dulu dan
+ *  segmen volumenya divalidasi, bukan diteruskan mentah. */
+internal fun secondaryAppDirPath(destPath: String, packageName: String): String? {
+    val normalized = VolumePaths.normalizeLexically(destPath.trim())
+    if (!VolumePaths.isSecondaryVolumePath(normalized)) return null
+    val segments = normalized.trim('/').split('/').filter { it.isNotEmpty() }
+    if (segments.size < 2 || segments[0] != "storage") return null
+    val volume = segments[1]
+    if (volume == "emulated" || volume == "self" ||
+        volume == "." || volume == ".."
+    ) return null
+    return "/storage/$volume/Android/data/$packageName/files"
 }
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {

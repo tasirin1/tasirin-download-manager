@@ -671,6 +671,23 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `secondaryAppDirPath menormalisasi segmen volume`() {
+        // Issue #2544; ekspektasi port Python 1:1 (/tmp/port_2544.py).
+        assertEquals(
+            "/storage/6EC3-C749/Android/data/com.x/files",
+            secondaryAppDirPath("/storage/6EC3-C749/Movies", "com.x")
+        )
+        assertEquals(
+            "/storage/6EC3-C749/Android/data/com.x/files",
+            secondaryAppDirPath("/storage/../storage/6EC3-C749/Movies", "com.x")
+        )
+        assertEquals(
+            null, secondaryAppDirPath("/storage/emulated/0/Movies", "com.x")
+        )
+        assertEquals(null, secondaryAppDirPath("/sdcard/Movies", "com.x"))
+    }
+
+    @Test
     fun `anggaran kunjungan scan galeri terbatas`() {
         // Issue #2440.
         assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))
