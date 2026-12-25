@@ -246,6 +246,23 @@ class StagingNoFollowTest {
         assertEquals(
             3, countOccurrences(resolve, "secondaryAppPartialDir(destPath, create = false)")
         )
+        // Issue #2622: varian baca-saja folder aplikasi tak lagi
+        // menuntut foldernya sudah ada (unduhan pertama ke SSD
+        // dinilai di volume SSD), tetapi komponen yang sudah ada
+        // tetap divonis symlink/berkas penghalang.
+        val appDir = bodyOf(fileSaverStripped(), "fun secondaryAppPartialDir(")
+        assertTrue(
+            "baca-saja tak boleh menolak folder aplikasi yang belum ada",
+            !appDir.contains("if (!dir.isDirectory) return null")
+        )
+        assertTrue(
+            "komponen symlink tertanam tetap menolak varian baca-saja",
+            appDir.contains("if (isPlantedSymlink(current)) return null")
+        )
+        assertTrue(
+            "komponen berkas penghalang tetap menolak varian baca-saja",
+            appDir.contains("if (current.exists() && !current.isDirectory) return null")
+        )
         val esp = bodyOf(fileSaverStripped(), "fun writeViaExternalStorageProvider(")
         assertTrue(
             "ESP harus membuat direktori antara yang belum ada",

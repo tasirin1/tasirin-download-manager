@@ -253,15 +253,20 @@ class FileSaver(context: Context) {
             if (!ensureDirSegments(volumeRoot, segments)) return null
             if (!dir.isDirectory || !dir.canWrite()) return null
         } else {
-            // Varian baca-saja: hanya direktori yang benar-benar ada
-            // dan bebas symlink komponen yang dikembalikan.
-            if (!dir.isDirectory) return null
+            // Varian baca-saja (issue #2622): path turunan tetap
+            // dikembalikan walau folder aplikasi belum pernah dibuat
+            // -- cabang tulis akan membuatnya dan menaruh .part di
+            // volume itu, jadi penjaga ruang wajib menilai volume
+            // SSD sejak unduhan pertama, bukan jatuh ke internal.
+            // statFsAvailableBytes naik ke induk yang ada untuk
+            // StatFs-nya. Komponen yang SUDAH ada tetap divonis:
+            // symlink tertanam atau berkas penghalang menolak,
+            // karena cabang tulis pun gagal di sana.
             var current = volumeRoot
             for (segment in segments) {
                 current = File(current, segment)
-                if (!current.isDirectory || isPlantedSymlink(current)) {
-                    return null
-                }
+                if (isPlantedSymlink(current)) return null
+                if (current.exists() && !current.isDirectory) return null
             }
         }
         return dir
