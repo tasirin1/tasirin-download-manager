@@ -195,6 +195,35 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `shortcode Instagram dan judul hasil berplafon (issue 2604)`() {
+        assertEquals(
+            "C8abcDEF123",
+            SocialMediaExtractor.instagramShortcode(
+                "https://www.instagram.com/p/C8abcDEF123/"
+            )
+        )
+        assertEquals(
+            "a".repeat(64),
+            SocialMediaExtractor.instagramShortcode(
+                "https://www.instagram.com/reel/" + "a".repeat(64) + "/"
+            )
+        )
+        // Kepanjangan ditolak utuh, bukan terpotong jadi shortcode lain.
+        assertNull(SocialMediaExtractor.instagramShortcode(
+            "https://www.instagram.com/p/" + "a".repeat(65) + "/"
+        ))
+        assertEquals("x".repeat(120), SocialMediaExtractor.capExtractTitle(
+            "  " + "x".repeat(200)))
+        assertEquals("Judul sah", SocialMediaExtractor.capExtractTitle("Judul sah"))
+        val capped = SocialMediaExtractor.capExtractResults(listOf(
+            SocialMediaExtractor.Result(
+                "https://cdn.example.com/v.mp4", "v.mp4", "y".repeat(500)
+            )
+        ))
+        assertEquals(120, capped[0].title!!.length)
+    }
+
+    @Test
     fun `isSocialMediaUrl - CDN media bukan URL sosial`() {
         // CDN media sudah di-extract; jangan salah deteksi ulang.
         assertFalse(SocialMediaExtractor.isSocialMediaUrl(

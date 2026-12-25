@@ -159,7 +159,12 @@ object SocialMediaExtractor {
 
     /* Regex tetap — dihoist agar tidak dikompilasi ulang di jalur ekstraksi
      * (Instagram & YouTube) yang dipanggil berulang saat unduh. */
-    private val IG_SHORTCODE_RE = Regex("/(?:p|reel|tv)/([A-Za-z0-9_-]+)")
+    // Plafon panjang shortcode (issue #2604, pola ID Facebook/Drive
+    // #2556): shortcode nyata belasan karakter; lookahead negatif
+    // menolak tempelan raksasa utuh, bukan memotongnya jadi
+    // shortcode lain yang mengalir ke URL fetch/nama berkas.
+    private val IG_SHORTCODE_RE =
+        Regex("/(?:p|reel|tv)/([A-Za-z0-9_-]{1,64})(?![A-Za-z0-9_-])")
     private val IG_IMG_INDEX_RE = Regex("[?&]img_index=(\\d+)")
     // Semua segmen dibatasi (issue #1874, pola #350): `[^"]*` tak terbatas
     // bersifat kuadratik pada HTML berisi bentangan panjang tanpa kutip +
@@ -305,10 +310,28 @@ object SocialMediaExtractor {
     internal const val MAX_EXTRACT_RESULTS = 50
     private const val MAX_EXTRACT_CANDIDATES = MAX_EXTRACT_RESULTS * 4
 
-    /** Pangkas daftar opsi ke plafon bersama (issue #2470). */
+    /** Judul hasil diplafon 120 (issue #2604): judul TikTok/
+     *  Twitter/YouTube dari respons API pihak ketiga sebelumnya
+     *  diteruskan apa adanya ke dialog pilihan/JSON remote per
+     *  opsi, sejajar plafon judul PH/HH/XV/XN yang sudah ada.
+     *  Murni. */
+    internal fun capExtractTitle(title: String?): String =
+        FileNames.take(title?.trim().orEmpty(), 120)
+
+    /** Shortcode Instagram dari URL tempelan (issue #2604). Murni. */
+    internal fun instagramShortcode(url: String): String? =
+        IG_SHORTCODE_RE.find(url)?.groupValues?.get(1)
+
+    /** Pangkas daftar opsi ke plafon bersama (issue #2470) dan
+     *  plafon judul tiap opsi (issue #2604) di pintu keluar. */
     internal fun capExtractResults(results: List<Result>): List<Result> =
-        if (results.size <= MAX_EXTRACT_RESULTS) results
-        else results.take(MAX_EXTRACT_RESULTS)
+        results.take(MAX_EXTRACT_RESULTS).map { r ->
+            if ((r.title?.length ?: 0) > 120) {
+                r.copy(title = capExtractTitle(r.title))
+            } else {
+                r
+            }
+        }
 
     /** Plafon konstruksi kandidat tercapai (issue #2546): loop parser
      *  berhenti SEBELUM membangun Result + cookie per entri, bukan
@@ -1709,7 +1732,7 @@ object SocialMediaExtractor {
             found
         }
         val data = obj?.optJSONObject("data") ?: return emptyList()
-        val title = data.optString("title", "")
+        val title = capExtractTitle(data.optString("title", ""))
         // optJSONObject/optString tak pernah melempar (try/catch lama kode
         // mati, issue #1466); objek author yang absen menghasilkan null
         // yang dulu ter-render harfiah "null" ke nama berkas.
@@ -1814,8 +1837,7 @@ object SocialMediaExtractor {
     }
 
     private fun extractAllInstagram(url: String, user: Map<String, String> = emptyMap()): List<Result> {
-        val shortcode = IG_SHORTCODE_RE.find(url)
-            ?.groupValues?.get(1) ?: return emptyList()
+        val shortcode = instagramShortcode(url) ?: return emptyList()
         val options = mutableListOf<Result>()
 
         // Kedua strategi dibungkus cap tahap (issue #1526, pola #246):
@@ -2307,10 +2329,12 @@ object SocialMediaExtractor {
             // Judul TIDAK ada di level atas player response — ia di
             // videoDetails (atau microformat); membaca "title" di level
             // atas selalu jatuh ke nama generik (issue #433).
-            val title = data.optJSONObject("videoDetails")?.optString("title")?.takeIf { it.isNotBlank() }
-                ?: data.optJSONObject("microformat")?.optJSONObject("playerMicroformatRenderer")
-                    ?.optJSONObject("title")?.optString("simpleText")?.takeIf { it.isNotBlank() }
-                ?: "YouTube_$videoId"
+            val title = capExtractTitle(
+                data.optJSONObject("videoDetails")?.optString("title")?.takeIf { it.isNotBlank() }
+                    ?: data.optJSONObject("microformat")?.optJSONObject("playerMicroformatRenderer")
+                        ?.optJSONObject("title")?.optString("simpleText")?.takeIf { it.isNotBlank() }
+                    ?: "YouTube_$videoId"
+            )
             val streamingData = data.optJSONObject("streamingData") ?: return emptyList()
             // Baca both formats (muxed) AND adaptiveFormats (separate video/audio)
             val muxedFormats = streamingData.optJSONArray("formats")
@@ -2551,8 +2575,10 @@ object SocialMediaExtractor {
             if (obj.optJSONObject("playabilityStatus")?.optString("status") != "OK") {
                 return@runCatching null
             }
-            val title = obj.optJSONObject("videoDetails")?.optString("title")
-                ?: "YouTube_$videoId"
+            val title = capExtractTitle(
+                obj.optJSONObject("videoDetails")?.optString("title")
+                    ?: "YouTube_$videoId"
+            )
             VisionosPlayer(obj.optJSONObject("streamingData"), title, page.cookies, page.hostOnlyNames, page.cookieDomains)
         }.getOrNull()
         return VisionosFetch(player, page)
@@ -2972,7 +2998,7 @@ object SocialMediaExtractor {
                     race = race
                 ) ?: return@runCatching null
                 val obj = JSONObject(http.body)
-                val title = obj.optString("title", "YouTube_$videoId")
+                val title = capExtractTitle(obj.optString("title", "YouTube_$videoId"))
                 val streams = obj.optJSONArray("videoStreams") ?: return@runCatching null
                 // Pasangan audio untuk stream video-only (issue #537):
                 // videoStreams Piped mencampur stream progresif
@@ -3660,7 +3686,7 @@ object SocialMediaExtractor {
         val obj = parseJsonObjectOrNull(json) ?: return emptyList()
         val tweet = obj.optJSONObject("tweet") ?: return emptyList()
         val user = tweet.optJSONObject("user")?.optString("name") ?: "Twitter"
-        val text = tweet.optString("text", "")
+        val text = capExtractTitle(tweet.optString("text", ""))
         val media = tweet.optJSONArray("media") ?: return emptyList()
         val options = mutableListOf<Result>()
         // Sanitasi nama pengguna sekali di luar loop (issue #1205,
