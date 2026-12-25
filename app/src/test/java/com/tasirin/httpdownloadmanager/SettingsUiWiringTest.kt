@@ -128,4 +128,19 @@ class SettingsUiWiringTest {
             )
         )
     }
+
+    @Test
+    fun `baris folder Extra dan Gallery berdeskripsi TalkBack per baris`() {
+        // Issue #2588: tombol hapus hanya simbol silang dan semua
+        // kolom ber-hint sama; deskripsi per baris memuat nomor dan
+        // path, disegarkan saat baris ditambah/dihapus/teks berubah.
+        val src = settingsSource()
+        assertTrue(src.contains("private fun refreshFolderRowDescriptions"))
+        assertTrue(src.contains("R.string.extra_folder_row_desc"))
+        assertTrue(src.contains("R.string.gallery_folder_row_desc"))
+        assertTrue(src.contains("R.string.extra_folder_remove_path_desc"))
+        assertTrue(src.contains("R.string.gallery_folder_remove_path_desc"))
+        assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = true)").size - 1 >= 3)
+        assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = false)").size - 1 >= 3)
+    }
 }

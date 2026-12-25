@@ -41,6 +41,7 @@
         android:layout_gravity="center_vertical"
         android:minHeight="40dp"
         android:text="@string/storage_remove_folder"
+        android:contentDescription="@string/storage_remove_folder_desc"
         android:maxLines="1"
         android:ellipsize="end"
         android:textSize="12sp" />
