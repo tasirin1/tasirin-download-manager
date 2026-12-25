@@ -739,6 +739,15 @@ class SocialMediaExtractorTest {
         assertNull(SocialMediaExtractor.twitterApiPath("/%252e%252e/admin"))
         assertNull(SocialMediaExtractor.twitterApiPath("/..;param/admin"))
         assertNull(SocialMediaExtractor.twitterApiPath("/user/%5c..%5cadmin"))
+        // Issue #2902, ekspektasi port Python 1:1: overlong
+        // UTF-8 dan encoding lima lapis ikut ditolak, UTF-8
+        // sah tetap lolos.
+        assertNull(SocialMediaExtractor.twitterApiPath("/u/..%c0%af/x"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/u/%252525252f/x"))
+        assertEquals(
+            "/u/%c3%a9/x",
+            SocialMediaExtractor.twitterApiPath("/u/%c3%a9/x")
+        )
     }
 
     @Test

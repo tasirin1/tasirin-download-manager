@@ -4019,11 +4019,22 @@ object SocialMediaExtractor {
         if (!path.startsWith("/") || path.contains('\\')) return null
         for (segment in path.split('/')) {
             var decoded = segment
-            repeat(4) {
+            // Decode sampai stabil berplafon (issue #2902):
+            // encoding lima lapis dulu lolos karena decode
+            // berhenti di empat; masih berubah sesudah plafon
+            // dinilai tak sah, bukan diloloskan.
+            var layers = 0
+            while (layers < 16) {
                 val next = percentDecodeSegment(decoded)
-                if (next == decoded) return@repeat
+                if (next == decoded) break
                 decoded = next
+                layers++
+                // Overlong UTF-8 (issue #2902): %c0%af adalah
+                // bentuk overlong '/' yang server agresif bisa
+                // normalisasi menjadi pemisah.
+                if (hasOverlongUtf8(decoded)) return null
             }
+            if (percentDecodeSegment(decoded) != decoded) return null
             if (decoded.any { it == '/' || it == '\\' || it == '?' || it == '#' }) {
                 return null
             }
@@ -4056,6 +4067,28 @@ object SocialMediaExtractor {
             }
         }
         return sb.toString()
+    }
+
+    /** Bentuk overlong/invalid UTF-8 pada byte hasil decode
+     *  persen (issue #2902, murni): lead C0/C1 dan F5+ selalu
+     *  overlong/invalid, E0/F0 dengan byte kedua terlalu kecil
+     *  overlong, ED A0+ adalah surrogate. UTF-8 sah (mis.
+     *  C3 A9) tak tertolak. */
+    private fun hasOverlongUtf8(decoded: String): Boolean {
+        for (i in decoded.indices) {
+            val b = decoded[i].code
+            if (b > 0xFF) continue
+            if (b == 0xC0 || b == 0xC1 || b >= 0xF5) return true
+            if (i + 1 < decoded.length) {
+                val next = decoded[i + 1].code
+                if (next <= 0xFF &&
+                    ((b == 0xE0 && next < 0xA0) ||
+                        (b == 0xF0 && next < 0x90) ||
+                        (b == 0xED && next >= 0xA0))
+                ) return true
+            }
+        }
+        return false
     }
 
     private fun extractAllTwitter(url: String): List<Result> {
