@@ -51,6 +51,20 @@ class CryptoTest {
     }
 
     @Test
+    fun `invalidasi gagal hapus tetap menaikkan generasi dan pending (issue 2647)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2647.py).
+        val ok = Crypto.invalidateOutcome(deleteOk = true)
+        assertTrue(ok.generationBump)
+        assertTrue(!ok.deletePending)
+        assertTrue(ok.retryWorthwhile)
+        val failed = Crypto.invalidateOutcome(deleteOk = false)
+        assertTrue(failed.generationBump)
+        assertTrue(failed.deletePending)
+        assertTrue(!failed.retryWorthwhile)
+    }
+
+    @Test
     fun `urutan encrypt utuh atomik di KEY_LOCK`() {
         // Issue #2545: gagal -> invalidasi -> coba lagi tak boleh
         // disela thread lain yang membuang kunci baru.
