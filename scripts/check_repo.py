@@ -984,14 +984,20 @@ def _terbukti_mati_di_pr(kondisi, skenario: list) -> bool:
 
 
 def _secret_signing(teks: str) -> str | None:
-    """Nama secret signing/kredensial yang nilainya dimuat teks.
+    """Nama secret yang nilainya dimuat teks.
 
     Ekspresi kehadiran boolean murni (`secrets.X != ''`) tidak
     memuat nilai dan dibuang dulu — tetapi hanya kemunculan itu;
     nilai secret di sebelahnya tetap tertangkap (issue #2521).
     Akses dinamis (toJSON(secrets), secrets[format(...)]) tak bisa
-    dibuktikan bukan signing, jadi ikut ditolak. GITHUB_TOKEN dan
-    secret non-kredensial bukan urusan gerbang ini."""
+    dibuktikan bukan kredensial, jadi ikut ditolak. Daftar pola
+    nama lama (KEY/PASSWORD/...) tak mengenal PASSPHRASE,
+    RELEASE_B64, P12_BASE64, JKS_FILE, DEPLOY_CRED, atau ALIAS
+    (issue #2607), jadi gerbang dibalik gagal-tertutup: SEMUA
+    secret selain GITHUB_TOKEN dinilai kredensial dan wajib
+    bergerbang bukan-PR; secret non-kredensial baru harus masuk
+    pengecualian eksplisit sesudah ditinjau, bukan lolos karena
+    namanya tak cocok pola."""
     import re as _re_sec
     bersih = _re_sec.sub(
         r"secrets\s*(?:\.\s*[A-Za-z0-9_]+"
@@ -1003,10 +1009,7 @@ def _secret_signing(teks: str) -> str | None:
         nama = cocok.group(1) or cocok.group(2)
         if nama == "GITHUB_TOKEN":
             continue
-        if _re_sec.search(
-                r"KEY|PASSWORD|PASSWD|SECRET|TOKEN|CERT|SIGN|CREDENTIAL",
-                nama):
-            return nama
+        return nama
     if _re_sec.search(r"secrets\s*\[(?!\s*['\"])", bersih):
         return "(akses dinamis secrets[...])"
     if _re_sec.search(r"\bsecrets\b(?!\s*(?:\.|\[))", bersih):
@@ -1048,7 +1051,7 @@ def _masalah_secret_workflow(nama_berkas: str, data: dict) -> list:
             nama_secret = nama_secret or "(secrets: inherit)"
         if nama_secret and not gerbang_job:
             masalah.append(
-                f"{nama_berkas}: job {nama_job} memuat secret signing "
+                f"{nama_berkas}: job {nama_job} memuat secret "
                 f"{nama_secret} tanpa gerbang terbukti bukan-PR "
                 "(issue #2521)")
         for langkah in job.get("steps") or []:
@@ -1062,7 +1065,7 @@ def _masalah_secret_workflow(nama_berkas: str, data: dict) -> list:
             masalah.append(
                 f"{nama_berkas}: langkah "
                 f"'{langkah.get('name', '?')}' (job {nama_job}) memuat "
-                f"secret signing {nama_secret} tanpa gerbang terbukti "
+                f"secret {nama_secret} tanpa gerbang terbukti "
                 "bukan-PR (issue #2521)")
     return masalah
 
@@ -1148,7 +1151,9 @@ def _uji_gerbang_workflow() -> list:
     harap("reusable tanpa gerbang",
           bool(wf("workflow_call", langkah_secret)), True)
     for nama_secret in ("SIGNING_KEYSTORE", "RELEASE_KEY_PASSWORD",
-                        "MY_PRIVATE_KEY"):
+                        "MY_PRIVATE_KEY", "PASSPHRASE", "RELEASE_B64",
+                        "P12_BASE64", "JKS_FILE", "DEPLOY_CRED",
+                        "ALIAS", "NAMA_POLOS"):
         harap(f"nama {nama_secret}", bool(wf("pull_request", {
             "name": "s", "run": "echo ${{ secrets." + nama_secret + " }}"})), True)
     for run in ("echo ${{ toJSON(secrets) }}",
