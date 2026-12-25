@@ -86,7 +86,62 @@ def _pola_universal(pola: str, kunci: str = "group") -> bool | None:
         return None
     sampel = SAMPEL_UNIVERSAL.get(kunci, SAMPEL_UNIVERSAL["group"])
     cocok = sum(1 for s in sampel if terkompilasi.fullmatch(s))
-    return cocok * 2 > len(sampel)
+    if cocok * 2 > len(sampel):
+        return True
+    # Lapis struktural (issue #2717): kolam sampel finite selalu
+    # bisa dihindari pola yang memang luas — (org|com)\..* tepat
+    # separuh kolam, [^ocijnad].* menghindari semua inisial sampel,
+    # name=[a-z]+ dan version=[5-9].* minoritas sampel tetapi
+    # menaungi separuh/sebagian besar ruang atribut. Pola regex
+    # scope sah di repo ini selalu berjangkar literal spesifik
+    # (mis. ^com[.]google($|([.].*))); pola tanpa jangkar literal
+    # semacam itu dinilai nyaris-global walau sampelnya minoritas.
+    inti = pola
+    inti = re.sub(r"^\(\?[A-Za-z-]+\)", "", inti)
+    inti = inti[1:] if inti.startswith("^") else inti
+    inti = inti[2:] if inti.startswith(r"\A") else inti
+    # Kelas negasi bisa mengecualikan persis sampel/daftar mana pun
+    # sambil menerima sisanya; scope sah tak pernah membutuhkannya.
+    if "[^" in inti:
+        return True
+    # Awal kelas/wildcard = tak ada jangkar literal sama sekali
+    # ([a-z]+, [5-9].*, \w+, .{0,} dan tetangganya).
+    if re.match(r"(?:\[[^\]]+\]|\\[wdsWDS]|\.)[+*{]", inti):
+        return True
+    # Awal alternasi: sah hanya bila tiap alternatif literal
+    # spesifik berpenyebut titik (com\.google|com\.android);
+    # alternasi TLD polos (org|com) ber-ekor wildcard menaungi
+    # seluruh TLD itu.
+    if inti.startswith("("):
+        dalam = re.match(r"\((?:\?:)?([^)]*)\)(.*)$", inti, re.S)
+        if dalam:
+            alternatif = dalam.group(1).split("|")
+            ekor = dalam.group(2)
+            spesifik = all(
+                re.fullmatch(r"[A-Za-z0-9_-]+(?:(?:\\\.|\[\.\])"
+                             r"[A-Za-z0-9_-]+)+", a)
+                for a in alternatif)
+            if not spesifik and re.search(
+                    r"\.\*|\.\+|\[[^\]]+\][+*]|\\[wds][+*]",
+                    ekor):
+                return True
+            if any("[" in a or "\\" in a.replace(r"\.", "")
+                   for a in alternatif):
+                return True
+    # Jangkar literal terlalu pendek sebelum wildcard/kelas:
+    # a.* / ab.* menaungi semua nama berawalan itu. Versi cukup
+    # satu digit + titik (1\..* dibatasi group+name scope-nya).
+    jangkar = re.match(
+        r"(?:[A-Za-z0-9_-]|\\\.|\[\.\])+", inti)
+    panjang = len(jangkar.group(0).replace(r"\.", ".")
+                  .replace("[.]", ".")) if jangkar else 0
+    sisa = inti[jangkar.end():] if jangkar else inti
+    minimum = 2 if kunci == "version" else 3
+    if panjang < minimum and re.search(
+            r"\.\*|\.\+|\[[^\]]+\][+*]|\\[wds][+*]|\(",
+            sisa):
+        return True
+    return False
 
 
 def _kanonik_scope(sidik: str, atribut: dict) -> str:
@@ -371,6 +426,27 @@ def _self_test() -> int:
         ("nyaris-global version",
          f'<trusted-key id="{fp}" group="org.contoh" '
          'version="[0-9].*" regex="true"/>', 1),
+        # Tetangga struktural penghindar sampel (issue #2717):
+        # scope tercantum di daftar dikenal uji, jadi penolakan
+        # eksplisit inilah yang menggagalkan.
+        ("nyaris-global alternasi TLD",
+         f'<trusted-key id="{fp}" group="(org|com)\\..*" '
+         'regex="true"/>', 1),
+        ("nyaris-global negasi inisial",
+         f'<trusted-key id="{fp}" group="[^ocijnad].*" '
+         'regex="true"/>', 1),
+        ("nyaris-global name kelas",
+         f'<trusted-key id="{fp}" group="org.contoh" '
+         'name="[a-z]+" regex="true"/>', 1),
+        ("nyaris-global name negasi",
+         f'<trusted-key id="{fp}" group="org.contoh" '
+         'name="[^ceaxkbjto].*" regex="true"/>', 1),
+        ("nyaris-global version rentang",
+         f'<trusted-key id="{fp}" group="org.contoh" '
+         'version="[5-9].*" regex="true"/>', 1),
+        ("regex jangkar literal sah",
+         f'<trusted-key id="{fp}" '
+         'group="^com[.]google($|([.].*))" regex="true"/>', 0),
     ]
     gagal = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -388,6 +464,12 @@ def _self_test() -> int:
             f"{fp} group=org\\.[a-z.]+ regex=true",
             f"{fp} group=[a-z]+([.][a-z]+)* regex=true",
             f"{fp} group=org.contoh version=[0-9].* regex=true",
+            f"{fp} group=(org|com)\\..* regex=true",
+            f"{fp} group=[^ocijnad].* regex=true",
+            f"{fp} group=org.contoh name=[a-z]+ regex=true",
+            f"{fp} group=org.contoh name=[^ceaxkbjto].* regex=true",
+            f"{fp} group=org.contoh version=[5-9].* regex=true",
+            f"{fp} group=^com[.]google($|([.].*)) regex=true",
         ]
         (akar_tmp / "scopes.txt").write_text(
             "\n".join(sorted(baris_scope)) + "\n")

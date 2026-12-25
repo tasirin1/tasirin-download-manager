@@ -1652,8 +1652,10 @@ RULES = [
         "header_comparison_case_sensitive",
         "warning",
         "HTTP header compared without ignoreCase (Accept-Ranges, Content-Type, etc.)",
-        # Bentuk != dan terbalik sama peka hurufnya (issue #2658).
-        r"""getHeaderField\s*\([^)]+\)\s*(?:==|!=)\s*"[^"]+"|"[^"]+"\s*(?:==|!=)\s*[\w.]*getHeaderField\s*\([^)]+\)""" ,
+        # Bentuk != dan terbalik sama peka hurufnya (issue #2658);
+        # ===/!== dan argumen bersarang getHeaderField(name())
+        # tetangganya (issue #2724).
+        r"""getHeaderField\s*\((?:[^()]|\([^()]*\))*\)\s*(?:===|!==|==|!=)\s*"[^"]+"|"[^"]+"\s*(?:===|!==|==|!=)\s*[\w.]*getHeaderField\s*\((?:[^()]|\([^()]*\))*\)""" ,
         frozenset({"kotlin", "java"}),
     ),
 
@@ -1679,7 +1681,9 @@ RULES = [
         # TAK ditangkap (lihat self-test extra.kt baris 20).
         # Files.readString/readAllLines (issue #2659): sama-sama
         # memuat seluruh berkas tanpa batas byte.
-        r"[.](?:readText|readBytes|readLines|readAllBytes|readString|readAllLines)\s*\((?s:[^)]{0,200})\)",
+        # Tetangga (issue #2724): static-import tanpa receiver,
+        # Files.lines, argumen panjang >200, dan transferTo.
+        r"(?:(?<![\w.])(?:readAllBytes|readString|readAllLines)\s*\(|\bFiles\.lines\s*\(|[.](?:readText|readBytes|readLines|readAllBytes|readString|readAllLines|transferTo)\s*\((?s:[^)]{0,2000})\))",
         frozenset({"kotlin", "java"}),
         excluded_paths=frozenset({"app/src/test/"}),
         multiline=True,
@@ -1692,7 +1696,10 @@ RULES = [
         # rentang multi-baris berhenti di kurung tak seimbang, jadi
         # tanpa ini .equals di baris berikut sesudah ')' tak tertangkap
         # (issue #345).
-        "getHeaderField[(][^;\\n]*[)][^;\\n]*[.]equals[(]\\s*\"[^\"]*\"\\s*[)]",
+        # Bentuk terbalik "bytes".equals(getHeaderField(...))
+        # sama peka hurufnya (issue #2724); equals(..., true)
+        # ber-ignoreCase tetap bersih.
+        "getHeaderField[(][^;\\n]*[)][^;\\n]*[.]equals[(]\\s*\"[^\"]*\"\\s*[)]|\"[^\"]*\"\\s*[.]equals[(][^;\\n]*getHeaderField[(][^;\\n]*[)]\\s*[)]",
         frozenset({"kotlin", "java"}),
         multiline=True,
     ),
@@ -2405,7 +2412,21 @@ _SUPPRESSED_KEYS: set[tuple[str, int, str]] = set()
 # justru menyebarkannya. Untuk aturan secret, isi string berkutip
 # dan token panjang disamarkan; aturan lain hanya pola awalan
 # secret yang dikenal.
-_EXCERPT_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-./+=]{12,}")
+# Charset token mencakup pemecah yang lazim di secret modern
+# (! ~ : @ # % ^ * ?) — tanpa itu secret terbelah menjadi
+# potongan di bawah ambang dan tercetak utuh (issue #2719).
+_EXCERPT_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-./+=!~:@#%^*?]{12,}")
+# Userinfo URL dan nilai sesudah kata kunci kredensial, berapa pun
+# panjangnya (issue #2719): secret pendek pada baris aturan
+# non-secret (password hunter2) tak boleh tercetak hanya karena
+# di bawah ambang token panjang.
+_EXCERPT_USERINFO_RE = re.compile(
+    r"(\b[A-Za-z][A-Za-z0-9+.-]*://)[^/@\s:]+(?::[^/@\s]*)?@")
+_EXCERPT_KATA_KUNCI_RE = re.compile(
+    r"(?i)(\b(?:password|passwd|passphrase|pwd|secret|token|"
+    r"api[_-]?key|access[_-]?token|private[_-]?key|credential|"
+    r"authorization|bearer|auth|key|pin)\b\s*(?:[:=]\s*|\s+))"
+    r"(?:\"[^\"]*\"|'[^']*'|[^\s,;)\]}]+)")
 _EXCERPT_KUTIP_RE = re.compile(r"([\x22'`])(?:[^\x22'`\\]|\\.)*\1")
 _EXCERPT_PREFIX_RE = re.compile(
     r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat|sk|rk|AKIA|ASIA|AIza|xox[baprse]"
@@ -2422,6 +2443,12 @@ def _excerpt_aman(text: str, rule_id: str) -> str:
     # baris yang menembak aturan non-secret bisa sekaligus memuat
     # JWT/token modern yang tak dikenal daftar awalan lama, dan
     # excerpt-nya tak boleh mencetaknya utuh ke log CI.
+    kutipan = re.sub(
+        r"(?i)(\bauthorization\b\s*[:=]\s*"
+        r"(?:bearer|basic|digest|token)\s+)\S+",
+        r"\1<redacted>", kutipan)
+    kutipan = _EXCERPT_USERINFO_RE.sub(r"\1<redacted>@", kutipan)
+    kutipan = _EXCERPT_KATA_KUNCI_RE.sub(r"\1<redacted>", kutipan)
     kutipan = _EXCERPT_PREFIX_RE.sub("<redacted>", kutipan)
     kutipan = _EXCERPT_TOKEN_RE.sub("<redacted>", kutipan)
     if len(kutipan) > 180:
@@ -3101,13 +3128,75 @@ def _argumen_pb_adalah_shell(
         return False
     nilai, _akhir = _nilai_ekspresi_string(teks_utuh, pos, peta_shell, awal)
     if nilai is not None:
-        if nilai.rsplit("/", 1)[-1] == "busybox" and (
-                nilai == "busybox" or nilai.startswith("/")):
-            berikut = re.match(
-                r'\s*,\s*"([^"]*)"', teks_utuh[_akhir:])
-            return bool(berikut) and berikut.group(1) in _NAMA_SHELL
-        return _adalah_shell(nilai)
+        return _peluncur_pb_shell(
+            nilai, teks_utuh, _akhir, peta_shell, awal, 0)
     return _argumen_pb_tak_dikenal(teks_utuh, pos)
+
+
+def _peluncur_pb_shell(nilai, teks_utuh, akhir, peta_shell, awal,
+                       kedalaman):
+    """True bila perintah [nilai] (argumen sesudahnya mulai di
+    [akhir]) adalah peluncur shell, termasuk tetangga busybox
+    (issue #2718): toybox, su, dan pembungkus env/nice/nohup/
+    stdbuf/xargs/timeout yang meneruskan perintah berikutnya.
+    Argumen applet busybox/toybox dinilai sebagai ekspresi string
+    penuh — variabel tak-dikenal dan gabungan literal ("s"+"h")
+    tak lagi lolos hanya karena bukan literal langsung."""
+    if _adalah_shell(nilai):
+        return True
+    dasar = nilai.rsplit("/", 1)[-1]
+    if dasar != nilai and not nilai.startswith("/"):
+        return False
+    if dasar == "su":
+        return True
+    if kedalaman > 4 or dasar not in (
+            "busybox", "toybox", "env", "nice", "nohup", "stdbuf",
+            "xargs", "timeout"):
+        return False
+
+    def arg_berikut(pos):
+        cocok = re.match(r"\s*,\s*", teks_utuh[pos:])
+        if not cocok:
+            return None, pos, False
+        mulai = pos + cocok.end()
+        if mulai >= len(teks_utuh) or teks_utuh[mulai] == ")":
+            return None, pos, False
+        nilai_arg, akhir_arg = _nilai_ekspresi_string(
+            teks_utuh, mulai, peta_shell, awal)
+        return nilai_arg, akhir_arg, _argumen_pb_tak_dikenal(
+            teks_utuh, mulai)
+
+    pos = akhir
+    while True:
+        nilai_arg, akhir_arg, tak_dikenal = arg_berikut(pos)
+        if akhir_arg == pos:
+            return False
+        if dasar in ("busybox", "toybox"):
+            if nilai_arg is not None:
+                return _adalah_shell(nilai_arg) or \
+                    nilai_arg.rsplit("/", 1)[-1] == "su"
+            return tak_dikenal
+        # Pembungkus: lewati opsi, penugasan env, dan durasi
+        # timeout; argumen perintah pertama yang dinilai.
+        if nilai_arg is not None and (
+                nilai_arg.startswith("-")
+                or re.fullmatch(r"[A-Za-z_]\w*=.*", nilai_arg, re.S)
+                or re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?",
+                                nilai_arg)):
+            # Opsi berargumen terpisah (env -u NAME, timeout -k 5):
+            # argumennya ikut dilewati bila bukan perintah.
+            if nilai_arg in ("-u", "-k", "-s", "-n", "-o", "-e",
+                             "-i", "-I", "-L", "-P", "-d", "-a"):
+                _n, akhir2, _t = arg_berikut(akhir_arg)
+                if akhir2 != akhir_arg:
+                    akhir_arg = akhir2
+            pos = akhir_arg
+            continue
+        if nilai_arg is None:
+            return tak_dikenal
+        return _peluncur_pb_shell(
+            nilai_arg, teks_utuh, akhir_arg, peta_shell, awal,
+            kedalaman + 1)
 
 
 def _peta_shell_variabel(
@@ -6065,7 +6154,55 @@ def _temuan_shell_tetangga_python(
         elif isinstance(node, ast.ImportFrom) and node.module in (
                 "os", "subprocess"):
             for a in node.names:
-                alias_nama[a.asname or a.name] = (node.module, a.name)
+                if a.name == "*":
+                    # Impor bintang (issue #2718): nama berbahaya
+                    # modul itu masuk ruang nama telanjang.
+                    for nama_bintang in (
+                            "system", "popen", "getoutput",
+                            "getstatusoutput", "posix_spawn",
+                            "posix_spawnp", "execl", "execle",
+                            "execlp", "execlpe", "execv", "execve",
+                            "execvp", "execvpe", "spawnl", "spawnle",
+                            "spawnlp", "spawnlpe", "spawnv", "spawnve",
+                            "spawnvp", "spawnvpe"):
+                        alias_nama.setdefault(
+                            nama_bintang, (node.module, nama_bintang))
+                else:
+                    alias_nama[a.asname or a.name] = (
+                        node.module, a.name)
+    # Alias penugasan (issue #2718): go = subprocess.getoutput
+    # lalu go(cmd) sama berbahayanya dengan panggilan langsungnya.
+    for node in sorted(
+            (n for n in ast.walk(pohon)
+             if isinstance(n, ast.Assign)),
+            key=lambda n: (n.lineno, n.col_offset)):
+        nilai_tugas = node.value
+        pasangan = None
+        if isinstance(nilai_tugas, ast.Attribute) and isinstance(
+                nilai_tugas.value, ast.Name):
+            modul_tugas = alias_modul.get(
+                nilai_tugas.value.id, nilai_tugas.value.id)
+            if modul_tugas in ("os", "subprocess"):
+                pasangan = (modul_tugas, nilai_tugas.attr)
+        elif isinstance(nilai_tugas, ast.Name) and \
+                nilai_tugas.id in alias_nama:
+            pasangan = alias_nama[nilai_tugas.id]
+        if pasangan:
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    alias_nama[target.id] = pasangan
+
+    program_literal: dict[str, str] = {}
+    for node in ast.walk(pohon):
+        if isinstance(node, ast.Assign) and isinstance(
+                node.value, ast.Constant) and isinstance(
+                node.value.value, (str, bytes)):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    program_literal[target.id] = (
+                        node.value.value.decode("utf-8", "replace")
+                        if isinstance(node.value.value, bytes)
+                        else node.value.value)
 
     for node in ast.walk(pohon):
         if not isinstance(node, ast.Call):
@@ -6101,23 +6238,82 @@ def _temuan_shell_tetangga_python(
         ):
             tambah(node)
             continue
-        if modul == "os" and nama in ("posix_spawn", "posix_spawnp"):
-            # Hanya bila programnya shell (issue #2654):
-            # posix_spawn("/bin/ls", ...) eksekusi biasa.
-            program = (node.args[0].value if node.args and isinstance(
-                node.args[0], ast.Constant) else None)
-            if isinstance(program, str) and (
-                    program.rsplit("/", 1)[-1] in _NAMA_SHELL
-                    and ("/" not in program
-                         or program.startswith("/"))):
+        if modul == "os" and isinstance(nama, str) and (
+                nama in ("posix_spawn", "posix_spawnp")
+                or nama.startswith("exec")):
+            # Program shell pada exec*/posix_spawn* (issue #2718):
+            # nilai program dihitung dari literal str/bytes,
+            # gabungan literal, dan variabel berpenugasan literal;
+            # program tak-dikenal (variabel bebas) gagal-tertutup,
+            # sedangkan program terbukti bukan shell
+            # (posix_spawn("/bin/ls", ...)) tetap bersih (#2654).
+            def nilai_program(expr):
+                if isinstance(expr, ast.Constant) and isinstance(
+                        expr.value, (str, bytes)):
+                    return expr.value.decode(
+                        "utf-8", "replace") if isinstance(
+                        expr.value, bytes) else expr.value
+                if isinstance(expr, ast.BinOp) and isinstance(
+                        expr.op, ast.Add):
+                    kiri = nilai_program(expr.left)
+                    kanan = nilai_program(expr.right)
+                    if kiri is not None and kanan is not None:
+                        return kiri + kanan
+                if isinstance(expr, ast.Name):
+                    return program_literal.get(expr.id)
+                if isinstance(expr, ast.JoinedStr):
+                    bagian = []
+                    for nilai_bagian in expr.values:
+                        if isinstance(nilai_bagian, ast.Constant):
+                            bagian.append(str(nilai_bagian.value))
+                        elif isinstance(nilai_bagian,
+                                        ast.FormattedValue):
+                            dalam = nilai_program(nilai_bagian.value)
+                            if dalam is None:
+                                return None
+                            bagian.append(dalam)
+                        else:
+                            return None
+                    return "".join(bagian)
+                return None
+
+            program = nilai_program(node.args[0]) if node.args else None
+            if program is None:
                 tambah(node)
-            elif isinstance(program, str) and program.rsplit(
-                    "/", 1)[-1] == "busybox" and len(node.args) > 1 \
-                    and isinstance(node.args[1], (ast.List, ast.Tuple)) \
-                    and len(node.args[1].elts) > 1 and isinstance(
-                        node.args[1].elts[1], ast.Constant) and \
-                    node.args[1].elts[1].value in _NAMA_SHELL:
+            elif _adalah_shell(program) or program.rsplit(
+                    "/", 1)[-1] in ("su",):
                 tambah(node)
+            elif program.rsplit("/", 1)[-1] in (
+                    "busybox", "toybox", "env", "nice", "nohup",
+                    "stdbuf", "xargs", "timeout") and (
+                    program == program.rsplit("/", 1)[-1]
+                    or program.startswith("/")):
+                # Applet/perintah berikutnya dari argv.
+                argv = []
+                if len(node.args) > 1 and isinstance(
+                        node.args[1], (ast.List, ast.Tuple)):
+                    argv = [nilai_program(e)
+                            for e in node.args[1].elts]
+                elif len(node.args) > 1:
+                    argv = [nilai_program(a) for a in node.args[1:]]
+                perintah = None
+                for kandidat in argv[1:]:
+                    if kandidat is not None and (
+                            kandidat.startswith("-")
+                            or re.fullmatch(
+                                r"[A-Za-z_]\w*=.*", kandidat, re.S)
+                            or re.fullmatch(
+                                r"[0-9]+(?:\.[0-9]+)?[smhd]?",
+                                kandidat)):
+                        continue
+                    perintah = kandidat
+                    break
+                if perintah is None and len(argv) > 1:
+                    tambah(node)
+                elif perintah is not None and (
+                        _adalah_shell(perintah)
+                        or perintah.rsplit("/", 1)[-1] == "su"):
+                    tambah(node)
             continue
         if modul != "subprocess":
             continue
@@ -12114,11 +12310,38 @@ def run_self_test() -> int:
             'os.posix_spawn("/bin/sh", ["sh", "-c", cmd], os.environ)',
             'os.posix_spawn("/bin/ls", ["ls"], os.environ)',
         ],
+        Path("sample_shell_2718.kt"): [
+            # Peluncur tetangga ProcessBuilder (issue #2718).
+            'val a = ProcessBuilder("toybox", "sh", "-c", cmd)',
+            'val b = ProcessBuilder("su", "-c", cmd)',
+            'val c = ProcessBuilder("env", "sh", "-c", cmd)',
+            'val d = ProcessBuilder("busybox", shellVar, "-c", cmd)',
+            'val e = ProcessBuilder("busybox", "s" + "h", "-c", cmd)',
+            'val f = ProcessBuilder("busybox", "ls")',
+            'val g = ProcessBuilder("env", "ls", "-la")',
+        ],
+        Path("sample_shell_2718.py"): [
+            "import os, subprocess",
+            "os.execv('/bin/sh', ['sh', '-c', cmd])",
+            "from os import *",
+            "system(cmd)",
+            "go = subprocess.getoutput",
+            "go(cmd)",
+            "os.posix_spawn(prog, [prog], os.environ)",
+            "os.posix_spawn(b'/bin/sh', [b'sh'], os.environ)",
+            "os.posix_spawn('/bin/' + 'sh', ['sh'], os.environ)",
+            "os.posix_spawn('/bin/ls', ['ls'], os.environ)",
+            "os.execv('/bin/ls', ['ls'])",
+        ],
         Path("sample_header_2658.kt"): [
             'val a = conn.getHeaderField("Accept-Ranges") == "bytes"',
             'val b = conn.getHeaderField("Accept-Ranges") != "bytes"',
             'val c = "bytes" != conn.getHeaderField("Accept-Ranges")',
             'val d = conn.getHeaderField("Accept-Ranges")?.equals("bytes", true)',
+            'val e = conn.getHeaderField("Accept-Ranges") === "bytes"',
+            'val f = "bytes".equals(conn.getHeaderField("Accept-Ranges"))',
+            'val g = conn.getHeaderField(name()) == "bytes"',
+            'val h = "bytes".equals(conn.getHeaderField("Accept-Ranges"), true)',
         ],
         Path("sample_read_2659.kt"): [
             "val a = file.readText()",
@@ -12126,6 +12349,10 @@ def run_self_test() -> int:
             "val c = Files.readString(path, charset)",
             "val d = Files.readAllLines(path)",
             "val e = conn.inputStream.readNBytes(4096)",
+            "val f = readAllBytes(path)",
+            "val g = Files.lines(path)",
+            "val h = file.readText(" + "x" * 210 + ")",
+            "val i = input.transferTo(out)",
         ],
         Path("sample_supp_2274.js"): [
             # Penanda di string tak menekan; di komentar menekan
@@ -16822,18 +17049,29 @@ def run_self_test() -> int:
         if item["rule_id"] == "shell_true"
         and item["path"] == "sample_shell_2654.py"
     } == {2, 4, 6}
+    shell_2718_hit = {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "shell_true"
+        and item["path"] == "sample_shell_2718.kt"
+    } == {1, 2, 3, 4, 5} and {
+        int(item["line"])
+        for item in findings
+        if item["rule_id"] == "shell_true"
+        and item["path"] == "sample_shell_2718.py"
+    } == {2, 4, 6, 7, 8, 9}
     header_2658_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "header_comparison_case_sensitive"
         and item["path"] == "sample_header_2658.kt"
-    } == {1, 2, 3}
+    } == {1, 2, 3, 5, 7}
     read_2659_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "unbounded_read_text"
         and item["path"] == "sample_read_2659.kt"
-    } == {1, 2, 3, 4}
+    } == {1, 2, 3, 4, 6, 7, 8, 9}
     supp_2274_hit = {
         int(item["line"])
         for item in findings
@@ -16870,15 +17108,29 @@ def run_self_test() -> int:
     excerpt_2653_hit = bool(_temuan_2653) and all(
         _tok_2653 not in str(item.get("excerpt", ""))
         for item in _temuan_2653)
+    # Excerpt secret pendek/terbelah pemecah (issue #2719).
+    _baris_2719 = [
+        "// password hunter2",
+        "val u = \"https://user:password123@example.com/x\"",
+        "// key abcd1234!efgh5678",
+        "// token abcdefghij~klmnopqrst",
+        "Authorization: Bearer abc123",
+    ]
+    excerpt_2719_hit = all(
+        rahasia not in _excerpt_aman(baris, "maintenance_marker")
+        for baris, rahasia in zip(
+            _baris_2719,
+            ("hunter2", "password123", "abcd1234", "abcdefghij",
+             "abc123")))
     sql_2277_hit = {
         int(item["line"])
         for item in findings
         if item["rule_id"] == "sql_injection_sink"
         and item["path"] == "sample_sql_2277.kt"
     } == {1}
-    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not blank_2316_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not secret_2259_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit or not xss_2270_hit or not xss_2271_hit or not trust_2272_hit or not shell_2273_hit or not shell_2654_hit or not header_2658_hit or not read_2659_hit or not supp_2274_hit or not skipped_2275_hit or not excerpt_2276_hit or not excerpt_2653_hit or not sql_2277_hit or not split_2317_hit or not xml_2318_hit or not fp_2319_hit or not nested_2320_hit or not alias_2321_hit:
+    if missing or suppressed or str_leak or prose_suppressed or not leak_next_line or not multi_leak or not multi_sql or fp_hit or not nested_log or not nested_sql or not nested_path or not nested2_log or not nested2_path or strparen_fp or not strparen_leak or not strparen_semi or not comment_leak or not nested3_log or not nested5_log or not tplcomment_leak or not multi_js or not multi_xss or not unscanned_hit or not big_unscanned_hit or not big_not_scanned or not extra_rules_hit or not secret_new_hit or not secret_fp_clean or not secret_1985_hit or not env_hit or not noext_hit or not catch_komentar or not catch_multibaris or catch_berisi_fp or not kotlin_js_prop or not wrapped_js or not xss_server_hit or not xss_server2_hit or not xss_entity_hit or not xss_template_hit or not xss_server3_hit or not xss_1979_hit or not xss_1979_dyn_hit or not xss_2092_hit or not xss_2093_hit or not xss_2119_hit or not xss_2148_hit or not xss_2149_hit or not xss_2184_hit or not xss_2185_hit or not xss_2216_hit or not xss_2221_hit or not dyn_2150_hit or not dyn_2186_hit or not dyn_2217_hit or not dyn_2222_hit or not dyn_2244_hit or not dyn_2244_html_hit or not xss_safe_clean or len(supp_js_next) != 1 or supp_extra_count != 0 or supp_extra_env != 0 or supp_extra_hook != 0 or supp_extra_py != 0 or supp_leak_wrong or not shell_os_hit or not shell_falsy_clean or not shell_pb_hit or not shell_fp_clean or not shell_alias_hit or not shell_alias_fp_clean or not unbounded_new_hit or not unbounded_fp_clean or not blank_long_hit or not blank_long_safe or not blank_nested_hit or not blank_nested_safe or not blank_url_hit or not blank_url_safe or not blank_arg_hit or not blank_2316_hit or not trust_all_hit or not trust_java_hit or not trust_java_safe or not trust_safe_clean or not router_hit or not router_safe_clean or not senslog_hit or not senslog_1983_hit or not senslog_1997_hit or not senslog_2024_hit or not senslog_2045_hit or not senslog_2095_hit or not backtick_2191_sens_hit or not backtick_2191_shell_hit or not webview_file_hit or not extpath_hit or not maint_hit or not sql_query_hit or not sql_2215_kt_hit or not sql_2223_kt_hit or not sql_2215_py_hit or not shell_pb_wrap_hit or not shell_pb_var_hit or not shell_pb_var_java_hit or not shell_pb_2122_hit or not shell_pb_2151_hit or not shell_pb_2154_hit or not shell_pb_2164_hit or not shell_pb_2189_hit or not shell_pb_2190_hit or not shell_2214_hit or not split_wrap_hit or not split_wrap_kt_hit or not split_2123_hit or not split_2123_kt_hit or not split_2146_hit or not split_2146_kt_hit or not split_2147_hit or not split_2147_kt_hit or not secret_2181_hit or not secret_2211_hit or not secret_2257_hit or not secret_2259_hit or not split_2212_hit or not split_2212_kt_hit or not split_2213_hit or not split_2213_kt_hit or not split_2182_hit or not split_2182_kt_hit or not split_2183_hit or not split_2183_kt_hit or not split_2219_hit or not split_2219_kt_hit or not split_2220_hit or not split_2220_kt_hit or not xss_2270_hit or not xss_2271_hit or not trust_2272_hit or not shell_2273_hit or not shell_2654_hit or not shell_2718_hit or not header_2658_hit or not read_2659_hit or not supp_2274_hit or not skipped_2275_hit or not excerpt_2276_hit or not excerpt_2653_hit or not excerpt_2719_hit or not sql_2277_hit or not split_2317_hit or not xml_2318_hit or not fp_2319_hit or not nested_2320_hit or not alias_2321_hit:
         print(json.dumps(findings, indent=2))
-        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, blank_2316_hit={blank_2316_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, secret_2259_hit={secret_2259_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}, xss_2270_hit={xss_2270_hit}, xss_2271_hit={xss_2271_hit}, trust_2272_hit={trust_2272_hit}, shell_2273_hit={shell_2273_hit}, shell_2654_hit={shell_2654_hit}, header_2658_hit={header_2658_hit}, read_2659_hit={read_2659_hit}, supp_2274_hit={supp_2274_hit}, skipped_2275_hit={skipped_2275_hit}, excerpt_2276_hit={excerpt_2276_hit}, excerpt_2653_hit={excerpt_2653_hit}, sql_2277_hit={sql_2277_hit}, split_2317_hit={split_2317_hit}, xml_2318_hit={xml_2318_hit}, fp_2319_hit={fp_2319_hit}, nested_2320_hit={nested_2320_hit}, alias_2321_hit={alias_2321_hit}")
+        print(f"SELF TEST GAGAL: missing={sorted(missing)}, suppressed={suppressed}, str_leak={len(str_leak)}, prose_suppressed={prose_suppressed}, leak_next_line={leak_next_line}, multi_leak={multi_leak}, multi_sql={multi_sql}, fp_hit={fp_hit}, nested_log={nested_log}, nested_sql={nested_sql}, nested_path={nested_path}, nested2_log={nested2_log}, nested2_path={nested2_path}, strparen_fp={strparen_fp}, strparen_leak={strparen_leak}, strparen_semi={strparen_semi}, comment_leak={comment_leak}, nested3_log={nested3_log}, nested5_log={nested5_log}, tplcomment_leak={tplcomment_leak}, multi_js={multi_js}, multi_xss={multi_xss}, unscanned_hit={unscanned_hit}, big_unscanned_hit={big_unscanned_hit}, big_not_scanned={big_not_scanned}, extra_rules_hit={extra_rules_hit}, secret_new_hit={secret_new_hit}, secret_fp_clean={secret_fp_clean}, secret_1985_hit={secret_1985_hit}, env_hit={env_hit}, noext_hit={noext_hit}, catch_komentar={catch_komentar}, catch_multibaris={catch_multibaris}, catch_berisi_fp={catch_berisi_fp}, kotlin_js_prop={kotlin_js_prop}, wrapped_js={wrapped_js}, xss_server_hit={xss_server_hit}, xss_server2_hit={xss_server2_hit}, xss_entity_hit={xss_entity_hit}, xss_template_hit={xss_template_hit}, xss_server3_hit={xss_server3_hit}, xss_1979_hit={xss_1979_hit}, xss_1979_dyn_hit={xss_1979_dyn_hit}, xss_2092_hit={xss_2092_hit}, xss_2093_hit={xss_2093_hit}, xss_2119_hit={xss_2119_hit}, xss_2148_hit={xss_2148_hit}, xss_2149_hit={xss_2149_hit}, xss_2184_hit={xss_2184_hit}, xss_2185_hit={xss_2185_hit}, xss_2216_hit={xss_2216_hit}, xss_2221_hit={xss_2221_hit}, dyn_2150_hit={dyn_2150_hit}, dyn_2186_hit={dyn_2186_hit}, dyn_2217_hit={dyn_2217_hit}, dyn_2222_hit={dyn_2222_hit}, dyn_2244_hit={dyn_2244_hit}, dyn_2244_html_hit={dyn_2244_html_hit}, xss_safe_clean={xss_safe_clean}, supp_js_next={len(supp_js_next)}, supp_extra={supp_extra_count}/{supp_extra_env}/{supp_extra_hook}/{supp_extra_py}, supp_leak_wrong={len(supp_leak_wrong)}, supp_total={len(SUPPRESSED)}, shell_os_hit={shell_os_hit}, shell_falsy_clean={shell_falsy_clean}, shell_pb_hit={shell_pb_hit}, shell_fp_clean={shell_fp_clean}, shell_alias_hit={shell_alias_hit}, shell_alias_fp_clean={shell_alias_fp_clean}, unbounded_new_hit={unbounded_new_hit}, unbounded_fp_clean={unbounded_fp_clean}, blank_long_hit={blank_long_hit}, blank_long_safe={blank_long_safe}, blank_nested_hit={blank_nested_hit}, blank_nested_safe={blank_nested_safe}, blank_url_hit={blank_url_hit}, blank_url_safe={blank_url_safe}, blank_arg_hit={blank_arg_hit}, blank_2316_hit={blank_2316_hit}, trust_all_hit={trust_all_hit}, trust_java_hit={trust_java_hit}, trust_java_safe={trust_java_safe}, trust_safe_clean={trust_safe_clean}, router_hit={router_hit}, router_safe_clean={router_safe_clean}, senslog_hit={senslog_hit}, senslog_1983_hit={senslog_1983_hit}, senslog_1997_hit={senslog_1997_hit}, senslog_2024_hit={senslog_2024_hit}, senslog_2045_hit={senslog_2045_hit}, senslog_2095_hit={senslog_2095_hit}, backtick_2191_sens_hit={backtick_2191_sens_hit}, backtick_2191_shell_hit={backtick_2191_shell_hit}, webview_file_hit={webview_file_hit}, extpath_hit={extpath_hit}, maint_hit={maint_hit}, sql_query_hit={sql_query_hit}, sql_2215_kt_hit={sql_2215_kt_hit}, sql_2223_kt_hit={sql_2223_kt_hit}, sql_2215_py_hit={sql_2215_py_hit}, shell_pb_wrap_hit={shell_pb_wrap_hit}, shell_pb_var_hit={shell_pb_var_hit}, shell_pb_var_java_hit={shell_pb_var_java_hit}, shell_pb_2122_hit={shell_pb_2122_hit}, shell_pb_2151_hit={shell_pb_2151_hit}, shell_pb_2154_hit={shell_pb_2154_hit}, shell_pb_2164_hit={shell_pb_2164_hit}, shell_pb_2189_hit={shell_pb_2189_hit}, shell_pb_2190_hit={shell_pb_2190_hit}, shell_2214_hit={shell_2214_hit}, split_wrap_hit={split_wrap_hit}, split_wrap_kt_hit={split_wrap_kt_hit}, split_2123_hit={split_2123_hit}, split_2123_kt_hit={split_2123_kt_hit}, split_2146_hit={split_2146_hit}, split_2146_kt_hit={split_2146_kt_hit}, split_2147_hit={split_2147_hit}, split_2147_kt_hit={split_2147_kt_hit}, secret_2181_hit={secret_2181_hit}, secret_2211_hit={secret_2211_hit}, secret_2257_hit={secret_2257_hit}, secret_2259_hit={secret_2259_hit}, split_2212_hit={split_2212_hit}, split_2212_kt_hit={split_2212_kt_hit}, split_2213_hit={split_2213_hit}, split_2213_kt_hit={split_2213_kt_hit}, split_2182_hit={split_2182_hit}, split_2182_kt_hit={split_2182_kt_hit}, split_2183_hit={split_2183_hit}, split_2183_kt_hit={split_2183_kt_hit}, split_2219_hit={split_2219_hit}, split_2219_kt_hit={split_2219_kt_hit}, split_2220_hit={split_2220_hit}, split_2220_kt_hit={split_2220_kt_hit}, xss_2270_hit={xss_2270_hit}, xss_2271_hit={xss_2271_hit}, trust_2272_hit={trust_2272_hit}, shell_2273_hit={shell_2273_hit}, shell_2654_hit={shell_2654_hit}, shell_2718_hit={shell_2718_hit}, header_2658_hit={header_2658_hit}, read_2659_hit={read_2659_hit}, supp_2274_hit={supp_2274_hit}, skipped_2275_hit={skipped_2275_hit}, excerpt_2276_hit={excerpt_2276_hit}, excerpt_2653_hit={excerpt_2653_hit}, excerpt_2719_hit={excerpt_2719_hit}, sql_2277_hit={sql_2277_hit}, split_2317_hit={split_2317_hit}, xml_2318_hit={xml_2318_hit}, fp_2319_hit={fp_2319_hit}, nested_2320_hit={nested_2320_hit}, alias_2321_hit={alias_2321_hit}")
         return 1
     # Kontrak --json (issue #2098): stdout mode --json wajib JSON
     # murni yang lolos json.loads — baris status apa pun (mis. AUDIT

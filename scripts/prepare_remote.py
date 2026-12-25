@@ -369,7 +369,8 @@ def minify_html(html: str) -> str:
 
     def shield_script(match):
         block = match.group(0)
-        inner = re.match(r"(<script[^>]*>)(.*)</script>", block, re.S)
+        inner = re.match(r"(<script[^>]*>)(.*)(</script>)", block,
+                         re.S | re.I)
         if inner:
             # Hanya script JS yang di-minify (issue #2322): blok
             # type=application/json dkk isinya data, baris
@@ -380,7 +381,8 @@ def minify_html(html: str) -> str:
                 "text/javascript", "application/javascript",
                 "module", "text/ecmascript", "application/ecmascript")
             if tipe_js:
-                block = inner.group(1) + minify_js(inner.group(2)) + "</script>"
+                block = (inner.group(1) + minify_js(inner.group(2))
+                         + inner.group(3))
         scripts.append(block)
         return "\x01%d\x01" % (len(scripts) - 1)
 
@@ -392,7 +394,8 @@ def minify_html(html: str) -> str:
     # kedua. (Komentar yang MEMUAT teks <script>...</script> tetap
     # hilang utuh bersama komentarnya — teks itu bukan script nyata,
     # dan placeholder perisainya ikut terbuang bersama komentar.)
-    html = re.sub(r"<script[^>]*>.*?</script>", shield_script, html, flags=re.S)
+    html = re.sub(r"<script[^>]*>.*?</script>", shield_script, html,
+                  flags=re.S | re.I)
     # Blok <pre>/<textarea> ikut diperisai (issue #1784): isi keduanya
     # whitespace-signifikan (teks pra-format / nilai awal textarea),
     # jadi pemadatan antar-tag dan strip di bawah tak boleh
@@ -404,16 +407,19 @@ def minify_html(html: str) -> str:
         scripts.append(match.group(0))
         return "\x01%d\x01" % (len(scripts) - 1)
 
-    html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1>", shield_verbatim, html, flags=re.S)
+    html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1>", shield_verbatim,
+                  html, flags=re.S | re.I)
     # Blok <style> diperisai sebelum komentar dibuang (issue
     # #2322): string CSS yang memuat <!--...--> dulu ikut terbuang
     # sebagai komentar HTML. Isinya di-minify_css dulu di dalam
     # perisai.
     def shield_style(match):
-        scripts.append(match.group(1) + minify_css(match.group(2)) + "</style>")
+        scripts.append(match.group(1) + minify_css(match.group(2))
+                       + match.group(3))
         return "\x01%d\x01" % (len(scripts) - 1)
 
-    html = re.sub(r"(<style[^>]*>)(.*?)</style>", shield_style, html, flags=re.S)
+    html = re.sub(r"(<style[^>]*>)(.*?)(</style>)", shield_style,
+                  html, flags=re.S | re.I)
     # Komentar HTML dibuang (sumber readable tetap di remote.src.html).
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
     html = _padatkan_spasi_antar_tag(html)
@@ -1027,6 +1033,19 @@ KASUS_SELF_TEST_MINIFY = (
     ("script JSON tak di-minify JS",
      "<script type='application/json'>{\"a\":1}\n//bukan\n</script>",
      "<script type='application/json'>{\"a\":1}\n//bukan\n</script>"),
+    # Tag huruf besar/campuran diperisai sama (issue #2720).
+    ("SCRIPT huruf besar utuh",
+     '<SCRIPT>var s = "<!--x-->";\nfoo();</SCRIPT>',
+     '<SCRIPT>var s = "<!--x-->";\nfoo();</SCRIPT>'),
+    ("STYLE huruf besar utuh",
+     "<STYLE>.a{content:'<!--x-->'}</STYLE>",
+     "<STYLE>.a{content:'<!--x-->'}</STYLE>"),
+    ("PRE huruf besar utuh",
+     "<PRE>a\n  <!--x-->  b</PRE>",
+     "<PRE>a\n  <!--x-->  b</PRE>"),
+    ("TextArea campuran utuh",
+     "<TextArea>a\n  <!--x--></TextArea>",
+     "<TextArea>a\n  <!--x--></TextArea>"),
     ("spasi antar blok dipadatkan satu",
      "<div>\n  <p>x</p>\n</div>",
      "<div> <p>x</p> </div>"),
@@ -1073,6 +1092,9 @@ KASUS_SELF_TEST_CONTENT = (
      '<div data-x="hapus"></div>', True),
     ("content escape CSS", r'.a{content:"\68 apus"}', "", True),
     ("content bersih", '.a{content:"ok"}', "", False),
+    ("content string terpecah", '.a{content:"hap" "us"}', "", True),
+    ("content string+attr terpecah", ".a{content:\"hap\" attr(data-x)}",
+     '<div data-x="us"></div>', True),
 )
 
 
@@ -1135,11 +1157,24 @@ def _self_test() -> int:
          [("application/json", '{"a":1}')]),
         ("<script type='text/javascript'>var b=2;</script>",
          [("text/javascript", "var b=2;")]),
+        ('<script type="text/ecmascript">var c=3;</script>',
+         [("text/ecmascript", "var c=3;")]),
     )
     for html_blok, harap_blok in kasus_blok:
         if script_blocks(html_blok) != harap_blok:
             print("GAGAL: script_blocks %r -> %r (harap %r)"
                   % (html_blok, script_blocks(html_blok), harap_blok))
+            gagal += 1
+    import shutil as _shutil
+    if _shutil.which("node"):
+        if not node_check(
+                '<script type="text/ecmascript">var a =;</script>'):
+            print("GAGAL: node_check ecmascript rusak lolos")
+            gagal += 1
+        if node_check(
+                '<script type="application/ecmascript">'
+                "var a = 1;</script>"):
+            print("GAGAL: node_check ecmascript sah ditolak")
             gagal += 1
     total = (len(KASUS_SELF_TEST_I18N) + len(KASUS_SELF_TEST_MASKIR)
              + len(KASUS_SELF_TEST_UPLOAD) + len(KASUS_SELF_TEST_CSS)
@@ -1181,14 +1216,36 @@ def _hits_content_css(block: str, html: str) -> list:
     for decl in re.finditer(r"content\s*:\s*([^;{}]+)", block,
                             flags=re.IGNORECASE):
         nilai = decl.group(1)
-        for string in re.finditer(
-                r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'", nilai):
-            hits += banned_hits(_dekode_escape_css(string.group(0)[1:-1]))
-        for attr in re.finditer(r"attr\(\s*([\w-]+)", nilai, re.I):
-            nama = re.escape(attr.group(1))
-            for cocok in re.finditer(
-                    nama + r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", html):
-                hits += banned_hits(cocok.group(1) or cocok.group(2) or "")
+        # String content yang berurutan ter-render menyatu
+        # (issue #2725): "hap" "us" tampil sebagai satu kata,
+        # jadi yang dinilai gabungannya, bukan tiap string
+        # sendiri-sendiri. attr() di tengah ikut menyatu dengan
+        # tiap nilai atributnya sebagai varian render.
+        segmen = []
+        for token in re.finditer(
+                r"\"(?:[^\"\\]|\\.)*\"|'([^'\\]|\\.)*'"
+                r"|attr\(\s*([\w-]+)", nilai, re.I):
+            if token.group(2):
+                nama = re.escape(token.group(2))
+                opsi = [cocok.group(1) or cocok.group(2) or ""
+                        for cocok in re.finditer(
+                            nama + r"\s*=\s*(?:\"([^\"]*)\""
+                            r"|'([^']*)')", html)]
+                segmen.append(opsi or [""])
+            else:
+                segmen.append([_dekode_escape_css(
+                    token.group(0)[1:-1])])
+        varian = [""]
+        for opsi in segmen:
+            varian = [awal + pilihan for awal in varian
+                      for pilihan in opsi][:16]
+        for teks_render in varian:
+            hits += banned_hits(teks_render)
+        # Tiap segmen tetap dinilai sendiri: gabungan "ok"+"hapus"
+        # kehilangan batas kata di titik sambungnya.
+        for opsi in segmen:
+            for pilihan in opsi:
+                hits += banned_hits(pilihan)
     return hits
 
 
@@ -1451,6 +1508,8 @@ def node_check(html=None) -> list:
         html = read_utf8(OUT)
     scripts = [(tipe, body) for tipe, body in script_blocks(html)
                if tipe in ("", "text/javascript", "application/javascript",
+                           "text/ecmascript", "application/ecmascript",
+                           "application/x-javascript", "text/jscript",
                            "module") and body.strip()]
     for i, (tipe, script) in enumerate(scripts):
         suffix = ".mjs" if tipe == "module" else ".js"
@@ -1488,6 +1547,19 @@ def run_upload_smoke() -> str:
         return "smoke test upload melewati batas 120 detik (node macet?)"
     except FileNotFoundError:
         return "node tidak ditemukan di PATH (dibutuhkan untuk smoke test upload)"
+    if proc.returncode != 0:
+        return (proc.stderr or proc.stdout or "").strip()
+    print((proc.stdout or "").strip())
+    # Smoke extract.js (issue #2721) di gerbang yang sama: skrip
+    # itu milik PR yang dinilai di job verify pull_request_target,
+    # jadi ia hanya jalan di cabang yang sama dengan smoke upload.
+    script_extract = ROOT / "scripts" / "extract_smoke_test.js"
+    try:
+        proc = subprocess.run(
+            ["node", str(script_extract)], capture_output=True,
+            text=True, cwd=str(ROOT), timeout=120)
+    except subprocess.TimeoutExpired:
+        return "smoke test extract melewati batas 120 detik"
     if proc.returncode != 0:
         return (proc.stderr or proc.stdout or "").strip()
     print((proc.stdout or "").strip())

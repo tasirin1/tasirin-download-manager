@@ -488,20 +488,73 @@ def _bukti_rantai(segmen: list, terakhir: bool,
             if _re_rantai.match(
                     r"(?:local|declare|typeset|export|readonly)\b", s):
                 continue
+            # Kepala perintah efektif sesudah awalan penelan/
+            # penerus (issue #2716): command/builtin/exec/env/nice/
+            # nohup/stdbuf/time dan penugasan env tak mengubah
+            # perintah yang benar-benar jalan, jadi `command echo
+            # <needle>`, `/bin/echo <needle>`, `true <needle>`, dan
+            # `: <needle>` bukan bukti needle dieksekusi.
+            token = _re_rantai.findall(
+                r"'[^']*'|\"[^\"]*\"|\S+", s)
+            i = 0
+            while i < len(token):
+                kepala = token[i].rsplit("/", 1)[-1].strip("'\"")
+                if _re_rantai.match(r"[A-Za-z_]\w*=", token[i]):
+                    i += 1
+                elif kepala in ("command", "builtin", "exec", "nohup",
+                                "time"):
+                    i += 1
+                    while i < len(token) and token[i].startswith("-"):
+                        i += 2 if token[i] in ("-a",) else 1
+                elif kepala in ("env", "nice", "stdbuf", "xargs"):
+                    i += 1
+                    while i < len(token) and (
+                            token[i].startswith("-")
+                            or _re_rantai.match(
+                                r"[A-Za-z_]\w*=", token[i])):
+                        # Opsi berargumen terpisah, per kepala:
+                        # env -i adalah bendera, stdbuf -i berargumen.
+                        berargumen = {
+                            "env": ("-u", "-C", "-S"),
+                            "nice": ("-n",),
+                            "stdbuf": ("-o", "-e", "-i"),
+                            "xargs": ("-I", "-L", "-P", "-s", "-d",
+                                      "-a", "-E", "-n"),
+                        }[kepala]
+                        i += 2 if token[i] in berargumen else 1
+                else:
+                    break
+            kepala = (token[i].rsplit("/", 1)[-1].strip("'\"")
+                      if i < len(token) else "")
+            sisa = token[i + 1:] if i < len(token) else []
+            if kepala in ("echo", "printf", "true", ":", "false",
+                          "test", "[", "[["):
+                continue
+            # Interpreter -c/-e: needle hanya teks di dalam string
+            # kode (mis. print('<needle>')), tak terbukti dieksekusi
+            # sebagai gerbang (issue #2716).
+            if _re_rantai.fullmatch(
+                    r"(?:python\d*(?:\.\d+)?|node|ruby|perl|php)",
+                    kepala) and any(
+                    _re_rantai.fullmatch(r"-[A-Za-z]*[ce][A-Za-z]*", t)
+                    for t in sisa):
+                continue
             # Penelan kegagalan di dalam string shell bersarang
             # (bash -c/eval) tak terlihat pemecah segmen luar.
-            if _re_rantai.match(
-                    r"(?:eval\s+|(?:\S*/)?(?:bash|sh|dash|zsh|ash|ksh)"
-                    r"\s+(?:-\w+\s+)*-c\s+)", s) and (
+            # Opsi gabungan/berargumen (bash -ec, bash -o pipefail
+            # -c, env bash -c) adalah invokasi yang sama (issue
+            # #2716) — kepala efektif di atas sudah menormalkannya.
+            bersarang = kepala == "eval" or (
+                kepala in ("bash", "sh", "dash", "zsh", "ash", "ksh")
+                and any(_re_rantai.fullmatch(
+                    r"-[A-Za-z]*c[A-Za-z]*", t) for t in sisa))
+            if bersarang and (
                     _re_rantai.search(
                         r"\|\|\s*(?!(?:exit|return)\s+[1-9]\d*\b"
                         r"|false\b)", s)
                     or _re_rantai.search(
-                        r";\s*(?:true|:|exit\s+0)\b", s)
+                        r";\s*(?:true|:|exit\s+0|echo|printf)\b", s)
                     or "set +e" in s):
-                continue
-            if s in ("true", ":", "false") or s.startswith(
-                    ("echo ", "echo\t", "printf ", "printf\t")):
                 continue
             bukti.append(s)
     return bukti
@@ -738,7 +791,11 @@ def _run_nyata(data: dict) -> str:
                 # ERR boleh di posisi mana pun dalam daftar sinyal:
                 # trap 'exit 0' ERR EXIT sama menelannya (issue
                 # #2652), bukan hanya ERR di ujung baris.
-                if _re_run.search(r"\bERR\b", bersih):
+                # Nama sinyal bash tak peka huruf: trap 'exit 0'
+                # err menelan kegagalan sama seperti ERR (issue
+                # #2716, dibuktikan eksekusi bash).
+                if _re_run.search(r"\b(?:SIG)?ERR\b", bersih,
+                                  _re_run.IGNORECASE):
                     if _re_run.match(
                             r"trap\s+(?:-|''|\"\")(?:\s|$)", bersih):
                         trap_mati = False
@@ -800,10 +857,24 @@ def _token_ekspresi(teks: str) -> list | None:
     return token
 
 
+class _NilaiBebas:
+    """Nilai konteks yang dipilih pihak luar (nama branch PR/push):
+    tak dikenal persisnya, hanya daftar nilai yang mustahil baginya
+    (issue #2714). Kesamaan dengan nilai mustahil terbukti False;
+    kesamaan/perbandingan lain tak terbukti (None) — sampling dua
+    nama literal dulu menilai kondisi atas nama branch ketiga
+    sebagai terbukti mati padahal penyerang menamai branch-nya
+    persis literal itu."""
+
+    def __init__(self, mustahil=()):
+        self.mustahil = {str(x).lower() for x in mustahil}
+
+
 def _kebenaran(nilai):
     """Nilai -> True/False/None (None = tak terbukti)."""
-    if nilai is None or isinstance(nilai, bool):
-        return nilai
+    if nilai is None or isinstance(nilai, bool) \
+            or isinstance(nilai, _NilaiBebas):
+        return None if isinstance(nilai, _NilaiBebas) else nilai
     if isinstance(nilai, (int, float)):
         return nilai != 0
     if isinstance(nilai, str):
@@ -817,6 +888,12 @@ def _sama_github(a, b):
     """Kesamaan longgar GitHub: tak peka huruf, bool/angka vs string."""
     if a is None or b is None:
         return None
+    for bebas, lain in ((a, b), (b, a)):
+        if isinstance(bebas, _NilaiBebas):
+            if isinstance(lain, _NilaiBebas):
+                return None
+            return False if str(lain).strip().lower() \
+                in bebas.mustahil else None
     def normal(nilai):
         if isinstance(nilai, bool):
             return "true" if nilai else "false"
@@ -897,7 +974,9 @@ def _nilai_kondisi(kondisi, konteks: dict):
                 sama = _sama_github(nilai, kanan)
                 nilai = sama if op == "==" else (
                     None if sama is None else not sama)
-            elif nilai is None or kanan is None:
+            elif nilai is None or kanan is None or isinstance(
+                    nilai, _NilaiBebas) or isinstance(
+                    kanan, _NilaiBebas):
                 nilai = None
             else:
                 try:
@@ -1003,6 +1082,35 @@ _SKENARIO_PR = {
         "pull_request", "refs/pull/1/merge"),
     "workflow_run": _konteks_skenario(
         "pull_request", "refs/pull/1/merge"),
+    # Trigger tetangga PR (issue #2715): berjalan dalam konteks
+    # repo dasar (definisi dari branch dasar, secret tersedia) dan
+    # dapat dipicu aktivitas pihak luar pada PR/issue/diskusi, jadi
+    # secret tanpa gerbang di workflow bertrigger ini sama
+    # berbahayanya — dulu tak dinilai sama sekali. Review membawa
+    # head/base PR; komentar/issue/diskusi/fork/watch tidak.
+    "pull_request_review": _konteks_skenario(
+        "pull_request_review", "refs/heads/main"),
+    "pull_request_review_comment": _konteks_skenario(
+        "pull_request_review_comment", "refs/heads/main"),
+    "issue_comment": {**_konteks_skenario(
+        "issue_comment", "refs/heads/main"),
+        "github.head_ref": "", "github.base_ref": ""},
+    "issues": {**_konteks_skenario("issues", "refs/heads/main"),
+               "github.head_ref": "", "github.base_ref": ""},
+    "discussion": {**_konteks_skenario(
+        "discussion", "refs/heads/main"),
+        "github.head_ref": "", "github.base_ref": ""},
+    "discussion_comment": {**_konteks_skenario(
+        "discussion_comment", "refs/heads/main"),
+        "github.head_ref": "", "github.base_ref": ""},
+    "fork": {**_konteks_skenario("fork", "refs/heads/main"),
+             "github.head_ref": "", "github.base_ref": ""},
+    "watch": {**_konteks_skenario("watch", "refs/heads/main"),
+              "github.head_ref": "", "github.base_ref": ""},
+    "merge_group": {**_konteks_skenario(
+        "merge_group",
+        "refs/heads/gh-readonly-queue/main/pr-1-abc"),
+        "github.head_ref": "", "github.base_ref": ""},
 }
 
 
@@ -1022,10 +1130,17 @@ def _varian_pr(konteks: dict) -> list:
     yang dikendalikan pembuat PR — PR bisa datang dari branch
     bernama main dan bisa menarget branch selain main, jadi satu
     sampel tunggal tak membuktikan kondisi mati di semua PR."""
-    return [{**konteks, "github.head_ref": head,
-             "github.base_ref": base}
-            for head in ("cabang-fitur", "main")
-            for base in ("main", "cabang-lain")]
+    # Simbolik, bukan sampling (issue #2714): head/base adalah
+    # string bebas tak-kosong pilihan pembuat PR, jadi kondisi apa
+    # pun yang bergantung padanya tak terbukti mati kecuali sisi
+    # lain rantai && sudah False.
+    if konteks.get("github.event_name") not in (
+            "pull_request", "pull_request_target",
+            "pull_request_review", "pull_request_review_comment"):
+        return [konteks]
+    return [{**konteks,
+             "github.head_ref": _NilaiBebas(("",)),
+             "github.base_ref": _NilaiBebas(("",))}]
 
 
 def _terbukti_mati_di_pr(kondisi, skenario: list) -> bool:
@@ -1068,6 +1183,15 @@ def _secret_signing(teks: str) -> str | None:
         if nama.upper() == "GITHUB_TOKEN":
             continue
         return nama
+    # Object filter secrets.* (issue #2723): bentuk itu mengakses
+    # seluruh konteks secret sekaligus, sama dinamisnya dengan
+    # toJSON(secrets) — pola nama dan pola dinamis lama sama-sama
+    # melewatkannya karena sesudah titik bukan nama.
+    if _re_sec.search(
+            r"(?<![A-Za-z0-9_.])secrets\s*(?:\.\s*\*"
+            r"|\[\s*['\"]\*['\"]\s*\])",
+            bersih, _re_sec.IGNORECASE):
+        return "(akses dinamis secrets.*)"
     if _re_sec.search(r"(?<![A-Za-z0-9_.])secrets\s*\[(?!\s*['\"])",
                       bersih, _re_sec.IGNORECASE):
         return "(akses dinamis secrets[...])"
@@ -1081,7 +1205,9 @@ def _masalah_secret_workflow(nama_berkas: str, data: dict) -> list:
     """Secret signing tak boleh masuk unit yang bisa jalan di PR.
 
     Dinilai atas SEMUA workflow bertrigger PR/PR-target/reusable/
-    workflow_run (issue #2521) — bukan hanya build.yml. Unit =
+    workflow_run dan trigger tetangga konteks-dasar yang bisa
+    dipicu pihak luar (issue #2521, diperluas #2715) — bukan hanya
+    build.yml. Unit =
     env tingkat workflow, field job di luar steps (env/outputs/
     uses+secrets reusable/with), dan tiap langkah; gerbangnya
     wajib terbukti False pada skenario PR (evaluator di atas)."""
@@ -1142,23 +1268,28 @@ def _masalah_gerbang_publish(job_publish: dict,
     skenario = [
         ("PR", _SKENARIO_PR["pull_request"], False),
         ("push cabang lain",
-         _konteks_skenario("push", "refs/heads/cabang-fitur"), False),
+         {**_konteks_skenario("push", "refs/heads/cabang-fitur"),
+          # Nama cabang push bebas asal bukan main (issue #2714):
+          # kondisi ref == refs/heads/develop tak boleh dinilai
+          # mati hanya karena sampelnya cabang-fitur.
+          "github.ref": _NilaiBebas(("refs/heads/main",)),
+          "github.ref_name": _NilaiBebas(("main",)),
+          "github.head_ref": "", "github.base_ref": ""}, False),
         ("push main",
          _konteks_skenario("push", "refs/heads/main"), True),
     ]
     # Pemicu PR-target/reusable yang ditambahkan ke build.yml ikut
     # dinilai: kondisi kini (bukan-PR + ref main) BENAR pada
     # pull_request_target karena ref-nya main (issue #2522).
-    for nama_pemicu in ("pull_request_target", "workflow_call",
-                        "workflow_run"):
+    for nama_pemicu in _SKENARIO_PR:
+        if nama_pemicu == "pull_request":
+            continue
         if pemicu and nama_pemicu in pemicu:
             skenario.append(
                 (nama_pemicu, _SKENARIO_PR[nama_pemicu], False))
     masalah = []
     for nama, konteks, mau in skenario:
-        varian = (_varian_pr(konteks) if mau is False and konteks[
-            "github.event_name"] in (
-            "pull_request", "pull_request_target") else [konteks])
+        varian = _varian_pr(konteks) if mau is False else [konteks]
         dapat = (False if all(
             _nilai_kondisi(kondisi, v) is False for v in varian)
             else _nilai_kondisi(kondisi, konteks)
@@ -1217,6 +1348,24 @@ def _uji_gerbang_workflow() -> list:
           bool(wf("pull_request_target", langkah_secret)), True)
     harap("reusable tanpa gerbang",
           bool(wf("workflow_call", langkah_secret)), True)
+    for pemicu in ("pull_request_review",
+                   "pull_request_review_comment", "issue_comment",
+                   "issues", "discussion", "discussion_comment",
+                   "fork", "watch", "merge_group"):
+        harap(f"{pemicu} tanpa gerbang",
+              bool(wf(pemicu, langkah_secret)), True)
+        harap(f"{pemicu} gerbang push", bool(wf(pemicu, {
+            **langkah_secret,
+            "if": "github.event_name == 'push'"})), False)
+        # Gerbang bukan-PR saja tak cukup: langkahnya tetap jalan
+        # pada event tetangga ini yang membawa secret.
+        harap(f"{pemicu} gerbang bukan-PR saja", bool(wf(pemicu, {
+            **langkah_secret,
+            "if": "github.event_name != 'pull_request'"})), True)
+    harap("review gerbang branch bebas", bool(wf(
+        "pull_request_review", {**langkah_secret,
+                                "if": "github.head_ref == 'fitur-x'"})),
+        True)
     for nama_secret in ("SIGNING_KEYSTORE", "RELEASE_KEY_PASSWORD",
                         "MY_PRIVATE_KEY", "PASSPHRASE", "RELEASE_B64",
                         "P12_BASE64", "JKS_FILE", "DEPLOY_CRED",
@@ -1224,6 +1373,9 @@ def _uji_gerbang_workflow() -> list:
         harap(f"nama {nama_secret}", bool(wf("pull_request", {
             "name": "s", "run": "echo ${{ secrets." + nama_secret + " }}"})), True)
     for run in ("echo ${{ toJSON(secrets) }}",
+                "echo ${{ secrets.* }}",
+                "echo ${{ secrets. * }}",
+                "echo ${{ Secrets.* }}",
                 "echo ${{ secrets[format('KEYSTORE_{0}', 'BASE64')] }}"):
         harap(f"dinamis {run}", bool(wf(
             "pull_request", {"name": "s", "run": run})), True)
@@ -1269,6 +1421,27 @@ def _uji_gerbang_workflow() -> list:
     harap("gerbang branch PR-target", bool(wf(
         "pull_request_target",
         {**langkah_secret, "if": "github.head_ref == 'main'"})), True)
+    for kondisi in ("github.head_ref == 'fitur-x'",
+                    "startsWith(github.head_ref, 'fitur-')",
+                    "contains(github.head_ref, 'xyz')",
+                    "github.base_ref == 'develop'",
+                    "github.head_ref < 'b'",
+                    "github.event_name == 'pull_request' && "
+                    "github.head_ref == 'fitur-x'",
+                    "github.head_ref != 'fitur-x'"):
+        harap(f"gerbang branch bebas {kondisi}", bool(wf(
+            "pull_request", {**langkah_secret, "if": kondisi})), True)
+    harap("gerbang branch + event push", bool(wf(
+        "pull_request", {**langkah_secret,
+                         "if": "github.event_name == 'push' && "
+                               "github.head_ref == 'fitur-x'"})), False)
+    for kondisi in ("github.event_name != 'pull_request' && "
+                    "github.ref == 'refs/heads/main' || "
+                    "github.head_ref == 'fitur-x'",
+                    "github.ref == 'refs/heads/main' || "
+                    "github.ref == 'refs/heads/develop'"):
+        harap(f"publish branch bebas {kondisi}",
+              bool(_masalah_gerbang_publish({"if": kondisi})), True)
     harap("gerbang target di PR", bool(wf("pull_request", {
         **langkah_secret,
         "if": "github.event_name != 'pull_request_target'"})), True)
@@ -1306,6 +1479,26 @@ def _uji_gerbang_workflow() -> list:
         harap(f"publish {kondisi!r}",
               not _masalah_gerbang_publish({"if": kondisi}), sah)
     harap("publish hilang", bool(_masalah_gerbang_publish({})), True)
+    # tool_syntax tetangga (issue #2726): daftar shell generik dan
+    # run composite action dinilai panjangnya.
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+    with _tempfile.TemporaryDirectory() as _tmp:
+        akar_uji = _Path(_tmp)
+        (akar_uji / "scripts").mkdir()
+        (akar_uji / "tools").mkdir()
+        (akar_uji / "scripts" / "baru.sh").write_text("true\n")
+        (akar_uji / "tools" / "lain.sh").write_text("true\n")
+        harap("daftar shell generik", _daftar_skrip_shell(akar_uji),
+              ["scripts/baru.sh", "tools/lain.sh"])
+    harap("run composite panjang", bool(_masalah_run_panjang(
+        "action.yml", _langkah_composite(
+            {"runs": {"using": "composite",
+                      "steps": [{"run": "x" * 20001}]}}))), True)
+    harap("run composite pendek", bool(_masalah_run_panjang(
+        "action.yml", _langkah_composite(
+            {"runs": {"using": "composite",
+                      "steps": [{"run": "true"}]}}))), False)
     harap("publish PR-target ditambah", bool(_masalah_gerbang_publish(
         {"if": "github.event_name != 'pull_request' && "
                "github.ref == 'refs/heads/main'"},
@@ -1401,7 +1594,30 @@ def _uji_gerbang_workflow() -> list:
             ("assignment needle",
              'x="python3 scripts/check_verification_keys.py"', False),
             ("assignment lalu perintah",
-             'x="1" ' + perintah, True)):
+             'x="1" ' + perintah, True),
+            # Tetangga bukti palsu (issue #2716).
+            ("bash -ec penelan", "bash -ec '" + perintah + " || true'",
+             False),
+            ("bash -o pipefail -c penelan",
+             "bash -o pipefail -c '" + perintah + " || true'", False),
+            ("env bash -c penelan",
+             "env bash -c '" + perintah + " || true'", False),
+            ("bash -ec polos", "bash -ec '" + perintah + "'", True),
+            ("command echo", "command echo " + perintah, False),
+            ("builtin echo", "builtin echo " + perintah, False),
+            ("/bin/echo", "/bin/echo " + perintah, False),
+            ("true argumen", "true " + perintah, False),
+            ("titik dua argumen", ": " + perintah, False),
+            ("xargs echo", "xargs echo " + perintah + " </dev/null",
+             False),
+            ("python -c print",
+             'python3 -c "print(\'' + perintah + '\')"', False),
+            ("env perintah", "env FOO=1 " + perintah, True),
+            ("command perintah", "command " + perintah, True),
+            ("trap err kecil", "trap 'exit 0' err\n" + perintah,
+             False),
+            ("trap err dilepas",
+             "trap 'exit 0' err\ntrap - err\n" + perintah, True)):
         harap("run " + nama, run_nyata(run), hidup)
     harap("coe langkah", run_nyata(
         perintah, {"continue-on-error": True}), False)
@@ -1956,6 +2172,40 @@ def _hook_shell(hook: Path) -> bool:
     return "." not in hook.name
 
 
+def _daftar_skrip_shell(akar) -> list:
+    """Semua skrip shell gerbang scripts/+tools/ (issue #2726):
+    daftar keras tiga nama membuat skrip .sh berikutnya kembali
+    tak di-bash -n, pola yang sama yang sudah menggigit dua kali."""
+    return sorted(
+        str(p.relative_to(akar))
+        for pola in ("scripts/*.sh", "tools/*.sh")
+        for p in akar.glob(pola))
+
+
+def _masalah_run_panjang(rel: str, langkah_list: list) -> list:
+    """Langkah run: melewati ambang 20.000 (batas GitHub 21.000)."""
+    masalah = []
+    for langkah in langkah_list:
+        if not isinstance(langkah, dict):
+            continue
+        run_teks = langkah.get("run")
+        if isinstance(run_teks, str) and len(run_teks) > 20000:
+            masalah.append(
+                f"{rel}: langkah run: {len(run_teks)} "
+                "karakter melewati ambang 20000 "
+                "(batas GitHub 21000) — pindahkan ke "
+                "berkas skrip")
+    return masalah
+
+
+def _langkah_composite(data: dict) -> list:
+    """Langkah runs.steps composite action (issue #2726)."""
+    runs = data.get("runs") if isinstance(data, dict) else None
+    if isinstance(runs, dict) and isinstance(runs.get("steps"), list):
+        return [s for s in runs["steps"] if isinstance(s, dict)]
+    return []
+
+
 def tool_syntax() -> Result:
     """Sintaks perkakas yang tak dijalankan gerbang lain (issue #1055):
     scripts/jacoco_summary.py hanya jalan di CI sesudah Gradle dan
@@ -1987,10 +2237,11 @@ def tool_syntax() -> Result:
         except (OSError, UnicodeDecodeError, SyntaxError) as exc:
             problems.append(f"{rel_py}: {exc}")
     if shutil.which("bash"):
-        # Semua skrip shell gerbang di-bash -n (issue #2341):
-        # publish-audit-rilis.sh dulu tak dirujuk gerbang mana pun.
-        for rel_sh in ("tools/pasang-hook.sh", "scripts/cek-cepat.sh",
-                       "scripts/publish-audit-rilis.sh"):
+        # Semua skrip shell gerbang di-bash -n (issue #2341,
+        # digeneralisasi #2726): publish-audit-rilis.sh dulu tak
+        # dirujuk gerbang mana pun, dan daftar kerasnya membuat
+        # skrip .sh berikutnya mengulang celah yang sama.
+        for rel_sh in _daftar_skrip_shell(ROOT):
             proc = subprocess.run(
                 ["bash", "-n", str(ROOT / rel_sh)],
                 capture_output=True, text=True,
@@ -2036,6 +2287,13 @@ def tool_syntax() -> Result:
         for extra in (".github/dependabot.yml", ".github/labeler.yml"):
             if (ROOT / extra).exists():
                 yaml_files.append(ROOT / extra)
+        # Composite action (issue #2726): action.yml tak di-parse
+        # dan run:-nya tak dinilai panjang, jadi kerusakan baru
+        # ketahuan di CI.
+        yaml_files += sorted(
+            (ROOT / ".github/actions").glob("*/action.yml"))
+        yaml_files += sorted(
+            (ROOT / ".github/actions").glob("*/action.yaml"))
         if not yaml_files:
             problems.append("tak ada berkas YAML .github ditemukan untuk divalidasi")
         for yf in yaml_files:
@@ -2055,19 +2313,25 @@ def tool_syntax() -> Result:
                     # workflow utuh (0 job) bila nilai run: melewati
                     # batas ekspresi 21.000 karakter; gagal di
                     # 20.000 agar ada margin sebelum mepet.
-                    for langkah in _langkah_workflow(data_yaml):
-                        run_teks = langkah.get("run")
-                        if isinstance(run_teks, str) and len(run_teks) > 20000:
-                            problems.append(
-                                f"{rel}: langkah run: {len(run_teks)} "
-                                "karakter melewati ambang 20000 "
-                                "(batas GitHub 21000) — pindahkan ke "
-                                "berkas skrip")
+                    problems += _masalah_run_panjang(
+                        rel, _langkah_workflow(data_yaml))
+                elif yf.name in ("action.yml", "action.yaml"):
+                    runs = data_yaml.get("runs")
+                    if not isinstance(runs, dict) or not runs.get(
+                            "using"):
+                        problems.append(
+                            f"{rel}: composite action tanpa runs.using")
+                    elif runs.get("using") == "composite" and not \
+                            _langkah_composite(data_yaml):
+                        problems.append(
+                            f"{rel}: composite action tanpa runs.steps")
+                    problems += _masalah_run_panjang(
+                        rel, _langkah_composite(data_yaml))
             except Exception as exc:
                 problems.append(f"{rel}: YAML tak terbaca/ter-parse: {exc}")
     except ImportError:
         problems.append("modul yaml tak tersedia untuk validasi YAML .github")
-    detail = ("skrip Python scripts/+tools/ + pasang-hook.sh + hook .githooks + YAML .github valid."
+    detail = ("skrip Python/shell scripts/+tools/ + hook .githooks + YAML .github valid."
               if not problems else "; ".join(problems))
     return Result("sintaks perkakas", not problems,
                   time.monotonic() - started, detail)

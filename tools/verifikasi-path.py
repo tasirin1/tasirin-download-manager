@@ -984,10 +984,11 @@ def _cakupan_changelog():
         "check_changelog", os.path.join(AKAR, "scripts", "check_changelog.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    # CODE_SUFFIXES ikut diimpor (issue #2526): guard keras menilai
-    # tiga sumber cakupan, pengingat lokal dulu hanya dua sehingga
-    # berkas .kts/.gradle di luar awalan dikenal baru merah di CI.
-    return mod.CODE_PREFIXES, mod.CODE_EXACT, mod.CODE_SUFFIXES
+    # Fungsi penilai guard ikut diimpor (issue #2727): cakupan
+    # modul/source-set baru dinilai segmen src/ di mana pun, bukan
+    # hanya awalan/sufiks, jadi menyalin konstantanya saja membuat
+    # pengingat lokal kembali selip dari guard keras.
+    return mod._butuh_changelog
 
 
 def _modul_kupas_js_html():
@@ -1007,14 +1008,12 @@ def cek_pengingat_changelog(gagal, peringatan, berubah):
     if not berubah or "CHANGELOG.md" in berubah:
         return
     try:
-        awalan_kode, berkas_kode, sufiks_kode = _cakupan_changelog()
+        butuh_changelog = _cakupan_changelog()
     except Exception as exc:  # fail-closed: cakupan tak bisa dibuktikan sama
         gagal.append("cakupan CHANGELOG tak bisa dimuat dari "
                      "scripts/check_changelog.py: %s" % exc)
         return
-    if any(b.startswith(awalan_kode) or b in berkas_kode
-           or b.endswith(sufiks_kode)
-           for b in berubah):
+    if any(butuh_changelog(b) for b in berubah):
         peringatan.append("Kode aplikasi berubah tanpa CHANGELOG.md — catat per rilis (aturan repo)")
 
 
