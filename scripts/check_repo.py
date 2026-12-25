@@ -1479,6 +1479,26 @@ def _uji_gerbang_workflow() -> list:
         harap(f"publish {kondisi!r}",
               not _masalah_gerbang_publish({"if": kondisi}), sah)
     harap("publish hilang", bool(_masalah_gerbang_publish({})), True)
+    # tool_syntax tetangga (issue #2726): daftar shell generik dan
+    # run composite action dinilai panjangnya.
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+    with _tempfile.TemporaryDirectory() as _tmp:
+        akar_uji = _Path(_tmp)
+        (akar_uji / "scripts").mkdir()
+        (akar_uji / "tools").mkdir()
+        (akar_uji / "scripts" / "baru.sh").write_text("true\n")
+        (akar_uji / "tools" / "lain.sh").write_text("true\n")
+        harap("daftar shell generik", _daftar_skrip_shell(akar_uji),
+              ["scripts/baru.sh", "tools/lain.sh"])
+    harap("run composite panjang", bool(_masalah_run_panjang(
+        "action.yml", _langkah_composite(
+            {"runs": {"using": "composite",
+                      "steps": [{"run": "x" * 20001}]}}))), True)
+    harap("run composite pendek", bool(_masalah_run_panjang(
+        "action.yml", _langkah_composite(
+            {"runs": {"using": "composite",
+                      "steps": [{"run": "true"}]}}))), False)
     harap("publish PR-target ditambah", bool(_masalah_gerbang_publish(
         {"if": "github.event_name != 'pull_request' && "
                "github.ref == 'refs/heads/main'"},
@@ -2152,6 +2172,40 @@ def _hook_shell(hook: Path) -> bool:
     return "." not in hook.name
 
 
+def _daftar_skrip_shell(akar) -> list:
+    """Semua skrip shell gerbang scripts/+tools/ (issue #2726):
+    daftar keras tiga nama membuat skrip .sh berikutnya kembali
+    tak di-bash -n, pola yang sama yang sudah menggigit dua kali."""
+    return sorted(
+        str(p.relative_to(akar))
+        for pola in ("scripts/*.sh", "tools/*.sh")
+        for p in akar.glob(pola))
+
+
+def _masalah_run_panjang(rel: str, langkah_list: list) -> list:
+    """Langkah run: melewati ambang 20.000 (batas GitHub 21.000)."""
+    masalah = []
+    for langkah in langkah_list:
+        if not isinstance(langkah, dict):
+            continue
+        run_teks = langkah.get("run")
+        if isinstance(run_teks, str) and len(run_teks) > 20000:
+            masalah.append(
+                f"{rel}: langkah run: {len(run_teks)} "
+                "karakter melewati ambang 20000 "
+                "(batas GitHub 21000) — pindahkan ke "
+                "berkas skrip")
+    return masalah
+
+
+def _langkah_composite(data: dict) -> list:
+    """Langkah runs.steps composite action (issue #2726)."""
+    runs = data.get("runs") if isinstance(data, dict) else None
+    if isinstance(runs, dict) and isinstance(runs.get("steps"), list):
+        return [s for s in runs["steps"] if isinstance(s, dict)]
+    return []
+
+
 def tool_syntax() -> Result:
     """Sintaks perkakas yang tak dijalankan gerbang lain (issue #1055):
     scripts/jacoco_summary.py hanya jalan di CI sesudah Gradle dan
@@ -2183,10 +2237,11 @@ def tool_syntax() -> Result:
         except (OSError, UnicodeDecodeError, SyntaxError) as exc:
             problems.append(f"{rel_py}: {exc}")
     if shutil.which("bash"):
-        # Semua skrip shell gerbang di-bash -n (issue #2341):
-        # publish-audit-rilis.sh dulu tak dirujuk gerbang mana pun.
-        for rel_sh in ("tools/pasang-hook.sh", "scripts/cek-cepat.sh",
-                       "scripts/publish-audit-rilis.sh"):
+        # Semua skrip shell gerbang di-bash -n (issue #2341,
+        # digeneralisasi #2726): publish-audit-rilis.sh dulu tak
+        # dirujuk gerbang mana pun, dan daftar kerasnya membuat
+        # skrip .sh berikutnya mengulang celah yang sama.
+        for rel_sh in _daftar_skrip_shell(ROOT):
             proc = subprocess.run(
                 ["bash", "-n", str(ROOT / rel_sh)],
                 capture_output=True, text=True,
@@ -2232,6 +2287,13 @@ def tool_syntax() -> Result:
         for extra in (".github/dependabot.yml", ".github/labeler.yml"):
             if (ROOT / extra).exists():
                 yaml_files.append(ROOT / extra)
+        # Composite action (issue #2726): action.yml tak di-parse
+        # dan run:-nya tak dinilai panjang, jadi kerusakan baru
+        # ketahuan di CI.
+        yaml_files += sorted(
+            (ROOT / ".github/actions").glob("*/action.yml"))
+        yaml_files += sorted(
+            (ROOT / ".github/actions").glob("*/action.yaml"))
         if not yaml_files:
             problems.append("tak ada berkas YAML .github ditemukan untuk divalidasi")
         for yf in yaml_files:
@@ -2251,19 +2313,25 @@ def tool_syntax() -> Result:
                     # workflow utuh (0 job) bila nilai run: melewati
                     # batas ekspresi 21.000 karakter; gagal di
                     # 20.000 agar ada margin sebelum mepet.
-                    for langkah in _langkah_workflow(data_yaml):
-                        run_teks = langkah.get("run")
-                        if isinstance(run_teks, str) and len(run_teks) > 20000:
-                            problems.append(
-                                f"{rel}: langkah run: {len(run_teks)} "
-                                "karakter melewati ambang 20000 "
-                                "(batas GitHub 21000) — pindahkan ke "
-                                "berkas skrip")
+                    problems += _masalah_run_panjang(
+                        rel, _langkah_workflow(data_yaml))
+                elif yf.name in ("action.yml", "action.yaml"):
+                    runs = data_yaml.get("runs")
+                    if not isinstance(runs, dict) or not runs.get(
+                            "using"):
+                        problems.append(
+                            f"{rel}: composite action tanpa runs.using")
+                    elif runs.get("using") == "composite" and not \
+                            _langkah_composite(data_yaml):
+                        problems.append(
+                            f"{rel}: composite action tanpa runs.steps")
+                    problems += _masalah_run_panjang(
+                        rel, _langkah_composite(data_yaml))
             except Exception as exc:
                 problems.append(f"{rel}: YAML tak terbaca/ter-parse: {exc}")
     except ImportError:
         problems.append("modul yaml tak tersedia untuk validasi YAML .github")
-    detail = ("skrip Python scripts/+tools/ + pasang-hook.sh + hook .githooks + YAML .github valid."
+    detail = ("skrip Python/shell scripts/+tools/ + hook .githooks + YAML .github valid."
               if not problems else "; ".join(problems))
     return Result("sintaks perkakas", not problems,
                   time.monotonic() - started, detail)
