@@ -533,6 +533,44 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redact_ruteTokenPathTerenkodeDisamarkan() {
+        // Issue #2620: URL share yang di-encode sekali di teks
+        // bebas sebelumnya lolos ekspor sebagai tautan sah
+        // yang tinggal di-decode penerima.
+        assertEquals(
+            "https://h/share/<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "https://h/share%2FSECRET123"
+            )
+        )
+        assertEquals(
+            "https://h/%73hare/<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "https://h/%73hare/SECRET123"
+            )
+        )
+        assertEquals(
+            "12:00 GET /share/<redacted> 200",
+            ServerSecurity.redactLogTextForExport(
+                "12:00 GET /share%2FSECRET123 200"
+            )
+        )
+        assertEquals(
+            "/stream%5Fpart/<redacted>",
+            ServerSecurity.redactUriForLog("/stream%5Fpart%2FSECRET123")
+        )
+        // Rute jinak tetap tampil.
+        assertEquals(
+            "/shared/SECRET123",
+            ServerSecurity.redactUriForLog("/shared/SECRET123")
+        )
+        assertEquals(
+            "/file/abc123",
+            ServerSecurity.redactUriForLog("/file/abc123")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).

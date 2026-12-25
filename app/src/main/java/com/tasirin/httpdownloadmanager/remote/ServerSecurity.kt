@@ -1025,8 +1025,12 @@ object ServerSecurity {
      *  (termasuk 404 tanpa sesi) sebelumnya masuk log mentah karena
      *  hanya dua rute token itu yang dikenal. Nilai berhenti di
      *  segmennya sendiri supaya segmen sesudahnya tetap tampil. */
+    // Bentuk terenkode rute yang sama (issue #2620): tiap huruf
+    // nama boleh %XX dan pemisah sesudahnya boleh %2F, supaya
+    // URL share yang di-encode sekali di teks bebas tak lolos
+    // ekspor sebagai tautan sah yang tinggal di-decode.
     private val LOG_PATH_TOKEN_RE =
-        Regex("(^|/)(share|stream_part)/[^/?#\\s]+", RegexOption.IGNORE_CASE)
+        Regex("(^|/|%2[Ff]|%252[Ff])((?:s|%73|%53)(?:h|%68|%48)(?:a|%61|%41)(?:r|%72|%52)(?:e|%65|%45)|(?:s|%73|%53)(?:t|%74|%54)(?:r|%72|%52)(?:e|%65|%45)(?:a|%61|%41)(?:m|%6d|%4D)(?:_|%5[Ff])(?:p|%70|%50)(?:a|%61|%41)(?:r|%72|%52)(?:t|%74|%54))(?:/|%2[Ff]|%252[Ff])[^/?#\\s]+", RegexOption.IGNORE_CASE)
 
     fun redactUriForLog(uri: String): String {
         if (uri.isEmpty()) return uri
