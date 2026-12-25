@@ -67,6 +67,18 @@ class CrashLogTrimTest {
     }
 
     @Test
+    fun `ekspor jatuh ke bak bila crash log berupa direktori`() {
+        val dir = Files.createTempDirectory("crashlog").toFile()
+        try {
+            File(dir, "crash.log").mkdirs()
+            File(dir, "crash.log.bak").writeText("log sungguhan\n")
+            assertEquals("log sungguhan", CrashLog.readExportText(dir))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `ambang trim 150 ribu byte`() {
         // MAX_BYTES 100_000 x 1,5: tepat di ambang belum di-trim.
         assertFalse(CrashLog.shouldTrimCrashLog(0L))

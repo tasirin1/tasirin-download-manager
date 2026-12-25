@@ -183,13 +183,16 @@ object CrashLog {
      *  trim (jangan diduplikat), tetapi .bak yatim tanpa
      *  crash.log adalah log sungguhan sesudah restore gagal
      *  permanen — entri terbaru menempel di sana dan wajib
-     *  terlihat ekspor. Ekspektasi dibuktikan port Python. */
+     *  terlihat ekspor. Dinilai dari keterbacaan (berkas
+     *  reguler), bukan exists() (issue #2907): crash.log
+     *  yang diganti direktori/rusak tak boleh menutupi .bak
+     *  yang memuat log sungguhan. */
     internal fun crashLogExportSource(
-        fileExists: Boolean,
-        bakExists: Boolean
+        fileReadable: Boolean,
+        bakReadable: Boolean
     ): String = when {
-        fileExists -> "file"
-        bakExists -> "bak"
+        fileReadable -> "file"
+        bakReadable -> "bak"
         else -> "none"
     }
 
@@ -199,14 +202,20 @@ object CrashLog {
     fun readExportText(dir: File): String {
         val file = File(dir, FILE_NAME)
         val bak = File(dir, "$FILE_NAME.bak")
-        val source = when (crashLogExportSource(file.exists(), bak.exists())) {
+        val source = when (crashLogExportSource(file.isFile, bak.isFile)) {
             "file" -> file
             "bak" -> bak
             else -> return ""
         }
         // Ekor berplafon (issue #2830): berkas eksternal bisa
         // diganti raksasa, plafon penulis tak menjamin ukuran.
-        return readCrashLogTail(source).trim()
+        val text = readCrashLogTail(source).trim()
+        // crash.log ada tetapi tak terbaca/kosong (issue
+        // #2907): .bak masih bisa memuat log sungguhan.
+        if (text.isEmpty() && source == file && bak.isFile) {
+            return readCrashLogTail(bak).trim()
+        }
+        return text
     }
 
     fun append(context: Context, tag: String, t: Throwable) {
