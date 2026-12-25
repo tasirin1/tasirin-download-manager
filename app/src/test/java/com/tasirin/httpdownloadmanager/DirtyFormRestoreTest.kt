@@ -170,6 +170,10 @@ class DirtyFormRestoreTest {
         // jalankan sekarang) dipanggil dari kedua jalan keluar itu.
         val wire = functionBody(settingsSource(), "private fun wireDownloadSettings()")
         assertTrue(wire.contains("flushCustomUa = {"))
+        // Issue #2583: runnable hanya menulis bila ada ketikan kotor,
+        // flush tanpa ketikan tertunda tak menimpa UA baru dari remote
+        // dengan teks basi di kolom.
+        assertTrue(wire.contains("if (uaCustomSelected && customUaEdited)"))
         assertTrue(wire.contains("customUAInput.removeCallbacks(applyCustomUA)"))
         assertTrue(wire.contains("applyCustomUA.run()"))
         val save = functionBody(settingsSource(), "private fun wireSave()")

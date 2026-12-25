@@ -618,10 +618,10 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:background="@drawable/bg_input_tv"
+                            android:background="@drawable/bg_spinner_tv"
                             android:minHeight="40dp"
                             android:paddingLeft="10dp"
-                            android:paddingRight="10dp" />
+                            android:paddingRight="36dp" />
 
 <TextView
                             android:layout_width="match_parent"
@@ -637,10 +637,10 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:background="@drawable/bg_input_tv"
+                            android:background="@drawable/bg_spinner_tv"
                             android:minHeight="40dp"
                             android:paddingLeft="10dp"
-                            android:paddingRight="10dp" />
+                            android:paddingRight="36dp" />
 
 <TextView
                             android:layout_width="match_parent"
@@ -656,10 +656,10 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:background="@drawable/bg_input_tv"
+                            android:background="@drawable/bg_spinner_tv"
                             android:minHeight="40dp"
                             android:paddingLeft="10dp"
-                            android:paddingRight="10dp" />
+                            android:paddingRight="36dp" />
 
 <View
                             android:layout_width="match_parent"
@@ -681,10 +681,10 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:background="@drawable/bg_input_tv"
+                            android:background="@drawable/bg_spinner_tv"
                             android:minHeight="40dp"
                             android:paddingLeft="10dp"
-                            android:paddingRight="10dp" />
+                            android:paddingRight="36dp" />
 
 <TextView
                             android:layout_width="match_parent"
@@ -700,10 +700,10 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:background="@drawable/bg_input_tv"
+                            android:background="@drawable/bg_spinner_tv"
                             android:minHeight="40dp"
                             android:paddingLeft="10dp"
-                            android:paddingRight="10dp" />
+                            android:paddingRight="36dp" />
 
 <TextView
                             android:layout_width="match_parent"
@@ -719,10 +719,10 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:background="@drawable/bg_input_tv"
+                            android:background="@drawable/bg_spinner_tv"
                             android:minHeight="40dp"
                             android:paddingLeft="10dp"
-                            android:paddingRight="10dp" />
+                            android:paddingRight="36dp" />
 
 <View
                             android:layout_width="match_parent"
@@ -744,10 +744,10 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:background="@drawable/bg_input_tv"
+                            android:background="@drawable/bg_spinner_tv"
                             android:minHeight="40dp"
                             android:paddingLeft="10dp"
-                            android:paddingRight="10dp" />
+                            android:paddingRight="36dp" />
 
 <EditText
                             android:id="@+id/edit_user_agent"

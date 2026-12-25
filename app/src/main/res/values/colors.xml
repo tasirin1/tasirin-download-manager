@@ -14,8 +14,6 @@
     <color name="card_bg">#FFFFFF</color>
     <color name="line">#E5E9F0</color>
     <color name="chip_pressed">#E3F0FB</color>
-    <color name="gallery_ext_text">#5F6B7A</color>
-    <color name="gallery_overlay">#9910182A</color>
     <color name="chip_pressed_blue">#331565C0</color>
     <!-- Sorotan hasil pencarian layar Log (pasangan teks text_primary). -->
     <color name="log_highlight_bg">#FFE082</color>

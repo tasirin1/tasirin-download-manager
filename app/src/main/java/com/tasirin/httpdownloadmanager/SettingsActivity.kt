@@ -1203,6 +1203,37 @@ class SettingsActivity : AppCompatActivity() {
         return true
     }
 
+    /** Deskripsi TalkBack per baris folder (issue #2588): tombol
+     *  hapus hanya bertuliskan simbol silang dan semua kolom ber-hint
+     *  sama, jadi tanpa ini baris tak bisa dibedakan. Nomor mengikuti
+     *  posisi terkini; deskripsi hapus memuat path barisnya. Dipanggil
+     *  sesudah baris ditambah/dihapus dan tiap teks berubah. */
+    private fun refreshFolderRowDescriptions(box: LinearLayout, gallery: Boolean) {
+        for (i in 0 until box.childCount) {
+            val row = box.getChildAt(i)
+            val input = row.findViewById<EditText>(R.id.extra_folder_path) ?: continue
+            val number = i + 1
+            input.contentDescription = getString(
+                if (gallery) R.string.gallery_folder_row_desc
+                else R.string.extra_folder_row_desc, number
+            )
+            val path = input.text?.toString()?.trim().orEmpty()
+            row.findViewById<Button>(R.id.btn_remove_folder)?.contentDescription =
+                when {
+                    path.isEmpty() && gallery ->
+                        getString(R.string.gallery_folder_remove_desc, number)
+                    path.isEmpty() ->
+                        getString(R.string.extra_folder_remove_desc, number)
+                    gallery ->
+                        getString(R.string.gallery_folder_remove_path_desc, number, path)
+                    else ->
+                        getString(R.string.extra_folder_remove_path_desc, number, path)
+                }
+            row.findViewById<Button>(R.id.btn_pick_folder)?.contentDescription =
+                getString(R.string.extra_folder_pick_desc, number)
+        }
+    }
+
     private fun addGalleryFolderRow(box: LinearLayout, path: String) {
         val row = layoutInflater.inflate(R.layout.row_extra_folder, box, false)
         val input = row.findViewById<EditText>(R.id.extra_folder_path)
@@ -1214,8 +1245,17 @@ class SettingsActivity : AppCompatActivity() {
         row.findViewById<Button>(R.id.btn_pick_folder).visibility = View.GONE
         row.findViewById<Button>(R.id.btn_remove_folder).setOnClickListener {
             box.removeView(row)
+            refreshFolderRowDescriptions(box, gallery = true)
         }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                refreshFolderRowDescriptions(box, gallery = true)
+            }
+        })
         box.addView(row)
+        refreshFolderRowDescriptions(box, gallery = true)
     }
 
     /** Baca nilai mentah baris-baris folder dari kontainer UI (WAJIB di
@@ -2442,7 +2482,12 @@ class SettingsActivity : AppCompatActivity() {
         // Pola debounce yang sama seperti pencarian Log (issue #803),
         // jeda 450 ms sejajar debounce probe MainActivity.
         val applyCustomUA = Runnable {
-            if (uaCustomSelected) {
+            // Hanya ketikan kotor yang boleh menulis (issue #2583):
+            // flush onPause/Simpan tanpa ketikan tertunda sebelumnya
+            // menulis ulang teks basi di kolom, menimpa perubahan UA
+            // dari remote yang refresh-nya dilewati karena fokus/form
+            // kotor. Bendera kotor dipasang watcher + pemulihan bundle.
+            if (uaCustomSelected && customUaEdited) {
                 val newUA = customUAInput.text?.toString().orEmpty()
                 // Penjaga nilai-sama sekelas #1100 (issue #1117):
                 // ketik lalu hapus kembali ke nilai asal tidak perlu
@@ -2589,10 +2634,19 @@ class SettingsActivity : AppCompatActivity() {
         }
         row.findViewById<Button>(R.id.btn_remove_folder).setOnClickListener {
             box.removeView(row)
+            refreshFolderRowDescriptions(box, gallery = false)
         }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                refreshFolderRowDescriptions(box, gallery = false)
+            }
+        })
         // atIndex >= 0: sisipkan di posisi itu (pemulihan baris
         // penunggu kosong, issue #1932); selebihnya tambah di akhir.
         if (atIndex in 0..box.childCount) box.addView(row, atIndex) else box.addView(row)
+        refreshFolderRowDescriptions(box, gallery = false)
     }
 
     /**

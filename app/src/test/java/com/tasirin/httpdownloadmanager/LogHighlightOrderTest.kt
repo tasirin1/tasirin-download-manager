@@ -1,0 +1,29 @@
+package com.tasirin.httpdownloadmanager
+
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Urutan span sorotan log (issue #2590). */
+class LogHighlightOrderTest {
+
+    @Test
+    fun `span merah error dipasang sebelum sorotan pencarian`() {
+        // Span yang dipasang terakhir menang di rentang tumpang
+        // tindih: kata yang dicari di baris ERROR/FAILED wajib teks
+        // gelap di atas kuning, bukan merah di atas kuning pucat.
+        val found = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/LogActivity.kt"
+        )
+        assertTrue("LogActivity.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val start = src.indexOf("private fun highlightLog")
+        assertTrue(start >= 0)
+        val body = src.substring(start, src.indexOf("private fun lineContains", start))
+        val red = body.indexOf("ForegroundColorSpan(0xFFC62828.toInt())")
+        val searchBg = body.indexOf("R.color.log_highlight_bg")
+        val searchFg = body.indexOf("R.color.text_primary")
+        assertTrue(red >= 0 && searchBg >= 0 && searchFg >= 0)
+        assertTrue("span merah harus mendahului sorotan pencarian", red < searchBg)
+        assertTrue(red < searchFg)
+    }
+}

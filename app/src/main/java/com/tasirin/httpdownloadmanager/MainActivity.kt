@@ -114,7 +114,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
     // Throttle submitList: emisi StateFlow tiap detik tidak perlu rebuild penuh
     // bila struktur daftar sama; toolbar teks hanya update saat hitungan berubah.
     private var lastUiSubmitMs = 0L
-    private var lastToolbarSig = Int.MIN_VALUE
+    // Hitungan terakhir yang benar-benar ditampilkan kartu summary:
+    // dibandingkan per komponen, bukan hash gabungan yang bisa
+    // bertabrakan antar kombinasi berbeda (issue #2585).
+    private var lastShownActive = -1
+    private var lastShownPaused = -1
+    private var lastShownDone = -1
+    private var lastShownFailed = -1
     // Signature progres terlihat: emisi tanpa perubahan tampil (tick stagnan)
     // tak perlu submitList + DiffUtil sama sekali.
     private var lastProgressSig = 0
@@ -288,10 +294,17 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             )
             val messageRes = when (result) {
                 is AddDownloadResult.Added -> R.string.web_extract_restored
+                // Semua alasan dipetakan khusus (issue #2586): else
+                // generik web_extract_failed menyuruh Grab lagi padahal
+                // video ditemukan tetapi ditolak admission. When tanpa
+                // else agar alasan baru memaksa cabang pesannya.
                 is AddDownloadResult.Rejected -> when (result.reason) {
                     AddRejection.DUPLICATE -> R.string.add_duplicate
                     AddRejection.QUEUE_FULL -> R.string.add_queue_full
-                    else -> R.string.web_extract_failed
+                    AddRejection.INVALID_URL -> R.string.add_invalid_url
+                    AddRejection.BLOCKED_HOST -> R.string.add_blocked_host
+                    AddRejection.VALUE_TOO_LONG -> R.string.add_value_too_long
+                    AddRejection.INVALID_CHECKSUM -> R.string.add_invalid_checksum
                 }
             }
             Toast.makeText(this, messageRes, Toast.LENGTH_LONG).show()
@@ -2181,10 +2194,17 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         summaryPaused = paused
         summaryFailed = failed
         summaryDone = done
-        // Lewati setText + layout ulang bila hitungan tidak berubah (tick progres).
-        val sig = ((active * 31 + paused) * 31 + done) * 31 + failed
-        if (sig == lastToolbarSig) return
-        lastToolbarSig = sig
+        // Lewati setText + layout ulang bila hitungan tidak berubah
+        // (tick progres). Perbandingan per komponen: hash 31 gabungan
+        // bertabrakan, mis. 32 active+0 paused == 31 active+31 paused,
+        // sehingga kartu summary basi (issue #2585).
+        if (active == lastShownActive && paused == lastShownPaused &&
+            done == lastShownDone && failed == lastShownFailed
+        ) return
+        lastShownActive = active
+        lastShownPaused = paused
+        lastShownDone = done
+        lastShownFailed = failed
         // Visibilitas item menu dihitung onPrepareOptionsMenu dari
         // hitungan yang sama (issue #1826): tanpa invalidasi ini menu
         // menampilkan aksi massal menurut hitungan lama sampai menu

@@ -20,4 +20,34 @@ class MainToolbarLogoTest {
         assertTrue(xml.contains("app:logoDescription=\"@null\""))
         assertTrue(!xml.contains("app:navigationIcon"))
     }
+
+    @Test
+    fun `hitungan summary dibandingkan per komponen bukan hash gabungan`() {
+        // Issue #2585: hash 31 gabungan bertabrakan antar kombinasi
+        // (32 active+0 paused == 31 active+31 paused) sehingga kartu
+        // summary menampilkan angka lama.
+        val found = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"
+        )
+        assertTrue("MainActivity.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        assertTrue(src.contains("active == lastShownActive && paused == lastShownPaused"))
+        assertTrue(src.contains("done == lastShownDone && failed == lastShownFailed"))
+        assertTrue(!src.contains("lastToolbarSig"))
+    }
+
+    @Test
+    fun `empty view mengikuti lebar jendela bukan 320dp tetap`() {
+        // Issue #2589: lebar tetap terpotong di split-screen sempit.
+        val found = SourceLocator.findSource(
+            "src/main/res/layout/activity_main.xml"
+        )
+        assertTrue("activity_main.xml tidak ditemukan", found != null)
+        val xml = found!!.readText()
+        val start = xml.indexOf("android:id=\"@+id/empty_view\"")
+        assertTrue(start >= 0)
+        val block = xml.substring(start, xml.indexOf(">", start))
+        assertTrue(block.contains("android:layout_width=\"match_parent\""))
+        assertTrue(!block.contains("320dp"))
+    }
 }

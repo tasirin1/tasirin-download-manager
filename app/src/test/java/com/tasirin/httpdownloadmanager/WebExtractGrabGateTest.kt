@@ -79,6 +79,18 @@ class WebExtractGrabGateTest {
     }
 
     @Test
+    fun `ketukan manual gagal di gerbang mana pun memberi umpan balik`() {
+        // Issue #2587: gerbang host, payload raksasa, gagal parse, dan
+        // skrip tak terbaca sebelumnya kembali senyap untuk ketukan
+        // manual; keempatnya kini lewat noteManualGrabFailed.
+        val body = functionBody(grabSource(), "private fun runGrabScript")
+        assertTrue(body.split("noteManualGrabFailed(manual)").size - 1 >= 4)
+        val helper = functionBody(grabSource(), "private fun noteManualGrabFailed")
+        assertTrue(helper.contains("if (manual)"))
+        assertTrue(helper.contains("R.string.web_extract_failed"))
+    }
+
+    @Test
     fun `plafon payload grab url dan judul`() {
         // Issue #2312.
         assertTrue(capGrabUrl("x".repeat(8192)).isNotEmpty())
