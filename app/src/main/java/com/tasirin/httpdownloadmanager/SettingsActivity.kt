@@ -407,7 +407,13 @@ class SettingsActivity : AppCompatActivity() {
         }
         restoredGalleryFolderCount = -1
         findViewById<Button>(R.id.btn_add_gallery_folder).setOnClickListener {
-            addGalleryFolderRow(galleryBox, "")
+            if (galleryBox.childCount >= StoragePrefs.MAX_FOLDER_ROWS) {
+                Toast.makeText(
+                    this, R.string.folder_limit_reached, Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                addGalleryFolderRow(galleryBox, "")
+            }
         }
 
         wireDownloadSettings()
@@ -1241,31 +1247,47 @@ class SettingsActivity : AppCompatActivity() {
      *  sesudah baris ditambah/dihapus dan tiap teks berubah. */
     private fun refreshFolderRowDescriptions(box: LinearLayout, gallery: Boolean) {
         for (i in 0 until box.childCount) {
-            val row = box.getChildAt(i)
-            val input = row.findViewById<EditText>(R.id.extra_folder_path) ?: continue
-            val number = i + 1
-            input.contentDescription = getString(
-                if (gallery) R.string.gallery_folder_row_desc
-                else R.string.extra_folder_row_desc, number
-            )
-            val path = input.text?.toString()?.trim().orEmpty()
-            row.findViewById<Button>(R.id.btn_remove_folder)?.contentDescription =
-                when {
-                    path.isEmpty() && gallery ->
-                        getString(R.string.gallery_folder_remove_desc, number)
-                    path.isEmpty() ->
-                        getString(R.string.extra_folder_remove_desc, number)
-                    gallery ->
-                        getString(R.string.gallery_folder_remove_path_desc, number, path)
-                    else ->
-                        getString(R.string.extra_folder_remove_path_desc, number, path)
-                }
-            row.findViewById<Button>(R.id.btn_pick_folder)?.contentDescription =
-                getString(R.string.extra_folder_pick_desc, number)
+            refreshFolderRowDescription(box, box.getChildAt(i), gallery)
         }
     }
 
+    /** Deskripsi satu baris saja (issue #2829): watcher teks
+     *  dulu menyegarkan SEMUA baris tiap ketikan, jadi edit
+     *  berharga O(N) dan membangun/memulihkan N baris O(N^2)
+     *  di main thread. Nomor dari posisi terkini baris ini. */
+    private fun refreshFolderRowDescription(
+        box: LinearLayout,
+        row: View,
+        gallery: Boolean
+    ) {
+        val i = box.indexOfChild(row)
+        if (i < 0) return
+        val input = row.findViewById<EditText>(R.id.extra_folder_path) ?: return
+        val number = i + 1
+        input.contentDescription = getString(
+            if (gallery) R.string.gallery_folder_row_desc
+            else R.string.extra_folder_row_desc, number
+        )
+        val path = input.text?.toString()?.trim().orEmpty()
+        row.findViewById<Button>(R.id.btn_remove_folder)?.contentDescription =
+            when {
+                path.isEmpty() && gallery ->
+                    getString(R.string.gallery_folder_remove_desc, number)
+                path.isEmpty() ->
+                    getString(R.string.extra_folder_remove_desc, number)
+                gallery ->
+                    getString(R.string.gallery_folder_remove_path_desc, number, path)
+                else ->
+                    getString(R.string.extra_folder_remove_path_desc, number, path)
+            }
+        row.findViewById<Button>(R.id.btn_pick_folder)?.contentDescription =
+            getString(R.string.extra_folder_pick_desc, number)
+    }
+
     private fun addGalleryFolderRow(box: LinearLayout, path: String) {
+        // Plafon baris (issue #2829): pemulihan daftar warisan
+        // besar berhenti di plafon, bukan membekukan Settings.
+        if (box.childCount >= StoragePrefs.MAX_FOLDER_ROWS) return
         val row = layoutInflater.inflate(R.layout.row_extra_folder, box, false)
         val input = row.findViewById<EditText>(R.id.extra_folder_path)
         input.hint = getString(R.string.gallery_folder_hint)
@@ -1282,7 +1304,7 @@ class SettingsActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                refreshFolderRowDescriptions(box, gallery = true)
+                refreshFolderRowDescription(box, row, gallery = true)
             }
         })
         box.addView(row)
@@ -2678,11 +2700,19 @@ class SettingsActivity : AppCompatActivity() {
         }
         restoredExtraFolderCount = -1
         findViewById<Button>(R.id.btn_add_folder).setOnClickListener {
-            addExtraFolderRow(box, "")
+            if (box.childCount >= StoragePrefs.MAX_FOLDER_ROWS) {
+                Toast.makeText(
+                    this, R.string.folder_limit_reached, Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                addExtraFolderRow(box, "")
+            }
         }
     }
 
     private fun addExtraFolderRow(box: LinearLayout, path: String, atIndex: Int = -1) {
+        // Plafon baris (issue #2829), sama seperti galeri.
+        if (box.childCount >= StoragePrefs.MAX_FOLDER_ROWS) return
         val row = layoutInflater.inflate(R.layout.row_extra_folder, box, false)
         val input = row.findViewById<EditText>(R.id.extra_folder_path)
         input.setText(path)
@@ -2715,7 +2745,7 @@ class SettingsActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                refreshFolderRowDescriptions(box, gallery = false)
+                refreshFolderRowDescription(box, row, gallery = false)
             }
         })
         // atIndex >= 0: sisipkan di posisi itu (pemulihan baris
@@ -4293,7 +4323,13 @@ internal fun pendingExtraFolderRank(values: List<String>, pendingIndex: Int): In
  * tak ada yang perlu ditambah, bukan baris dihapus.
  */
 internal fun emptyRowsToRestore(savedCount: Int, currentRows: Int): Int =
-    (savedCount - currentRows).coerceAtLeast(0)
+    // Berplafon baris folder (issue #2829): hitungan bundle
+    // raksasa tak membuat repeat pemulihan berputar tanpa
+    // batas walau tiap tambah ditolak plafon baris.
+    minOf(
+        (savedCount - currentRows).coerceAtLeast(0),
+        (StoragePrefs.MAX_FOLDER_ROWS - currentRows).coerceAtLeast(0)
+    )
 
 /** Bendera kotor port boleh dipadamkan sesudah Simpan (issue
  *  #2308): hanya bila port snapshot sah dan teks kolom saat ini

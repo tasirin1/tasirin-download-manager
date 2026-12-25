@@ -170,4 +170,15 @@ class GalleryFolderDedupTest {
     fun `getGalleryFolders - baca lewat cleanFolderList`() {
         assertTrue("getGalleryFolders harus membersihkan duplikat warisan", getterBody("fun getGalleryFolders(").contains("cleanFolderList"))
     }
+
+    @Test
+    fun `cleanFolderList berplafon jumlah dan panjang path`() {
+        // Issue #2829, ekspektasi port-ui6.py.
+        val many = (0 until 200).map { "/storage/f$it" }
+        assertEquals(64, StoragePrefs.cleanFolderList(many).size)
+        assertEquals(
+            emptyList<String>(),
+            StoragePrefs.cleanFolderList(listOf("/" + "a".repeat(5000)))
+        )
+    }
 }
