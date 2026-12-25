@@ -5,7 +5,7 @@
 // string JSON {src,title,hasVideo,hasBlob,episodes}.
 (function(){try{
 var docs=[document];
-try{for(var fi=0;fi<window.frames.length;fi++){
+try{for(var fi=0;fi<window.frames.length&&fi<20;fi++){
 try{var fd=window.frames[fi].document;if(fd)docs.push(fd);}catch(fe){}}}catch(ie){}
 function abs(u){try{if(u.indexOf('//')===0)return location.protocol+u;
 return new URL(u,location.href).href;}catch(e){return u;}}
@@ -31,23 +31,27 @@ u=abs(u);
 if(!/^https?:\/\//i.test(u))return;
 if(/\.m3u8/i.test(u))return;
 if(!seenMp4[u]){seenMp4[u]=1;mp4.push(u);}}
+// Anggaran periksa elemen (issue #2721): plafon kandidat hanya
+// berhenti bila kandidat DITERIMA; halaman berisi elemen sangat
+// banyak yang semuanya ditolak dulu dipindai penuh tiap polling.
+var examined=0;
 docs.forEach(function(doc){try{
 var vs=doc.getElementsByTagName('video');
-for(var i=0;i<vs.length&&mp4.length<MAX_CANDIDATES;i++){hasVideo=true;
+for(var i=0;i<vs.length&&mp4.length<MAX_CANDIDATES&&examined<10000;i++){examined++;hasVideo=true;
 var v=vs[i];
 if(v.currentSrc&&v.currentSrc.indexOf('blob:')!==0)collect(v.currentSrc);
 else if(v.currentSrc)window.__hhBlob=true;
 collect(v.src);collect(v.getAttribute('data-src'));
 collect(v.getAttribute('data-video'));}
 var ss=doc.getElementsByTagName('source');
-for(var j=0;j<ss.length&&mp4.length<MAX_CANDIDATES;j++){collect(ss[j].src);
+for(var j=0;j<ss.length&&mp4.length<MAX_CANDIDATES&&examined<10000;j++){examined++;collect(ss[j].src);
 collect(ss[j].getAttribute('data-src'));}
 var m=doc.querySelector('meta[property="og:video"]');
 if(m)collect(m.content);
 var t=doc.querySelector('meta[name="twitter:player:stream"],meta[property="twitter:player:stream"]');
 if(t)collect(t.content);
 var ls=doc.getElementsByTagName('link');
-for(var k=0;k<ls.length&&mp4.length<MAX_CANDIDATES;k++){var hr=ls[k].getAttribute('href')||'';
+for(var k=0;k<ls.length&&mp4.length<MAX_CANDIDATES&&examined<10000;k++){examined++;var hr=ls[k].getAttribute('href')||'';
 // Samakan dengan jalur lain (issue #1472): regex tak peka huruf
 // (".MP4" tak terlewat) dan href diabsolutkan lebih dulu — atribut
 // href mentah bisa relatif sehingga collect() yang menuntut awalan
@@ -73,8 +77,22 @@ if(!seenMp42[u]){seenMp42[u]=1;mp42.push(u);}}
 // elemen media (video/source/meta/link) memang dipindai langsung
 // dari DOM pada setiap evaluasi, di luar cache ini.
 var scanCache=window.__extractScanCache;
-if(!scanCache){
-scanCache=window.__extractScanCache={dirty:true,urls:[]};
+// Cache hidup di halaman tak tepercaya (issue #2721): halaman bisa
+// memasang __extractScanCache racunan sebelum evaluasi pertama.
+// Cache sah hanya yang dibuat skrip ini — properti tak bisa ditulis
+// ulang (deskriptor non-writable) dan bentuknya persis; selain itu
+// dibuang dan dibuat ulang. Isi urls tetap divalidasi ulang di
+// jalur bersih di bawah, jadi racunan yang meniru deskriptor pun
+// tak bisa menyuntikkan skema/.m3u8/URL kepanjangan.
+var cacheDesc=null;
+try{cacheDesc=Object.getOwnPropertyDescriptor(window,'__extractScanCache');}catch(e){}
+if(!scanCache||typeof scanCache!=='object'||typeof scanCache.dirty!=='boolean'||
+!Array.isArray(scanCache.urls)||scanCache.urls.length>MAX_CANDIDATES||
+!cacheDesc||cacheDesc.writable!==false||cacheDesc.configurable!==false){
+scanCache={dirty:true,urls:[]};
+try{Object.defineProperty(window,'__extractScanCache',
+{value:scanCache,writable:false,configurable:false});}
+catch(e){window.__extractScanCache=scanCache;}
 try{new MutationObserver(function(){scanCache.dirty=true;}).observe(
 document.documentElement,
 {subtree:true,childList:true,characterData:true});}catch(e){}
@@ -95,7 +113,12 @@ var am;
 while(mp42.length<MAX_CANDIDATES&&(am=aRe.exec(h))!==null){bucket2(am[0]);}
 scanCache.urls=mp42.slice(0);
 }else{
-mp42=scanCache.urls.slice(0);
+// Validasi ulang tiap URL cache (issue #2721) lewat gerbang yang
+// sama dengan hasil pindai segar, plus wajib .mp4 seperti sumber
+// regex-nya: cache racunan tak mengembalikan URL arbitrer.
+for(var ci=0;ci<scanCache.urls.length;ci++){
+var cu=scanCache.urls[ci];
+if(typeof cu==='string'&&/\.mp4/i.test(cu))bucket2(cu);}
 }
 mp4=mp4.concat(mp42);
 var src=mp4.length>0?mp4[0]:'';

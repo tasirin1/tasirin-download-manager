@@ -1510,6 +1510,19 @@ def run_upload_smoke() -> str:
     if proc.returncode != 0:
         return (proc.stderr or proc.stdout or "").strip()
     print((proc.stdout or "").strip())
+    # Smoke extract.js (issue #2721) di gerbang yang sama: skrip
+    # itu milik PR yang dinilai di job verify pull_request_target,
+    # jadi ia hanya jalan di cabang yang sama dengan smoke upload.
+    script_extract = ROOT / "scripts" / "extract_smoke_test.js"
+    try:
+        proc = subprocess.run(
+            ["node", str(script_extract)], capture_output=True,
+            text=True, cwd=str(ROOT), timeout=120)
+    except subprocess.TimeoutExpired:
+        return "smoke test extract melewati batas 120 detik"
+    if proc.returncode != 0:
+        return (proc.stderr or proc.stdout or "").strip()
+    print((proc.stdout or "").strip())
     return ""
 
 
