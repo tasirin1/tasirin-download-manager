@@ -3232,61 +3232,77 @@ class DownloadEngine(appContext: Context) {
             // pause/cancel sudah menang balapan, transform pindah-mirror
             // di bawah pun batal — menghapus part di sini akan membuang
             // byte unduhan yang itemnya ternyata bertahan terjedakan.
-            val freshForMirror = _items.value.find { it.id == id }
-            if (freshForMirror != null && isFailureOverwritableState(freshForMirror.state)) {
-                fileSaver.partialFiles(item).forEach { runCatching { it.delete() } }
-                clearSegProgress(id)
-            }
-            // Simpan hitungan attempt ke peta persisten SEBELUM pindah
-            // (issue #1760): cabang ini sebelumnya hanya menulis tampilan
-            // retryCount ke item, sehingga attempt berikutnya membaca
-            // nilai basi dari retryAttempts dan tiap switch mirror
-            // terhitung attempt 1 lagi — total attempt bisa 7 untuk
-            // maxRetries=3 + 3 mirror, melanggar anggaran bersama #1612.
-            // Sejajar penulisan di cabang retry di bawah.
-            retryAttempts[id] = attempts
-            // Penjaga status segar (issue #1769): pause/cancel yang menang
-            // balapan tak boleh ditimpa PENDING mirror — token peluncuran
-            // di bawah memeriksa PENDING segar sebelum attemptStart.
-            updateItem(id) {
-                if (isFailureOverwritableState(it.state)) {
-                    it.copy(
-                        url = next,
-                        mirrors = allMirrors.drop(1),
-                        state = DownloadState.PENDING,
-                        error = null,
-                        autoResume = true,
-                        bytesDownloaded = 0,
-                        totalBytes = 0,
-                        segments = emptyList(),
-                        // Counter retry TIDAK di-reset saat pindah mirror
-                        // (issue #1612): budget maxRetries pengguna adalah
-                        // SATU anggaran untuk origin + semua mirror — reset
-                        // tiap switch memberi tiap mirror jatah penuh lagi
-                        // (origin + 3 mirror ≈ 12 attempt + backoff sampai
-                        // 5 menit tiap attempt). Counter jalan terus DAN
-                        // switch digerbangi attempts <= maxRetries (sama
-                        // dengan cabang retry), jadi total attempt tetap
-                        // 1 + maxRetries apa pun jumlah mirrornya. Tampilan
-                        // ikut jujur (bagian dari #1623): retryCount memakai
-                        // hitungan attempt yang sama.
-                        retryCount = attempts,
-                        // Host baru = riwayat jeda baru (issue #1613): siklus
-                        // jeda-jaringan milik host asal tak berlaku di mirror.
-                        networkPauseCycles = 0,
-                        networkPauseBytes = 0,
-                        speedBps = 0,
-                        etaSeconds = 0,
-                        // Etag host asal tak berlaku di host baru (issue
-                        // #552): kosongkan; byte parsial host asal sudah
-                        // dibuang di atas (issue #572) sehingga resume di
-                        // mirror selalu mulai segar.
-                        etag = ""
-                    )
+            // Cek status + hapus partial + pindah mirror atomik di
+            // monitor engine yang sama dengan updateItem pause/cancel
+            // (issue #2505): pause yang menyela di antara cek dan
+            // penghapusan dulu membuat partial terhapus sedangkan
+            // pindah mirror ditolak penjaga status — item PAUSED
+            // ber-URL lama dengan progres nol.
+            val mirrorSwitched = synchronized(this) {
+                val freshForMirror = _items.value.find { it.id == id }
+                if (freshForMirror == null ||
+                    !isFailureOverwritableState(freshForMirror.state)
+                ) {
+                    false
                 } else {
-                    it
+                    fileSaver.partialFiles(item).forEach { runCatching { it.delete() } }
+                    clearSegProgress(id)
+                    // Simpan hitungan attempt ke peta persisten SEBELUM pindah
+                    // (issue #1760): cabang ini sebelumnya hanya menulis tampilan
+                    // retryCount ke item, sehingga attempt berikutnya membaca
+                    // nilai basi dari retryAttempts dan tiap switch mirror
+                    // terhitung attempt 1 lagi — total attempt bisa 7 untuk
+                    // maxRetries=3 + 3 mirror, melanggar anggaran bersama #1612.
+                    // Sejajar penulisan di cabang retry di bawah.
+                    retryAttempts[id] = attempts
+                    // Penjaga status segar (issue #1769): pause/cancel yang menang
+                    // balapan tak boleh ditimpa PENDING mirror — token peluncuran
+                    // di bawah memeriksa PENDING segar sebelum attemptStart.
+                    updateItem(id) {
+                        if (isFailureOverwritableState(it.state)) {
+                            it.copy(
+                                url = next,
+                                mirrors = allMirrors.drop(1),
+                                state = DownloadState.PENDING,
+                                error = null,
+                                autoResume = true,
+                                bytesDownloaded = 0,
+                                totalBytes = 0,
+                                segments = emptyList(),
+                                // Counter retry TIDAK di-reset saat pindah mirror
+                                // (issue #1612): budget maxRetries pengguna adalah
+                                // SATU anggaran untuk origin + semua mirror — reset
+                                // tiap switch memberi tiap mirror jatah penuh lagi
+                                // (origin + 3 mirror ≈ 12 attempt + backoff sampai
+                                // 5 menit tiap attempt). Counter jalan terus DAN
+                                // switch digerbangi attempts <= maxRetries (sama
+                                // dengan cabang retry), jadi total attempt tetap
+                                // 1 + maxRetries apa pun jumlah mirrornya. Tampilan
+                                // ikut jujur (bagian dari #1623): retryCount memakai
+                                // hitungan attempt yang sama.
+                                retryCount = attempts,
+                                // Host baru = riwayat jeda baru (issue #1613): siklus
+                                // jeda-jaringan milik host asal tak berlaku di mirror.
+                                networkPauseCycles = 0,
+                                networkPauseBytes = 0,
+                                speedBps = 0,
+                                etaSeconds = 0,
+                                // Etag host asal tak berlaku di host baru (issue
+                                // #552): kosongkan; byte parsial host asal sudah
+                                // dibuang di atas (issue #572) sehingga resume di
+                                // mirror selalu mulai segar.
+                                etag = ""
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    true
                 }
             }
+            // Pause/cancel menang: partial utuh, tak ada token/retry
+            // yang didaftarkan untuk pindah mirror yang batal.
+            if (!mirrorSwitched) return
             // Jeda 1,5 dtk WAJIB didaftarkan sebagai token retry (issue
             // #1372): cabang ini berjalan di dalam job attempt yang gagal,
             // dan begitu handleFailure kembali, invokeOnCompletion langsung

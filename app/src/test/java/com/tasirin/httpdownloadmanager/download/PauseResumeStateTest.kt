@@ -98,4 +98,22 @@ class PauseResumeStateTest {
         assertFalse(shouldRevivePredecessorMonitor(DownloadState.COMPLETED))
         assertFalse(shouldRevivePredecessorMonitor(null))
     }
+
+    @Test
+    fun `pindah mirror atomik terhadap pause (issue 2505)`() {
+        // Cek status + hapus partial + pindah mirror wajib dalam satu
+        // monitor engine (kunci updateItem pause/cancel): pause yang
+        // menyela di antaranya dulu menghapus partial sedangkan
+        // pindah mirror ditolak.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val lock = src!!.indexOf("val mirrorSwitched = synchronized(this) {")
+        assertTrue("blok atomik mirror hilang", lock >= 0)
+        val delete = src.indexOf("fileSaver.partialFiles(item)", lock)
+        val token = src.indexOf("val mirrorToken", lock)
+        assertTrue("hapus partial harus di dalam blok atomik", delete > lock)
+        assertTrue("token hanya sesudah blok atomik", token > delete)
+        assertTrue(src.contains("if (!mirrorSwitched) return"))
+    }
 }
