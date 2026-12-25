@@ -648,6 +648,43 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `grantPathCovers searah sadar kapital FAT dan alias primer`() {
+        // Issue #2686; ekspektasi port Python 1:1
+        // (audit-dm-20261225-4/port-2686.py).
+        assertTrue(
+            VolumePaths.grantPathCovers(
+                "/storage/6EC3-C749", "/storage/6ec3-c749/Download"
+            )
+        )
+        assertTrue(
+            VolumePaths.grantPathCovers(
+                "/storage/emulated/0", "/sdcard/Download"
+            )
+        )
+        assertTrue(
+            VolumePaths.grantPathCovers(
+                "/sdcard", "/storage/emulated/0/Download"
+            )
+        )
+        assertFalse(
+            VolumePaths.grantPathCovers(
+                "/storage/6EC3-C749/Download", "/storage/6ec3-c749"
+            )
+        )
+        assertFalse(
+            VolumePaths.grantPathCovers(
+                "/storage/6EC3-C749/Down", "/storage/6ec3-c749/Download"
+            )
+        )
+        assertFalse(
+            VolumePaths.grantPathCovers(
+                "/storage/emulated/0/Movies",
+                "/storage/emulated/0/movies/Sub"
+            )
+        )
+    }
+
+    @Test
     fun `claimedDocName menolak dokumen lama berisi dan length gagal`() {
         // Issue #2530; ekspektasi port Python 1:1 (/tmp/port_2530.py).
         assertEquals("film.mp4", claimedDocName("film.mp4", "film.mp4", 0L))
