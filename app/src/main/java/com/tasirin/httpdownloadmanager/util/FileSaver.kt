@@ -1271,6 +1271,18 @@ class FileSaver(context: Context) {
                 val existingSize = runCatching { created.length() }.getOrNull()
                 val accepted = claimedDocName(actual, unique, existingSize)
                 if (accepted == null) {
+                    // Dokumen hasil createFile yang ditolak (issue
+                    // #2819): cek ulang ukurannya -- terbukti 0 byte
+                    // berarti dokumen kosong baru buatan panggilan
+                    // ini (findFile sebelumnya null) dan wajib
+                    // dibuang, bukan yatim permanen; berisi/tak
+                    // terbaca bisa dokumen asing, ditinggalkan.
+                    if (rejectedDocDeletable(
+                            runCatching { created.length() }.getOrNull()
+                        )
+                    ) {
+                        runCatching { created.delete() }
+                    }
                     rejected += unique
                     continue
                 }
@@ -1396,6 +1408,15 @@ class FileSaver(context: Context) {
                 val actual = runCatching { created.name }.getOrNull()
                 val size = runCatching { created.length() }.getOrNull()
                 if (claimedDocName(actual, "$unique.part", size) == null) {
+                    // Sejajar claimCustomDoc (issue #2819): staging
+                    // kosong baru yang ditolak dibuang sesudah cek
+                    // ulang ukuran terbukti 0 byte.
+                    if (rejectedDocDeletable(
+                            runCatching { created.length() }.getOrNull()
+                        )
+                    ) {
+                        runCatching { created.delete() }
+                    }
                     rejected += unique
                     continue
                 }
@@ -2264,11 +2285,19 @@ class FileSaver(context: Context) {
         // yatim tertinggal selamanya di folder pengguna (tak dirujuk
         // item mana pun, tak tersapu pembersih partial). Buang dokumen
         // yang BARU dibuat panggilan ini; dokumen lama tak disentuh.
-        val output = appContext.contentResolver.openOutputStream(target.uri, "wt")
-            ?: run {
-                if (createdDoc) runCatching { target.delete() }
-                return null
-            }
+        // openOutputStream bisa MELEMPAR, bukan hanya null (issue
+        // #2819, pola stageIntoDoc #1462): dokumen baru wajib
+        // dibuang di kedua bentuk kegagalan, writer belum
+        // terkonsumsi jadi null aman untuk kaskade berikut.
+        val output = try {
+            appContext.contentResolver.openOutputStream(target.uri, "wt")
+        } catch (e: Exception) {
+            if (createdDoc) runCatching { target.delete() }
+            return null
+        } ?: run {
+            if (createdDoc) runCatching { target.delete() }
+            return null
+        }
         try {
             output.use { writer(it) }
         } catch (e: Exception) {
@@ -2326,11 +2355,19 @@ class FileSaver(context: Context) {
         val (target, unique, createdDoc) = claimCustomDoc(tree, fileName) ?: return null
         // Sama seperti writeCustomFolder: stream null sesudah dokumen
         // dibuat meninggalkan yatim 0-byte — buang yang baru dibuat.
-        val output = appContext.contentResolver.openOutputStream(target.uri, "wt")
-            ?: run {
-                if (createdDoc) runCatching { target.delete() }
-                return null
-            }
+        // openOutputStream bisa MELEMPAR, bukan hanya null (issue
+        // #2819, pola stageIntoDoc #1462): dokumen baru wajib
+        // dibuang di kedua bentuk kegagalan, writer belum
+        // terkonsumsi jadi null aman untuk kaskade berikut.
+        val output = try {
+            appContext.contentResolver.openOutputStream(target.uri, "wt")
+        } catch (e: Exception) {
+            if (createdDoc) runCatching { target.delete() }
+            return null
+        } ?: run {
+            if (createdDoc) runCatching { target.delete() }
+            return null
+        }
         try {
             output.use { out ->
                 // Baca .part TANPA mengikuti symlink (#1947).
@@ -5829,6 +5866,14 @@ internal fun grantStillNeeded(
  *  aktual kosong/blank dari provider jatuh ke nama diminta (issue
  *  #2581, sejajar actualNameOrFallback) -- nama hasil klaim kosong
  *  tak boleh menjadi nama terbitan. */
+/** Dokumen SAF yang ditolak klaim boleh dibuang (issue #2819,
+ *  murni): hanya bila cek ulang ukuran terbukti 0 byte --
+ *  dokumen kosong baru buatan createFile panggilan ini.
+ *  Berisi atau tak terbaca bisa dokumen asing milik pihak
+ *  lain dan wajib ditinggalkan. */
+internal fun rejectedDocDeletable(recheckedSize: Long?): Boolean =
+    recheckedSize == 0L
+
 internal fun claimedDocName(
     actual: String?,
     requested: String,
