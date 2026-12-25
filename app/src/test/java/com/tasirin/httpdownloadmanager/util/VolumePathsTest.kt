@@ -506,6 +506,33 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `akar MediaStore diagnostik berplafon dan probe bersih tanpa sisa`() {
+        // Issue #2755, ekspektasi port-2755.py.
+        assertEquals(
+            listOf("a" to 3, "b" to 2) to (0 to 0),
+            capDiagnosticRootCounts(mapOf("a" to 3, "b" to 2), 32)
+        )
+        assertEquals(
+            listOf("b" to 5, "c" to 3) to (1 to 1),
+            capDiagnosticRootCounts(mapOf("a" to 1, "b" to 5, "c" to 3), 2)
+        )
+        assertEquals(
+            listOf("a" to 2, "b" to 2) to (1 to 2),
+            capDiagnosticRootCounts(mapOf("b" to 2, "a" to 2, "c" to 2), 2)
+        )
+        assertEquals(
+            emptyList<Pair<String, Int>>() to (0 to 0),
+            capDiagnosticRootCounts(emptyMap(), 32)
+        )
+        // Probe yang berhasil dihapus tak memanggil pencatat sisa.
+        val dir = temp.newFolder("probe-bersih")
+        var leftover: File? = null
+        assertTrue(probeWritableDirectory(dir) { leftover = it })
+        assertNull(leftover)
+        assertEquals(emptyList<String>(), dir.listFiles()!!.map { it.name })
+    }
+
+    @Test
     fun `diagnostik menyamarkan path nama berkas dan URI hibah`() {
         // Issue #2433.
         assertEquals(

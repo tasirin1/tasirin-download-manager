@@ -1925,7 +1925,7 @@ class FileSaver(context: Context) {
             )
             return null
         }
-        val probeOk = probeWritableDirectory(mediaRwDir)
+        val probeOk = probeWritableDirectory(mediaRwDir) { noteProbeLeftover(it) }
         if (!probeOk) {
             noteSecondaryDiagnostic(
                 "media_rw probe ${mediaRwDir.absolutePath}: not writable"
@@ -1971,7 +1971,7 @@ class FileSaver(context: Context) {
                 )
                 continue
             }
-            val probeOk = probeWritableDirectory(dir)
+            val probeOk = probeWritableDirectory(dir) { noteProbeLeftover(it) }
             if (!probeOk) {
                 noteSecondaryDiagnostic(
                     "runtime $view probe ${dir.absolutePath}: not writable"
@@ -2956,6 +2956,29 @@ class FileSaver(context: Context) {
 
     /** SIZE baris MediaStore DATA untuk [path], atau null bila tak
      *  ada baris/kueri gagal (issue #2748). */
+    /** Catat probe tulis yang gagal dihapus sebagai klaim staging
+     *  (issue #2755) dalam bentuk mentah dan kanonikal induknya,
+     *  agar sapuan folder luar mengenalinya apa pun bentuk path
+     *  yang dibandingkan. */
+    private fun noteProbeLeftover(probe: File) {
+        if (!StoragePrefs.noteExternalStagingClaim(
+                appContext, probe.absolutePath
+            )
+        ) {
+            App.logEvent("STORAGE probe leftover claim unrecorded")
+        }
+        val parent = probe.parentFile ?: return
+        val canonParent = runCatching {
+            parent.canonicalFile.absolutePath
+        }.getOrNull() ?: return
+        val canonPath = File(canonParent, probe.name).absolutePath
+        if (canonPath != probe.absolutePath) {
+            if (!StoragePrefs.noteExternalStagingClaim(appContext, canonPath)) {
+                App.logEvent("STORAGE probe leftover claim unrecorded")
+            }
+        }
+    }
+
     private fun mediaStoreDataRowSize(path: String): Long? = runCatching {
         appContext.contentResolver.query(
             MediaStore.Files.getContentUri("external"),
@@ -5451,7 +5474,10 @@ internal fun secondaryChainAllowed(
  *  direktori bernama probe tak memvonis rute tak-writable
  *  selamanya. Hanya berkas yang baru dibuat panggilan ini yang
  *  dihapus. */
-internal fun probeWritableDirectory(dir: File): Boolean {
+internal fun probeWritableDirectory(
+    dir: File,
+    onLeftover: ((File) -> Unit)? = null
+): Boolean {
     if (!dir.isDirectory) return false
     repeat(4) {
         val probe = File(
@@ -5460,7 +5486,16 @@ internal fun probeWritableDirectory(dir: File): Boolean {
         )
         val created = runCatching { probe.createNewFile() }.getOrDefault(false)
         if (created) {
-            runCatching { probe.delete() }
+            val deleted = runCatching { probe.delete() }.getOrDefault(false) ||
+                runCatching { probe.delete() }.getOrDefault(false)
+            if (!deleted && probe.exists()) {
+                // Probe yang gagal dihapus tak boleh tertinggal
+                // tanpa jejak (issue #2755): pemanggil mencatatnya
+                // sebagai klaim staging agar sapuan yatim
+                // membuangnya sesudah tua, bukan menumpuk berkas
+                // tersembunyi di folder pengguna tiap ekspor log.
+                onLeftover?.invoke(probe)
+            }
             return true
         }
         // Nama unik bertabrakan (praktis mustahil) atau folder tak

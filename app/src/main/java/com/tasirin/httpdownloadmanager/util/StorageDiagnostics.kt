@@ -25,12 +25,31 @@ import java.io.File
  */
 object StorageDiagnostics {
 
-    private fun probeWritable(dir: File): String = runCatching {
-        if (!dir.isDirectory) return "not a directory"
-        // Probe unik atomik bersama (issue #2432): tak menghapus
-        // berkas pengguna bernama probe dan tak balapan antar-probe.
-        if (probeWritableDirectory(dir)) "writable" else "create refused"
-    }.getOrElse { it.javaClass.simpleName }
+    private fun probeWritable(context: Context, dir: File): String =
+        runCatching {
+            if (!dir.isDirectory) return "not a directory"
+            // Probe unik atomik bersama (issue #2432): tak menghapus
+            // berkas pengguna bernama probe dan tak balapan
+            // antar-probe. Probe yang gagal dihapus dicatat sebagai
+            // klaim staging (issue #2755) agar sapuan yatim
+            // membuangnya, bukan menumpuk tiap ekspor log.
+            val writable = probeWritableDirectory(dir) { probe ->
+                StoragePrefs.noteExternalStagingClaim(
+                    context, probe.absolutePath
+                )
+                val parent = probe.parentFile
+                val canonParent = parent?.let {
+                    runCatching { it.canonicalFile.absolutePath }.getOrNull()
+                }
+                if (canonParent != null) {
+                    val canonPath = File(canonParent, probe.name).absolutePath
+                    if (canonPath != probe.absolutePath) {
+                        StoragePrefs.noteExternalStagingClaim(context, canonPath)
+                    }
+                }
+            }
+            if (writable) "writable" else "create refused"
+        }.getOrElse { it.javaClass.simpleName }
 
     private fun folderReport(context: Context, label: String, path: String): String {
         // Segmen mentah tak boleh dipakai membangun path probe
@@ -42,7 +61,7 @@ object StorageDiagnostics {
             "$label: ${redactDiagnosticPath(normalized)} (exists=${dir.exists()}, dir=${dir.isDirectory}, " +
                 "read=${dir.canRead()}, write=${dir.canWrite()}, " +
                 "secondary=${VolumePaths.isSecondaryVolumePath(normalized)}, " +
-                "raw probe=${probeWritable(dir)})"
+                "raw probe=${probeWritable(context, dir)})"
         )
         val segments = normalized.trim('/').split('/').filter { it.isNotEmpty() }
         if (segments.size >= 2 && segments[0] == "storage" &&
@@ -50,13 +69,13 @@ object StorageDiagnostics {
         ) {
             val mediaRw = File("/mnt/media_rw/" + segments.drop(1).joinToString("/"))
             lines += "  media_rw: ${redactDiagnosticPath(mediaRw.absolutePath)} " +
-                "(exists=${mediaRw.exists()}, probe=${probeWritable(mediaRw)})"
+                "(exists=${mediaRw.exists()}, probe=${probeWritable(context, mediaRw)})"
             for (view in listOf("write", "default", "read")) {
                 val runtime = File(
                     "/mnt/runtime/$view/" + segments.drop(1).joinToString("/")
                 )
                 lines += "  runtime/$view: ${redactDiagnosticPath(runtime.absolutePath)} " +
-                    "(exists=${runtime.exists()}, probe=${probeWritable(runtime)})"
+                    "(exists=${runtime.exists()}, probe=${probeWritable(context, runtime)})"
             }
             val relative = segments.drop(2).joinToString("/")
             val docId = if (relative.isEmpty()) "${segments[1]}:"
@@ -115,7 +134,7 @@ object StorageDiagnostics {
         }.getOrDefault(emptyList())
         lines += "App-specific external dirs (${appDirs.size}):"
         appDirs.forEach {
-            lines += "  ${redactDiagnosticPath(it.absolutePath)} (probe=${probeWritable(it)})"
+            lines += "  ${redactDiagnosticPath(it.absolutePath)} (probe=${probeWritable(context, it)})"
         }
         lines += folderReport(
             context, "Text/download folder",
@@ -230,13 +249,27 @@ object StorageDiagnostics {
                     val root = data.split('/').take(3).joinToString("/")
                     counts[root] = (counts[root] ?: 0) + 1
                 }
-                counts.entries.sortedByDescending { it.value }
-                    .map { "${redactDiagnosticPath(it.key)}: ${it.value} rows" } +
-                    if (truncated) {
-                        listOf("(scan truncated at $MEDIA_ROW_SCAN_LIMIT rows)")
+                // Jumlah akar yang dicetak berplafon (issue #2755):
+                // pindaian memang dibatasi, tetapi DATA korup
+                // berakar bervariasi dulu menghasilkan laporan
+                // hingga belasan ribu baris di kepala ekspor log.
+                val (topRoots, omitted) = capDiagnosticRootCounts(
+                    counts, MEDIA_ROOT_PRINT_LIMIT
+                )
+                topRoots.map {
+                    "${redactDiagnosticPath(it.first)}: ${it.second} rows"
+                } + listOfNotNull(
+                    if (omitted.first > 0) {
+                        "(+${omitted.first} more roots, ${omitted.second} rows)"
                     } else {
-                        emptyList()
+                        null
+                    },
+                    if (truncated) {
+                        "(scan truncated at $MEDIA_ROW_SCAN_LIMIT rows)"
+                    } else {
+                        null
                     }
+                )
             } ?: emptyList()
         }.getOrElse { listOf("failed: ${it.javaClass.simpleName}") }
         lines += "MediaStore file rows by root (${mediaRows.size}):"
@@ -245,6 +278,7 @@ object StorageDiagnostics {
     }
 
     private const val MEDIA_ROW_SCAN_LIMIT = 20_000
+    private const val MEDIA_ROOT_PRINT_LIMIT = 32
 
     /** Ringkasan satu baris untuk log realtime saat aplikasi start. */
     fun summaryLine(context: Context): String {
@@ -388,4 +422,21 @@ internal fun redactDiagnosticText(text: String): String {
     // ia bisa berupa nama berkas pribadi tanpa garis miring.
     val suffix = if (error != null) ": $error" else ""
     return head + redactDiagnosticPath(pathPart) + suffix
+}
+
+/** Plafon baris akar MediaStore pada laporan diagnostik (issue
+ *  #2755): akar terurut hitungan menurun (seri diurut nama agar
+ *  deterministik), dipotong [cap]; sisanya diringkas sebagai
+ *  pasangan (jumlah akar terbuang, jumlah barisnya). Murni. */
+internal fun capDiagnosticRootCounts(
+    counts: Map<String, Int>,
+    cap: Int
+): Pair<List<Pair<String, Int>>, Pair<Int, Int>> {
+    val ordered = counts.entries
+        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }
+            .thenBy { it.key })
+        .map { it.key to it.value }
+    val top = ordered.take(cap.coerceAtLeast(0))
+    val rest = ordered.drop(cap.coerceAtLeast(0))
+    return top to (rest.size to rest.sumOf { it.second })
 }
