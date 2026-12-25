@@ -702,6 +702,18 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `twitterApiPath - segmen titik ditolak (issue 2783)`() {
+        assertEquals(
+            "/user/status/123",
+            SocialMediaExtractor.twitterApiPath("/user/status/123")
+        )
+        assertNull(SocialMediaExtractor.twitterApiPath("/../../admin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/%2e%2e/admin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/user/./status/1"))
+        assertNull(SocialMediaExtractor.twitterApiPath("user/status/1"))
+    }
+
+    @Test
     fun `parseHentaiHavenPage - data-src dan twitter stream`() {
         val html = "<html><head><title>Data Test - Hentai Haven</title>" +
             "<meta name=\"twitter:player:stream\" content=\"https://cdn.example.com/tw.mp4\"/>" +

@@ -3892,6 +3892,23 @@ object SocialMediaExtractor {
         return options.firstOrNull()
     }
 
+    /** Path Twitter yang boleh ditempel ke endpoint
+     *  vxtwitter (issue #2783, murni): segmen titik (termasuk
+     *  bentuk ter-encode) ditolak agar normalisasi server
+     *  tak bisa menggeser permintaan keluar /twitter/...
+     *  Ekspektasi dibuktikan port Python 1:1
+     *  (audit-dm-20261225-5/port-2783.py). */
+    internal fun twitterApiPath(path: String): String? {
+        if (!path.startsWith("/") || path.contains('\\')) return null
+        for (segment in path.split('/')) {
+            val lower = segment.lowercase(Locale.ROOT)
+            if (lower == "." || lower == ".." || lower == "%2e" ||
+                lower == "%2e%2e" || lower == ".%2e" || lower == "%2e."
+            ) return null
+        }
+        return path
+    }
+
     private fun extractAllTwitter(url: String): List<Result> {
         // Deteksi rute menerima x.com TANPA skema (X_URL_RE membuat
         // skema opsional), tetapi URL() melempar tanpa skema dan
@@ -3909,7 +3926,7 @@ object SocialMediaExtractor {
         val cleanUrl = withScheme
             .replace("https://www.x.com/", "https://twitter.com/")
             .replace("https://x.com/", "https://twitter.com/")
-        val path = URL(cleanUrl).path
+        val path = twitterApiPath(URL(cleanUrl).path) ?: return emptyList()
         val json = httpGet("https://api.vxtwitter.com/twitter$path") ?: return emptyList()
         val obj = parseJsonObjectOrNull(json) ?: return emptyList()
         val tweet = obj.optJSONObject("tweet") ?: return emptyList()
