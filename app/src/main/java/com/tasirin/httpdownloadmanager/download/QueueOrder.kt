@@ -95,6 +95,15 @@ internal fun hasActiveMonitorSuccessor(
         )
 }
 
+/** Target monitor dari snapshot tick masih sah pada keadaan
+ *  TERKINI (issue #2504)? Probe berjalan berdetik-detik; pendahulu
+ *  yang dihapus, dimatikan monitornya, atau berubah status selama
+ *  probe tak boleh lagi dibuatkan penerus — tindakan eksplisit
+ *  terakhir pengguna menang atas snapshot tick. Murni agar bisa
+ *  di-unit-test. */
+internal fun isMonitorTargetStillValid(fresh: DownloadItem?): Boolean =
+    fresh != null && fresh.monitor && fresh.state == DownloadState.COMPLETED
+
 /** Normalisasi URL untuk dedup (issue #2010): skema dan host dilipat
  *  ke huruf kecil, port default (:80 http / :443 https) dibuang,
  *  fragmen dibuang, garis miring akhir path dibuang (`/a/` == `/a`,

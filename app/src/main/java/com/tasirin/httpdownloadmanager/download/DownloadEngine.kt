@@ -2317,6 +2317,12 @@ class DownloadEngine(appContext: Context) {
             // tick yang dibatalkan tetap menghabiskan semua item.
             coroutineContext.ensureActive()
             runCatching {
+                // Snapshot target bisa basi oleh probe item
+                // sebelumnya (issue #2504): vonis ulang keadaan
+                // terkini sebelum mem-probe.
+                if (!isMonitorTargetStillValid(_items.value.find { it.id == item.id })) {
+                    return@runCatching
+                }
                 // Jangan tumpuk bila versi baru sudah sedang
                 // diunduh/diantre/ter-pause (issue #2452: penerus
                 // ter-pause yang tak dihitung membuat tick ini
@@ -2335,6 +2341,17 @@ class DownloadEngine(appContext: Context) {
                 val etagChanged = item.etag.isNotBlank() && !probe.etag.isNullOrBlank() &&
                     normalizeEtagForCompare(probe.etag) != normalizeEtagForCompare(item.etag)
                 if (sizeChanged || etagChanged) {
+                    // Vonis ulang sesudah probe (issue #2504):
+                    // pendahulu yang dihapus/dimatikan monitornya
+                    // selama probe tak dibuatkan penerus, dan
+                    // penerus memakai data pendahulu TERKINI.
+                    val fresh = _items.value.find { it.id == item.id }
+                    if (!isMonitorTargetStillValid(fresh) || fresh?.url != item.url ||
+                        hasActiveMonitorSuccessor(_items.value, item)
+                    ) {
+                        return@runCatching
+                    }
+                    val predecessor = fresh!!
                     App.logEvent(
                         "MONITOR: new version detected for ${item.fileName} " +
                             "(${Formats.bytes(probe.sizeBytes)})"
@@ -2342,20 +2359,20 @@ class DownloadEngine(appContext: Context) {
                     // Monitoring diteruskan ke item baru; item lama dimatikan
                     // agar tick berikutnya tidak mengantre duplikat penuh lagi.
                     val newId = addDownload(
-                        url = item.url,
-                        fileName = item.fileName,
-                        username = item.username,
-                        password = item.password,
-                        headers = item.headers,
-                        method = item.method,
-                        postBody = item.postBody,
+                        url = predecessor.url,
+                        fileName = predecessor.fileName,
+                        username = predecessor.username,
+                        password = predecessor.password,
+                        headers = predecessor.headers,
+                        method = predecessor.method,
+                        postBody = predecessor.postBody,
                         // Mirror pendahulu ikut diwarisi (issue #519):
                         // tanpa ini unduhan pembaruan tak punya jalur
                         // cadangan yang dikonfigurasi pengguna untuk
                         // berkas yang sama.
-                        mirrors = item.mirrors,
-                        speedLimitKbps = item.speedLimitKbps,
-                        priority = item.priority,
+                        mirrors = predecessor.mirrors,
+                        speedLimitKbps = predecessor.speedLimitKbps,
+                        priority = predecessor.priority,
                         // Checksum TIDAK diwarisi (issue #512): checksum
                         // pendahulu adalah sidik jari isi versi LAMA,
                         // sedangkan pemicu penerus justru perubahan isi —
@@ -2366,14 +2383,14 @@ class DownloadEngine(appContext: Context) {
                         // baru atau ada sidecar — tanpa itu terbit tanpa
                         // verifikasi, seperti unduhan biasa.
                         checksum = "",
-                        destination = item.destination,
-                        folderPath = item.folderPath,
+                        destination = predecessor.destination,
+                        folderPath = predecessor.folderPath,
                         monitor = true,
-                        replacesItemId = item.id,
+                        replacesItemId = predecessor.id,
                         // Asal diwarisi (issue #1660): penerus adalah
                         // versi baru unduhan yang sama — bila pendahulu
                         // dari remote, penerusnya pun tak ikut auto-open.
-                        addedViaRemote = item.addedViaRemote
+                        addedViaRemote = predecessor.addedViaRemote
                     )
                     if (newId.isNotEmpty()) {
                         updateItem(item.id) { it.copy(monitor = false) }

@@ -82,4 +82,20 @@ class DownloadQueueTest {
         val running = unrelated.copy(state = DownloadState.DOWNLOADING)
         assertTrue(hasActiveMonitorSuccessor(listOf(predecessor, running), predecessor))
     }
+
+    @Test
+    fun `target monitor divonis ulang sesudah probe (issue 2504)`() {
+        val predecessor = item("pred").copy(
+            state = DownloadState.COMPLETED, monitor = true
+        )
+        assertTrue(isMonitorTargetStillValid(predecessor))
+        // Dihapus selama probe.
+        assertFalse(isMonitorTargetStillValid(null))
+        // Monitor dimatikan pengguna selama probe.
+        assertFalse(isMonitorTargetStillValid(predecessor.copy(monitor = false)))
+        // Status berubah selama probe.
+        assertFalse(
+            isMonitorTargetStillValid(predecessor.copy(state = DownloadState.FAILED))
+        )
+    }
 }
