@@ -414,6 +414,11 @@ class DownloadItemCodecTest {
             DownloadItemCodec.decodedError("gagal\u202Eabc\ndef")
         )
         assertEquals(null, DownloadItemCodec.decodedError("\u2060\u0001"))
+        // Variation selector + pemformat lain (issue #2738).
+        assertEquals(
+            "gagal abc def",
+            DownloadItemCodec.decodedError("gagal\uFE0Fabc\u202Fdef")
+        )
         assertEquals("biasa", DownloadItemCodec.decodedError("biasa"))
         assertEquals(null, DownloadItemCodec.decodedError(""))
     }
@@ -643,6 +648,14 @@ class DownloadItemCodecTest {
             "a_b_c_d_e_f.mp4",
             DownloadItemCodec.decodedFileName(
                 "a\u061Cb\u200Bc\uFEFFd\u2028e\u2029f.mp4"
+            )
+        )
+        // Variation selector (termasuk suplementer) + U+180E/
+        // U+202F/U+205F (issue #2738).
+        assertEquals(
+            "a_b_c_d_e_f.mp4",
+            DownloadItemCodec.decodedFileName(
+                "a\uFE0Fb\uDB40\uDD00c\u180Ed\u202Fe\u205Ff.mp4"
             )
         )
         val hash = "a".repeat(64)

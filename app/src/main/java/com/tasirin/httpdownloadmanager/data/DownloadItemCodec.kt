@@ -484,6 +484,10 @@ object DownloadItemCodec {
                 cp == 0x00AD || cp == 0x034F ||
                 cp in 0x200B..0x200F || cp in 0x2028..0x202E ||
                 cp in 0x2066..0x206F || cp in 0xFFF9..0xFFFB ||
+                // Variation selector + pemformat tak terlihat
+                // lain (issue #2738).
+                cp in 0xFE00..0xFE0F || cp in 0xE0100..0xE01EF ||
+                cp in 0x180B..0x180E || cp == 0x202F || cp == 0x205F ||
                 cp == 0xE0001 || cp in 0xE0020..0xE007F
             if (bad) sb.append(' ') else sb.appendCodePoint(cp)
             i += Character.charCount(cp)
@@ -506,6 +510,8 @@ object DownloadItemCodec {
                 c in '\u2066'..'\u206F' || c == '\u2060' ||
                 c == '\u00AD' || c == '\u034F' ||
                 c in '\uFFF9'..'\uFFFB' ||
+                c in '\uFE00'..'\uFE0F' || cp in 0xE0100..0xE01EF ||
+                c in '\u180B'..'\u180E' || c == '\u202F' || c == '\u205F' ||
                 cp == 0xE0001 || cp in 0xE0020..0xE007F ||
                 c == ':' || c == '*' || c == '?' || c == '"' ||
                 c == '<' || c == '>' || c == '|'

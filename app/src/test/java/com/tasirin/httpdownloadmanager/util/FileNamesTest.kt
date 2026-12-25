@@ -30,6 +30,8 @@ class FileNamesTest {
         assertEquals("film_.mp4", FileNames.safe("film\u2060.mp4"))
         assertEquals("a_b.mp4", FileNames.safe("a\u00ADb.mp4"))
         assertEquals("a_b.mp4", FileNames.safe("a\uDB40\uDC41b.mp4"))
+        // Variation selector + pemformat lain (issue #2738).
+        assertEquals("a_b_c.mp4", FileNames.safe("a\uFE0Fb\u202Fc.mp4"))
         // Hasil sanitasi lolos validator lengkap.
         assertTrue(
             com.tasirin.httpdownloadmanager.remote.ServerSecurity
