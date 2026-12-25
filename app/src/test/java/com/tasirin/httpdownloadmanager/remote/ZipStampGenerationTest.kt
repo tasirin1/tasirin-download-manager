@@ -55,12 +55,36 @@ class ZipStampGenerationTest {
         assertTrue("generasi memo tak ditangkap sebelum hitung", capture in 0 until compute)
         assertTrue("memo dipasang tanpa syarat generasi", install > compute)
 
+        // Issue #2739: generasi kreasi datang dari handler (ditangkap
+        // sebelum cap kunci dihitung), bukan ditangkap zipCached
+        // sesudah antre slot kreasi.
         val cached = functionBody(src, "private fun zipCached")
-        val genCapture = cached.indexOf("val generation = synchronized(zipStampMemoLock)")
+        assertTrue(
+            "zipCached tak menerima generasi handler",
+            cached.startsWith("private fun zipCached(key: String, generation: Long,")
+        )
+        assertTrue(
+            "zipCached masih menangkap generasi sendiri",
+            !cached.contains("val generation = synchronized(zipStampMemoLock)")
+        )
         val create = cached.indexOf("val file = create()")
         val entryInstall = cached.indexOf("if (generation == zipStampGeneration)")
-        assertTrue("generasi kreasi tak ditangkap sebelum create", genCapture in 0 until create)
         assertTrue("entri ZIP dipasang tanpa syarat generasi", entryInstall > create)
+
+        val fsZip = functionBody(src, "private fun fsZip")
+        val fsCapture = fsZip.indexOf("val zipGeneration = currentZipStampGeneration()")
+        val fsStamp = fsZip.indexOf("memoizedZipStamp(")
+        assertTrue("fsZip menangkap generasi sesudah cap", fsCapture in 0 until fsStamp)
+        assertTrue("fsZip tak meneruskan generasi", fsZip.contains("openZipStream(key, zipGeneration)"))
+
+        val mediaZip = functionBody(src, "private fun mediaZip")
+        val mediaCapture = mediaZip.indexOf("val zipGeneration = currentZipStampGeneration()")
+        val mediaStamp = mediaZip.indexOf("val tokenStamp")
+        assertTrue("mediaZip menangkap generasi sesudah cap", mediaCapture in 0 until mediaStamp)
+        assertTrue(
+            "mediaZip tak meneruskan generasi",
+            mediaZip.contains("openZipStream(key, zipGeneration)")
+        )
 
         val open = functionBody(src, "private fun openZipStream")
         assertTrue(

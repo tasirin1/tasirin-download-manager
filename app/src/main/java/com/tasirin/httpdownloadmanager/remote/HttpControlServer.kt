@@ -2540,6 +2540,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // EKSTERNAL (aplikasi lain/USB) tak melewati invalidasi server,
         // jadi kunci path saja menyajikan ZIP basi sampai TTL 60 detik.
         // Parser kunci di invalidateZipCacheFor memotong segmen ini.
+        // Generasi ditangkap SEBELUM cap dihitung (issue #2739):
+        // invalidasi di jendela cap/pra-cek/antre slot membuat
+        // pemasangan ditolak, bukan isi baru di kunci cap lama.
+        val zipGeneration = currentZipStampGeneration()
         val key = if (raw.startsWith(MS_PREFIX)) {
             // Kunci dari ejaan ternormalisasi: varian whitespace/slash
             // folder yang sama berbagi satu entri cache (issue #2508).
@@ -2612,7 +2616,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
         }
         val (input, total, zipCreated) = try {
-            openZipStream(key) {
+            openZipStream(key, zipGeneration) {
                 val created = createTempZip { zos ->
                     // Hitungan kedua cabang dicatat dengan mekanisme yang
                     // sama seperti mediaZip (issue #886): ditulis di dalam
@@ -2698,10 +2702,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Stream ZIP + total + apakah ZIP-nya dibuat oleh request ini
      *  (komponen ketiga, diteruskan dari zipCached — issue #1384). */
     private fun openZipStream(
-        key: String, create: () -> File?
+        key: String, generation: Long, create: () -> File?
     ): Triple<java.io.InputStream, Long, Boolean>? {
         repeat(2) {
-            val (tmp, created, installed) = zipCached(key, create) ?: return null
+            val (tmp, created, installed) = zipCached(key, generation, create) ?: return null
             val input = runCatching { FileInputStream(tmp) }.getOrNull()
             if (input == null) {
                 if (!installed) runCatching { tmp.delete() }
@@ -2752,6 +2756,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Satu-satunya corong pembersihan memo cap: kosongkan memo dan
      *  naikkan generasi agar hitungan/kreasi yang sedang berjalan
      *  tak memasang hasil pra-invalidasi (issue #2680). */
+    /** Generasi memo cap saat ini (issue #2739): handler menangkapnya
+     *  sebelum menghitung cap kunci lalu meneruskannya ke zipCached,
+     *  agar invalidasi sesudah cap tak terlihat sebagai generasi baru. */
+    private fun currentZipStampGeneration(): Long =
+        synchronized(zipStampMemoLock) { zipStampGeneration }
+
     private fun clearZipStampMemo() {
         synchronized(zipStampMemoLock) {
             zipStampGeneration++
@@ -2961,7 +2971,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  invalidasi sehingga hasilnya tak dipasang di kunci lama;
      *  pemanggil menyajikannya lalu meng-unlink berkasnya sesudah
      *  stream terbuka. */
-    private fun zipCached(key: String, create: () -> File?): Triple<File, Boolean, Boolean>? {
+    private fun zipCached(key: String, generation: Long, create: () -> File?): Triple<File, Boolean, Boolean>? {
         val now = System.currentTimeMillis()
         synchronized(zipLockFor(key)) {
             zipCache[key]?.let { (createdAt, file, _) ->
@@ -2997,9 +3007,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 }
                 if (!acquired) throw ZipBusyException()
                 try {
-                    val generation = synchronized(zipStampMemoLock) {
-                        zipStampGeneration
-                    }
+                    // Generasi dari handler (sebelum cap, issue #2739),
+                    // BUKAN ditangkap di sini sesudah antre slot.
                     val file = create() ?: return null
                     // Satu stat saja: dipakai untuk guard ukuran dan disimpan agar
                     // prune berikutnya tak perlu stat ulang tiap entri cache.
@@ -3196,6 +3205,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // tersegel membuat kedua cabang tak pernah tercapai dan cap
         // selalu 'x'. Pola sama dengan isMediaTokenAllowed.
         val sortedTokens = tokens.sorted()
+        // Generasi sebelum cap token (issue #2739, pola fsZip).
+        val zipGeneration = currentZipStampGeneration()
         val tokenStamp = sortedTokens.joinToString(";") { token ->
             memoizedZipStamp("tok:$token") {
                 val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context))
@@ -3216,7 +3227,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         val key = "tokens:" + sortedTokens.joinToString(",") + "|s:" + tokenStamp
         val (input, total, zipCreated) = try {
-            openZipStream(key) {
+            openZipStream(key, zipGeneration) {
                 val created = createTempZip { zos ->
                     val r = ZipCreator.zipTokens(zos, tokens, context, ::isFsPathAllowed, ::isMediaUriAllowed)
                     // Hitungan ditulis DI DALAM lambda pembuat (issue
