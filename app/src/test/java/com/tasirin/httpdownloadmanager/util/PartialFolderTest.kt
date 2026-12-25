@@ -1,7 +1,9 @@
 package com.tasirin.httpdownloadmanager.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Resolver lokasi .part folder tujuan (perintah owner 2026-12-05):
@@ -171,5 +173,19 @@ class PartialFolderTest {
                 appFolder = "/app-ssd", appUnifiedExists = false
             )
         )
+    }
+
+    @Test
+    fun `part asing senama di folder tujuan tak diadopsi`() {
+        // Issue #2749, ekspektasi port-2749.py: keberadaan .part di
+        // folder pengguna bukan bukti kepemilikan -- hanya klaim
+        // tercatat (atau internal privat) yang boleh diadopsi
+        // kelengketan folder / dikembalikan untuk ditulis.
+        assertTrue(shouldAdoptExistingPartial(exists = false, claimed = false, isInternal = false))
+        assertTrue(shouldAdoptExistingPartial(exists = false, claimed = true, isInternal = false))
+        assertTrue(shouldAdoptExistingPartial(exists = true, claimed = true, isInternal = false))
+        assertFalse(shouldAdoptExistingPartial(exists = true, claimed = false, isInternal = false))
+        assertTrue(shouldAdoptExistingPartial(exists = true, claimed = false, isInternal = true))
+        assertTrue(shouldAdoptExistingPartial(exists = true, claimed = true, isInternal = true))
     }
 }

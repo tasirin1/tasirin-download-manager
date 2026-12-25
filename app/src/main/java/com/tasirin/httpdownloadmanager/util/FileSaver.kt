@@ -205,9 +205,29 @@ class FileSaver(context: Context) {
         // (issue #2287): item bersegmen warisan hanya punya
         // .part.N di internal — cek gabungan saja membuatnya
         // pindah ke folder tujuan dan progres segmen yatim.
-        fun anyPartialExists(dir: File): Boolean =
-            File(dir, "$name.part").exists() ||
-                item.segments.any { File(dir, "$name.part.${it.index}").exists() }
+        // Keberadaan saja tak cukup di folder luar (issue #2749):
+        // .part ASING senama yang ditinggalkan aplikasi lain dulu
+        // membuat resolver memilih folder itu justru karena berkas
+        // asingnya ada, lalu engine menghapus/memangkas/menumpangi
+        // byte asing itu. Hanya .part yang klaimnya tercatat
+        // (atau internal privat) yang dihitung milik item ini.
+        val claimedPartials = StoragePrefs
+            .externalStagingClaimEntries(appContext)
+            .map(::stagingClaimKey).toSet()
+        fun anyPartialExists(dir: File): Boolean {
+            val names = buildList {
+                add("$name.part")
+                item.segments.forEach { add("$name.part.${it.index}") }
+            }
+            return names.any { partialName ->
+                val f = File(dir, partialName)
+                f.exists() && shouldAdoptExistingPartial(
+                    exists = true,
+                    claimed = f.absolutePath in claimedPartials,
+                    isInternal = dir == downloadDir
+                )
+            }
+        }
         // Kelengketan folder aplikasi SSD (issue #2427): keadaan
         // tulis bisa berubah di tengah umur item (izin baru
         // diberikan/dicabut, hibah SAF datang) sehingga folder
@@ -308,6 +328,20 @@ class FileSaver(context: Context) {
             val alreadyClaimed = StoragePrefs
                 .externalStagingClaimEntries(appContext)
                 .any { stagingClaimKey(it) == file.absolutePath }
+            if (!shouldAdoptExistingPartial(
+                    exists = file.exists(),
+                    claimed = alreadyClaimed,
+                    isInternal = false
+                )
+            ) {
+                // .part asing senama di folder tujuan (issue
+                // #2749): jangan kembalikan untuk ditulis -- engine
+                // menyelaraskannya ke catatan byte item (hapus /
+                // pangkas / tumpangi byte asing lalu terbit korup).
+                // Jatuh ke partial internal privat; berkas asing
+                // utuh dan tak pernah tercatat sebagai milik kita.
+                return File(downloadDir, partialName(fileName, segment))
+            }
             if (alreadyClaimed || !file.exists()) {
                 // Gagal catat tak membatalkan unduhan (issue
                 // #2682): partial adalah data pengguna, klaim di
@@ -5302,6 +5336,20 @@ internal fun shouldSweepExternalStaging(key: String, recordedClaims: Set<String>
  *  Murni agar bisa di-unit-test. */
 internal fun dataRowProvesPublished(rowSize: Long?, fileLength: Long): Boolean =
     rowSize != null && rowSize == fileLength
+
+/** .part yang sudah ada boleh diadopsi item ini (issue #2749):
+ *  hanya bila klaimnya tercatat sebagai milik aplikasi, atau ia
+ *  hidup di downloadDir internal privat. .part asing senama di
+ *  folder pengguna tak pernah tercatat, jadi kelengketan folder
+ *  dan pengembalian untuk ditulis wajib menolaknya -- kalau tidak
+ *  engine menghapus/memangkas/menumpangi byte asing itu. Berkas
+ *  yang belum ada selalu boleh: ia akan dibuat dan dicatat
+ *  klaimnya. Murni agar bisa di-unit-test. */
+internal fun shouldAdoptExistingPartial(
+    exists: Boolean,
+    claimed: Boolean,
+    isInternal: Boolean
+): Boolean = !exists || claimed || isInternal
 
 /** Gabung satu bacaan volume ke minimum berjalan (issue #1683):
  *  bacaan yang GAGAL (null) dilewati, bukan dianggap 0 — 0 hanya
