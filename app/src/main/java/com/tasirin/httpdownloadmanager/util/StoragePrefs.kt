@@ -261,8 +261,15 @@ object StoragePrefs {
     }
 
     fun getTextFolder(context: Context): String? =
-        prefs(context)
-            .safeString(KEY_TEXT_FOLDER, null)?.takeIf { it.isNotBlank() }
+        cleanTextFolder(prefs(context).safeString(KEY_TEXT_FOLDER, null))
+
+    /** Validasi folder teks tunggal sama seperti daftar folder
+     *  (issue #2900): relatif, akar, ber-newline, atau kepanjangan
+     *  dari nilai warisan dibuang, alias dikanonikalisasi --
+     *  konsumen publish/sweep/diagnostik tak lagi membaca nilai
+     *  mentah yang tak pernah melewati pembersih daftar. Murni. */
+    internal fun cleanTextFolder(raw: String?): String? =
+        raw?.let { cleanFolderList(listOf(it)).firstOrNull() }
 
     /** Folder ekstra (issue #2016): baca lewat cleanFolderList supaya
      *  duplikat warisan sembuh saat dibaca, sama seperti galeri. */
@@ -399,7 +406,7 @@ object StoragePrefs {
      *  sesudah fungsi gabungan ini menggantikannya.) */
     fun setTextFolderAndClearFolderUri(context: Context, path: String?) {
         prefs(context).edit {
-            putString(KEY_TEXT_FOLDER, path?.takeIf { it.isNotBlank() })
+            putString(KEY_TEXT_FOLDER, cleanTextFolder(path))
             putString(KEY_FOLDER_URI, null)
             remove("folder_name")
         }

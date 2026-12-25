@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(storage): folder teks kini divalidasi seperti daftar folder** -- nilai warisan relatif, akar, atau ber-newline dulu lolos mentah ke publish dan sweep; kini dibuang dan alias dikanonikalisasi (issue #2900).
 - **fix(storage): daftar folder tak lagi terpotong atau ganda diam-diam** -- alias ber-titik-titik kini ter-dedupe tanpa menyelesaikan symlink secara leksikal, entri akar dibuang, dan daftar warisan panjang tak lagi hilang pada Simpan berikutnya (issue #2899).
 - **fix(gallery): prefilter folder primer kini eksak kapital** -- LIKE yang tak peka kapital dulu menarik baris sibling beda kapital dan menggerus anggaran pindai galeri; folder primer kini memakai awalan eksak, volume sekunder tetap longgar (issue #2898).
 - **fix(gallery): penunggu scan galeri kini berdeadline** -- satu scan yang macet di provider dulu mengunci semua permintaan galeri berikutnya selamanya; penantian kini dibatasi dan sesudahnya disajikan cache basi atau hasil kosong ber-error (issue #2897).

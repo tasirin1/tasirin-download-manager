@@ -201,6 +201,20 @@ class GalleryFolderDedupTest {
     }
 
     @Test
+    fun `cleanTextFolder - validasi sama seperti daftar folder`() {
+        // Issue #2900.
+        assertEquals(
+            "/storage/emulated/0/Download",
+            StoragePrefs.cleanTextFolder("/sdcard/Download/")
+        )
+        assertEquals(null, StoragePrefs.cleanTextFolder("Download"))
+        assertEquals(null, StoragePrefs.cleanTextFolder("/"))
+        assertEquals(null, StoragePrefs.cleanTextFolder("/storage/emulated/0/A\nB"))
+        assertEquals(null, StoragePrefs.cleanTextFolder(null))
+        assertEquals(null, StoragePrefs.cleanTextFolder("   "))
+    }
+
+    @Test
     fun `isFatVolumePath - hanya segmen ID FAT XXXX-XXXX`() {
         assertTrue(StoragePrefs.isFatVolumePath("/storage/6EC3-C749/Download"))
         assertTrue(StoragePrefs.isFatVolumePath("/storage/6EC3-C749"))
