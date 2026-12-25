@@ -657,7 +657,14 @@ class ServerThumbnailTest {
         val src = SourceLocator.findSource(
             "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
         )!!.readText()
-        assertTrue(src.contains("\"Cache-Control\", \"private, max-age=300\""))
+        // Issue #2805: nilai dipilih thumbCacheControl dari
+        // penanda placeholder; asli tetap private 300 detik.
+        assertTrue(src.contains("thumbCacheControl(isPlaceholder)"))
         assertFalse(src.contains("\"Cache-Control\", \"public"))
+        val thumb = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/ServerThumbnail.kt"
+        )!!.readText()
+        assertTrue(thumb.contains("\"private, max-age=300\""))
+        assertTrue(thumb.contains("\"no-store\""))
     }
 }

@@ -1139,7 +1139,15 @@ object ServerSecurity {
                     m.groupValues[3] + masked
             }
         }
-        val namedRedacted = LOG_NAME_VALUE_RE.replace(jsonRedacted) { m ->
+        // Nama parameter Digest telanjang (issue #2809) disamarkan
+        // eksplisit sebelum tahap nama-nilai umum: baris lanjutan
+        // tak berindentasi dump terlipat tak boleh bergantung pada
+        // vonis nama umum saja.
+        val digestNamedRedacted = LOG_DIGEST_NAME_VALUE_RE
+            .replace(jsonRedacted) { m ->
+                m.groupValues[1] + m.groupValues[2] + "<redacted>"
+            }
+        val namedRedacted = LOG_NAME_VALUE_RE.replace(digestNamedRedacted) { m ->
             if (!isSecretNameForLog(m.groupValues[2])) {
                 m.value
             } else {
@@ -1224,6 +1232,11 @@ object ServerSecurity {
      *  dipertahankan callback; nilai telanjang tak boleh memuat
      *  `{[(` supaya nama bersarang di `headers={token: '…'}`
      *  tak tertelan match nama luar yang jinak. */
+    /** Parameter Digest telanjang `response=`/`cnonce=`/`opaque=`
+     *  (issue #2809): hash/nilai sesi autentikasi. */
+    private val LOG_DIGEST_NAME_VALUE_RE =
+        Regex("\\b(response|cnonce|opaque)(\\s*[:=]\\s*)[^\\s,;\\]}\"'<]+", RegexOption.IGNORE_CASE)
+
     private val LOG_NAME_VALUE_RE =
         Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*(?:=>|:=|[:=])\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[^\\s,;\\]}\"'<{\\[(][^\\s,;\\]}\"'{\\[(]*)", RegexOption.IGNORE_CASE)
 

@@ -142,7 +142,7 @@ class GalleryFolderDedupTest {
         // menembus symlink ke folder saudara target tautan) dan
         // entri relatif warisan dibuang.
         assertEquals(
-            listOf("/storage/emulated/0/Download/../Movies"),
+            listOf("/storage/emulated/0/Download/../Movies", other),
             StoragePrefs.cleanFolderList(
                 listOf("/storage/emulated/0/Download/../Movies", other)
             )

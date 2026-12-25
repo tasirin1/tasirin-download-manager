@@ -220,11 +220,12 @@ class SweepCanonicalTest {
     @Test
     fun `sapuan folder luar mengkanonikkan direktori sapu sebelum listFiles`() {
         val body = bodyOf(fileSaverStripped(), "fun cleanupOrphanPartials(")
-        // Dua titik kanonikalisasi direktori mentah: pembangunan
-        // protectedPaths dan loop sapu direktori File.
+        // Tiga titik kanonikalisasi direktori mentah: pembangunan
+        // protectedPaths, protectedVariants (issue #2812), dan
+        // loop sapu direktori File.
         assertEquals(
             "protectedPaths dan loop sapu harus mengkanonikkan direktori mentahnya",
-            2, countOccurrences(body, "rawDir.canonicalFile")
+            3, countOccurrences(body, "rawDir.canonicalFile")
         )
         // Kanonikalisasi direktori sapu harus mendahului guard klaim
         // jalur File (guard kedua — yang pertama milik pohon SAF),

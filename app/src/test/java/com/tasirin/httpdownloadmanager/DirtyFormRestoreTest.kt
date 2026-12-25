@@ -170,7 +170,7 @@ class DirtyFormRestoreTest {
         val branch = wire.substring(customBranch)
         // Bukan callback awal: bendera kotor dipasang lalu flush
         // sinkron menerapkan teks kolom, sebelum fokus diminta.
-        val guard = branch.indexOf("if (!isInitial)")
+        val guard = branch.indexOf("if (!isInitial && !isProgrammatic)")
         val edited = branch.indexOf("customUaEdited = true", guard)
         val flush = branch.indexOf("flushCustomUa?.invoke()", edited)
         val focus = branch.indexOf("customUAInput.requestFocus()", flush)
