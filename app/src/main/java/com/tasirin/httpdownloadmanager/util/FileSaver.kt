@@ -2146,7 +2146,15 @@ class FileSaver(context: Context) {
                 val grantPath = runCatching {
                     DocumentsContract.getTreeDocumentId(perm.uri)
                 }.getOrNull()?.let { VolumePaths.treeDocumentIdToPath(it) }
-                val needed = grantStillNeeded(
+                // Issue #2531: hibah baru diambil tetapi foldernya
+                // belum tersimpan tak boleh dilepas sapuan yang
+                // balapan (low-storage/startup).
+                val needed = grantPruneDeferred(
+                    StoragePrefs.recentSafGrantNotedAt(
+                        appContext, perm.uri.toString()
+                    ),
+                    System.currentTimeMillis()
+                ) || grantStillNeeded(
                     grantPath = grantPath,
                     configuredPaths = configured,
                     isCustomFolderUri = perm.uri.toString() == customUri
@@ -4836,6 +4844,13 @@ internal fun claimedDocName(
     requested: String,
     size: Long?
 ): String? = if (size == null || size > 0L) null else actual ?: requested
+
+/** Masa tenggang prune hibah SAF baru (issue #2531, murni): hibah
+ *  yang dicatat <24 jam lalu tak dilepas walau foldernya belum
+ *  tersimpan. Stempel masa depan (jam mundur) ikut ditunda —
+ *  melepas hibah sah jauh lebih mahal daripada menunda prune. */
+internal fun grantPruneDeferred(notedAt: Long?, nowMs: Long): Boolean =
+    notedAt != null && nowMs - notedAt < 24L * 60 * 60 * 1000
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
     read == null -> current

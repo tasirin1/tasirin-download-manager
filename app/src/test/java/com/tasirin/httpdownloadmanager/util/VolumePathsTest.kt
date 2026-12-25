@@ -594,6 +594,17 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `grantPruneDeferred menunda hibah baru 24 jam`() {
+        // Issue #2531; ekspektasi port Python 1:1 (/tmp/port_2531.py).
+        val grace = 24L * 60 * 60 * 1000
+        assertTrue(grantPruneDeferred(1000L, 1000L))
+        assertTrue(grantPruneDeferred(1000L, 1000L + grace - 1))
+        assertFalse(grantPruneDeferred(1000L, 1000L + grace))
+        assertTrue(grantPruneDeferred(2000L, 1000L))
+        assertFalse(grantPruneDeferred(null, 1000L))
+    }
+
+    @Test
     fun `anggaran kunjungan scan galeri terbatas`() {
         // Issue #2440.
         assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))

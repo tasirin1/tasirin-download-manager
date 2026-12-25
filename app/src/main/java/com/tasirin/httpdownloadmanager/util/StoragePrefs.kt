@@ -72,6 +72,7 @@ object StoragePrefs {
     private const val KEY_PENDING_MEDIASTORE_ROWS = "pending_mediastore_rows"
     private const val KEY_PENDING_FINAL_CLAIMS = "pending_final_claims"
     private const val KEY_EXTERNAL_STAGING_CLAIMS = "external_staging_claims"
+    private const val KEY_RECENT_SAF_GRANTS = "recent_saf_grants"
     /** Batas catatan klaim staging eksternal (issue #1682): klaim
      *  dilupakan di semua jalan normal (rename sukses / dibuang /
      *  tersapu), jadi yang menetap hanyalah yatim akibat proses mati —
@@ -1080,6 +1081,42 @@ object StoragePrefs {
             }
         }
     }
+
+    /** Catatan hibah SAF yang baru diambil, format "uri|epochMs"
+     *  (issue #2531): dicatat SEBELUM takePersistableUriPermission
+     *  agar sapuan prune yang balapan tak melepas hibah yang
+     *  foldernya belum tersimpan (picker Extra belum di-Simpan /
+     *  tujuan move belum diterapkan). Ditulis commit() sinkron —
+     *  apply() yang belum flush kalah balapan dengan prune di
+     *  thread lain/proses mati. Entri basi (>7 hari) dipangkas
+     *  saat mencatat. */
+    fun noteRecentSafGrant(context: Context, uri: String) {
+        synchronized(prefsLock) {
+            val now = System.currentTimeMillis()
+            val kept = recentSafGrantEntries(context).filter { entry ->
+                entry.substringBeforeLast('|') != uri &&
+                    now - (entry.substringAfterLast('|', "").toLongOrNull() ?: 0L) <
+                    7L * 24 * 60 * 60 * 1000
+            }
+            prefs(context).edit(commit = true) {
+                putString(
+                    KEY_RECENT_SAF_GRANTS,
+                    (kept + "$uri|$now").joinToString("\n")
+                )
+            }
+        }
+    }
+
+    fun recentSafGrantEntries(context: Context): List<String> =
+        prefs(context).safeString(KEY_RECENT_SAF_GRANTS, null)
+            ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?: emptyList()
+
+    /** Stempel catatan hibah [uri], atau null bila tak tercatat. */
+    fun recentSafGrantNotedAt(context: Context, uri: String): Long? =
+        recentSafGrantEntries(context)
+            .lastOrNull { it.substringBeforeLast('|') == uri }
+            ?.substringAfterLast('|', "")?.toLongOrNull()
 
     /** Bandingkan dua string tanpa short-circuit (constant-time). */
     internal fun constantEquals(a: String, b: String): Boolean =
