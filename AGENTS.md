@@ -327,7 +327,7 @@ kuat dan tanpa diskusi:
 15. **Changelog wajib per perubahan kode** — commit yang mengubah `app/src/main/`,
     `app/src/test/`, `app/src/androidTest/`, `scripts/`, `tools/`, `gradle/`,
     `.github/`, `.githooks/`, `docs/`, `remote.src.html`, `app/build.gradle.kts`,
-    `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, atau
+    `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradlew`, `gradlew.bat`, atau
     `app/proguard-rules.pro` wajib menyertakan entri `CHANGELOG.md` — cakupan
     persis `CODE_PREFIXES` + `CODE_EXACT` di `scripts/check_changelog.py`
     (sumber kebenaran cakupannya adalah skrip itu; bila skrip berubah,
