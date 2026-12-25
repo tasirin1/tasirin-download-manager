@@ -184,7 +184,7 @@ object AdaptiveMp4Muxer {
         val info = MediaCodec.BufferInfo()
         var written = 0
         var trackBytes = 0L
-        var lastPts = -1L
+        val ptsWriter = MuxPtsWriter()
         // MediaMuxer mendukung muxing B-frame MP4 sejak API 25
         // (Android Nougat MR1): PTS presentasi urutan-decode yang
         // tak monoton diteruskan apa adanya agar muxer menulis
@@ -246,8 +246,7 @@ object AdaptiveMp4Muxer {
             // sampel yang mundur ke lastPts+1 saja — sampel jangkar
             // berikutnya kembali ke PTS aslinya, kesalahan terbatas
             // sedalam reorder, tak tumbuh.
-            val normalized = muxPtsToWrite(pts, ptsBase, lastPts, bFramesSupported)
-            lastPts = normalized
+            val normalized = ptsWriter.next(pts, ptsBase, bFramesSupported)
             val flags = if (ext.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
                 MediaCodec.BUFFER_FLAG_KEY_FRAME
             } else {
@@ -379,31 +378,59 @@ internal fun muxPtsBase(videoFirstPts: Long, audioFirstPts: Long): Long =
 internal fun normalizeMuxPts(pts: Long, ptsBase: Long): Long =
     pts - ptsBase
 
-/** PTS yang ditulis ke muxer untuk satu sampel (issue #2668).
+/** Penulis PTS satu track remux (issue #2668, #2734).
  *  Sampel video B-frame tiba dalam urutan decode dengan PTS
- *  presentasi tak monoton. [bFramesSupported] (MediaMuxer API
- *  25+) meneruskan PTS ternormalisasi apa adanya — muxer menulis
- *  offset komposisinya; hanya negatif relatif basis (B-frame awal
- *  yang presentasinya sebelum basis bersama) dijepit ke 0 dan
- *  duplikat persis dinaikkan 1 µs, keduanya non-kumulatif.
- *  Tanpa dukungan B-frame (API 23-24) PTS wajib naik: sampel yang
- *  mundur dijepit ke [lastPts]+1 SAJA, tanpa drift permanen —
- *  jangkar berikutnya yang PTS aslinya melampaui jepitan kembali
- *  sinkron, jadi kesalahan terbatas sedalam reorder B-frame,
- *  bukan tumbuh sepanjang video seperti drift lama. Murni agar
- *  bisa di-unit-test. */
-internal fun muxPtsToWrite(
-    pts: Long,
-    ptsBase: Long,
-    lastPts: Long,
-    bFramesSupported: Boolean
-): Long {
-    var normalized = normalizeMuxPts(pts, ptsBase)
-    if (bFramesSupported) {
-        if (normalized < 0) normalized = 0
-        if (lastPts >= 0 && normalized == lastPts) normalized = lastPts + 1
-        return normalized
+ *  presentasi tak monoton. [next] dengan bFramesSupported
+ *  (MediaMuxer API 25+) meneruskan PTS ternormalisasi apa adanya
+ *  — muxer menulis offset komposisinya — kecuali nilai yang
+ *  sudah terpakai track ini (duplikat persis dari kontainer
+ *  rusak) dan negatif relatif basis (B-frame awal sebelum basis
+ *  bersama): keduanya dinaikkan ke nilai bebas berikutnya.
+ *  Keadaan terpakai wajib diingat: koreksi yang hanya melihat
+ *  PTS terakhir menghasilkan urutan mundur-duplikat untuk
+ *  duplikat beruntun ([10,10,10] menjadi [10,11,10]) dan
+ *  jepitan negatif beruntun. Tanpa dukungan B-frame (API 23-24)
+ *  PTS wajib naik: sampel yang mundur dijepit ke PTS terakhir
+ *  +1 SAJA, tanpa drift permanen — jangkar berikutnya yang PTS
+ *  aslinya melampaui jepitan kembali sinkron. Murni agar bisa
+ *  di-unit-test. */
+internal class MuxPtsWriter {
+    private val usedPts = HashSet<Long>()
+    private var lastPts = -1L
+    private var negativeClampFloor = 0L
+    private val nextDuplicateCandidate = HashMap<Long, Long>()
+
+    fun next(pts: Long, ptsBase: Long, bFramesSupported: Boolean): Long {
+        val normalized = normalizeMuxPts(pts, ptsBase)
+        if (!bFramesSupported) {
+            var out = if (lastPts >= 0 && normalized <= lastPts) {
+                lastPts + 1
+            } else {
+                normalized
+            }
+            if (out < 0) out = 0
+            lastPts = out
+            usedPts.add(out)
+            return out
+        }
+        val out = when {
+            normalized < 0 -> {
+                var candidate = negativeClampFloor
+                while (candidate in usedPts) candidate++
+                negativeClampFloor = candidate + 1
+                candidate
+            }
+            normalized in usedPts -> {
+                var candidate = nextDuplicateCandidate[normalized]
+                    ?: (normalized + 1)
+                while (candidate in usedPts) candidate++
+                nextDuplicateCandidate[normalized] = candidate + 1
+                candidate
+            }
+            else -> normalized
+        }
+        usedPts.add(out)
+        lastPts = out
+        return out
     }
-    if (lastPts >= 0 && normalized <= lastPts) return lastPts + 1
-    return normalized
 }

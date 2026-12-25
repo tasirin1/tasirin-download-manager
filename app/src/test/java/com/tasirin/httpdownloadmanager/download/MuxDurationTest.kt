@@ -71,24 +71,35 @@ class MuxDurationTest {
         // 0,40,80,... tiba sebagai 0,120,40,80,240,160,...
         val seq = listOf(0L, 120L, 40L, 80L, 240L, 160L, 200L, 360L, 280L, 320L, 480L)
         // API 25+: PTS asli diteruskan persis ke muxer B-frame.
-        var last = -1L
-        val exact = seq.map { pts ->
-            muxPtsToWrite(pts, 0L, last, bFramesSupported = true).also { last = it }
-        }
-        assertEquals(seq, exact)
+        val writer = MuxPtsWriter()
+        assertEquals(seq, seq.map { writer.next(it, 0L, bFramesSupported = true) })
         // API 23-24: jepit naik non-kumulatif; jangkar 240/360/480
         // kembali ke PTS asli (drift lama menggesernya ratusan ms).
-        last = -1L
-        val clamped = seq.map { pts ->
-            muxPtsToWrite(pts, 0L, last, bFramesSupported = false).also { last = it }
-        }
+        val clampedWriter = MuxPtsWriter()
         assertEquals(
             listOf(0L, 120L, 121L, 122L, 240L, 241L, 242L, 360L, 361L, 362L, 480L),
-            clamped
+            seq.map { clampedWriter.next(it, 0L, bFramesSupported = false) }
         )
-        // Negatif relatif basis + duplikat: jepit awal saja.
-        assertEquals(0L, muxPtsToWrite(40L, 100L, 20L, bFramesSupported = true))
-        assertEquals(41L, muxPtsToWrite(40L, 0L, 40L, bFramesSupported = true))
-        assertEquals(80L, muxPtsToWrite(80L, 0L, 41L, bFramesSupported = true))
+    }
+
+    @Test
+    fun `duplikat dan negatif PTS tak mundur-duplikat (issue 2734)`() {
+        fun runSeq(values: List<Long>, base: Long = 0L, bFrames: Boolean = true): List<Long> {
+            val writer = MuxPtsWriter()
+            return values.map { writer.next(it, base, bFrames) }
+        }
+        // Duplikat persis beruntun naik terus, bukan 10,11,10.
+        assertEquals(listOf(10L, 11L, 12L), runSeq(listOf(10L, 10L, 10L)))
+        // Jepitan negatif beruntun tak memakai ulang 0/1.
+        assertEquals(listOf(0L, 1L, 2L, 10L), runSeq(listOf(-2L, -1L, 0L, 10L)))
+        // B-frame awal sebelum basis bersama.
+        assertEquals(listOf(10L, 0L, 1L, 50L), runSeq(listOf(40L, 0L, 20L, 80L), base = 30L))
+        // Koreksi duplikat yang menabrak PTS sah berikutnya menggesernya 1 us.
+        assertEquals(listOf(10L, 11L, 12L), runSeq(listOf(10L, 10L, 11L)))
+        // API 23-24 negatif pertama dijepit 0 lalu naik.
+        assertEquals(
+            listOf(0L, 1L, 10L),
+            runSeq(listOf(-5L, 0L, 10L), bFrames = false)
+        )
     }
 }
