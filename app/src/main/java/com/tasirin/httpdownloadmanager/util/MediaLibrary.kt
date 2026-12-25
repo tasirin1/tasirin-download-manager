@@ -129,6 +129,18 @@ object MediaLibrary {
         enumerateCompleted: Boolean
     ): Boolean = enumerateCompleted || wrapIndex > start
 
+    /** Kursor sesudah enumerasi cleanup gagal (issue #2836,
+     *  murni): lewati satu titik gagalnya. Kegagalan
+     *  deterministik di posisi tetap (entri rusak/izin
+     *  berubah) dulu memacetkan kursor selamanya — API >= 26
+     *  exception keluar sebelum kursor disimpan, API < 26
+     *  kegagalan saat melewati entri sebelum kursor
+     *  mengembalikan kursor yang sama. [seen] = entri yang
+     *  sudah terlihat di lintasan yang gagal; entri yang
+     *  terlewati dinilai lagi pada siklus bungkus berikut.
+     *  Ekspektasi dibuktikan port Python 1:1. */
+    internal fun thumbCleanupCursorAfterError(seen: Int): Int = seen + 1
+
     /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
      *  plafon entri diterima saja tak membatasi traversal -- pohon
      *  SAF/folder raksasa berisi sedikit video ditelusuri penuh
@@ -1955,6 +1967,7 @@ object MediaLibrary {
             // titik mulai agar ekor tak starvation.
             // True bila enumerasi mencapai EOF; false bila
             // action menghentikannya (anggaran penuh).
+            var enumerateFailed = false
             fun enumerate(action: (File) -> Boolean): Boolean {
                 if (Build.VERSION.SDK_INT >= 26) {
                     java.nio.file.Files.newDirectoryStream(dir.toPath())
@@ -1990,7 +2003,13 @@ object MediaLibrary {
                         // entri sudah terkirim, JANGAN putar ulang
                         // dari awal (issue #2770): action yang sudah
                         // berjalan tak boleh diulang.
-                        if (delivered > 0) return false
+                        if (delivered > 0) {
+                            // Kegagalan sebagian (issue #2836):
+                            // bedakan dari berhenti-anggaran agar
+                            // kursor maju melewati titik gagal.
+                            enumerateFailed = true
+                            return false
+                        }
                         for (f in dir.listFiles().orEmpty()) {
                             if (!action(f)) return false
                         }
@@ -2018,38 +2037,56 @@ object MediaLibrary {
             // ke awal untuk sisa anggaran.
             val start = StoragePrefs.thumbCleanupCursor(context)
             var index = 0
-            val firstCompleted = enumerate { f ->
-                if (index++ < start) true else consider(f)
-            }
-            val examinedFirst = examined
-            var wrapExamined = 0
-            var wrapCompleted = false
-            if (firstCompleted && start > 0 && examined < MAX_THUMB_CLEANUP_EXAMINED) {
-                var wrapIndex = 0
-                val before = examined
-                val wrapEnumerated = enumerate { f ->
-                    // Berhenti tepat sesudah entri sebelum kursor
-                    // habis terperiksa: jangan enumerasi ulang
-                    // ekornya (issue #2835).
-                    if (wrapIndex >= start) {
-                        wrapIndex++
-                        false
-                    } else {
-                        wrapIndex++
-                        consider(f)
+            // Exception enumerasi ditangkap lokal (issue #2836)
+            // agar penyimpanan kursor di bawah tetap berjalan
+            // dan maju melewati titik gagal.
+            enumerateFailed = false
+            val firstCompleted = runCatching {
+                enumerate { f ->
+                        if (index++ < start) true else consider(f)
                     }
-                }
-                wrapCompleted = thumbWrapCompleted(
+                }.getOrElse { enumerateFailed = true; false }
+                val firstFailed = enumerateFailed
+                val examinedFirst = examined
+                var wrapExamined = 0
+                var wrapCompleted = false
+                var wrapFailed = false
+                var wrapSeen = 0
+                if (firstCompleted && start > 0 && examined < MAX_THUMB_CLEANUP_EXAMINED) {
+                    var wrapIndex = 0
+                    val before = examined
+                    enumerateFailed = false
+                    val wrapEnumerated = runCatching {
+                        enumerate { f ->
+                        // Berhenti tepat sesudah entri sebelum kursor
+                        // habis terperiksa: jangan enumerasi ulang
+                        // ekornya (issue #2835).
+                        if (wrapIndex >= start) {
+                            wrapIndex++
+                            false
+                        } else {
+                            wrapIndex++
+                            consider(f)
+                        }
+                    }
+                }.getOrElse { enumerateFailed = true; false }
+                wrapFailed = enumerateFailed
+                wrapSeen = wrapIndex
+                wrapCompleted = !wrapFailed && thumbWrapCompleted(
                     wrapIndex, start, wrapEnumerated
                 )
                 wrapExamined = examined - before
             }
             StoragePrefs.setThumbCleanupCursor(
                 context,
-                nextThumbCleanupCursor(
-                    start, examinedFirst, firstCompleted,
-                    wrapExamined, wrapCompleted
-                )
+                when {
+                    firstFailed -> thumbCleanupCursorAfterError(index)
+                    wrapFailed -> thumbCleanupCursorAfterError(wrapSeen)
+                    else -> nextThumbCleanupCursor(
+                        start, examinedFirst, firstCompleted,
+                        wrapExamined, wrapCompleted
+                    )
+                }
             )
         }
         return freed
