@@ -336,6 +336,27 @@ class CookiePinScopeTest {
     }
 
     @Test
+    fun `saring https - nilai berkutip ber titik koma tak terpotong (issue 2672)`() {
+        assertEquals(
+            "sess=\"a;b\"",
+            stripHttpsSetCookies("sess=\"a;b\"; other=2", setOf("other"))
+        )
+        assertEquals(
+            "other=2",
+            stripHttpsSetCookies("sess=\"a;b\"; other=2", setOf("sess"))
+        )
+        assertEquals(
+            "a=1; b=2",
+            stripHttpsSetCookies("a=1; sess=\"x;y;z\"; b=2", setOf("sess"))
+        )
+        // Kutip ter-escape di dalam nilai tak menutup kutip.
+        assertEquals(
+            "sess=\"a\\\";b\"",
+            stripHttpsSetCookies("sess=\"a\\\";b\"; other=2", setOf("other"))
+        )
+    }
+
+    @Test
     fun `saring https - nama hanya diambil bila domainnya mencakup host target (issue 2028)`() {
         val httpsSet = mapOf(
             cookieIdentityKey("sess", "example.com", "/") to true,

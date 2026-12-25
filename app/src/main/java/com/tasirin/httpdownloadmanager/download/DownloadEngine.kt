@@ -8068,12 +8068,13 @@ internal fun hostOnlyCookieNamesFor(
 /** Buang pasangan cookie yang namanya ada di [httpsSetNames] dari
  *  satu nilai header `Cookie` ("nama=nilai; nama2=nilai2", issue
  *  #2028 — saringan turun-skema #1924 untuk `get()`). Pasangan
- *  malformed (tanpa '=') dipertahankan apa adanya, bukan dibuang.
+ *  malformed (tanpa '=') dipertahankan apa adanya, bukan dibuang;
+ *  nilai berkutip ber-';' tak terpotong (issue #2672).
  *  Murni agar bisa di-unit-test. */
 internal fun stripHttpsSetCookies(headerValue: String, httpsSetNames: Set<String>): String {
     if (httpsSetNames.isEmpty()) return headerValue
     val kept = ArrayList<String>()
-    for (pair in headerValue.split(';')) {
+    for (pair in splitCookiePairs(headerValue)) {
         val trimmed = pair.trim()
         if (trimmed.isEmpty()) continue
         val name = trimmed.substringBefore('=').trim()
@@ -8081,6 +8082,43 @@ internal fun stripHttpsSetCookies(headerValue: String, httpsSetNames: Set<String
         kept += trimmed
     }
     return kept.joinToString("; ")
+}
+
+/** Pecah nilai header Cookie menjadi pasangan nama=nilai sadar
+ *  kutip (issue #2672): nilai berkutip boleh mengandung ';'
+ *  (sess="a;b") — split(';') naif memotong nilai itu dan
+ *  membuang/mengubah pasangan berikutnya sehingga cookie sesi
+ *  terkirim rusak. Titik koma di dalam kutip (termasuk sesudah
+ *  kutip ter-escape \") bukan pemisah. Murni agar bisa
+ *  di-unit-test. */
+internal fun splitCookiePairs(headerValue: String): List<String> {
+    val pairs = ArrayList<String>()
+    val current = StringBuilder()
+    var inQuotes = false
+    var i = 0
+    while (i < headerValue.length) {
+        val c = headerValue[i]
+        when {
+            c == '\\' && inQuotes && i + 1 < headerValue.length -> {
+                current.append(c)
+                current.append(headerValue[i + 1])
+                i += 2
+                continue
+            }
+            c == '"' -> {
+                inQuotes = !inQuotes
+                current.append(c)
+            }
+            c == ';' && !inQuotes -> {
+                pairs += current.toString()
+                current.setLength(0)
+            }
+            else -> current.append(c)
+        }
+        i++
+    }
+    pairs += current.toString()
+    return pairs
 }
 
 /** Nama cookie yang tercatat dipasang lewat https dan scope-nya
