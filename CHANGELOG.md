@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(ci): gerbang secret signing kini menilai semua workflow yang bisa jalan di PR** -- pindaian diperluas dari satu berkas ke seluruh workflow bertrigger PR, PR-target, reusable, dan workflow-run; nama kredensial masa depan, akses dinamis secrets, secrets inherit, outputs, dan env tingkat workflow/job ikut dinilai; gerbang substring diganti evaluator ekspresi yang menuntut kondisi terbukti salah pada skenario PR, dan matriks self-testnya berjalan sebagai langkah gerbang repo (issue #2521).
 - **chore(deps): regenerasi metadata verifikasi (PR #2423)** -- verification-metadata.xml dan keyring hasil workflow update-deps-verification sesudah bump Gradle/org.json; sembilan kunci PGP penerbit resmi dikenali.
 - **chore(deps): bump org.json 20260814 ke 20261213 (PR #2423)** -- dependensi JSON unit test diperbarui Dependabot; metadata verifikasi diregenerasi.
 - **chore(deps): tolak core-ktx 1.20.0, tahan di Dependabot (PR #2422)** -- androidx.core 1.20.0 menuntut minSdk 24 sedangkan minSdk proyek terkunci 23; PR ditutup dan versi >=1.20.0 di-ignore Dependabot.
