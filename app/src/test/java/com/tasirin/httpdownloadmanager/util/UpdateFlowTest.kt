@@ -154,6 +154,11 @@ class UpdateFlowTest {
         )
         assertTrue(bind.contains("removeObserver(old)"))
         assertTrue(bind.contains("target.lifecycleObserver = observer"))
+        // Issue #2823: ON_DESTROY juga melepas observer dari
+        // field sesi, bukan hanya dialog/callback/activityRef.
+        assertTrue(bind.contains("target.lifecycleObserver === observer"))
+        assertTrue(bind.contains("target.lifecycleObserver = null"))
+        assertTrue(bind.contains("target.observedActivity = null"))
         val clear = src.substring(
             src.indexOf("private fun clearSession"),
             src.indexOf("internal fun makeInstallerReadable")

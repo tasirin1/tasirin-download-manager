@@ -319,13 +319,23 @@ object UpdateFlow {
                 target.observedActivity?.get()
                     ?.lifecycle?.removeObserver(old)
             }
-            val observer = LifecycleEventObserver { _, event ->
+            lateinit var observer: LifecycleEventObserver
+            observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_DESTROY &&
                     target.activityRef?.get() === activity
                 ) {
                     dismissDialog(target)
                     target.onStatus = null
                     target.activityRef = null
+                    // Observer ini menangkap activity kuat dan
+                    // disimpan kuat di sesi singleton (issue
+                    // #2823): tanpa pelepasan di sini activity
+                    // hancur + hierarki view-nya tertahan seumur
+                    // proses bila tak ada bind/clear berikutnya.
+                    if (target.lifecycleObserver === observer) {
+                        target.lifecycleObserver = null
+                        target.observedActivity = null
+                    }
                 }
             }
             target.lifecycleObserver = observer
