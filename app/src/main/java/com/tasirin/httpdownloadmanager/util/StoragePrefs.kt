@@ -94,6 +94,8 @@ object StoragePrefs {
      *  proses mati berulang di tengah publish tak menumpuk permanen
      *  di prefs. */
     private const val MAX_FINAL_AND_PENDING_CLAIMS = 256
+    /** Plafon catatan hibah SAF terakhir (issue #2895). */
+    private const val MAX_RECENT_SAF_GRANTS = 256
     private const val KEY_AUTO_OPEN_COMPLETE = "auto_open_on_complete"
     private const val KEY_BATTERY_EXEMPT = "battery_exempt"
     private const val KEY_SERVER_PIN = "server_pin"
@@ -1413,7 +1415,8 @@ object StoragePrefs {
                 // daftar DIBIARKAN melewati cap — klaim segar tak boleh
                 // dikorbankan demi batas administratif.
                 kept = pruneStaleClaimEntries(
-                    kept, System.currentTimeMillis(), 0
+                    kept, System.currentTimeMillis(),
+                    MAX_EXTERNAL_STAGING_CLAIMS
                 )
             }
             val entry = stagingClaimEntry(key, System.currentTimeMillis())
@@ -1550,11 +1553,19 @@ object StoragePrefs {
         return synchronized(prefsLock) {
             retryDirtyClaimCommitsLocked(context)
             val now = System.currentTimeMillis()
-            val kept = recentSafGrantEntries(context).filter { entry ->
+            val noted = recentSafGrantEntries(context).filter { entry ->
+                val notedAt =
+                    entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
                 entry.substringBeforeLast('|') != uri &&
-                    now - (entry.substringAfterLast('|', "").toLongOrNull() ?: 0L) <
-                    7L * 24 * 60 * 60 * 1000
+                    // Cap masa depan jauh tak abadi (issue #2895).
+                    notedAt <= now + CLAIM_FUTURE_SKEW_MS &&
+                    now - notedAt < 7L * 24 * 60 * 60 * 1000
             }
+            // Plafon jumlah (issue #2895): dulu hanya prune umur,
+            // jadi daftar hibah bisa tumbuh tanpa batas dalam 7 hari.
+            val kept = capClaimEntries(
+                noted, MAX_RECENT_SAF_GRANTS - 1
+            )
             val editor = prefs(context).edit()
             editor.putString(
                 KEY_RECENT_SAF_GRANTS,
@@ -1614,6 +1625,19 @@ internal fun shouldLogClaimCommitFailure(wasDirty: Boolean): Boolean =
 internal const val CLAIM_PRUNE_MIN_AGE_MS =
     30L * 24 * 60 * 60 * 1000
 
+/** Toleransi cap waktu masa depan entri klaim (issue #2895):
+ *  beda jam wajar ditoleransi, cap jauh di masa depan dinilai
+ *  rusak dan dipangkas saat plafon tercapai -- dulu selisih
+ *  negatif selalu di bawah ambang umur sehingga entri seperti
+ *  itu praktis abadi. */
+internal const val CLAIM_FUTURE_SKEW_MS = 24L * 60 * 60 * 1000
+
+/** Pengali plafon keras daftar klaim (issue #2895): di atas
+ *  plafon lunak entri segar tetap dilindungi, tetapi daftar tak
+ *  boleh tumbuh tanpa batas -- melewati plafon keras, entri
+ *  tertua yang dikorbankan. */
+internal const val CLAIM_HARD_CAP_MULTIPLIER = 4
+
 /** Pangkas entri klaim basi saat plafon tercapai (issue #2754):
  *  di bawah plafon daftar utuh; mencapai plafon, hanya entri yang
  *  cap waktunya (segmen sesudah '|' terakhir) sudah melewati
@@ -1627,10 +1651,29 @@ internal fun pruneStaleClaimEntries(
     cap: Int
 ): List<String> {
     if (entries.size < cap) return entries
-    return entries.filter { entry ->
+    val kept = entries.filter { entry ->
         val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
-        nowMs - notedAt < CLAIM_PRUNE_MIN_AGE_MS
+        notedAt <= nowMs + CLAIM_FUTURE_SKEW_MS &&
+            nowMs - notedAt < CLAIM_PRUNE_MIN_AGE_MS
     }
+    return capClaimEntries(kept, cap * CLAIM_HARD_CAP_MULTIPLIER)
+}
+
+/** Plafon keras daftar klaim (issue #2895): pertahankan
+ *  [hardCap] entri bercap waktu terbaru, urutan asli daftar
+ *  dipertahankan; sisanya (tertua) dibuang. Murni; ekspektasi
+ *  dibuktikan port Python 1:1. */
+internal fun capClaimEntries(
+    entries: List<String>,
+    hardCap: Int
+): List<String> {
+    if (hardCap <= 0 || entries.size <= hardCap) return entries
+    val keepIndices = entries.indices
+        .sortedByDescending { index ->
+            entries[index].substringAfterLast('|', "").toLongOrNull() ?: 0L
+        }
+        .take(hardCap).toSet()
+    return entries.filterIndexed { index, _ -> index in keepIndices }
 }
 
 /** Saring entri klaim yang dilupakan batch sapuan (issue #2813):
