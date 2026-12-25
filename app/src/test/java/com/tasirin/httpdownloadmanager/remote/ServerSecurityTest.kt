@@ -192,19 +192,29 @@ class ServerSecurityTest {
             "proxy-authorization Bearer SECRET123"
                 to "proxy-authorization Bearer <redacted>",
             "Authorization Basic dXNlcjpwYXNz"
-                to "Authorization Basic <redacted>"
+                to "Authorization Basic <redacted>",
+            "Authorization Digest username=alice, response=0123456789abcdef"
+                to "Authorization Digest <redacted>",
+            "Auth: Digest response=0123456789abcdef" to "Auth: <redacted>",
+            "Authorization Negotiate TlRMTVNTUAABAAAAB4IIog=="
+                to "Authorization Negotiate <redacted>",
+            "Authorization Bearer abcdefghij" to "Authorization Bearer <redacted>",
+            "Authorization Bearer abc12" to "Authorization Bearer <redacted>",
+            "Authorization\nBearer abcdefghij"
+                to "Authorization\nBearer <redacted>"
         )
         for ((input, expected) in cases) {
             assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
         }
-        // Prosa biasa tanpa kredensial tak tersensor berlebihan.
-        for (jinak in listOf(
-            "authorization bearer of the note was checked",
-            "token bearer expired, retry login",
-            "Authorization Bearer credentials were rejected"
-        )) {
-            assertEquals(jinak, ServerSecurity.redactLogTextForExport(jinak))
-        }
+        // Fail-closed (issue #2740): token sesudah nama+skema
+        // eksplisit selalu disamarkan, termasuk kata yang tampak
+        // prosa — token huruf-kecil/pendek tak terbedakan darinya.
+        assertEquals(
+            "authorization bearer <redacted> the note was checked",
+            ServerSecurity.redactLogTextForExport(
+                "authorization bearer expired the note was checked"
+            )
+        )
     }
 
     @Test
@@ -3319,6 +3329,52 @@ class ServerSecurityTest {
         )!!.readText()
         assertEquals(2, src.split("ServerSecurity.isLoginAttemptPrunable(").size - 1)
         assertTrue(src.contains("var updatedAt = System.currentTimeMillis()"))
+    }
+
+    @Test
+    fun isLoginAttemptEvictable_hanyaEntriPolos() {
+        // Issue #2741: ekspektasi dibuktikan port Python 1:1.
+        val now = 10_000_000L
+        assertTrue(ServerSecurity.isLoginAttemptEvictable(0, 0, 0, 0, now))
+        assertFalse(ServerSecurity.isLoginAttemptEvictable(now + 1, 0, 0, 0, now))
+        assertFalse(ServerSecurity.isLoginAttemptEvictable(0, 4, 0, 0, now))
+        assertFalse(ServerSecurity.isLoginAttemptEvictable(0, 0, 5, 0, now))
+        assertFalse(ServerSecurity.isLoginAttemptEvictable(0, 0, 0, 1, now))
+        // Wiring: eviksi plafon memakai predikat ini dan entri
+        // login baru lahir sesudah nonce sah, bukan sebelumnya.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(src.contains("ServerSecurity.isLoginAttemptEvictable("))
+        val loginStart = src.indexOf("private fun login(session")
+        val nonce = src.indexOf("isLoginNonceValid(", loginStart)
+        val create = src.indexOf("val attempt = loginAttempt(ip)", loginStart)
+        assertTrue("entri login lahir sebelum nonce sah", nonce in loginStart until create)
+    }
+
+    @Test
+    fun login_jamDisegarkanSesudahBacaBody() {
+        // Issue #2743: vonis nonce/reservasi/kunci memakai jam
+        // sesudah readForm, bukan jam mulai request.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val loginStart = src.indexOf("private fun login(session")
+        val read = src.indexOf("readForm(session, allowMultipart = false)", loginStart)
+        val refresh = src.indexOf("now = System.currentTimeMillis()", read)
+        val nonce = src.indexOf("isLoginNonceValid(", loginStart)
+        assertTrue("jam login tak disegarkan sesudah baca body", refresh in read until nonce)
+    }
+
+    @Test
+    fun isUploadLockPrunable_lockAktifTakDibuang() {
+        // Issue #2744: ekspektasi dibuktikan port Python 1:1.
+        val now = 10_000_000L
+        val retention = 4L * 60 * 60 * 1000
+        assertTrue(ServerSecurity.isUploadLockPrunable(now - retention - 1, 0, now, retention))
+        assertFalse(ServerSecurity.isUploadLockPrunable(now - retention - 1, 1, now, retention))
+        assertFalse(ServerSecurity.isUploadLockPrunable(now - retention, 0, now, retention))
+        assertFalse(ServerSecurity.isUploadLockPrunable(now, 0, now, retention))
     }
 
     @Test

@@ -84,3 +84,4 @@ updateProgressPercents
 isIpv4Literal
 nextMonitorCursor
 thumbCleanupRanges
+isCredentialLikeForLog

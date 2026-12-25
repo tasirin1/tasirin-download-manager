@@ -1089,14 +1089,22 @@ object ServerSecurity {
             .replace(headerRedacted) { m ->
                 m.groupValues[1] + m.groupValues[2] + "<redacted>"
             }
-        val schemeRedacted = LOG_AUTH_SCHEME_BARE_RE
+        // Digest bare (issue #2740): parameternya daftar
+        // nama=nilai sampai akhir baris (response=<hash> tak
+        // boleh tersisa), jadi disamarkan sebelum pola satu
+        // token di bawah.
+        val digestRedacted = LOG_AUTH_DIGEST_BARE_RE
             .replace(schemeHeaderRedacted) { m ->
-                if (!isCredentialLikeForLog(m.groupValues[5])) {
-                    m.value
-                } else {
-                    m.groupValues[1] + m.groupValues[2] +
-                        m.groupValues[3] + m.groupValues[4] + "<redacted>"
-                }
+                m.groupValues[1] + m.groupValues[2] +
+                    m.groupValues[3] + m.groupValues[4] + "<redacted>"
+            }
+        // Fail-closed (issue #2740): nama + skema eksplisit berarti
+        // token berikutnya kredensial apa pun bentuknya — heuristik
+        // lama membocorkan token huruf-kecil/pendek sebagai prosa.
+        val schemeRedacted = LOG_AUTH_SCHEME_BARE_RE
+            .replace(digestRedacted) { m ->
+                m.groupValues[1] + m.groupValues[2] +
+                    m.groupValues[3] + m.groupValues[4] + "<redacted>"
             }
         // URUTAN PENTING: URL dulu, baru token path. redactUriForLog
         // menyisipkan "<redacted>" — kurung sudut itu memutus run URL
@@ -1161,28 +1169,24 @@ object ServerSecurity {
      *  dan kredensialnya tersisa. Nama hitung (`token_count:`)
      *  tak cocok karena pemisah wajib tepat sesudah nama. */
     private val LOG_AUTH_SCHEME_HEADER_RE =
-        Regex("\\b(auth|token)(\\s*[:=]\\s*)(?:bearer|basic|token)\\b[^\\r\\n]*", RegexOption.IGNORE_CASE)
+        Regex("\\b(auth|token)(\\s*[:=]\\s*)(?:bearer|basic|token|digest|negotiate)\\b[^\\r\\n]*", RegexOption.IGNORE_CASE)
 
-    /** Dump header tanpa kolon (issue #2678):
+    /** Dump header Digest tanpa kolon (issue #2740):
+     *  `Authorization Digest username=… response=<hash>` —
+     *  seluruh daftar parameter sampai akhir baris disamarkan,
+     *  bukan hanya token pertama. Pemisah whitespace umum
+     *  termasuk newline header terlipat. */
+    private val LOG_AUTH_DIGEST_BARE_RE =
+        Regex("\\b(authorization|proxy[-_]authorization|auth|token)(\\s+)(digest)(\\s+)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+
+    /** Dump header tanpa kolon (issue #2678, diperluas #2740):
      *  `Authorization Bearer …` — nama, skema, dan kredensial hanya
-     *  dipisah whitespace. Kredensialnya divonis
-     *  [isCredentialLikeForLog] supaya prosa biasa ("authorization
-     *  bearer of the note") tak tersensor. */
+     *  dipisah whitespace (termasuk header terlipat ber-newline).
+     *  Skema Negotiate ikut dikenal dan token sesudah skema selalu
+     *  disamarkan (fail-closed): token huruf-kecil/pendek tak bisa
+     *  dibedakan dari kata prosa. */
     private val LOG_AUTH_SCHEME_BARE_RE =
-        Regex("\\b(authorization|proxy[-_]authorization|auth|token)([ \\t]+)(bearer|basic|token)([ \\t]+)([^\\s,;\\]}\"'<>]+)", RegexOption.IGNORE_CASE)
-
-    /** Nilai sesudah skema autentikasi tampak seperti kredensial
-     *  (issue #2678): cukup panjang dan memuat digit/simbol token
-     *  atau campuran huruf besar-kecil; kata prosa huruf kecil
-     *  biasa ("expired", "credentials") bukan kredensial. Nilai
-     *  sangat panjang selalu dianggap kredensial (fail-closed). */
-    private fun isCredentialLikeForLog(value: String): Boolean {
-        if (value.length < 6) return false
-        if (value.length >= 16) return true
-        return value.any { it.isDigit() } ||
-            value.any { it in "-._~+/=" } ||
-            (value.any { it.isUpperCase() } && value.any { it.isLowerCase() })
-    }
+        Regex("\\b(authorization|proxy[-_]authorization|auth|token)(\\s+)(bearer|basic|token|negotiate)(\\s+)([^\\s,;\\]}\"'<>]+)", RegexOption.IGNORE_CASE)
 
     /** Pasangan JSON `"nama":"nilai"` / `'nama':123` di teks bebas
      *  (issue #2568); nama divonis [isSecretNameForLog]. Nilai
@@ -1417,6 +1421,16 @@ object ServerSecurity {
      *  dalam folder yang diizinkan). Murni, bisa diuji. */
     fun isFsEntryMetadataAllowed(canonicalEntryPath: String, canonicalRoots: List<String>): Boolean =
         isCanonicalAllowed(canonicalEntryPath, canonicalRoots)
+
+    /** Penjumlahan ukuran jenuh (issue #2746): total statistik
+     *  folder tak boleh meluap negatif oleh berkas sparse raksasa —
+     *  angka negatif meloloskan pra-cek ukuran ZIP. Masukan
+     *  negatif dijepit ke nol. Murni agar bisa diuji. */
+    fun saturatingAddSizes(a: Long, b: Long): Long {
+        val x = a.coerceAtLeast(0L)
+        val y = b.coerceAtLeast(0L)
+        return if (x > Long.MAX_VALUE - y) Long.MAX_VALUE else x + y
+    }
 
     /** True bila [canonicalTarget] PERSIS salah satu root yang diizinkan.
      *  Root itu sendiri adalah batas wilayah, bukan isi yang boleh
@@ -2278,6 +2292,21 @@ object ServerSecurity {
     fun isUploadSessionBindingExpired(lastActivityMs: Long, nowMs: Long, ttlMs: Long): Boolean =
         nowMs - lastActivityMs > ttlMs
 
+    /** Lock upload boleh dibuang cleanup (issue #2744): hanya bila
+     *  diam melewati retensi DAN tak ada chunk yang sedang
+     *  ditulis/ditunggu di lock itu. lastUse hanya disentuh saat
+     *  lock diambil, jadi chunk yang ditulis lebih lama dari
+     *  retensi tampak idle; membuang entrinya membuat chunk
+     *  berikutnya lahir dengan lock + ikatan sesi baru dan menulis
+     *  tmp yang sama paralel. Murni agar bisa diuji. */
+    fun isUploadLockPrunable(
+        lastUseMs: Long,
+        activeChunks: Int,
+        nowMs: Long,
+        retentionMs: Long
+    ): Boolean =
+        activeChunks == 0 && nowMs - lastUseMs > retentionMs
+
     /** Nonce CSRF halaman login (issue #1219): token HMAC tanpa state
      *  berbentuk "expiry.signature" dengan domain "login:". Form HTML
      *  polos tak bisa memasang header X-Requested-With, jadi /api/login
@@ -2438,6 +2467,23 @@ object ServerSecurity {
      *  16 menit > decay 15 menit) lebih awal. Murni agar bisa diuji. */
     fun isLoginAttemptPrunable(lockedUntil: Long, updatedAt: Long, now: Long, decayMs: Long): Boolean =
         lockedUntil < now && updatedAt > 0 && now - updatedAt > decayMs
+
+    /** Entri throttle login boleh dieviksi plafon jumlah entri
+     *  (issue #2741): hanya entri polos — tidak terkunci, tanpa
+     *  kegagalan tercatat, tanpa reservasi verifikasi berjalan,
+     *  dan tanpa riwayat penguncian (backoff progresif). Membuang
+     *  entri ber-gagal/ber-reservasi me-reset throttle-nya, jadi
+     *  banjir entri dari alamat lain bisa mengencerkan kunci;
+     *  entri terlindung tetap gugur lewat decay
+     *  [isLoginAttemptPrunable]. Murni agar bisa diuji. */
+    fun isLoginAttemptEvictable(
+        lockedUntil: Long,
+        failures: Int,
+        inFlight: Int,
+        lockCount: Int,
+        now: Long
+    ): Boolean =
+        lockedUntil < now && failures == 0 && inFlight == 0 && lockCount == 0
 
     /** Escape argumen LIKE SQLite (`\`, `%`, `_`): path dari request
      *  tidak boleh menjadi wildcard yang menjaring folder lain. Dipakai

@@ -60,6 +60,7 @@ import java.io.BufferedOutputStream
 import java.net.Inet4Address
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -128,6 +129,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // (baca cache tetap @Volatile tanpa kunci).
     private val galleryCacheLock = Any()
     private var galleryCacheGeneration = 0L
+    // Nomor urut mulai scan galeri (issue #2745): dua scan paralel
+    // tanpa invalidasi di antaranya sama-sama lolos syarat
+    // generasi, jadi yang selesai terakhir bisa menimpa hasil scan
+    // yang mulai lebih baru dengan potret lebih tua. Hanya scan
+    // berurutan mulai tertinggi yang boleh memasang. Keduanya
+    // hanya disentuh di bawah galleryCacheLock.
+    private var galleryScanSeq = 0L
+    private var galleryCacheScanSeq = 0L
     // Throttle log "galeri kosong karena filter folder" (maks 1x / 5 menit per
     // sesi server) supaya LogActivity tidak kebanjiran saat pengguna menatap
     // galeri kosong.
@@ -717,7 +726,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // uploadLocks: entry diam > retensi sesi (#252)
         if (uploadLocks.size > 4) {
             uploadLocks.entries.removeIf {
-                now - it.value.lastUse.get() > UPLOAD_IDLE_RETENTION_MS
+                ServerSecurity.isUploadLockPrunable(
+                        it.value.lastUse.get(), it.value.active.get(),
+                        now, UPLOAD_IDLE_RETENTION_MS
+                    )
             }
         }
         // Berkas tmp upload yatim (#218): upload yang ditinggalkan (browser
@@ -745,7 +757,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     val id = f.name.removePrefix("up_").removeSuffix(".tmp")
                     val lock = uploadLocks[id]
                     if ((lock == null ||
-                            now - lock.lastUse.get() > UPLOAD_IDLE_RETENTION_MS) &&
+                            ServerSecurity.isUploadLockPrunable(
+                                lock.lastUse.get(), lock.active.get(),
+                                now, UPLOAD_IDLE_RETENTION_MS
+                            )) &&
                         now - f.lastModified() > UPLOAD_IDLE_RETENTION_MS &&
                         !finalizingUploads.containsKey(id)
                     ) {
@@ -934,8 +949,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 // jadi entri terkunci justru paling tua dan pertama terbuang
                 // bila tak dikecualikan. Bila semua entri terkunci, peta
                 // dibiarkan melebihi batas sementara daripada melepas kunci.
+                // Hanya entri polos yang boleh dieviksi (issue
+                // #2741): entri ber-gagal, ber-reservasi berjalan,
+                // atau ber-riwayat kunci ikut terlindung seperti
+                // entri terkunci — membuangnya me-reset throttle.
                 val oldest = loginAttempts.entries
-                    .filter { it.value.lockedUntil < now }
+                    .filter {
+                        ServerSecurity.isLoginAttemptEvictable(
+                            it.value.lockedUntil, it.value.failures,
+                            it.value.inFlight, it.value.lockCount, now
+                        )
+                    }
                     .minByOrNull { it.value.updatedAt } ?: break
                 loginAttempts.remove(oldest.key)
             }
@@ -944,17 +968,27 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     private fun login(session: IHTTPSession): Response {
         val ip = session.remoteIpAddress.ifEmpty { "unknown" }
-        val now = System.currentTimeMillis()
+        var now = System.currentTimeMillis()
         pruneLoginAttempts(now)
-        val attempt = loginAttempt(ip)
-        if (ServerSecurity.isPinLocked(now, attempt.lockedUntil)) {
-            val waitSec = ((attempt.lockedUntil - now) / 1000) + 1
+        // Entri throttle TIDAK dibuat di sini (issue #2741): request
+        // tanpa nonce sah sebelumnya ikut melahirkan entri, jadi
+        // banjir alamat lain bisa menggeser entri ber-gagal korban
+        // keluar plafon. Cek kunci cukup mengintip entri yang ada;
+        // entri baru lahir sesudah nonce sah di bawah.
+        val existing = loginAttempts[ip]
+        if (existing != null && ServerSecurity.isPinLocked(now, existing.lockedUntil)) {
+            val waitSec = ((existing.lockedUntil - now) / 1000) + 1
             // Body POST tak dibaca saat terkunci: tutup koneksi agar tak desync.
             return loginPage(
                 "Too many attempts. Try again in $waitSec seconds.", loginNonceFor(ip)
             ).closeConnection()
         }
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
+        // Jam disegarkan sesudah body terbaca (issue #2743): nonce,
+        // reservasi, dan hitung masa kunci dinilai dengan waktu
+        // sekarang, bukan waktu mulai yang bisa basi selama body
+        // lambat terkirim.
+        now = System.currentTimeMillis()
         // Kredensial tak boleh datang dari query string (issue #1743):
         // readForm menggabungkan parameter query ke peta form
         // (terdokumentasi untuk endpoint lain), jadi sebelum ini
@@ -982,6 +1016,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             return loginPage("Session expired, try again.", loginNonceFor(ip))
         }
         val pin = params["pin"].orEmpty()
+        val attempt = loginAttempt(ip)
         // Reservasi slot verifikasi atomik (issue #2677): cek kunci
         // di awal fungsi tak cukup karena batch paralel dari satu IP
         // semuanya melewatinya sebelum kegagalan kelima tercatat.
@@ -2140,6 +2175,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val resp = jsonResponse(JSONObject().put("ok", false).put("error", "Too many uploads in progress"))
             return if (drained) resp else resp.closeConnection()
         }
+        // Penanda aktif (issue #2744): selama chunk ditulis atau
+        // menunggu lock ini, cleanup tak boleh membuang entrinya
+        // walau lastUse menua melewati retensi.
+        lock.active.incrementAndGet()
+        try {
         synchronized(lock.lock) {
             // Finalisasi ID ini sedang berjalan membaca tmp: chunk baru
             // (termasuk chunk 0 mulai ulang yang memotong tmp) akan merusak
@@ -2196,6 +2236,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 chunkIdx, chunks, length, offset, lock.chunkTracker
             )
         }
+        } finally {
+            lock.active.decrementAndGet()
+            lock.lastUse.set(System.currentTimeMillis())
+        }
     }
 
     private fun uploadLockFor(id: String): UploadLock? {
@@ -2204,13 +2248,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val now = System.currentTimeMillis()
             if (uploadLocks.size > 256) {
                 uploadLocks.entries.removeIf {
-                    now - it.value.lastUse.get() > UPLOAD_IDLE_RETENTION_MS
+                    ServerSecurity.isUploadLockPrunable(
+                        it.value.lastUse.get(), it.value.active.get(),
+                        now, UPLOAD_IDLE_RETENTION_MS
+                    )
                 }
             }
             // Tegakkan batas di lock yang sama dengan pembuatan: cek-terpisah
             // di canAcceptUploadLock bisa lolos ganda untuk dua ID baru paralel.
             if (uploadLocks.size >= MAX_UPLOAD_LOCKS) {
-                uploadLocks.entries.removeIf { now - it.value.lastUse.get() > UPLOAD_IDLE_RETENTION_MS }
+                uploadLocks.entries.removeIf { ServerSecurity.isUploadLockPrunable(
+                        it.value.lastUse.get(), it.value.active.get(),
+                        now, UPLOAD_IDLE_RETENTION_MS
+                    ) }
                 if (uploadLocks.size >= MAX_UPLOAD_LOCKS) return null
             }
             return uploadLocks.getOrPut(id) { UploadLock() }.also { it.lastUse.set(now) }
@@ -2222,7 +2272,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             if (uploadLocks.containsKey(id)) return true
             val now = System.currentTimeMillis()
             if (uploadLocks.size >= MAX_UPLOAD_LOCKS) {
-                uploadLocks.entries.removeIf { now - it.value.lastUse.get() > UPLOAD_IDLE_RETENTION_MS }
+                uploadLocks.entries.removeIf { ServerSecurity.isUploadLockPrunable(
+                        it.value.lastUse.get(), it.value.active.get(),
+                        now, UPLOAD_IDLE_RETENTION_MS
+                    ) }
             }
             return uploadLocks.size < MAX_UPLOAD_LOCKS
         }
@@ -2542,6 +2595,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // EKSTERNAL (aplikasi lain/USB) tak melewati invalidasi server,
         // jadi kunci path saja menyajikan ZIP basi sampai TTL 60 detik.
         // Parser kunci di invalidateZipCacheFor memotong segmen ini.
+        // Generasi ditangkap SEBELUM cap dihitung (issue #2739):
+        // invalidasi di jendela cap/pra-cek/antre slot membuat
+        // pemasangan ditolak, bukan isi baru di kunci cap lama.
+        val zipGeneration = currentZipStampGeneration()
         val key = if (raw.startsWith(MS_PREFIX)) {
             // Kunci dari ejaan ternormalisasi: varian whitespace/slash
             // folder yang sama berbagi satu entri cache (issue #2508).
@@ -2614,7 +2671,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
         }
         val (input, total, zipCreated) = try {
-            openZipStream(key) {
+            openZipStream(key, zipGeneration) {
                 val created = createTempZip { zos ->
                     // Hitungan kedua cabang dicatat dengan mekanisme yang
                     // sama seperti mediaZip (issue #886): ditulis di dalam
@@ -2700,13 +2757,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Stream ZIP + total + apakah ZIP-nya dibuat oleh request ini
      *  (komponen ketiga, diteruskan dari zipCached — issue #1384). */
     private fun openZipStream(
-        key: String, create: () -> File?
+        key: String, generation: Long, create: () -> File?
     ): Triple<java.io.InputStream, Long, Boolean>? {
         repeat(2) {
-            val (tmp, created, installed) = zipCached(key, create) ?: return null
+            val (tmp, created, installed) = zipCached(key, generation, create) ?: return null
             val input = runCatching { FileInputStream(tmp) }.getOrNull()
             if (input == null) {
-                if (!installed) runCatching { tmp.delete() }
+                // Berkas selalu dihapus (issue #2745): entri
+                // terpasang pun dibuang di bawah, jadi membiarkan
+                // berkasnya hanya mengyatimkannya di cacheDir.
+                runCatching { tmp.delete() }
                 zipCache.entries.removeIf {
                     it.key == key && it.value.second == tmp
                 }
@@ -2754,6 +2814,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Satu-satunya corong pembersihan memo cap: kosongkan memo dan
      *  naikkan generasi agar hitungan/kreasi yang sedang berjalan
      *  tak memasang hasil pra-invalidasi (issue #2680). */
+    /** Generasi memo cap saat ini (issue #2739): handler menangkapnya
+     *  sebelum menghitung cap kunci lalu meneruskannya ke zipCached,
+     *  agar invalidasi sesudah cap tak terlihat sebagai generasi baru. */
+    private fun currentZipStampGeneration(): Long =
+        synchronized(zipStampMemoLock) { zipStampGeneration }
+
     private fun clearZipStampMemo() {
         synchronized(zipStampMemoLock) {
             zipStampGeneration++
@@ -2963,7 +3029,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  invalidasi sehingga hasilnya tak dipasang di kunci lama;
      *  pemanggil menyajikannya lalu meng-unlink berkasnya sesudah
      *  stream terbuka. */
-    private fun zipCached(key: String, create: () -> File?): Triple<File, Boolean, Boolean>? {
+    private fun zipCached(key: String, generation: Long, create: () -> File?): Triple<File, Boolean, Boolean>? {
         val now = System.currentTimeMillis()
         synchronized(zipLockFor(key)) {
             zipCache[key]?.let { (createdAt, file, _) ->
@@ -2999,15 +3065,20 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 }
                 if (!acquired) throw ZipBusyException()
                 try {
-                    val generation = synchronized(zipStampMemoLock) {
-                        zipStampGeneration
+                    // Generasi dari handler (sebelum cap, issue #2739),
+                    // BUKAN ditangkap di sini sesudah antre slot.
+                    val file = create() ?: run {
+                        // Hitungan yang ditulis lambda pembuat tak
+                        // boleh tertinggal tanpa entri (issue #2745).
+                        zipWrittenCounts.remove(key)
+                        return null
                     }
-                    val file = create() ?: return null
                     // Satu stat saja: dipakai untuk guard ukuran dan disimpan agar
                     // prune berikutnya tak perlu stat ulang tiap entri cache.
                     val size = file.length()
                     if (size > ZIP_CACHE_MAX_BYTES) {
                         runCatching { file.delete() }
+                        zipWrittenCounts.remove(key)
                         return null
                     }
                     // Browser dapat membuka beberapa request Range sekaligus. Kunci per
@@ -3024,6 +3095,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             false
                         }
                     }
+                    // Kreasi tak terpasang (generasi berubah) tak
+                    // boleh meninggalkan hitungan basi di kunci ini
+                    // untuk dibaca HIT berikutnya (issue #2745);
+                    // masih di bawah strip lock kunci yang sama.
+                    if (!installed) zipWrittenCounts.remove(key)
                     if (installed) pruneZipCache(now, key)
                     return Triple(file, true, installed)
                 } finally {
@@ -3198,6 +3274,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // tersegel membuat kedua cabang tak pernah tercapai dan cap
         // selalu 'x'. Pola sama dengan isMediaTokenAllowed.
         val sortedTokens = tokens.sorted()
+        // Generasi sebelum cap token (issue #2739, pola fsZip).
+        val zipGeneration = currentZipStampGeneration()
         val tokenStamp = sortedTokens.joinToString(";") { token ->
             memoizedZipStamp("tok:$token") {
                 val raw = MediaLibrary.decodeToken(token, StoragePrefs.serverSessionSecret(context))
@@ -3218,7 +3296,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         val key = "tokens:" + sortedTokens.joinToString(",") + "|s:" + tokenStamp
         val (input, total, zipCreated) = try {
-            openZipStream(key) {
+            openZipStream(key, zipGeneration) {
                 val created = createTempZip { zos ->
                     val r = ZipCreator.zipTokens(zos, tokens, context, ::isFsPathAllowed, ::isMediaUriAllowed)
                     // Hitungan ditulis DI DALAM lambda pembuat (issue
@@ -3720,7 +3798,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     // berkas di path yang sama diganti isinya — galeri
                     // menampilkan thumbnail lama sampai sehari. 300 detik
                     // tetap menghemat request dalam satu sesi telusur.
-                    ).also { it.addHeader("Cache-Control", "public, max-age=300") }
+                    // private, bukan public (issue #2747): endpoint
+                    // ber-PIN, jadi cache bersama/proksi LAN tak boleh
+                    // menyimpan salinannya melewati logout/rotasi.
+                    ).also { it.addHeader("Cache-Control", "private, max-age=300") }
             }
         } ?: notFound()
     }
@@ -4173,13 +4254,22 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 cached.third.items.size, cached.third.total, maxEntries
             )
         ) return cached.third
-        val generation = synchronized(galleryCacheLock) { galleryCacheGeneration }
+        val (generation, scanSeq) = synchronized(galleryCacheLock) {
+            galleryCacheGeneration to ++galleryScanSeq
+        }
         val result = MediaLibrary.scan(context, maxEntries = maxEntries, selectedFolders = folders)
         // Pasang hanya bila tak ada invalidasi selama scan berjalan
-        // (issue #2679); hasil tetap dikembalikan ke pemanggil ini.
+        // (issue #2679) dan tak ada scan yang mulai lebih baru
+        // sudah terpasang (issue #2745); hasil tetap dikembalikan
+        // ke pemanggil ini. Cap TTL memakai waktu pasang, bukan
+        // waktu mulai scan, agar cache tak lahir sudah tua
+        // sebanding lama scan.
         synchronized(galleryCacheLock) {
-            if (generation == galleryCacheGeneration) {
-                galleryCache = Triple(now, folders, result)
+            if (generation == galleryCacheGeneration && scanSeq > galleryCacheScanSeq) {
+                galleryCacheScanSeq = scanSeq
+                galleryCache = Triple(
+                    android.os.SystemClock.elapsedRealtime(), folders, result
+                )
             }
         }
         // Diagnostik galeri kosong (throttle 5 menit): bedakan "filter tidak
@@ -4904,7 +4994,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // Ada direktori yang gagal dibaca di tengah pindai (issue #791):
         // statistiknya tak pasti dan tak boleh di-cache sebagai angka
         // pasti — pola taint #435 yang sama, khusus kegagalan list.
-        var listingFailed = false
+        // Akar yang gagal dikanonikkan juga tak pasti (issue
+        // #2746): tanpa ini hasilnya statistik kosong pasti yang
+        // ikut ter-cache.
+        var listingFailed = rootFile == null
         // Rekursif ke seluruh subtree (issue #398): versi dangkal
         // sebelumnya hanya menjumlah berkas langsung, jadi folder yang
         // isinya bersarang tampil berukuran 0/kecil dan penjaga klien
@@ -4977,7 +5070,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     frame.ownCount++
                     if (c.isDirectory) {
                         val canon = runCatching { c.canonicalFile }.getOrNull()
-                        if (canon != null && !isFsPathAllowed(canon.path)) {
+                        if (canon == null) {
+                            // Canonical gagal (issue #2746): isi
+                            // subpohon tak terhitung — tandai tak
+                            // pasti, jangan diam sebagai angka pasti.
+                            listingFailed = true
+                            frame.hadSkip = true
+                        } else if (!isFsPathAllowed(canon.path)) {
                             // Symlink direktori ke luar root yang diizinkan
                             // (issue #1587): jangan telusuri isinya — dulu
                             // pohon luar ikut dipindai sampai plafon 50 ribu
@@ -5006,20 +5105,25 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // Kanonikkan dan nilai seperti cabang direktori
                         // #1587: entri tetap terhitung 1 item, ukurannya 0.
                         // Symlink ke DALAM root tetap dihitung normal.
-                        // Kanonik yang gagal (entri lenyap di tengah pindai)
-                        // jatuh ke bukan pelarian: length() atas entri
-                        // hilang sudah 0. Tandai skip seperti #1587:
+                        // Kanonik yang gagal fail-closed sejak #2746
+                        // (di bawah). Tandai skip seperti #1587:
                         // statistik lokal frame ini tak lagi setara pindai
                         // segar bila root yang diizinkan berubah.
-                        val escapesRoot = runCatching { c.canonicalFile }.getOrNull()?.let {
+                        val canonFile = runCatching { c.canonicalFile }.getOrNull()
+                        val escapesRoot = canonFile?.let {
                             !ServerSecurity.isFsEntryMetadataAllowed(it.path, canonicalFsRoots())
-                        } ?: false
+                        } ?: true
                         if (escapesRoot) {
+                            // Canonical gagal ikut fail-closed
+                            // (issue #2746): ukuran tak dihitung dan
+                            // hasil ditandai tak pasti, bukan dihitung
+                            // sebagai bukan pelarian.
+                            if (canonFile == null) listingFailed = true
                             frame.hadSkip = true
                         } else {
                             val len = c.length()
-                            totalSize += len
-                            frame.ownSize += len
+                            totalSize = ServerSecurity.saturatingAddSizes(totalSize, len)
+                            frame.ownSize = ServerSecurity.saturatingAddSizes(frame.ownSize, len)
                         }
                     }
                 }
@@ -5029,7 +5133,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 for (childCanon in frame.childCanons) {
                     val child = localStats[childCanon] ?: continue
                     count += child.first
-                    size += child.second
+                    size = ServerSecurity.saturatingAddSizes(size, child.second)
                 }
                 localStats[frame.canonPath] = Triple(count, size, truncated)
                 if (frame.hadSkip || frame.childCanons.any { it in tainted }) {
@@ -7035,6 +7139,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private class UploadLock {
         val lock = Any()
         val lastUse = AtomicLong(System.currentTimeMillis())
+        /** Chunk yang sedang menulis/menunggu lock ini (issue
+         *  #2744); cleanup hanya membuang lock ber-aktif nol. */
+        val active = AtomicInteger(0)
 
         // Ikatan sesi upload (issue #1575): identitas pengirim pertama
         // ID ini; hanya disentuh di bawah lock di atas.

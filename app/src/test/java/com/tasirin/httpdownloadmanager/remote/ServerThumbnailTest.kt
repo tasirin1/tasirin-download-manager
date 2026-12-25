@@ -634,4 +634,15 @@ class ServerThumbnailTest {
         assertTrue(durations.contains("mmr.setDataSource(opened.fd)"))
         assertFalse(durations.contains("mmr.setDataSource(file.absolutePath)"))
     }
+
+    @Test
+    fun `thumbnail disajikan private bukan public`() {
+        // Issue #2747: endpoint thumbnail ber-PIN; Cache-Control
+        // public mengizinkan cache bersama menyimpan salinannya.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(src.contains("\"Cache-Control\", \"private, max-age=300\""))
+        assertFalse(src.contains("\"Cache-Control\", \"public"))
+    }
 }
