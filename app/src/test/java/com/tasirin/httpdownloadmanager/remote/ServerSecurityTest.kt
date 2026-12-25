@@ -3933,6 +3933,24 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isMediaZipUnsupportedSdk_diBawah29Ditolak() {
+        // Issue #2681: folder MediaStore ber-RELATIVE_PATH hanya
+        // ada API 29+; di bawahnya ZIP kosong tersaji sukses.
+        assertTrue(ServerSecurity.isMediaZipUnsupportedSdk(23))
+        assertTrue(ServerSecurity.isMediaZipUnsupportedSdk(28))
+        assertFalse(ServerSecurity.isMediaZipUnsupportedSdk(29))
+        assertFalse(ServerSecurity.isMediaZipUnsupportedSdk(36))
+        // Wiring: fsZip menolak sebelum cap/kreasi ZIP.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val gate = src.indexOf("ServerSecurity.isMediaZipUnsupportedSdk(")
+        val stamp = src.indexOf("memoizedZipStamp(", gate)
+        val create = src.indexOf("openZipStream(", gate)
+        assertTrue(gate >= 0 && stamp > gate && create > gate)
+    }
+
+    @Test
     fun sessionCookieValue_hanyaNamaPas_dipakai() {
         assertEquals("abc123", ServerSecurity.sessionCookieValue("dm_pin=abc123", "dm_pin"))
         assertEquals("abc123", ServerSecurity.sessionCookieValue("other=1; dm_pin=abc123; x=2", "dm_pin"))

@@ -2515,6 +2515,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     .put("error", "ZIP of the media root is not supported")
             )
         }
+        // Folder MediaStore di API < 29 ditolak jujur (issue #2681),
+        // sejajar penolakan akar di atas dan sebelum cap/pra-cek/
+        // kreasi: zipMedia tak menjalankan query RELATIVE_PATH di
+        // API lama sehingga ZIP kosong tersaji sukses ter-cache.
+        if (raw.startsWith(MS_PREFIX) &&
+            ServerSecurity.isMediaZipUnsupportedSdk(Build.VERSION.SDK_INT)
+        ) {
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "ZIP of media folders requires Android 10 or newer")
+            )
+        }
         val folderName = when {
             raw.startsWith(MS_PREFIX) -> msRelative.substringAfterLast('/')
             else -> File(raw.removePrefix(FS_PREFIX)).name

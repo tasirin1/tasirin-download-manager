@@ -2145,6 +2145,15 @@ object ServerSecurity {
     fun isMediaZipRootRejected(relativePath: String): Boolean =
         normalizeMediaRelativePath(relativePath).isEmpty()
 
+    /** ZIP folder MediaStore tak didukung di bawah API 29
+     *  (issue #2681): seleksi folder memakai RELATIVE_PATH yang
+     *  baru ada di API 29, jadi zipMedia di API lama langsung
+     *  mengembalikan nol entri dan arsip kosongnya tersaji
+     *  sebagai unduhan sukses yang ikut ter-cache. Endpoint wajib
+     *  menolak jujur sebelum cap/pra-cek/kreasi. Murni agar bisa
+     *  diuji. */
+    fun isMediaZipUnsupportedSdk(sdkInt: Int): Boolean = sdkInt < 29
+
     /** Token stream parsial berumur pendek (id.expiry.signature HMAC-SHA256).
      *  HMAC (bukan SHA-256 polos) agar tak rentan length-extension. */
     fun createPartialToken(itemId: String, expiresAt: Long, secret: String): String {
