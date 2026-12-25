@@ -703,6 +703,21 @@ class SocialMediaExtractorTest {
             "{\"url\":\"https://$hhDomain/watch/ep-$it/\",\"title\":\"Ep $it\"}"
         }
         assertEquals(50, SocialMediaExtractor.parseEpisodeLinks(big).size)
+        // Plafon periksa (issue #2640): entri invalid ikut
+        // menagih, jadi valid sesudah 200 invalid tak dipindai.
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2640.py).
+        val invalidFirst = (1..250).joinToString(",", "[", "]") {
+            "{\"url\":\"https://$hhDomain/bukan-watch/$it\",\"title\":\"X\"}"
+        }.dropLast(1) +
+            ",{\"url\":\"https://$hhDomain/watch/ep-akhir/\",\"title\":\"Akhir\"}]"
+        assertTrue(SocialMediaExtractor.parseEpisodeLinks(invalidFirst).isEmpty())
+        val images = (1..250).joinToString(",") { "\"relatif$it.jpg\"" } +
+            ",\"https://a/akhir.jpg\""
+        val data = org.json.JSONObject("{\"images\":[$images]}")
+        assertTrue(
+            SocialMediaExtractor.tikTokImageResults(data, "TikTok_9", "T").isEmpty()
+        )
     }
 
     @Test

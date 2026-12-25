@@ -180,7 +180,7 @@ object SocialMediaExtractor {
     private val IG_FILE_ID_RE = Regex("/(\\d+_\\d+_\\d+)_[a-z0-9]+\\.(?:jpg|jpeg|png|webp)")
     private val IG_SIZE_MARKER_RE = Regex("""s(\d+)x(\d+)""")
     private val IG_VIDEO_URL_RE = Regex("\"url\"\\s{0,64}:\\s{0,64}\"(https?://[^\"]{1,2048}?\\.mp4[^\"]{0,2048})\"")
-    private val IG_CONTEXT_OR_TOKEN_RE = Regex("contextJSON\\s*=\\s*\"|\"token\"\\s*:\\s*\"")
+    private val IG_CONTEXT_OR_TOKEN_RE = Regex("contextJSON\\s{0,64}=\\s{0,64}\"|\"token\"\\s{0,64}:\\s{0,64}\"")
     private val YT_PLAYER_RESP_RE =
         Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});\s*(?:var\s|</script)""")
     private val YT_PLAYER_RESP_LAX_RE = Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});""")
@@ -366,7 +366,10 @@ object SocialMediaExtractor {
 
     /** Plafon konstruksi kandidat tercapai (issue #2546): loop parser
      *  berhenti SEBELUM membangun Result + cookie per entri, bukan
-     *  hanya memangkas di pintu keluar. Murni. */
+     *  hanya memangkas di pintu keluar. Sejak issue #2640 plafon
+     *  yang sama juga membatasi entri yang DIPERIKSA (valid maupun
+     *  invalid) agar array raksasa berisi entri invalid tak
+     *  dipindai seluruhnya. Murni. */
     internal fun extractCandidateCapReached(size: Int): Boolean =
         size >= MAX_EXTRACT_CANDIDATES
 
@@ -1830,7 +1833,7 @@ object SocialMediaExtractor {
     ): List<Result> {
         val images = data.optJSONArray("images") ?: return emptyList()
         val out = mutableListOf<Result>()
-        for (i in 0 until images.length()) {
+        for (i in 0 until minOf(images.length(), MAX_EXTRACT_CANDIDATES)) {
             if (out.size >= MAX_EXTRACT_RESULTS) break
             val img = images.optString(i, "")
             if (!isExtractRedirectAllowed(img)) continue
@@ -2156,7 +2159,13 @@ object SocialMediaExtractor {
         // berjalan sekali. SEMUA kecocokan per format tetap dicoba
         // (issue #652).
         val tokenCandidates = mutableListOf<MatchResult>()
+        // Plafon kecocokan yang diperiksa (issue #2640): token
+        // ke-65 dst tak lagi membuat findAll berjalan sampai
+        // akhir dokumen; konteks sah jauh di bawah plafon ini.
+        var matchesExamined = 0
         for (match in IG_CONTEXT_OR_TOKEN_RE.findAll(html)) {
+            if (++matchesExamined > MAX_EXTRACT_CANDIDATES * 2) break
+            if (candidatesLeft <= 0 && tokenCandidates.size >= 64) break
             if (match.value.startsWith("contextJSON")) {
                 if (candidatesLeft <= 0 || scanBudget <= 0) break
                 candidatesLeft--
@@ -2223,7 +2232,7 @@ object SocialMediaExtractor {
         val sidecar = media.optJSONObject("edge_sidecar_to_children")
         val edges = sidecar?.optJSONArray("edges")
         if (edges != null && edges.length() > 0) {
-            for (i in 0 until edges.length()) {
+            for (i in 0 until minOf(edges.length(), MAX_EXTRACT_CANDIDATES)) {
                 if (extractCandidateCapReached(results.size)) break
                 val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
                 if (node.optBoolean("is_video", false)) {
@@ -2375,7 +2384,7 @@ object SocialMediaExtractor {
             val adaptiveFormats = streamingData.optJSONArray("adaptiveFormats")
             val allFormats = mutableListOf<JSONObject>()
             muxedFormats?.let {
-                for (i in 0 until it.length()) {
+                for (i in 0 until minOf(it.length(), MAX_EXTRACT_CANDIDATES)) {
                     if (extractCandidateCapReached(allFormats.size)) break
                     it.optJSONObject(i)?.let { f -> allFormats.add(f) }
                 }
@@ -2409,7 +2418,7 @@ object SocialMediaExtractor {
             // jebakan untuk pengguna.
             if (adaptiveFormats != null) {
                 val audioAd = bestAdaptivePair(streamingData).second
-                for (i in 0 until adaptiveFormats.length()) {
+                for (i in 0 until minOf(adaptiveFormats.length(), MAX_EXTRACT_CANDIDATES)) {
                     if (extractCandidateCapReached(options.size)) break
                     val fmt = adaptiveFormats.optJSONObject(i) ?: continue
                     val videoUrl = fmt.optString("url", "")
@@ -3046,7 +3055,7 @@ object SocialMediaExtractor {
                 val audioPair = bestPipedAudioUrl(obj.optJSONArray("audioStreams"))
                 val options = mutableListOf<Result>()
                 val safeName = sanitizeFileName(title)
-                for (i in 0 until streams.length()) {
+                for (i in 0 until minOf(streams.length(), MAX_EXTRACT_CANDIDATES)) {
                     if (extractCandidateCapReached(options.size)) break
                     val s = streams.optJSONObject(i) ?: continue
                     val u = s.optString("url", "")
@@ -3451,10 +3460,14 @@ object SocialMediaExtractor {
         // tanpa '}' sesudahnya memindai sisa dokumen (kuadratik).
         var braceCache = -2
         var nextVideoCache = -2
+        var phExamined = 0
         for (match in PH_MEDIA_VIDEO_URL_RE.findAll(html)) {
             // Berhenti memindai sesudah plafon kandidat (issue
             // #2603): addCandidate saja tak menghentikan findAll.
+            // Kandidat tanpa quality ikut menagih plafon periksa
+            // (issue #2640), bukan hanya yang valid.
             if (found.size >= MAX_EXTRACT_CANDIDATES) break
+            if (++phExamined > MAX_EXTRACT_CANDIDATES) break
             val afterUrl = match.range.last + 1
             if (braceCache != -1 && braceCache < afterUrl) {
                 braceCache = html.indexOf('}', afterUrl)
@@ -3471,8 +3484,11 @@ object SocialMediaExtractor {
             // Jendela penerimaan tak berubah (dulu disaring takeIf
             // range.first < segmentEnd); kini jendela yang sama menjadi
             // batas pindai itu sendiri.
+            // Jendela salinan segmen diplafon (issue #2640):
+            // segmen tanpa kurung tutup tak menyalin sisa dokumen
+            // per kandidat; quality objek yang sama dekat URL-nya.
             val qualityMatch = PH_MEDIA_QUALITY_RE.find(
-                html.substring(afterUrl, segmentEnd)
+                html.substring(afterUrl, minOf(segmentEnd, afterUrl + 8192))
             )
             if (qualityMatch != null) {
                 addCandidate(
@@ -3481,8 +3497,10 @@ object SocialMediaExtractor {
                 )
             }
         }
+        var flashExamined = 0
         for (m in PH_FLASHVARS_Q_RE.findAll(html)) {
             if (found.size >= MAX_EXTRACT_CANDIDATES) break
+            if (++flashExamined > MAX_EXTRACT_CANDIDATES) break
             addCandidate(m.groupValues.getOrNull(2), m.groupValues.getOrNull(1)?.toIntOrNull() ?: 0)
         }
         if (found.isEmpty()) {
@@ -3500,8 +3518,10 @@ object SocialMediaExtractor {
         // TIDAK membawa cookie sesi.
         var fromGenericFallback = false
         if (found.isEmpty()) {
+            var genericExamined = 0
             for (m in HH_GENERIC_MEDIA_RE.findAll(html)) {
                 if (found.size >= MAX_EXTRACT_CANDIDATES) break
+                if (++genericExamined > MAX_EXTRACT_CANDIDATES) break
                 addCandidate(m.value, 0)
             }
             fromGenericFallback = found.isNotEmpty()
@@ -3589,8 +3609,10 @@ object SocialMediaExtractor {
         // (issue #2603), bukan hanya berhenti menambah.
         for (regex in listOf(HH_VIDEO_TAG_RE, HH_SOURCE_TAG_RE,
                              HH_DATA_SRC_RE, HH_JWPLAYER_RE)) {
+            var hhExamined = 0
             for (m in regex.findAll(html)) {
                 if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                if (++hhExamined > MAX_EXTRACT_CANDIDATES) break
                 addCandidate(m.groupValues.getOrNull(1))
             }
             if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
@@ -3602,14 +3624,18 @@ object SocialMediaExtractor {
             addCandidate(HH_TWITTER_STREAM_RE.find(html)?.groupValues?.getOrNull(1))
         }
         if (candidates.isEmpty()) {
+            var preloadExamined = 0
             for (m in HH_PRELOAD_RE.findAll(html)) {
                 if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                if (++preloadExamined > MAX_EXTRACT_CANDIDATES) break
                 addCandidate(m.groupValues.getOrNull(1))
             }
         }
         if (candidates.isEmpty()) {
+            var hhGenericExamined = 0
             for (m in HH_GENERIC_MEDIA_RE.findAll(html)) {
                 if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                if (++hhGenericExamined > MAX_EXTRACT_CANDIDATES) break
                 addCandidate(m.value)
             }
         }
@@ -3675,7 +3701,7 @@ object SocialMediaExtractor {
             .getOrDefault("").lowercase(Locale.ROOT)
         val seen = LinkedHashSet<String>()
         val out = mutableListOf<EpisodeLink>()
-        for (i in 0 until arr.length()) {
+        for (i in 0 until minOf(arr.length(), HH_MAX_EPISODES * 4)) {
             if (out.size >= HH_MAX_EPISODES) break
             val obj = arr.optJSONObject(i) ?: continue
             var url = obj.optString("url").trim()
@@ -3734,7 +3760,7 @@ object SocialMediaExtractor {
         // sebelumnya semua video/foto satu tweet bernama persis sama dan
         // tak bisa dibedakan di daftar pilihan (Instagram sudah memberi
         // indeks). Media tunggal mempertahankan nama lama tanpa nomor.
-        for (i in 0 until media.length()) {
+        for (i in 0 until minOf(media.length(), MAX_EXTRACT_CANDIDATES)) {
             if (extractCandidateCapReached(options.size)) break
             val item = media.optJSONObject(i) ?: continue
             val suffix = if (media.length() > 1) "_${i + 1}" else ""
