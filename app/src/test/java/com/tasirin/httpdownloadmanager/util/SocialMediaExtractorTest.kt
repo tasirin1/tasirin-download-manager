@@ -2149,6 +2149,27 @@ class SocialMediaExtractorTest {
             listOf("a=\"x;y\"", "b=2"),
             SocialMediaExtractor.splitResultCookiePairs("a=\"x;y\"; b=2")
         )
+        // Issue #2841: kutip mentah di tengah nilai dan kutip
+        // tak berpasangan tak menelan pasangan berikutnya;
+        // merge/strip memakai pembelahan yang sama.
+        assertEquals(
+            listOf("a=b\"c", "d=e"),
+            SocialMediaExtractor.splitResultCookiePairs("a=b\"c;d=e")
+        )
+        assertEquals(
+            listOf("a=\"b", "d=e"),
+            SocialMediaExtractor.splitResultCookiePairs("a=\"b;d=e")
+        )
+        assertEquals(
+            "a=\"x;y\"; b=2",
+            SocialMediaExtractor.mergeCookiePairs("a=\"x;y\"", "b=2")
+        )
+        assertEquals(
+            "a=\"x;y\"",
+            SocialMediaExtractor.stripNamedCookiePairs(
+                "a=\"x;y\"; b=2", setOf("b")
+            )
+        )
         assertEquals(
             "b=2",
             SocialMediaExtractor.capExtractResult(

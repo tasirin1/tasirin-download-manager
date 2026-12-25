@@ -442,7 +442,9 @@ object SocialMediaExtractor {
         val cur = StringBuilder()
         var inQuote = false
         var escaped = false
-        for (c in cookies) {
+        var seenEquals = false
+        var valueStarted = false
+        for ((index, c) in cookies.withIndex()) {
             when {
                 escaped -> {
                     cur.append(c)
@@ -452,20 +454,55 @@ object SocialMediaExtractor {
                     cur.append(c)
                     escaped = true
                 }
-                c == '"' -> {
-                    inQuote = !inQuote
+                c == '"' && inQuote -> {
+                    inQuote = false
+                    cur.append(c)
+                }
+                c == '"' && seenEquals && !valueStarted &&
+                    hasClosingQuote(cookies, index) -> {
+                    // Kutip hanya membuka nilai berkutip di awal
+                    // nilai dan bila penutupnya ada (issue #2841):
+                    // kutip mentah di tengah nilai atau tak
+                    // berpasangan tak boleh menelan ';' pemisah
+                    // pasangan berikutnya.
+                    inQuote = true
+                    valueStarted = true
                     cur.append(c)
                 }
                 c == ';' && !inQuote -> {
                     cur.toString().trim().takeIf { it.isNotEmpty() }
                         ?.let { out.add(it) }
                     cur.setLength(0)
+                    seenEquals = false
+                    valueStarted = false
                 }
-                else -> cur.append(c)
+                else -> {
+                    cur.append(c)
+                    if (c == '=' && !seenEquals) {
+                        seenEquals = true
+                    } else if (seenEquals && !c.isWhitespace()) {
+                        valueStarted = true
+                    }
+                }
             }
         }
         cur.toString().trim().takeIf { it.isNotEmpty() }?.let { out.add(it) }
         return out
+    }
+
+    /** Ada kutip penutup tak ter-escape sesudah [from]
+     *  (issue #2841, murni). */
+    private fun hasClosingQuote(text: String, from: Int): Boolean {
+        var escaped = false
+        for (i in from + 1 until text.length) {
+            val c = text[i]
+            when {
+                escaped -> escaped = false
+                c == '\\' -> escaped = true
+                c == '"' -> return true
+            }
+        }
+        return false
     }
 
     /** Gabung pasangan cookie "nama=nilai" dengan plafon panjang total
@@ -510,8 +547,9 @@ object SocialMediaExtractor {
             if (line.isEmpty()) continue
             val key = line.substringBefore(':', "").trim()
             if (key.equals("Cookie", ignoreCase = true)) {
-                userPairs += line.substringAfter(':', "").split(';')
-                    .map { it.trim() }.filter { it.isNotEmpty() }
+                userPairs += splitResultCookiePairs(
+                    line.substringAfter(':', "")
+                )
             } else {
                 others += line
             }
@@ -532,15 +570,16 @@ object SocialMediaExtractor {
      *  didahulukan; pasangan [extra] hanya ditambahkan bila namanya belum
      *  ada. Murni. */
     internal fun mergeCookiePairs(user: String, extra: String): String {
-        val merged = user.split(';').map { it.trim() }
-            .filter { it.isNotEmpty() }.toMutableList()
+        // Pembelahan sadar kutip yang sama di semua jalur
+        // cookie (issue #2841).
+        val merged = splitResultCookiePairs(user).toMutableList()
         // Nama cookie peka huruf besar/kecil (RFC 6265, issue #2473):
         // "Session" dan "session" adalah dua cookie berbeda, dedup
         // lowercase membuang salah satunya.
         val seen = merged
             .map { it.substringBefore('=').trim() }
             .toMutableSet()
-        for (pair in extra.split(';').map { it.trim() }.filter { it.isNotEmpty() }) {
+        for (pair in splitResultCookiePairs(extra)) {
             val name = pair.substringBefore('=').trim()
             if (seen.add(name)) merged += pair
         }
@@ -631,9 +670,8 @@ object SocialMediaExtractor {
     internal fun stripNamedCookiePairs(cookies: String, names: Set<String>): String {
         if (names.isEmpty() || cookies.isEmpty()) return cookies
         val kept = ArrayList<String>()
-        for (pair in cookies.split(';')) {
-            val trimmed = pair.trim()
-            if (trimmed.isEmpty()) continue
+        for (pair in splitResultCookiePairs(cookies)) {
+            val trimmed = pair
             val name = trimmed.substringBefore('=').trim()
             if (name.isNotEmpty() && name in names) continue
             kept += trimmed
