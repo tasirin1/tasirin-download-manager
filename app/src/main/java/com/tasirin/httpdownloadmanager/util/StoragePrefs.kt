@@ -941,7 +941,11 @@ object StoragePrefs {
             val kept = pendingMediaStoreRowEntries(context)
                 .filterNot { it.substringBeforeLast('|') == uri }
             val entry = uri + "|" + System.currentTimeMillis()
-            prefs(context).edit {
+            // Commit sinkron (issue #2574): catatan klaim ini ada
+            // untuk menyapu yatim sesudah proses mati di tengah
+            // tulis -- apply() yang belum flush kalah oleh kematian
+            // proses yang justru ingin ditangani catatan ini.
+            prefs(context).edit(commit = true) {
                 putString(KEY_PENDING_MEDIASTORE_ROWS, (kept + entry).joinToString("\n"))
             }
         }
@@ -1027,7 +1031,11 @@ object StoragePrefs {
             val kept = finalClaimEntries(context)
                 .filterNot { finalClaimPathOf(it) == path }
             val entry = makeFinalClaimEntry(path, parentCanon, System.currentTimeMillis())
-            prefs(context).edit {
+            // Commit sinkron (issue #2574): catatan klaim ini ada
+            // untuk menyapu yatim sesudah proses mati di tengah
+            // tulis -- apply() yang belum flush kalah oleh kematian
+            // proses yang justru ingin ditangani catatan ini.
+            prefs(context).edit(commit = true) {
                 putString(KEY_PENDING_FINAL_CLAIMS, (kept + entry).joinToString("\n"))
             }
         }
@@ -1094,7 +1102,11 @@ object StoragePrefs {
                 }
             }
             val entry = stagingClaimEntry(key, System.currentTimeMillis())
-            prefs(context).edit {
+            // Commit sinkron (issue #2574): catatan klaim ini ada
+            // untuk menyapu yatim sesudah proses mati di tengah
+            // tulis -- apply() yang belum flush kalah oleh kematian
+            // proses yang justru ingin ditangani catatan ini.
+            prefs(context).edit(commit = true) {
                 putString(KEY_EXTERNAL_STAGING_CLAIMS, (kept + entry).joinToString("\n"))
             }
         }

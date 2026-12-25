@@ -170,7 +170,19 @@ class FileSaver(context: Context) {
                 }
             } ?: return downloadDir
         } else {
-            validatedWriteDir(File(destPath)) ?: return downloadDir
+            validatedWriteDir(File(destPath)) ?: run {
+                // Cerminkan cabang tulis (issue #2580): folder tujuan
+                // yang keluar dari root tulis saat ini tetapi lolos
+                // gerbang rantai sekunder menyelesaikan ke folder
+                // aplikasi SSD yang sama, bukan langsung internal --
+                // penjaga ruang baca-saja wajib menilai volume tempat
+                // .part item benar-benar hidup.
+                if (secondaryChainFolder(destPath) != null) {
+                    secondaryAppPartialDir(destPath, create = false)
+                } else {
+                    null
+                }
+            } ?: return downloadDir
         }
         if (create && (!destDir.isDirectory || !destDir.canWrite())) {
             // Folder tujuan volume sekunder tak bisa ditulis mentah
@@ -1409,13 +1421,20 @@ class FileSaver(context: Context) {
             var queryFailed = false
             fun dataRowExists(candidate: File): Boolean {
                 val result = runCatching {
-                    resolver.query(
+                    // Kursor null = kueri gagal, bukan "baris tak ada"
+                    // (issue #2573, sejajar uniqueMediaStoreName):
+                    // menilai bebas bisa memilih nama berkas lama yang
+                    // tak terlihat exists() lalu men-truncate-nya.
+                    val cursor = resolver.query(
                         MediaStore.Files.getContentUri("external"),
                         arrayOf(MediaStore.Files.FileColumns._ID),
                         MediaStore.Files.FileColumns.DATA + "=?",
                         arrayOf(candidate.absolutePath),
                         null
-                    )?.use { it.moveToFirst() } ?: false
+                    ) ?: throw IOException(
+                        "MediaStore DATA uniqueness query returned no cursor"
+                    )
+                    cursor.use { it.moveToFirst() }
                 }
                 if (result.isFailure) queryFailed = true
                 return result.getOrDefault(false)
@@ -1917,10 +1936,16 @@ class FileSaver(context: Context) {
                     )
                 }
                 // Writer bisa diputar ulang (publish): staging utuh
-                // dibuang + klaimnya dilupakan sebelum rute berikut
-                // menulis salinan kedua, agar tak yatim permanen.
+                // dibuang sebelum rute berikut menulis salinan kedua,
+                // agar tak yatim permanen. Klaimnya hanya dilupakan
+                // bila dokumen terbukti hilang (issue #2575): hapus
+                // yang gagal meninggalkan staging yang masih tercatat
+                // sehingga sapuan klaim bisa membuangnya.
+                val stagingName = r.doc.name
                 runCatching { r.doc.delete() }
-                r.doc.name?.let { stagingName ->
+                if (stagingName != null &&
+                    !runCatching { r.doc.exists() }.getOrDefault(true)
+                ) {
                     StoragePrefs.forgetExternalStagingClaim(
                         appContext, tree.uri.toString() + "|" + stagingName
                     )
@@ -3498,20 +3523,32 @@ class FileSaver(context: Context) {
                         val parentDoc = runCatching {
                             DocumentFile.fromSingleUri(appContext, uri)?.parentFile
                         }.getOrNull()
-                        val finalName = synchronized(mergeLockFor(FileNames.safe(clean))) {
-                            parentDoc?.let { uniqueDocumentName(it, clean) } ?: clean
-                        }
-                        val newUri = DocumentsContract.renameDocument(appContext.contentResolver, uri, finalName)
-                        if (newUri != null) {
+                        // Cek nama unik DAN renameDocument di dalam
+                        // kunci nama yang sama (issue #2577): kunci
+                        // yang dilepas di antaranya membiarkan dua
+                        // rename paralel ke nama yang sama sama-sama
+                        // menilai nama itu bebas lalu bertabrakan di
+                        // provider, sejajar cabang MediaStore yang
+                        // menahan kunci melewati update-nya.
+                        val renamed = synchronized(mergeLockFor(FileNames.safe(clean))) {
+                            val finalName =
+                                parentDoc?.let { uniqueDocumentName(it, clean) } ?: clean
+                            val newUri = DocumentsContract.renameDocument(
+                                appContext.contentResolver, uri, finalName
+                            ) ?: return@synchronized null
                             // Nama AKTUAL yang ditetapkan provider
                             // (issue #469): kontrak renameDocument tak
                             // menjamin nama tampil persis seperti yang
                             // diminta — provider boleh menormalisasi
                             // atau mengunikkkan. Baca balik dari URI
-                            // hasil; jatuh ke clean hanya bila gagal.
+                            // hasil; jatuh ke nama diminta bila gagal.
                             val actual = runCatching {
                                 DocumentFile.fromSingleUri(appContext, newUri)?.name
                             }.getOrNull()?.takeIf { it.isNotBlank() } ?: finalName
+                            newUri to actual
+                        }
+                        if (renamed != null) {
+                            val (newUri, actual) = renamed
                             // Rename SAF mengganti URI dokumen itu
                             // sendiri: scanCache galeri yang memuat URI
                             // lama bisa gagal diputar, bukan sekadar nama
@@ -3567,7 +3604,11 @@ class FileSaver(context: Context) {
                     if (renameParent == null || !dirStillCanonical(renameParent, trustedParentCanon)) {
                         App.logEvent("RENAME SKIPPED: parent directory changed for ${item.filePath}")
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
-                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        // Issue #2575: klaim hanya dilupakan bila
+                        // berkas klaim terbukti hilang.
+                        if (claimForgetAllowed(false, target.exists())) {
+                            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        }
                         return null
                     }
                     // (issue #2007): sumber bisa ditukar symlink di antara
@@ -3593,7 +3634,9 @@ class FileSaver(context: Context) {
                         // Klaim kosong dari uniqueTargetFile tertinggal bila
                         // rename gagal (mis. beda volume): hapus bila masih kosong.
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
-                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        if (claimForgetAllowed(false, target.exists())) {
+                            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        }
                         null
                     }
                 }
@@ -4058,9 +4101,14 @@ class FileSaver(context: Context) {
             FileNames.unique(fileName) { nameExists(it) }
         }.getOrElse {
             // Kueri keunikan gagal (issue #2441): jangan kembalikan
-            // nama mentah yang bisa duplikat DISPLAY_NAME -- pakai
-            // kandidat unik pertama berikutnya.
-            FileNames.unique(fileName) { it == fileName }
+            // nama mentah yang bisa duplikat DISPLAY_NAME. Kandidat
+            // deterministik " (1)" pun bisa sudah dipakai dan tak
+            // terbukti unik (issue #2576), jadi fallback memakai
+            // sufiks acak yang tabrakannya praktis mustahil.
+            FileNames.suffixed(
+                fileName,
+                java.util.UUID.randomUUID().toString().take(8)
+            )
         }
     }
 
@@ -4329,7 +4377,9 @@ class FileSaver(context: Context) {
                         App.logEvent("ORGANIZE SKIPPED: source parent directory changed for ${result.filePath}")
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
                         cleanupNewSubDir()
-                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        if (claimForgetAllowed(false, target.exists())) {
+                            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        }
                         return result
                     }
                     // (issue #2200): sumber kini divalidasi di atas
@@ -4384,7 +4434,9 @@ class FileSaver(context: Context) {
                         // gagal: hapus bila masih kosong seperti rename().
                         runCatching { if (target.isFile && target.length() == 0L) target.delete() }
                         cleanupNewSubDir()
-                        StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        if (claimForgetAllowed(false, target.exists())) {
+                            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+                        }
                         result
                     }
                 }
@@ -5089,12 +5141,17 @@ internal fun grantStillNeeded(
  *  murni): dokumen baru selalu kosong, jadi ukuran >0 berarti provider
  *  mengembalikan dokumen lama milik pihak lain — apa pun nama
  *  aktualnya. length() yang melempar (null) gagal-tertutup, bukan
- *  dianggap kosong. null = tolak, jangan truncate/hapus. */
+ *  dianggap kosong. null = tolak, jangan truncate/hapus. Nama
+ *  aktual kosong/blank dari provider jatuh ke nama diminta (issue
+ *  #2581, sejajar actualNameOrFallback) -- nama hasil klaim kosong
+ *  tak boleh menjadi nama terbitan. */
 internal fun claimedDocName(
     actual: String?,
     requested: String,
     size: Long?
-): String? = if (size == null || size > 0L) null else actual ?: requested
+): String? =
+    if (size == null || size > 0L) null
+    else actualNameOrFallback(actual, requested)
 
 /** Masa tenggang prune hibah SAF baru (issue #2531, murni): hibah
  *  yang dicatat <24 jam lalu tak dilepas walau foldernya belum
@@ -5159,7 +5216,12 @@ internal fun mediaStoreNameSelection(
             " AND (relative_path='' OR relative_path IS NULL" +
             " OR relative_path='/')" to emptyList()
     }
-    return base + " AND relative_path=? COLLATE NOCASE" to listOf("$rel/")
+    // Bentuk tanpa garis miring ekor ikut cocok (issue #2576):
+    // baris lama provider bisa menyimpan relative_path='Movies'
+    // dan folder yang sama tak boleh lolos sebagai nama bebas.
+    return base +
+        " AND (relative_path=? COLLATE NOCASE" +
+        " OR relative_path=? COLLATE NOCASE)" to listOf("$rel/", rel)
 }
 
 /** Path folder aplikasi volume sekunder dari folder tujuan

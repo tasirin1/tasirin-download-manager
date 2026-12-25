@@ -488,4 +488,28 @@ class StoragePrefsCommitTest {
             raw.contains("R.string.settings_pin_save_failed")
         )
     }
+
+    @Test
+    fun `catatan klaim yatim ditulis commit sinkron`() {
+        // Issue #2574: catatan klaim ada untuk menyapu yatim sesudah
+        // proses mati di tengah tulis; apply() yang belum flush kalah
+        // oleh kematian proses itu sendiri. Ketiga penulis note*
+        // wajib commit sinkron seperti catatan hibah SAF.
+        val src = stripNonCode(prefsSource())
+        for (anchor in listOf(
+            "fun notePendingMediaStoreRow(",
+            "fun noteFinalClaim(",
+            "fun noteExternalStagingClaim("
+        )) {
+            val body = bodyOf(src, anchor)
+            assertEquals(
+                "$anchor harus tepat satu edit(commit = true)",
+                1, countOccurrences(body, "edit(commit = true)")
+            )
+            assertEquals(
+                "$anchor tak boleh memakai apply() (.edit {)",
+                0, countOccurrences(body, ".edit {")
+            )
+        }
+    }
 }

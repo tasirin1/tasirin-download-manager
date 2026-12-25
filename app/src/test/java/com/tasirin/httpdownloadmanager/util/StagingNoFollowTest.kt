@@ -238,6 +238,14 @@ class StagingNoFollowTest {
             "preparedWriteDir gagal untuk folder baru harus jatuh ke folder aplikasi SSD",
             resolve.contains("secondaryAppPartialDir(destPath, create = true)")
         )
+        // Issue #2580: varian baca-saja mencerminkan cabang tulis --
+        // validatedWriteDir gagal + gerbang rantai sekunder lolos =
+        // folder aplikasi SSD, bukan langsung internal. Tiga situs
+        // create=false: cermin itu, cabang tak-bisa-tulis, dan
+        // kelengketan folder aplikasi.
+        assertEquals(
+            3, countOccurrences(resolve, "secondaryAppPartialDir(destPath, create = false)")
+        )
         val esp = bodyOf(fileSaverStripped(), "fun writeViaExternalStorageProvider(")
         assertTrue(
             "ESP harus membuat direktori antara yang belum ada",
@@ -272,6 +280,42 @@ class StagingNoFollowTest {
         assertTrue(stage.contains("claimedDocName(actual, \"\", size)"))
         val unique = bodyOf(fileSaverStripped(), "fun uniqueMediaStoreName(")
         assertTrue(unique.contains("getOrElse"))
+        // Issue #2573: kursor null kueri DATA rute SSD adalah
+        // kegagalan kueri (queryFailed -> rute ditolak), bukan
+        // vonis nama bebas.
+        val data = bodyOf(fileSaverStripped(), "fun writeViaMediaStoreData(")
+        assertTrue(data.contains("?: throw IOException("))
+        assertTrue(!data.contains("?.use { it.moveToFirst() } ?: false"))
+    }
+
+    @Test
+    fun `cabang gagal rename organize dan staging SAF tak melupakan klaim tanpa bukti hapus`() {
+        // Issue #2575: hapus yang gagal wajib meninggalkan catatan
+        // klaim agar sapuan berbasis klaim tetap menjangkau yatimnya.
+        val rename = bodyOf(fileSaverStripped(), "fun rename(item:")
+        assertEquals(
+            2, countOccurrences(rename, "claimForgetAllowed(false, target.exists())")
+        )
+        val organize = bodyOf(fileSaverStripped(), "fun organizeByType(")
+        assertEquals(
+            2, countOccurrences(organize, "claimForgetAllowed(false, target.exists())")
+        )
+        val custom = bodyOf(fileSaverStripped(), "fun writeCustomFolderTree(")
+        assertTrue(custom.contains("r.doc.exists()"))
+    }
+
+    @Test
+    fun `rename SAF menahan kunci nama melewati renameDocument`() {
+        // Issue #2577: cek nama unik dan renameDocument wajib satu
+        // kunci; urutan di sumber: synchronized -> uniqueDocumentName
+        // -> renameDocument, tanpa pelepasan kunci di antaranya
+        // (blok synchronized yang sama menampung ketiganya).
+        val rename = bodyOf(fileSaverStripped(), "fun rename(item:")
+        val lockAt = rename.indexOf("synchronized(mergeLockFor(FileNames.safe(clean)))")
+        val uniqueAt = rename.indexOf("uniqueDocumentName(it, clean)")
+        val renameAt = rename.indexOf("DocumentsContract.renameDocument(")
+        assertTrue(lockAt >= 0 && uniqueAt > lockAt && renameAt > uniqueAt)
+        assertTrue(rename.contains("val renamed = synchronized("))
     }
 
     @Test

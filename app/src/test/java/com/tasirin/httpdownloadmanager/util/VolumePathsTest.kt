@@ -632,6 +632,11 @@ class VolumePathsTest {
         assertEquals(null, claimedDocName("film (1).mp4", "film.mp4", 5L))
         assertEquals(null, claimedDocName("film.mp4", "film.mp4", null))
         assertEquals("film.mp4", claimedDocName(null, "film.mp4", 0L))
+        // Issue #2581: nama aktual kosong/blank jatuh ke nama
+        // diminta; ekspektasi port Python 1:1
+        // (audit-dm-20261225-2/port-2581.py).
+        assertEquals("film.mp4", claimedDocName("", "film.mp4", 0L))
+        assertEquals("film.mp4", claimedDocName("   ", "film.mp4", 0L))
     }
 
     @Test
@@ -690,9 +695,14 @@ class VolumePathsTest {
         val root = mediaStoreNameSelection("")
         assertTrue(root.first.contains("relative_path IS NULL"))
         assertEquals(emptyList<String>(), root.second)
+        // Issue #2576: bentuk RELATIVE_PATH tanpa garis miring ekor
+        // ikut cocok; ekspektasi port Python 1:1
+        // (audit-dm-20261225-2/port-2576.py).
         assertEquals(
             "_display_name=? COLLATE NOCASE AND " +
-                "relative_path=? COLLATE NOCASE" to listOf("Movies/"),
+                "(relative_path=? COLLATE NOCASE OR " +
+                "relative_path=? COLLATE NOCASE)" to
+                listOf("Movies/", "Movies"),
             mediaStoreNameSelection("/Movies/")
         )
     }

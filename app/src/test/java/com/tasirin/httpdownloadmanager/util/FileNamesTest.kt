@@ -120,6 +120,20 @@ class FileNamesTest {
     }
 
     @Test
+    fun `suffixed - sufiks sebelum ekstensi dan muat 255 byte`() {
+        // Issue #2576; ekspektasi port Python 1:1
+        // (audit-dm-20261225-2/port-2576.py).
+        assertEquals(
+            "film (a1b2c3d4).mp4", FileNames.suffixed("film.mp4", "a1b2c3d4")
+        )
+        assertEquals("film (a1b2c3d4)", FileNames.suffixed("film", "a1b2c3d4"))
+        assertEquals(".hidden (x)", FileNames.suffixed(".hidden", "x"))
+        val panjang = FileNames.suffixed("a".repeat(250) + ".mp4", "a1b2c3d4")
+        assertEquals(255, panjang.toByteArray(Charsets.UTF_8).size)
+        assertTrue(panjang.endsWith(" (a1b2c3d4).mp4"))
+    }
+
+    @Test
     fun `unique - nama bentrok diberi angka`() {
         val taken = setOf("video.mp4", "video (1).mp4")
         val result = FileNames.unique("video.mp4") { it in taken }
