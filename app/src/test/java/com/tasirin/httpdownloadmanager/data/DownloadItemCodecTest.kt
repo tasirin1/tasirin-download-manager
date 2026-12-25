@@ -695,6 +695,24 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `encodeProgress - indeks segmen di luar rentang dibuang (issue 2559)`() {
+        val item = DownloadItem(
+            id = "a", url = "https://a/x", fileName = "a",
+            state = DownloadState.DOWNLOADING,
+            bytesDownloaded = 40, totalBytes = 200,
+            segments = listOf(
+                DownloadSegment(-1, 0, 99, 999),
+                DownloadSegment(0, 0, 99, 40),
+                DownloadSegment(Int.MAX_VALUE, 100, 199, 999)
+            )
+        )
+        val o = JSONObject(DownloadItemCodec.encodeProgress(listOf(item)))
+        val segArr = o.getJSONObject("a").getJSONArray("s")
+        assertEquals(1, segArr.length())
+        assertEquals(40L, segArr.getLong(0))
+    }
+
+    @Test
     fun `overlayProgress - segmen diterapkan monoton dan dijepit panjang segmen`() {
         val items = listOf(
             DownloadItem(

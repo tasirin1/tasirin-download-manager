@@ -526,9 +526,18 @@ object DownloadItemCodec {
                 val entry = JSONObject()
                     .put("b", item.bytesDownloaded)
                     .put("t", item.totalBytes)
-                if (item.segments.isNotEmpty()) {
-                    val perIndex = LongArray(item.segments.maxOf { it.index } + 1)
-                    item.segments.forEach { seg -> perIndex[seg.index] = seg.downloaded }
+                // Indeks segmen in-memory dinilai ulang (issue
+                // #2559): jalur decode membatasi 0..64, tetapi rencana
+                // segmen engine yang bug bisa membawa indeks negatif
+                // (crash) atau raksasa (alokasi LongArray raksasa di
+                // jalur simpan progres berkala). Entri di luar rentang
+                // dibuang; segmen sah tetap tersimpan.
+                val validSegments = item.segments.filter {
+                    it.index in 0..MAX_DECODED_SEGMENT_INDEX
+                }
+                if (validSegments.isNotEmpty()) {
+                    val perIndex = LongArray(validSegments.maxOf { it.index } + 1)
+                    validSegments.forEach { seg -> perIndex[seg.index] = seg.downloaded }
                     val segArr = JSONArray()
                     perIndex.forEach { segArr.put(it) }
                     entry.put("s", segArr)
