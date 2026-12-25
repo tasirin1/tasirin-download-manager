@@ -58,6 +58,31 @@ object CrashLog {
             text.substring(text.length - half)
     }
 
+    /** Pangkas + redaksi tanpa membelah rahasia di batas potong
+     *  (issue #2554): redaksi berjalan atas jendela kepala/ekor
+     *  yang dilebihkan [margin] char melewati batas potong, baru
+     *  hasilnya dipangkas ke separuh plafon. Token/URL bertanda
+     *  tangan yang melintasi batas terlihat utuh oleh pola redaksi
+     *  (selama panjangnya dalam margin), sedangkan biaya redaksi
+     *  tetap terbatas jendela — bukan teks MB-an utuh. Murni
+     *  dengan redactor disuntikkan agar bisa di-unit-test. */
+    internal fun capAndRedactCrashText(
+        text: String,
+        maxChars: Int = MAX_BYTES,
+        margin: Int = 8192,
+        redact: (String) -> String
+    ): String {
+        if (text.length <= maxChars) return redact(text)
+        val half = maxChars / 2
+        val head = redact(
+            text.substring(0, minOf(text.length, half + margin))
+        ).take(half)
+        val tail = redact(
+            text.substring(maxOf(0, text.length - half - margin))
+        ).takeLast(half)
+        return head + "\n... [crash log truncated] ...\n" + tail
+    }
+
     fun append(context: Context, tag: String, t: Throwable) {
         synchronized(trimLock) {
             runCatching {
@@ -79,7 +104,9 @@ object CrashLog {
                 // (kelas + baris) dan path absolut sengaja dibiarkan:
                 // dibutuhkan diagnosis, dan ekspor log (#1657) memakai
                 // redaksi yang sama (idempotent, jadi sensor ganda aman).
-                val safeText = ServerSecurity.redactLogTextForExport(capCrashText(text))
+                val safeText = capAndRedactCrashText(text) {
+                    ServerSecurity.redactLogTextForExport(it)
+                }
                 BufferedWriter(
                     OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8)
                 ).use { it.write(safeText) }
