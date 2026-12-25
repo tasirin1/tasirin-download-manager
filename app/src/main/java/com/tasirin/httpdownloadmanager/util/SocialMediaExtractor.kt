@@ -159,7 +159,12 @@ object SocialMediaExtractor {
 
     /* Regex tetap — dihoist agar tidak dikompilasi ulang di jalur ekstraksi
      * (Instagram & YouTube) yang dipanggil berulang saat unduh. */
-    private val IG_SHORTCODE_RE = Regex("/(?:p|reel|tv)/([A-Za-z0-9_-]+)")
+    // Plafon panjang shortcode (issue #2604, pola ID Facebook/Drive
+    // #2556): shortcode nyata belasan karakter; lookahead negatif
+    // menolak tempelan raksasa utuh, bukan memotongnya jadi
+    // shortcode lain yang mengalir ke URL fetch/nama berkas.
+    private val IG_SHORTCODE_RE =
+        Regex("/(?:p|reel|tv)/([A-Za-z0-9_-]{1,64})(?![A-Za-z0-9_-])")
     private val IG_IMG_INDEX_RE = Regex("[?&]img_index=(\\d+)")
     // Semua segmen dibatasi (issue #1874, pola #350): `[^"]*` tak terbatas
     // bersifat kuadratik pada HTML berisi bentangan panjang tanpa kutip +
@@ -175,13 +180,42 @@ object SocialMediaExtractor {
         Regex("https?://[^\"]{0,2000}scontent[^\"]{0,2000}\\.(?:jpg|jpeg|png|webp)[^\"]{0,2000}")
     private val IG_FILE_ID_RE = Regex("/(\\d+_\\d+_\\d+)_[a-z0-9]+\\.(?:jpg|jpeg|png|webp)")
     private val IG_SIZE_MARKER_RE = Regex("""s(\d+)x(\d+)""")
-    private val IG_VIDEO_URL_RE = Regex("\"url\"\\s*:\\s*\"(https?://[^\"]+\\.mp4[^\"]*)\"")
+    private val IG_VIDEO_URL_RE = Regex("\"url\"\\s{0,64}:\\s{0,64}\"(https?://[^\"]{1,2048}?\\.mp4[^\"]{0,2048})\"")
     private val IG_CONTEXT_OR_TOKEN_RE = Regex("contextJSON\\s*=\\s*\"|\"token\"\\s*:\\s*\"")
     private val YT_PLAYER_RESP_RE =
         Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});\s*(?:var\s|</script)""")
     private val YT_PLAYER_RESP_LAX_RE = Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});""")
-    private val YT_VISITOR_DATA_RE = Regex("""VISITOR_DATA"\s*:\s*"([^"]+)""")
-    private val YT_VISITOR_DATA_LOW_RE = Regex("""visitorData"\s*:\s*"([^"]+)""")
+    // Plafon tangkapan visitorData (issue #2605): nilai sah
+    // base64-ish puluhan karakter; tangkapan tak terbatas
+    // mengizinkan backslash/CR/LF menyuntik JSON body youtubei
+    // dan header X-Goog-Visitor-Id.
+    private val YT_VISITOR_DATA_RE =
+        Regex("""VISITOR_DATA"\s{0,64}:\s{0,64}"([^"]{1,512})""")
+    private val YT_VISITOR_DATA_LOW_RE =
+        Regex("""visitorData"\s{0,64}:\s{0,64}"([^"]{1,512})""")
+    private val YT_VISITOR_SAH_RE = Regex("""\A[A-Za-z0-9._~%=-]{1,512}\z""")
+
+    /** visitorData sah (issue #2605): charset base64-ish + plafon
+     *  512, tanpa backslash/kutip/CR/LF/spasi yang bisa merusak
+     *  JSON atau header. Murni. */
+    internal fun validVisitorData(raw: String?): String? =
+        raw?.takeIf { YT_VISITOR_SAH_RE.matches(it) }
+
+    /** visitorData pertama yang sah dari halaman watch (issue
+     *  #2605): kemunculan tak sah dilewati, pindai diplafon.
+     *  Murni. */
+    internal fun extractVisitorData(body: String): String? {
+        for (regex in listOf(YT_VISITOR_DATA_RE, YT_VISITOR_DATA_LOW_RE)) {
+            var examined = 0
+            for (match in regex.findAll(body)) {
+                if (++examined > 20) break
+                validVisitorData(match.groupValues.getOrNull(1))?.let {
+                    return it
+                }
+            }
+        }
+        return null
+    }
     /** Ambil objek JSON `ytInitialPlayerResponse` dengan pencocokan kurung
      *  seimbang (hormati string '"..."' dan escape): regex malas berhenti di
      *  kurung tutup pertama sehingga JSON bersarang selalu terpotong. Murni. */
@@ -237,29 +271,36 @@ object SocialMediaExtractor {
     private val YT_ID_PATH_RE = Regex("\\A/(?:live|embed|v)/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
     private val YT_ID_VALUE_RE = Regex("\\A([A-Za-z0-9_-]{11})\\z")
     private val YT_ID_YOUTU_RE = Regex("\\A/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
-    private val HP_URL_HIGH_RE = Regex("""setVideoUrlHigh\s*\(\s*['"](https?://[^'"]+)['"]""")
-    private val HP_URL_LOW_RE = Regex("""setVideoUrlLow\s*\(\s*['"](https?://[^'"]+)['"]""")
-    private val HP_TITLE_RE = Regex("""setVideoTitle\s*\(\s*['"](.+?)['"]\s*\)""")
-    private val HP_OG_VIDEO_RE = Regex("""<meta[^>]+property\s*=\s*["']og:video["'][^>]+content\s*=\s*["'](https?://[^"']+)["']""")
-    private val HP_OG_TITLE_RE = Regex("""<meta[^>]+property\s*=\s*["']og:title["'][^>]+content\s*=\s*["'](.+?)["']""")
-    private val HP_TITLE_TAG_RE = Regex("""<title>(.+?)</title>""")
-    private val PH_MEDIA_VIDEO_URL_RE = Regex("\"videoUrl\"\\s*:\\s*\"(https?:[^\"]+)\"")
-    private val PH_MEDIA_QUALITY_RE = Regex("\"quality\"\\s*:\\s*\"?(\\d+)")
-    private val PH_FLASHVARS_Q_RE = Regex("\"quality_(\\d+)p\"\\s*:\\s*\"(https?:[^\"]+)\"")
-    private val PH_VIDEO_URL_RE = Regex("\"video_url\"\\s*:\\s*\"(https?:[^\"]+)\"")
+    // Semua rentang parser di bawah dibatasi (issue #2601, pola
+    // #1874/#350): dua rentang tak terbatas bersifat kuadratik pada
+    // halaman berisi ribuan tag tanpa penutup, dan
+    // withTimeoutOrNull tak bisa menginterupsi loop regex. Rentang
+    // dalam tag juga mengecualikan '<' agar tag berikutnya tak
+    // dipindai ulang dari tag sebelumnya; batasnya jauh di atas
+    // tag/URL nyata (URL hasil memang diplafon 2000 di jalur FB).
+    private val HP_URL_HIGH_RE = Regex("""setVideoUrlHigh\s{0,64}\(\s{0,64}['"](https?://[^'"]{1,2048})['"]""")
+    private val HP_URL_LOW_RE = Regex("""setVideoUrlLow\s{0,64}\(\s{0,64}['"](https?://[^'"]{1,2048})['"]""")
+    private val HP_TITLE_RE = Regex("""setVideoTitle\s{0,64}\(\s{0,64}['"](.{1,2048}?)['"]\s{0,64}\)""")
+    private val HP_OG_VIDEO_RE = Regex("""<meta[^><]{1,1024}property\s{0,64}=\s{0,64}["']og:video["'][^><]{1,1024}content\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
+    private val HP_OG_TITLE_RE = Regex("""<meta[^><]{1,1024}property\s{0,64}=\s{0,64}["']og:title["'][^><]{1,1024}content\s{0,64}=\s{0,64}["'](.{1,2048}?)["']""")
+    private val HP_TITLE_TAG_RE = Regex("""<title>(.{1,2048}?)</title>""")
+    private val PH_MEDIA_VIDEO_URL_RE = Regex("\"videoUrl\"\\s{0,64}:\\s{0,64}\"(https?:[^\"]{1,2048})\"")
+    private val PH_MEDIA_QUALITY_RE = Regex("\"quality\"\\s{0,64}:\\s{0,64}\"?(\\d{1,10})")
+    private val PH_FLASHVARS_Q_RE = Regex("\"quality_(\\d{1,10})p\"\\s{0,64}:\\s{0,64}\"(https?:[^\"]{1,2048})\"")
+    private val PH_VIDEO_URL_RE = Regex("\"video_url\"\\s{0,64}:\\s{0,64}\"(https?:[^\"]{1,2048})\"")
     private val HH_RES_TAG_RE = Regex(
         """(?<![0-9])(2160|1440|1080|720|480|360|240)p(?![0-9A-Za-z])""",
         RegexOption.IGNORE_CASE
     )
     private val HH_DIM_TAG_RE = Regex("""(?<![0-9])([0-9]{3,4})x([0-9]{3,4})(?![0-9])""")
-    private val HH_HOST_TAG_RE = Regex("""://([^/?#]+)""")
-    private val HH_VIDEO_TAG_RE = Regex("""<video[^>]+src\s*=\s*["'](https?://[^"']+)["']""")
-    private val HH_SOURCE_TAG_RE = Regex("""<source[^>]+src\s*=\s*["'](https?://[^"']+)["']""")
-    private val HH_DATA_SRC_RE = Regex("""<(?:video|source)[^>]+data-(?:src|video|source)\s*=\s*["'](https?://[^"']+)["']""")
-    private val HH_JWPLAYER_RE = Regex("""(?:file|src|source)\s*:\s*["'](https?://[^"']+\.(?:mp4|m3u8)[^"']*)["']""")
-    private val HH_TWITTER_STREAM_RE = Regex("""<meta[^>]+(?:name|property)\s*=\s*["']twitter:player:stream["'][^>]+content\s*=\s*["'](https?://[^"']+)["']""")
-    private val HH_PRELOAD_RE = Regex("""<link[^>]+href\s*=\s*["'](https?://[^"']+\.(?:mp4|m3u8)[^"']*)["']""")
-    private val HH_GENERIC_MEDIA_RE = Regex("""https?://[^\s"'<>]+\.(?:mp4|m3u8)[^\s"'<>]*""")
+    private val HH_HOST_TAG_RE = Regex("""://([^/?#]{1,512})""")
+    private val HH_VIDEO_TAG_RE = Regex("""<video[^><]{1,1024}src\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
+    private val HH_SOURCE_TAG_RE = Regex("""<source[^><]{1,1024}src\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
+    private val HH_DATA_SRC_RE = Regex("""<(?:video|source)[^><]{1,1024}data-(?:src|video|source)\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
+    private val HH_JWPLAYER_RE = Regex("""(?:file|src|source)\s{0,64}:\s{0,64}["'](https?://[^"']{1,2048}?\.(?:mp4|m3u8)[^"']{0,2048})["']""")
+    private val HH_TWITTER_STREAM_RE = Regex("""<meta[^><]{1,1024}(?:name|property)\s{0,64}=\s{0,64}["']twitter:player:stream["'][^><]{1,1024}content\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
+    private val HH_PRELOAD_RE = Regex("""<link[^><]{1,1024}href\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048}?\.(?:mp4|m3u8)[^"']{0,2048})["']""")
+    private val HH_GENERIC_MEDIA_RE = Regex("""https?://[^\s"'<>]{1,512}?\.(?:mp4|m3u8)[^\s"'<>]{0,2048}""")
     private val SANITIZE_BAD_CHARS_RE = Regex("[^A-Za-z0-9_\\-. ]")
     private val SANITIZE_WS_RE = Regex("\\s+")
 
@@ -298,10 +339,28 @@ object SocialMediaExtractor {
     internal const val MAX_EXTRACT_RESULTS = 50
     private const val MAX_EXTRACT_CANDIDATES = MAX_EXTRACT_RESULTS * 4
 
-    /** Pangkas daftar opsi ke plafon bersama (issue #2470). */
+    /** Judul hasil diplafon 120 (issue #2604): judul TikTok/
+     *  Twitter/YouTube dari respons API pihak ketiga sebelumnya
+     *  diteruskan apa adanya ke dialog pilihan/JSON remote per
+     *  opsi, sejajar plafon judul PH/HH/XV/XN yang sudah ada.
+     *  Murni. */
+    internal fun capExtractTitle(title: String?): String =
+        FileNames.take(title?.trim().orEmpty(), 120)
+
+    /** Shortcode Instagram dari URL tempelan (issue #2604). Murni. */
+    internal fun instagramShortcode(url: String): String? =
+        IG_SHORTCODE_RE.find(url)?.groupValues?.get(1)
+
+    /** Pangkas daftar opsi ke plafon bersama (issue #2470) dan
+     *  plafon judul tiap opsi (issue #2604) di pintu keluar. */
     internal fun capExtractResults(results: List<Result>): List<Result> =
-        if (results.size <= MAX_EXTRACT_RESULTS) results
-        else results.take(MAX_EXTRACT_RESULTS)
+        results.take(MAX_EXTRACT_RESULTS).map { r ->
+            if ((r.title?.length ?: 0) > 120) {
+                r.copy(title = capExtractTitle(r.title))
+            } else {
+                r
+            }
+        }
 
     /** Plafon konstruksi kandidat tercapai (issue #2546): loop parser
      *  berhenti SEBELUM membangun Result + cookie per entri, bukan
@@ -1418,10 +1477,13 @@ object SocialMediaExtractor {
      *  "youtube.com@evil.example" tetap host evil (bukan YouTube).
      *  Path/query tak disentuh. Murni. */
     /** URL yang benar-benar di-fetch ekstraktor (issue #2561):
-     *  hanya skema yang dilengkapi; port non-standar, userinfo, dan
-     *  titik akhir host tempelan pengguna dipertahankan apa adanya.
-     *  Kanonisasi pembuang port/userinfo hanya untuk penilaian
-     *  regex host (canonicalSocialUrl), bukan target fetch. Murni. */
+     *  skema dilengkapi; port non-standar dan titik akhir host
+     *  tempelan pengguna dipertahankan apa adanya. Userinfo DIBUANG
+     *  (issue #2600): ia kredensial, dan URL fetch diteruskan utuh
+     *  ke API pihak ketiga (tikwm untuk TikTok, Cobalt untuk
+     *  Facebook) sehingga user:pass tempelan bocor ke log mereka.
+     *  Kanonisasi pembuang port hanya untuk penilaian regex host
+     *  (canonicalSocialUrl), bukan target fetch. Murni. */
     internal fun socialFetchUrl(url: String): String {
         var u = url.trim()
         if (u.startsWith("//")) {
@@ -1430,8 +1492,41 @@ object SocialMediaExtractor {
             val first = u.split('/', '?', '#').firstOrNull().orEmpty()
             if (first.contains('.')) u = "https://$u"
         }
+        val schemeEnd = u.indexOf("://")
+        if (schemeEnd >= 0) {
+            val authStart = schemeEnd + 3
+            var authEnd = u.length
+            for (i in authStart until u.length) {
+                if (u[i] == '/' || u[i] == '?' || u[i] == '#') {
+                    authEnd = i
+                    break
+                }
+            }
+            val authority = u.substring(authStart, authEnd)
+            val at = authority.lastIndexOf('@')
+            if (at >= 0) {
+                u = u.substring(0, authStart) + authority.substring(at + 1) +
+                    u.substring(authEnd)
+            }
+        }
         return u
     }
+
+    /** URL memakai port eksplisit non-standar (issue #2600)? Layanan
+     *  di port itu belum tentu operator host yang sama, jadi header
+     *  kredensial user tak boleh ikut ke sana. Murni. */
+    internal fun hasNonstandardPort(urlStr: String): Boolean = runCatching {
+        val u = URL(urlStr)
+        u.port > 0 && u.port != u.defaultPort
+    }.getOrDefault(false)
+
+    /** Header user untuk fetch [fetchUrl] (issue #2600): kredensial
+     *  dibuang bila target berport non-standar. Murni. */
+    internal fun userHeadersForFetch(
+        fetchUrl: String,
+        headers: Map<String, String>
+    ): Map<String, String> =
+        if (hasNonstandardPort(fetchUrl)) stripExtractCredentials(headers) else headers
 
     internal fun canonicalSocialUrl(url: String): String {
         val u = socialFetchUrl(url)
@@ -1515,11 +1610,12 @@ object SocialMediaExtractor {
             // tak pernah mereproduksi hasil pertama. TikTok/Twitter hanya
             // memakai API pihak ketiga sehingga tak menerima header user
             // (cookie tak boleh bocor ke host lain).
-            val user = parseUserHeaders(headers)
-            // Dispatch dinilai dari bentuk kanonis, fetch memakai
-            // URL tempelan apa adanya (issue #2561).
+            // Dispatch dinilai dari bentuk kanonis; fetch memakai
+            // port/titik akhir tempelan, userinfo dibuang, dan
+            // kredensial user tak ikut ke port non-standar (#2600).
             val lower = canonicalSocialUrl(url).lowercase(Locale.ROOT)
             val fetchUrl = socialFetchUrl(url)
+            val user = userHeadersForFetch(fetchUrl, parseUserHeaders(headers))
             when {
                 TT_HOST_RE.containsMatchIn(lower) -> extractTikTok(fetchUrl)
                 IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractInstagram(fetchUrl, user)
@@ -1546,10 +1642,11 @@ object SocialMediaExtractor {
         // dialog probe terlalu lama bila semua mirror lambat/gagal.
         withTimeoutOrNull(EXTRACT_TOTAL_TIMEOUT_MS) {
             try {
-                val user = parseUserHeaders(headers)
-                // Dispatch kanonis, fetch apa adanya (issue #2561).
+                // Dispatch kanonis; userinfo dibuang dari fetch dan
+                // kredensial user tak ikut ke port non-standar (#2600).
                 val lower = canonicalSocialUrl(url).lowercase(Locale.ROOT)
                 val fetchUrl = socialFetchUrl(url)
+                val user = userHeadersForFetch(fetchUrl, parseUserHeaders(headers))
                 // Cap bersama di pintu keluar (issue #2470): semua
                 // situs terplafon sekaligus, termasuk jalur yang
                 // parsernya belum bercap sendiri.
@@ -1664,7 +1761,7 @@ object SocialMediaExtractor {
             found
         }
         val data = obj?.optJSONObject("data") ?: return emptyList()
-        val title = data.optString("title", "")
+        val title = capExtractTitle(data.optString("title", ""))
         // optJSONObject/optString tak pernah melempar (try/catch lama kode
         // mati, issue #1466); objek author yang absen menghasilkan null
         // yang dulu ter-render harfiah "null" ke nama berkas.
@@ -1769,8 +1866,7 @@ object SocialMediaExtractor {
     }
 
     private fun extractAllInstagram(url: String, user: Map<String, String> = emptyMap()): List<Result> {
-        val shortcode = IG_SHORTCODE_RE.find(url)
-            ?.groupValues?.get(1) ?: return emptyList()
+        val shortcode = instagramShortcode(url) ?: return emptyList()
         val options = mutableListOf<Result>()
 
         // Kedua strategi dibungkus cap tahap (issue #1526, pola #246):
@@ -1869,7 +1965,10 @@ object SocialMediaExtractor {
         collect(media)
         val edges = media.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
         if (edges != null) {
-            for (i in 0 until edges.length()) {
+            // Plafon pindai (issue #2603): carousel sah <= 20 node;
+            // edges raksasa dari respons pihak ketiga tak dipindai
+            // seluruhnya.
+            for (i in 0 until minOf(edges.length(), MAX_EXTRACT_CANDIDATES)) {
                 collect(edges.optJSONObject(i)?.optJSONObject("node"))
             }
         }
@@ -1896,29 +1995,37 @@ object SocialMediaExtractor {
         // utama masuk keranjang utama, sisanya cadangan. Pilihan akhir
         // persis perilaku lama: utama bila tak kosong, selain itu
         // cadangan — tanpa memindai halaman dua kali.
-        val primary = mutableListOf<String>()
-        val fallback = mutableListOf<String>()
-        IG_IMG_URL_FALLBACK_RE.findAll(html).forEach { match ->
+        // Dedup per ID file SELAMA pindai dengan plafon konstruksi
+        // (issue #2603): halaman 16 MB berisi ratusan ribu URL
+        // scontent dulu membangun ratusan ribu String + peta dedup
+        // sebelum take(20). Kini distinct per keranjang diplafon
+        // MAX_EXTRACT_CANDIDATES dan kecocokan yang diperiksa
+        // diplafon 2000; ID konteks (onlyFileIds) selalu diterima
+        // agar pembatasan atribusi #1568 tak kehilangan targetnya,
+        // dan varian ID yang sudah ada tetap boleh menang.
+        // Pemenang per ID adalah varian berdimensi terbesar (issue
+        // #1414) — tanpa penanda (resolusi penuh) selalu terbesar,
+        // seri mempertahankan kemunculan pertama.
+        val primary = linkedMapOf<String, String>()
+        val fallback = linkedMapOf<String, String>()
+        var examined = 0
+        for (match in IG_IMG_URL_FALLBACK_RE.findAll(html)) {
+            if (++examined > 2000) break
             val raw = unescapePlayer(match.value)
-            if (raw.startsWith("http") && isExtractRedirectAllowed(raw) && !raw.contains("/t51.2885-")) {
-                if (IG_IMG_URL_RE.containsMatchIn(match.value)) {
-                    primary.add(raw)
-                } else {
-                    fallback.add(raw)
-                }
+            if (!raw.startsWith("http") || !isExtractRedirectAllowed(raw) ||
+                raw.contains("/t51.2885-")) continue
+            val bucket = if (IG_IMG_URL_RE.containsMatchIn(match.value)) {
+                primary
+            } else {
+                fallback
+            }
+            val fid = IG_FILE_ID_RE.find(raw)?.groupValues?.get(1) ?: raw
+            if (fid in bucket || bucket.size < MAX_EXTRACT_CANDIDATES ||
+                fid in onlyFileIds) {
+                bucket[fid] = pickIgVariant(bucket[fid], raw)
             }
         }
-        val decoded = if (primary.isNotEmpty()) primary else fallback
-        // Dedup per ID file (contoh: 774314790_18387324052161_1234):
-        // pemenang per ID adalah varian berdimensi terbesar (issue
-        // #1414) — tanpa penanda (resolusi penuh) selalu terbesar, seri
-        // mempertahankan kemunculan pertama.
-        val byFileId = linkedMapOf<String, String>()
-        val idRegex = IG_FILE_ID_RE
-        decoded.forEach { url ->
-            val fid = idRegex.find(url)?.groupValues?.get(1) ?: url
-            byFileId[fid] = pickIgVariant(byFileId[fid], url)
-        }
+        val byFileId = if (primary.isNotEmpty()) primary else fallback
         val all = byFileId.values.take(20).toList()
         // Pembatasan atribusi (issue #1568): bila ID milik post dari
         // konteks tersedia dan beririsan dengan hasil pindai, hanya ID
@@ -2251,10 +2358,12 @@ object SocialMediaExtractor {
             // Judul TIDAK ada di level atas player response — ia di
             // videoDetails (atau microformat); membaca "title" di level
             // atas selalu jatuh ke nama generik (issue #433).
-            val title = data.optJSONObject("videoDetails")?.optString("title")?.takeIf { it.isNotBlank() }
-                ?: data.optJSONObject("microformat")?.optJSONObject("playerMicroformatRenderer")
-                    ?.optJSONObject("title")?.optString("simpleText")?.takeIf { it.isNotBlank() }
-                ?: "YouTube_$videoId"
+            val title = capExtractTitle(
+                data.optJSONObject("videoDetails")?.optString("title")?.takeIf { it.isNotBlank() }
+                    ?: data.optJSONObject("microformat")?.optJSONObject("playerMicroformatRenderer")
+                        ?.optJSONObject("title")?.optString("simpleText")?.takeIf { it.isNotBlank() }
+                    ?: "YouTube_$videoId"
+            )
             val streamingData = data.optJSONObject("streamingData") ?: return emptyList()
             // Baca both formats (muxed) AND adaptiveFormats (separate video/audio)
             val muxedFormats = streamingData.optJSONArray("formats")
@@ -2460,8 +2569,7 @@ object SocialMediaExtractor {
             ) + user,
             timeoutMs = PAGE_TIMEOUT_MS
         ) ?: return VisionosFetch(null, null)
-        val visitor = YT_VISITOR_DATA_RE.find(page.body)?.groupValues?.get(1)
-            ?: YT_VISITOR_DATA_LOW_RE.find(page.body)?.groupValues?.get(1)
+        val visitor = extractVisitorData(page.body)
             ?: return VisionosFetch(null, page)
 
         val body = buildString {
@@ -2474,7 +2582,10 @@ object SocialMediaExtractor {
             append("\"osName\":\"visionOS\",")
             append("\"osVersion\":\"26.5.23O471\",")
             append("\"hl\":\"en\",")
-            append("\"visitorData\":\"$visitor\"")
+            // JSONObject.quote sebagai lapis kedua sesudah validasi
+            // charset (issue #2605): interpolasi mentah dilarang.
+            append("\"visitorData\":")
+            append(JSONObject.quote(visitor))
             append("}},\"videoId\":\"$videoId\"}")
         }
         val json = httpPostJson(
@@ -2495,8 +2606,10 @@ object SocialMediaExtractor {
             if (obj.optJSONObject("playabilityStatus")?.optString("status") != "OK") {
                 return@runCatching null
             }
-            val title = obj.optJSONObject("videoDetails")?.optString("title")
-                ?: "YouTube_$videoId"
+            val title = capExtractTitle(
+                obj.optJSONObject("videoDetails")?.optString("title")
+                    ?: "YouTube_$videoId"
+            )
             VisionosPlayer(obj.optJSONObject("streamingData"), title, page.cookies, page.hostOnlyNames, page.cookieDomains)
         }.getOrNull()
         return VisionosFetch(player, page)
@@ -2554,7 +2667,8 @@ object SocialMediaExtractor {
  *  dari hasil `bestAdaptivePair`). */
     private fun adaptiveFormatByUrl(adaptive: JSONArray?, url: String): JSONObject? {
         if (adaptive == null || url.isEmpty()) return null
-        for (i in 0 until adaptive.length()) {
+        // Plafon pindai entri (issue #2603), sejajar bestAdaptivePair.
+        for (i in 0 until minOf(adaptive.length(), MAX_EXTRACT_CANDIDATES)) {
             val fmt = adaptive.optJSONObject(i) ?: continue
             if (fmt.optString("url", "") == url) return fmt
         }
@@ -2575,7 +2689,9 @@ object SocialMediaExtractor {
         var videoBitrate = -1
         var audioRank = Int.MAX_VALUE
         var audioBitrate = -1
-        for (i in 0 until adaptive.length()) {
+        // Plafon pindai entri (issue #2603): adaptiveFormats sah
+        // puluhan entri; array raksasa respons API tak dipindai utuh.
+        for (i in 0 until minOf(adaptive.length(), MAX_EXTRACT_CANDIDATES)) {
             val fmt = adaptive.optJSONObject(i) ?: continue
             val mime = fmt.optString("mimeType", "")
             val url = fmt.optString("url", "")
@@ -2864,7 +2980,8 @@ object SocialMediaExtractor {
         if (audioStreams == null) return ""
         var best = ""
         var bestBitrate = -1
-        for (i in 0 until audioStreams.length()) {
+        // Plafon pindai entri (issue #2603), sejajar bestAdaptivePair.
+        for (i in 0 until minOf(audioStreams.length(), MAX_EXTRACT_CANDIDATES)) {
             val a = audioStreams.optJSONObject(i) ?: continue
             val u = a.optString("url", "")
             if (!isExtractRedirectAllowed(u)) continue
@@ -2912,7 +3029,7 @@ object SocialMediaExtractor {
                     race = race
                 ) ?: return@runCatching null
                 val obj = JSONObject(http.body)
-                val title = obj.optString("title", "YouTube_$videoId")
+                val title = capExtractTitle(obj.optString("title", "YouTube_$videoId"))
                 val streams = obj.optJSONArray("videoStreams") ?: return@runCatching null
                 // Pasangan audio untuk stream video-only (issue #537):
                 // videoStreams Piped mencampur stream progresif
@@ -3328,7 +3445,10 @@ object SocialMediaExtractor {
         // tanpa '}' sesudahnya memindai sisa dokumen (kuadratik).
         var braceCache = -2
         var nextVideoCache = -2
-        PH_MEDIA_VIDEO_URL_RE.findAll(html).forEach { match ->
+        for (match in PH_MEDIA_VIDEO_URL_RE.findAll(html)) {
+            // Berhenti memindai sesudah plafon kandidat (issue
+            // #2603): addCandidate saja tak menghentikan findAll.
+            if (found.size >= MAX_EXTRACT_CANDIDATES) break
             val afterUrl = match.range.last + 1
             if (braceCache != -1 && braceCache < afterUrl) {
                 braceCache = html.indexOf('}', afterUrl)
@@ -3355,8 +3475,9 @@ object SocialMediaExtractor {
                 )
             }
         }
-        PH_FLASHVARS_Q_RE.findAll(html).forEach {
-            addCandidate(it.groupValues.getOrNull(2), it.groupValues.getOrNull(1)?.toIntOrNull() ?: 0)
+        for (m in PH_FLASHVARS_Q_RE.findAll(html)) {
+            if (found.size >= MAX_EXTRACT_CANDIDATES) break
+            addCandidate(m.groupValues.getOrNull(2), m.groupValues.getOrNull(1)?.toIntOrNull() ?: 0)
         }
         if (found.isEmpty()) {
             addCandidate(PH_VIDEO_URL_RE.find(html)?.groupValues?.getOrNull(1), 0)
@@ -3373,7 +3494,10 @@ object SocialMediaExtractor {
         // TIDAK membawa cookie sesi.
         var fromGenericFallback = false
         if (found.isEmpty()) {
-            HH_GENERIC_MEDIA_RE.findAll(html).forEach { addCandidate(it.value, 0) }
+            for (m in HH_GENERIC_MEDIA_RE.findAll(html)) {
+                if (found.size >= MAX_EXTRACT_CANDIDATES) break
+                addCandidate(m.value, 0)
+            }
             fromGenericFallback = found.isNotEmpty()
         }
         // Kandidat manifes (m3u8) dibuang: aplikasi hanya mengunduh
@@ -3455,10 +3579,16 @@ object SocialMediaExtractor {
             if (candidates.size >= MAX_EXTRACT_CANDIDATES) return
             candidates.add(url)
         }
-        HH_VIDEO_TAG_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
-        HH_SOURCE_TAG_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
-        HH_DATA_SRC_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
-        HH_JWPLAYER_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
+        // Tiap lintasan berhenti memindai sesudah plafon kandidat
+        // (issue #2603), bukan hanya berhenti menambah.
+        for (regex in listOf(HH_VIDEO_TAG_RE, HH_SOURCE_TAG_RE,
+                             HH_DATA_SRC_RE, HH_JWPLAYER_RE)) {
+            for (m in regex.findAll(html)) {
+                if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                addCandidate(m.groupValues.getOrNull(1))
+            }
+            if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+        }
         if (candidates.isEmpty()) {
             addCandidate(HP_OG_VIDEO_RE.find(html)?.groupValues?.getOrNull(1))
         }
@@ -3466,10 +3596,16 @@ object SocialMediaExtractor {
             addCandidate(HH_TWITTER_STREAM_RE.find(html)?.groupValues?.getOrNull(1))
         }
         if (candidates.isEmpty()) {
-            HH_PRELOAD_RE.findAll(html).forEach { addCandidate(it.groupValues.getOrNull(1)) }
+            for (m in HH_PRELOAD_RE.findAll(html)) {
+                if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                addCandidate(m.groupValues.getOrNull(1))
+            }
         }
         if (candidates.isEmpty()) {
-            HH_GENERIC_MEDIA_RE.findAll(html).forEach { addCandidate(it.value) }
+            for (m in HH_GENERIC_MEDIA_RE.findAll(html)) {
+                if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                addCandidate(m.value)
+            }
         }
         val seen = mutableSetOf<String>()
         val distinct = candidates
@@ -3581,7 +3717,7 @@ object SocialMediaExtractor {
         val obj = parseJsonObjectOrNull(json) ?: return emptyList()
         val tweet = obj.optJSONObject("tweet") ?: return emptyList()
         val user = tweet.optJSONObject("user")?.optString("name") ?: "Twitter"
-        val text = tweet.optString("text", "")
+        val text = capExtractTitle(tweet.optString("text", ""))
         val media = tweet.optJSONArray("media") ?: return emptyList()
         val options = mutableListOf<Result>()
         // Sanitasi nama pengguna sekali di luar loop (issue #1205,
@@ -3684,9 +3820,9 @@ object SocialMediaExtractor {
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
     private val GD_FORM_FIELD_A_RE =
-        Regex("<input[^>]+name=\"([^\"]+)\"[^>]+value=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
+        Regex("<input[^><]{1,1024}name=\"([^\"]{1,256})\"[^><]{1,1024}value=\"([^\"]{0,4096})\"", RegexOption.IGNORE_CASE)
     private val GD_FORM_FIELD_B_RE =
-        Regex("<input[^>]+value=\"([^\"]*)\"[^>]+name=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+        Regex("<input[^><]{1,1024}value=\"([^\"]{0,4096})\"[^><]{1,1024}name=\"([^\"]{1,256})\"", RegexOption.IGNORE_CASE)
 
     /** Action form konfirmasi Drive yang sah (#1633): URL absolut ke
      *  host `drive.usercontent.google.com` dengan path persis `/download`.
@@ -3715,15 +3851,20 @@ object SocialMediaExtractor {
         // dulu. Field juga hanya dibaca dari DALAM form itu — field asing
         // bernama sama (mis. id) di luar form tidak boleh mencemari query
         // atau menimpa nilai aslinya.
+        var formsExamined = 0
         for (form in GD_FORM_BLOCK_RE.findAll(html)) {
+            // Plafon pindai form (issue #2603).
+            if (++formsExamined > 64) break
             val action = form.groupValues[1].replace("&amp;", "&")
             if (!isDriveConfirmAction(action)) continue
             val body = form.groupValues[2]
             val fields = LinkedHashMap<String, String>()
             for (m in GD_FORM_FIELD_A_RE.findAll(body)) {
+                if (fields.size >= 64) break
                 fields[m.groupValues[1]] = m.groupValues[2]
             }
             for (m in GD_FORM_FIELD_B_RE.findAll(body)) {
+                if (fields.size >= 64) break
                 fields.putIfAbsent(m.groupValues[2], m.groupValues[1])
             }
             if (fields["id"].isNullOrBlank() || fields["uuid"].isNullOrBlank()) {
@@ -3748,7 +3889,7 @@ object SocialMediaExtractor {
     }
 
     private val GD_NAME_RE =
-        Regex("""<span class="uc-name-size"[^>]*>\s*<a[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
+        Regex("""<span class="uc-name-size"[^><]{0,1024}>\s{0,64}<a[^><]{0,1024}>([^<]{1,512})</a>""", RegexOption.IGNORE_CASE)
 
     /** Nama berkas yang ditampilkan halaman perantara Drive. Murni.
      *  Ini nama berkas ASLI (bukan judul halaman), jadi dibersihkan
@@ -3761,8 +3902,8 @@ object SocialMediaExtractor {
     // filename* RFC 5987: charset'bahasa'nilai — charset apa pun
     // dihormati, bukan hanya UTF-8 (issue #2476).
     private val GD_CD_STAR_RE =
-        Regex("""filename\*\s*=\s*([^';\s]+)'[^']*'([^;]+)""")
-    private val GD_CD_NAME_RE = Regex("""filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)""")
+        Regex("""filename\*\s{0,64}=\s{0,64}([^';\s]{1,64})'[^']{0,64}'([^;]{1,512})""")
+    private val GD_CD_NAME_RE = Regex("""filename\s{0,64}=\s{0,64}"([^"]{1,512})"|filename\s{0,64}=\s{0,64}([^;\s]{1,512})""")
 
     /** Nama berkas dari header Content-Disposition (bentuk filename*=
      *  RFC 5987 didahulukan dari filename= biasa). Murni. Nama asli dari
@@ -4070,13 +4211,13 @@ object SocialMediaExtractor {
         "Accept-Language" to "en-US,en;q=0.9,id;q=0.8"
     )
 
-    private val FB_HD_SRC_RE = Regex("\"hd_src\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_BROWSER_HD_RE = Regex("\"browser_native_hd_url\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_PLAYABLE_HD_RE = Regex("\"playable_url_quality_hd\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_SD_SRC_RE = Regex("\"sd_src\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_BROWSER_SD_RE = Regex("\"browser_native_sd_url\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_PLAYABLE_RE = Regex("\"playable_url\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_BROWSER_URL_RE = Regex("\"browser_native_url\"\\s*:\\s*\"([^\"]+)\"")
+    private val FB_HD_SRC_RE = Regex("\"hd_src\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_BROWSER_HD_RE = Regex("\"browser_native_hd_url\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_PLAYABLE_HD_RE = Regex("\"playable_url_quality_hd\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_SD_SRC_RE = Regex("\"sd_src\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_BROWSER_SD_RE = Regex("\"browser_native_sd_url\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_PLAYABLE_RE = Regex("\"playable_url\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_BROWSER_URL_RE = Regex("\"browser_native_url\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
     // Plafon panjang ID Facebook (issue #2556): ID numerik nyata
     // belasan digit; tanpa plafon, v= ribuan digit menjadi nama
     // berkas mustahil. Lookahead negatif menolak ID kepanjangan
@@ -4084,7 +4225,7 @@ object SocialMediaExtractor {
     private val FB_VIDEO_ID_JSON_RE =
         Regex("\"(?:video_id|videoID|videoId)\"\\s*:\\s*\"([0-9]{1,32})\"")
     private val FB_VIDEO_ID_ATTR_RE = Regex("data-video-id=\"([0-9]{1,32})\"")
-    private val FB_OG_VIDEO_RE = Regex("<meta[^>]+property=\"og:video[^\"]*\"[^>]+content=\"([^\"]+)\"")
+    private val FB_OG_VIDEO_RE = Regex("<meta[^><]{1,1024}property=\"og:video[^\"]{0,64}\"[^><]{1,1024}content=\"([^\"]{1,2048})\"")
     private val FB_URL_V_RE = Regex("[?&]v=([0-9]{1,32})(?![0-9])")
     private val FB_URL_PATH_ID_RE = Regex("/(?:videos|reel)/([0-9]{1,32})(?![0-9])")
     private val FB_SHARE_ID_RE = Regex("/v/([A-Za-z0-9_-]{1,64})(?![A-Za-z0-9_-])")
@@ -4507,23 +4648,32 @@ object SocialMediaExtractor {
         } catch (_: Exception) { false }
     }
 
-    /** Kredensial ekstraktor wajib dibuang saat redirect pindah host ATAU
-     *  menurunkan skema https -> http (issue #1924). Murni agar bisa
-     *  di-unit-test. */
+    /** Kredensial ekstraktor wajib dibuang saat redirect pindah host,
+     *  menurunkan skema https -> http (issue #1924), atau pindah port
+     *  efektif (issue #2600: layanan port lain belum tentu operator
+     *  yang sama). Murni agar bisa di-unit-test. */
     internal fun redirectDropsExtractCredentials(from: String, to: String): Boolean {
-        return !isExtractSameHost(from, to) || isExtractSchemeDowngrade(from, to)
+        if (!isExtractSameHost(from, to) || isExtractSchemeDowngrade(from, to)) return true
+        return runCatching {
+            val a = URL(from)
+            val b = URL(to)
+            val pa = if (a.port > 0) a.port else a.defaultPort
+            val pb = if (b.port > 0) b.port else b.defaultPort
+            pa != pb
+        }.getOrDefault(true)
     }
 
     /** Header hop PERTAMA tak boleh membawa kredensial bila URL awal
      *  berskema http (issue #1964): #1924 hanya menutup redirect
      *  https -> http, tetapi URL awal yang ditempel user sudah http
      *  membuat Cookie/Authorization user terkirim plaintext pada GET
-     *  pertama — pengamat jaringan bisa menyadap sesi itu. URL https
-     *  (atau yang tak terbaca skemanya) memakai header apa adanya.
-     *  Murni agar bisa di-unit-test. */
+     *  pertama — pengamat jaringan bisa menyadap sesi itu. Port
+     *  non-standar juga membuang kredensial (issue #2600). URL https
+     *  berport standar (atau yang tak terbaca skemanya) memakai
+     *  header apa adanya. Murni agar bisa di-unit-test. */
     internal fun initialExtractHeaders(urlStr: String, headers: Map<String, String>): Map<String, String> {
         val scheme = runCatching { URL(urlStr).protocol }.getOrNull().orEmpty()
-        return if (scheme.equals("http", ignoreCase = true)) {
+        return if (scheme.equals("http", ignoreCase = true) || hasNonstandardPort(urlStr)) {
             stripExtractCredentials(headers)
         } else {
             headers

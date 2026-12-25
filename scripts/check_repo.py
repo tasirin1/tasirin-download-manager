@@ -329,14 +329,165 @@ def _langkah_hidup(data: dict) -> list:
     return hidup
 
 
+def _pecah_shell(s: str) -> list:
+    """Pecah satu baris shell menjadi [(teks, operator_sesudah)].
+
+    Operator yang dikenali di luar kutip: `;`, `&&`, `||`, `|`,
+    `|&`, dan `&` latar (bukan bagian redirect `2>&1`/`&>`).
+    `;;` (case) diperlakukan sebagai `;`. Murni, untuk _run_nyata
+    dan deteksi panggilan fungsi _shell_hidup (issue #2602)."""
+    hasil = []
+    awal = 0
+    i = 0
+    kutip = None
+    while i < len(s):
+        c = s[i]
+        if kutip:
+            if c == kutip and not (kutip == '"' and i > 0
+                                   and s[i - 1] == "\\"):
+                kutip = None
+            i += 1
+            continue
+        if c in ("'", '"'):
+            kutip = c
+            i += 1
+            continue
+        op = None
+        lebar = 0
+        if s.startswith("&&", i) or s.startswith("||", i) \
+                or s.startswith("|&", i):
+            op, lebar = s[i:i + 2], 2
+        elif c == ";":
+            op, lebar = ";", 2 if s.startswith(";;", i) else 1
+        elif c == "|":
+            op, lebar = "|", 1
+        elif c == "&":
+            sebelum = s[i - 1] if i else ""
+            sesudah = s[i + 1] if i + 1 < len(s) else ""
+            if sebelum not in (">", "<") and sesudah != ">":
+                op, lebar = "&", 1
+        if op:
+            hasil.append((s[awal:i], op))
+            i += lebar
+            awal = i
+            continue
+        i += 1
+    hasil.append((s[awal:], None))
+    return hasil
+
+
+def _pernyataan_shell(baris: list) -> list:
+    """[(nomor_baris, [(segmen, operator), ...]), ...] — pernyataan
+    dipisah `;` dan baris baru; operator rantai tetap di dalam."""
+    pernyataan = []
+    for nomor, b in enumerate(baris):
+        kini = []
+        for teks, op in _pecah_shell(b):
+            kini.append((teks, op))
+            if op == ";":
+                pernyataan.append((nomor, kini))
+                kini = []
+        if kini:
+            pernyataan.append((nomor, kini))
+    return [(n, p) for n, p in pernyataan
+            if any(t.strip() for t, _ in p)]
+
+
+def _segmen_bersih(teks: str) -> str:
+    """Segmen tanpa awalan blok/penugasan env: `{ cmd`, `(cmd`,
+    `then cmd`, `X=1 cmd` -> `cmd` (untuk penilaian bukti)."""
+    import re as _re_seg
+    s = teks.strip()
+    berubah = True
+    while berubah:
+        berubah = False
+        for pola in (r"^(?:then|do|else)\s+", r"^[{(]\s*",
+                     r"^[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\"|\S*)\s+"):
+            baru = _re_seg.sub(pola, "", s)
+            if baru != s:
+                s, berubah = baru, True
+    return s.rstrip("})").strip() if s not in ("}", ")") else s
+
+
+def _bukti_pernyataan(segmen: list, terakhir: bool,
+                      pipefail_mati: bool) -> list:
+    """Segmen pernyataan yang kegagalannya menggagalkan langkah
+    bash `-eo pipefail` (issue #2602).
+
+    Bukan bukti: kondisi if/elif/while/until, negasi `!`, latar
+    `&` (termasuk `cmd & wait`), sisi kiri `||` yang ekornya
+    menelan kegagalan, sisi non-akhir `&&` kecuali pernyataan itu
+    pernyataan terakhir langkah (di sana status rantai adalah
+    status langkah), dan sisi non-akhir pipa bila pipefail mati.
+    `|| exit <bukan-nol>`/`|| false` mempertahankan semua sisi."""
+    import re as _re_bukti
+    # Latar: hanya grup sesudah `&` terakhir yang foreground.
+    if any(op == "&" for _, op in segmen):
+        potong = max(i for i, (_, op) in enumerate(segmen) if op == "&")
+        segmen = segmen[potong + 1:]
+        if not segmen:
+            return []
+    pertama = segmen[0][0].strip()
+    if _re_bukti.match(r"(?:if|elif|while|until)\b", pertama):
+        return []
+    if _re_bukti.match(r"(?:fi|done|esac)\b", pertama) \
+            and len(segmen) == 1:
+        return []
+    # Rantai ||: ekor penelan membuang semua sisi sebelumnya.
+    if any(op == "||" for _, op in segmen):
+        potong = max(i for i, (_, op) in enumerate(segmen)
+                     if op == "||")
+        ekor = _segmen_bersih(segmen[-1][0])
+        if _re_bukti.match(r"(?:exit|return)\s+[1-9]\d*$", ekor) \
+                or ekor == "false":
+            # Semua sisi dinilai seperti rantai && pernyataan
+            # terakhir: kegagalan sisi mana pun berujung ekor itu.
+            return _bukti_rantai(segmen[:-1], True, pipefail_mati)
+        return _bukti_pernyataan(segmen[potong + 1:], terakhir,
+                                 pipefail_mati)
+    return _bukti_rantai(segmen, terakhir, pipefail_mati)
+
+
+def _bukti_rantai(segmen: list, terakhir: bool,
+                  pipefail_mati: bool) -> list:
+    """Bukti dari rantai &&/pipa tanpa ||/latar (issue #2602)."""
+    import re as _re_rantai
+    # Kelompok &&: tiap kelompok bisa berisi pipa.
+    kelompok = [[]]
+    for teks, op in segmen:
+        kelompok[-1].append((teks, op))
+        if op == "&&":
+            kelompok.append([])
+    bukti = []
+    for gi, grup in enumerate(kelompok):
+        grup_terakhir = gi == len(kelompok) - 1
+        if not grup_terakhir and not terakhir:
+            continue  # kegagalan ditelan pernyataan berikutnya
+        for pi, (teks, _op) in enumerate(grup):
+            if pi < len(grup) - 1 and pipefail_mati:
+                continue  # hanya ekor pipa yang menentukan status
+            s = _segmen_bersih(teks)
+            if not s or s.startswith("! "):
+                continue
+            if s in ("true", ":", "false") or s.startswith(
+                    ("echo ", "echo\t", "printf ", "printf\t")):
+                continue
+            bukti.append(s)
+    return bukti
+
+
 def _shell_hidup(run: str) -> str:
     """Buang bagian run: yang tak pernah dieksekusi (issue #2492,
-    diperluas #2523): sesudah exit/return/exec tanpa syarat di kolom
-    terluar (termasuk bentuk `true && exit 0`), di dalam
-    `if false`/`if ! true`/`while false`, badan heredoc yang hanya
-    data (cat/tee/gh --body-file; heredoc interpreter tetap kode),
-    dan badan fungsi yang tak pernah DIPANGGIL di blok yang sama
-    (sebutan di echo/komentar bukan panggilan)."""
+    diperluas #2523 dan #2602): sesudah exit/return/exec tanpa
+    syarat di kolom terluar (termasuk bentuk `true && exit 0` dan
+    `cmd; exit 0` sebaris), di dalam `if false`/`if ! true`/
+    `while false`, badan heredoc yang hanya data (cat/tee/gh
+    --body-file, delimiter boleh berstrip/titik; heredoc
+    interpreter tetap kode), dan badan fungsi yang tak pernah
+    DIPANGGIL di posisi bukti pada baris hidup (sebutan di
+    echo/komentar, panggilan di cabang mati, sesudah exit, di
+    kondisi if/while, di sisi kiri && bukan terakhir, atau di
+    latar bukan panggilan yang membuktikan gerbang)."""
     import re as _re_shell
     baris = run.splitlines()
     # Heredoc: badan data bukan perintah. Interpreter (python3/bash/
@@ -350,7 +501,7 @@ def _shell_hidup(run: str) -> str:
             continue
         hasil_heredoc.append(b)
         cocok_hd = _re_shell.search(
-            r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1", b)
+            r"<<-?\s*(['\"]?)([A-Za-z0-9_][A-Za-z0-9_.\-]*)\1", b)
         if cocok_hd and "<<<" not in b:
             perintah = b[:cocok_hd.start()].strip().split()
             kepala = perintah[0].rsplit("/", 1)[-1] if perintah else ""
@@ -358,8 +509,7 @@ def _shell_hidup(run: str) -> str:
                               "node", "ruby", "perl"):
                 delim_data = cocok_hd.group(2)
     baris = hasil_heredoc
-    # Badan fungsi: kumpulkan rentangnya; simpan hanya bila namanya
-    # dipanggil (posisi perintah) di luar definisinya.
+    # Badan fungsi: kumpulkan rentangnya.
     rentang_fungsi = []
     i = 0
     while i < len(baris):
@@ -378,27 +528,16 @@ def _shell_hidup(run: str) -> str:
     di_dalam_fungsi = set()
     for awal, akhir, _nama in rentang_fungsi:
         di_dalam_fungsi.update(range(awal, akhir + 1))
-    luar_baris = [
-        b for n, b in enumerate(baris)
-        if n not in di_dalam_fungsi and not b.strip().startswith("#")]
-    buang = set()
-    for awal, akhir, nama in rentang_fungsi:
-        pola_panggil = _re_shell.compile(
-            r"(?:^|[;&|]\s*|\bthen\s+|\bdo\s+|!\s*)"
-            + _re_shell.escape(nama) + r"(?:\s|;|&|\||$)")
-        dipanggil = any(
-            pola_panggil.search(b)
-            and not b.strip().startswith(("echo ", "echo\t",
-                                          "printf ", "printf\t"))
-            for b in luar_baris)
-        if not dipanggil:
-            buang.update(range(awal, akhir + 1))
-    hasil = []
+    # Baris hidup: di luar cabang mati dan sebelum exit tanpa
+    # syarat kolom terluar. Isi badan fungsi tak mengubah keadaan
+    # (exit di dalamnya hanya berlaku saat dipanggil).
+    hidup = []
     kedalaman_mati = 0
     for n, b in enumerate(baris):
-        if n in buang:
-            continue
         s = b.strip()
+        if n in di_dalam_fungsi:
+            hidup.append(n)
+            continue
         if kedalaman_mati:
             if _re_shell.match(r"(?:if|while|until|for)\b", s):
                 kedalaman_mati += 1
@@ -406,8 +545,11 @@ def _shell_hidup(run: str) -> str:
                 kedalaman_mati -= 1
             continue
         if _re_shell.match(
-                r"(?:if|while)\s+(?:false|!\s*true)(?:\s|;|$)", s):
-            kedalaman_mati = 1
+                r"(?:if|while|until)\s+(?:false|!\s*true)(?:\s|;|$)", s):
+            # Bentuk sebaris `if false; then ...; fi` mati seluruhnya
+            # baris itu saja; bentuk multi-baris membuka kedalaman.
+            if not _re_shell.search(r"\b(?:fi|done)\s*$", s):
+                kedalaman_mati = 1
             continue
         # `if true; then exit 0; fi` di kolom terluar mematikan
         # sisanya sama seperti exit polos (issue #2523).
@@ -432,6 +574,7 @@ def _shell_hidup(run: str) -> str:
         # exit/return/exec tanpa syarat di kolom terluar: segmen
         # pertama, atau sesudah segmen yang pasti sukses (true/:/echo)
         # yang dirangkai &&/; — `true && exit 0` mematikan sisanya.
+        # Perintah SEBELUM exit sebaris tetap hidup (`cmd; exit 0`).
         if b == s and s:
             segmen = _re_shell.split(r"\s*(?:&&|;)\s*", s)
             mati = False
@@ -446,61 +589,136 @@ def _shell_hidup(run: str) -> str:
                                            "printf ", "printf\t"))):
                     break
             if mati:
+                # Simpan hanya bagian sebelum exit bila ada perintah
+                # nyata di depannya pada baris yang sama.
+                potong = _re_shell.search(
+                    r"(?:^|;|&&)\s*(?:exit|return|exec)(?:\s|$)", b)
+                if potong and b[:potong.start()].strip() not in (
+                        "", "true", ":"):
+                    baris[n] = b[:potong.start()].rstrip(" ;&")
+                    hidup.append(n)
                 break
-        hasil.append(b)
-    return "\n".join(hasil)
+        hidup.append(n)
+    # Fungsi hanya dipertahankan bila dipanggil di posisi bukti
+    # pada baris hidup di luar badannya (atau badan fungsi lain
+    # yang dipertahankan — titik tetap sederhana).
+    pernyataan = _pernyataan_shell([baris[n] for n in hidup])
+    # Peta nomor baris hidup -> indeks pernyataan terakhirnya.
+    indeks_terakhir = len(pernyataan) - 1
+
+    def dipanggil_bukti(nama: str, pemilik: set) -> bool:
+        for idx, (nomor, segmen) in enumerate(pernyataan):
+            baris_asli = hidup[nomor]
+            if baris_asli in pemilik:
+                continue
+            for bukti in _bukti_pernyataan(
+                    segmen, idx == indeks_terakhir, False):
+                kepala = bukti.split(None, 1)[0] if bukti.split() else ""
+                if kepala == nama:
+                    return True
+        return False
+
+    dipertahankan = set()
+    berubah = True
+    while berubah:
+        berubah = False
+        for awal, akhir, nama in rentang_fungsi:
+            if nama in dipertahankan:
+                continue
+            pemilik = set(range(awal, akhir + 1))
+            # Panggilan dari badan fungsi yang belum dipertahankan
+            # tak dihitung: batasi pemilik ke badan yang belum
+            # dipertahankan selain badan sendiri.
+            belum = set()
+            for a2, b2, n2 in rentang_fungsi:
+                if n2 not in dipertahankan and n2 != nama:
+                    belum.update(range(a2, b2 + 1))
+            if dipanggil_bukti(nama, pemilik | belum):
+                dipertahankan.add(nama)
+                berubah = True
+    buang = set()
+    for awal, akhir, nama in rentang_fungsi:
+        if nama not in dipertahankan:
+            buang.update(range(awal, akhir + 1))
+    return "\n".join(baris[n] for n in hidup if n not in buang)
+
 
 def _run_nyata(data: dict) -> str:
     """Isi langkah run: yang benar-benar dieksekusi DAN kegagalannya
-    menggagalkan langkah (issue #2328, diperluas #2523): baris
-    komentar shell dan segmen echo/printf dibuang; perintah yang
-    kegagalannya ditelan `|| true`/`|| echo`/`|| :`/fallback lain,
-    dinegasikan `!`, atau berjalan sesudah `set +e` bukan bukti
-    gerbang. `|| exit 1`/`|| false` mempertahankan kegagalan."""
+    menggagalkan langkah (issue #2328, diperluas #2523 dan #2602):
+    baris komentar shell dan segmen echo/printf dibuang; perintah
+    yang kegagalannya ditelan `||` penelan, negasi `!`, kondisi
+    if/while/until, sisi non-akhir `&&` bukan pernyataan terakhir,
+    latar `&` (termasuk `& wait`), cabang `case`, sesudah
+    `set +e` segala bentuk gabungan, `set +o pipefail` untuk sisi
+    non-akhir pipa, atau `trap 'exit 0' ERR` bukan bukti gerbang.
+    `|| exit 1`/`|| false` mempertahankan kegagalan."""
     import re as _re_run
     baris_nyata = []
     for langkah in _langkah_hidup(data):
         run = langkah.get("run")
         if not isinstance(run, str):
             continue
+        baris = _shell_hidup(run).splitlines()
+        pernyataan = _pernyataan_shell(baris)
         errexit_mati = False
-        for baris in _shell_hidup(run).splitlines():
-            s = baris.strip()
-            if not s or s.startswith("#"):
+        pipefail_mati = False
+        trap_mati = False
+        dalam_case = 0
+        for idx, (_nomor, segmen) in enumerate(pernyataan):
+            teks_awal = segmen[0][0].strip()
+            if _re_run.match(r"case\b", teks_awal):
+                dalam_case += 1
                 continue
-            if _re_run.match(r"set\s+\+e(?:\s|;|$)", s) or \
-                    _re_run.match(r"set\s+\+o\s+errexit(?:\s|;|$)", s):
-                errexit_mati = True
+            if _re_run.match(r"esac\b", teks_awal):
+                dalam_case = max(0, dalam_case - 1)
                 continue
-            if _re_run.match(r"set\s+-e(?:\s|;|$)", s) or \
-                    _re_run.match(r"set\s+-o\s+errexit(?:\s|;|$)", s):
-                errexit_mati = False
+            if dalam_case:
                 continue
-            if errexit_mati:
+            bersih = _segmen_bersih(teks_awal)
+            # Keadaan shell: set/trap dinilai dari pernyataan yang
+            # diawali perintah itu sendiri.
+            if _re_run.match(r"set(?:\s|$)", bersih):
+                token = bersih.split()[1:]
+                j = 0
+                while j < len(token):
+                    tok = token[j]
+                    if tok in ("-o", "+o") and j + 1 < len(token):
+                        if token[j + 1] == "errexit":
+                            errexit_mati = tok == "+o"
+                        elif token[j + 1] == "pipefail":
+                            pipefail_mati = tok == "+o"
+                        j += 2
+                        continue
+                    if _re_run.match(r"[-+][A-Za-z]+$", tok):
+                        if "e" in tok[1:]:
+                            errexit_mati = tok[0] == "+"
+                        # `set -euo pipefail`: pipefail sesudah -o
+                        # gabungan adalah argumen opsi berikutnya.
+                        if tok.endswith("o") and j + 1 < len(token):
+                            if token[j + 1] == "pipefail":
+                                pipefail_mati = tok[0] == "+"
+                            elif token[j + 1] == "errexit":
+                                errexit_mati = tok[0] == "+"
+                            j += 1
+                    j += 1
                 continue
-            # Rantai ||: segmen sebelum || yang RHS-nya menelan
-            # kegagalan dibuang; hanya rantai yang berakhir
-            # exit/return bukan-nol atau false yang utuh.
-            potongan = s.split("||")
-            if len(potongan) > 1:
-                ekor = potongan[-1].strip()
-                if not _re_run.match(
-                        r"(?:exit|return)\s+[1-9]\d*\s*(?:;.*)?$|false\s*(?:;.*)?$",
-                        ekor):
-                    s = ekor
-            segmen = []
-            for potong in s.replace("&&", ";").split(";"):
-                p = potong.strip()
-                if p.startswith("! "):
-                    continue  # negasi: kegagalan jadi sukses
-                if p.endswith("&") and not p.endswith("&&"):
-                    continue  # latar: kegagalan tak menggagalkan langkah
-                if p and not p.startswith(("echo ", "echo\t", "printf ",
-                                           "printf\t", ":", "true")):
-                    segmen.append(p)
-            if segmen:
-                baris_nyata.append("; ".join(segmen))
+            if _re_run.match(r"trap(?:\s|$)", bersih):
+                if _re_run.search(r"\bERR\s*$", bersih):
+                    if _re_run.match(r"trap\s+(?:-|'')\s+ERR\s*$", bersih):
+                        trap_mati = False
+                    elif _re_run.search(
+                            r"(?:exit|return)\s+0\b", bersih):
+                        trap_mati = True
+                continue
+            if errexit_mati or trap_mati:
+                continue
+            bukti = _bukti_pernyataan(
+                segmen, idx == len(pernyataan) - 1, pipefail_mati)
+            if bukti:
+                baris_nyata.append("; ".join(bukti))
     return "\n".join(baris_nyata)
+
 
 def _pemicu_workflow(data: dict) -> dict:
     # YAML 1.1 membaca kunci `on:` sebagai boolean True.
@@ -766,14 +984,20 @@ def _terbukti_mati_di_pr(kondisi, skenario: list) -> bool:
 
 
 def _secret_signing(teks: str) -> str | None:
-    """Nama secret signing/kredensial yang nilainya dimuat teks.
+    """Nama secret yang nilainya dimuat teks.
 
     Ekspresi kehadiran boolean murni (`secrets.X != ''`) tidak
     memuat nilai dan dibuang dulu — tetapi hanya kemunculan itu;
     nilai secret di sebelahnya tetap tertangkap (issue #2521).
     Akses dinamis (toJSON(secrets), secrets[format(...)]) tak bisa
-    dibuktikan bukan signing, jadi ikut ditolak. GITHUB_TOKEN dan
-    secret non-kredensial bukan urusan gerbang ini."""
+    dibuktikan bukan kredensial, jadi ikut ditolak. Daftar pola
+    nama lama (KEY/PASSWORD/...) tak mengenal PASSPHRASE,
+    RELEASE_B64, P12_BASE64, JKS_FILE, DEPLOY_CRED, atau ALIAS
+    (issue #2607), jadi gerbang dibalik gagal-tertutup: SEMUA
+    secret selain GITHUB_TOKEN dinilai kredensial dan wajib
+    bergerbang bukan-PR; secret non-kredensial baru harus masuk
+    pengecualian eksplisit sesudah ditinjau, bukan lolos karena
+    namanya tak cocok pola."""
     import re as _re_sec
     bersih = _re_sec.sub(
         r"secrets\s*(?:\.\s*[A-Za-z0-9_]+"
@@ -785,10 +1009,7 @@ def _secret_signing(teks: str) -> str | None:
         nama = cocok.group(1) or cocok.group(2)
         if nama == "GITHUB_TOKEN":
             continue
-        if _re_sec.search(
-                r"KEY|PASSWORD|PASSWD|SECRET|TOKEN|CERT|SIGN|CREDENTIAL",
-                nama):
-            return nama
+        return nama
     if _re_sec.search(r"secrets\s*\[(?!\s*['\"])", bersih):
         return "(akses dinamis secrets[...])"
     if _re_sec.search(r"\bsecrets\b(?!\s*(?:\.|\[))", bersih):
@@ -830,7 +1051,7 @@ def _masalah_secret_workflow(nama_berkas: str, data: dict) -> list:
             nama_secret = nama_secret or "(secrets: inherit)"
         if nama_secret and not gerbang_job:
             masalah.append(
-                f"{nama_berkas}: job {nama_job} memuat secret signing "
+                f"{nama_berkas}: job {nama_job} memuat secret "
                 f"{nama_secret} tanpa gerbang terbukti bukan-PR "
                 "(issue #2521)")
         for langkah in job.get("steps") or []:
@@ -844,7 +1065,7 @@ def _masalah_secret_workflow(nama_berkas: str, data: dict) -> list:
             masalah.append(
                 f"{nama_berkas}: langkah "
                 f"'{langkah.get('name', '?')}' (job {nama_job}) memuat "
-                f"secret signing {nama_secret} tanpa gerbang terbukti "
+                f"secret {nama_secret} tanpa gerbang terbukti "
                 "bukan-PR (issue #2521)")
     return masalah
 
@@ -930,7 +1151,9 @@ def _uji_gerbang_workflow() -> list:
     harap("reusable tanpa gerbang",
           bool(wf("workflow_call", langkah_secret)), True)
     for nama_secret in ("SIGNING_KEYSTORE", "RELEASE_KEY_PASSWORD",
-                        "MY_PRIVATE_KEY"):
+                        "MY_PRIVATE_KEY", "PASSPHRASE", "RELEASE_B64",
+                        "P12_BASE64", "JKS_FILE", "DEPLOY_CRED",
+                        "ALIAS", "NAMA_POLOS"):
         harap(f"nama {nama_secret}", bool(wf("pull_request", {
             "name": "s", "run": "echo ${{ secrets." + nama_secret + " }}"})), True)
     for run in ("echo ${{ toJSON(secrets) }}",
@@ -1038,7 +1261,39 @@ def _uji_gerbang_workflow() -> list:
             ("echo perintah", "echo " + perintah, False),
             ("if true exit", "if true; then\n  exit 0\nfi\n" + perintah, False),
             ("latar", perintah + " &", False),
-            ("while titik dua", "while :; do\n" + perintah + "\ndone", True)):
+            ("while titik dua", "while :; do\n" + perintah + "\ndone", True),
+            # Varian tetangga penelan kegagalan (issue #2602).
+            ("&& echo lalu baris lain",
+             perintah + " && echo ok\necho done", False),
+            ("&& echo terakhir", perintah + " && echo ok", True),
+            ("echo && perintah", "echo ok && " + perintah + "\necho done",
+             True),
+            ("kondisi if", "if " + perintah + "; then echo ok; fi", False),
+            ("kondisi while", "while " + perintah + "; do break; done",
+             False),
+            ("kondisi until", "until " + perintah + "; do break; done",
+             False),
+            ("latar wait", perintah + " & wait", False),
+            ("set +eu", "set +eu\n" + perintah, False),
+            ("set +euo pipefail", "set +euo pipefail\n" + perintah, False),
+            ("set +o errexit", "set +o errexit\n" + perintah, False),
+            ("trap exit 0 ERR", "trap 'exit 0' ERR\n" + perintah, False),
+            ("trap dilepas",
+             "trap 'exit 0' ERR\ntrap - ERR\n" + perintah, True),
+            ("fungsi cabang mati",
+             "gerbang() {\n" + perintah + "\n}\nif false; then gerbang; fi",
+             False),
+            ("fungsi sesudah exit",
+             "gerbang() {\n" + perintah + "\n}\nexit 0\ngerbang", False),
+            ("fungsi kondisi if",
+             "gerbang() {\n" + perintah + "\n}\n"
+             "if gerbang; then echo ok; fi", False),
+            ("heredoc delimiter strip",
+             "cat <<'EOF-1'\n" + perintah + "\nEOF-1", False),
+            ("pipa tanpa pipefail",
+             "set +o pipefail\n" + perintah + " | tee log", False),
+            ("case", "case x in\ny) " + perintah + ";;\nesac", False),
+            ("exit sebaris sebelum", "exit 0; " + perintah, False)):
         harap("run " + nama, run_nyata(run), hidup)
     harap("coe langkah", run_nyata(
         perintah, {"continue-on-error": True}), False)
@@ -1166,7 +1421,13 @@ def admin_consistency() -> Result:
             problems.append("audit-label.yml: pemicu issues.opened hilang — issue audit baru tak terlabeli otomatis (issue #1989)")
         if "schedule" not in pemicu:
             problems.append("audit-label.yml: pemicu schedule hilang — issue audit lama tanpa label tak tersapu susulan (issue #1989)")
-        audit_run = _run_nyata(audit_data)
+        # Sidik/penambah label hidup di kondisi `if ! ...; then
+        # exit 1; fi` (kegagalannya ditangani eksplisit), jadi yang
+        # dinilai kehadiran kode hidupnya, bukan bukti kegagalan
+        # _run_nyata yang memang membuang kondisi (issue #2602).
+        audit_run = "\n".join(
+            _shell_hidup(str(s.get("run", "")))
+            for s in _langkah_hidup(audit_data))
         if 'startswith("[audit] ")' not in audit_run or 'startswith("Audit Putaran ")' not in audit_run:
             problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit] ' atau isi 'Audit Putaran ' wajib dikenali (issue #1989)")
         if '--add-label "audit,security"' not in audit_run:

@@ -138,17 +138,42 @@ class SocialMediaExtractorTest {
     }
 
     @Test
-    fun `url fetch mempertahankan port dan userinfo (issue 2561)`() {
+    fun `url fetch mempertahankan port membuang userinfo (issue 2600)`() {
         assertEquals(
             "https://www.facebook.com:8443/watch?v=1",
             SocialMediaExtractor.socialFetchUrl(
                 "https://www.facebook.com:8443/watch?v=1"
             )
         )
+        // Userinfo adalah kredensial: dibuang sebelum URL diteruskan
+        // ke API pihak ketiga (tikwm/Cobalt) (issue #2600).
         assertEquals(
-            "https://user:pass@www.facebook.com/watch",
+            "https://www.facebook.com/watch",
             SocialMediaExtractor.socialFetchUrl(
                 "https://user:pass@www.facebook.com/watch"
+            )
+        )
+        assertEquals(
+            "https://www.tiktok.com/@x/video/1",
+            SocialMediaExtractor.socialFetchUrl(
+                "https://user:pass@www.tiktok.com/@x/video/1"
+            )
+        )
+        assertEquals(
+            "https://www.facebook.com/watch",
+            SocialMediaExtractor.socialFetchUrl("//user@www.facebook.com/watch")
+        )
+        // @ di path/query bukan userinfo.
+        assertEquals(
+            "https://www.facebook.com/@user/watch?next=a@b",
+            SocialMediaExtractor.socialFetchUrl(
+                "https://www.facebook.com/@user/watch?next=a@b"
+            )
+        )
+        assertEquals(
+            "https://evil.example/watch",
+            SocialMediaExtractor.socialFetchUrl(
+                "https://youtube.com@evil.example/watch"
             )
         )
         // Skema tetap dilengkapi untuk tempelan tanpa skema.
@@ -167,6 +192,35 @@ class SocialMediaExtractorTest {
                 "https://user@www.facebook.com:8443/watch?v=1"
             )
         )
+    }
+
+    @Test
+    fun `shortcode Instagram dan judul hasil berplafon (issue 2604)`() {
+        assertEquals(
+            "C8abcDEF123",
+            SocialMediaExtractor.instagramShortcode(
+                "https://www.instagram.com/p/C8abcDEF123/"
+            )
+        )
+        assertEquals(
+            "a".repeat(64),
+            SocialMediaExtractor.instagramShortcode(
+                "https://www.instagram.com/reel/" + "a".repeat(64) + "/"
+            )
+        )
+        // Kepanjangan ditolak utuh, bukan terpotong jadi shortcode lain.
+        assertNull(SocialMediaExtractor.instagramShortcode(
+            "https://www.instagram.com/p/" + "a".repeat(65) + "/"
+        ))
+        assertEquals("x".repeat(120), SocialMediaExtractor.capExtractTitle(
+            "  " + "x".repeat(200)))
+        assertEquals("Judul sah", SocialMediaExtractor.capExtractTitle("Judul sah"))
+        val capped = SocialMediaExtractor.capExtractResults(listOf(
+            SocialMediaExtractor.Result(
+                "https://cdn.example.com/v.mp4", "v.mp4", "y".repeat(500)
+            )
+        ))
+        assertEquals(120, capped[0].title!!.length)
     }
 
     @Test
@@ -462,6 +516,23 @@ class SocialMediaExtractorTest {
         assertTrue(opts[0].fileName!!.endsWith(".mp4"))
         assertEquals("Video", opts[0].quality)
         assertEquals("https://cdn.example.com/vid123.mp4", opts[0].directUrl)
+    }
+
+    @Test
+    fun `parser halaman - tag tanpa penutup massal tidak kuadratik (issue 2601)`() {
+        // Rentang regex parser kini dibatasi: halaman jahat berisi
+        // ribuan tag tanpa '>' penutup menghasilkan kosong, bukan
+        // mengunci benang ekstraksi (bukti waktu di port Python).
+        val jahat = "<video a ".repeat(8000) + "<meta a ".repeat(8000) +
+            "<input a ".repeat(8000) + "https://x".repeat(8000)
+        assertTrue(SocialMediaExtractor.parseHentaiHavenPage(jahat).isEmpty())
+        assertTrue(SocialMediaExtractor.parsePornhubPage(jahat).isEmpty())
+        assertTrue(SocialMediaExtractor.parseXVideosPage(jahat).isEmpty())
+        assertTrue(SocialMediaExtractor.parseXnxxPage(jahat).isEmpty())
+        // Bentuk sah tetap terparse sesudah pembatasan rentang.
+        val sah = "<meta property=\"og:video\" " +
+            "content=\"https://cdn.example.com/v.mp4\">"
+        assertEquals(1, SocialMediaExtractor.parseXVideosPage(sah).size)
     }
 
     @Test
@@ -887,6 +958,13 @@ class SocialMediaExtractorTest {
         assertTrue(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com/x", "https://b.com/x"))
         assertFalse(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com/x", "https://a.com/x"))
         assertFalse(SocialMediaExtractor.redirectDropsExtractCredentials("http://a.com/x", "http://a.com/x"))
+        // Pindah port efektif satu host juga membuang kredensial (#2600);
+        // port standar eksplisit setara tanpa port.
+        assertTrue(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com/x", "https://a.com:8443/x"))
+        assertFalse(SocialMediaExtractor.redirectDropsExtractCredentials("https://a.com:443/x", "https://a.com/x"))
+        assertTrue(SocialMediaExtractor.hasNonstandardPort("https://a.com:8443/x"))
+        assertFalse(SocialMediaExtractor.hasNonstandardPort("https://a.com:443/x"))
+        assertFalse(SocialMediaExtractor.hasNonstandardPort("https://a.com/x"))
     }
 
     @Test
@@ -923,6 +1001,23 @@ class SocialMediaExtractorTest {
             mapOf("Cookie" to "s=1")
         )
         assertEquals("s=1", broken["Cookie"])
+        // Port non-standar: kredensial tak ikut walau https (#2600).
+        val oddPort = SocialMediaExtractor.initialExtractHeaders(
+            "https://www.facebook.com:8443/watch?v=1",
+            mapOf("Cookie" to "s=1", "User-Agent" to "UA")
+        )
+        assertFalse(oddPort.containsKey("Cookie"))
+        assertEquals("UA", oddPort["User-Agent"])
+        val userOdd = SocialMediaExtractor.userHeadersForFetch(
+            "https://www.facebook.com:8443/watch",
+            mapOf("Cookie" to "s=1", "User-Agent" to "UA")
+        )
+        assertFalse(userOdd.containsKey("Cookie"))
+        val userStd = SocialMediaExtractor.userHeadersForFetch(
+            "https://www.facebook.com/watch",
+            mapOf("Cookie" to "s=1")
+        )
+        assertEquals("s=1", userStd["Cookie"])
     }
 
     @Test
@@ -1138,6 +1233,28 @@ class SocialMediaExtractorTest {
         assertEquals(
             listOf(a, asing, b),
             SocialMediaExtractor.extractAllDisplayUrlsFromPage(html, setOf("000_000_000"))
+        )
+    }
+
+    @Test
+    fun `extractAllDisplayUrlsFromPage - plafon konstruksi dan ID konteks (issue 2603)`() {
+        // Ratusan URL distinct: hasil tetap 20 pertama; ID konteks
+        // yang muncul sesudah plafon distinct tetap diterima.
+        val urls = (0 until 500).map {
+            "https://scontent.cdninstagram.com/v/t51.82787-15/${1000 + it}_222_333_n.jpg"
+        }
+        val target =
+            "https://scontent.cdninstagram.com/v/t51.82787-15/777_888_999_n.jpg"
+        val html = (urls + target).joinToString(" ") { "\"$it\"" }
+        assertEquals(
+            urls.take(20),
+            SocialMediaExtractor.extractAllDisplayUrlsFromPage(html)
+        )
+        assertEquals(
+            listOf(target),
+            SocialMediaExtractor.extractAllDisplayUrlsFromPage(
+                html, setOf("777_888_999")
+            )
         )
     }
 
@@ -3664,6 +3781,41 @@ class SocialMediaExtractorTest {
             "attachment; filename*=ISO-8859-1''caf%E9.txt"))
         assertEquals(null, SocialMediaExtractor.parseContentDispositionFileName(null))
         assertEquals(null, SocialMediaExtractor.parseContentDispositionFileName("attachment"))
+    }
+
+    @Test
+    fun `visitorData - charset dan plafon ditegakkan (issue 2605)`() {
+        assertEquals(
+            "CgtabcDEF123-_",
+            SocialMediaExtractor.extractVisitorData(
+                "{\"VISITOR_DATA\":\"CgtabcDEF123-_\"}"
+            )
+        )
+        assertEquals(
+            "abc%3D",
+            SocialMediaExtractor.extractVisitorData(
+                "{\"visitorData\":\"abc%3D\"}"
+            )
+        )
+        // Backslash/CR/LF tak boleh menyuntik JSON/header.
+        assertNull(SocialMediaExtractor.extractVisitorData(
+            "{\"VISITOR_DATA\":\"a\\\\b\"}"))
+        assertNull(SocialMediaExtractor.extractVisitorData(
+            "{\"VISITOR_DATA\":\"a\rb\"}"))
+        assertNull(SocialMediaExtractor.extractVisitorData(
+            "{\"VISITOR_DATA\":\"a\nb\"}"))
+        assertNull(SocialMediaExtractor.extractVisitorData(
+            "{\"VISITOR_DATA\":\"" + "a".repeat(513) + "\"}"))
+        // Kemunculan tak sah dilewati ke kemunculan sah berikutnya.
+        assertEquals(
+            "sah123",
+            SocialMediaExtractor.extractVisitorData(
+                "{\"VISITOR_DATA\":\"jahat\\\\\"x\"," +
+                    "\"VISITOR_DATA\":\"sah123\"}"
+            )
+        )
+        assertNull(SocialMediaExtractor.validVisitorData(""))
+        assertNull(SocialMediaExtractor.validVisitorData(null))
     }
 
     @Test
