@@ -4276,6 +4276,43 @@ object SocialMediaExtractor {
      *  `http://127.0.0.1/usercontent.google.com/download`.
      *  Mengembalikan null bila form unduh tidak ada (halaman kuota habis,
      *  wajib masuk, atau berkas tidak ditemukan). Murni. */
+    /** Decode entitas HTML satu lintasan (issue #2905, murni):
+     *  bernama dasar + numerik desimal/heksa; entitas tak
+     *  dikenal dibiarkan harfiah dan hasil decode tak di-decode
+     *  ulang (&amp;amp; menjadi &amp;, bukan &). */
+    internal fun decodeHtmlEntities(text: String): String {
+        if (!text.contains('&')) return text
+        return HTML_ENTITY_RE.replace(text) { m ->
+            val entity = m.groupValues[1]
+            when (entity) {
+                "amp" -> "&"
+                "lt" -> "<"
+                "gt" -> ">"
+                "quot" -> "\""
+                "apos" -> "'"
+                else -> {
+                    val codePoint = when {
+                        entity.startsWith("#x") || entity.startsWith("#X") ->
+                            entity.substring(2).toIntOrNull(16)
+                        entity.startsWith("#") ->
+                            entity.substring(1).toIntOrNull()
+                        else -> null
+                    }
+                    if (codePoint != null && codePoint in 1..0x10FFFF &&
+                        codePoint !in 0xD800..0xDFFF
+                    ) {
+                        String(Character.toChars(codePoint))
+                    } else {
+                        m.value
+                    }
+                }
+            }
+        }
+    }
+
+    private val HTML_ENTITY_RE =
+        Regex("""&(#x[0-9a-fA-F]+|#X[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);""")
+
     internal fun parseDriveConfirmUrl(html: String): String? {
         // Form yang dipakai adalah form UNDUH-nya, bukan form pertama
         // dokumen (#247): halaman perantara bisa memuat form lain lebih
@@ -4286,17 +4323,27 @@ object SocialMediaExtractor {
         for (form in GD_FORM_BLOCK_RE.findAll(html)) {
             // Plafon pindai form (issue #2603).
             if (++formsExamined > 64) break
-            val action = form.groupValues[1].replace("&amp;", "&")
+            val action = decodeHtmlEntities(form.groupValues[1])
             if (!isDriveConfirmAction(action)) continue
             val body = form.groupValues[2]
             val fields = LinkedHashMap<String, String>()
+            // Nilai field di-decode entitas HTML (issue #2905)
+            // seperti action: uuid ber-&amp; terkirim sebagai &
+            // sesudah encode, bukan %26amp%3B. Duplikat field
+            // dimenangkan kemunculan pertama, bukan terakhir.
             for (m in GD_FORM_FIELD_A_RE.findAll(body)) {
                 if (fields.size >= 64) break
-                fields[m.groupValues[1]] = m.groupValues[2]
+                fields.putIfAbsent(
+                    decodeHtmlEntities(m.groupValues[1]),
+                    decodeHtmlEntities(m.groupValues[2])
+                )
             }
             for (m in GD_FORM_FIELD_B_RE.findAll(body)) {
                 if (fields.size >= 64) break
-                fields.putIfAbsent(m.groupValues[2], m.groupValues[1])
+                fields.putIfAbsent(
+                    decodeHtmlEntities(m.groupValues[2]),
+                    decodeHtmlEntities(m.groupValues[1])
+                )
             }
             if (fields["id"].isNullOrBlank() || fields["uuid"].isNullOrBlank()) {
                 // Form unduh tak lengkap tidak menggugurkan form unduh

@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(extract): field form Drive kini di-decode entitas HTML** -- nilai ber-entitas dulu terkirim harfiah dan unduhan berkas besar gagal; kini di-decode sebelum encode query dan duplikat field deterministik (issue #2905).
 - **fix(extract): header pengguna kini divalidasi dan berplafon** -- nilai ber-CR atau nama tak sah dulu bisa menggagalkan seluruh ekstraksi; kini header itu saja yang dibuang dan duplikat beda kapital deterministik (issue #2904).
 - **fix(extract): parse JSON pihak ketiga kini semua bergerbang kedalaman** -- JSON bersarang sangat dalam dari instans pihak ketiga dulu bisa menghabiskan stack thread tahap; semua jalur parse kini melewati gerbang kedalaman yang sama (issue #2903).
 - **fix(extract): path Twitter ber-encoding berlapis kini ditolak** -- encoding lima lapis dan bentuk overlong UTF-8 pemisah dulu lolos ke endpoint; decode kini sampai stabil berplafon dan pola overlong ditolak (issue #2902).

@@ -1630,6 +1630,25 @@ class SocialMediaExtractorTest {
             "value=\"12345678-1234-1234-1234-123456789abc\" name=\"uuid\""
         )
         assertEquals(expected, SocialMediaExtractor.parseDriveConfirmUrl(swapped))
+        // Issue #2905: entitas HTML nilai field di-decode sebelum
+        // encode query; duplikat field dimenangkan pertama.
+        val entity = html
+            .replace(
+                "12345678-1234-1234-1234-123456789abc",
+                "abc&amp;def&#38;ghi"
+            )
+            .replace(
+                "</form>",
+                "<input type=\"hidden\" name=\"uuid\" value=\"PENIMPA\"></form>"
+            )
+        assertEquals(
+            expected.replace(
+                "uuid=12345678-1234-1234-1234-123456789abc",
+                "uuid=abc%26def%26ghi"
+            ),
+            SocialMediaExtractor.parseDriveConfirmUrl(entity)
+        )
+        assertEquals("&amp;", SocialMediaExtractor.decodeHtmlEntities("&amp;amp;"))
         // Form asing lebih dulu di dokumen tidak membuat menyerah, dan
         // field asing bernama sama di luar form unduh tidak mencemari (#247).
         val decoy = "<form action=\"https://example.com/search\">" +
