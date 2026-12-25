@@ -272,51 +272,94 @@ def _langkah_workflow(data: dict) -> list:
 
 
 def _kondisi_mati(kondisi) -> bool:
-    """True bila `if:` job/langkah tak pernah benar (issue #2492):
-    false polos/terbungkus ekspresi, `&& false`, atau event_name
-    dibandingkan ke event yang tak ada. Langkah mati tak menjalankan
-    apa pun walau string perintahnya utuh."""
-    if kondisi is False:
-        return True
-    if not isinstance(kondisi, str):
+    """True bila `if:` job/langkah tak pernah benar (issue #2492,
+    diperluas #2523): dinilai evaluator ekspresi atas semua skenario
+    event lazim — `false || false`, `!true || false`, `1 == 2`, dan
+    event_name dibandingkan ke event yang tak ada semuanya mati,
+    sedangkan kondisi berkonteks tak dikenal (env.*/needs.*) tetap
+    dihitung hidup (tak terbukti mati)."""
+    if kondisi is None:
         return False
-    teks = kondisi.strip().lower()
-    if teks.startswith("${{") and teks.endswith("}}"):
-        teks = teks[3:-2].strip()
-    if teks in ("false", "!true", "0", "1 == 2", "1==2"):
-        return True
-    if "&& false" in teks or teks.startswith("false &&"):
-        return True
-    import re as _re_mati
-    return bool(_re_mati.search(
-        r"github\.event_name\s*==\s*['\"](?:never|none|tidak-ada)['\"]",
-        teks))
+    skenario = [
+        _konteks_skenario(event, ref)
+        for event, ref in (
+            ("push", "refs/heads/main"),
+            ("pull_request", "refs/pull/1/merge"),
+            ("pull_request_target", "refs/heads/main"),
+            ("workflow_dispatch", "refs/heads/main"),
+            ("schedule", "refs/heads/main"),
+            ("issues", "refs/heads/main"),
+            ("release", "refs/tags/v1"),
+        )
+    ]
+    return all(_nilai_kondisi(kondisi, konteks) is False
+               for konteks in skenario)
 
+
+def _coe_menetralkan(nilai) -> bool:
+    """continue-on-error yang menetralkan kegagalan (issue #2523):
+    true/ekspresi tak terbukti salah = kegagalan langkah/job tak
+    menggagalkan apa pun, jadi ia bukan bukti gerbang hidup."""
+    if nilai is None or nilai is False:
+        return False
+    if isinstance(nilai, str) and nilai.strip().lower() in (
+            "false", "0", ""):
+        return False
+    if isinstance(nilai, (int, float)) and nilai == 0:
+        return False
+    return True
 
 def _langkah_hidup(data: dict) -> list:
-    """Langkah yang job+langkahnya tak dimatikan `if:` (issue #2492)."""
+    """Langkah yang job+langkahnya tak dimatikan `if:` (issue #2492)
+    dan tak dinetralkan continue-on-error (issue #2523): langkah
+    ber-continue-on-error yang merah tetap membuat job success,
+    jadi ia tak membuktikan gerbang apa pun."""
     hidup = []
     jobs = data.get("jobs")
     if isinstance(jobs, dict):
         for job in jobs.values():
-            if not isinstance(job, dict) or _kondisi_mati(job.get("if")):
+            if not isinstance(job, dict) or _kondisi_mati(job.get("if")) \
+                    or _coe_menetralkan(job.get("continue-on-error")):
                 continue
             for langkah in job.get("steps") or []:
                 if isinstance(langkah, dict) and not _kondisi_mati(
-                        langkah.get("if")):
+                        langkah.get("if")) and not _coe_menetralkan(
+                        langkah.get("continue-on-error")):
                     hidup.append(langkah)
     return hidup
 
 
 def _shell_hidup(run: str) -> str:
-    """Buang bagian run: yang tak pernah dieksekusi (issue #2492):
-    sesudah `exit`/`return` tanpa syarat di kolom terluar, di dalam
-    `if false`/`while false`, dan badan fungsi yang tak pernah
-    dipanggil di blok yang sama."""
+    """Buang bagian run: yang tak pernah dieksekusi (issue #2492,
+    diperluas #2523): sesudah exit/return/exec tanpa syarat di kolom
+    terluar (termasuk bentuk `true && exit 0`), di dalam
+    `if false`/`if ! true`/`while false`, badan heredoc yang hanya
+    data (cat/tee/gh --body-file; heredoc interpreter tetap kode),
+    dan badan fungsi yang tak pernah DIPANGGIL di blok yang sama
+    (sebutan di echo/komentar bukan panggilan)."""
     import re as _re_shell
     baris = run.splitlines()
+    # Heredoc: badan data bukan perintah. Interpreter (python3/bash/
+    # node/...) menerima badannya sebagai kode, jadi dipertahankan.
+    hasil_heredoc = []
+    delim_data = None
+    for b in baris:
+        if delim_data is not None:
+            if b.strip() == delim_data:
+                delim_data = None
+            continue
+        hasil_heredoc.append(b)
+        cocok_hd = _re_shell.search(
+            r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1", b)
+        if cocok_hd and "<<<" not in b:
+            perintah = b[:cocok_hd.start()].strip().split()
+            kepala = perintah[0].rsplit("/", 1)[-1] if perintah else ""
+            if kepala not in ("python", "python3", "bash", "sh",
+                              "node", "ruby", "perl"):
+                delim_data = cocok_hd.group(2)
+    baris = hasil_heredoc
     # Badan fungsi: kumpulkan rentangnya; simpan hanya bila namanya
-    # dipanggil di luar definisinya.
+    # dipanggil (posisi perintah) di luar definisinya.
     rentang_fungsi = []
     i = 0
     while i < len(baris):
@@ -335,12 +378,20 @@ def _shell_hidup(run: str) -> str:
     di_dalam_fungsi = set()
     for awal, akhir, _nama in rentang_fungsi:
         di_dalam_fungsi.update(range(awal, akhir + 1))
-    luar = "\n".join(
-        b for n, b in enumerate(baris) if n not in di_dalam_fungsi)
+    luar_baris = [
+        b for n, b in enumerate(baris)
+        if n not in di_dalam_fungsi and not b.strip().startswith("#")]
     buang = set()
     for awal, akhir, nama in rentang_fungsi:
-        if not _re_shell.search(
-                r"(?<![\w-])" + _re_shell.escape(nama) + r"(?![\w-])", luar):
+        pola_panggil = _re_shell.compile(
+            r"(?:^|[;&|]\s*|\bthen\s+|\bdo\s+|!\s*)"
+            + _re_shell.escape(nama) + r"(?:\s|;|&|\||$)")
+        dipanggil = any(
+            pola_panggil.search(b)
+            and not b.strip().startswith(("echo ", "echo\t",
+                                          "printf ", "printf\t"))
+            for b in luar_baris)
+        if not dipanggil:
             buang.update(range(awal, akhir + 1))
     hasil = []
     kedalaman_mati = 0
@@ -354,41 +405,102 @@ def _shell_hidup(run: str) -> str:
             elif s in ("fi", "done") or s.startswith(("fi;", "done;")):
                 kedalaman_mati -= 1
             continue
-        if _re_shell.match(r"(?:if|while)\s+false(?:\s|;|$)", s):
+        if _re_shell.match(
+                r"(?:if|while)\s+(?:false|!\s*true)(?:\s|;|$)", s):
             kedalaman_mati = 1
             continue
-        # exit/return tanpa syarat: kolom terluar blok (tanpa indentasi
-        # sesudah dedent YAML) — yang berindentasi berada di cabang.
-        if b == s and _re_shell.match(r"(?:exit|return)(?:\s+\d+)?\s*(?:;.*)?$", s):
-            break
+        # `if true; then exit 0; fi` di kolom terluar mematikan
+        # sisanya sama seperti exit polos (issue #2523).
+        if b == s and _re_shell.match(
+                r"if\s+(?:true|:)(?:\s*;\s*then|\s+then)?\s*$", s):
+            dalam_if, ada_exit, ada_else = 1, False, False
+            for berikut in baris[n + 1:]:
+                sb = berikut.strip()
+                if _re_shell.match(r"if\b", sb):
+                    dalam_if += 1
+                elif sb in ("fi",) or sb.startswith("fi;"):
+                    dalam_if -= 1
+                    if dalam_if == 0:
+                        break
+                elif dalam_if == 1 and _re_shell.match(
+                        r"(?:else|elif)\b", sb):
+                    ada_else = True
+                elif _re_shell.match(r"(?:exit|return|exec)(?:\s|$)", sb):
+                    ada_exit = True
+            if ada_exit and not ada_else:
+                break
+        # exit/return/exec tanpa syarat di kolom terluar: segmen
+        # pertama, atau sesudah segmen yang pasti sukses (true/:/echo)
+        # yang dirangkai &&/; — `true && exit 0` mematikan sisanya.
+        if b == s and s:
+            segmen = _re_shell.split(r"\s*(?:&&|;)\s*", s)
+            mati = False
+            for seg in segmen:
+                seg = seg.strip()
+                if _re_shell.match(
+                        r"(?:exit|return|exec)(?:\s|$)", seg):
+                    mati = True
+                    break
+                if not (seg in ("true", ":")
+                        or seg.startswith(("echo ", "echo\t",
+                                           "printf ", "printf\t"))):
+                    break
+            if mati:
+                break
         hasil.append(b)
     return "\n".join(hasil)
 
-
 def _run_nyata(data: dict) -> str:
-    """Isi langkah run: yang benar-benar dieksekusi (issue #2328):
-    baris komentar shell dan segmen echo/printf dibuang, jadi
-    `run: echo rm -rf scripts tools` tak memenuhi kunci apa pun.
-    Langkah/job mati dan shell mati ikut dibuang (issue #2492)."""
+    """Isi langkah run: yang benar-benar dieksekusi DAN kegagalannya
+    menggagalkan langkah (issue #2328, diperluas #2523): baris
+    komentar shell dan segmen echo/printf dibuang; perintah yang
+    kegagalannya ditelan `|| true`/`|| echo`/`|| :`/fallback lain,
+    dinegasikan `!`, atau berjalan sesudah `set +e` bukan bukti
+    gerbang. `|| exit 1`/`|| false` mempertahankan kegagalan."""
+    import re as _re_run
     baris_nyata = []
     for langkah in _langkah_hidup(data):
         run = langkah.get("run")
         if not isinstance(run, str):
             continue
+        errexit_mati = False
         for baris in _shell_hidup(run).splitlines():
             s = baris.strip()
             if not s or s.startswith("#"):
                 continue
+            if _re_run.match(r"set\s+\+e(?:\s|;|$)", s) or \
+                    _re_run.match(r"set\s+\+o\s+errexit(?:\s|;|$)", s):
+                errexit_mati = True
+                continue
+            if _re_run.match(r"set\s+-e(?:\s|;|$)", s) or \
+                    _re_run.match(r"set\s+-o\s+errexit(?:\s|;|$)", s):
+                errexit_mati = False
+                continue
+            if errexit_mati:
+                continue
+            # Rantai ||: segmen sebelum || yang RHS-nya menelan
+            # kegagalan dibuang; hanya rantai yang berakhir
+            # exit/return bukan-nol atau false yang utuh.
+            potongan = s.split("||")
+            if len(potongan) > 1:
+                ekor = potongan[-1].strip()
+                if not _re_run.match(
+                        r"(?:exit|return)\s+[1-9]\d*\s*(?:;.*)?$|false\s*(?:;.*)?$",
+                        ekor):
+                    s = ekor
             segmen = []
-            for potong in s.replace("&&", ";").replace("||", ";").split(";"):
+            for potong in s.replace("&&", ";").split(";"):
                 p = potong.strip()
+                if p.startswith("! "):
+                    continue  # negasi: kegagalan jadi sukses
+                if p.endswith("&") and not p.endswith("&&"):
+                    continue  # latar: kegagalan tak menggagalkan langkah
                 if p and not p.startswith(("echo ", "echo\t", "printf ",
                                            "printf\t", ":", "true")):
                     segmen.append(p)
             if segmen:
                 baris_nyata.append("; ".join(segmen))
     return "\n".join(baris_nyata)
-
 
 def _pemicu_workflow(data: dict) -> dict:
     # YAML 1.1 membaca kunci `on:` sebagai boolean True.
@@ -888,6 +1000,62 @@ def _uji_gerbang_workflow() -> list:
         {"if": "github.event_name != 'pull_request' && "
                "github.ref == 'refs/heads/main'"},
         {"push", "pull_request", "pull_request_target"})), True)
+    # Netralisasi langkah gerbang (issue #2523): matriks dua arah
+    # atas _run_nyata/_kondisi_mati dengan perintah gerbang contoh.
+    perintah = "python3 scripts/check_repo.py"
+
+    def run_nyata(run, langkah_extra=None, job_extra=None):
+        langkah = {"name": "g", "run": run}
+        langkah.update(langkah_extra or {})
+        job = {"steps": [langkah]}
+        job.update(job_extra or {})
+        return perintah in _run_nyata({"jobs": {"j": job}})
+
+    for nama, run, hidup in (
+            ("polos", perintah, True),
+            ("|| true", perintah + " || true", False),
+            ("|| echo", perintah + " || echo gagal", False),
+            ("|| :", perintah + " || :", False),
+            ("|| fallback", perintah + " || ls", False),
+            ("|| exit 1", perintah + " || exit 1", True),
+            ("|| false", perintah + " || false", True),
+            ("negasi", "! " + perintah, False),
+            ("set +e", "set +e\n" + perintah, False),
+            ("set +e lalu -e", "set +e\nset -e\n" + perintah, True),
+            ("true && exit 0", "true && exit 0\n" + perintah, False),
+            ("exit 0 polos", "exit 0\n" + perintah, False),
+            ("exec true", "exec true\n" + perintah, False),
+            ("if false", "if false; then\n" + perintah + "\nfi", False),
+            ("if ! true", "if ! true; then\n" + perintah + "\nfi", False),
+            ("heredoc cat", "cat <<'EOF'\n" + perintah + "\nEOF", False),
+            ("heredoc python", "python3 - <<'PY'\n" + perintah + "\nPY", True),
+            ("fungsi disebut echo",
+             "gerbang() {\n" + perintah + "\n}\necho gerbang", False),
+            ("fungsi disebut komentar",
+             "gerbang() {\n" + perintah + "\n}\n# gerbang", False),
+            ("fungsi dipanggil",
+             "gerbang() {\n" + perintah + "\n}\ngerbang", True),
+            ("echo perintah", "echo " + perintah, False),
+            ("if true exit", "if true; then\n  exit 0\nfi\n" + perintah, False),
+            ("latar", perintah + " &", False),
+            ("while titik dua", "while :; do\n" + perintah + "\ndone", True)):
+        harap("run " + nama, run_nyata(run), hidup)
+    harap("coe langkah", run_nyata(
+        perintah, {"continue-on-error": True}), False)
+    harap("coe langkah false", run_nyata(
+        perintah, {"continue-on-error": False}), True)
+    harap("coe job", run_nyata(
+        perintah, job_extra={"continue-on-error": True}), False)
+    harap("coe ekspresi", run_nyata(
+        perintah, {"continue-on-error": "${{ true }}"}), False)
+    for kondisi, mati in (
+            ("false", True), ("${{ false || false }}", True),
+            ("${{ !true || false }}", True), ("1 == 2", True),
+            ("github.event_name == 'never'", True),
+            ("success() && false", True),
+            ("github.event_name == 'push'", False),
+            ("env.X == 'true'", False), (None, False)):
+        harap(f"mati {kondisi!r}", _kondisi_mati(kondisi), mati)
     return gagal
 
 
@@ -1274,6 +1442,22 @@ def admin_consistency() -> Result:
                     "verify.yml: langkah guard "
                     f"'{langkah.get('name', '?')}' punya if: — guard "
                     "wajib jalan tanpa pengecualian workflow (issue #2492)")
+            if ("python3 scripts/check_changelog.py" in run_langkah
+                    or "python3 scripts/check_repo.py" in run_langkah) \
+                    and _coe_menetralkan(
+                        langkah.get("continue-on-error")):
+                problems.append(
+                    "verify.yml: langkah guard "
+                    f"'{langkah.get('name', '?')}' ber-continue-on-error "
+                    "— guard merah tak lagi menggagalkan job "
+                    "(issue #2523)")
+        for nama_job_v, job_v in (verify_data.get("jobs") or {}).items():
+            if isinstance(job_v, dict) and _coe_menetralkan(
+                    job_v.get("continue-on-error")):
+                problems.append(
+                    f"verify.yml: job {nama_job_v} ber-continue-on-error "
+                    "— kesimpulan check-run verify selalu success "
+                    "(issue #2523)")
         verify_yml = _run_nyata(verify_data)
         if "rm -rf scripts tools" not in verify_yml:
             problems.append(
@@ -1309,6 +1493,10 @@ def admin_consistency() -> Result:
                 problems.append(
                     f"build.yml: pemicu {pemicu_wajib} hilang (issue #2492)")
         job_publish = (build_data.get("jobs") or {}).get("publish") or {}
+        if _coe_menetralkan(job_publish.get("continue-on-error")):
+            problems.append(
+                "build.yml: job publish ber-continue-on-error — "
+                "kegagalan publish tersamar success (issue #2523)")
         problems += _masalah_gerbang_publish(
             job_publish, _pemicu_nama(build_data))
         langkah_publish = [
