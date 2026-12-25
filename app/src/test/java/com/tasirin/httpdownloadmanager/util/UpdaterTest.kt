@@ -266,6 +266,28 @@ class UpdaterTest {
     }
 
     @Test
+    fun `pemisah terenkode persen pada url rilis ditolak (issue 2555)`() {
+        assertEquals(
+            false,
+            Updater.isOfficialReleaseDownloadUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/download/%2e%2e%2fpenyerang/evil.apk"
+            )
+        )
+        assertEquals(
+            false,
+            Updater.isOfficialReleaseDownloadUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/download/v1%2Fapp.apk"
+            )
+        )
+        assertEquals(
+            false,
+            Updater.isOfficialReleasePageUrl(
+                "https://github.com/tasirin1/tasirin-download-manager/releases/tag/v1%5c..%5cevil"
+            )
+        )
+    }
+
+    @Test
     fun `backslash tab userinfo dan port asing pada url rilis ditolak (issue 2469)`() {
         // Browser (WHATWG) memperlakukan backslash sebagai garis
         // miring dan membuang tab sebelum parsing, jadi bentuk ini

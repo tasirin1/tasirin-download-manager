@@ -158,6 +158,15 @@ object Updater {
         // sini tetapi dinormalisasi browser keluar dari repo.
         // URL resmi GitHub tak pernah memuat karakter-karakter ini.
         if (url.any { it == '\\' || it <= ' ' }) return false
+        // Pemisah terenkode persen ditolak mentah (issue #2555):
+        // browser tak memperlakukan %2f sebagai pemisah, tetapi
+        // routing server bisa men-decode-nya sebelum mencocokkan
+        // path, sehingga segmen "%2e%2e%2fpenyerang" yang lolos
+        // cek prefix di sini bisa mendarat di repo lain di server.
+        // URL rilis resmi tak pernah memuat %2f/%5c (nama tag/asset
+        // tak bisa memuat garis miring), jadi gagal-tertutup aman.
+        val lowerUrl = url.lowercase(java.util.Locale.ROOT)
+        if ("%2f" in lowerUrl || "%5c" in lowerUrl) return false
         val parsed = runCatching { URL(url) }.getOrNull() ?: return false
         if (!parsed.protocol.equals("https", ignoreCase = true)) return false
         if (!parsed.host.equals("github.com", ignoreCase = true)) return false
