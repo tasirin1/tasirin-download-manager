@@ -10,6 +10,8 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.appcompat.app.AppCompatDelegate
 import com.tasirin.httpdownloadmanager.download.DownloadEngine
 import com.tasirin.httpdownloadmanager.download.DownloadService
@@ -103,7 +105,7 @@ class App : Application() {
     // Callback DITAHAN di field statis: instance lokal yang tak direferensikan
     // bisa dikumpulkan GC sehingga onAvailable berhenti dipanggil diam-diam
     // dan download jeda-jaringan tak pernah lanjut otomatis.
-    private fun registerNetworkCallback() {
+    private fun registerNetworkCallback(attempt: Int = 0) {
         runCatching {
             // Kegagalan total wajib berjejak (issue #966): tanpa log,
             // networkUp macet di nilai awal true (gerbang outage tak
@@ -120,8 +122,20 @@ class App : Application() {
             // memeliharanya sesudah itu. Gagal baca (izin/keanehan OEM)
             // mempertahankan nilai awal.
             runCatching {
+                // Kapabilitas internet dinilai, bukan sekadar
+                // ada network aktif (issue #2911): network
+                // lokal/captive/VPN tanpa internet dulu
+                // menanam networkUp=true sampai onLost tiba.
+                val active = cm.activeNetwork
+                val hasInternet = active != null &&
+                    cm.getNetworkCapabilities(active)?.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_INTERNET
+                    ) == true
                 synchronized(availableNetworks) {
-                    networkUp = cm.activeNetwork != null
+                    networkUp = networkCountsAsUp(active != null, hasInternet)
+                    if (networkUp && active != null) {
+                        availableNetworks.add(active)
+                    }
                 }
             }
             val request = NetworkRequest.Builder()
@@ -139,6 +153,23 @@ class App : Application() {
             val defaultCallback = Build.VERSION.SDK_INT >= 24
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    // Jalur default melaporkan network default
+                    // apa pun (issue #2911): tanpa kapabilitas
+                    // internet ia bukan koneksi yang bisa
+                    // dipakai unduhan. onCapabilitiesChanged
+                    // akan mengangkatnya bila kapabilitas tiba.
+                    val hasInternet = runCatching {
+                        cm.getNetworkCapabilities(network)?.hasCapability(
+                            NetworkCapabilities.NET_CAPABILITY_INTERNET
+                        ) == true
+                    }.getOrDefault(false)
+                    if (!networkCountsAsUp(true, hasInternet)) {
+                        synchronized(availableNetworks) {
+                            if (defaultCallback) availableNetworks.clear()
+                            networkUp = availableNetworks.isNotEmpty()
+                        }
+                        return
+                    }
                     synchronized(availableNetworks) {
                         if (defaultCallback) availableNetworks.clear()
                         availableNetworks.add(network)
@@ -153,6 +184,42 @@ class App : Application() {
                     // memicu discovery baru.
                     runCatching { invalidateNat64DiscoveryCache() }
                     runCatching { engine.resumeAutoPaused() }
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    capabilities: NetworkCapabilities
+                ) {
+                    // Network yang kehilangan/mendapat
+                    // kapabilitas internet di tengah jalan
+                    // (issue #2911): tanpa override ini
+                    // networkUp basi sampai onLost.
+                    val hasInternet = capabilities.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_INTERNET
+                    )
+                    var becameUp = false
+                    synchronized(availableNetworks) {
+                        if (hasInternet) {
+                            if (defaultCallback &&
+                                !availableNetworks.contains(network)
+                            ) {
+                                availableNetworks.clear()
+                            }
+                            becameUp = !networkUp
+                            availableNetworks.add(network)
+                        } else if (defaultCallback) {
+                            if (availableNetworks.contains(network)) {
+                                availableNetworks.clear()
+                            }
+                        } else {
+                            availableNetworks.remove(network)
+                        }
+                        networkUp = availableNetworks.isNotEmpty()
+                    }
+                    if (becameUp) {
+                        runCatching { invalidateNat64DiscoveryCache() }
+                        runCatching { engine.resumeAutoPaused() }
+                    }
                 }
 
                 override fun onLost(network: Network) {
@@ -189,6 +256,15 @@ class App : Application() {
                 cm.registerNetworkCallback(request, callback)
             }
         }.onFailure {
+            // Registrasi gagal dicoba ulang terbatas (issue
+            // #2911): tanpa ini networkUp bisa basi seumur
+            // proses hanya karena kegagalan sesaat saat start.
+            if (attempt < 3) {
+                Handler(Looper.getMainLooper()).postDelayed(
+                    { registerNetworkCallback(attempt + 1) },
+                    15_000L * (attempt + 1)
+                )
+            }
             // Redaksi sebelum potong (issue #2642): take(80) dulu
             // membelah token di batas sampai lolos pola redaksi.
             logEvent(
@@ -267,6 +343,13 @@ class App : Application() {
         @Volatile
         var networkUp: Boolean = true
             private set
+
+        /** Vonis network terhitung up (issue #2911, murni):
+         *  wajib ada network DAN kapabilitas internet. */
+        internal fun networkCountsAsUp(
+            hasNetwork: Boolean,
+            hasInternet: Boolean
+        ): Boolean = hasNetwork && hasInternet
 
         // Network yang saat ini tersedia menurut callback (issue
         // #954/#956: agregat di jalur LISTEN, singleton terganti di
@@ -498,17 +581,13 @@ class App : Application() {
     }
 }
 
-/** Bersih-bersih thumbnail jatuh tempo (issue #2892): cap
- *  waktu di masa depan (jam perangkat dimundurkan sesudah cap
- *  ditulis) membuat selisih negatif dan sapuan 7-harian tak
- *  pernah jalan sampai jam melewati cap + interval — umur
- *  negatif dinilai basi, sejajar cache update. Murni agar
- *  bisa di-unit-test. */
+/** Bersih-bersih thumbnail jatuh tempo (issue #2892/#2917):
+ *  cap masa depan dinilai basi. Murni agar bisa di-unit-test. */
 internal fun thumbCleanupDue(
     nowMs: Long,
     lastCleanupMs: Long,
     intervalMs: Long
 ): Boolean =
-    lastCleanupMs == 0L ||
+    lastCleanupMs <= 0L ||
         lastCleanupMs > nowMs ||
         nowMs - lastCleanupMs >= intervalMs

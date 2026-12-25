@@ -150,7 +150,7 @@ class WatchdogTest {
         // kecepatan rendah sesudahnya adalah akibat limit yang sah —
         // watchdog beku ala lama akan memvonis palsu di t=22000.
         var limit = 0
-        val w = DownloadHealthWatchdog { limit }
+        val w = DownloadHealthWatchdog(limitSupplier = { limit })
         var t = 0L
         try {
             repeat(10) {
@@ -185,7 +185,7 @@ class WatchdogTest {
         // kecepatan rendah bukan lagi akibat limit dan vonis lambat
         // 20 detik wajib hidup lagi (slowSince mulai dari peralihan).
         var limit = 1
-        val w = DownloadHealthWatchdog { limit }
+        val w = DownloadHealthWatchdog(limitSupplier = { limit })
         var t = 0L
         repeat(10) {
             t += 1000
@@ -337,7 +337,7 @@ class WatchdogTest {
         // harapan dibuktikan port Python 1:1
         // (audit-dm-20261225-6/port-2801.py).
         var limit = 1
-        val w = DownloadHealthWatchdog { limit }
+        val w = DownloadHealthWatchdog(limitSupplier = { limit })
         try {
             w.check(1_000L, 0L, 1_000_000L, 0L)
             for (t in 2_000L..60_000L step 1_000L) {
