@@ -532,6 +532,7 @@ class VolumePathsTest {
         assertEquals(emptyList<String>(), dir.listFiles()!!.map { it.name })
         // Issue #2820: kueri MediaStore diagnostik ber-LIMIT.
         assertEquals("_id ASC LIMIT 20001", diagnosticMediaSortOrder(20_000))
+        assertEquals("LIMIT 20001", diagnosticMediaSortOrderFallback(20_000))
     }
 
     @Test
