@@ -81,7 +81,21 @@ class BootResumeJobService : JobService() {
 
     // Job dihentikan sistem sebelum jobFinished (issue #2479):
     // minta dijadwalkan ulang, jangan autostart hilang senyap.
-    override fun onStopJob(params: JobParameters?): Boolean = true
+    // Penghentian ikut menagih plafon percobaan persisten yang sama
+    // dengan kegagalan start (issue #2565): onStopJob yang selalu
+    // true tanpa menagih membuat penghentian berulang oleh sistem
+    // (kuota/OEM) membangkitkan job berkala selamanya, persis yang
+    // ingin dicegah plafon issue #2549.
+    override fun onStopJob(params: JobParameters?): Boolean {
+        val attempts = recordFailedAttempt(applicationContext)
+        val reschedule = bootResumeShouldReschedule(attempts)
+        if (!reschedule) {
+            App.logEvent(
+                "BOOT/JOB: autostart giving up after $attempts failed attempts"
+            )
+        }
+        return reschedule
+    }
 
     companion object {
         private const val JOB_ID = 1001
@@ -98,13 +112,33 @@ class BootResumeJobService : JobService() {
             } catch (_: ClassCastException) {
                 0
             }) + 1
-            prefs.edit().putInt(KEY_FAILED_ATTEMPTS, next).commit()
-            return next
+            val committed = prefs.edit().putInt(KEY_FAILED_ATTEMPTS, next).commit()
+            if (!committed) {
+                // Commit gagal (disk penuh) berarti hitungan tak
+                // persisten dan proses segar berikutnya mulai dari
+                // nilai lama: plafon tak pernah tercapai (issue
+                // #2565). Nilai tercatat dipaksa ke plafon agar
+                // pemanggil menyerah (fail-closed) dengan jejak log,
+                // bukan bangun berkala selamanya.
+                App.logEvent(
+                    "BOOT/JOB: attempt counter commit FAILED, giving up"
+                )
+            }
+            return bootResumeRecordedAttempt(next, committed)
         }
 
         private fun resetAttempts(context: Context) {
-            context.getSharedPreferences(ATTEMPT_PREFS, Context.MODE_PRIVATE)
+            val committed = context
+                .getSharedPreferences(ATTEMPT_PREFS, Context.MODE_PRIVATE)
                 .edit().remove(KEY_FAILED_ATTEMPTS).commit()
+            if (!committed) {
+                // Reset yang gagal meninggalkan hitungan lama:
+                // anggaran boot berikut bisa menyerah lebih awal
+                // dari plafon. Tak ada pemulihan lokal yang aman
+                // (menulis ulang sama-sama commit), jadi wajib
+                // berjejak agar tak senyap (issue #2565).
+                App.logEvent("BOOT/JOB: attempt counter reset FAILED")
+            }
         }
 
         fun schedule(context: Context) {
@@ -142,3 +176,11 @@ internal const val BOOT_RESUME_MAX_ATTEMPTS = 5
 
 internal fun bootResumeShouldReschedule(failedAttempts: Int): Boolean =
     failedAttempts < BOOT_RESUME_MAX_ATTEMPTS
+
+/** Nilai percobaan tercatat sesudah commit penghitung persisten
+ *  (issue #2565): commit gagal memaksa nilai ke plafon agar
+ *  pemanggil menyerah, karena hitungan yang tak persisten tak
+ *  akan pernah mencapai plafon di proses segar berikutnya.
+ *  Murni; ekspektasi dibuktikan port Python 1:1. */
+internal fun bootResumeRecordedAttempt(nextAttempt: Int, committed: Boolean): Int =
+    if (committed) nextAttempt else BOOT_RESUME_MAX_ATTEMPTS
