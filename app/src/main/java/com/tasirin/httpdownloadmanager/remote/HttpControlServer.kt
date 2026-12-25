@@ -953,7 +953,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     private fun login(session: IHTTPSession): Response {
         val ip = session.remoteIpAddress.ifEmpty { "unknown" }
-        val now = System.currentTimeMillis()
+        var now = System.currentTimeMillis()
         pruneLoginAttempts(now)
         // Entri throttle TIDAK dibuat di sini (issue #2741): request
         // tanpa nonce sah sebelumnya ikut melahirkan entri, jadi
@@ -969,6 +969,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             ).closeConnection()
         }
         val params = readForm(session, allowMultipart = false)
+        // Jam disegarkan sesudah body terbaca (issue #2743): nonce,
+        // reservasi, dan hitung masa kunci dinilai dengan waktu
+        // sekarang, bukan waktu mulai yang bisa basi selama body
+        // lambat terkirim.
+        now = System.currentTimeMillis()
         // Kredensial tak boleh datang dari query string (issue #1743):
         // readForm menggabungkan parameter query ke peta form
         // (terdokumentasi untuk endpoint lain), jadi sebelum ini

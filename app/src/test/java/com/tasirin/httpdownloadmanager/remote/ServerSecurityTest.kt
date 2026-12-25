@@ -3353,6 +3353,20 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun login_jamDisegarkanSesudahBacaBody() {
+        // Issue #2743: vonis nonce/reservasi/kunci memakai jam
+        // sesudah readForm, bukan jam mulai request.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        val loginStart = src.indexOf("private fun login(session")
+        val read = src.indexOf("readForm(session, allowMultipart = false)", loginStart)
+        val refresh = src.indexOf("now = System.currentTimeMillis()", read)
+        val nonce = src.indexOf("isLoginNonceValid(", loginStart)
+        assertTrue("jam login tak disegarkan sesudah baca body", refresh in read until nonce)
+    }
+
+    @Test
     fun pinLockUntilAfter_belumAmbang_0() {
         assertEquals(0L, ServerSecurity.pinLockUntilAfter(4, 5, 30_000, 1234))
     }
