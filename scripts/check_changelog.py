@@ -68,6 +68,21 @@ CODE_EXACT = (
 # Skrip build Gradle di mana pun (issue #2326): baru.kts di akar
 # dulu di luar cakupan karena hanya dua nama persis yang dikenal.
 CODE_SUFFIXES = (".kts", ".gradle")
+# Nama berkas berdampak build/rilis di direktori mana pun (issue
+# #2794): daftar nama persis di akar/app tak digeneralisasi ke
+# modul baru, jadi lib/gradle.properties dan kawan-kawannya lolos
+# tanpa entri. .gitmodules paling tajam: submodule adalah sumber
+# kode eksternal yang ikut build.
+CODE_BASENAMES = {
+    "gradle.properties", "proguard-rules.pro",
+    "consumer-rules.pro", "libs.versions.toml",
+    "gradle-wrapper.properties", "google-services.json",
+    ".editorconfig", "gradlew", "gradlew.bat",
+    "AndroidManifest.xml", "package.json", "package-lock.json",
+    "yarn.lock", "pnpm-lock.yaml", "Dockerfile", "Makefile",
+    "CMakeLists.txt", ".gitmodules", ".gitattributes",
+    "docker-compose.yml", "docker-compose.yaml",
+}
 
 
 def _butuh_changelog(path: str) -> bool:
@@ -77,8 +92,12 @@ def _butuh_changelog(path: str) -> bool:
     # app/src/release/) lolos tanpa entri. Segmen src/ di mana pun
     # adalah kode, begitu pula buildSrc/ dan fastlane/ yang
     # mengubah build/rilis.
+    nama = path.rsplit("/", 1)[-1]
     return (path.startswith(CODE_PREFIXES) or path in CODE_EXACT
             or path.endswith(CODE_SUFFIXES)
+            or nama in CODE_BASENAMES
+            or nama.startswith("Dockerfile.")
+            or nama.endswith((".dockerfile", ".pro"))
             or "/src/" in path or path.startswith("src/")
             or path.startswith(("buildSrc/", "fastlane/")))
 
@@ -745,7 +764,21 @@ def _self_test() -> int:
                       ("app/src/release/res/values/x.xml", True),
                       ("buildSrc/src/main/kotlin/X.kt", True),
                       ("fastlane/Fastfile", True),
-                      ("docs/src-catatan.md", True)):
+                      ("docs/src-catatan.md", True),
+                      # Nama berdampak build di modul mana pun
+                      # (issue #2794) + kontrol dokumentasi.
+                      ("lib/gradle.properties", True),
+                      ("lib/proguard-rules.pro", True),
+                      ("lib/consumer-rules.pro", True),
+                      ("lib/gradle/libs.versions.toml", True),
+                      (".gitmodules", True),
+                      (".gitattributes", True),
+                      ("package.json", True),
+                      ("Dockerfile", True),
+                      ("docker/Dockerfile.dev", True),
+                      ("lib/google-services.json", True),
+                      ("lib/README.md", False),
+                      ("LICENSE", False)):
         harap(f"cakupan {path}", _butuh_changelog(path), mau)
     lama = ["## [Unreleased]",
             "- **fix(a): lama** -- isi lama yang menjelaskan."]
