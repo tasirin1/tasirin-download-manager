@@ -517,6 +517,13 @@ sandbox.location.port = '8082';
 sandbox.applyServerStatus({ port: 8081, appVersion: '1.0' });
 fsExpect(elements['connBannerText'].textContent.indexOf('Server moved to port 8081') >= 0,
   'applyServerStatus memunculkan banner pindah port');
+// Port racunan userinfo tak boleh mengganti target reload (#2728).
+sandbox.applyServerStatus({ port: '80@evil.example', appVersion: '1.0' });
+fsExpect(vm.runInContext('connReloadTarget', sandbox).indexOf('evil.example') < 0,
+  'applyServerStatus menolak port userinfo');
+sandbox.applyServerStatus({ port: 99999, appVersion: '1.0' });
+fsExpect(vm.runInContext('connReloadTarget', sandbox).indexOf('99999') < 0,
+  'applyServerStatus menolak port di luar rentang');
 delete sandbox.location.port;
 vm.runInContext('serverReadOnly = false;', sandbox);
 

@@ -2775,12 +2775,17 @@ function chipMinReset() {
 
 function applyServerStatus(st) {
   serverReadOnly = !!st.readOnly;
-  if (st.port && location.port && Number(st.port) !== Number(location.port)) {
+  // st.port dari JSON server divalidasi integer rentang port
+  // sebelum dirangkai ke URL (issue #2728): nilai string seperti
+  // '80@evil.example' menghasilkan userinfo redirect ke host lain.
+  const portBaru = Number(st.port);
+  if (Number.isInteger(portBaru) && portBaru >= 1 && portBaru <= 65535
+      && location.port && portBaru !== Number(location.port)) {
     const proto = location.protocol;
     const host = location.hostname;
     showConnBanner(
-      'Server moved to port ' + st.port + ' — reload to the new address.',
-      proto + '//' + host + ':' + st.port + location.pathname
+      'Server moved to port ' + portBaru + ' — reload to the new address.',
+      proto + '//' + host + ':' + portBaru + location.pathname
     );
   }
   const chip = document.getElementById('serverChip');
