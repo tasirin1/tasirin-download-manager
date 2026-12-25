@@ -318,7 +318,7 @@ class DownloadEngine(appContext: Context) {
     /** Id penerus yang penggantiannya SUDAH di-commit (cadangan +
      *  entri pendahulu sudah dibuang) tetapi finalisasinya belum
      *  ditandai COMPLETED (issue #2661): berkas terbit penerus kini
-     *  satu-satunya salinan versi mana pun, jadi remove() pada
+     *  satu-satunya salinan versi mana pun, jadi remove()/cancel() pada
      *  jendela ini (organize auto-sort bisa berdetik-detik) ditolak
      *  alih-alih menghapus kedua versi sekaligus — finalisasi
      *  dituntaskan menjadi COMPLETED (pola #780), sesudah itu
@@ -1097,8 +1097,30 @@ class DownloadEngine(appContext: Context) {
         startQueued()
     }
 
-    fun cancel(id: String): Boolean {
+    // Ikut fileOpsLock seperti remove/commitReplacement (issue
+    // #2664): vonis penanda commit + penghapusan item wajib atomik
+    // terhadap commitReplacement, kalau tidak cancel bisa menyela
+    // di antara ensurePresentForCommit dan commit lalu menghapus
+    // penerus sesudah cadangan pendahulu dibuang.
+    fun cancel(id: String): Boolean = synchronized(fileOpsLock) { cancelLocked(id) }
+
+    private fun cancelLocked(id: String): Boolean {
         val target = _items.value.find { it.id == id } ?: return false
+        // Penggantian penerus sudah di-commit (issue #2664, celah
+        // #2661): cadangan + entri pendahulu sudah dibuang dan
+        // berkas terbit penerus satu-satunya salinan; cancel di
+        // jendela organize menghapus item sehingga
+        // ensurePublishedKept membuang terbitan itu sebagai yatim
+        // — kedua versi hilang. Tolak sampai finalisasi menandai
+        // COMPLETED (atau gagal lewat handleFailure), sejajar
+        // removeLocked; sesudah itu cancel/remove berjalan normal.
+        if (id in committedReplacements) {
+            App.logEvent(
+                "DOWNLOAD CANCEL DEFERRED: ${target.fileName} " +
+                    "(replacement committed, finalizing)"
+            )
+            return false
+        }
         // COMPLETED tidak bisa di-cancel: status selesai bukan sesuatu yang
         // bisa dibatalkan (hapus memakai remove/delete).
         if (target.state == DownloadState.COMPLETED) return false
@@ -4657,8 +4679,20 @@ class DownloadEngine(appContext: Context) {
             rollbackReplacement(item.id)
             throw IOException(it)
         }
-        ensurePresentForCommit(item.id, published0)
-        commitReplacement(item.id)
+        // Cek-kehadiran + commit satu kunci (issue #2664):
+        // cancel/remove (fileOpsLock) yang menyela di antara
+        // keduanya menghapus item sesudah cek lolos tetapi sebelum
+        // penanda commit terpasang, lalu commit membuang cadangan
+        // pendahulu dan ensurePublishedKept membuang terbitan.
+        // Di bawah kunci yang sama hanya dua urutan mungkin:
+        // penghapusan lebih dulu (cek melempar + rollback) atau
+        // commit lebih dulu (penanda menolak penghapusan).
+        // synchronized Java reentrant: commitReplacement mengambil
+        // kunci yang sama lagi di dalamnya.
+        synchronized(fileOpsLock) {
+            ensurePresentForCommit(item.id, published0)
+            commitReplacement(item.id)
+        }
         val published = organizeIfEnabled(saver, published0, finalName)
         ensurePublishedKept(item.id, published0, published)
         return published to finalName

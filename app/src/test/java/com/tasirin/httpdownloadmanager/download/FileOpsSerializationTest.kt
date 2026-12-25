@@ -100,4 +100,34 @@ class FileOpsSerializationTest {
         assertTrue(body.contains("committedReplacements.remove(item.id)"))
         assertTrue(body.contains("committedReplacements.remove(id)"))
     }
+
+    @Test
+    fun `cancel penerus sesudah commit penggantian ditolak (issue 2664)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val body = src!!
+        // Cancel berbagi fileOpsLock dengan commit/remove dan
+        // menolak penerus berpenanda commit sebelum efek samping.
+        assertTrue(
+            body.contains(
+                "fun cancel(id: String): Boolean = synchronized(fileOpsLock) { cancelLocked(id) }"
+            )
+        )
+        assertTrue(body.contains("private fun cancelLocked(id: String): Boolean"))
+        val cancelAt = body.indexOf("private fun cancelLocked(id: String): Boolean")
+        val guardAt = body.indexOf("if (id in committedReplacements) {", cancelAt)
+        val sideEffectAt = body.indexOf("retryAttempts.remove(id)", cancelAt)
+        assertTrue(guardAt > cancelAt && sideEffectAt > guardAt)
+        // Cek-kehadiran + commit atomik di kunci yang sama agar
+        // cancel tak menyela di antara keduanya.
+        assertTrue(
+            body.contains(
+                "synchronized(fileOpsLock) {\n" +
+                    "            ensurePresentForCommit(item.id, published0)\n" +
+                    "            commitReplacement(item.id)\n" +
+                    "        }"
+            )
+        )
+    }
 }
