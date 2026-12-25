@@ -75,6 +75,23 @@ class AdaptiveProgressTest {
     }
 
     @Test
+    fun `total dan persen mux tak meluap pada klaim raksasa (issue 2674)`() {
+        assertEquals(
+            Long.MAX_VALUE,
+            muxEffectiveTotal(0, 0, Long.MAX_VALUE, Long.MAX_VALUE)
+        )
+        assertEquals(
+            Long.MAX_VALUE,
+            muxEffectiveTotal(Long.MAX_VALUE, Long.MAX_VALUE, 0, 0)
+        )
+        assertEquals(500L, muxEffectiveTotal(-5, 500, 0, 0))
+        assertEquals(99, muxMonotonicPercent(Long.MAX_VALUE, Long.MAX_VALUE, 0))
+        // Setengah jalan tetap 49, bukan jenuh 99.
+        assertEquals(49, muxMonotonicPercent(Long.MAX_VALUE / 2, Long.MAX_VALUE, 0))
+        assertEquals(0, muxMonotonicPercent(-100, 400, 0))
+    }
+
+    @Test
     fun `persen fase gabung memetakan byte tersalin ke pita awal sampai 99`() {
         // Nilai harapan dibuktikan port Python 1:1
         // (bug-99/port-mux-progress.py). 100 hanya dari state COMPLETED.

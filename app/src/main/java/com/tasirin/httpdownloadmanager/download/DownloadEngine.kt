@@ -56,6 +56,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.math.BigInteger
 import java.net.HttpURLConnection
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
@@ -7453,8 +7454,11 @@ internal fun muxEffectiveTotal(
     videoTotal: Long,
     audioTotal: Long
 ): Long = when {
-    videoTotal > 0 && audioTotal > 0 -> videoTotal + audioTotal
-    currentFileTotal > 0 -> completedBytes + currentFileTotal
+    // Jumlah jenuh (issue #2674): Content-Length raksasa dari
+    // server tak boleh membungkus total gabungan jadi negatif.
+    videoTotal > 0 && audioTotal > 0 -> saturatingAdd(videoTotal, audioTotal)
+    currentFileTotal > 0 ->
+        saturatingAdd(completedBytes.coerceAtLeast(0), currentFileTotal)
     else -> 0L
 }
 
@@ -7472,8 +7476,14 @@ internal fun muxMonotonicPercent(
     effTotal: Long,
     peakPercent: Int
 ): Int {
-    val raw = if (effTotal > 0) {
-        ((downloaded * 100) / effTotal).toInt().coerceIn(0, 99)
+    val raw = if (effTotal > 0 && downloaded > 0) {
+        // BigInteger agar downloaded*100 tak meluap untuk total
+        // raksasa klaim server (issue #2674); safeMulDiv jenuh ke
+        // MAX pada bentuk ini (sisa besar x 100) sehingga persen
+        // setengah jalan terbaca 99. Tick progres 1x/detik, alokasi
+        // kecil ini tak berarti dibanding jaringan.
+        (BigInteger.valueOf(downloaded) * BigInteger.valueOf(100) /
+            BigInteger.valueOf(effTotal)).toInt().coerceIn(0, 99)
     } else {
         0
     }
