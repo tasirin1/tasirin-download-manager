@@ -84,6 +84,43 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `antrean update selalu dimulai terikat atau tanpa dialog`() {
+        // Ekspektasi port Python 1:1 port-ui6.py (issue #2821):
+        // tanpa activity STARTED antrean tak dibuang dan tak
+        // melahirkan dialog di activity STOPPED.
+        assertEquals(
+            UpdateFlow.PendingStartAction.START_BOUND,
+            UpdateFlow.pendingStartAction(true)
+        )
+        assertEquals(
+            UpdateFlow.PendingStartAction.START_UNBOUND,
+            UpdateFlow.pendingStartAction(false)
+        )
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )?.readText()
+        assertTrue("UpdateFlow.kt tidak ditemukan", src != null)
+        val pending = src!!.substring(
+            src.indexOf("private class PendingRequest"),
+            src.indexOf("private class Session")
+        )
+        assertTrue(!pending.contains("WeakReference"))
+        assertTrue(!pending.contains("onStatus"))
+        assertTrue(src.contains("PendingStartAction.START_UNBOUND"))
+    }
+
+    @Test
+    fun `progres dialog update di-throttle seperempat detik`() {
+        // Ekspektasi port Python 1:1 port-ui6.py (issue #2831).
+        assertTrue(UpdateFlow.shouldRefreshProgressUi(1000, 0, 10, 100))
+        assertTrue(!UpdateFlow.shouldRefreshProgressUi(1100, 1000, 20, 100))
+        assertTrue(UpdateFlow.shouldRefreshProgressUi(1250, 1000, 20, 100))
+        assertTrue(UpdateFlow.shouldRefreshProgressUi(1100, 1000, 100, 100))
+        assertTrue(!UpdateFlow.shouldRefreshProgressUi(1100, 1000, 0, 0))
+    }
+
+    @Test
     fun `apk cache dibuat terbaca installer android enam`() {
         val dir = Files.createTempDirectory("update-flow").toFile()
         try {
@@ -127,6 +164,11 @@ class UpdateFlowTest {
         )
         assertTrue(bind.contains("removeObserver(old)"))
         assertTrue(bind.contains("target.lifecycleObserver = observer"))
+        // Issue #2823: ON_DESTROY juga melepas observer dari
+        // field sesi, bukan hanya dialog/callback/activityRef.
+        assertTrue(bind.contains("target.lifecycleObserver === observer"))
+        assertTrue(bind.contains("target.lifecycleObserver = null"))
+        assertTrue(bind.contains("target.observedActivity = null"))
         val clear = src.substring(
             src.indexOf("private fun clearSession"),
             src.indexOf("internal fun makeInstallerReadable")

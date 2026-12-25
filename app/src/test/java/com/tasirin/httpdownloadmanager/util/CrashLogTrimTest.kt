@@ -1,5 +1,8 @@
 package com.tasirin.httpdownloadmanager.util
 
+import java.io.File
+import java.nio.file.Files
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -130,5 +133,23 @@ class CrashLogTrimTest {
         // parsial (issue #2785).
         assertEquals("file", CrashLog.crashLogAppendTarget(true))
         assertEquals("bak", CrashLog.crashLogAppendTarget(false))
+    }
+
+    @Test
+    fun `ekspor crash log membaca ekor berplafon`() {
+        // Issue #2830: berkas eksternal raksasa tak dibaca utuh.
+        val dir = Files.createTempDirectory("crash-tail").toFile()
+        try {
+            val f = File(dir, "crash.log")
+            assertEquals("", CrashLog.readCrashLogTail(f, 100))
+            f.writeText("kecil")
+            assertEquals("kecil", CrashLog.readCrashLogTail(f, 100))
+            f.writeText("x".repeat(500) + "\nbaris terakhir")
+            assertEquals(
+                "baris terakhir", CrashLog.readCrashLogTail(f, 100)
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

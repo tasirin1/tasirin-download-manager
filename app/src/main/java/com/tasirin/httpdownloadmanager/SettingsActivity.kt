@@ -169,6 +169,16 @@ class SettingsActivity : AppCompatActivity() {
     // sumber yang sama di wiring awal dan di penyegaran.
     private var spinnerUserAgent: Spinner? = null
     private var customUaInput: EditText? = null
+    // Penanda seleksi UA programatik dari penyegaran prefs
+    // (issue #2822, pola updatingPortInput): listener spinner
+    // tak boleh memperlakukan penyegaran sebagai pilihan
+    // pengguna (merebut fokus + flush teks kolom lama).
+    // Callback Spinner bisa terposting sesudah setSelection
+    // kembali, jadi posisi yang diharapkan ikut disimpan dan
+    // dikonsumsi callback pertamanya; callback posisi lain
+    // membatalkannya.
+    private var updatingUaSelection = false
+    private var uaProgrammaticPosition = -1
     // Flush debounce UA kustom (issue #2484): diisi wireDownloadSettings
     // dengan penutup atas runnable debounce-nya, dipanggil wireSave +
     // onPause agar ketikan <450 ms sebelum Simpan/Back tak hilang.
@@ -397,7 +407,13 @@ class SettingsActivity : AppCompatActivity() {
         }
         restoredGalleryFolderCount = -1
         findViewById<Button>(R.id.btn_add_gallery_folder).setOnClickListener {
-            addGalleryFolderRow(galleryBox, "")
+            if (galleryBox.childCount >= StoragePrefs.MAX_FOLDER_ROWS) {
+                Toast.makeText(
+                    this, R.string.folder_limit_reached, Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                addGalleryFolderRow(galleryBox, "")
+            }
         }
 
         wireDownloadSettings()
@@ -1231,31 +1247,47 @@ class SettingsActivity : AppCompatActivity() {
      *  sesudah baris ditambah/dihapus dan tiap teks berubah. */
     private fun refreshFolderRowDescriptions(box: LinearLayout, gallery: Boolean) {
         for (i in 0 until box.childCount) {
-            val row = box.getChildAt(i)
-            val input = row.findViewById<EditText>(R.id.extra_folder_path) ?: continue
-            val number = i + 1
-            input.contentDescription = getString(
-                if (gallery) R.string.gallery_folder_row_desc
-                else R.string.extra_folder_row_desc, number
-            )
-            val path = input.text?.toString()?.trim().orEmpty()
-            row.findViewById<Button>(R.id.btn_remove_folder)?.contentDescription =
-                when {
-                    path.isEmpty() && gallery ->
-                        getString(R.string.gallery_folder_remove_desc, number)
-                    path.isEmpty() ->
-                        getString(R.string.extra_folder_remove_desc, number)
-                    gallery ->
-                        getString(R.string.gallery_folder_remove_path_desc, number, path)
-                    else ->
-                        getString(R.string.extra_folder_remove_path_desc, number, path)
-                }
-            row.findViewById<Button>(R.id.btn_pick_folder)?.contentDescription =
-                getString(R.string.extra_folder_pick_desc, number)
+            refreshFolderRowDescription(box, box.getChildAt(i), gallery)
         }
     }
 
+    /** Deskripsi satu baris saja (issue #2829): watcher teks
+     *  dulu menyegarkan SEMUA baris tiap ketikan, jadi edit
+     *  berharga O(N) dan membangun/memulihkan N baris O(N^2)
+     *  di main thread. Nomor dari posisi terkini baris ini. */
+    private fun refreshFolderRowDescription(
+        box: LinearLayout,
+        row: View,
+        gallery: Boolean
+    ) {
+        val i = box.indexOfChild(row)
+        if (i < 0) return
+        val input = row.findViewById<EditText>(R.id.extra_folder_path) ?: return
+        val number = i + 1
+        input.contentDescription = getString(
+            if (gallery) R.string.gallery_folder_row_desc
+            else R.string.extra_folder_row_desc, number
+        )
+        val path = input.text?.toString()?.trim().orEmpty()
+        row.findViewById<Button>(R.id.btn_remove_folder)?.contentDescription =
+            when {
+                path.isEmpty() && gallery ->
+                    getString(R.string.gallery_folder_remove_desc, number)
+                path.isEmpty() ->
+                    getString(R.string.extra_folder_remove_desc, number)
+                gallery ->
+                    getString(R.string.gallery_folder_remove_path_desc, number, path)
+                else ->
+                    getString(R.string.extra_folder_remove_path_desc, number, path)
+            }
+        row.findViewById<Button>(R.id.btn_pick_folder)?.contentDescription =
+            getString(R.string.extra_folder_pick_desc, number)
+    }
+
     private fun addGalleryFolderRow(box: LinearLayout, path: String) {
+        // Plafon baris (issue #2829): pemulihan daftar warisan
+        // besar berhenti di plafon, bukan membekukan Settings.
+        if (box.childCount >= StoragePrefs.MAX_FOLDER_ROWS) return
         val row = layoutInflater.inflate(R.layout.row_extra_folder, box, false)
         val input = row.findViewById<EditText>(R.id.extra_folder_path)
         input.hint = getString(R.string.gallery_folder_hint)
@@ -1272,7 +1304,7 @@ class SettingsActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                refreshFolderRowDescriptions(box, gallery = true)
+                refreshFolderRowDescription(box, row, gallery = true)
             }
         })
         box.addView(row)
@@ -2492,11 +2524,18 @@ class SettingsActivity : AppCompatActivity() {
                 uaCustomSelected = position == uaPresets.size - 1
                 val isInitial = uaInitialCallbackPending
                 uaInitialCallbackPending = false
+                // Seleksi programatik penyegaran prefs (issue
+                // #2822): tampilkan/sembunyikan kolom saja, tanpa
+                // efek samping pilihan pengguna di bawah.
+                val expectedProgrammatic = uaProgrammaticPosition
+                uaProgrammaticPosition = -1
+                val isProgrammatic = updatingUaSelection ||
+                    position == expectedProgrammatic
                 // Tanpa formEdited (issue #1654): spinner langsung
                 // tersimpan; bendera itu hanya untuk kolom port.
                 if (value == "CUSTOM") {
                     customUAInput.visibility = View.VISIBLE
-                    if (!isInitial) {
+                    if (!isInitial && !isProgrammatic) {
                         // Memilih Custom lagi sesudah preset wajib
                         // menerapkan teks yang tampil (issue
                         // #2634): tanpa bendera kotor, gerbang
@@ -2515,10 +2554,15 @@ class SettingsActivity : AppCompatActivity() {
                     // #2242: preset dipilih — ketikan kustom lama
                     // ditinggalkan pengguna, bendera kotornya gugur
                     // supaya onResume boleh menyegarkan lagi dari prefs.
-                    customUaEdited = false
+                    // Seleksi programatik penyegaran (#2822) tak
+                    // menyentuh bendera maupun prefs: nilainya
+                    // memang sudah dari prefs.
+                    if (!isProgrammatic) customUaEdited = false
                     // Penjaga nilai-sama (issue #1100): callback awal tak
                     // menulis ulang UA yang sama + me-refresh engine.
-                    if (value != StoragePrefs.getUserAgent(this@SettingsActivity)) {
+                    if (!isProgrammatic &&
+                        value != StoragePrefs.getUserAgent(this@SettingsActivity)
+                    ) {
                         StoragePrefs.setUserAgent(this@SettingsActivity, value)
                         runCatching { App.engine.refreshUserAgent() }
                     }
@@ -2569,7 +2613,9 @@ class SettingsActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                if (uaCustomSelected) {
+                // setText penyegaran prefs bukan ketikan (issue
+                // #2822): jangan tandai kotor/jadwalkan tulis-balik.
+                if (uaCustomSelected && !updatingUaSelection) {
                     // #2242: ketikan kustom kini kotor (belum di prefs)
                     // sampai debounce di atas menulisnya.
                     customUaEdited = true
@@ -2654,11 +2700,19 @@ class SettingsActivity : AppCompatActivity() {
         }
         restoredExtraFolderCount = -1
         findViewById<Button>(R.id.btn_add_folder).setOnClickListener {
-            addExtraFolderRow(box, "")
+            if (box.childCount >= StoragePrefs.MAX_FOLDER_ROWS) {
+                Toast.makeText(
+                    this, R.string.folder_limit_reached, Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                addExtraFolderRow(box, "")
+            }
         }
     }
 
     private fun addExtraFolderRow(box: LinearLayout, path: String, atIndex: Int = -1) {
+        // Plafon baris (issue #2829), sama seperti galeri.
+        if (box.childCount >= StoragePrefs.MAX_FOLDER_ROWS) return
         val row = layoutInflater.inflate(R.layout.row_extra_folder, box, false)
         val input = row.findViewById<EditText>(R.id.extra_folder_path)
         input.setText(path)
@@ -2691,7 +2745,7 @@ class SettingsActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                refreshFolderRowDescriptions(box, gallery = false)
+                refreshFolderRowDescription(box, row, gallery = false)
             }
         })
         // atIndex >= 0: sisipkan di posisi itu (pemulihan baris
@@ -3863,8 +3917,12 @@ class SettingsActivity : AppCompatActivity() {
      *  (issue #1552): prefs bisa berubah dari remote web selama
      *  Settings tertutup; tanpa penyegaran, tampilan basi — dan
      *  saveSettings membaca port dari kolom, jadi port basi akan
-     *  ditulis balik + server di-restart. Hanya berjalan saat
-     *  kolom port bersih: ketikan pengguna tak pernah ditimpa.
+     *  ditulis balik + server di-restart. Kolom port hanya
+     *  disegarkan saat bersih: ketikan pengguna tak pernah
+     *  ditimpa — tetapi bendera kotor port tak lagi membekukan
+     *  penyegaran kolom lain (issue #2832); tiap kolom punya
+     *  penjaganya sendiri (port formEdited, path
+     *  storagePathEdited, UA fokus/kotor).
      *  Spinner kecepatan dan User-Agent ikut disegarkan sejak
      *  issue #1840: pengecualian lama berdalih keduanya menyimpan
      *  seketika berdasar pref segar, tetapi TAMPILANnya tetap basi
@@ -3875,8 +3933,7 @@ class SettingsActivity : AppCompatActivity() {
      *  Custom dinamis tertangani); UA lewat refreshUserAgentFromPrefs
      *  dengan penjaga fokus agar ketikan tak ditimpa. */
     private fun refreshFormFromPrefs() {
-        if (formEdited) return
-        refreshPortInput()
+        if (!formEdited) refreshPortInput()
         if (!storagePathEdited) refreshActiveStorageUi()
         // Spinner berdaftar tetap: setSelection dari prefs memakai
         // rumus yang sama seperti wiring; callback listener yang
@@ -3929,10 +3986,22 @@ class SettingsActivity : AppCompatActivity() {
         val savedUA = StoragePrefs.getUserAgent(this)
         val idx = uaPresetValues.indexOf(savedUA)
             .let { if (it >= 0) it else uaPresetValues.size - 1 }
-        spinner.setSelection(idx)
-        input.visibility = if (idx == uaPresetValues.size - 1) View.VISIBLE else View.GONE
-        if (input.text?.toString().orEmpty() != savedUA) {
-            input.setText(savedUA)
+        // Seluruh penyegaran di bawah penanda programatik
+        // (issue #2822), dan teks kolom diperbarui SEBELUM
+        // seleksi berubah: urutan callback spinner terhadap
+        // setText tak lagi menentukan apakah flush menulis
+        // teks lama menimpa UA baru dari remote.
+        updatingUaSelection = true
+        try {
+            if (input.text?.toString().orEmpty() != savedUA) {
+                input.setText(savedUA)
+            }
+            uaProgrammaticPosition = idx
+            spinner.setSelection(idx)
+            input.visibility =
+                if (idx == uaPresetValues.size - 1) View.VISIBLE else View.GONE
+        } finally {
+            updatingUaSelection = false
         }
     }
 
@@ -4257,7 +4326,13 @@ internal fun pendingExtraFolderRank(values: List<String>, pendingIndex: Int): In
  * tak ada yang perlu ditambah, bukan baris dihapus.
  */
 internal fun emptyRowsToRestore(savedCount: Int, currentRows: Int): Int =
-    (savedCount - currentRows).coerceAtLeast(0)
+    // Berplafon baris folder (issue #2829): hitungan bundle
+    // raksasa tak membuat repeat pemulihan berputar tanpa
+    // batas walau tiap tambah ditolak plafon baris.
+    minOf(
+        (savedCount - currentRows).coerceAtLeast(0),
+        (StoragePrefs.MAX_FOLDER_ROWS - currentRows).coerceAtLeast(0)
+    )
 
 /** Bendera kotor port boleh dipadamkan sesudah Simpan (issue
  *  #2308): hanya bila port snapshot sah dan teks kolom saat ini

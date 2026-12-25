@@ -140,6 +140,7 @@
     <string name="storage_extra_folders">Extra folders</string>
     <string name="storage_add_folder">+ Add folder</string>
     <string name="storage_extra_folder_hint">Folder path, e.g. /sdcard/movie</string>
+    <string name="folder_limit_reached">Folder limit reached (64)</string>
     <string name="storage_remove_folder">&#10005;</string>
     <string name="storage_remove_folder_desc">Remove folder</string>
     <string name="extra_folder_row_desc">Extra folder %1$d</string>

@@ -698,7 +698,16 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             Intent.ACTION_VIEW -> intent.data?.toString()
             else -> null
         } ?: return
-        if (extractUrls(raw).isEmpty()) return
+        if (extractUrls(raw).isEmpty()) {
+            // URL tunggal melewati plafon 8192 disebut sebabnya
+            // (issue #2825), bukan diam tanpa dialog.
+            if (countTooLongUrls(raw) > 0) {
+                Toast.makeText(
+                    this, R.string.add_value_too_long, Toast.LENGTH_LONG
+                ).show()
+            }
+            return
+        }
         // Teruskan teks UTUH seperti jalur clipboard (issue #907):
         // submit dialog mengekstrak semua URL dari teks input, jadi
         // mengambil firstOrNull di sini membuang tautan ke-2 dan
@@ -1416,9 +1425,23 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             setGravity(Gravity.BOTTOM)
         }
         fun submitDownload() {
-            val urls = extractUrls(urlInput.text?.toString()?.trim().orEmpty())
+            val urlText = urlInput.text?.toString()?.trim().orEmpty()
+            val urls = extractUrls(urlText)
+            // URL melewati plafon 8192 dihitung + disebut
+            // (issue #2825), sejajar penolakan admission lain:
+            // dulu URL tunggal raksasa disebut invalid dan URL
+            // raksasa di batch hilang senyap.
+            val tooLongUrls = countTooLongUrls(urlText) +
+                countTooLongUrls(
+                    mirrorInput.text?.toString()?.trim().orEmpty()
+                )
             if (urls.isEmpty()) {
-                Toast.makeText(this, R.string.invalid_url, Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this,
+                    if (tooLongUrls > 0) R.string.add_value_too_long
+                    else R.string.invalid_url,
+                    Toast.LENGTH_SHORT
+                ).show()
                 return
             }
             // Penghitung per-submit (issue #2512): dialog bisa tetap
@@ -1563,6 +1586,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             // alasan sekaligus, jadi pesannya digabung, bukan hanya
             // alasan berprioritas tertinggi yang tampil.
             val rejectionMessages = buildList {
+                if (tooLongUrls > 0) add(getString(R.string.add_value_too_long))
                 if (queueFullRejected > 0) add(getString(R.string.add_queue_full))
                 if (valueTooLongRejected > 0) add(getString(R.string.add_value_too_long))
                 if (blockedHostRejected > 0) add(getString(R.string.add_blocked_host))
@@ -1570,7 +1594,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 if (checksumRejected > 0) add(getString(R.string.add_invalid_checksum))
                 if (duplicateRejected > 0) add(getString(R.string.add_duplicate))
                 if (queueLoadingRejected > 0) add(getString(R.string.add_queue_loading))
-            }
+            }.distinct()
             if (rejectionMessages.isNotEmpty()) {
                 Toast.makeText(
                     this, rejectionMessages.joinToString("\n"), Toast.LENGTH_LONG
@@ -1978,7 +2002,17 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
     }
 
     private fun showRenameDialog(item: DownloadItem) {
-        val input = EditText(this)
+        // View kustom dari overlay dialog, bukan konteks
+        // activity (issue #2828, pola sheet Add Download dan
+        // bar progres update): kursor/gagang seleksi membaca
+        // colorAccent konteks pembuatnya, jadi dari activity
+        // ia oranye fokus D-pad, bukan biru primer overlay
+        // seperti tombol dialognya.
+        val input = EditText(
+            ContextThemeWrapper(
+                this, R.style.Theme_HttpDownloadManager_AlertDialog
+            )
+        )
         // Gaya input resmi (konsistensi tampilan): latar kartu
         // bg_input_tv + padding setara AppInput; sebelumnya EditText
         // polos bergaris bawah bawaan dan teks menempel tepi dialog.
@@ -1992,6 +2026,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         input.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
         input.setHintTextColor(ContextCompat.getColor(this, R.color.text_hint))
         input.isSingleLine = true
+        // Plafon tempel manual (issue #2827): nama berkas sah
+        // jauh di bawah 512 char (plafon nama codec).
+        input.filters = arrayOf(
+            android.text.InputFilter.LengthFilter(512)
+        )
         input.isFocusable = true
         input.isFocusableInTouchMode = true
         input.setText(item.fileName)
@@ -2705,15 +2744,14 @@ internal fun shouldHandleIncomingIntent(
 internal fun capIncomingText(text: String): String =
     text.take(262_144)
 
-/** Bahan sidik intent berplafon (issue #2764): hash tak lagi
- *  menelan teks share utuh di main thread; awal + panjang +
- *  akhir cukup membedakan share yang berbeda. Murni. */
-internal fun intentSigMaterial(raw: String): String =
-    if (raw.length <= 16_384) {
-        raw
-    } else {
-        raw.take(8192) + ":" + raw.length + ":" + raw.takeLast(8192)
-    }
+/** Bahan sidik intent = teks utuh (issue #2826): bahan
+ *  awal+panjang+akhir lama bertabrakan untuk dua share
+ *  >16384 char yang awal, akhir, dan panjangnya sama tetapi
+ *  URL tengahnya berbeda, sehingga share baru dinilai
+ *  redeliver lama sesudah proses mati dan dialog tak pernah
+ *  dibuka. Ukuran EXTRA_TEXT intent dibatasi transaksi
+ *  binder, jadi hash teks utuh tetap terbatas. Murni. */
+internal fun intentSigMaterial(raw: String): String = raw
 
 /** Ekstraksi URL dari teks tempelan/share berplafon (issue
  *  #2695): pindai paling banyak 262144 char pertama dan
@@ -2743,6 +2781,29 @@ internal fun extractUrls(text: String): List<String> =
         .distinct()
         .take(200)
         .toList()
+
+/** Jumlah URL unik melewati plafon 8192 yang dibuang
+ *  [extractUrls] (issue #2825): pindai + trim + normalisasi
+ *  skema yang sama, supaya hitungan penolakan yang disebut
+ *  ke pengguna persis yang hilang dari daftar. Murni. */
+internal fun countTooLongUrls(text: String): Int =
+    URL_PATTERN.findAll(text.take(262_144))
+        .map { match ->
+            val trimmed = trimUrlCandidate(match.value)
+            val sep = trimmed.indexOf("://")
+            if (sep > 0) {
+                trimmed.substring(0, sep).lowercase() +
+                    trimmed.substring(sep)
+            } else {
+                trimmed
+            }
+        }
+        .filter {
+            it.length > 8192 &&
+                (it.startsWith("http://") || it.startsWith("https://"))
+        }
+        .distinct()
+        .count()
 
 // Tak peka huruf pada skema (issue #1014): gerbang engine
 // sendiri menerima skema tak peka huruf, jadi URL tempelan

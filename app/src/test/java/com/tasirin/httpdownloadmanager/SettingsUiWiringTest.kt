@@ -140,7 +140,51 @@ class SettingsUiWiringTest {
         assertTrue(src.contains("R.string.gallery_folder_row_desc"))
         assertTrue(src.contains("R.string.extra_folder_remove_path_desc"))
         assertTrue(src.contains("R.string.gallery_folder_remove_path_desc"))
-        assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = true)").size - 1 >= 3)
-        assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = false)").size - 1 >= 3)
+        // Tambah/hapus menyegarkan semua nomor; watcher teks
+        // hanya barisnya sendiri (issue #2829, anti kuadratik).
+        assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = true)").size - 1 >= 2)
+        assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = false)").size - 1 >= 2)
+        assertTrue(src.contains("refreshFolderRowDescription(box, row, gallery = true)"))
+        assertTrue(src.contains("refreshFolderRowDescription(box, row, gallery = false)"))
+        assertTrue(src.contains("StoragePrefs.MAX_FOLDER_ROWS"))
+        assertTrue(src.contains("R.string.folder_limit_reached"))
+    }
+
+    @Test
+    fun `penyegaran UA dari prefs tanpa efek samping pilihan pengguna`() {
+        // Issue #2822: setSelection penyegaran dulu diperlakukan
+        // listener sebagai ketukan Custom (requestFocus + flush
+        // teks lama). Penanda programatik + posisi yang
+        // diharapkan wajib ada, dan teks kolom diperbarui
+        // sebelum seleksi berubah.
+        val src = settingsSource()
+        assertTrue(src.contains("private var updatingUaSelection = false"))
+        assertTrue(src.contains("private var uaProgrammaticPosition = -1"))
+        assertTrue(src.contains("if (!isInitial && !isProgrammatic)"))
+        assertTrue(src.contains("uaCustomSelected && !updatingUaSelection"))
+        val refresh = src.substring(
+            src.indexOf("private fun refreshUserAgentFromPrefs"),
+            src.indexOf("private fun refreshSpinnerSelection")
+        )
+        assertTrue(refresh.contains("updatingUaSelection = true"))
+        assertTrue(
+            refresh.indexOf("input.setText(savedUA)") <
+                refresh.indexOf("spinner.setSelection(idx)")
+        )
+    }
+
+    @Test
+    fun `bendera kotor port tak membekukan penyegaran formulir`() {
+        // Issue #2832: early-return formEdited dulu ikut
+        // melewatkan penyegaran spinner, UA, dan path dari
+        // prefs selama kolom port kotor.
+        val src = settingsSource()
+        val refresh = src.substring(
+            src.indexOf("private fun refreshFormFromPrefs"),
+            src.indexOf("private fun refreshUserAgentFromPrefs")
+        )
+        assertTrue(!refresh.contains("if (formEdited) return"))
+        assertTrue(refresh.contains("if (!formEdited) refreshPortInput()"))
+        assertTrue(refresh.contains("refreshUserAgentFromPrefs()"))
     }
 }

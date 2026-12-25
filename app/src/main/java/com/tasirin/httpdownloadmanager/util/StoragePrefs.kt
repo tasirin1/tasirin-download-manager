@@ -22,6 +22,17 @@ object StoragePrefs {
      *  non-UI pun tak bisa menyimpan PIN pendek. */
     const val MIN_SERVER_PIN_LENGTH = 6
 
+    /** Plafon baris folder Extra/Galeri (issue #2829): tanpa
+     *  plafon, ratusan ketukan Tambah atau daftar warisan
+     *  besar membuat Settings membeku (deskripsi TalkBack
+     *  kuadratik) dan onSaveInstanceState memarcel daftar
+     *  tanpa batas. 64 jauh di atas kebutuhan wajar. */
+    const val MAX_FOLDER_ROWS = 64
+
+    /** Plafon panjang satu path folder (issue #2829),
+     *  sejajar plafon admission path codec 4096. */
+    const val MAX_FOLDER_PATH_CHARS = 4096
+
     private const val PREFS = "storage_settings"
     private val prefsLock = Any()
     @Volatile private var cachedPrefs: android.content.SharedPreferences? = null
@@ -300,6 +311,7 @@ object StoragePrefs {
     internal fun cleanFolderList(folders: List<String>): List<String> =
         folders.map { it.trim() }
             .filter { it.isNotEmpty() }
+            .filter { it.length <= MAX_FOLDER_PATH_CHARS }
             .filterNot { it.contains('\n') || it.contains('\r') }
             // Entri relatif warisan dibuang (issue #2817):
             // File("Download") relatif terhadap direktori kerja
@@ -323,6 +335,7 @@ object StoragePrefs {
                 }
             }
             .distinctBy { if (isFatVolumePath(it)) it.lowercase(Locale.ROOT) else it }
+            .take(MAX_FOLDER_ROWS)
 
     fun setExtraFolders(context: Context, folders: List<String>) {
         prefs(context).edit {

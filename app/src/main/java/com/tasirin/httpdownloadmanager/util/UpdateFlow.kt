@@ -56,6 +56,33 @@ object UpdateFlow {
         SHOW_PROGRESS, SHOW_OFFER, SHOW_FAILURE, CLEAR_AND_IGNORE, IGNORE
     }
 
+    internal enum class PendingStartAction { START_BOUND, START_UNBOUND }
+
+    /** Progres dialog cukup diperbarui 4x/detik (issue
+     *  #2831): potongan 64 KB di jaringan cepat tiba ratusan
+     *  kali per detik dan tiap satunya dulu memposting
+     *  runnable + format teks ke main thread. Selesai penuh
+     *  selalu ditampilkan. Murni agar bisa di-unit-test. */
+    internal fun shouldRefreshProgressUi(
+        nowMs: Long,
+        lastMs: Long,
+        done: Long,
+        total: Long
+    ): Boolean =
+        (total > 0L && done >= total) || nowMs - lastMs >= 250L
+
+    /** Antrean update selalu dimulai sesudah sesi lama selesai
+     *  (issue #2821): terikat hanya bila ada activity STARTED
+     *  saat itu; tanpa activity terlihat sesi tetap jalan tanpa
+     *  dialog dan ditempel [attachPending] pada onResume
+     *  berikutnya — bukan dibuang, bukan dialog di activity
+     *  STOPPED. Murni agar bisa di-unit-test. */
+    internal fun pendingStartAction(
+        hasStartedActivity: Boolean
+    ): PendingStartAction =
+        if (hasStartedActivity) PendingStartAction.START_BOUND
+        else PendingStartAction.START_UNBOUND
+
     /** Keputusan tempel-ulang sesi ke activity baru (issue
      *  #2630). Murni agar bisa di-unit-test. */
     internal fun attachAction(
@@ -91,11 +118,16 @@ object UpdateFlow {
         (cancelRequested || newVersionCode != existingVersionCode)
 
     /** Permintaan update yang diantre selagi sesi lama
-     *  winding-down / mengunduh versi lain (issue #2763). */
+     *  winding-down / mengunduh versi lain (issue #2763).
+     *  Sengaja TANPA activity/callback status (issue #2821):
+     *  activity penekan cek bisa STOPPED di back stack atau
+     *  hancur sebelum sesi lama selesai, dan mengikat antrean
+     *  ke sana membuat dialog lahir tak terlihat atau antrean
+     *  hilang diam-diam. Hanya info + konteks aplikasi yang
+     *  disimpan; pengikatan dipilih saat antrean dimulai. */
     private class PendingRequest(
         val info: UpdateInfo,
-        val activity: WeakReference<AppCompatActivity>,
-        val onStatus: (String) -> Unit
+        val appContext: Context
     )
 
     private class Session(val info: UpdateInfo) {
@@ -103,6 +135,7 @@ object UpdateFlow {
         val cancelled = AtomicBoolean(false)
         val connection = AtomicReference<HttpURLConnection?>(null)
         @Volatile var done: Long = 0L
+        @Volatile var lastProgressUiMs: Long = 0L
         @Volatile var total: Long = info.apkSize.coerceAtLeast(0L)
         var file: File? = null
         var reason: String = ""
@@ -157,7 +190,7 @@ object UpdateFlow {
                         // sesudah ini membuang antrean
                         // (requestCancel).
                         pendingRequest = PendingRequest(
-                            info, WeakReference(activity), onStatus
+                            info, activity.applicationContext
                         )
                         onStatus(
                             activity.getString(
@@ -192,14 +225,34 @@ object UpdateFlow {
             }
         }
         pendingRequest = null
+        startSession(info, activity, onStatus, activity.applicationContext)
+    }
+
+    /** Mulai sesi unduh baru; [activity] null = jalan tanpa
+     *  dialog sampai [attachPending] menempelkannya ke layar
+     *  yang terlihat (issue #2821). Dialog progres hanya
+     *  dibuat di activity STARTED, sejajar gerbang present(). */
+    private fun startSession(
+        info: UpdateInfo,
+        activity: AppCompatActivity?,
+        onStatus: ((String) -> Unit)?,
+        appContext: Context
+    ) {
         val fresh = Session(info)
         session = fresh
-        bind(fresh, activity, onStatus)
-        showProgress(fresh, activity)
-        onStatus(
-            activity.getString(R.string.update_downloading, info.versionName)
-        )
-        val appContext = activity.applicationContext
+        if (activity != null) {
+            bind(fresh, activity, onStatus)
+            if (activity.lifecycle.currentState
+                    .isAtLeast(Lifecycle.State.STARTED)
+            ) {
+                showProgress(fresh, activity)
+            }
+            onStatus?.invoke(
+                activity.getString(
+                    R.string.update_downloading, info.versionName
+                )
+            )
+        }
         scope.launch { runSession(fresh, appContext) }
     }
 
@@ -280,13 +333,23 @@ object UpdateFlow {
                 target.observedActivity?.get()
                     ?.lifecycle?.removeObserver(old)
             }
-            val observer = LifecycleEventObserver { _, event ->
+            lateinit var observer: LifecycleEventObserver
+            observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_DESTROY &&
                     target.activityRef?.get() === activity
                 ) {
                     dismissDialog(target)
                     target.onStatus = null
                     target.activityRef = null
+                    // Observer ini menangkap activity kuat dan
+                    // disimpan kuat di sesi singleton (issue
+                    // #2823): tanpa pelepasan di sini activity
+                    // hancur + hierarki view-nya tertahan seumur
+                    // proses bila tak ada bind/clear berikutnya.
+                    if (target.lifecycleObserver === observer) {
+                        target.lifecycleObserver = null
+                        target.observedActivity = null
+                    }
                 }
             }
             target.lifecycleObserver = observer
@@ -340,16 +403,33 @@ object UpdateFlow {
         val pending = pendingRequest
         if (pending != null) {
             pendingRequest = null
-            val pendingActivity = pending.activity.get()?.takeIf {
-                !it.isFinishing && !it.isDestroyed
+            // Ikat ke activity yang TERAKHIR terikat sesi lama
+            // hanya bila ia masih terlihat (issue #2821):
+            // bind() diperbarui attachPending tiap onResume,
+            // jadi activity ini adalah layar depan terkini —
+            // bukan activity asal penekan cek yang bisa sudah
+            // STOPPED/hancur. Tanpa layar terlihat antrean
+            // tetap dimulai tanpa dialog, bukan dibuang.
+            val startedActivity = liveActivity(target)?.takeIf {
+                it.lifecycle.currentState
+                    .isAtLeast(Lifecycle.State.STARTED)
             }
-            if (pendingActivity != null) {
-                clearSession(target)
-                downloadAndOfferInstall(
-                    pendingActivity, pending.info, pending.onStatus
+            val status = if (startedActivity != null) {
+                statusOf(target)
+            } else {
+                null
+            }
+            clearSession(target)
+            when (pendingStartAction(startedActivity != null)) {
+                PendingStartAction.START_BOUND -> startSession(
+                    pending.info, startedActivity, status,
+                    pending.appContext
                 )
-                return
+                PendingStartAction.START_UNBOUND -> startSession(
+                    pending.info, null, null, pending.appContext
+                )
             }
+            return
         }
         when (effective) {
             is UpdateDownload.Result.Ok -> {
@@ -589,6 +669,14 @@ object UpdateFlow {
     }
 
     private fun refreshProgress(target: Session) {
+        val nowMs = System.nanoTime() / 1_000_000L
+        if (!shouldRefreshProgressUi(
+                nowMs, target.lastProgressUiMs, target.done, target.total
+            )
+        ) {
+            return
+        }
+        target.lastProgressUiMs = nowMs
         val activity = target.dialogActivity?.get() ?: return
         activity.runOnUiThread {
             if (activity.isFinishing || activity.isDestroyed) {

@@ -48,6 +48,7 @@
     <!-- URL textarea (hero input) — mirip remote: full width, multi-line, rounded -->
     <EditText
         android:id="@+id/input_url"
+        android:maxLength="262144"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginStart="20dp"
@@ -294,6 +295,7 @@
 
         <EditText
             android:id="@+id/input_name"
+            android:maxLength="512"
             style="@style/AppInput"
             android:layout_width="match_parent"
             android:layout_height="44dp"
@@ -307,6 +309,7 @@
 
         <EditText
             android:id="@+id/input_checksum"
+            android:maxLength="512"
             style="@style/AppInput"
             android:layout_width="match_parent"
             android:layout_height="44dp"
@@ -330,6 +333,7 @@
 
         <EditText
             android:id="@+id/input_headers"
+            android:maxLength="8192"
             style="@style/AppInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -345,6 +349,7 @@
 
         <EditText
             android:id="@+id/input_mirrors"
+            android:maxLength="32768"
             style="@style/AppInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

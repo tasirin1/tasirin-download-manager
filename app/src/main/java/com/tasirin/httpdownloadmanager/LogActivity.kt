@@ -194,8 +194,11 @@ class LogActivity : AppCompatActivity() {
                         // Baca dari folder data eksternal (sinkron dengan CrashLog).
                         val dir = getExternalFilesDir(null) ?: filesDir
                         val f = File(dir, App.CRASH_LOG_FILE)
-                        // audit-ignore-next: unbounded_read_text (crash log dibatasi 100KB oleh CrashLog)
-                        if (f.exists()) f.readText().trim() else ""
+                        // Ekor berplafon (issue #2830): berkas
+                        // eksternal bisa diganti raksasa, plafon
+                        // penulis tak menjamin ukuran berkas.
+                        com.tasirin.httpdownloadmanager.util.CrashLog
+                            .readCrashLogTail(f).trim()
                     }.getOrDefault("")
                     if (crashText.isNotEmpty()) {
                         appendLine()

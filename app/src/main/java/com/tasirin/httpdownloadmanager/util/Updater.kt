@@ -336,28 +336,32 @@ object Updater {
         conn.readTimeout = timeoutMs
         conn.setRequestProperty("Accept", "application/vnd.github+json")
         conn.setRequestProperty("User-Agent", UA)
-        // Fase header di bawah watchdog deadline total (issue
-        // #2758): drip byte header di bawah readTimeout tak
-        // lagi menahan penjaga cek melewati deadline 60 detik;
-        // disconnect dari thread lain menembus responseCode
-        // yang terblokir, pola Cancel unduhan update.
+        // Header DAN badan di bawah watchdog deadline total
+        // (issue #2758, diperluas #2824): drip byte di bawah
+        // readTimeout tak lagi menahan penjaga cek melewati
+        // deadline 60 detik — dulu watchdog berhenti sesudah
+        // header, jadi satu read badan boleh memblokir sampai
+        // readTimeout 15 detik melewati deadline. Disconnect
+        // dari thread lain menembus responseCode/read yang
+        // terblokir, pola Cancel unduhan update; CAS watchdog
+        // memastikan penghenti yang menang tak ikut memutus.
         val stopWatchdog = UpdateDownload.disconnectAfter(
             conn, (deadlineMs - nowMs()).coerceAtLeast(1L)
         )
-        val responseCode = try {
-            conn.responseCode
-        } finally {
-            stopWatchdog()
-        }
-        if (isCheckDeadlineExceeded(nowMs(), deadlineMs)) {
-            conn.disconnect()
-            return null
-        }
-        if (responseCode != 200) {
-            conn.disconnect()
-            return null
-        }
         try {
+            val responseCode = conn.responseCode
+            if (isCheckDeadlineExceeded(nowMs(), deadlineMs)) {
+                conn.disconnect()
+                return null
+            }
+            if (responseCode != 200) {
+                conn.disconnect()
+                return null
+            }
+            // Sisa deadline sesudah header menjadi readTimeout
+            // badan (issue #2824), bukan 15 detik penuh dari
+            // sebelum header.
+            conn.readTimeout = checkTimeoutMs(deadlineMs - nowMs())
             conn.inputStream.bufferedReader().use { r ->
                 val sb = StringBuilder()
                 val buf = CharArray(8192)
@@ -381,6 +385,7 @@ object Updater {
                 sb.toString()
             }
         } finally {
+            stopWatchdog()
             conn.disconnect()
         }
     }.getOrNull()

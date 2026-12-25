@@ -92,19 +92,44 @@ class UrlCandidateTrimTest {
     }
 
     @Test
+    fun `url melewati plafon dihitung untuk dilaporkan`() {
+        // Ekspektasi port Python 1:1 port-ui6.py (issue #2825).
+        val long1 = "https://x.example/" + "a".repeat(9000)
+        assertEquals(1, countTooLongUrls(long1))
+        assertEquals(1, countTooLongUrls("https://a.example " + long1))
+        assertEquals(1, countTooLongUrls(long1 + " " + long1))
+        assertEquals(
+            2,
+            countTooLongUrls(
+                long1 + " https://y.example/" + "b".repeat(9000)
+            )
+        )
+        assertEquals(
+            0, countTooLongUrls("https://x.example/" + "a".repeat(8000))
+        )
+        assertEquals(0, countTooLongUrls("tanpa url"))
+        assertEquals(1, countTooLongUrls(long1 + "."))
+    }
+
+    @Test
     fun `teks masuk dan bahan sidik intent berplafon`() {
         // Ekspektasi port Python 1:1 port-2764.py.
         assertEquals(262_144, capIncomingText("x".repeat(300_000)).length)
         assertEquals("abc", capIncomingText("abc"))
         assertEquals("abc", intentSigMaterial("abc"))
+        // Issue #2826: bahan sidik adalah teks utuh; dua share
+        // sama panjang yang hanya beda di tengah tak bertabrakan.
         val material = intentSigMaterial(
             "a".repeat(10_000) + "b".repeat(10_000)
         )
-        assertEquals(8192 + 1 + 5 + 1 + 8192, material.length)
+        assertEquals(20_000, material.length)
+        val shareA = "x".repeat(9000) + "https://a.example/" +
+            "y".repeat(9000)
+        val shareB = "x".repeat(9000) + "https://b.example/" +
+            "y".repeat(9000)
+        assertEquals(shareA.length, shareB.length)
         assertEquals(
-            true,
-            intentSigMaterial("a".repeat(20_000)) !=
-                intentSigMaterial("a".repeat(19_999) + "b")
+            true, intentSigMaterial(shareA) != intentSigMaterial(shareB)
         )
     }
 

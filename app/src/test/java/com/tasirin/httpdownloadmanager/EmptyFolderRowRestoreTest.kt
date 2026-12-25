@@ -65,6 +65,10 @@ class EmptyFolderRowRestoreTest {
         assertEquals(0, emptyRowsToRestore(2, 2))
         assertEquals(0, emptyRowsToRestore(1, 3))
         assertEquals(0, emptyRowsToRestore(0, 0))
+        // Plafon baris folder (issue #2829, port-ui6.py).
+        assertEquals(64, emptyRowsToRestore(1_000_000_000, 0))
+        assertEquals(4, emptyRowsToRestore(1_000_000_000, 60))
+        assertEquals(0, emptyRowsToRestore(10, 64))
     }
 
     @Test

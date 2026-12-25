@@ -1,5 +1,7 @@
 package com.tasirin.httpdownloadmanager.util
 
+import com.tasirin.httpdownloadmanager.SourceLocator
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -229,6 +231,36 @@ class UpdateDownloadTest {
             )
         )
         assertEquals(90_000L, UpdateDownload.headerWatchdogDelayMs(-5, 0))
+    }
+
+    @Test
+    fun `watchdog cas satu pemenang dan badan cek ikut deadline`() {
+        // Issue #2824: cek-lalu-disconnect lama tak atomik
+        // terhadap penghenti, dan watchdog cek update berhenti
+        // sesudah header sehingga read badan bisa melewati
+        // deadline. CAS + watchdog sampai badan selesai.
+        val dl = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateDownload.kt"
+        )?.readText()
+        assertTrue("UpdateDownload.kt tidak ditemukan", dl != null)
+        assertTrue(dl!!.contains("done.compareAndSet(false, true)"))
+        assertTrue(!dl.contains("if (!done.get())"))
+        val up = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/Updater.kt"
+        )?.readText()
+        assertTrue("Updater.kt tidak ditemukan", up != null)
+        val get = up!!.substring(up.indexOf("private fun get("))
+        assertTrue(
+            get.indexOf("conn.responseCode") <
+                get.indexOf("stopWatchdog()")
+        )
+        assertTrue(
+            get.contains(
+                "conn.readTimeout = checkTimeoutMs(deadlineMs - nowMs())"
+            )
+        )
     }
 
     @Test
