@@ -3634,8 +3634,13 @@ object SocialMediaExtractor {
 
     /** ID berkas Drive hanya memakai huruf, angka, '-' dan '_' (umumnya
      *  28-44 karakter); ambang 12 membuang fragmen path yang bukan ID. */
-    private val GD_FILE_ID_RE = Regex("""\A/(?:drive/u/\d+/)?file/d/([A-Za-z0-9_-]{12,})""")
-    private val GD_ID_VALUE_RE = Regex("""\A([A-Za-z0-9_-]{12,})\z""")
+    // Plafon panjang ID (issue #2556): ID raksasa hasil tempelan/
+    // parse halaman mengalir ke URL unduh; lookahead negatif
+    // memastikan ID kepanjangan ditolak utuh, bukan terpotong
+    // menjadi ID lain. ID Drive nyata 28-44 char.
+    private val GD_FILE_ID_RE =
+        Regex("""\A/(?:drive/u/\d+/)?file/d/([A-Za-z0-9_-]{12,128})(?![A-Za-z0-9_-])""")
+    private val GD_ID_VALUE_RE = Regex("""\A([A-Za-z0-9_-]{12,128})\z""")
 
     /** Ambil ID berkas dari URL berbagi Drive (bentuk file/d/, open?id=,
      *  uc?id=). Link folder dan halaman Drive lain mengembalikan null.
@@ -4059,12 +4064,17 @@ object SocialMediaExtractor {
     private val FB_BROWSER_SD_RE = Regex("\"browser_native_sd_url\"\\s*:\\s*\"([^\"]+)\"")
     private val FB_PLAYABLE_RE = Regex("\"playable_url\"\\s*:\\s*\"([^\"]+)\"")
     private val FB_BROWSER_URL_RE = Regex("\"browser_native_url\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_VIDEO_ID_JSON_RE = Regex("\"(?:video_id|videoID|videoId)\"\\s*:\\s*\"([0-9]+)\"")
-    private val FB_VIDEO_ID_ATTR_RE = Regex("data-video-id=\"([0-9]+)\"")
+    // Plafon panjang ID Facebook (issue #2556): ID numerik nyata
+    // belasan digit; tanpa plafon, v= ribuan digit menjadi nama
+    // berkas mustahil. Lookahead negatif menolak ID kepanjangan
+    // utuh, bukan memotongnya menjadi ID lain.
+    private val FB_VIDEO_ID_JSON_RE =
+        Regex("\"(?:video_id|videoID|videoId)\"\\s*:\\s*\"([0-9]{1,32})\"")
+    private val FB_VIDEO_ID_ATTR_RE = Regex("data-video-id=\"([0-9]{1,32})\"")
     private val FB_OG_VIDEO_RE = Regex("<meta[^>]+property=\"og:video[^\"]*\"[^>]+content=\"([^\"]+)\"")
-    private val FB_URL_V_RE = Regex("[?&]v=([0-9]+)")
-    private val FB_URL_PATH_ID_RE = Regex("/(?:videos|reel)/([0-9]+)")
-    private val FB_SHARE_ID_RE = Regex("/v/([A-Za-z0-9_-]+)")
+    private val FB_URL_V_RE = Regex("[?&]v=([0-9]{1,32})(?![0-9])")
+    private val FB_URL_PATH_ID_RE = Regex("/(?:videos|reel)/([0-9]{1,32})(?![0-9])")
+    private val FB_SHARE_ID_RE = Regex("/v/([A-Za-z0-9_-]{1,64})(?![A-Za-z0-9_-])")
 
     private fun extractFacebook(url: String, user: Map<String, String>): Result? {
         val options = extractAllFacebook(url, user)
@@ -4215,7 +4225,9 @@ object SocialMediaExtractor {
         val (_, path, query) = urlHostPathQuery(url)
         FB_URL_PATH_ID_RE.find(path)?.groupValues?.get(1)?.let { return it }
         queryParamValue(query, "v")
-            ?.takeIf { it.isNotEmpty() && it.all { c -> c.isDigit() } }
+            ?.takeIf {
+                it.isNotEmpty() && it.length <= 32 && it.all { c -> c.isDigit() }
+            }
             ?.let { return it }
         FB_VIDEO_ID_JSON_RE.find(html)?.groupValues?.get(1)?.let { return it }
         FB_VIDEO_ID_ATTR_RE.find(html)?.groupValues?.get(1)?.let { return it }

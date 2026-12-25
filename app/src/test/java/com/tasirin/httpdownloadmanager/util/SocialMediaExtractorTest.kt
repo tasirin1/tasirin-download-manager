@@ -1447,6 +1447,26 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `id facebook dan drive raksasa ditolak utuh (issue 2556)`() {
+        val hugeDigits = "9".repeat(3000)
+        assertEquals(null, SocialMediaExtractor.parseFacebookVideoId(
+            "https://www.facebook.com/watch?v=$hugeDigits", ""))
+        assertEquals(null, SocialMediaExtractor.parseFacebookVideoId(
+            "https://www.facebook.com/page/videos/$hugeDigits", ""))
+        assertEquals(null, SocialMediaExtractor.parseFacebookVideoId(
+            "https://www.facebook.com/share/v/abc/",
+            "{\"video_id\":\"$hugeDigits\"}"))
+        val hugeDrive = "A".repeat(3000)
+        assertEquals(null, SocialMediaExtractor.parseDriveFileId(
+            "https://drive.google.com/file/d/$hugeDrive/view"))
+        assertEquals(null, SocialMediaExtractor.parseDriveFileId(
+            "https://drive.google.com/open?id=$hugeDrive"))
+        // ID sah di bawah plafon tetap dikenali.
+        assertEquals("1020806507787076", SocialMediaExtractor.parseFacebookVideoId(
+            "https://www.facebook.com/watch?v=1020806507787076", ""))
+    }
+
+    @Test
     fun `parseFacebookPage - browser native HD dan SD ter-unescaping`() {
         val html = """{"require":[["VideoPlayer","video_id":"1020806507787076"]],"video":{"browser_native_hd_url":"https:\/\/video-jkt-1.xx.fbcdn.net\/o1\/v\/t2\/hd.mp4?_nc_cat=108\u0026oe=66F0","browser_native_sd_url":"https:\/\/video-jkt-1.xx.fbcdn.net\/o1\/v\/t2\/sd.mp4?_nc_cat=108\u0026oe=66F0"},"pad":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"""
         val options = SocialMediaExtractor.parseFacebookPage(html, "1020806507787076", "c_user=1")
