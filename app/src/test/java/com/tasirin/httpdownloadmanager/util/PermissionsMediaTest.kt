@@ -85,32 +85,36 @@ class PermissionsMediaTest {
         assertEquals(null, StoragePrefs.pendingAgeMs(0L, 1000L))
         assertEquals(500L, StoragePrefs.pendingAgeMs(500L, 1000L))
         assertEquals(Long.MAX_VALUE, StoragePrefs.pendingAgeMs(2000L, 1000L))
-        assertTrue(Permissions.hasFullAccessForSdk(30, needsAccess = false, fsFullAccessPref = false))
-        assertTrue(Permissions.hasFullAccessForSdk(33, needsAccess = false, fsFullAccessPref = false))
-        assertTrue(Permissions.hasFullAccessForSdk(36, needsAccess = false, fsFullAccessPref = true))
+        assertTrue(Permissions.hasFullAccessForSdk(30, needsAccess = false, fsFullAccessPref = false, writeStorageGranted = true))
+        assertTrue(Permissions.hasFullAccessForSdk(33, needsAccess = false, fsFullAccessPref = false, writeStorageGranted = true))
+        assertTrue(Permissions.hasFullAccessForSdk(36, needsAccess = false, fsFullAccessPref = true, writeStorageGranted = true))
         // Izin sistem belum ada -> tidak penuh walau pref menyala (pref basi).
-        assertFalse(Permissions.hasFullAccessForSdk(30, needsAccess = true, fsFullAccessPref = true))
-        assertFalse(Permissions.hasFullAccessForSdk(30, needsAccess = true, fsFullAccessPref = false))
+        assertFalse(Permissions.hasFullAccessForSdk(30, needsAccess = true, fsFullAccessPref = true, writeStorageGranted = true))
+        assertFalse(Permissions.hasFullAccessForSdk(30, needsAccess = true, fsFullAccessPref = false, writeStorageGranted = true))
     }
 
     @Test
     fun `akses penuh di bawah 30 ditentukan pref`() {
         // API 23 (STB): pref menyala -> penuh; pref mati -> tidak penuh.
-        assertTrue(Permissions.hasFullAccessForSdk(23, needsAccess = false, fsFullAccessPref = true))
-        assertFalse(Permissions.hasFullAccessForSdk(23, needsAccess = false, fsFullAccessPref = false))
+        assertTrue(Permissions.hasFullAccessForSdk(23, needsAccess = false, fsFullAccessPref = true, writeStorageGranted = true))
+        assertFalse(Permissions.hasFullAccessForSdk(23, needsAccess = false, fsFullAccessPref = false, writeStorageGranted = true))
         // Jebakan: !needsAccess saja selalu true di API <30 — bukan definisi.
-        assertFalse(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = false))
-        assertTrue(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = true))
+        assertFalse(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = false, writeStorageGranted = true))
+        assertTrue(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = true, writeStorageGranted = true))
+        // Izin WRITE dicabut di sistem: pref menyala tak lagi
+        // mengklaim akses penuh (issue #2915).
+        assertFalse(Permissions.hasFullAccessForSdk(23, needsAccess = false, fsFullAccessPref = true, writeStorageGranted = false))
+        assertFalse(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = true, writeStorageGranted = false))
     }
 
     @Test
     fun `tampilan saklar mengikuti izin live bukan pref basi dua arah`() {
         // Issue #1929: pref basi ke dua arah tak boleh mengubah tampilan.
         // API 30+, izin dicabut di sistem tapi pref masih ON -> tampil OFF.
-        assertFalse(Permissions.hasFullAccessForSdk(30, needsAccess = true, fsFullAccessPref = true))
+        assertFalse(Permissions.hasFullAccessForSdk(30, needsAccess = true, fsFullAccessPref = true, writeStorageGranted = true))
         // API 30+, izin masih ada tapi pref OFF -> tampil ON (akses
         // efektif tetap penuh; saklar OFF tak mencabut izin sistem).
-        assertTrue(Permissions.hasFullAccessForSdk(30, needsAccess = false, fsFullAccessPref = false))
+        assertTrue(Permissions.hasFullAccessForSdk(30, needsAccess = false, fsFullAccessPref = false, writeStorageGranted = true))
     }
 
     @Test

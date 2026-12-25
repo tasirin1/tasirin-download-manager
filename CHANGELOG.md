@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(util): akses penuh API lama menilai izin storage yang berlaku** -- pencabutan izin di Settings sistem tak lagi menyisakan klaim akses penuh dan root yang gagal diakses (issue #2915).
 - **fix(util): penjadwalan job boot terisolasi dari exception** -- kegagalan layanan sistem saat boot kini hanya menggagalkan autostart dengan jejak log, bukan meng-crash proses (issue #2914).
 - **fix(util): User-Agent kustom dibersihkan dari CRLF dan kontrol** -- tempelan multi-baris tak lagi menggagalkan unduhan atau menyuntikkan header, termasuk nilai warisan yang dibaca ulang (issue #2913).
 - **fix(util): cek storage ber-throttle sebelum StatFs** -- antrean besar tak lagi membayar StatFs semua folder tiap item selesai, dan kegagalan sub-cleanup tak mengonsumsi jendela throttle maupun berpropagasi ke engine (issue #2912).

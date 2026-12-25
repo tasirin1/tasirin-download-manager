@@ -76,9 +76,15 @@ object Permissions {
     internal fun hasFullAccessForSdk(
         sdk: Int,
         needsAccess: Boolean,
-        fsFullAccessPref: Boolean
+        fsFullAccessPref: Boolean,
+        writeStorageGranted: Boolean
     ): Boolean =
-        if (sdk >= 30) !needsAccess else fsFullAccessPref
+        // API <30 juga wajib izin WRITE yang benar-benar
+        // berlaku (issue #2915): pref menyala sesudah izin
+        // dicabut dari Settings sistem dulu tetap mengklaim
+        // akses penuh dan menyajikan root yang gagal diakses.
+        if (sdk >= 30) !needsAccess
+        else fsFullAccessPref && writeStorageGranted
 
     /** Apakah mematikan saklar full-access di [sdk] ini cukup dengan
      *  menulis pref (issue #1929): hanya API <30, karena di sana pref
@@ -102,7 +108,10 @@ object Permissions {
         hasFullAccessForSdk(
             Build.VERSION.SDK_INT,
             needsAllFilesAccess(context),
-            StoragePrefs.isFsFullAccessEnabled(context)
+            StoragePrefs.isFsFullAccessEnabled(context),
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
         )
 
     /** Sinkronkan "Full access to main storage" dengan izin sistem: bila user baru
