@@ -44,6 +44,47 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_namaTerenkodeHurufDisamarkan() {
+        // Issue #2566: server men-decode nama parameter, jadi
+        // p%69n/tok%65n/z%74 adalah pin/token/zt yang sah dan
+        // nilainya tak boleh tercatat mentah di log/ekspor.
+        assertEquals(
+            "?p%69n=<redacted>&nonce=<redacted>",
+            ServerSecurity.redactQueryForLog("?p%69n=SECRET123&nonce=abc")
+        )
+        assertEquals(
+            "?tok%65n=<redacted>",
+            ServerSecurity.redactQueryForLog("?tok%65n=SECRET123")
+        )
+        assertEquals(
+            "?z%74=<redacted>",
+            ServerSecurity.redactQueryForLog("?z%74=SECRET123")
+        )
+        assertEquals(
+            "?%74oken=<redacted>",
+            ServerSecurity.redactQueryForLog("?%74oken=SECRET123")
+        )
+        assertEquals(
+            "?auth%5Ftok%65n=<redacted>",
+            ServerSecurity.redactQueryForLog("?auth%5Ftok%65n=SECRET123")
+        )
+        // Penjaga hitung dan nama jinak terenkode tetap tampil.
+        assertEquals(
+            "?p%69n_count=3",
+            ServerSecurity.redactQueryForLog("?p%69n_count=3")
+        )
+        assertEquals(
+            "?n%61me=hello",
+            ServerSecurity.redactQueryForLog("?n%61me=hello")
+        )
+        // Segmen path URL eksternal ikut dipindai nama terenkode.
+        assertEquals(
+            "https://cdn.example.com/tok%65n=<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/tok%65n=SECRET123/f.mp4")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).

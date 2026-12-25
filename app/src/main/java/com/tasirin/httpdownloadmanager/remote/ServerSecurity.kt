@@ -407,6 +407,78 @@ object ServerSecurity {
             "(^|[?&;]|%3[Ff]|%26|%3[Bb])((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key|Apikey|APIKey|Totp|Accesscode|Recoverycode|Backupcode|Smscode|Emailcode|Verification)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp|Accesskey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth|credentials|secrets|passwords|pins|keys|nonces|sessions|totp|pincode|authcode|accesscode|verifycode|verificationcode|verificationtoken|verification|verifytoken|recoverycode|backupcodes|backupcode|smscode|emailcode)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp|passcode|otpcode|passphrase|accesskey)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2|masterkey|servicekey|clientkey|serverkey|rootkey|sessionkey|consumerkey|encryptionkey|encryptkey|newpass|oldpass|confirmpass|changepass|loginpass|loginpassword|serverpass|serverpassword|rootpass|rootpassword|clientpassword|webhookpassword|webhooktoken|logintoken|clienttoken|apptoken|appkey|oauthtoken|oauthsecret|securetoken|securekey|privatetoken|slacktoken|botapikey|sessionsecret|refreshsecret|accesssecret|hmacsecret|hmackey|signkey|masterpwd|dbpwd|dbsecret|mysecretkey|clientsecretkey|password1|password2|confirmpassword|userpassword3|apikey2|admintoken2|accesstoken2|otpcode2|passcode2|userpwd2|loginpwd2|dbpass2|dbpassword2|userpasswd2|passphrase2|adminpassphrase|tokenid|keyid|secretid|secrettoken|bearertoken|jwttoken|jwtsecret|privateapikey|accesstokenid|refreshtokenid|jsessionid|phpsessid|aspsessionid|csrftoken|xsrftoken|mykey|thekey|devicekey|accountkey|paymentkey|stripekey|githubtoken|gitlabtoken|bearer)[0-9]*(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
         )
 
+    /** Nama parameter terenkode-huruf (issue #2566): pola nama di
+     *  atas hanya mengenal huruf literal (+ pemisah terenkode),
+     *  padahal server men-decode nama parameter (`p%69n` dibaca
+     *  `pin`, `tok%65n` dibaca `token` yang sah), jadi PIN/token
+     *  mentah tercatat di log + ekspor TXT. Pra-pindai ini menangkap
+     *  nama yang memuat `%XX`, men-decode-nya, lalu memvonis nama
+     *  hasil decode dengan pola yang sama persis (termasuk penjaga
+     *  hitung: `p%69n_count` tetap tampil) — bukan daftar kata kunci
+     *  kedua yang bisa menyimpang. Nilai berhenti di `&` mentah,
+     *  sama seperti LOG_SECRET_RE. Nama tanpa `%` tak disentuh di
+     *  sini; pola utama yang menanganinya. */
+    private val LOG_ENCODED_NAME_RE =
+        Regex("(^|[?&;]|%3F|%26|%3B)((?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+)(=|%3D)([^&]*)", RegexOption.IGNORE_CASE)
+
+    /** Vonis satu nama parameter utuh memakai kedua pola nama:
+     *  probe sintetis `?nama=x` disamarkan = nama itu rahasia. */
+    private fun isSecretNameForLog(name: String): Boolean {
+        val probe = "?$name=x"
+        val redacted = LOG_SECRET_CAMEL_RE.replace(
+            LOG_SECRET_RE.replace(probe) { m ->
+                m.groupValues[1] + m.groupValues[2] + "<redacted>"
+            }
+        ) { m -> m.groupValues[1] + m.groupValues[2] + "<redacted>" }
+        return redacted.contains("<redacted>")
+    }
+
+    /** Decode `%XX` ASCII pada nama parameter; urutan tak sah atau
+     *  byte non-ASCII dibiarkan apa adanya (nama kredensial server
+     *  ini ASCII, dan yang tak ter-decode tak akan cocok pola). */
+    private fun percentDecodeNameForLog(raw: String): String {
+        val out = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            if (raw[i] == '%' && i + 2 < raw.length) {
+                val byte = raw.substring(i + 1, i + 3).toIntOrNull(16)
+                if (byte != null && byte < 128) {
+                    out.append(byte.toChar())
+                    i += 3
+                    continue
+                }
+            }
+            out.append(raw[i])
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun redactEncodedSecretNames(text: String): String =
+        LOG_ENCODED_NAME_RE.replace(text) { m ->
+            val rawName = m.groupValues[2]
+            if (!rawName.contains('%') ||
+                !isSecretNameForLog(percentDecodeNameForLog(rawName))
+            ) {
+                m.value
+            } else {
+                m.groupValues[1] + rawName + m.groupValues[3] + "<redacted>"
+            }
+        }
+
+    /** Pindai nama rahasia `nama=nilai` pada satu potongan teks
+     *  (query tanpa `?` awal, atau satu segmen path): nama
+     *  terenkode-huruf dulu (#2566), lalu pola utama, lalu pola
+     *  camelCase case-sensitive (#1974). */
+    private fun redactSecretNames(text: String): String {
+        val named = LOG_SECRET_RE.replace(redactEncodedSecretNames(text)) { m ->
+            m.groupValues[1] + m.groupValues[2] + "<redacted>"
+        }
+        return LOG_SECRET_CAMEL_RE.replace(named) { m ->
+            m.groupValues[1] + m.groupValues[2] + "<redacted>"
+        }
+    }
+
     // Segmen URL sesudah pemisah skema di dalam nilai query, untuk
     // penyamaran userinfo oleh maskUserinfo (issue #913, diperluas
     // #918): tangkap pemisah (:// atau %3A%2F%2F) + larian sesudahnya
@@ -609,14 +681,9 @@ object ServerSecurity {
 
     fun redactQueryForLog(query: String?): String {
         if (query.isNullOrEmpty()) return ""
-        val named = LOG_SECRET_RE.replace(query.trimStart('?')) { m ->
-            m.groupValues[1] + m.groupValues[2] + "<redacted>"
-        }
-        // Bentuk camelCase (issue #1974): pola terpisah yang
-        // case-sensitive — lihat LOG_SECRET_CAMEL_RE.
-        val camelRedacted = LOG_SECRET_CAMEL_RE.replace(named) { m ->
-            m.groupValues[1] + m.groupValues[2] + "<redacted>"
-        }
+        // Nama terenkode-huruf (#2566) + pola utama + camelCase
+        // (#1974) dalam satu pindai — lihat redactSecretNames.
+        val camelRedacted = redactSecretNames(query.trimStart('?'))
         // Nilai token modern (issue #2086): samarkan nilai berbentuk
         // token walau nama parameternya generik (`?q=AIza…`) —
         // diterapkan sesudah maskUserinfo supaya userinfo yang sudah
@@ -782,13 +849,7 @@ object ServerSecurity {
         // (jangkar `^`): segmen path berbentuk kredensial adalah
         // kredensial — fail-closed yang diterima.
         val maskedPath = maskedBase.split('/').joinToString("/") { segment ->
-            LOG_SECRET_CAMEL_RE.replace(
-                LOG_SECRET_RE.replace(segment) { m ->
-                    m.groupValues[1] + m.groupValues[2] + "<redacted>"
-                }
-            ) { m ->
-                m.groupValues[1] + m.groupValues[2] + "<redacted>"
-            }
+            redactSecretNames(segment)
         }
         return redactTokenValues(maskedPath) + if (query.isEmpty()) "" else redactQueryForLog(query)
     }
