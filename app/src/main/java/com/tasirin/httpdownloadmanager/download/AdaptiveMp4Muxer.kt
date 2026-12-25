@@ -4,6 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -12,13 +13,14 @@ import java.util.concurrent.CancellationException
 /** Remux video MP4 (video-only) + audio MP4/M4A (AAC, keduanya dari
  *  adaptiveFormats) menjadi satu file MP4 memakai MediaExtractor +
  *  MediaMuxer bawaan Android (tanpa ffmpeg, APK tetap kecil). Kedua
- *  track memakai PTS asli file masing-masing (dinormalisasi drift agar
- *  selalu naik). */
+ *  track memakai PTS asli file masing-masing (dinormalisasi ke basis bersama;
+ *  B-frame diteruskan apa adanya di API 25+). */
 object AdaptiveMp4Muxer {
 
     /** Remux video MP4 (video-only) + audio MP4/M4A (AAC, keduanya dari
      *  adaptiveFormats YouTube) menjadi satu MP4. Kedua track memakai PTS
-     *  asli file masing-masing (dinormalisasi drift agar selalu naik).
+     *  asli file masing-masing (dinormalisasi ke basis bersama;
+     *  B-frame diteruskan apa adanya di API 25+).
      *
      *  [onProgress] dipanggil berkala dari loop penyalinan track dengan
      *  (byte sampel tersalin, total gabungan kedua berkas sumber) agar
@@ -150,7 +152,7 @@ object AdaptiveMp4Muxer {
         return null
     }
 
-    /** Normalisasi PTS track (MP4/M4A) dengan drift minimal agar selalu naik,
+    /** Normalisasi PTS track (MP4/M4A) ke basis bersama (issue #2668),
      *  lalu tulis semua sampel ke muxer. Mengembalikan (jumlah sampel,
      *  byte sampel tertulis). [baseBytes] = byte track sebelumnya yang
      *  sudah tersalin, agar [onProgress] selalu menerima angka kumulatif
@@ -183,7 +185,12 @@ object AdaptiveMp4Muxer {
         var written = 0
         var trackBytes = 0L
         var lastPts = -1L
-        var drift = 0L
+        // MediaMuxer mendukung muxing B-frame MP4 sejak API 25
+        // (Android Nougat MR1): PTS presentasi urutan-decode yang
+        // tak monoton diteruskan apa adanya agar muxer menulis
+        // offset komposisi yang benar. Di API 23-24 B-frame tak
+        // didukung, jadi PTS dijepit naik NON-kumulatif.
+        val bFramesSupported = Build.VERSION.SDK_INT >= 25
         // PTS mentah pertama + terbesar track ini sendiri (issue
         // #2498): cek kelengkapan durasi harus sebanding dengan
         // KEY_DURATION track, bukan PTS ternormalisasi basis bersama
@@ -231,13 +238,15 @@ object AdaptiveMp4Muxer {
             if (maxRawPts == null || pts > maxRawPts!!) maxRawPts = pts
             // Basis bersama kedua track (issue #2457), bukan PTS
             // pertama track ini: offset awal antar-track dipertahankan.
-            var normalized = normalizeMuxPts(pts, ptsBase, drift)
-            // Kontrak "selalu naik" (issue #944): kesamaan juga dinaikkan
-            // — sebelumnya dua sampel ber-PTS identik lolos apa adanya.
-            if (lastPts >= 0 && normalized <= lastPts) {
-                drift += lastPts - normalized + 1
-                normalized = lastPts + 1
-            }
+            // TANPA drift kumulatif (issue #2668): penegak lama
+            // menambah drift permanen sebesar kemunduran PTS tiap
+            // grup B-frame, sehingga video bergeser makin jauh dari
+            // audio sepanjang durasi. Kini API 25+ meneruskan PTS
+            // asli ke muxer pendukung B-frame; API 23-24 menjepit
+            // sampel yang mundur ke lastPts+1 saja — sampel jangkar
+            // berikutnya kembali ke PTS aslinya, kesalahan terbatas
+            // sedalam reorder, tak tumbuh.
+            val normalized = muxPtsToWrite(pts, ptsBase, lastPts, bFramesSupported)
             lastPts = normalized
             val flags = if (ext.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
                 MediaCodec.BUFFER_FLAG_KEY_FRAME
@@ -366,7 +375,35 @@ internal fun muxPtsBase(videoFirstPts: Long, audioFirstPts: Long): Long =
     minOf(videoFirstPts, audioFirstPts)
 
 /** PTS ternormalisasi satu sampel remux (issue #2457): relatif ke
- *  basis bersama [ptsBase], ditambah [drift] penegak selalu-naik
- *  per-track. Murni agar bisa di-unit-test. */
-internal fun normalizeMuxPts(pts: Long, ptsBase: Long, drift: Long): Long =
-    pts - ptsBase + drift
+ *  basis bersama [ptsBase]. Murni agar bisa di-unit-test. */
+internal fun normalizeMuxPts(pts: Long, ptsBase: Long): Long =
+    pts - ptsBase
+
+/** PTS yang ditulis ke muxer untuk satu sampel (issue #2668).
+ *  Sampel video B-frame tiba dalam urutan decode dengan PTS
+ *  presentasi tak monoton. [bFramesSupported] (MediaMuxer API
+ *  25+) meneruskan PTS ternormalisasi apa adanya — muxer menulis
+ *  offset komposisinya; hanya negatif relatif basis (B-frame awal
+ *  yang presentasinya sebelum basis bersama) dijepit ke 0 dan
+ *  duplikat persis dinaikkan 1 µs, keduanya non-kumulatif.
+ *  Tanpa dukungan B-frame (API 23-24) PTS wajib naik: sampel yang
+ *  mundur dijepit ke [lastPts]+1 SAJA, tanpa drift permanen —
+ *  jangkar berikutnya yang PTS aslinya melampaui jepitan kembali
+ *  sinkron, jadi kesalahan terbatas sedalam reorder B-frame,
+ *  bukan tumbuh sepanjang video seperti drift lama. Murni agar
+ *  bisa di-unit-test. */
+internal fun muxPtsToWrite(
+    pts: Long,
+    ptsBase: Long,
+    lastPts: Long,
+    bFramesSupported: Boolean
+): Long {
+    var normalized = normalizeMuxPts(pts, ptsBase)
+    if (bFramesSupported) {
+        if (normalized < 0) normalized = 0
+        if (lastPts >= 0 && normalized == lastPts) normalized = lastPts + 1
+        return normalized
+    }
+    if (lastPts >= 0 && normalized <= lastPts) return lastPts + 1
+    return normalized
+}

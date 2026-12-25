@@ -50,18 +50,45 @@ class MuxDurationTest {
     fun `offset awal A V dipertahankan basis bersama (issue 2457)`() {
         // Audio mulai 0,5 detik lebih lambat: jeda itu tetap ada.
         val baseAudioLate = muxPtsBase(videoFirstPts = 0, audioFirstPts = 500_000)
-        assertEquals(0L, normalizeMuxPts(pts = 0, ptsBase = baseAudioLate, drift = 0))
-        assertEquals(500_000L, normalizeMuxPts(pts = 500_000, ptsBase = baseAudioLate, drift = 0))
+        assertEquals(0L, normalizeMuxPts(pts = 0, ptsBase = baseAudioLate))
+        assertEquals(500_000L, normalizeMuxPts(pts = 500_000, ptsBase = baseAudioLate))
         // Video mulai lebih lambat: giliran video yang mempertahankan jeda.
         val baseVideoLate = muxPtsBase(videoFirstPts = 200_000, audioFirstPts = 0)
-        assertEquals(200_000L, normalizeMuxPts(pts = 200_000, ptsBase = baseVideoLate, drift = 0))
-        assertEquals(0L, normalizeMuxPts(pts = 0, ptsBase = baseVideoLate, drift = 0))
+        assertEquals(200_000L, normalizeMuxPts(pts = 200_000, ptsBase = baseVideoLate))
+        assertEquals(0L, normalizeMuxPts(pts = 0, ptsBase = baseVideoLate))
         // Kasus umum adaptif (keduanya ~0): perilaku lama.
         val baseZero = muxPtsBase(videoFirstPts = 0, audioFirstPts = 0)
-        assertEquals(1_000_000L, normalizeMuxPts(pts = 1_000_000, ptsBase = baseZero, drift = 0))
+        assertEquals(1_000_000L, normalizeMuxPts(pts = 1_000_000, ptsBase = baseZero))
         // PTS pertama negatif yang sah tetap jadi basis terkecil.
         val baseNegative = muxPtsBase(videoFirstPts = -1, audioFirstPts = 500_000)
-        assertEquals(0L, normalizeMuxPts(pts = -1, ptsBase = baseNegative, drift = 0))
-        assertEquals(500_001L, normalizeMuxPts(pts = 500_000, ptsBase = baseNegative, drift = 0))
+        assertEquals(0L, normalizeMuxPts(pts = -1, ptsBase = baseNegative))
+        assertEquals(500_001L, normalizeMuxPts(pts = 500_000, ptsBase = baseNegative))
+    }
+
+    @Test
+    fun `PTS B-frame tanpa drift kumulatif (issue 2668)`() {
+        // Urutan decode B-frame (ms->us disederhanakan): presentasi
+        // 0,40,80,... tiba sebagai 0,120,40,80,240,160,...
+        val seq = listOf(0L, 120L, 40L, 80L, 240L, 160L, 200L, 360L, 280L, 320L, 480L)
+        // API 25+: PTS asli diteruskan persis ke muxer B-frame.
+        var last = -1L
+        val exact = seq.map { pts ->
+            muxPtsToWrite(pts, 0L, last, bFramesSupported = true).also { last = it }
+        }
+        assertEquals(seq, exact)
+        // API 23-24: jepit naik non-kumulatif; jangkar 240/360/480
+        // kembali ke PTS asli (drift lama menggesernya ratusan ms).
+        last = -1L
+        val clamped = seq.map { pts ->
+            muxPtsToWrite(pts, 0L, last, bFramesSupported = false).also { last = it }
+        }
+        assertEquals(
+            listOf(0L, 120L, 121L, 122L, 240L, 241L, 242L, 360L, 361L, 362L, 480L),
+            clamped
+        )
+        // Negatif relatif basis + duplikat: jepit awal saja.
+        assertEquals(0L, muxPtsToWrite(40L, 100L, 20L, bFramesSupported = true))
+        assertEquals(41L, muxPtsToWrite(40L, 0L, 40L, bFramesSupported = true))
+        assertEquals(80L, muxPtsToWrite(80L, 0L, 41L, bFramesSupported = true))
     }
 }
