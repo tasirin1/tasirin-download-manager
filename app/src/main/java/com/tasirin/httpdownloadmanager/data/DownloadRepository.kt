@@ -411,7 +411,11 @@ class DownloadRepository(context: Context) {
             val fresh = preparePersist(prepared.sourceItems, prepared.userCleared)
                 ?: return
             prepared.encoded = fresh.encoded
-            prepared.progressVersion = fresh.progressVersion
+            // progressVersion SENGAJA tak disalin dari fresh
+            // (issue #2699): sourceItems tetap snapshot lama,
+            // jadi versi progresnya wajib versi saat snapshot
+            // itu disiapkan — menyalin versi terkini membuat
+            // blob progres yang lebih baru ikut terhapus.
             prepared.newStoredCreds = fresh.newStoredCreds
             prepared.keyGeneration = fresh.keyGeneration
         }
