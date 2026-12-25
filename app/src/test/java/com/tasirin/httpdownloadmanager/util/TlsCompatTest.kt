@@ -41,6 +41,24 @@ class TlsCompatTest {
     }
 
     @Test
+    fun `store manual hanya api 23, api 24 ke atas lewat nsc (issue 2548)`() {
+        assertTrue(tlsCompatNeedsManualTrustStore(23))
+        assertFalse(tlsCompatNeedsManualTrustStore(24))
+        assertFalse(tlsCompatNeedsManualTrustStore(36))
+        // Wiring: cabang API 24+ membungkus factory bawaan koneksi
+        // dengan floor saja, bukan mengganti trust manager-nya.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/TlsCompat.kt"
+        val found = com.tasirin.httpdownloadmanager.SourceLocator.findSource(rel)
+        assertTrue("TlsCompat.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        assertTrue(
+            src.contains(
+                "conn.sslSocketFactory = TlsFloorSocketFactory(conn.sslSocketFactory)"
+            )
+        )
+    }
+
+    @Test
     fun `floor tls memotong ke irisan yang didukung`() {
         // Issue #1687: TLS 1.0/1.1 yang ditawarkan server tak boleh
         // ternegosiasi — hanya 1.2/1.3 yang didukung soket.

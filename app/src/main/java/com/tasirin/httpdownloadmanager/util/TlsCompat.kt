@@ -69,7 +69,21 @@ object TlsCompat {
         // Floor TLS 1.2 (issue #1687): factory apa adanya masih
         // membiarkan perangkat lama menegosiasikan TLS 1.0/1.1 bila
         // server menawarkannya — bungkus agar tiap soket membatasi
-        // protokol enabled ke 1.2/1.3. Build konteks gabungan yang
+        // protokol enabled ke 1.2/1.3.
+        if (!tlsCompatNeedsManualTrustStore(Build.VERSION.SDK_INT)) {
+            // API 24+ (issue #2548): network-security-config sudah
+            // menegakkan trust-anchors system + dua root bundle yang
+            // sama lewat factory platform bawaan koneksi ini.
+            // Menggantinya dengan keystore manual dari
+            // acceptedIssuers melewati NSC itu — CA yang dipasang
+            // pengguna (yang NSC sengaja tak percayai) ikut terpercaya.
+            // Jadi factory bawaan hanya dibungkus floor, trust-nya
+            // tak disentuh.
+            conn.sslSocketFactory = TlsFloorSocketFactory(conn.sslSocketFactory)
+            return
+        }
+        // API 23: NSC belum ada, jadi store gabungan manual adalah
+        // satu-satunya jalan menambah root yang hilang. Build yang
         // gagal (issue #2303) jatuh ke factory sistem ber-floor,
         // bukan factory platform polos tanpa lantai (downgrade
         // senyap); anchor ekstra saja yang hilang, bukan floor-nya.
@@ -295,3 +309,9 @@ internal fun applySniByReflection(socket: SSLSocket, host: String): Boolean = ru
     method.invoke(socket, host)
     true
 }.getOrDefault(false)
+
+/** Store trust manual hanya perlu di API 23 (issue #2548): mulai
+ *  API 24 network-security-config menegakkan anchor system + root
+ *  bundle lewat factory platform, dan menggantinya dengan keystore
+ *  manual melewati penolakan CA pengguna di NSC. Murni. */
+internal fun tlsCompatNeedsManualTrustStore(sdkInt: Int): Boolean = sdkInt < 24
