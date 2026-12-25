@@ -232,6 +232,39 @@ class UpdateDownloadTest {
     }
 
     @Test
+    fun `watchdog header satu pemenang cas stop atau fire`() {
+        // Issue #2844: stop yang menang menjamin watchdog tak
+        // memutus sesudah header tiba; watchdog yang menang
+        // dilaporkan fungsi stop itu sendiri.
+        fun fakeConn(disconnected: java.util.concurrent.atomic.AtomicBoolean) =
+            object : java.net.HttpURLConnection(
+                java.net.URL("https://example.com/")
+            ) {
+                override fun disconnect() { disconnected.set(true) }
+                override fun connect() {}
+                override fun usingProxy(): Boolean = false
+            }
+        val disconnected1 =
+            java.util.concurrent.atomic.AtomicBoolean(false)
+        val stopFirst = UpdateDownload.disconnectAfter(
+            fakeConn(disconnected1), 60_000L
+        )
+        assertFalse(stopFirst())
+        Thread.sleep(50L)
+        assertFalse(disconnected1.get())
+        val disconnected2 =
+            java.util.concurrent.atomic.AtomicBoolean(false)
+        val fired = java.util.concurrent.atomic.AtomicBoolean(false)
+        val stopLate = UpdateDownload.disconnectAfter(
+            fakeConn(disconnected2), 30L
+        ) { fired.set(true) }
+        Thread.sleep(300L)
+        assertTrue(fired.get())
+        assertTrue(disconnected2.get())
+        assertTrue(stopLate())
+    }
+
+    @Test
     fun `persen progres terkurung nol sampai seratus`() {
         assertEquals(25, UpdateDownload.percentOf(50, 200))
         assertEquals(100, UpdateDownload.percentOf(300, 200))

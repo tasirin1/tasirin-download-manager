@@ -344,12 +344,13 @@ object Updater {
         val stopWatchdog = UpdateDownload.disconnectAfter(
             conn, (deadlineMs - nowMs()).coerceAtLeast(1L)
         )
+        var watchdogWon = false
         val responseCode = try {
             conn.responseCode
         } finally {
-            stopWatchdog()
+            watchdogWon = stopWatchdog()
         }
-        if (isCheckDeadlineExceeded(nowMs(), deadlineMs)) {
+        if (watchdogWon || isCheckDeadlineExceeded(nowMs(), deadlineMs)) {
             conn.disconnect()
             return null
         }
