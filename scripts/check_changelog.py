@@ -57,6 +57,12 @@ CODE_EXACT = (
     # aplikasi, .editorconfig mengubah format kode repo.
     "app/google-services.json",
     ".editorconfig",
+    # Skrip wrapper akar (issue #2525): gradlew/gradlew.bat adalah
+    # pintu eksekusi build/CI, tetapi awalan "gradle/" hanya
+    # menaungi direktori gradle/ sehingga keduanya lolos tanpa
+    # entri CHANGELOG.
+    "gradlew",
+    "gradlew.bat",
 )
 # Skrip build Gradle di mana pun (issue #2326): baru.kts di akar
 # dulu di luar cakupan karena hanya dua nama persis yang dikenal.
@@ -68,14 +74,45 @@ def _butuh_changelog(path: str) -> bool:
             or path.endswith(CODE_SUFFIXES))
 
 
+def _baris_terlihat(lines):
+    """(nomor, baris) yang ter-render Markdown (issue #2525): blok
+    komentar HTML dan pagar kode tingkat-blok dilewati — bullet di
+    dalamnya tak ter-render sebagai entri, jadi tak boleh terhitung.
+    Penanda inline di tengah prosa bullet bukan blok dan tetap
+    terlihat. Pagar penutup wajib sejenis dan sepanjang pembukanya."""
+    pagar = None  # (karakter, panjang) pagar yang sedang terbuka
+    dalam_komentar = False
+    for nomor, line in enumerate(lines, 1):
+        if dalam_komentar:
+            if "-->" in line:
+                dalam_komentar = False
+            continue
+        if pagar is not None:
+            cocok = re.match(r" {0,3}(`{3,}|~{3,})\s*$", line)
+            if cocok and cocok.group(1)[0] == pagar[0] \
+                    and len(cocok.group(1)) >= pagar[1]:
+                pagar = None
+            continue
+        cocok = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if cocok:
+            pagar = (cocok.group(1)[0], len(cocok.group(1)))
+            continue
+        if re.match(r" {0,3}<!--", line):
+            if "-->" not in line.split("<!--", 1)[1]:
+                dalam_komentar = True
+            continue
+        yield nomor, line
+
+
 def _bullet_unreleased(lines) -> dict:
     """Bullet tingkat-atas seksi [Unreleased]: judul tebal -> baris.
 
     Judul = teks di antara ** pertama; bullet tanpa judul tebal
-    memakai seluruh barisnya sebagai kunci."""
+    memakai seluruh barisnya sebagai kunci. Bullet di dalam
+    komentar HTML/pagar kode tak terhitung (issue #2525)."""
     bullets = {}
     in_unreleased = False
-    for line in lines:
+    for _nomor, line in _baris_terlihat(lines):
         if re.match(r"##\s", line):
             in_unreleased = bool(re.match(
                 r"##\s+\[?Unreleased\]?(?:\s|[-\u2013\u2014:]|$)",
@@ -126,11 +163,29 @@ def _changelog_substantif(*diff_args) -> bool:
     baru = _isi_changelog(baru_rev)
     if lama is None or baru is None:
         return False
+    return _ada_bullet_baru(lama, baru)
+
+
+def _sisa_bullet(baris: str) -> str:
+    """Isi bullet sesudah penanda dan judul tebal pertamanya,
+    ternormalisasi spasi (issue #2525)."""
+    sisa = re.sub(r"^[-*+]\s+", "", baris.strip())
+    sisa = re.sub(r"\*\*.+?\*\*", "", sisa, count=1)
+    return re.sub(r"\s+", " ", sisa).strip(" -—–:")
+
+
+def _ada_bullet_baru(lama, baru) -> bool:
     bullet_lama = _bullet_unreleased(lama)
     baris_lama = {line.strip() for line in lama}
+    # Mengganti judul tebal bullet lama bukan entri baru (issue
+    # #2525): sisa isi yang sama persis dengan bullet lama berarti
+    # hanya judulnya yang diganti, tanpa entri yang menjelaskan
+    # perubahan kode yang menyertainya.
+    sisa_lama = {_sisa_bullet(baris) for baris in bullet_lama.values()}
     for judul, baris in _bullet_unreleased(baru).items():
         if judul not in bullet_lama and baris not in baris_lama \
-                and "**" in baris:
+                and "**" in baris \
+                and _sisa_bullet(baris) not in sisa_lama:
             return True
     return False
 
@@ -431,7 +486,7 @@ def check_unreleased_bullets(lines) -> str | None:
         return None
 
 
-    for lineno, line in enumerate(lines, 1):
+    for lineno, line in _baris_terlihat(lines):
         if re.match(r"##\s", line):
             gagal = vonis_blok()
             if gagal:
@@ -491,7 +546,55 @@ def head_commit_files():
     return git_status_paths(induk_pertama_head(), "HEAD")
 
 
+def _self_test() -> int:
+    """Matriks guard CHANGELOG (issue #2525): cakupan gradlew,
+    bullet komentar/pagar tak terhitung, retitle bukan entri baru."""
+    gagal = []
+
+    def harap(nama, dapat, mau):
+        if dapat != mau:
+            gagal.append(f"{nama}: dapat {dapat!r}, harap {mau!r}")
+
+    for path, mau in (("gradlew", True), ("gradlew.bat", True),
+                      ("foo.kts", True), ("README.md", False)):
+        harap(f"cakupan {path}", _butuh_changelog(path), mau)
+    lama = ["## [Unreleased]",
+            "- **fix(a): lama** -- isi lama yang menjelaskan."]
+    for nama, tambahan, mau in (
+            ("bullet baru",
+             ["- **fix(b): baru** -- isi baru yang menjelaskan."], True),
+            ("retitle bullet lama",
+             ["- **fix(b): judul diganti** -- isi lama yang menjelaskan."],
+             False),
+            ("bullet komentar HTML",
+             ["<!--", "- **fix(b): sembunyi** -- isi baru.", "-->"],
+             False),
+            ("bullet komentar sebaris",
+             ["<!-- - **fix(b): sembunyi** -- isi baru. -->"], False),
+            ("bullet pagar kode",
+             ["```", "- **fix(b): sembunyi** -- isi baru.", "```"],
+             False),
+            ("bullet pagar tilde",
+             ["~~~md", "- **fix(b): sembunyi** -- isi baru.", "~~~"],
+             False),
+            ("salinan bullet lama", [lama[1]], False),
+            ("sunting isi judul sama",
+             ["- **fix(a): lama** -- isi diubah total."], False)):
+        harap(nama, _ada_bullet_baru(lama, lama + tambahan), mau)
+    if gagal:
+        print("SELF TEST GAGAL: " + "; ".join(gagal))
+        return 1
+    print("SELF TEST LOLOS: guard CHANGELOG")
+    return 0
+
+
 def main():
+    if "--self-test" in sys.argv[1:]:
+        return _self_test()
+    # Self-test matriks berjalan di setiap pemanggilan guard
+    # (issue #2525), sejajar gerbang kunci PGP.
+    if _self_test() != 0:
+        return 1
     # Struktur dinilai lebih dulu dan tanpa syarat (issue #1087):
     # vonis diff di bawah boleh melewatkan guard pada push pertama,
     # tetapi berkas yang strukturnya rusak tak boleh ikut lolos.

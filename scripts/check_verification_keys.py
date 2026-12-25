@@ -13,6 +13,10 @@ melemahkan verifikasi ikut digerbang (issue #2491): ignored-key wajib
 tercantum di gradle/verification-ignored-keys.txt, sedangkan
 trusted-artifacts/trust dan key-servers/key-server dilarang sama
 sekali, dan anak <configuration> di luar daftar dikenal ditolak.
+Scope kepercayaan ikut digerbang (issue #2524): setiap scope
+trusted-key/trusting wajib tercantum persis di
+gradle/verification-known-scopes.txt — kunci dikenal tak bisa
+diperluas diam-diam menjadi kepercayaan global atau grup lain.
 
 Dipakai dua tempat: langkah gerbang di workflow
 .github/workflows/update-deps-verification.yml (sesudah regenerasi,
@@ -43,6 +47,57 @@ KONFIG_DIKENAL = {"verify-metadata", "verify-signatures",
 ELEMEN_TERLARANG = {"trusted-artifacts", "trust",
                     "key-servers", "key-server"}
 NS = {"v": "https://schema.gradle.org/dependency-verification"}
+# Atribut scope yang dikenal pada trusted-key/trusting (issue #2524).
+ATRIBUT_SCOPE = ("group", "name", "version", "regex")
+# Pola group regex yang menaungi segalanya = kepercayaan global.
+GROUP_UNIVERSAL = {".*", ".+", "^.*$", "^.+$", "^.*", ".*$", "*",
+                   "^.+$", "[\\s\\S]*", "[\\s\\S]+"}
+
+
+def _kanonik_scope(sidik: str, atribut: dict) -> str:
+    bagian = [sidik]
+    for kunci in ATRIBUT_SCOPE:
+        if kunci in atribut:
+            bagian.append(f"{kunci}={atribut[kunci]}")
+    return " ".join(bagian)
+
+
+def baca_daftar_scope(path: Path) -> tuple[list[str], list[str]]:
+    """Baris scope dikenal `FP group=.. [name=..] [version=..]
+    [regex=true]` + masalah formatnya (komentar '#' dilewati)."""
+    dikenal: list[str] = []
+    masalah: list[str] = []
+    try:
+        baris = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        return [], [f"{path.name} tak terbaca: {exc}"]
+    for nomor, mentah in enumerate(baris, start=1):
+        isi = mentah.strip()
+        if not isi or isi.startswith("#"):
+            continue
+        potong = isi.split()
+        atribut = {}
+        sah = bool(potong) and bool(SIDIK.match(potong[0]))
+        for token in potong[1:]:
+            kunci, sep, nilai = token.partition("=")
+            if not sep or kunci not in ATRIBUT_SCOPE or not nilai \
+                    or kunci in atribut:
+                sah = False
+                break
+            atribut[kunci] = nilai
+        if not sah or "group" not in atribut \
+                or _kanonik_scope(potong[0], atribut) != isi:
+            masalah.append(
+                f"{path.name}:{nomor}: bukan scope kanonik "
+                f"`FP group=.. [name=..] [version=..] [regex=true]`: "
+                f"{isi!r}")
+        elif isi in dikenal:
+            masalah.append(f"{path.name}:{nomor}: duplikat: {isi}")
+        else:
+            dikenal.append(isi)
+    if dikenal != sorted(dikenal):
+        masalah.append(f"{path.name}: daftar tidak terurut menaik")
+    return dikenal, masalah
 
 
 def baca_daftar_dikenal(path: Path, pola: re.Pattern = SIDIK,
@@ -72,14 +127,16 @@ def baca_daftar_dikenal(path: Path, pola: re.Pattern = SIDIK,
     return dikenal, masalah
 
 
-def baca_kunci_metadata(path: Path) -> tuple[list[str], list[str], list[str]]:
-    """Fingerprint trusted-key + id ignored-key di metadata + masalahnya."""
+def baca_kunci_metadata(path: Path) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Fingerprint trusted-key + id ignored-key + scope kepercayaan
+    di metadata + masalahnya (issue #2524)."""
     try:
         akar = ET.parse(path).getroot()
     except (OSError, ET.ParseError) as exc:
-        return [], [], [f"{path.name} tak ter-parse: {exc}"]
+        return [], [], [], [f"{path.name} tak ter-parse: {exc}"]
     kunci: list[str] = []
     abai: list[str] = []
+    scope: list[str] = []
     masalah: list[str] = []
     # Pelemahan tetangga (issue #2491): trusted-artifacts membuat
     # artefak cocok dipercaya tanpa checksum/tanda tangan sama
@@ -103,20 +160,23 @@ def baca_kunci_metadata(path: Path) -> tuple[list[str], list[str], list[str]]:
     # Konfigurasi verifikasi wajib menyala (issue #2327): metadata
     # tanpa verify-signatures/checksum tak memverifikasi apa pun
     # walau daftar kuncinya konsisten.
-    def _teks_elemen(nama):
-        for elemen in akar.iter():
-            if elemen.tag.rsplit("}", 1)[-1] == nama:
-                return (elemen.text or "").strip().lower()
-        return None
+    def _teks_semua(nama):
+        # SEMUA elemen bernama itu dinilai (issue #2524): duplikat
+        # kedua bernilai false tak boleh lolos karena yang pertama
+        # true — nilai mana yang menang di Gradle tak perlu ditebak.
+        return [(elemen.text or "").strip().lower()
+                for elemen in akar.iter()
+                if elemen.tag.rsplit("}", 1)[-1] == nama]
 
-    if _teks_elemen("verify-signatures") != "true":
-        masalah.append(
-            f"{path.name}: verify-signatures bukan true — tanda "
-            "tangan artefak tak diverifikasi")
-    if _teks_elemen("verify-metadata") != "true":
-        masalah.append(
-            f"{path.name}: verify-metadata bukan true — checksum "
-            "artefak tak diverifikasi")
+    for nama_config, wajib in (("verify-signatures", "true"),
+                               ("verify-metadata", "true"),
+                               ("keyring-format", "armored")):
+        nilai_config = _teks_semua(nama_config)
+        if not nilai_config or any(v != wajib for v in nilai_config):
+            masalah.append(
+                f"{path.name}: {nama_config} bukan {wajib} di semua "
+                f"elemennya ({nilai_config or 'hilang'}) — verifikasi "
+                "artefak tak terbukti menyala (issue #2524)")
     # trusted-key di namespace mana pun / tanpa namespace tetap
     # dinilai (issue #2327): dulu yang tanpa namespace tak
     # terlihat dan metadata berisi kunci asing lolos "0 kunci".
@@ -139,14 +199,141 @@ def baca_kunci_metadata(path: Path) -> tuple[list[str], list[str], list[str]]:
                 f"{path.name}: trusted-key ber-id bukan fingerprint: "
                 f"{elemen.get('id')!r}"
             )
-        elif sidik in kunci:
-            continue  # Satu kunci boleh menaungi beberapa grup/artefak.
-        else:
+            continue
+        if sidik not in kunci:
             kunci.append(sidik)
-    return kunci, abai, masalah
+        # Scope dinilai untuk SETIAP elemen trusted-key, termasuk
+        # duplikat ber-id sama (issue #2524): elemen kedua tanpa
+        # scope adalah kepercayaan global walau id-nya dikenal.
+        scope_elemen = []
+        atribut_sendiri = {k: v for k, v in elemen.attrib.items()
+                           if k != "id"}
+        if atribut_sendiri:
+            scope_elemen.append(atribut_sendiri)
+        for anak in elemen:
+            nama_anak = anak.tag.rsplit("}", 1)[-1].lower()
+            if nama_anak != "trusting":
+                masalah.append(
+                    f"{path.name}: anak trusted-key tak dikenal "
+                    f"<{nama_anak}> — tinjau manual (issue #2524)")
+                continue
+            scope_elemen.append(dict(anak.attrib))
+        if not scope_elemen:
+            masalah.append(
+                f"{path.name}: trusted-key {sidik} tanpa scope — "
+                "kepercayaan global untuk grup apa pun (issue #2524)")
+        for atribut in scope_elemen:
+            asing = sorted(set(atribut) - set(ATRIBUT_SCOPE))
+            if asing:
+                masalah.append(
+                    f"{path.name}: scope {sidik} ber-atribut tak "
+                    f"dikenal {asing} — tinjau manual (issue #2524)")
+                continue
+            if "group" not in atribut:
+                masalah.append(
+                    f"{path.name}: scope {sidik} tanpa group — "
+                    "kepercayaan lebih luas dari satu grup "
+                    "(issue #2524)")
+                continue
+            if atribut.get("regex", "false").lower() not in (
+                    "true", "false"):
+                masalah.append(
+                    f"{path.name}: scope {sidik} regex bukan "
+                    "true/false (issue #2524)")
+                continue
+            if atribut["group"].strip() in GROUP_UNIVERSAL:
+                masalah.append(
+                    f"{path.name}: scope {sidik} group universal "
+                    f"{atribut['group']!r} — kepercayaan global "
+                    "(issue #2524)")
+                continue
+            scope.append(_kanonik_scope(sidik, atribut))
+    return kunci, abai, scope, masalah
 
 
-def main(argv: list[str] | None = None) -> int:
+def _self_test() -> int:
+    """Matriks gerbang scope/config atas metadata sintetik (issue
+    #2524): sah lolos, perluasan scope dan duplikat config gagal."""
+    import io
+    import tempfile
+    from contextlib import redirect_stderr, redirect_stdout
+
+    fp = "A" * 40
+    kepala = ('<verification-metadata><configuration>'
+              "<verify-metadata>true</verify-metadata>"
+              "<verify-signatures>true</verify-signatures>"
+              "<keyring-format>armored</keyring-format>"
+              "<trusted-keys>")
+    ekor = "</trusted-keys></configuration></verification-metadata>"
+    kasus = [
+        ("sah", f'<trusted-key id="{fp}" group="org.contoh"/>', 0),
+        ("trusting sah",
+         f'<trusted-key id="{fp}"><trusting group="org.contoh"/>'
+         "</trusted-key>", 0),
+        ("scope grup lain",
+         f'<trusted-key id="{fp}" group="org.lain"/>', 1),
+        ("trusting universal",
+         f'<trusted-key id="{fp}">'
+         '<trusting group=".*" regex="true"/></trusted-key>', 1),
+        ("tanpa scope", f'<trusted-key id="{fp}"/>', 1),
+        ("duplikat id tanpa scope",
+         f'<trusted-key id="{fp}" group="org.contoh"/>'
+         f'<trusted-key id="{fp}"/>', 1),
+        ("atribut asing",
+         f'<trusted-key id="{fp}" group="org.contoh" bebas="1"/>', 1),
+        ("anak asing",
+         f'<trusted-key id="{fp}"><bebas group="org.contoh"/>'
+         "</trusted-key>", 1),
+        ("scope tanpa group",
+         f'<trusted-key id="{fp}" name="contoh"/>', 1),
+    ]
+    gagal = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        akar_tmp = Path(tmp)
+        (akar_tmp / "known.txt").write_text(fp + "\n")
+        (akar_tmp / "ignored.txt").write_text("# kosong\n")
+        (akar_tmp / "scopes.txt").write_text(
+            f"{fp} group=org.contoh\n")
+        for nama, isi, mau in kasus:
+            (akar_tmp / "meta.xml").write_text(kepala + isi + ekor)
+            with redirect_stdout(io.StringIO()), \
+                    redirect_stderr(io.StringIO()):
+                dapat = main(
+                    ["--metadata", str(akar_tmp / "meta.xml"),
+                     "--known", str(akar_tmp / "known.txt"),
+                     "--ignored", str(akar_tmp / "ignored.txt"),
+                     "--scopes", str(akar_tmp / "scopes.txt")],
+                    _uji=True)
+            if dapat != mau:
+                print(f"SELF TEST GAGAL: {nama} -> {dapat} (harap {mau})",
+                      file=sys.stderr)
+                gagal += 1
+        # Duplikat verify-signatures false sesudah yang true.
+        (akar_tmp / "meta.xml").write_text(
+            kepala.replace(
+                "<verify-signatures>true</verify-signatures>",
+                "<verify-signatures>true</verify-signatures>"
+                "<verify-signatures>false</verify-signatures>")
+            + f'<trusted-key id="{fp}" group="org.contoh"/>' + ekor)
+        with redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()):
+            dapat = main(
+                ["--metadata", str(akar_tmp / "meta.xml"),
+                 "--known", str(akar_tmp / "known.txt"),
+                 "--ignored", str(akar_tmp / "ignored.txt"),
+                 "--scopes", str(akar_tmp / "scopes.txt")],
+                _uji=True)
+        if dapat != 1:
+            print("SELF TEST GAGAL: duplikat verify-signatures false",
+                  file=sys.stderr)
+            gagal += 1
+    if gagal:
+        return 1
+    print("SELF TEST LOLOS: gerbang kunci + scope PGP")
+    return 0
+
+
+def main(argv: list[str] | None = None, _uji: bool = False) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--metadata",
@@ -161,18 +348,51 @@ def main(argv: list[str] | None = None) -> int:
         help="daftar id ignored-key yang dikenal",
     )
     parser.add_argument(
+        "--scopes",
+        type=Path,
+        default=ROOT / "gradle" / "verification-known-scopes.txt",
+        help="daftar scope kepercayaan yang dikenal",
+    )
+    parser.add_argument(
+        "--self-test", action="store_true",
+        help="jalankan matriks self-test gerbang ini lalu keluar",
+    )
+    parser.add_argument(
         "--known",
         type=Path,
         default=ROOT / "gradle" / "verification-known-keys.txt",
         help="daftar fingerprint kunci yang dikenal",
     )
     args = parser.parse_args(argv)
+    if args.self_test:
+        return _self_test()
+    if not _uji:
+        # Self-test matriks berjalan di setiap pemanggilan gerbang
+        # (issue #2524): perilaku gerbang berubah = self-test-nya
+        # ikut menilai, di CI regenerasi maupun check_repo.
+        if _self_test() != 0:
+            return 1
 
     dikenal, masalah_daftar = baca_daftar_dikenal(args.known)
     dikenal_abai, masalah_daftar_abai = baca_daftar_dikenal(
         args.ignored, SIDIK_ABAI, "id kunci 16/40/64")
-    kunci, abai, masalah_metadata = baca_kunci_metadata(args.metadata)
-    masalah = masalah_daftar + masalah_daftar_abai + masalah_metadata
+    dikenal_scope, masalah_daftar_scope = baca_daftar_scope(args.scopes)
+    kunci, abai, scope, masalah_metadata = baca_kunci_metadata(
+        args.metadata)
+    masalah = (masalah_daftar + masalah_daftar_abai
+               + masalah_daftar_scope + masalah_metadata)
+    # Scope tak dikenal = kepercayaan diperluas tanpa tinjauan
+    # manusia (issue #2524), walau fingerprint-nya dikenal.
+    for baris_scope in sorted(set(scope) - set(dikenal_scope)):
+        masalah.append(
+            f"scope TAK DIKENAL di metadata: {baris_scope} — periksa "
+            "manual grup/artefak yang kini dipercaya kunci itu, lalu "
+            f"tambahkan ke {args.scopes.name} bila sah; JANGAN commit "
+            "metadata ini sebelum itu (issue #2524)")
+    if not scope:
+        masalah.append(
+            f"{args.metadata.name}: tak ada scope trusted-key — "
+            "kepercayaan tak terbukti terbatas (issue #2524)")
     # ignored-key tak dikenal = verifikasi tanda tangan dimatikan
     # untuk kunci yang belum ditinjau manusia (issue #2491).
     for sidik in sorted(set(abai) - set(dikenal_abai)):
@@ -205,6 +425,7 @@ def main(argv: list[str] | None = None) -> int:
     # susulan — bukan alasan menggagalkan regenerasi yang sah.
     usang = sorted(set(dikenal) - set(kunci))
     usang += sorted(set(dikenal_abai) - set(abai))
+    usang += sorted(set(dikenal_scope) - set(scope))
     if masalah:
         print("GAGAL: " + "; ".join(masalah), file=sys.stderr)
         return 1
@@ -214,9 +435,10 @@ def main(argv: list[str] | None = None) -> int:
             f"(boleh dihapus dari {args.known.name}): " + ", ".join(usang)
         )
     print(
-        f"OK: {len(kunci)} kunci trusted + {len(abai)} ignored-key di "
-        f"metadata semuanya dikenal ({len(dikenal)} + "
-        f"{len(dikenal_abai)} di daftar)."
+        f"OK: {len(kunci)} kunci trusted + {len(abai)} ignored-key + "
+        f"{len(set(scope))} scope di metadata semuanya dikenal "
+        f"({len(dikenal)} + {len(dikenal_abai)} + "
+        f"{len(dikenal_scope)} di daftar)."
     )
     return 0
 

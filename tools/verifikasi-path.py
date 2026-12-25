@@ -984,7 +984,10 @@ def _cakupan_changelog():
         "check_changelog", os.path.join(AKAR, "scripts", "check_changelog.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.CODE_PREFIXES, mod.CODE_EXACT
+    # CODE_SUFFIXES ikut diimpor (issue #2526): guard keras menilai
+    # tiga sumber cakupan, pengingat lokal dulu hanya dua sehingga
+    # berkas .kts/.gradle di luar awalan dikenal baru merah di CI.
+    return mod.CODE_PREFIXES, mod.CODE_EXACT, mod.CODE_SUFFIXES
 
 
 def _modul_kupas_js_html():
@@ -1004,12 +1007,13 @@ def cek_pengingat_changelog(gagal, peringatan, berubah):
     if not berubah or "CHANGELOG.md" in berubah:
         return
     try:
-        awalan_kode, berkas_kode = _cakupan_changelog()
+        awalan_kode, berkas_kode, sufiks_kode = _cakupan_changelog()
     except Exception as exc:  # fail-closed: cakupan tak bisa dibuktikan sama
         gagal.append("cakupan CHANGELOG tak bisa dimuat dari "
                      "scripts/check_changelog.py: %s" % exc)
         return
     if any(b.startswith(awalan_kode) or b in berkas_kode
+           or b.endswith(sufiks_kode)
            for b in berubah):
         peringatan.append("Kode aplikasi berubah tanpa CHANGELOG.md — catat per rilis (aturan repo)")
 
@@ -1746,12 +1750,42 @@ def cek_pola_berisiko(gagal, peringatan, diff, berubah=()):
         )
 
 
+def _self_test_pengingat():
+    """Matriks pengingat CHANGELOG lokal (issue #2526): cakupan
+    sufiks .kts/.gradle di luar awalan dikenal wajib memicu
+    peringatan yang sama seperti guard keras CI."""
+    gagal = []
+    for berubah, mau in (
+            (["foo.kts"], True), (["foo.gradle"], True),
+            (["gradlew"], True), (["scripts/x.py"], True),
+            (["README.md"], False),
+            (["foo.kts", "CHANGELOG.md"], False)):
+        g, w = [], []
+        cek_pengingat_changelog(g, w, berubah)
+        if bool(w) != mau or g:
+            gagal.append("%r -> peringatan=%r gagal=%r (harap %r)"
+                         % (berubah, w, g, mau))
+    return gagal
+
+
 def utama():
     parser = argparse.ArgumentParser(description="Verifikasi path yang baru dikerjakan.")
     parser.add_argument("jalur", nargs="*", help="berkas spesifik (opsional)")
     parser.add_argument("--semua", action="store_true", help="cek seluruh repo")
     parser.add_argument("--rentang", default="", help="rentang diff A...B (dipakai CI)")
+    parser.add_argument("--self-test", action="store_true",
+                        help="jalankan matriks self-test pengingat lalu keluar")
     args = parser.parse_args()
+    # Self-test matriks berjalan di setiap pemanggilan (issue
+    # #2526); senyap bila lolos agar format keluaran tak berubah.
+    gagal_self = _self_test_pengingat()
+    if gagal_self:
+        for g in gagal_self:
+            print("SELF TEST GAGAL: " + g)
+        return 1
+    if args.self_test:
+        print("SELF TEST LOLOS: pengingat CHANGELOG lokal")
+        return 0
 
     gagal = []
     peringatan = []

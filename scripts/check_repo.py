@@ -272,51 +272,94 @@ def _langkah_workflow(data: dict) -> list:
 
 
 def _kondisi_mati(kondisi) -> bool:
-    """True bila `if:` job/langkah tak pernah benar (issue #2492):
-    false polos/terbungkus ekspresi, `&& false`, atau event_name
-    dibandingkan ke event yang tak ada. Langkah mati tak menjalankan
-    apa pun walau string perintahnya utuh."""
-    if kondisi is False:
-        return True
-    if not isinstance(kondisi, str):
+    """True bila `if:` job/langkah tak pernah benar (issue #2492,
+    diperluas #2523): dinilai evaluator ekspresi atas semua skenario
+    event lazim — `false || false`, `!true || false`, `1 == 2`, dan
+    event_name dibandingkan ke event yang tak ada semuanya mati,
+    sedangkan kondisi berkonteks tak dikenal (env.*/needs.*) tetap
+    dihitung hidup (tak terbukti mati)."""
+    if kondisi is None:
         return False
-    teks = kondisi.strip().lower()
-    if teks.startswith("${{") and teks.endswith("}}"):
-        teks = teks[3:-2].strip()
-    if teks in ("false", "!true", "0", "1 == 2", "1==2"):
-        return True
-    if "&& false" in teks or teks.startswith("false &&"):
-        return True
-    import re as _re_mati
-    return bool(_re_mati.search(
-        r"github\.event_name\s*==\s*['\"](?:never|none|tidak-ada)['\"]",
-        teks))
+    skenario = [
+        _konteks_skenario(event, ref)
+        for event, ref in (
+            ("push", "refs/heads/main"),
+            ("pull_request", "refs/pull/1/merge"),
+            ("pull_request_target", "refs/heads/main"),
+            ("workflow_dispatch", "refs/heads/main"),
+            ("schedule", "refs/heads/main"),
+            ("issues", "refs/heads/main"),
+            ("release", "refs/tags/v1"),
+        )
+    ]
+    return all(_nilai_kondisi(kondisi, konteks) is False
+               for konteks in skenario)
 
+
+def _coe_menetralkan(nilai) -> bool:
+    """continue-on-error yang menetralkan kegagalan (issue #2523):
+    true/ekspresi tak terbukti salah = kegagalan langkah/job tak
+    menggagalkan apa pun, jadi ia bukan bukti gerbang hidup."""
+    if nilai is None or nilai is False:
+        return False
+    if isinstance(nilai, str) and nilai.strip().lower() in (
+            "false", "0", ""):
+        return False
+    if isinstance(nilai, (int, float)) and nilai == 0:
+        return False
+    return True
 
 def _langkah_hidup(data: dict) -> list:
-    """Langkah yang job+langkahnya tak dimatikan `if:` (issue #2492)."""
+    """Langkah yang job+langkahnya tak dimatikan `if:` (issue #2492)
+    dan tak dinetralkan continue-on-error (issue #2523): langkah
+    ber-continue-on-error yang merah tetap membuat job success,
+    jadi ia tak membuktikan gerbang apa pun."""
     hidup = []
     jobs = data.get("jobs")
     if isinstance(jobs, dict):
         for job in jobs.values():
-            if not isinstance(job, dict) or _kondisi_mati(job.get("if")):
+            if not isinstance(job, dict) or _kondisi_mati(job.get("if")) \
+                    or _coe_menetralkan(job.get("continue-on-error")):
                 continue
             for langkah in job.get("steps") or []:
                 if isinstance(langkah, dict) and not _kondisi_mati(
-                        langkah.get("if")):
+                        langkah.get("if")) and not _coe_menetralkan(
+                        langkah.get("continue-on-error")):
                     hidup.append(langkah)
     return hidup
 
 
 def _shell_hidup(run: str) -> str:
-    """Buang bagian run: yang tak pernah dieksekusi (issue #2492):
-    sesudah `exit`/`return` tanpa syarat di kolom terluar, di dalam
-    `if false`/`while false`, dan badan fungsi yang tak pernah
-    dipanggil di blok yang sama."""
+    """Buang bagian run: yang tak pernah dieksekusi (issue #2492,
+    diperluas #2523): sesudah exit/return/exec tanpa syarat di kolom
+    terluar (termasuk bentuk `true && exit 0`), di dalam
+    `if false`/`if ! true`/`while false`, badan heredoc yang hanya
+    data (cat/tee/gh --body-file; heredoc interpreter tetap kode),
+    dan badan fungsi yang tak pernah DIPANGGIL di blok yang sama
+    (sebutan di echo/komentar bukan panggilan)."""
     import re as _re_shell
     baris = run.splitlines()
+    # Heredoc: badan data bukan perintah. Interpreter (python3/bash/
+    # node/...) menerima badannya sebagai kode, jadi dipertahankan.
+    hasil_heredoc = []
+    delim_data = None
+    for b in baris:
+        if delim_data is not None:
+            if b.strip() == delim_data:
+                delim_data = None
+            continue
+        hasil_heredoc.append(b)
+        cocok_hd = _re_shell.search(
+            r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1", b)
+        if cocok_hd and "<<<" not in b:
+            perintah = b[:cocok_hd.start()].strip().split()
+            kepala = perintah[0].rsplit("/", 1)[-1] if perintah else ""
+            if kepala not in ("python", "python3", "bash", "sh",
+                              "node", "ruby", "perl"):
+                delim_data = cocok_hd.group(2)
+    baris = hasil_heredoc
     # Badan fungsi: kumpulkan rentangnya; simpan hanya bila namanya
-    # dipanggil di luar definisinya.
+    # dipanggil (posisi perintah) di luar definisinya.
     rentang_fungsi = []
     i = 0
     while i < len(baris):
@@ -335,12 +378,20 @@ def _shell_hidup(run: str) -> str:
     di_dalam_fungsi = set()
     for awal, akhir, _nama in rentang_fungsi:
         di_dalam_fungsi.update(range(awal, akhir + 1))
-    luar = "\n".join(
-        b for n, b in enumerate(baris) if n not in di_dalam_fungsi)
+    luar_baris = [
+        b for n, b in enumerate(baris)
+        if n not in di_dalam_fungsi and not b.strip().startswith("#")]
     buang = set()
     for awal, akhir, nama in rentang_fungsi:
-        if not _re_shell.search(
-                r"(?<![\w-])" + _re_shell.escape(nama) + r"(?![\w-])", luar):
+        pola_panggil = _re_shell.compile(
+            r"(?:^|[;&|]\s*|\bthen\s+|\bdo\s+|!\s*)"
+            + _re_shell.escape(nama) + r"(?:\s|;|&|\||$)")
+        dipanggil = any(
+            pola_panggil.search(b)
+            and not b.strip().startswith(("echo ", "echo\t",
+                                          "printf ", "printf\t"))
+            for b in luar_baris)
+        if not dipanggil:
             buang.update(range(awal, akhir + 1))
     hasil = []
     kedalaman_mati = 0
@@ -354,34 +405,96 @@ def _shell_hidup(run: str) -> str:
             elif s in ("fi", "done") or s.startswith(("fi;", "done;")):
                 kedalaman_mati -= 1
             continue
-        if _re_shell.match(r"(?:if|while)\s+false(?:\s|;|$)", s):
+        if _re_shell.match(
+                r"(?:if|while)\s+(?:false|!\s*true)(?:\s|;|$)", s):
             kedalaman_mati = 1
             continue
-        # exit/return tanpa syarat: kolom terluar blok (tanpa indentasi
-        # sesudah dedent YAML) — yang berindentasi berada di cabang.
-        if b == s and _re_shell.match(r"(?:exit|return)(?:\s+\d+)?\s*(?:;.*)?$", s):
-            break
+        # `if true; then exit 0; fi` di kolom terluar mematikan
+        # sisanya sama seperti exit polos (issue #2523).
+        if b == s and _re_shell.match(
+                r"if\s+(?:true|:)(?:\s*;\s*then|\s+then)?\s*$", s):
+            dalam_if, ada_exit, ada_else = 1, False, False
+            for berikut in baris[n + 1:]:
+                sb = berikut.strip()
+                if _re_shell.match(r"if\b", sb):
+                    dalam_if += 1
+                elif sb in ("fi",) or sb.startswith("fi;"):
+                    dalam_if -= 1
+                    if dalam_if == 0:
+                        break
+                elif dalam_if == 1 and _re_shell.match(
+                        r"(?:else|elif)\b", sb):
+                    ada_else = True
+                elif _re_shell.match(r"(?:exit|return|exec)(?:\s|$)", sb):
+                    ada_exit = True
+            if ada_exit and not ada_else:
+                break
+        # exit/return/exec tanpa syarat di kolom terluar: segmen
+        # pertama, atau sesudah segmen yang pasti sukses (true/:/echo)
+        # yang dirangkai &&/; — `true && exit 0` mematikan sisanya.
+        if b == s and s:
+            segmen = _re_shell.split(r"\s*(?:&&|;)\s*", s)
+            mati = False
+            for seg in segmen:
+                seg = seg.strip()
+                if _re_shell.match(
+                        r"(?:exit|return|exec)(?:\s|$)", seg):
+                    mati = True
+                    break
+                if not (seg in ("true", ":")
+                        or seg.startswith(("echo ", "echo\t",
+                                           "printf ", "printf\t"))):
+                    break
+            if mati:
+                break
         hasil.append(b)
     return "\n".join(hasil)
 
-
 def _run_nyata(data: dict) -> str:
-    """Isi langkah run: yang benar-benar dieksekusi (issue #2328):
-    baris komentar shell dan segmen echo/printf dibuang, jadi
-    `run: echo rm -rf scripts tools` tak memenuhi kunci apa pun.
-    Langkah/job mati dan shell mati ikut dibuang (issue #2492)."""
+    """Isi langkah run: yang benar-benar dieksekusi DAN kegagalannya
+    menggagalkan langkah (issue #2328, diperluas #2523): baris
+    komentar shell dan segmen echo/printf dibuang; perintah yang
+    kegagalannya ditelan `|| true`/`|| echo`/`|| :`/fallback lain,
+    dinegasikan `!`, atau berjalan sesudah `set +e` bukan bukti
+    gerbang. `|| exit 1`/`|| false` mempertahankan kegagalan."""
+    import re as _re_run
     baris_nyata = []
     for langkah in _langkah_hidup(data):
         run = langkah.get("run")
         if not isinstance(run, str):
             continue
+        errexit_mati = False
         for baris in _shell_hidup(run).splitlines():
             s = baris.strip()
             if not s or s.startswith("#"):
                 continue
+            if _re_run.match(r"set\s+\+e(?:\s|;|$)", s) or \
+                    _re_run.match(r"set\s+\+o\s+errexit(?:\s|;|$)", s):
+                errexit_mati = True
+                continue
+            if _re_run.match(r"set\s+-e(?:\s|;|$)", s) or \
+                    _re_run.match(r"set\s+-o\s+errexit(?:\s|;|$)", s):
+                errexit_mati = False
+                continue
+            if errexit_mati:
+                continue
+            # Rantai ||: segmen sebelum || yang RHS-nya menelan
+            # kegagalan dibuang; hanya rantai yang berakhir
+            # exit/return bukan-nol atau false yang utuh.
+            potongan = s.split("||")
+            if len(potongan) > 1:
+                ekor = potongan[-1].strip()
+                if not _re_run.match(
+                        r"(?:exit|return)\s+[1-9]\d*\s*(?:;.*)?$|false\s*(?:;.*)?$",
+                        ekor):
+                    s = ekor
             segmen = []
-            for potong in s.replace("&&", ";").replace("||", ";").split(";"):
+            for potong in s.replace("&&", ";").split(";"):
                 p = potong.strip()
+                if p.startswith("! "):
+                    continue  # negasi: kegagalan jadi sukses
+                if p.endswith("&") and not p.endswith("&&"):
+                    continue  # latar: kegagalan tak menggagalkan langkah
                 if p and not p.startswith(("echo ", "echo\t", "printf ",
                                            "printf\t", ":", "true")):
                     segmen.append(p)
@@ -389,11 +502,568 @@ def _run_nyata(data: dict) -> str:
                 baris_nyata.append("; ".join(segmen))
     return "\n".join(baris_nyata)
 
-
 def _pemicu_workflow(data: dict) -> dict:
     # YAML 1.1 membaca kunci `on:` sebagai boolean True.
     pemicu = data.get(True, data.get("on"))
     return pemicu if isinstance(pemicu, dict) else {}
+
+
+
+# --- Evaluator ekspresi `if:` GitHub (issue #2521) ---
+# Gerbang lama hanya mencari substring pola gerbang, sehingga kondisi
+# yang BENAR di PR (mis. `github.event_name != 'pull_request' || true`
+# atau `== 'pull_request' || github.ref == 'refs/heads/main'`) lolos.
+# Evaluator tiga-nilai ini menilai kondisi pada skenario konkret:
+# True/False terbukti, None = tak bisa dibuktikan (konteks tak dikenal
+# seperti env.*/needs.*) — pemanggil gerbang keamanan menuntut False
+# terbukti pada skenario PR, jadi None ikut menggagalkan (fail-closed).
+
+def _token_ekspresi(teks: str) -> list | None:
+    import re as _re_tok
+    pola = _re_tok.compile(
+        r"\s*(?:(?P<string>'(?:[^']|'')*')"
+        r"|(?P<angka>\d+(?:\.\d+)?)"
+        r"|(?P<op>==|!=|<=|>=|&&|\|\||[!<>(),\[\]])"
+        r"|(?P<nama>[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*))")
+    token = []
+    pos = 0
+    while pos < len(teks):
+        if teks[pos:].strip() == "":
+            break
+        cocok = pola.match(teks, pos)
+        if not cocok:
+            return None
+        pos = cocok.end()
+        if cocok.group("string") is not None:
+            token.append(("string",
+                          cocok.group("string")[1:-1].replace("''", "'")))
+        elif cocok.group("angka") is not None:
+            token.append(("angka", float(cocok.group("angka"))))
+        elif cocok.group("op") is not None:
+            token.append(("op", cocok.group("op")))
+        else:
+            token.append(("nama", cocok.group("nama")))
+    token.append(("op", ""))
+    return token
+
+
+def _kebenaran(nilai):
+    """Nilai -> True/False/None (None = tak terbukti)."""
+    if nilai is None or isinstance(nilai, bool):
+        return nilai
+    if isinstance(nilai, (int, float)):
+        return nilai != 0
+    if isinstance(nilai, str):
+        rendah = nilai.strip().lower()
+        if rendah in ("true",):
+            return True
+        if rendah in ("false", ""):
+            return False
+        return True
+    return None
+
+
+def _sama_github(a, b):
+    """Kesamaan longgar GitHub: tak peka huruf, bool/angka vs string."""
+    if a is None or b is None:
+        return None
+    def normal(nilai):
+        if isinstance(nilai, bool):
+            return "true" if nilai else "false"
+        if isinstance(nilai, (int, float)):
+            return ("#%g" % nilai)
+        teks = str(nilai).strip().lower()
+        try:
+            return "#%g" % float(teks)
+        except ValueError:
+            return teks
+    return normal(a) == normal(b)
+
+
+def _nilai_kondisi(kondisi, konteks: dict):
+    """Nilai `if:` pada konteks skenario: True/False/None.
+
+    Tanpa `if:` (None) kondisi benar (langkah jalan). Ekspresi yang
+    tak terurai / konteks tak dikenal = None (tak terbukti)."""
+    if kondisi is None:
+        return True
+    if isinstance(kondisi, bool):
+        return kondisi
+    if isinstance(kondisi, (int, float)):
+        return kondisi != 0
+    if not isinstance(kondisi, str):
+        return None
+    teks = kondisi.strip()
+    if teks.startswith("${{") and teks.endswith("}}"):
+        teks = teks[3:-2].strip()
+    token = _token_ekspresi(teks)
+    if token is None:
+        return None
+    posisi = [0]
+
+    def lihat():
+        return token[posisi[0]]
+
+    def ambil():
+        tok = token[posisi[0]]
+        posisi[0] += 1
+        return tok
+
+    def parse_atau():
+        nilai = parse_dan()
+        while lihat() == ("op", "||"):
+            ambil()
+            kanan = parse_dan()
+            a, b = _kebenaran(nilai), _kebenaran(kanan)
+            nilai = True if (a or b) else (
+                False if a is False and b is False else None)
+        return nilai
+
+    def parse_dan():
+        nilai = parse_banding()
+        while lihat() == ("op", "&&"):
+            ambil()
+            kanan = parse_banding()
+            a, b = _kebenaran(nilai), _kebenaran(kanan)
+            nilai = False if (a is False or b is False) else (
+                True if a and b else None)
+        return nilai
+
+    def parse_banding():
+        nilai = parse_unari()
+        while lihat()[0] == "op" and lihat()[1] in (
+                "==", "!=", "<", ">", "<=", ">="):
+            op = ambil()[1]
+            kanan = parse_unari()
+            if op in ("==", "!="):
+                sama = _sama_github(nilai, kanan)
+                nilai = sama if op == "==" else (
+                    None if sama is None else not sama)
+            elif nilai is None or kanan is None:
+                nilai = None
+            else:
+                try:
+                    a, b = float(nilai), float(kanan)
+                except (TypeError, ValueError):
+                    a, b = str(nilai).lower(), str(kanan).lower()
+                nilai = {"<": a < b, ">": a > b,
+                         "<=": a <= b, ">=": a >= b}[op]
+        return nilai
+
+    def parse_unari():
+        if lihat() == ("op", "!"):
+            ambil()
+            nilai = _kebenaran(parse_unari())
+            return None if nilai is None else not nilai
+        return parse_primer()
+
+    def parse_primer():
+        jenis, isi = ambil()
+        if (jenis, isi) == ("op", "("):
+            nilai = parse_atau()
+            if ambil() != ("op", ")"):
+                raise ValueError("kurung tak tertutup")
+            return nilai
+        if jenis in ("string", "angka"):
+            return isi
+        if jenis != "nama":
+            raise ValueError(f"token tak terduga {jenis}:{isi}")
+        rendah = isi.lower()
+        if rendah in ("true", "false"):
+            return rendah == "true"
+        if rendah in ("null",):
+            return None
+        if lihat() == ("op", "("):
+            ambil()
+            argumen = []
+            if lihat() != ("op", ")"):
+                while True:
+                    argumen.append(parse_atau())
+                    if lihat() == ("op", ","):
+                        ambil()
+                        continue
+                    break
+            if ambil() != ("op", ")"):
+                raise ValueError("kurung fungsi tak tertutup")
+            return _fungsi_github(rendah, argumen)
+        nama = isi
+        # Indeks literal: github['event_name'] == github.event_name.
+        while lihat() == ("op", "["):
+            ambil()
+            jenis_idx, isi_idx = ambil()
+            if jenis_idx != "string" or ambil() != ("op", "]"):
+                raise ValueError("indeks non-literal")
+            nama = nama + "." + isi_idx
+        return konteks.get(nama.lower())
+
+    try:
+        hasil = parse_atau()
+        if lihat() != ("op", ""):
+            return None
+    except (ValueError, IndexError):
+        return None
+    return _kebenaran(hasil)
+
+
+def _fungsi_github(nama: str, argumen: list):
+    if nama == "always":
+        return True
+    if nama == "success":
+        return True
+    if nama in ("failure", "cancelled"):
+        return None
+    if nama in ("contains", "startswith", "endswith") \
+            and len(argumen) == 2 \
+            and all(isinstance(a, str) for a in argumen):
+        a, b = argumen[0].lower(), argumen[1].lower()
+        return {"contains": b in a, "startswith": a.startswith(b),
+                "endswith": a.endswith(b)}[nama]
+    return None
+
+
+def _konteks_skenario(event: str, ref: str) -> dict:
+    return {
+        "github.event_name": event,
+        "github.ref": ref,
+        "github.ref_name": ref.rsplit("/", 1)[-1],
+        "github.base_ref": "main",
+        "github.head_ref": "cabang-fitur",
+        "github.repository": "tasirin1/tasirin-download-manager",
+    }
+
+
+# Skenario yang definisi/langkahnya bisa dipengaruhi PR atau yang
+# berjalan membawa secret dalam konteks PR (issue #2521).
+_SKENARIO_PR = {
+    "pull_request": _konteks_skenario(
+        "pull_request", "refs/pull/1/merge"),
+    "pull_request_target": _konteks_skenario(
+        "pull_request_target", "refs/heads/main"),
+    # Reusable workflow mewarisi event pemanggilnya; workflow_run
+    # berjalan sesudah workflow PR — keduanya dinilai sebagai PR.
+    "workflow_call": _konteks_skenario(
+        "pull_request", "refs/pull/1/merge"),
+    "workflow_run": _konteks_skenario(
+        "pull_request", "refs/pull/1/merge"),
+}
+
+
+def _pemicu_nama(data: dict) -> set:
+    pemicu = data.get(True, data.get("on"))
+    if isinstance(pemicu, dict):
+        return {str(k) for k in pemicu}
+    if isinstance(pemicu, list):
+        return {str(k) for k in pemicu}
+    if isinstance(pemicu, str):
+        return {pemicu}
+    return set()
+
+
+def _terbukti_mati_di_pr(kondisi, skenario: list) -> bool:
+    """True bila kondisi terbukti False di SEMUA skenario PR."""
+    return all(_nilai_kondisi(kondisi, konteks) is False
+               for konteks in skenario)
+
+
+def _secret_signing(teks: str) -> str | None:
+    """Nama secret signing/kredensial yang nilainya dimuat teks.
+
+    Ekspresi kehadiran boolean murni (`secrets.X != ''`) tidak
+    memuat nilai dan dibuang dulu — tetapi hanya kemunculan itu;
+    nilai secret di sebelahnya tetap tertangkap (issue #2521).
+    Akses dinamis (toJSON(secrets), secrets[format(...)]) tak bisa
+    dibuktikan bukan signing, jadi ikut ditolak. GITHUB_TOKEN dan
+    secret non-kredensial bukan urusan gerbang ini."""
+    import re as _re_sec
+    bersih = _re_sec.sub(
+        r"secrets\s*(?:\.\s*[A-Za-z0-9_]+"
+        r"|\[\s*['\"][A-Za-z0-9_]+['\"]\s*\])"
+        r"\s*(?:!=|==)\s*(?:''|\"\")", " ", teks)
+    for cocok in _re_sec.finditer(
+            r"secrets\s*(?:\.\s*([A-Za-z0-9_]+)"
+            r"|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])", bersih):
+        nama = cocok.group(1) or cocok.group(2)
+        if nama == "GITHUB_TOKEN":
+            continue
+        if _re_sec.search(
+                r"KEY|PASSWORD|PASSWD|SECRET|TOKEN|CERT|SIGN|CREDENTIAL",
+                nama):
+            return nama
+    if _re_sec.search(r"secrets\s*\[(?!\s*['\"])", bersih):
+        return "(akses dinamis secrets[...])"
+    if _re_sec.search(r"\bsecrets\b(?!\s*(?:\.|\[))", bersih):
+        return "(akses dinamis secrets)"
+    return None
+
+
+def _masalah_secret_workflow(nama_berkas: str, data: dict) -> list:
+    """Secret signing tak boleh masuk unit yang bisa jalan di PR.
+
+    Dinilai atas SEMUA workflow bertrigger PR/PR-target/reusable/
+    workflow_run (issue #2521) — bukan hanya build.yml. Unit =
+    env tingkat workflow, field job di luar steps (env/outputs/
+    uses+secrets reusable/with), dan tiap langkah; gerbangnya
+    wajib terbukti False pada skenario PR (evaluator di atas)."""
+    skenario = [_SKENARIO_PR[nama] for nama in _pemicu_nama(data)
+                if nama in _SKENARIO_PR]
+    if not skenario:
+        return []
+    masalah = []
+    for kunci, nilai in data.items():
+        if kunci in ("jobs", "on", True):
+            continue
+        nama_secret = _secret_signing(repr(nilai))
+        if nama_secret:
+            masalah.append(
+                f"{nama_berkas}: field workflow {kunci} memuat secret "
+                f"signing {nama_secret} — diwarisi run PR (issue #2521)")
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict):
+        return masalah
+    for nama_job, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        gerbang_job = _terbukti_mati_di_pr(job.get("if"), skenario)
+        non_langkah = {k: v for k, v in job.items() if k != "steps"}
+        nama_secret = _secret_signing(repr(non_langkah))
+        if job.get("secrets") == "inherit":
+            nama_secret = nama_secret or "(secrets: inherit)"
+        if nama_secret and not gerbang_job:
+            masalah.append(
+                f"{nama_berkas}: job {nama_job} memuat secret signing "
+                f"{nama_secret} tanpa gerbang terbukti bukan-PR "
+                "(issue #2521)")
+        for langkah in job.get("steps") or []:
+            if not isinstance(langkah, dict):
+                continue
+            nama_secret = _secret_signing(repr(langkah))
+            if not nama_secret or gerbang_job:
+                continue
+            if _terbukti_mati_di_pr(langkah.get("if"), skenario):
+                continue
+            masalah.append(
+                f"{nama_berkas}: langkah "
+                f"'{langkah.get('name', '?')}' (job {nama_job}) memuat "
+                f"secret signing {nama_secret} tanpa gerbang terbukti "
+                "bukan-PR (issue #2521)")
+    return masalah
+
+
+def _masalah_gerbang_publish(job_publish: dict,
+                             pemicu: set | None = None) -> list:
+    """Job publish (satu-satunya bertoken tulis) wajib terbukti mati
+    di PR dan di push cabang selain main, serta hidup di push main
+    (issue #2522). Cek substring lama menerima kondisi yang benar
+    di PR asalkan dua substringnya hadir."""
+    if not job_publish:
+        return ["build.yml: job publish hilang (issue #2522)"]
+    kondisi = job_publish.get("if")
+    skenario = [
+        ("PR", _SKENARIO_PR["pull_request"], False),
+        ("push cabang lain",
+         _konteks_skenario("push", "refs/heads/cabang-fitur"), False),
+        ("push main",
+         _konteks_skenario("push", "refs/heads/main"), True),
+    ]
+    # Pemicu PR-target/reusable yang ditambahkan ke build.yml ikut
+    # dinilai: kondisi kini (bukan-PR + ref main) BENAR pada
+    # pull_request_target karena ref-nya main (issue #2522).
+    for nama_pemicu in ("pull_request_target", "workflow_call",
+                        "workflow_run"):
+        if pemicu and nama_pemicu in pemicu:
+            skenario.append(
+                (nama_pemicu, _SKENARIO_PR[nama_pemicu], False))
+    masalah = []
+    for nama, konteks, mau in skenario:
+        dapat = _nilai_kondisi(kondisi, konteks)
+        if dapat is not mau:
+            masalah.append(
+                f"build.yml: job publish pada skenario {nama} bernilai "
+                f"{dapat!r}, wajib {mau!r} — token tulis tak boleh "
+                "beredar di run PR/cabang lain (issue #2522)")
+    return masalah
+
+
+def _uji_gerbang_workflow() -> list:
+    """Self-test matriks gerbang workflow (issue #2521): evaluator
+    kondisi + pindai secret atas workflow sintetik dua arah."""
+    gagal = []
+
+    def harap(nama, dapat, mau):
+        if dapat != mau:
+            gagal.append(f"{nama}: dapat {dapat!r}, harap {mau!r}")
+
+    pr = _SKENARIO_PR["pull_request"]
+    for kondisi, mau in (
+            ("github.event_name != 'pull_request'", False),
+            ("github.event_name != 'pull_request' || true", True),
+            ("github.event_name == 'pull_request' || "
+             "github.ref == 'refs/heads/main'", True),
+            ("github.event_name == 'push'", False),
+            ("env.HAS_KEYSTORE == 'true' && "
+             "github.event_name != 'pull_request'", False),
+            ("env.HAS_KEYSTORE == 'true'", None),
+            ("always() && github.event_name != 'pull_request'", False),
+            ("!contains(github.ref, 'pull')", False),
+            ("github['event_name'] != 'pull_request'", False),
+            (None, True), (False, False), ("false", False)):
+        harap(f"kondisi {kondisi!r}", _nilai_kondisi(kondisi, pr), mau)
+
+    def wf(pemicu, langkah, job_extra=None, wf_extra=None):
+        job = {"steps": [langkah]}
+        job.update(job_extra or {})
+        data = {"on": pemicu, "jobs": {"j": job}}
+        data.update(wf_extra or {})
+        return _masalah_secret_workflow("uji.yml", data)
+
+    langkah_secret = {"name": "s", "env": {"KS": "${{ secrets.KEYSTORE_BASE64 }}"}}
+    harap("PR tanpa gerbang", bool(wf("pull_request", langkah_secret)), True)
+    harap("PR bergerbang", bool(wf("pull_request", {
+        **langkah_secret, "if": "github.event_name != 'pull_request'"})), False)
+    harap("PR gerbang || true", bool(wf("pull_request", {
+        **langkah_secret,
+        "if": "github.event_name != 'pull_request' || true"})), True)
+    harap("push saja tanpa gerbang",
+          bool(wf("push", langkah_secret)), False)
+    harap("PR-target tanpa gerbang",
+          bool(wf("pull_request_target", langkah_secret)), True)
+    harap("reusable tanpa gerbang",
+          bool(wf("workflow_call", langkah_secret)), True)
+    for nama_secret in ("SIGNING_KEYSTORE", "RELEASE_KEY_PASSWORD",
+                        "MY_PRIVATE_KEY"):
+        harap(f"nama {nama_secret}", bool(wf("pull_request", {
+            "name": "s", "run": "echo ${{ secrets." + nama_secret + " }}"})), True)
+    for run in ("echo ${{ toJSON(secrets) }}",
+                "echo ${{ secrets[format('KEYSTORE_{0}', 'BASE64')] }}"):
+        harap(f"dinamis {run}", bool(wf(
+            "pull_request", {"name": "s", "run": run})), True)
+    harap("boolean murni", bool(wf("pull_request", {
+        "name": "s", "env": {"HAS": "${{ secrets.KEYSTORE_BASE64 != '' }}"}})), False)
+    harap("boolean + nilai", bool(wf("pull_request", {
+        "name": "s", "env": {"HAS": "${{ secrets.KEYSTORE_BASE64 != '' }}"
+                                     "${{ secrets.KEYSTORE_BASE64 }}"}})), True)
+    harap("GITHUB_TOKEN saja", bool(wf("pull_request", {
+        "name": "s", "env": {"T": "${{ secrets.GITHUB_TOKEN }}"}})), False)
+    harap("secrets inherit", bool(wf(
+        "pull_request", {"name": "s", "run": "true"},
+        job_extra={"uses": "./.github/workflows/x.yml",
+                   "secrets": "inherit"})), True)
+    harap("outputs secret", bool(wf(
+        "pull_request", {"name": "s", "run": "true"},
+        job_extra={"outputs": {"x": "${{ secrets.KEY_PASSWORD }}"}})), True)
+    harap("env workflow secret", bool(wf(
+        "pull_request", {"name": "s", "run": "true"},
+        wf_extra={"env": {"KS": "${{ secrets.KEYSTORE_BASE64 }}"}})), True)
+    harap("job bergerbang", bool(wf(
+        "pull_request", langkah_secret,
+        job_extra={"if": "github.event_name == 'push'"})), False)
+    harap("akses kurung siku", bool(wf("pull_request", {
+        "name": "s", "run": "echo ${{ secrets['KEYSTORE_BASE64'] }}"})), True)
+    harap("gerbang target di PR", bool(wf("pull_request", {
+        **langkah_secret,
+        "if": "github.event_name != 'pull_request_target'"})), True)
+    harap("gerbang ref heads di PR", bool(wf("pull_request", {
+        **langkah_secret,
+        "if": "startsWith(github.ref, 'refs/heads/')"})), False)
+    harap("gerbang ref heads di PR-target", bool(wf(
+        "pull_request_target", {
+            **langkah_secret,
+            "if": "startsWith(github.ref, 'refs/heads/')"})), True)
+    harap("env job secret", bool(wf(
+        "pull_request", {"name": "s", "run": "true"},
+        job_extra={"env": {"K": "${{ secrets.KEY_PASSWORD }}"}})), True)
+    harap("with reusable secret", bool(wf(
+        "pull_request", {"name": "s", "run": "true"},
+        job_extra={"uses": "./x.yml",
+                   "with": {"k": "${{ secrets.SIGNING_KEY }}"}})), True)
+    harap("pemetaan secrets reusable", bool(wf(
+        "pull_request", {"name": "s", "run": "true"},
+        job_extra={"uses": "./x.yml",
+                   "secrets": {"k": "${{ secrets.KEY_ALIAS }}"}})), True)
+    # Gerbang publish (issue #2522): matriks kondisi dua arah.
+    for kondisi, sah in (
+            ("github.event_name != 'pull_request' && "
+             "github.ref == 'refs/heads/main'", True),
+            ("github.event_name == 'pull_request' || "
+             "github.ref == 'refs/heads/main'", False),
+            ("github.event_name != 'pull_request' || "
+             "github.ref == 'refs/heads/main'", False),
+            ("github.event_name != 'pull_request'", False),
+            ("github.ref == 'refs/heads/main'", True),
+            ("github.event_name == 'push' && "
+             "github.ref == 'refs/heads/main'", True),
+            ("false", False), (None, False)):
+        harap(f"publish {kondisi!r}",
+              not _masalah_gerbang_publish({"if": kondisi}), sah)
+    harap("publish hilang", bool(_masalah_gerbang_publish({})), True)
+    harap("publish PR-target ditambah", bool(_masalah_gerbang_publish(
+        {"if": "github.event_name != 'pull_request' && "
+               "github.ref == 'refs/heads/main'"},
+        {"push", "pull_request", "pull_request_target"})), True)
+    # Netralisasi langkah gerbang (issue #2523): matriks dua arah
+    # atas _run_nyata/_kondisi_mati dengan perintah gerbang contoh.
+    perintah = "python3 scripts/check_repo.py"
+
+    def run_nyata(run, langkah_extra=None, job_extra=None):
+        langkah = {"name": "g", "run": run}
+        langkah.update(langkah_extra or {})
+        job = {"steps": [langkah]}
+        job.update(job_extra or {})
+        return perintah in _run_nyata({"jobs": {"j": job}})
+
+    for nama, run, hidup in (
+            ("polos", perintah, True),
+            ("|| true", perintah + " || true", False),
+            ("|| echo", perintah + " || echo gagal", False),
+            ("|| :", perintah + " || :", False),
+            ("|| fallback", perintah + " || ls", False),
+            ("|| exit 1", perintah + " || exit 1", True),
+            ("|| false", perintah + " || false", True),
+            ("negasi", "! " + perintah, False),
+            ("set +e", "set +e\n" + perintah, False),
+            ("set +e lalu -e", "set +e\nset -e\n" + perintah, True),
+            ("true && exit 0", "true && exit 0\n" + perintah, False),
+            ("exit 0 polos", "exit 0\n" + perintah, False),
+            ("exec true", "exec true\n" + perintah, False),
+            ("if false", "if false; then\n" + perintah + "\nfi", False),
+            ("if ! true", "if ! true; then\n" + perintah + "\nfi", False),
+            ("heredoc cat", "cat <<'EOF'\n" + perintah + "\nEOF", False),
+            ("heredoc python", "python3 - <<'PY'\n" + perintah + "\nPY", True),
+            ("fungsi disebut echo",
+             "gerbang() {\n" + perintah + "\n}\necho gerbang", False),
+            ("fungsi disebut komentar",
+             "gerbang() {\n" + perintah + "\n}\n# gerbang", False),
+            ("fungsi dipanggil",
+             "gerbang() {\n" + perintah + "\n}\ngerbang", True),
+            ("echo perintah", "echo " + perintah, False),
+            ("if true exit", "if true; then\n  exit 0\nfi\n" + perintah, False),
+            ("latar", perintah + " &", False),
+            ("while titik dua", "while :; do\n" + perintah + "\ndone", True)):
+        harap("run " + nama, run_nyata(run), hidup)
+    harap("coe langkah", run_nyata(
+        perintah, {"continue-on-error": True}), False)
+    harap("coe langkah false", run_nyata(
+        perintah, {"continue-on-error": False}), True)
+    harap("coe job", run_nyata(
+        perintah, job_extra={"continue-on-error": True}), False)
+    harap("coe ekspresi", run_nyata(
+        perintah, {"continue-on-error": "${{ true }}"}), False)
+    for kondisi, mati in (
+            ("false", True), ("${{ false || false }}", True),
+            ("${{ !true || false }}", True), ("1 == 2", True),
+            ("github.event_name == 'never'", True),
+            ("success() && false", True),
+            ("github.event_name == 'push'", False),
+            ("env.X == 'true'", False), (None, False)):
+        harap(f"mati {kondisi!r}", _kondisi_mati(kondisi), mati)
+    return gagal
+
+
+def gerbang_workflow_self_test() -> Result:
+    gagal = _uji_gerbang_workflow()
+    return Result(
+        "self-test gerbang workflow", not gagal, 0.0,
+        "; ".join(gagal) if gagal else "Matriks gerbang workflow lolos.")
 
 
 def _input_aksi(data: dict, awalan_uses: str) -> dict:
@@ -772,6 +1442,22 @@ def admin_consistency() -> Result:
                     "verify.yml: langkah guard "
                     f"'{langkah.get('name', '?')}' punya if: — guard "
                     "wajib jalan tanpa pengecualian workflow (issue #2492)")
+            if ("python3 scripts/check_changelog.py" in run_langkah
+                    or "python3 scripts/check_repo.py" in run_langkah) \
+                    and _coe_menetralkan(
+                        langkah.get("continue-on-error")):
+                problems.append(
+                    "verify.yml: langkah guard "
+                    f"'{langkah.get('name', '?')}' ber-continue-on-error "
+                    "— guard merah tak lagi menggagalkan job "
+                    "(issue #2523)")
+        for nama_job_v, job_v in (verify_data.get("jobs") or {}).items():
+            if isinstance(job_v, dict) and _coe_menetralkan(
+                    job_v.get("continue-on-error")):
+                problems.append(
+                    f"verify.yml: job {nama_job_v} ber-continue-on-error "
+                    "— kesimpulan check-run verify selalu success "
+                    "(issue #2523)")
         verify_yml = _run_nyata(verify_data)
         if "rm -rf scripts tools" not in verify_yml:
             problems.append(
@@ -807,13 +1493,12 @@ def admin_consistency() -> Result:
                 problems.append(
                     f"build.yml: pemicu {pemicu_wajib} hilang (issue #2492)")
         job_publish = (build_data.get("jobs") or {}).get("publish") or {}
-        if_publish = str(job_publish.get("if", ""))
-        if (_kondisi_mati(job_publish.get("if"))
-                or "pull_request" not in if_publish
-                or "refs/heads/main" not in if_publish):
+        if _coe_menetralkan(job_publish.get("continue-on-error")):
             problems.append(
-                "build.yml: job publish tak bergerbang bukan-PR + main "
-                "(issue #2492)")
+                "build.yml: job publish ber-continue-on-error — "
+                "kegagalan publish tersamar success (issue #2523)")
+        problems += _masalah_gerbang_publish(
+            job_publish, _pemicu_nama(build_data))
         langkah_publish = [
             s for s in _langkah_hidup(build_data)
             if "publish-audit-rilis.sh" in _shell_hidup(str(s.get("run", "")))]
@@ -829,53 +1514,21 @@ def admin_consistency() -> Result:
         env_atas = build_data.get("env") or {}
         if "MAX_APK_BYTES" not in env_atas:
             problems.append("build.yml: env MAX_APK_BYTES hilang")
-        # Secret signing tak boleh masuk langkah yang bisa jalan di
-        # pull_request (issue #2490): definisi workflow PR berasal
-        # dari kepala PR, jadi langkah ber-secret signing wajib
-        # bergerbang event bukan-PR (di langkahnya atau job-nya).
-        # Env tingkat workflow/job yang memuat NILAI secret sama
-        # bahayanya (diwarisi semua langkah) — kecuali ekspresi
-        # kehadiran boolean `secrets.X != ''` seperti HAS_KEYSTORE.
-        import re as _re_secret
-        pola_secret = _re_secret.compile(
-            r"secrets\s*(?:\.\s*|\[\s*['\"])"
-            r"(KEYSTORE_[A-Z_]+|KEY_ALIAS|KEY_PASSWORD)")
-        pola_gerbang_pr = _re_secret.compile(
-            r"github\.event_name\s*!=\s*['\"]pull_request['\"]"
-            r"|github\.event_name\s*==\s*['\"](?:push|workflow_dispatch|schedule)['\"]")
-        for tingkat, env_tingkat in (
-                ("workflow", build_data.get("env") or {}),):
-            for kunci_env, nilai_env in env_tingkat.items():
-                teks_env = str(nilai_env)
-                if pola_secret.search(teks_env) and not _re_secret.search(
-                        r"secrets\.[A-Z0-9_]+\s*(?:!=|==)\s*''\s*\}\}", teks_env):
-                    problems.append(
-                        f"build.yml: env {tingkat} {kunci_env} memuat nilai "
-                        "secret signing — warisan semua langkah termasuk PR "
-                        "(issue #2490)")
-        for nama_job, job in (build_data.get("jobs") or {}).items():
-            if not isinstance(job, dict):
+        # Secret signing tak boleh masuk unit yang bisa jalan di PR
+        # (issue #2490, diperluas #2521): SELURUH workflow bertrigger
+        # PR/PR-target/reusable/workflow_run dipindai — bukan hanya
+        # build.yml — dan gerbangnya dinilai evaluator ekspresi pada
+        # skenario PR, bukan substring pola gerbang.
+        for berkas_wf in sorted(
+                list((ROOT / ".github/workflows").glob("*.yml"))
+                + list((ROOT / ".github/workflows").glob("*.yaml"))):
+            rel_wf = str(berkas_wf.relative_to(ROOT))
+            try:
+                data_wf = _yaml_workflow(rel_wf)
+            except Exception as exc:
+                problems.append(f"{rel_wf} tak terbaca: {exc}")
                 continue
-            for kunci_env, nilai_env in (job.get("env") or {}).items():
-                teks_env = str(nilai_env)
-                if pola_secret.search(teks_env) and not _re_secret.search(
-                        r"secrets\.[A-Z0-9_]+\s*(?:!=|==)\s*''\s*\}\}", teks_env):
-                    problems.append(
-                        f"build.yml: env job {nama_job} {kunci_env} memuat "
-                        "nilai secret signing (issue #2490)")
-            gerbang_job = str(job.get("if", ""))
-            for langkah in job.get("steps") or []:
-                if not isinstance(langkah, dict):
-                    continue
-                if not pola_secret.search(repr(langkah)):
-                    continue
-                if pola_gerbang_pr.search(
-                        gerbang_job + " " + str(langkah.get("if", ""))):
-                    continue
-                problems.append(
-                    "build.yml: langkah "
-                    f"'{langkah.get('name', '?')}' memuat secret signing "
-                    "tanpa gerbang bukan-pull_request (issue #2490)")
+            problems += _masalah_secret_workflow(rel_wf, data_wf)
         # Produsen VER_* berbentuk echo >> GITHUB_ENV, jadi yang
         # dinilai run mentah (bukan _run_nyata yang membuang echo).
         run_build = "\n".join(
@@ -1083,6 +1736,7 @@ def fast_checks() -> list[Result]:
     results += list(static_checks())
     results.append(agents_md_completeness())
     results.append(admin_consistency())
+    results.append(gerbang_workflow_self_test())
     results.append(hook_pin_check())
     # Rentang diff verifikasi-path dari lingkungan (issue #1085):
     # workflow CI meneruskan rentang eventnya lewat variabel ini agar

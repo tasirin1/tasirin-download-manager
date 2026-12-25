@@ -59,7 +59,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── scripts/security_audit.py        # Audit statis bug/error/keamanan + self-test
 ├── scripts/upload_smoke_test.js      # Smoke test alur upload (stub DOM/XHR, tanpa dependensi)
 ├── scripts/check_repo.py             # Satu pintu guard cepat repo (tak pernah menjalankan ./gradlew)
-├── scripts/check_verification_keys.py # Gerbang kunci PGP verification-metadata.xml (daftar dikenal: gradle/verification-known-keys.txt + verification-ignored-keys.txt, issue #1990/#2491)
+├── scripts/check_verification_keys.py # Gerbang kunci PGP verification-metadata.xml (daftar dikenal: gradle/verification-known-keys.txt + verification-ignored-keys.txt + verification-known-scopes.txt, issue #1990/#2491/#2524)
 ├── scripts/cek-cepat.sh              # Cek cepat pra-push tanpa SDK (vektor 0.x, README, secret, remote)
 ├── tools/verifikasi-path.py          # Verifikasi path tanpa SDK (acuan yatim, manifest, import mati, hapusan)
 ├── tools/kupas_js_html.py            # Kupas string/komentar JS+HTML untuk gerbang hitung definisi fmtDate (dipakai verifikasi-path.py + cek-cepat.sh, issue #1994)
@@ -103,7 +103,7 @@ Panduan lengkap yang lain (fitur, cara pakai, troubleshooting) ada di
 ├── app/src/test/                     # Unit test JVM (junit4): download queue/resume/speed,
 │                                     # item codec, formats/names/mime/hex/pin,
 │                                     # checksums, streams, scan cache, server log/security/stream
-├── gradle/verification-metadata.xml  # Checksum sha256 semua dependensi + tanda tangan PGP hanya artefak yang penerbitnya menyediakan (saat ini 5 berkas POM/module dari 1.442 artefak, nol biner jar/aar; verify-signatures AKTIF sejak #1767; keyring: gradle/verification-keyring.keys; daftar kunci dikenal yang digerbang check_verification_keys.py: gradle/verification-known-keys.txt, issue #1990; verifikasi strict di CI)
+├── gradle/verification-metadata.xml  # Checksum sha256 semua dependensi + tanda tangan PGP hanya artefak yang penerbitnya menyediakan (saat ini 5 berkas POM/module dari 1.442 artefak, nol biner jar/aar; verify-signatures AKTIF sejak #1767; keyring: gradle/verification-keyring.keys; daftar kunci+scope dikenal yang digerbang check_verification_keys.py: gradle/verification-known-keys.txt + verification-known-scopes.txt, issue #1990/#2524; verifikasi strict di CI)
 └── gradle wrapper                    # build via ./gradlew (CI saja untuk rilis)
 ```
 
@@ -327,7 +327,7 @@ kuat dan tanpa diskusi:
 15. **Changelog wajib per perubahan kode** — commit yang mengubah `app/src/main/`,
     `app/src/test/`, `app/src/androidTest/`, `scripts/`, `tools/`, `gradle/`,
     `.github/`, `.githooks/`, `docs/`, `remote.src.html`, `app/build.gradle.kts`,
-    `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, atau
+    `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `gradlew`, `gradlew.bat`, atau
     `app/proguard-rules.pro` wajib menyertakan entri `CHANGELOG.md` — cakupan
     persis `CODE_PREFIXES` + `CODE_EXACT` di `scripts/check_changelog.py`
     (sumber kebenaran cakupannya adalah skrip itu; bila skrip berubah,

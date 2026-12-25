@@ -209,14 +209,71 @@ def minify_js(js: str) -> str:
     # membuang indentasi, baris kosong, dan komentar // di awal baris tidak
     # mengubah semantik; baris dipertahankan supaya ASI (semicolon insertion)
     # tetap aman. node --check di CI memverifikasi hasilnya.
+    # Baris // DI DALAM komentar blok tak dibuang (issue #2527):
+    # membuangnya bisa ikut membuang penutup */ di baris itu dan
+    # menggeser batas komentar sehingga kode sesudahnya tertelan
+    # komentar berikutnya — sintaks tetap sah, semantik berubah
+    # diam-diam. Keadaan komentar blok dilacak melintasi baris
+    # dengan kesadaran string dan komentar baris; kekeliruan
+    # pelacakan (mis. /* di dalam literal regex) hanya membuat
+    # baris komentar dipertahankan, tak pernah mengubah semantik.
+    dalam_blok = []
+    blok = False
+    i, n = 0, len(js)
+    while i < n:
+        if blok:
+            if js.startswith("*/", i):
+                blok = False
+                dalam_blok.append(False)
+                i += 2
+            else:
+                dalam_blok.append(js[i] != "\n")
+                i += 1
+            continue
+        c = js[i]
+        if c in "'\"":
+            # String tak melintasi baris (asumsi minify terjaga
+            # check_minify_assumptions): lewati sampai kutip penutup.
+            dalam_blok.append(False)
+            i += 1
+            while i < n and js[i] != "\n":
+                dalam_blok.append(False)
+                if js[i] == "\\":
+                    if i + 1 < n and js[i + 1] != "\n":
+                        dalam_blok.append(False)
+                        i += 1
+                elif js[i] == c:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if js.startswith("//", i):
+            while i < n and js[i] != "\n":
+                dalam_blok.append(False)
+                i += 1
+            continue
+        if js.startswith("/*", i):
+            blok = True
+            dalam_blok.extend((False, False))
+            i += 2
+            continue
+        dalam_blok.append(False)
+        i += 1
     out = []
+    posisi = 0
     for line in js.split("\n"):
-        line = line.strip()
-        if not line:
+        awal_baris = posisi
+        posisi += len(line) + 1
+        stripped = line.strip()
+        if not stripped:
             continue
-        if line.startswith("//"):
-            continue
-        out.append(line)
+        if stripped.startswith("//"):
+            # Posisi // pertama di baris ini: di dalam komentar
+            # blok atau bukan?
+            geser = line.index("//")
+            if not dalam_blok[awal_baris + geser]:
+                continue
+        out.append(stripped)
     return "\n".join(out)
 
 
@@ -976,6 +1033,40 @@ KASUS_SELF_TEST_MINIFY = (
 )
 
 
+# Kasus self-test minify_js (issue #2527): (nama, js, hasil).
+KASUS_SELF_TEST_JS = (
+    ("komentar baris dibuang",
+     "// catatan\nfoo();", "foo();"),
+    ("penutup blok di baris // dipertahankan",
+     "/*\n// */\nfoo();\n/* x */\nbar();",
+     "/*\n// */\nfoo();\n/* x */\nbar();"),
+    ("baris // dalam blok tanpa penutup dipertahankan",
+     "/*\n// catatan\n*/\nfoo();",
+     "/*\n// catatan\n*/\nfoo();"),
+    ("pembuka blok di string bukan komentar",
+     "var s = '/*';\n// catatan\nfoo();",
+     "var s = '/*';\nfoo();"),
+    ("pembuka blok di komentar baris bukan komentar",
+     "// /*\n// catatan\nfoo();", "foo();"),
+    ("blok sebaris utuh",
+     "/* x */ foo();\n// catatan\nbar();",
+     "/* x */ foo();\nbar();"),
+)
+
+
+# Kasus self-test kotlin_literals (issue #2528): (nama, kotlin, literal).
+KASUS_SELF_TEST_KOTLIN = (
+    ("komentar bersarang ber-kutip",
+     '/* /* */ " */\nval label = "hapus"', ["hapus"]),
+    ("komentar bersarang tiga lapis",
+     '/* /* /* */ " */ " */ val x = "ok"', ["ok"]),
+    ("komentar blok biasa",
+     '/* "hapus" */ val x = "ok"', ["ok"]),
+    ("komentar bersarang dalam template",
+     'val s = "${/* /* */ "x" */ 1} hapus"', ["", " hapus"]),
+)
+
+
 KASUS_SELF_TEST_CONTENT = (
     ("content string kedua", '.a{content:"ok" "hapus"}', "", True),
     ("content attr", ".a{content:attr(data-x)}",
@@ -1019,6 +1110,18 @@ def _self_test() -> int:
         if dapat != harap:
             print("GAGAL: %s -> %s" % (nama, dapat))
             gagal += 1
+    for nama, js, harap in KASUS_SELF_TEST_JS:
+        dapat = minify_js(js)
+        if dapat != harap:
+            print("GAGAL: minify_js %s -> %r (harap %r)"
+                  % (nama, dapat, harap))
+            gagal += 1
+    for nama, kotlin, harap in KASUS_SELF_TEST_KOTLIN:
+        dapat = kotlin_literals(kotlin)
+        if dapat != harap:
+            print("GAGAL: kotlin_literals %s -> %r (harap %r)"
+                  % (nama, dapat, harap))
+            gagal += 1
     for nama, masukan, harap in KASUS_SELF_TEST_MINIFY:
         dapat = minify_html(masukan)
         if dapat != harap:
@@ -1040,7 +1143,8 @@ def _self_test() -> int:
             gagal += 1
     total = (len(KASUS_SELF_TEST_I18N) + len(KASUS_SELF_TEST_MASKIR)
              + len(KASUS_SELF_TEST_UPLOAD) + len(KASUS_SELF_TEST_CSS)
-             + len(KASUS_SELF_TEST_MINIFY)
+             + len(KASUS_SELF_TEST_MINIFY) + len(KASUS_SELF_TEST_JS)
+             + len(KASUS_SELF_TEST_KOTLIN)
              + len(KASUS_SELF_TEST_CONTENT) + len(kasus_blok))
     if gagal:
         print("SELF TEST GAGAL: %d dari %d kasus meleset"
@@ -1190,8 +1294,23 @@ def kotlin_literals(src: str) -> list:
         return i
 
     def skip_block_comment(i):
-        end = src.find("*/", i + 2)
-        return n if end < 0 else end + 2
+        # Komentar blok Kotlin boleh bersarang (issue #2528):
+        # berhenti di */ pertama membuat kutip yang masih di dalam
+        # komentar luar terbaca membuka string, sehingga literal
+        # UI sesudahnya tertelan string semu dan kata terlarang di
+        # dalamnya tak sampai ke guard bahasa.
+        kedalaman = 1
+        i += 2
+        while i < n and kedalaman:
+            if src.startswith("/*", i):
+                kedalaman += 1
+                i += 2
+            elif src.startswith("*/", i):
+                kedalaman -= 1
+                i += 2
+            else:
+                i += 1
+        return i
 
     def scan_raw(i):
         # src[i:i+3] == '"""'; isi raw string dipindai sebagai satu
