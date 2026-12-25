@@ -89,7 +89,8 @@ class UpdateDownloadTest {
     }
 
     @Test
-    fun `sidik sertifikat wajib sama persis tak kosong`() {
+    fun `sidik sertifikat lineage rotasi diterima multi persis`() {
+        // Ekspektasi port Python 1:1 port-2690.py (9 kasus OK).
         assertTrue(
             UpdateDownload.certDigestsMatch(setOf("aa"), setOf("aa"))
         )
@@ -102,6 +103,40 @@ class UpdateDownloadTest {
         assertTrue(
             UpdateDownload.certDigestsMatch(
                 setOf("aa", "bb"), setOf("bb", "aa")
+            )
+        )
+        // Lompatan rotasi pertama: lineage arsip memuat kunci lama.
+        assertTrue(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa", "bb"), setOf("aa")
+            )
+        )
+        assertFalse(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa"), setOf("aa", "bb")
+            )
+        )
+        assertFalse(
+            UpdateDownload.certDigestsMatch(setOf("aa"), emptySet())
+        )
+        // Multi-penandatangan tetap wajib sama persis.
+        assertTrue(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa", "bb"), setOf("bb", "aa"),
+                archiveMultipleSigners = true,
+                installedMultipleSigners = true
+            )
+        )
+        assertFalse(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa", "bb"), setOf("aa"),
+                archiveMultipleSigners = true
+            )
+        )
+        assertFalse(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa"), setOf("aa", "bb"),
+                installedMultipleSigners = true
             )
         )
     }

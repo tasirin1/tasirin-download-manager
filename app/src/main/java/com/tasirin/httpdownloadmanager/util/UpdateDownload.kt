@@ -98,10 +98,23 @@ object UpdateDownload {
         return expected > 0L && downloaded == expected
     }
 
-    /** Himpunan sidik sertifikat penandatangan wajib sama persis
-     *  dan tak kosong. Murni agar bisa di-unit-test. */
-    internal fun certDigestsMatch(archive: Set<String>, installed: Set<String>): Boolean =
-        archive.isNotEmpty() && installed.isNotEmpty() && archive == installed
+    /** Vonis sidik sertifikat (issue #2690): penandatangan
+     *  terpasang wajib termasuk lineage arsip (subset), agar
+     *  lompatan rotasi kunci pertama yang sah tak ditolak;
+     *  APK multi-penandatangan tetap wajib sama persis seperti
+     *  installer sistem. Keduanya wajib tak kosong. Murni. */
+    internal fun certDigestsMatch(
+        archive: Set<String>,
+        installed: Set<String>,
+        archiveMultipleSigners: Boolean = false,
+        installedMultipleSigners: Boolean = false
+    ): Boolean {
+        if (archive.isEmpty() || installed.isEmpty()) return false
+        if (archiveMultipleSigners || installedMultipleSigners) {
+            return archive == installed
+        }
+        return archive.containsAll(installed)
+    }
 
     /** Vonis akhir sesudah verifyApk (issue #2632): batal yang
      *  ditekan selama verifikasi menang atas vonis apa pun;
@@ -395,7 +408,13 @@ object UpdateDownload {
         if (archive.versionCodeCompat() <= installed.versionCodeCompat()) {
             return "APK is not newer than the installed version"
         }
-        if (!certDigestsMatch(certDigests(archive), certDigests(installed))) {
+        val archiveCerts = certDigests(archive)
+        val installedCerts = certDigests(installed)
+        if (!certDigestsMatch(
+                archiveCerts.first, installedCerts.first,
+                archiveCerts.second, installedCerts.second
+            )
+        ) {
             return "APK signature does not match the installed app"
         }
         return null
@@ -441,27 +460,35 @@ object UpdateDownload {
         }.getOrNull()
     }
 
+    /** Sidik sertifikat + bendera multi-penandatangan. Untuk
+     *  penandatangan tunggal yang dinilai adalah riwayat
+     *  lineage-nya (issue #2690); multi-penandatangan dinilai
+     *  dari penandatangan isi saat ini. */
     @Suppress("DEPRECATION")
-    private fun certDigests(info: PackageInfo): Set<String> {
+    private fun certDigests(info: PackageInfo): Pair<Set<String>, Boolean> {
+        var multiple = false
         val certs: List<ByteArray> = if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
         ) {
-            val signing = info.signingInfo ?: return emptySet()
-            // APK dengan rotasi kunci: riwayat penandatangan ikut
-            // dinilai agar update sah pasca-rotasi tak ditolak,
-            // tetapi himpunannya tetap wajib sama persis.
-            val all = if (signing.hasMultipleSigners()) {
+            val signing = info.signingInfo
+                ?: return emptySet<String>() to false
+            multiple = signing.hasMultipleSigners()
+            val all = if (multiple) {
                 signing.apkContentsSigners
             } else {
                 signing.signingCertificateHistory
             }
             all?.map { it.toByteArray() } ?: emptyList()
         } else {
-            info.signatures?.map { it.toByteArray() } ?: emptyList()
+            val sigs = info.signatures?.map { it.toByteArray() }
+                ?: emptyList()
+            multiple = sigs.size > 1
+            sigs
         }
-        return certs.map { bytes ->
+        val digests = certs.map { bytes ->
             MessageDigest.getInstance("SHA-256").digest(bytes)
                 .joinToString("") { "%02x".format(it) }
         }.toSet()
+        return digests to multiple
     }
 }
