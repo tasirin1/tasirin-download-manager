@@ -27,6 +27,16 @@ class FileNamesTest {
         // Nama bertitik satu di depan dinetralkan (issue #2710):
         // tak menjadi berkas tersembunyi.
         assertEquals("_.hidden", FileNames.safe(".hidden"))
+        // Pemangkasan tak menghasilkan nama hanya-ekstensi
+        // berawalan titik (issue #2778), cabang byte dan char.
+        assertEquals(
+            "_." + "\u6f22".repeat(79),
+            FileNames.safe("\uD83D\uDE00." + "\u6f22".repeat(79))
+        )
+        assertEquals(
+            "_." + "a".repeat(198),
+            FileNames.safe("\uD83D\uDE00." + "a".repeat(198))
+        )
         assertEquals("film_.mp4", FileNames.safe("film\u2060.mp4"))
         assertEquals("a_b.mp4", FileNames.safe("a\u00ADb.mp4"))
         assertEquals("a_b.mp4", FileNames.safe("a\uDB40\uDC41b.mp4"))

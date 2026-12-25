@@ -157,7 +157,12 @@ object FileNames {
                 // (issue #1875): potongan bisa berakhir spasi/titik bila
                 // karakter di batas potong adalah spasi/titik — Windows
                 // memangkas ekor itu saat disalin sehingga nama berubah.
-                clean.substring(0, safeCut(clean, 200 - ext.length)).trimEnd('.', ' ') + ext
+                // Basis yang terpotong habis diganti '_' (issue
+                // #2778): hasil ekstensi saja berawalan titik
+                // menjadi berkas tersembunyi.
+                val basePart = clean.substring(0, safeCut(clean, 200 - ext.length))
+                    .trimEnd('.', ' ')
+                (if (basePart.isEmpty()) "_" else basePart) + ext
             } else {
                 clean.substring(0, safeCut(clean, 200)).trimEnd('.', ' ')
             }
@@ -195,7 +200,11 @@ object FileNames {
                 used += w
                 cut += if (w == 4) 2 else 1
             }
-            clean = (base.substring(0, cut) + ext).trimEnd('.', ' ')
+            // Basis terpotong habis (cut=0, mis. emoji 4 byte
+            // melawan budget 2) diganti '_' (issue #2778).
+            val basePart = base.substring(0, cut).trimEnd('.', ' ')
+            clean = ((if (basePart.isEmpty() && ext.isNotEmpty()) "_" else basePart) + ext)
+                .trimEnd('.', ' ')
             if (clean.isEmpty()) clean = "download"
         }
         return clean
