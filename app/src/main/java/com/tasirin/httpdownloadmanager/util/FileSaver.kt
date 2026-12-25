@@ -622,8 +622,16 @@ class FileSaver(context: Context) {
             if (dir != null) {
                 // Nama unik seperti cabang lain: impor upload jangan menimpa
                 // file senama yang sudah ada di folder teks.
-                return writePlainFileStaged(dir, fileName, writer)
-                    .copy(fellBack = publishCascadeFellBack(customFailed, false, false))
+                // Issue #2536: gagal SEBELUM writer terkonsumsi
+                // (klaim nama ditolak, folder penuh/izin dicabut)
+                // jatuh ke langkah kaskade berikut; sesudah
+                // terkonsumsi sebab asli naik apa adanya.
+                try {
+                    return writePlainFileStaged(dir, fileName, writer)
+                        .copy(fellBack = publishCascadeFellBack(customFailed, false, false))
+                } catch (e: Exception) {
+                    if (writerConsumed(writer)) throw e
+                }
             }
             textFailed = true
         }
@@ -890,7 +898,14 @@ class FileSaver(context: Context) {
         // jatuh ke internal seperti bila folder tak bisa dibuat.
         val dir = preparedWriteDir(publicDir) ?: return null
         if (!dir.isDirectory || !dir.canWrite()) return null
-        return writePlainFileStaged(dir, fileName, writer)
+        // Issue #2536: gagal sebelum writer terkonsumsi = null agar
+        // pemanggil jatuh ke internal; sesudah terkonsumsi lempar.
+        return try {
+            writePlainFileStaged(dir, fileName, writer)
+        } catch (e: Exception) {
+            if (writerConsumed(writer)) throw e
+            null
+        }
     }
 
     private fun saveToMediaStore(

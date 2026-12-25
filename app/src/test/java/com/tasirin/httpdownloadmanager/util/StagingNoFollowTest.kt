@@ -223,6 +223,11 @@ class StagingNoFollowTest {
             "saveStream harus membungkus writer dengan pelacak sekali-pakai",
             save.contains("TrackedWriter(writerMentah)")
         )
+        // Issue #2536: folder teks/publik gagal sebelum writer
+        // terkonsumsi jatuh ke kaskade berikut.
+        assertTrue(save.contains("if (writerConsumed(writer)) throw e"))
+        val pub = bodyOf(fileSaverStripped(), "fun writePublicDir(")
+        assertTrue(pub.contains("if (writerConsumed(writer)) throw e"))
     }
 
     @Test
