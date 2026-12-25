@@ -359,6 +359,13 @@ class WebExtractActivity : AppCompatActivity() {
         }
     }
 
+    /** Umpan balik ketukan manual yang gagal di gerbang mana pun
+     *  (issue #2587): tick otomatis tetap senyap karena polling
+     *  berlanjut, tetapi ketukan Grab video tak boleh tanpa reaksi. */
+    private fun noteManualGrabFailed(manual: Boolean) {
+        if (manual) statusText.text = getString(R.string.web_extract_failed)
+    }
+
     /** Cari URL video di DOM utama + iframe: tag video/source (termasuk
      *  `data-src` lazy-load), meta og:video/twitter stream, lalu pindaian
      *  `.mp4` pada HTML + pola JS `file:`/`src:`. */
@@ -371,7 +378,10 @@ class WebExtractActivity : AppCompatActivity() {
         if (finished) return
         // Skrip dibaca dari assets/extract.js (bukan string inline): dex tak lagi
         // memuat blob skrip terpaket yang memicu heuristik antivirus (Wacatac).
-        val js = grabScript() ?: return
+        val js = grabScript() ?: run {
+            noteManualGrabFailed(manual)
+            return
+        }
         webView.evaluateJavascript(js) { raw ->
             if (finished) return@evaluateJavascript
             // Gerbang host penerimaan hasil (issue #1839): halaman
@@ -379,7 +389,10 @@ class WebExtractActivity : AppCompatActivity() {
             // yang lolos gerbang navigasi); hasil grab dari host
             // asing dibuang di sini, bukan diterima sebagai
             // ekstraksi halaman yang diminta.
-            if (!isAllowedHostUrl(webView.url.orEmpty())) return@evaluateJavascript
+            if (!isAllowedHostUrl(webView.url.orEmpty())) {
+                noteManualGrabFailed(manual)
+                return@evaluateJavascript
+            }
             // raw adalah string JSON (evaluateJavascript meng-encode
             // hasil skrip sebagai literal string JSON): urai sebagai
             // JSON sungguhan, bukan bedah string manual (issue #802) —
@@ -389,12 +402,17 @@ class WebExtractActivity : AppCompatActivity() {
             // Payload raksasa tak di-parse di main thread sama
             // sekali (issue #2312).
             if ((raw?.length ?: 0) > MAX_EPISODES_JSON_CHARS + 65_536) {
+                noteManualGrabFailed(manual)
                 return@evaluateJavascript
             }
             val payload = raw?.let {
                 runCatching { JSONArray("[$it]").getString(0) }.getOrNull()
             }.orEmpty()
-            val obj = runCatching { JSONObject(payload) }.getOrNull() ?: return@evaluateJavascript
+            val obj = runCatching { JSONObject(payload) }.getOrNull()
+            if (obj == null) {
+                noteManualGrabFailed(manual)
+                return@evaluateJavascript
+            }
             val episodesJson = trimEpisodes(obj.optJSONArray("episodes"))
             if (episodesJson.isNotBlank() && episodesJson != "[]") lastEpisodesJson = episodesJson
             val src = capGrabUrl(obj.optString("src").replace("\\/", "/"))
