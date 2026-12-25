@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Logika murni unduh update langsung (keputusan owner
  *  2026-12-25); ekspektasi dibuktikan port Python 1:1
@@ -213,5 +215,27 @@ class UpdateDownloadTest {
         assertEquals(100, UpdateDownload.percentOf(300, 200))
         assertEquals(0, UpdateDownload.percentOf(10, 0))
         assertEquals(0, UpdateDownload.percentOf(0, 200))
+    }
+
+    @Test
+    fun `kunci folder updates menolak pihak kedua`() {
+        // Issue #2693: selagi satu pihak memegang kunci folder,
+        // pihak lain tak boleh menyapu/menghapus isinya.
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val owner = Thread {
+            UpdateDownload.tryWithUpdatesDirLock {
+                held.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        owner.start()
+        assertTrue(held.await(5, TimeUnit.SECONDS))
+        assertNull(UpdateDownload.tryWithUpdatesDirLock { "sapu" })
+        release.countDown()
+        owner.join(5_000)
+        assertEquals(
+            "sapu", UpdateDownload.tryWithUpdatesDirLock { "sapu" }
+        )
     }
 }

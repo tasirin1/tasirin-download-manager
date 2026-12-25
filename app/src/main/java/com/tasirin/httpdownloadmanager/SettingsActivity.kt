@@ -1632,13 +1632,20 @@ class SettingsActivity : AppCompatActivity() {
         // APK update terverifikasi ikut dibersihkan + dihitung
         // (issue #2631), kecuali sesi update masih tertunda —
         // berkasnya masih akan ditawarkan/dipakai.
-        if (!com.tasirin.httpdownloadmanager.util.UpdateFlow
-                .hasPendingUpdate()
-        ) {
-            runCatching {
-                File(cacheDir, "updates").listFiles()?.forEach { deleteIf(it) }
+        // Kunci folder yang sama dengan unduhan update
+        // (issue #2693): cek sesi + hapus atomik terhadap
+        // unduhan yang baru mulai; sibuk = lewati folder ini.
+        com.tasirin.httpdownloadmanager.util.UpdateDownload
+            .tryWithUpdatesDirLock {
+                if (!com.tasirin.httpdownloadmanager.util.UpdateFlow
+                        .hasPendingUpdate()
+                ) {
+                    runCatching {
+                        File(cacheDir, "updates").listFiles()
+                            ?.forEach { deleteIf(it) }
+                    }
+                }
             }
-        }
         return files to bytes
     }
 

@@ -171,13 +171,26 @@ object UpdateFlow {
      *  Latest (termasuk sesudah instalasi sukses). Unduhan
      *  yang sedang berjalan tak disentuh. */
     fun clearCachedUpdate(context: Context) {
-        val pending = session
-        if (pending?.phase == SessionPhase.DOWNLOADING) return
-        if (pending != null) clearSession(pending)
-        deleteUpdatesDir(context)
+        // Di bawah kunci folder yang sama dengan unduhan
+        // (issue #2693): bila unduhan baru saja mulai, seluruh
+        // pembersihan dilewati, bukan balapan hapus.
+        UpdateDownload.tryWithUpdatesDirLock {
+            val pending = session
+            if (pending?.phase == SessionPhase.DOWNLOADING) {
+                return@tryWithUpdatesDirLock
+            }
+            if (pending != null) clearSession(pending)
+            deleteUpdatesDirLocked(context)
+        }
     }
 
     private fun deleteUpdatesDir(context: Context) {
+        UpdateDownload.tryWithUpdatesDirLock {
+            deleteUpdatesDirLocked(context)
+        }
+    }
+
+    private fun deleteUpdatesDirLocked(context: Context) {
         runCatching {
             File(context.cacheDir, "updates").listFiles()?.forEach {
                 runCatching { it.delete() }

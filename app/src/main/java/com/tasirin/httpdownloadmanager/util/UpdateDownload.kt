@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -60,6 +61,24 @@ object UpdateDownload {
     }
 
     private val gate = SingleFlightGate()
+
+    /** Pemilik terkunci folder cache/updates (issue #2693):
+     *  unduhan memegang kunci ini selama menyapu/menulis,
+     *  pembersih lain hanya boleh menyentuh folder bila
+     *  tryLock berhasil — cek-lalu-hapus tanpa kunci bersama
+     *  bisa meng-unlink .part yang baru mulai ditulis. */
+    private val updatesDirLock = ReentrantLock()
+
+    /** Jalankan [block] hanya bila folder updates tak sedang
+     *  dimiliki pihak lain; null bila sibuk. */
+    internal fun <T> tryWithUpdatesDirLock(block: () -> T): T? {
+        if (!updatesDirLock.tryLock()) return null
+        try {
+            return block()
+        } finally {
+            updatesDirLock.unlock()
+        }
+    }
 
     /** True bila unduhan update sedang berjalan (termasuk
      *  winding-down sesudah Cancel/rotasi). */
@@ -174,11 +193,13 @@ object UpdateDownload {
         // wajib hidup di sini — unduhan kedua tak boleh menyapu
         // folder/menulis .part yang sama dengan yang pertama.
         if (!gate.tryAcquire()) return Result.Busy
+        updatesDirLock.lock()
         try {
             return downloadLocked(
                 context, info, isCancelled, onProgress, onConnection
             )
         } finally {
+            updatesDirLock.unlock()
             gate.release()
         }
     }
@@ -191,20 +212,22 @@ object UpdateDownload {
     internal fun verifiedCachedFile(
         context: Context,
         info: UpdateInfo
-    ): File? {
-        if (gate.isBusy) return null
+    ): File? = tryWithUpdatesDirLock {
+        if (gate.isBusy) return@tryWithUpdatesDirLock null
         val target = File(
             File(context.cacheDir, "updates"),
             "update-${info.versionCode}.apk"
         )
-        if (!target.isFile || target.length() <= 0L) return null
+        if (!target.isFile || target.length() <= 0L) {
+            return@tryWithUpdatesDirLock null
+        }
         // Tanpa apkSize resmi tak ada gerbang ukuran persis
         // untuk berkas cache: unduh ulang agar Content-Length
         // yang menilai (issue #2633).
         if (info.apkSize <= 0L || target.length() != info.apkSize) {
-            return null
+            return@tryWithUpdatesDirLock null
         }
-        return target.takeIf { verifyApk(context, it, info) == null }
+        target.takeIf { verifyApk(context, it, info) == null }
     }
 
     private fun downloadLocked(
