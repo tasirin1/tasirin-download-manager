@@ -2002,7 +2002,17 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
     }
 
     private fun showRenameDialog(item: DownloadItem) {
-        val input = EditText(this)
+        // View kustom dari overlay dialog, bukan konteks
+        // activity (issue #2828, pola sheet Add Download dan
+        // bar progres update): kursor/gagang seleksi membaca
+        // colorAccent konteks pembuatnya, jadi dari activity
+        // ia oranye fokus D-pad, bukan biru primer overlay
+        // seperti tombol dialognya.
+        val input = EditText(
+            ContextThemeWrapper(
+                this, R.style.Theme_HttpDownloadManager_AlertDialog
+            )
+        )
         // Gaya input resmi (konsistensi tampilan): latar kartu
         // bg_input_tv + padding setara AppInput; sebelumnya EditText
         // polos bergaris bawah bawaan dan teks menempel tepi dialog.

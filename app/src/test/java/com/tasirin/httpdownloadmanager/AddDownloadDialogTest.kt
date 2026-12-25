@@ -129,4 +129,22 @@ class AddDownloadDialogTest {
             mainSource().contains("InputFilter.LengthFilter(512)")
         )
     }
+
+    @Test
+    fun `kolom rename dibuat dari overlay dialog`() {
+        // Issue #2828: EditText Rename dari konteks activity
+        // membaca colorAccent oranye induk untuk kursor dan
+        // gagang seleksi; wajib ContextThemeWrapper overlay
+        // dialog seperti sheet Add Download.
+        val src = mainSource()
+        val rename = src.substring(
+            src.indexOf("private fun showRenameDialog"),
+            src.indexOf("private fun takePersistablePermission")
+        )
+        assertTrue(rename.contains("ContextThemeWrapper("))
+        assertTrue(
+            rename.contains("R.style.Theme_HttpDownloadManager_AlertDialog")
+        )
+        assertTrue(!rename.contains("EditText(this)"))
+    }
 }
