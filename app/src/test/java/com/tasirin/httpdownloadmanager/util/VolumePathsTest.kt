@@ -947,9 +947,15 @@ class VolumePathsTest {
         assertFalse(MediaLibrary.thumbWrapCompleted(10, 50, false))
         // Issue #2836: kegagalan enumerasi memajukan kursor
         // melewati titik gagal, bukan memacetkannya.
-        assertEquals(11, MediaLibrary.thumbCleanupCursorAfterError(10))
-        assertEquals(151, MediaLibrary.thumbCleanupCursorAfterError(150))
-        assertEquals(1, MediaLibrary.thumbCleanupCursorAfterError(0))
+        assertEquals(11, MediaLibrary.thumbCleanupCursorAfterError(10, 5, 0))
+        assertEquals(151, MediaLibrary.thumbCleanupCursorAfterError(150, 5, 0))
+        // Gagal tanpa progres (direktori tak terbaca): kursor
+        // tetap di titik mulai (issue #2917).
+        assertEquals(500, MediaLibrary.thumbCleanupCursorAfterError(0, 0, 500))
+        assertTrue(StoragePrefs.thumbCleanupDue(0L, 1000L, 100L))
+        assertTrue(StoragePrefs.thumbCleanupDue(2000L, 1000L, 100L))
+        assertFalse(StoragePrefs.thumbCleanupDue(950L, 1000L, 100L))
+        assertTrue(StoragePrefs.thumbCleanupDue(900L, 1000L, 100L))
     }
 
     @Test

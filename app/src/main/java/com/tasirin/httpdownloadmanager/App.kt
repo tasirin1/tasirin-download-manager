@@ -50,8 +50,11 @@ class App : Application() {
         // terpengaruh; disk cache tidak menumpuk tanpa menunggu server remote
         // menyala, tapi start aplikasi tidak membayar scan folder thumb tiap kali).
         val lastThumbCleanup = StoragePrefs.lastThumbCleanup(this)
-        if (lastThumbCleanup == 0L ||
-            System.currentTimeMillis() - lastThumbCleanup >= THUMB_CLEANUP_INTERVAL_MS
+        if (StoragePrefs.thumbCleanupDue(
+                lastThumbCleanup,
+                System.currentTimeMillis(),
+                THUMB_CLEANUP_INTERVAL_MS
+            )
         ) {
             // Cap waktu ditulis SETELAH bersih-bersih sukses: bila proses
             // mati di tengah atau bersih-bersih gagal, start berikutnya

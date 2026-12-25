@@ -139,7 +139,17 @@ object MediaLibrary {
      *  sudah terlihat di lintasan yang gagal; entri yang
      *  terlewati dinilai lagi pada siklus bungkus berikut.
      *  Ekspektasi dibuktikan port Python 1:1. */
-    internal fun thumbCleanupCursorAfterError(seen: Int): Int = seen + 1
+    internal fun thumbCleanupCursorAfterError(
+        seen: Int,
+        examined: Int,
+        fallback: Int
+    ): Int =
+        // Gagal tanpa satu pun entri terperiksa (issue
+        // #2917) adalah direktori tak terbaca sesaat, bukan
+        // entri rusak deterministik: kursor tetap di titik
+        // mulai agar jendela yang sama dicoba lagi, bukan
+        // maju melewatinya dan membuang satu siklus bungkus.
+        if (examined == 0) fallback else seen + 1
 
     /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
      *  plafon entri diterima saja tak membatasi traversal -- pohon
@@ -2147,8 +2157,12 @@ object MediaLibrary {
             StoragePrefs.setThumbCleanupCursor(
                 context,
                 when {
-                    firstFailed -> thumbCleanupCursorAfterError(index)
-                    wrapFailed -> thumbCleanupCursorAfterError(wrapSeen)
+                    firstFailed -> thumbCleanupCursorAfterError(
+                        index, examinedFirst, start
+                    )
+                    wrapFailed -> thumbCleanupCursorAfterError(
+                        wrapSeen, wrapExamined, wrapSeen
+                    )
                     else -> nextThumbCleanupCursor(
                         start, examinedFirst, firstCompleted,
                         wrapExamined, wrapCompleted
