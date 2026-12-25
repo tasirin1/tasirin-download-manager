@@ -21,8 +21,17 @@ enum class AddRejection {
     DUPLICATE,
     QUEUE_FULL,
     VALUE_TOO_LONG,
-    INVALID_CHECKSUM
+    INVALID_CHECKSUM,
+    QUEUE_LOADING
 }
+
+/** Penolakan gerbang muatan awal (issue #2732): selama antrean
+ *  tersimpan belum termuat, dedup/cap/nama-unik tak bisa dinilai
+ *  terhadap daftar yang belum utuh, jadi penambahan ditolak
+ *  eksplisit (pengguna/remote mencoba lagi sesaat lagi) daripada
+ *  melahirkan duplikat bernama sama sesudah merge. Murni. */
+internal fun addLoadGateRejection(loadComplete: Boolean): AddRejection? =
+    if (loadComplete) null else AddRejection.QUEUE_LOADING
 
 /** Cap antrean aktif (issue #1960): jumlah item PENDING/DOWNLOADING/
  *  PAUSED. 200 cukup untuk pemakaian berat (batch episode/carousel)

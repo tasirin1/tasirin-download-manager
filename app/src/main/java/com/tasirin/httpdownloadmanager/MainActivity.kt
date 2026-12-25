@@ -306,6 +306,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                     AddRejection.BLOCKED_HOST -> R.string.add_blocked_host
                     AddRejection.VALUE_TOO_LONG -> R.string.add_value_too_long
                     AddRejection.INVALID_CHECKSUM -> R.string.add_invalid_checksum
+                    AddRejection.QUEUE_LOADING -> R.string.add_queue_loading
                 }
             }
             Toast.makeText(this, messageRes, Toast.LENGTH_LONG).show()
@@ -1117,6 +1118,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         var invalidUrlRejected = 0
         var blockedHostRejected = 0
         var valueTooLongRejected = 0
+        var queueLoadingRejected = 0
         var addedCount = 0
 
         /** Catat hasil addDownloadDetailed: sukses mengembalikan id,
@@ -1140,6 +1142,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                     AddRejection.INVALID_URL -> invalidUrlRejected++
                     AddRejection.BLOCKED_HOST -> blockedHostRejected++
                     AddRejection.VALUE_TOO_LONG -> valueTooLongRejected++
+                    AddRejection.QUEUE_LOADING -> queueLoadingRejected++
                 }
                 ""
             }
@@ -1411,6 +1414,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             invalidUrlRejected = 0
             blockedHostRejected = 0
             valueTooLongRejected = 0
+            queueLoadingRejected = 0
             addedCount = 0
             // Media sosial: pakai opsi yang dipilih dari spinner, HANYA
             // bila opsi itu milik URL yang tertulis saat ini (issue
@@ -1549,6 +1553,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 if (invalidUrlRejected > 0) add(getString(R.string.add_invalid_url))
                 if (checksumRejected > 0) add(getString(R.string.add_invalid_checksum))
                 if (duplicateRejected > 0) add(getString(R.string.add_duplicate))
+                if (queueLoadingRejected > 0) add(getString(R.string.add_queue_loading))
             }
             if (rejectionMessages.isNotEmpty()) {
                 Toast.makeText(

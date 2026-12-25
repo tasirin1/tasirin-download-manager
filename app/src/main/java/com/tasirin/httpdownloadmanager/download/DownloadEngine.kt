@@ -833,6 +833,18 @@ class DownloadEngine(appContext: Context) {
         preferredAudioLang: String = "",
         addedViaRemote: Boolean = false
     ): AddDownloadResult {
+        // Gerbang muatan awal (issue #2732): dedup, cap antrean,
+        // dan nama unik di bawah dinilai terhadap _items yang
+        // selama jendela muat latar (#242) belum memuat antrean
+        // tersimpan — menambah di jendela itu bisa melahirkan
+        // duplikat URL/nama (.part bersama) sesudah merge, dan
+        // attemptStart bahkan meluncurkannya sebelum merge.
+        // Tolak eksplisit agar pemanggil mencoba lagi; sejajar
+        // aksi massal lain yang menunggu loadGate.
+        addLoadGateRejection(loadGate.isCompleted)?.let { gate ->
+            App.logEvent("DOWNLOAD REJECTED: queue still loading, retry shortly")
+            return AddDownloadResult.Rejected(gate)
+        }
         val cleanUrl = url.trim()
         // Hanya http(s) yang didukung engine; skema lain (file/ftp/…) hanya
         // gagal obscure di openConnection — tolak sejak antre (defense in depth
