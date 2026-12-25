@@ -21,6 +21,22 @@ object DownloadItemCodec {
     private const val MAX_SCANNED_MIRRORS = 256
     private const val MAX_SCANNED_SEGMENTS = 1024
 
+    // Plafon jumlah item hasil decode + entri yang disapu
+    // (issue #2594): produsen sah membatasi antrean aktif 200 dan
+    // riwayat non-monitor 200, tetapi item termonitor dikecualikan
+    // dari prune dan blob pra-plafon bisa lebih besar — 1024
+    // memberi ruang kepala >2x gabungan sah itu tanpa membiarkan
+    // blob puluhan ribu entri di-parse tiga kali per load
+    // (decode + countDropped + readStoredCreds) dan ditulis ulang
+    // tiap save. Sapu 4096 = 4x plafon hasil, sejajar pola
+    // mirror/segmen di atas: plafon hasil saja tak membatasi
+    // kerja atas array invalid raksasa. Entri di atas plafon
+    // dipangkas sengaja (bukan degradasi): countDropped tidak
+    // menghitungnya, jadi save berikutnya menyusutkan blob
+    // alih-alih terblokir selamanya.
+    const val MAX_DECODED_ITEMS = 1024
+    const val MAX_SCANNED_ITEMS = 4096
+
     // Plafon kelayakan byte progres tersimpan (issue #1058): 2^40.
     private const val MAX_PLAUSIBLE_PROGRESS_BYTES = 1L shl 40
 
@@ -214,7 +230,8 @@ object DownloadItemCodec {
     fun decode(arr: JSONArray, coerceActiveToPaused: Boolean = true): List<DownloadItem> {
         val items = mutableListOf<DownloadItem>()
         val seenIds = HashSet<String>()
-        for (i in 0 until arr.length()) {
+        for (i in 0 until minOf(arr.length(), MAX_SCANNED_ITEMS)) {
+            if (items.size >= MAX_DECODED_ITEMS) break
             val item = parseItem(arr.optJSONObject(i), coerceActiveToPaused) ?: continue
             // Id duplikat dari blob korup/asing (issue #942): engine
             // menilai per-id dengan first-match, jadi duplikat kedua
@@ -237,14 +254,21 @@ object DownloadItemCodec {
      *  per id (#942), jadi entri kedua juga data yang hilang. */
     fun countDropped(arr: JSONArray): Int {
         var dropped = 0
+        var kept = 0
         val seenIds = HashSet<String>()
-        for (i in 0 until arr.length()) {
+        // Jendela sapu yang sama dengan decode (issue #2594):
+        // entri di luar jendela / di atas plafon hasil adalah
+        // pemangkasan sengaja, bukan kehilangan korup — menghitungnya
+        // sebagai dropped menandai degradasi dan memblokir save
+        // yang justru menyusutkan blob raksasa itu.
+        for (i in 0 until minOf(arr.length(), MAX_SCANNED_ITEMS)) {
+            if (kept >= MAX_DECODED_ITEMS) break
             val item = parseItem(arr.optJSONObject(i), coerceActiveToPaused = true)
             if (item == null) {
                 dropped++
                 continue
             }
-            if (!seenIds.add(item.id)) dropped++
+            if (!seenIds.add(item.id)) dropped++ else kept++
         }
         return dropped
     }

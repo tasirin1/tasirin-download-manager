@@ -214,7 +214,12 @@ class DownloadRepository(context: Context) {
      *  sudah terparse oleh load (tanpa parse ulang blob mentah). */
     private fun readStoredCreds(arr: org.json.JSONArray): Map<String, Quad> {
         val out = HashMap<String, Quad>()
-        for (i in 0 until arr.length()) {
+        // Jendela sapu yang sama dengan decode (issue #2594):
+        // kredensial entri di luar jendela decode tak pernah
+        // dipakai item mana pun. Tanpa plafon hasil di sini —
+        // entri korup ber-id di awal jendela tak boleh mengusir
+        // kredensial item sah yang ter-decode sesudahnya.
+        for (i in 0 until minOf(arr.length(), DownloadItemCodec.MAX_SCANNED_ITEMS)) {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.optString("id")
             if (id.isBlank()) continue

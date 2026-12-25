@@ -334,6 +334,35 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - jumlah item dan sapuan berplafon, pemangkasan bukan degradasi (issue 2594)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-2/port_2594_decode_cap.py).
+        fun entry(id: Int) =
+            """{"id":"$id","url":"https://a/$id","fileName":"f$id","state":"PAUSED"}"""
+        val big = org.json.JSONArray(
+            (0 until 5000).joinToString(",", "[", "]") { entry(it) }
+        )
+        assertEquals(
+            DownloadItemCodec.MAX_DECODED_ITEMS,
+            DownloadItemCodec.decode(big).size
+        )
+        // Di atas plafon = pemangkasan sengaja, bukan dropped:
+        // degradasi akan memblokir save yang menyusutkan blob.
+        assertEquals(0, DownloadItemCodec.countDropped(big))
+        // Sapu berhenti di MAX_SCANNED_ITEMS entri korup.
+        val wall = org.json.JSONArray(
+            (0 until DownloadItemCodec.MAX_SCANNED_ITEMS)
+                .joinToString(",", "[", ",") { """{"id":"$it","state":"PAUSED"}""" } +
+                entry(99999) + "]"
+        )
+        assertTrue(DownloadItemCodec.decode(wall).isEmpty())
+        assertEquals(
+            DownloadItemCodec.MAX_SCANNED_ITEMS,
+            DownloadItemCodec.countDropped(wall)
+        )
+    }
+
+    @Test
     fun `decode - rencana segmen partisi persis dipertahankan dan diurutkan`() {
         // Urutan blob terbalik pun diterima: validasi menilai himpunan,
         // hasil dikembalikan terurut menurut indeks.
