@@ -932,6 +932,12 @@ object MediaLibrary {
 
     // internal (bukan private) agar uji galeri menyusun jalur produksi
     // yang sama persis, bukan wrapper khusus uji (issue #684).
+    /** Segmen ".." persis di path baris MediaStore (issue
+     *  #2896); nama yang hanya memuat titik tak ikut tertolak.
+     *  Murni. */
+    internal fun hasDotDotSegment(path: String): Boolean =
+        path.split('/').any { it == ".." }
+
     internal fun allowedFoldersFor(selectedFolders: List<String>, externalRoot: String): List<AllowedFolder> =
         selectedFolders.map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
             .map { AllowedFolder(it, externalRoot) }
@@ -944,6 +950,12 @@ object MediaLibrary {
     ): Boolean {
         val fp = dataPath?.trim()?.trimEnd('/').orEmpty()
         if (fp.isNotEmpty()) {
+            // Baris ber-segmen ".." ditolak fail-closed (issue
+            // #2896): prefix mentah Movies/ meloloskan
+            // Movies/../Secret/x.mp4 padahal berkas sebenarnya di
+            // folder tak terpilih; MediaStore normal tak pernah
+            // menyimpan bentuk itu.
+            if (hasDotDotSegment(fp)) return false
             return allowed.any { pathMatchesFolder(fp, it) }
         }
         // Baris DATA-null dinilai terhadap volume folder terpilih
@@ -954,6 +966,8 @@ object MediaLibrary {
         // lolos lewat folder primer senama.
         val rowVolume = volumeName ?: "external_primary"
         val rel = relativePath?.trim('/')?.trimEnd('/').orEmpty()
+        // RELATIVE_PATH ber-".." sama ditolaknya (issue #2896).
+        if (hasDotDotSegment(rel)) return false
         if (rel.isEmpty()) {
             // Video tepat di akar volume (issue #2297): DATA null +
             // RELATIVE_PATH kosong adalah bentuk sah baris akar;

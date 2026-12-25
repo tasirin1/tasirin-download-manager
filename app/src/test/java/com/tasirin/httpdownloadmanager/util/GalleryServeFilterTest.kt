@@ -126,4 +126,19 @@ class GalleryServeFilterTest {
             base.deleteRecursively()
         }
     }
+
+    @Test
+    fun `baris mediastore ber titik-titik ditolak walau prefix folder cocok`() {
+        // Issue #2896: DATA/RELATIVE_PATH Movies/../Secret tak
+        // boleh lolos saringan folder Movies.
+        assertFalse(
+            sajikan("$root/Movies/../Secret/x.mp4", null, listOf(movies))
+        )
+        assertFalse(
+            sajikan(null, "Movies/../Secret/", listOf(movies), "external_primary")
+        )
+        assertTrue(sajikan("$root/Movies/..hidden/x.mp4", null, listOf(movies)))
+        assertFalse(MediaLibrary.hasDotDotSegment("Movies/a..b"))
+        assertTrue(MediaLibrary.hasDotDotSegment("Movies/../Secret"))
+    }
 }
