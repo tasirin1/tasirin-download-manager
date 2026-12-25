@@ -92,6 +92,17 @@ CODE_BASENAMES = {
     "Pipfile.lock", "poetry.lock", "meson.build", "BUILD.bazel",
     "MODULE.bazel", "WORKSPACE.bazel", ".gitlab-ci.yml",
     "Jenkinsfile", "local.properties", "keystore.properties",
+    # Nama kanonis tetangga yang terlewat perluasan sebelumnya
+    # (issue #2925): Containerfile padanan Dockerfile, BUILD/
+    # WORKSPACE polos Bazel, dan berkas build/CI ekosistem lain
+    # yang sama berdampaknya bila masuk modul mana pun.
+    "Containerfile", "BUILD", "WORKSPACE", "Justfile",
+    ".justfile", "Taskfile.yml", "Taskfile.yaml", "Earthfile",
+    "Tiltfile", "Podfile", "Rakefile", "flake.nix",
+    "default.nix", "shell.nix", "build.zig", "build.zig.zon",
+    "azure-pipelines.yml", "azure-pipelines.yaml",
+    "bitbucket-pipelines.yml", ".travis.yml", "mix.exs",
+    "SConstruct", "Vagrantfile", "Brewfile", "devcontainer.json",
 }
 _CODE_BASENAMES_RENDAH = {nama.lower() for nama in CODE_BASENAMES}
 
@@ -108,8 +119,11 @@ def _butuh_changelog(path: str) -> bool:
     return (path.startswith(CODE_PREFIXES) or path in CODE_EXACT
             or path.endswith(CODE_SUFFIXES)
             or rendah in _CODE_BASENAMES_RENDAH
-            or rendah.startswith(("dockerfile.", "dockerfile-"))
-            or rendah.endswith((".dockerfile", ".pro"))
+            or rendah.startswith(("dockerfile.", "dockerfile-",
+                                  "containerfile.",
+                                  "containerfile-"))
+            or rendah.endswith((".dockerfile", ".containerfile",
+                                 ".pro"))
             or "/src/" in path or path.startswith("src/")
             or path.startswith(("buildSrc/", "fastlane/")))
 
@@ -967,6 +981,23 @@ def _self_test() -> int:
                       ("Jenkinsfile", True),
                       ("lib/local.properties", True),
                       ("lib/keystore.properties", True),
+                      # Nama kanonis tetangga (issue #2925).
+                      ("Containerfile", True),
+                      ("lib/Containerfile", True),
+                      ("containerfile.dev", True),
+                      ("app.containerfile", True),
+                      ("BUILD", True), ("lib/BUILD", True),
+                      ("WORKSPACE", True), ("Justfile", True),
+                      ("Taskfile.yml", True),
+                      ("Earthfile", True), ("Tiltfile", True),
+                      ("Podfile", True), ("Rakefile", True),
+                      ("flake.nix", True), ("build.zig", True),
+                      ("azure-pipelines.yml", True),
+                      ("bitbucket-pipelines.yml", True),
+                      (".travis.yml", True), ("mix.exs", True),
+                      ("SConstruct", True),
+                      ("Vagrantfile", True), ("Brewfile", True),
+                      (".devcontainer/devcontainer.json", True),
                       ("lib/README.md", False),
                       ("LICENSE", False)):
         harap(f"cakupan {path}", _butuh_changelog(path), mau)
