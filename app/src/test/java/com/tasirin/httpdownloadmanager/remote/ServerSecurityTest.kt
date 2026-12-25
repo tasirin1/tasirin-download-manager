@@ -219,7 +219,8 @@ class ServerSecurityTest {
             ServerSecurity.redactLogTextForExport(panjang + " token=SECRET123")
         )
         assertEquals(
-            panjang + "%2526token%253D<redacted>",
+            // redactQueryForLog selalu mengawali hasil dengan "?".
+            "?" + panjang + "%2526token%253D<redacted>",
             ServerSecurity.redactQueryForLog(panjang + "%2526token%253DSECRET123")
         )
     }

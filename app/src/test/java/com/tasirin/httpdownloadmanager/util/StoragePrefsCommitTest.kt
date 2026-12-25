@@ -582,7 +582,7 @@ class StoragePrefsCommitTest {
             val body = bodyOf(src, anchor)
             assertEquals(
                 "$anchor harus tepat satu commitClaimNote yang diperiksa",
-                1, countOccurrences(body, "commitClaimNote(editor,")
+                1, countOccurrences(body, "commitClaimNote(")
             )
             assertEquals(
                 "$anchor tak boleh membuang hasil commit",

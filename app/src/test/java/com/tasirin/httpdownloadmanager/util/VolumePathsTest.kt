@@ -521,7 +521,9 @@ class VolumePathsTest {
             )
         )
         assertEquals(
-            "runtime write probe /mnt/runtime/write/6EC3…/…: not writable",
+            // Sufiks polos sesudah path dibuang (issue #2541):
+            // hanya nama kelas eksepsi yang dipertahankan.
+            "runtime write probe /mnt/runtime/write/6EC3…/…",
             redactDiagnosticText(
                 "runtime write probe " +
                     "/mnt/runtime/write/6EC3-C749/Folder Pribadi: " +

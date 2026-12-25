@@ -255,9 +255,11 @@ class PublishNoFollowTest {
             "keunikan DATA harus menilai baris DATA yang sudah ada",
             body.contains("dataRowExists(f)")
         )
+        // Issue #2682: pencatatan klaim kini bergerbang Boolean
+        // (gagal catat = rute ditolak), bentuknya multi-baris.
         assertTrue(
             "target DATA harus dicatat sebagai klaim staging sebelum insert",
-            body.indexOf("noteExternalStagingClaim(appContext, target.absolutePath)") in
+            body.indexOf("if (!StoragePrefs.noteExternalStagingClaim(") in
                 0 until body.indexOf("resolver.insert(")
         )
     }

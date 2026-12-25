@@ -320,13 +320,16 @@ class StagingNoFollowTest {
     fun `cabang gagal rename organize dan staging SAF tak melupakan klaim tanpa bukti hapus`() {
         // Issue #2575: hapus yang gagal wajib meninggalkan catatan
         // klaim agar sapuan berbasis klaim tetap menjangkau yatimnya.
+        // Tiga situs per fungsi sejak issue #2682: cabang gagal
+        // catat klaim ikut penjaga bukti-hapus yang sama dengan
+        // cabang pasca-cek induk dan cabang rename gagal.
         val rename = bodyOf(fileSaverStripped(), "fun rename(item:")
         assertEquals(
-            2, countOccurrences(rename, "claimForgetAllowed(false, target.exists())")
+            3, countOccurrences(rename, "claimForgetAllowed(false, target.exists())")
         )
         val organize = bodyOf(fileSaverStripped(), "fun organizeByType(")
         assertEquals(
-            2, countOccurrences(organize, "claimForgetAllowed(false, target.exists())")
+            3, countOccurrences(organize, "claimForgetAllowed(false, target.exists())")
         )
         val custom = bodyOf(fileSaverStripped(), "fun writeCustomFolderTree(")
         assertTrue(custom.contains("r.doc.exists()"))

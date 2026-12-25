@@ -439,14 +439,15 @@ class SocialMediaExtractorTest {
         // Wiring: loop IG/YouTube/Piped/Twitter berhenti sebelum
         // konstruksi Result per entri (5 titik: edges, formats,
         // adaptiveFormats, streams Piped, media Twitter) ditambah
-        // pengumpulan allFormats.
+        // pengumpulan allFormats dan dua titik plafon entri yang
+        // diperiksa pada parser Facebook (issue #2702).
         val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/SocialMediaExtractor.kt"
         val found = com.tasirin.httpdownloadmanager.SourceLocator.findSource(rel)
         assertTrue("SocialMediaExtractor.kt tidak ditemukan", found != null)
         val src = found!!.readText()
         val uses = src.split("extractCandidateCapReached(").size - 1
-        // 1 definisi + 6 pemakaian loop.
-        assertEquals(7, uses)
+        // 1 definisi + 8 pemakaian loop.
+        assertEquals(9, uses)
     }
 
     @Test
@@ -2512,10 +2513,16 @@ class SocialMediaExtractorTest {
         assertEquals(
             3, src.split("!isDownloadCookieDomainAcceptable(").size - 1
         )
-        // Gerbang visibilitas baru di keempat situs filter
-        // (kirim + akhir, di kedua fungsi) + definisinya.
+        // Gerbang visibilitas di kedua situs kirim (Path ikut
+        // menyaring) + definisinya + delegasi wrapper hasil.
+        // Kedua situs akhir kini lewat isExtractJarEntryVisibleForResult
+        // (issue #2711: Path halaman final tak menyaring cookie
+        // hasil, scoping host tetap lewat gerbang yang sama).
         assertEquals(
-            5, src.split("isExtractJarEntryVisible(").size - 1
+            4, src.split("isExtractJarEntryVisible(").size - 1
+        )
+        assertEquals(
+            3, src.split("isExtractJarEntryVisibleForResult(").size - 1
         )
         // Jejak host-only + peta Domain per cookie (issue #2268)
         // diteruskan ke HttpResult dan ke semua pemakaian
