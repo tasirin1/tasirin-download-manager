@@ -2069,13 +2069,35 @@ class SocialMediaExtractorTest {
 
     @Test
     fun `joinCookiePairsCapped - pasangan yang tak muat dibuang utuh (issue 2234)`() {
-        // Pasangan pertama muat, kedua raksasa dibuang, ketiga tak
-        // dicoba lagi — gabungan tak pernah melewati plafon.
+        // Pasangan raksasa dilewati, pasangan kecil sesudahnya
+        // tetap dicoba (issue #2776) — gabungan tak pernah
+        // melewati plafon.
         assertEquals(
-            "a=1",
+            "a=1; c=3",
             SocialMediaExtractor.joinCookiePairsCapped(
                 listOf("a=1", "b=" + "x".repeat(9000), "c=3"), 8192
             )
+        )
+        // Tanpa spasi sesudah ';' tetap terbelah; ';' berkutip
+        // bukan pemisah (issue #2776).
+        assertEquals(
+            listOf("b=2"),
+            SocialMediaExtractor.splitResultCookiePairs(
+                "a=" + "x".repeat(9000) + ";b=2"
+            ).drop(1)
+        )
+        assertEquals(
+            listOf("a=\"x;y\"", "b=2"),
+            SocialMediaExtractor.splitResultCookiePairs("a=\"x;y\"; b=2")
+        )
+        assertEquals(
+            "b=2",
+            SocialMediaExtractor.capExtractResult(
+                SocialMediaExtractor.Result(
+                    "https://cdn.example.com/v.mp4", "v.mp4", "Judul",
+                    cookies = "a=" + "x".repeat(9000) + ";b=2"
+                )
+            )!!.cookies
         )
         // Tepat di plafon: "a=1" (3) + "; " (2) + "b=xx" (4) = 9.
         assertEquals(

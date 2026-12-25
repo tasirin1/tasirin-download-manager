@@ -403,7 +403,7 @@ object SocialMediaExtractor {
             mimeType = capExtractMime(r.mimeType),
             fileName = capExtractFileName(r.fileName),
             cookies = joinCookiePairsCapped(
-                r.cookies.split("; ").filter { it.isNotEmpty() },
+                splitResultCookiePairs(r.cookies),
                 DownloadItemCodec.MAX_ADD_HEADERS_CHARS
             ),
             audioUrl = r.audioUrl.takeIf { it.length <= MAX_EXTRACT_URL_CHARS }
@@ -437,6 +437,44 @@ object SocialMediaExtractor {
     internal fun isExtractJarEntryCapAllowed(existing: Boolean, size: Int): Boolean =
         existing || size < MAX_EXTRACT_JAR_ENTRIES
 
+    /** Belah nilai Cookie hasil menjadi pasangan (issue
+     *  #2776): pemisah ';' tanpa spasi sesudahnya sah dan
+     *  umum dari tempelan pengguna — belah "; " lama membuat
+     *  seluruhnya satu pasangan raksasa yang dibuang utuh.
+     *  Sadar kutip: ';' di dalam nilai berkutip bukan pemisah.
+     *  Murni; ekspektasi dibuktikan port Python 1:1
+     *  (audit-dm-20261225-5/port-2776.py). */
+    internal fun splitResultCookiePairs(cookies: String): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inQuote = false
+        var escaped = false
+        for (c in cookies) {
+            when {
+                escaped -> {
+                    cur.append(c)
+                    escaped = false
+                }
+                c == '\\' && inQuote -> {
+                    cur.append(c)
+                    escaped = true
+                }
+                c == '"' -> {
+                    inQuote = !inQuote
+                    cur.append(c)
+                }
+                c == ';' && !inQuote -> {
+                    cur.toString().trim().takeIf { it.isNotEmpty() }
+                        ?.let { out.add(it) }
+                    cur.setLength(0)
+                }
+                else -> cur.append(c)
+            }
+        }
+        cur.toString().trim().takeIf { it.isNotEmpty() }?.let { out.add(it) }
+        return out
+    }
+
     /** Gabung pasangan cookie "nama=nilai" dengan plafon panjang total
      *  (issue #2234): pasangan yang tak muat dibuang utuh, bukan
      *  dipangkas di tengah — pasangan terpotong tak pernah cocok di
@@ -445,7 +483,9 @@ object SocialMediaExtractor {
         val gabung = StringBuilder()
         for (pair in pairs) {
             val tambahan = if (gabung.isEmpty()) pair.length else pair.length + 2
-            if (gabung.length + tambahan > maxChars) break
+            // Lewati pasangan raksasa, jangan berhenti (issue
+            // #2776): pasangan kecil sesudahnya masih bisa muat.
+            if (gabung.length + tambahan > maxChars) continue
             if (gabung.isNotEmpty()) gabung.append("; ")
             gabung.append(pair)
         }
