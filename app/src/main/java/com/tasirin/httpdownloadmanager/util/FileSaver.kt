@@ -1409,13 +1409,20 @@ class FileSaver(context: Context) {
             var queryFailed = false
             fun dataRowExists(candidate: File): Boolean {
                 val result = runCatching {
-                    resolver.query(
+                    // Kursor null = kueri gagal, bukan "baris tak ada"
+                    // (issue #2573, sejajar uniqueMediaStoreName):
+                    // menilai bebas bisa memilih nama berkas lama yang
+                    // tak terlihat exists() lalu men-truncate-nya.
+                    val cursor = resolver.query(
                         MediaStore.Files.getContentUri("external"),
                         arrayOf(MediaStore.Files.FileColumns._ID),
                         MediaStore.Files.FileColumns.DATA + "=?",
                         arrayOf(candidate.absolutePath),
                         null
-                    )?.use { it.moveToFirst() } ?: false
+                    ) ?: throw IOException(
+                        "MediaStore DATA uniqueness query returned no cursor"
+                    )
+                    cursor.use { it.moveToFirst() }
                 }
                 if (result.isFailure) queryFailed = true
                 return result.getOrDefault(false)

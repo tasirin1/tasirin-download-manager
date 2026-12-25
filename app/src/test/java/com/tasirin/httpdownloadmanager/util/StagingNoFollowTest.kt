@@ -272,6 +272,12 @@ class StagingNoFollowTest {
         assertTrue(stage.contains("claimedDocName(actual, \"\", size)"))
         val unique = bodyOf(fileSaverStripped(), "fun uniqueMediaStoreName(")
         assertTrue(unique.contains("getOrElse"))
+        // Issue #2573: kursor null kueri DATA rute SSD adalah
+        // kegagalan kueri (queryFailed -> rute ditolak), bukan
+        // vonis nama bebas.
+        val data = bodyOf(fileSaverStripped(), "fun writeViaMediaStoreData(")
+        assertTrue(data.contains("?: throw IOException("))
+        assertTrue(!data.contains("?.use { it.moveToFirst() } ?: false"))
     }
 
     @Test
