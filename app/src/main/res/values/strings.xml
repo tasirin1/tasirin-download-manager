@@ -40,7 +40,7 @@
     <string name="update_cancelled">Update download cancelled</string>
     <string name="update_download_failed">Update download failed: %1$s</string>
     <string name="server_network_warning">Warning: the remote server exposes your files to the local network. Keep PIN required on shared or untrusted Wi-Fi.</string>
-    <string name="weak_storage_warning">Warning: some saved credentials are stored unencrypted. They will be re-encrypted automatically when possible.</string>
+    <string name="weak_storage_warning">Warning: some saved credentials are stored unencrypted or could not be decrypted. If downloads fail with authentication errors, remove and re-add them with fresh credentials.</string>
     <string name="update_title">Update available</string>
     <string name="invalid_url">URL must not be empty</string>
     <string name="add_duplicate">This URL is already in the download queue.</string>
