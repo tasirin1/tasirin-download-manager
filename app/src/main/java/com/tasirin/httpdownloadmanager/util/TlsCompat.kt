@@ -139,7 +139,8 @@ object TlsCompat {
     // store sehingga rantai cross-signed yang butuh kedua sisi tetap lolos.
     // (Sebelumnya: coba-sistem-lalu-ekstra; rantai gabungan selalu gagal dan
     // exception asli sistem tertutup exception ekstra.)
-    /** Konteks + lengkap-tidaknya root ekstra yang termuat. */
+    /** Konteks + lengkap-tidaknya seluruh anchor yang termuat
+     *  (sistem + root ekstra, issue #2560). */
     private fun build(context: Context): Pair<SSLContext, Boolean>? = runCatching {
         val systemTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         systemTmf.init(null as KeyStore?)
@@ -148,8 +149,14 @@ object TlsCompat {
 
         val cf = CertificateFactory.getInstance("X.509")
         val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
-        systemTm.acceptedIssuers.forEachIndexed { i, cert ->
+        val systemIssuers = systemTm.acceptedIssuers
+        var systemLoaded = 0
+        systemIssuers.forEachIndexed { i, cert ->
+            // Kegagalan memuat cert sistem ikut dihitung (issue
+            // #2560): dulu build parsial semacam itu divonis
+            // lengkap dan di-cache 24 jam.
             runCatching { ks.setCertificateEntry("sys-$i", cert) }
+                .onSuccess { systemLoaded++ }
         }
         var loaded = 0
         for (resId in EXTRA_ROOTS) {
@@ -169,7 +176,9 @@ object TlsCompat {
             .firstOrNull() ?: return@runCatching null
         val ctx = SSLContext.getInstance("TLS")
         ctx.init(null, arrayOf<X509TrustManager>(tm), null)
-        ctx to (loaded == EXTRA_ROOTS.size)
+        ctx to tlsBuildComplete(
+            systemLoaded, systemIssuers.size, loaded, EXTRA_ROOTS.size
+        )
     }.getOrNull()
 }
 
@@ -315,3 +324,14 @@ internal fun applySniByReflection(socket: SSLSocket, host: String): Boolean = ru
  *  bundle lewat factory platform, dan menggantinya dengan keystore
  *  manual melewati penolakan CA pengguna di NSC. Murni. */
 internal fun tlsCompatNeedsManualTrustStore(sdkInt: Int): Boolean = sdkInt < 24
+
+/** Build konteks TLS lengkap hanya bila SELURUH anchor sistem dan
+ *  root ekstra termuat (issue #2560); build parsial hanya segar
+ *  selama jeda coba ulang. Murni; ekspektasi dibuktikan port
+ *  Python 1:1. */
+internal fun tlsBuildComplete(
+    systemLoaded: Int,
+    systemTotal: Int,
+    extraLoaded: Int,
+    extraTotal: Int
+): Boolean = systemLoaded == systemTotal && extraLoaded == extraTotal

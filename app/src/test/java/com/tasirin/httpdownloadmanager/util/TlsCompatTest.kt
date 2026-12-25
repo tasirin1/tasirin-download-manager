@@ -59,6 +59,13 @@ class TlsCompatTest {
     }
 
     @Test
+    fun `build tls parsial sistem atau ekstra tak lengkap (issue 2560)`() {
+        assertTrue(tlsBuildComplete(100, 100, 2, 2))
+        assertFalse(tlsBuildComplete(99, 100, 2, 2))
+        assertFalse(tlsBuildComplete(100, 100, 1, 2))
+    }
+
+    @Test
     fun `floor tls memotong ke irisan yang didukung`() {
         // Issue #1687: TLS 1.0/1.1 yang ditawarkan server tak boleh
         // ternegosiasi — hanya 1.2/1.3 yang didukung soket.
