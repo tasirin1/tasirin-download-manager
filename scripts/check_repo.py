@@ -999,20 +999,27 @@ def _secret_signing(teks: str) -> str | None:
     pengecualian eksplisit sesudah ditinjau, bukan lolos karena
     namanya tak cocok pola."""
     import re as _re_sec
+    # Nama konteks/fungsi ekspresi GitHub tak peka huruf, nama
+    # secret pun begitu: Secrets/SECRETS/toJSON(SECRETS) adalah
+    # akses yang sama sahnya (issue #2649).
     bersih = _re_sec.sub(
-        r"secrets\s*(?:\.\s*[A-Za-z0-9_]+"
+        r"(?<![A-Za-z0-9_.])secrets\s*(?:\.\s*[A-Za-z0-9_]+"
         r"|\[\s*['\"][A-Za-z0-9_]+['\"]\s*\])"
-        r"\s*(?:!=|==)\s*(?:''|\"\")", " ", teks)
+        r"\s*(?:!=|==)\s*(?:''|\"\")", " ", teks,
+        flags=_re_sec.IGNORECASE)
     for cocok in _re_sec.finditer(
-            r"secrets\s*(?:\.\s*([A-Za-z0-9_]+)"
-            r"|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])", bersih):
+            r"(?<![A-Za-z0-9_.])secrets\s*(?:\.\s*([A-Za-z0-9_]+)"
+            r"|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])", bersih,
+            _re_sec.IGNORECASE):
         nama = cocok.group(1) or cocok.group(2)
-        if nama == "GITHUB_TOKEN":
+        if nama.upper() == "GITHUB_TOKEN":
             continue
         return nama
-    if _re_sec.search(r"secrets\s*\[(?!\s*['\"])", bersih):
+    if _re_sec.search(r"(?<![A-Za-z0-9_.])secrets\s*\[(?!\s*['\"])",
+                      bersih, _re_sec.IGNORECASE):
         return "(akses dinamis secrets[...])"
-    if _re_sec.search(r"\bsecrets\b(?!\s*(?:\.|\[))", bersih):
+    if _re_sec.search(r"(?<![A-Za-z0-9_.])secrets\b(?!\s*(?:\.|\[))",
+                      bersih, _re_sec.IGNORECASE):
         return "(akses dinamis secrets)"
     return None
 
@@ -1160,6 +1167,17 @@ def _uji_gerbang_workflow() -> list:
                 "echo ${{ secrets[format('KEYSTORE_{0}', 'BASE64')] }}"):
         harap(f"dinamis {run}", bool(wf(
             "pull_request", {"name": "s", "run": run})), True)
+    for run in ("echo ${{ Secrets.KEYSTORE_BASE64 }}",
+                "echo ${{ SECRETS.KEYSTORE_BASE64 }}",
+                "echo ${{ toJSON(SECRETS) }}",
+                "echo ${{ Secrets['KEYSTORE_BASE64'] }}"):
+        harap(f"huruf konteks {run}", bool(wf(
+            "pull_request", {"name": "s", "run": run})), True)
+    harap("token huruf campur", bool(wf("pull_request", {
+        "name": "s", "env": {"T": "${{ Secrets.GITHUB_TOKEN }}"}})), False)
+    harap("boolean huruf campur", bool(wf("pull_request", {
+        "name": "s",
+        "env": {"HAS": "${{ Secrets.KEYSTORE_BASE64 != '' }}"}})), False)
     harap("boolean murni", bool(wf("pull_request", {
         "name": "s", "env": {"HAS": "${{ secrets.KEYSTORE_BASE64 != '' }}"}})), False)
     harap("boolean + nilai", bool(wf("pull_request", {
