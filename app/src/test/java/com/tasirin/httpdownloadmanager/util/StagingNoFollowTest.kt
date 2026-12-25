@@ -297,6 +297,20 @@ class StagingNoFollowTest {
     }
 
     @Test
+    fun `rename SAF menahan kunci nama melewati renameDocument`() {
+        // Issue #2577: cek nama unik dan renameDocument wajib satu
+        // kunci; urutan di sumber: synchronized -> uniqueDocumentName
+        // -> renameDocument, tanpa pelepasan kunci di antaranya
+        // (blok synchronized yang sama menampung ketiganya).
+        val rename = bodyOf(fileSaverStripped(), "fun rename(item:")
+        val lockAt = rename.indexOf("synchronized(mergeLockFor(FileNames.safe(clean)))")
+        val uniqueAt = rename.indexOf("uniqueDocumentName(it, clean)")
+        val renameAt = rename.indexOf("DocumentsContract.renameDocument(")
+        assertTrue(lockAt >= 0 && uniqueAt > lockAt && renameAt > uniqueAt)
+        assertTrue(rename.contains("val renamed = synchronized("))
+    }
+
+    @Test
     fun `hasil ESP dan MediaStore DATA membaca balik nama aktual provider`() {
         // Issue #2443.
         val esp = bodyOf(fileSaverStripped(), "fun writeViaExternalStorageProvider(")

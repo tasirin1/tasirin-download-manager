@@ -3511,20 +3511,32 @@ class FileSaver(context: Context) {
                         val parentDoc = runCatching {
                             DocumentFile.fromSingleUri(appContext, uri)?.parentFile
                         }.getOrNull()
-                        val finalName = synchronized(mergeLockFor(FileNames.safe(clean))) {
-                            parentDoc?.let { uniqueDocumentName(it, clean) } ?: clean
-                        }
-                        val newUri = DocumentsContract.renameDocument(appContext.contentResolver, uri, finalName)
-                        if (newUri != null) {
+                        // Cek nama unik DAN renameDocument di dalam
+                        // kunci nama yang sama (issue #2577): kunci
+                        // yang dilepas di antaranya membiarkan dua
+                        // rename paralel ke nama yang sama sama-sama
+                        // menilai nama itu bebas lalu bertabrakan di
+                        // provider, sejajar cabang MediaStore yang
+                        // menahan kunci melewati update-nya.
+                        val renamed = synchronized(mergeLockFor(FileNames.safe(clean))) {
+                            val finalName =
+                                parentDoc?.let { uniqueDocumentName(it, clean) } ?: clean
+                            val newUri = DocumentsContract.renameDocument(
+                                appContext.contentResolver, uri, finalName
+                            ) ?: return@synchronized null
                             // Nama AKTUAL yang ditetapkan provider
                             // (issue #469): kontrak renameDocument tak
                             // menjamin nama tampil persis seperti yang
                             // diminta — provider boleh menormalisasi
                             // atau mengunikkkan. Baca balik dari URI
-                            // hasil; jatuh ke clean hanya bila gagal.
+                            // hasil; jatuh ke nama diminta bila gagal.
                             val actual = runCatching {
                                 DocumentFile.fromSingleUri(appContext, newUri)?.name
                             }.getOrNull()?.takeIf { it.isNotBlank() } ?: finalName
+                            newUri to actual
+                        }
+                        if (renamed != null) {
+                            val (newUri, actual) = renamed
                             // Rename SAF mengganti URI dokumen itu
                             // sendiri: scanCache galeri yang memuat URI
                             // lama bisa gagal diputar, bukan sekadar nama
