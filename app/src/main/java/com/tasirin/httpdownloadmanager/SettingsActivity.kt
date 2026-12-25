@@ -1245,8 +1245,12 @@ class SettingsActivity : AppCompatActivity() {
      *  sama, jadi tanpa ini baris tak bisa dibedakan. Nomor mengikuti
      *  posisi terkini; deskripsi hapus memuat path barisnya. Dipanggil
      *  sesudah baris ditambah/dihapus dan tiap teks berubah. */
-    private fun refreshFolderRowDescriptions(box: LinearLayout, gallery: Boolean) {
-        for (i in 0 until box.childCount) {
+    private fun refreshFolderRowDescriptions(
+        box: LinearLayout,
+        gallery: Boolean,
+        fromIndex: Int = 0
+    ) {
+        for (i in fromIndex.coerceAtLeast(0) until box.childCount) {
             refreshFolderRowDescription(box, box.getChildAt(i), gallery)
         }
     }
@@ -1308,7 +1312,12 @@ class SettingsActivity : AppCompatActivity() {
             }
         })
         box.addView(row)
-        refreshFolderRowDescriptions(box, gallery = true)
+        // Tambah di akhir tak menggeser nomor baris lama:
+        // segarkan baris baru saja, bukan semua (issue #2886 —
+        // membangun N baris dulu O(N^2) penyegaran).
+        refreshFolderRowDescriptions(
+            box, gallery = true, fromIndex = box.childCount - 1
+        )
     }
 
     /** Baca nilai mentah baris-baris folder dari kontainer UI (WAJIB di
@@ -2783,8 +2792,14 @@ class SettingsActivity : AppCompatActivity() {
         })
         // atIndex >= 0: sisipkan di posisi itu (pemulihan baris
         // penunggu kosong, issue #1932); selebihnya tambah di akhir.
+        // Penyegaran hanya dari posisi sisip ke akhir (issue
+        // #2886): baris sebelum sisipan nomornya tak berubah,
+        // tambah di akhir hanya menyegarkan baris baru.
+        val refreshFrom = folderRowRefreshFrom(box.childCount, atIndex)
         if (atIndex in 0..box.childCount) box.addView(row, atIndex) else box.addView(row)
-        refreshFolderRowDescriptions(box, gallery = false)
+        refreshFolderRowDescriptions(
+            box, gallery = false, fromIndex = refreshFrom
+        )
     }
 
     /**
@@ -4366,6 +4381,15 @@ internal fun emptyRowsToRestore(savedCount: Int, currentRows: Int): Int =
         (savedCount - currentRows).coerceAtLeast(0),
         (StoragePrefs.MAX_FOLDER_ROWS - currentRows).coerceAtLeast(0)
     )
+
+/** Indeks baris folder pertama yang deskripsinya wajib
+ *  disegarkan sesudah satu baris ditambah (issue #2886):
+ *  sisipan sah di [atIndex] menggeser nomor baris itu dan
+ *  sesudahnya; tambah di akhir (atIndex tak sah/-1) hanya
+ *  baris baru di posisi [childCountBefore]. Murni agar bisa
+ *  di-unit-test. */
+internal fun folderRowRefreshFrom(childCountBefore: Int, atIndex: Int): Int =
+    if (atIndex in 0..childCountBefore) atIndex else childCountBefore
 
 /** Bendera kotor port boleh dipadamkan sesudah Simpan (issue
  *  #2308): hanya bila port snapshot sah dan teks kolom saat ini
