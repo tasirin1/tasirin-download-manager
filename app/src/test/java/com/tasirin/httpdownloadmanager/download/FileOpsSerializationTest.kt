@@ -6,7 +6,7 @@ import org.junit.Test
 
 /**
  * Penjaga struktural serialisasi operasi berkas (issue #2456):
- * rename/move/remove wajib berbagi fileOpsLock yang sama agar operasi
+ * rename/move/remove/clearCompleted wajib berbagi fileOpsLock yang sama agar operasi
  * bersamaan atas item yang sama tak meninggalkan berkas yatim atau
  * catatan nama/path dari operasi yang kalah.
  */
@@ -32,5 +32,12 @@ class FileOpsSerializationTest {
         assertTrue(body.contains("private fun removeLocked(id: String): Boolean"))
         assertTrue(body.contains("private fun renameLocked(id: String, newName: String): Boolean"))
         assertTrue(body.contains("private fun moveLocked(id: String, destTreeUri: Uri): MoveOutcome"))
+        // clearCompleted ikut kunci yang sama (issue #2503).
+        assertTrue(
+            body.contains(
+                "fun clearCompleted() = synchronized(fileOpsLock) { clearCompletedLocked() }"
+            )
+        )
+        assertTrue(body.contains("private fun clearCompletedLocked()"))
     }
 }

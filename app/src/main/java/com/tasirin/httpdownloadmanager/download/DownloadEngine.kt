@@ -1259,7 +1259,13 @@ class DownloadEngine(appContext: Context) {
         return true
     }
 
-    fun clearCompleted() {
+    // Ikut fileOpsLock (issue #2503): clearCompleted yang menyela
+    // rename/move yang sedang berjalan membuang entri COMPLETED di
+    // tengah operasi berkasnya, sehingga operasi itu lapor sukses
+    // atas item yang sudah tak tercatat.
+    fun clearCompleted() = synchronized(fileOpsLock) { clearCompletedLocked() }
+
+    private fun clearCompletedLocked() {
         // Hanya membersihkan daftar; file hasil download TIDAK dihapus.
         // State per-ID ikut dibersihkan seperti clearFailed agar tak ada
         // sisa retry/progres/url-sosial dari item yang sudah dibuang.
