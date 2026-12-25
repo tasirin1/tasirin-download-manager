@@ -439,4 +439,34 @@ class Nat64PrefixTest {
         assertLiteralHostAllowedAtConnect("8.8.8.8")
         assertLiteralHostAllowedAtConnect("example.com")
     }
+
+    @Test
+    fun `discovery gerbang penuh dan start gagal bukan kegagalan (issue 2502)`() {
+        invalidateNat64DiscoveryCache()
+        try {
+            val gate = DnsResolveGate(1)
+            var panggilan = 0
+            val prefix48 = Nat64Prefix(prefixOperator.copyOf(6), 48)
+            val sukses: () -> Nat64Prefix? = { panggilan++; prefix48 }
+            // Gerbang penuh: null tanpa lookup, dan cap gagal tak
+            // dicatat — panggilan berikutnya di waktu yang sama
+            // langsung mencoba lagi sesudah gerbang bebas.
+            assertTrue(gate.tryAcquire())
+            assertNull(discoveredNat64Prefix(sukses, 1_000_000L, gate))
+            assertEquals(0, panggilan)
+            gate.release()
+            // Start thread gagal: izin dilepas, cap gagal tak dicatat.
+            assertNull(
+                discoveredNat64Prefix(
+                    sukses, 1_000_000L, gate,
+                    threadStarter = { throw OutOfMemoryError("tak bisa buat thread") }
+                )
+            )
+            assertEquals(0, panggilan)
+            assertEquals(prefix48, discoveredNat64Prefix(sukses, 1_000_000L, gate))
+            assertEquals(1, panggilan)
+        } finally {
+            invalidateNat64DiscoveryCache()
+        }
+    }
 }

@@ -125,4 +125,25 @@ class DnsResolveTimeoutTest {
         }
         assertTrue(third != null && third!!.isNotEmpty())
     }
+
+    @Test
+    fun `start thread gagal melepas izin gerbang (issue 2502)`() {
+        val gate = DnsResolveGate(1)
+        val gagal = resolveWithTimeout(
+            "localhost",
+            timeoutMs = 5_000,
+            lookup = { InetAddress.getAllByName("localhost") },
+            gate = gate,
+            threadStarter = { throw OutOfMemoryError("tak bisa buat thread") }
+        )
+        assertNull(gagal)
+        // Izin kembali: resolve berikutnya jalan normal.
+        val sesudah = resolveWithTimeout(
+            "localhost",
+            timeoutMs = 5_000,
+            lookup = { InetAddress.getAllByName("localhost") },
+            gate = gate
+        )
+        assertTrue(sesudah != null && sesudah.isNotEmpty())
+    }
 }

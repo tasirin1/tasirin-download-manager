@@ -8570,7 +8570,8 @@ internal fun resolveWithTimeout(
     host: String,
     timeoutMs: Long = DNS_RESOLVE_TIMEOUT_MS,
     lookup: (String) -> Array<java.net.InetAddress> = { java.net.InetAddress.getAllByName(it) },
-    gate: DnsResolveGate = dnsResolveGate
+    gate: DnsResolveGate = dnsResolveGate,
+    threadStarter: (Thread) -> Unit = { it.start() }
 ): Array<java.net.InetAddress>? {
     // Gerbang thread resolve (issue #2455): izin dipegang pekerja
     // sampai lookup BENAR-BENAR selesai — timeout pemanggil tidak
@@ -8581,17 +8582,27 @@ internal fun resolveWithTimeout(
     if (!gate.tryAcquire()) return null
     var hasil: Array<java.net.InetAddress>? = null
     var gagal: Throwable? = null
-    val pekerja = Thread({
-        try {
-            runCatching { lookup(host) }
-                .onSuccess { hasil = it }
-                .onFailure { gagal = it }
-        } finally {
-            gate.release()
+    // Buat/start thread melempar (OOM/tak bisa buat thread) tak
+    // boleh membocorkan izin gerbang (issue #2502): finally badan
+    // thread tak pernah jalan, jadi izin dilepas di sini dan
+    // resolve gagal-cepat seperti gerbang penuh.
+    val pekerja = try {
+        Thread({
+            try {
+                runCatching { lookup(host) }
+                    .onSuccess { hasil = it }
+                    .onFailure { gagal = it }
+            } finally {
+                gate.release()
+            }
+        }, "dns-resolve").also {
+            it.isDaemon = true
+            threadStarter(it)
         }
-    }, "dns-resolve")
-    pekerja.isDaemon = true
-    pekerja.start()
+    } catch (t: Throwable) {
+        gate.release()
+        return null
+    }
     // join(0) = tunggu selamanya: jepit ke >= 1 ms supaya timeout
     // non-positif tak pernah membuka lagi jendela tak berbatas.
     runCatching { pekerja.join(timeoutMs.coerceAtLeast(1L)) }
@@ -9300,7 +9311,9 @@ internal fun nat64DiscoveryLookupDefault(): Nat64Prefix? {
 
 internal fun discoveredNat64Prefix(
     lookup: () -> Nat64Prefix? = ::nat64DiscoveryLookupDefault,
-    sekarangMillis: Long = System.currentTimeMillis()
+    sekarangMillis: Long = System.currentTimeMillis(),
+    gate: DnsResolveGate = dnsResolveGate,
+    threadStarter: (Thread) -> Unit = { it.start() }
 ): Nat64Prefix? {
     if (nat64DiscoveryDone) return cachedDiscoveredNat64Prefix
     synchronized(nat64DiscoveryLock) {
@@ -9310,22 +9323,31 @@ internal fun discoveredNat64Prefix(
         }
         // Discovery ikut gerbang thread resolve (issue #2455): DNS
         // mati total berarti gerbang penuh thread menggantung —
-        // jangan tambah satu lagi; kegagalan dicatat di bawah seperti
-        // timeout biasa dan dicoba lagi sesudah jeda minimum.
-        if (!dnsResolveGate.tryAcquire()) {
-            nat64DiscoveryLastFailureMillis = sekarangMillis
+        // jangan tambah satu lagi. Gerbang penuh BUKAN kegagalan
+        // discovery (issue #2502): cap gagal tak dicatat, jadi
+        // panggilan berikutnya sesudah gerbang bebas langsung
+        // mencoba lagi, bukan menunggu jeda minimum 5 menit.
+        if (!gate.tryAcquire()) {
             return null
         }
         var ditemukan: Nat64Prefix? = null
-        val pekerja = Thread({
-            try {
-                ditemukan = runCatching { lookup() }.getOrNull()
-            } finally {
-                dnsResolveGate.release()
+        // Buat/start thread melempar tak boleh membocorkan izin
+        // gerbang (issue #2502) dan bukan kegagalan discovery.
+        val pekerja = try {
+            Thread({
+                try {
+                    ditemukan = runCatching { lookup() }.getOrNull()
+                } finally {
+                    gate.release()
+                }
+            }, "nat64-discovery").also {
+                it.isDaemon = true
+                threadStarter(it)
             }
-        }, "nat64-discovery")
-        pekerja.isDaemon = true
-        pekerja.start()
+        } catch (t: Throwable) {
+            gate.release()
+            return null
+        }
         // Batas waktu: DNS lambat menahan jalur unduh paling lama 3
         // detik per percobaan. Bila pekerja belum selesai saat
         // batas habis, hasilnya tetap null untuk panggilan ini.
