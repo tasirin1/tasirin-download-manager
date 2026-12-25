@@ -289,6 +289,7 @@ def _kondisi_mati(kondisi) -> bool:
             ("workflow_dispatch", "refs/heads/main"),
             ("schedule", "refs/heads/main"),
             ("issues", "refs/heads/main"),
+            ("workflow_run", "refs/heads/main"),
             ("release", "refs/tags/v1"),
         )
     ]
@@ -1076,12 +1077,33 @@ _SKENARIO_PR = {
         "pull_request", "refs/pull/1/merge"),
     "pull_request_target": _konteks_skenario(
         "pull_request_target", "refs/heads/main"),
-    # Reusable workflow mewarisi event pemanggilnya; workflow_run
-    # berjalan sesudah workflow PR — keduanya dinilai sebagai PR.
-    "workflow_call": _konteks_skenario(
-        "pull_request", "refs/pull/1/merge"),
-    "workflow_run": _konteks_skenario(
-        "pull_request", "refs/pull/1/merge"),
+    # workflow_run BUKAN pull_request (issue #2786): event_name-nya
+    # "workflow_run", ref-nya branch default, definisi dari branch
+    # default, dan secret tersedia — gerbang standar
+    # `!= 'pull_request'` BENAR di sana, jadi memodelkannya sebagai
+    # PR mensertifikasi langkah secret yang sebenarnya jalan.
+    "workflow_run": {**_konteks_skenario(
+        "workflow_run", "refs/heads/main"),
+        "github.head_ref": "", "github.base_ref": ""},
+    # Reusable workflow mewarisi event/ref pemanggilnya (issue
+    # #2786), jadi satu skenario PR tak cukup: pemanggil
+    # issue_comment/pull_request_target berjalan di konteks dasar
+    # ber-ref branch dasar dengan secret yang bisa diteruskan
+    # pemanggil, dan pemanggil push cabang membawa ref cabang
+    # bebas bukan main. Nilai berupa daftar skenario pemanggil.
+    "workflow_call": [
+        _konteks_skenario("pull_request", "refs/pull/1/merge"),
+        _konteks_skenario(
+            "pull_request_target", "refs/heads/main"),
+        {**_konteks_skenario("issue_comment", "refs/heads/main"),
+         "github.head_ref": "", "github.base_ref": ""},
+        {**_konteks_skenario("push", "refs/heads/cabang-fitur"),
+         "github.ref": _NilaiBebas(("refs/heads/main",)),
+         "github.ref_name": _NilaiBebas(("main",)),
+         "github.head_ref": "", "github.base_ref": ""},
+        {**_konteks_skenario("workflow_run", "refs/heads/main"),
+         "github.head_ref": "", "github.base_ref": ""},
+    ],
     # Trigger tetangga PR (issue #2715): berjalan dalam konteks
     # repo dasar (definisi dari branch dasar, secret tersedia) dan
     # dapat dipicu aktivitas pihak luar pada PR/issue/diskusi, jadi
@@ -1112,6 +1134,16 @@ _SKENARIO_PR = {
         "refs/heads/gh-readonly-queue/main/pr-1-abc"),
         "github.head_ref": "", "github.base_ref": ""},
 }
+
+
+def _skenario_pemicu(nama: str) -> list:
+    """Daftar konteks skenario satu pemicu (issue #2786):
+    workflow_call bernilai daftar skenario pemanggil, pemicu lain
+    satu konteks."""
+    nilai = _SKENARIO_PR.get(nama)
+    if nilai is None:
+        return []
+    return list(nilai) if isinstance(nilai, list) else [nilai]
 
 
 def _pemicu_nama(data: dict) -> set:
@@ -1211,8 +1243,8 @@ def _masalah_secret_workflow(nama_berkas: str, data: dict) -> list:
     env tingkat workflow, field job di luar steps (env/outputs/
     uses+secrets reusable/with), dan tiap langkah; gerbangnya
     wajib terbukti False pada skenario PR (evaluator di atas)."""
-    skenario = [_SKENARIO_PR[nama] for nama in _pemicu_nama(data)
-                if nama in _SKENARIO_PR]
+    skenario = [konteks for nama in _pemicu_nama(data)
+                for konteks in _skenario_pemicu(nama)]
     if not skenario:
         return []
     masalah = []
@@ -1285,8 +1317,8 @@ def _masalah_gerbang_publish(job_publish: dict,
         if nama_pemicu == "pull_request":
             continue
         if pemicu and nama_pemicu in pemicu:
-            skenario.append(
-                (nama_pemicu, _SKENARIO_PR[nama_pemicu], False))
+            for konteks in _skenario_pemicu(nama_pemicu):
+                skenario.append((nama_pemicu, konteks, False))
     masalah = []
     for nama, konteks, mau in skenario:
         varian = _varian_pr(konteks) if mau is False else [konteks]
@@ -1348,6 +1380,37 @@ def _uji_gerbang_workflow() -> list:
           bool(wf("pull_request_target", langkah_secret)), True)
     harap("reusable tanpa gerbang",
           bool(wf("workflow_call", langkah_secret)), True)
+    # workflow_run/workflow_call bukan pull_request (issue #2786):
+    # gerbang bukan-PR BENAR pada event nyata keduanya, jadi
+    # langkah secret bergerbang itu wajib tertangkap; gerbang
+    # push+main yang terbukti mati di semua skenario pemanggil
+    # tetap sah.
+    for pemicu in ("workflow_run", "workflow_call"):
+        harap(f"{pemicu} gerbang bukan-PR saja", bool(wf(pemicu, {
+            **langkah_secret,
+            "if": "github.event_name != 'pull_request'"})), True)
+        harap(f"{pemicu} gerbang bukan-PR + ref main", bool(wf(
+            pemicu, {**langkah_secret,
+                     "if": "github.event_name != 'pull_request' && "
+                           "github.ref == 'refs/heads/main'"})), True)
+        harap(f"{pemicu} gerbang push main", bool(wf(pemicu, {
+            **langkah_secret,
+            "if": "github.event_name == 'push' && "
+                  "github.ref == 'refs/heads/main'"})), False)
+    harap("workflow_run gerbang push", bool(wf("workflow_run", {
+        **langkah_secret,
+        "if": "github.event_name == 'push'"})), False)
+    # Pemanggil push cabang pada reusable: gerbang push polos
+    # benar di sana, jadi tak terbukti mati.
+    harap("reusable gerbang push polos", bool(wf("workflow_call", {
+        **langkah_secret,
+        "if": "github.event_name == 'push'"})), True)
+    harap("reusable gerbang target", bool(wf("workflow_call", {
+        **langkah_secret,
+        "if": "github.event_name == 'pull_request_target'"})), True)
+    harap("reusable gerbang komentar", bool(wf("workflow_call", {
+        **langkah_secret,
+        "if": "github.event_name == 'issue_comment'"})), True)
     for pemicu in ("pull_request_review",
                    "pull_request_review_comment", "issue_comment",
                    "issues", "discussion", "discussion_comment",
@@ -1503,6 +1566,21 @@ def _uji_gerbang_workflow() -> list:
         {"if": "github.event_name != 'pull_request' && "
                "github.ref == 'refs/heads/main'"},
         {"push", "pull_request", "pull_request_target"})), True)
+    # Publish dengan pemicu workflow_run/workflow_call ditambah
+    # (issue #2786): kondisi kini benar pada keduanya (bukan PR,
+    # ref main pada workflow_run/pemanggil komentar), jadi wajib
+    # tertangkap; kondisi push+main tetap sah walau pemicu itu ada.
+    for pemicu in ("workflow_run", "workflow_call"):
+        harap(f"publish {pemicu} ditambah",
+              bool(_masalah_gerbang_publish(
+                  {"if": "github.event_name != 'pull_request' && "
+                         "github.ref == 'refs/heads/main'"},
+                  {"push", "pull_request", pemicu})), True)
+        harap(f"publish push-main {pemicu} ditambah",
+              bool(_masalah_gerbang_publish(
+                  {"if": "github.event_name == 'push' && "
+                         "github.ref == 'refs/heads/main'"},
+                  {"push", "pull_request", pemicu})), False)
     # Netralisasi langkah gerbang (issue #2523): matriks dua arah
     # atas _run_nyata/_kondisi_mati dengan perintah gerbang contoh.
     perintah = "python3 scripts/check_repo.py"
@@ -1641,6 +1719,7 @@ def _uji_gerbang_workflow() -> list:
             ("github.event_name == 'never'", True),
             ("success() && false", True),
             ("github.event_name == 'push'", False),
+            ("github.event_name == 'workflow_run'", False),
             ("env.X == 'true'", False), (None, False)):
         harap(f"mati {kondisi!r}", _kondisi_mati(kondisi), mati)
     return gagal
