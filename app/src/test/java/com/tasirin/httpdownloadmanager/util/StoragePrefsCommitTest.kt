@@ -494,12 +494,19 @@ class StoragePrefsCommitTest {
         // Issue #2574: catatan klaim ada untuk menyapu yatim sesudah
         // proses mati di tengah tulis; apply() yang belum flush kalah
         // oleh kematian proses itu sendiri. Ketiga penulis note*
-        // wajib commit sinkron seperti catatan hibah SAF.
+        // wajib commit sinkron seperti catatan hibah SAF. Issue
+        // #2621: ketiga forget* pasangannya wajib sinkron juga --
+        // klaim yang dijamin mendarat tetapi lupa yang asinkron
+        // bangkit lagi sesudah proses mati dan sapuan menghapus
+        // berkas final yang sudah terbit.
         val src = stripNonCode(prefsSource())
         for (anchor in listOf(
             "fun notePendingMediaStoreRow(",
             "fun noteFinalClaim(",
-            "fun noteExternalStagingClaim("
+            "fun noteExternalStagingClaim(",
+            "fun forgetPendingMediaStoreRow(",
+            "fun forgetFinalClaim(",
+            "fun forgetExternalStagingClaim("
         )) {
             val body = bodyOf(src, anchor)
             assertEquals(

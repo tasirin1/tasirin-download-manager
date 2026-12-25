@@ -956,7 +956,13 @@ object StoragePrefs {
             val entries = pendingMediaStoreRowEntries(context)
             val kept = entries.filterNot { it.substringBeforeLast('|') == uri }
             if (kept.size == entries.size) return
-            prefs(context).edit {
+            // Commit sinkron (issue #2621): catatan klaim kini
+            // dijamin mendarat (#2574), jadi penghapusannya wajib
+            // sama-sama sinkron -- apply() yang belum flush kalah
+            // oleh kematian proses sesudah publish dan menghidupkan
+            // kembali klaim atas berkas final yang sudah terbit,
+            // yang lalu dihapus sapuan yatim sebagai staging basi.
+            prefs(context).edit(commit = true) {
                 putString(KEY_PENDING_MEDIASTORE_ROWS, kept.joinToString("\n"))
             }
         }
@@ -1046,7 +1052,13 @@ object StoragePrefs {
             val entries = finalClaimEntries(context)
             val kept = entries.filterNot { finalClaimPathOf(it) == path }
             if (kept.size == entries.size) return
-            prefs(context).edit {
+            // Commit sinkron (issue #2621): catatan klaim kini
+            // dijamin mendarat (#2574), jadi penghapusannya wajib
+            // sama-sama sinkron -- apply() yang belum flush kalah
+            // oleh kematian proses sesudah publish dan menghidupkan
+            // kembali klaim atas berkas final yang sudah terbit,
+            // yang lalu dihapus sapuan yatim sebagai staging basi.
+            prefs(context).edit(commit = true) {
                 putString(KEY_PENDING_FINAL_CLAIMS, kept.joinToString("\n"))
             }
         }
@@ -1117,7 +1129,13 @@ object StoragePrefs {
             val entries = externalStagingClaimEntries(context)
             val kept = entries.filterNot { stagingClaimKey(it) == key }
             if (kept.size == entries.size) return
-            prefs(context).edit {
+            // Commit sinkron (issue #2621): catatan klaim kini
+            // dijamin mendarat (#2574), jadi penghapusannya wajib
+            // sama-sama sinkron -- apply() yang belum flush kalah
+            // oleh kematian proses sesudah publish dan menghidupkan
+            // kembali klaim atas berkas final yang sudah terbit,
+            // yang lalu dihapus sapuan yatim sebagai staging basi.
+            prefs(context).edit(commit = true) {
                 putString(KEY_EXTERNAL_STAGING_CLAIMS, kept.joinToString("\n"))
             }
         }
