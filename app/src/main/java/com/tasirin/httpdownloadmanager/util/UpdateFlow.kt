@@ -29,6 +29,8 @@ import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -70,6 +72,25 @@ object UpdateFlow {
         total: Long
     ): Boolean =
         (total > 0L && done >= total) || nowMs - lastMs >= 250L
+
+    /** Jeda trailing edge throttle progres (issue #2888):
+     *  potongan yang tertahan jendela 250 ms dulu dibuang tanpa
+     *  penjadwalan, jadi bila aliran lalu macet (atau total
+     *  baru diketahui) label/bar basi tanpa batas sampai
+     *  potongan berikutnya. Null = segarkan sekarang; selain
+     *  itu jeda sampai jendela berakhir. Murni agar bisa
+     *  di-unit-test. */
+    internal fun progressTrailingDelayMs(
+        nowMs: Long,
+        lastMs: Long,
+        done: Long,
+        total: Long
+    ): Long? =
+        if (shouldRefreshProgressUi(nowMs, lastMs, done, total)) {
+            null
+        } else {
+            (250L - (nowMs - lastMs)).coerceAtLeast(1L)
+        }
 
     /** Antrean update selalu dimulai sesudah sesi lama selesai
      *  (issue #2821): terikat hanya bila ada activity STARTED
@@ -166,6 +187,7 @@ object UpdateFlow {
         val connection = AtomicReference<HttpURLConnection?>(null)
         @Volatile var done: Long = 0L
         @Volatile var lastProgressUiMs: Long = 0L
+        @Volatile var progressTrailingJob: Job? = null
         @Volatile var total: Long = info.apkSize.coerceAtLeast(0L)
         var file: File? = null
         var reason: String = ""
@@ -713,12 +735,25 @@ object UpdateFlow {
 
     private fun refreshProgress(target: Session) {
         val nowMs = System.nanoTime() / 1_000_000L
-        if (!shouldRefreshProgressUi(
-                nowMs, target.lastProgressUiMs, target.done, target.total
-            )
-        ) {
+        val trailingDelay = progressTrailingDelayMs(
+            nowMs, target.lastProgressUiMs, target.done, target.total
+        )
+        if (trailingDelay != null) {
+            // Tertahan throttle: jadwalkan trailing edge agar
+            // nilai terakhir tetap tampil walau aliran macet
+            // sesudah potongan ini (issue #2888). Satu job saja;
+            // ia membaca done/total terkini saat menyala.
+            if (target.progressTrailingJob?.isActive != true) {
+                target.progressTrailingJob = scope.launch {
+                    delay(trailingDelay)
+                    target.progressTrailingJob = null
+                    refreshProgress(target)
+                }
+            }
             return
         }
+        target.progressTrailingJob?.cancel()
+        target.progressTrailingJob = null
         target.lastProgressUiMs = nowMs
         val activity = target.dialogActivity?.get() ?: return
         activity.runOnUiThread {
@@ -843,6 +878,8 @@ object UpdateFlow {
 
     private fun clearSession(target: Session) {
         if (session === target) session = null
+        target.progressTrailingJob?.cancel()
+        target.progressTrailingJob = null
         dismissDialog(target)
         target.onStatus = null
         target.activityRef = null

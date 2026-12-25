@@ -180,6 +180,15 @@ class UpdateFlowTest {
         assertTrue(UpdateFlow.shouldRefreshProgressUi(1250, 1000, 20, 100))
         assertTrue(UpdateFlow.shouldRefreshProgressUi(1100, 1000, 100, 100))
         assertTrue(!UpdateFlow.shouldRefreshProgressUi(1100, 1000, 0, 0))
+        // Trailing edge (issue #2888, port Python 1:1
+        // port-2888.py 6 kasus): potongan tertahan dijadwalkan
+        // tampil saat jendela berakhir, bukan dibuang.
+        assertEquals(null, UpdateFlow.progressTrailingDelayMs(1000, 0, 10, 100))
+        assertEquals(150L, UpdateFlow.progressTrailingDelayMs(1100, 1000, 20, 100))
+        assertEquals(1L, UpdateFlow.progressTrailingDelayMs(1249, 1000, 20, 100))
+        assertEquals(null, UpdateFlow.progressTrailingDelayMs(1100, 1000, 100, 100))
+        assertEquals(150L, UpdateFlow.progressTrailingDelayMs(1100, 1000, 0, 0))
+        assertEquals(150L, UpdateFlow.progressTrailingDelayMs(100, 0, 5, 0))
     }
 
     @Test
