@@ -1229,7 +1229,12 @@ def _filter_cabang(data: dict, nama: str):
         if not isinstance(nilai, list) or not nilai:
             return None
         nama_list = [str(x) for x in nilai]
-        if any(any(c in x for c in "*?![") for x in nama_list):
+        # Sintaks pola filter GitHub juga mengenal + (satu atau
+        # lebih karakter sebelumnya: main+ cocok dengan main) dan
+        # \ (escape: develo\p cocok dengan develop) — issue #2847.
+        # Keduanya glob, bukan literal; menilainya literal membuat
+        # himpunan boleh fail-open.
+        if any(any(c in x for c in "*?![+\\") for x in nama_list):
             return None
         return nama_list
 
@@ -1689,6 +1694,16 @@ def _uji_gerbang_workflow() -> list:
          {"branches-ignore": ["develop"]}},
         {**langkah_secret,
          "if": "github.ref == 'refs/heads/develop'"})), False)
+    # Pola +/escape pada filter adalah glob GitHub, bukan literal
+    # (issue #2847): main+ cocok dengan main dan develo\p cocok
+    # dengan develop, jadi gerbang ref yang sama tak terbukti mati.
+    for pola, cabang in (("main+", "main"),
+                         ("develop+", "develop"),
+                         ("develo\\p", "develop")):
+        harap(f"filter branches pola {pola}", bool(wf(
+            {"pull_request_target": {"branches": [pola]}},
+            {**langkah_secret,
+             "if": f"github.ref == 'refs/heads/{cabang}'"})), True)
     harap("env job secret", bool(wf(
         "pull_request", {"name": "s", "run": "true"},
         job_extra={"env": {"K": "${{ secrets.KEY_PASSWORD }}"}})), True)
