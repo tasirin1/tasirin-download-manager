@@ -91,6 +91,27 @@ object MediaLibrary {
     /** Anggaran berkas thumbs yang diperiksa per cleanup
      *  (issue #2645); sisanya dibersihkan startup berikut. */
     private const val MAX_THUMB_CLEANUP_EXAMINED = 4096
+
+    /** Jendela indeks cleanup thumbs yang bergilir (issue
+     *  #2705): anggaran periksa tetap, tetapi titik mulainya
+     *  berputar per benih waktu agar kelompok pertama yang
+     *  masih segar tak membuat ekor lama tak pernah diperiksa.
+     *  Rentang [awal, akhir) boleh membungkus ke awal. Murni;
+     *  ekspektasi dibuktikan port Python 1:1. */
+    internal fun thumbCleanupRanges(
+        total: Int,
+        seed: Long
+    ): List<Pair<Int, Int>> {
+        if (total <= 0) return emptyList()
+        if (total <= MAX_THUMB_CLEANUP_EXAMINED) return listOf(0 to total)
+        val offset = ((seed * MAX_THUMB_CLEANUP_EXAMINED) % total).toInt()
+        val end = offset + MAX_THUMB_CLEANUP_EXAMINED
+        return if (end <= total) {
+            listOf(offset to end)
+        } else {
+            listOf(offset to total, 0 to end - total)
+        }
+    }
     /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
      *  plafon entri diterima saja tak membatasi traversal -- pohon
      *  SAF/folder raksasa berisi sedikit video ditelusuri penuh
@@ -1865,15 +1886,73 @@ object MediaLibrary {
                 }
                 return true
             }
-            if (Build.VERSION.SDK_INT >= 26) {
-                java.nio.file.Files.newDirectoryStream(dir.toPath()).use { stream ->
-                    for (path in stream) {
-                        if (!consider(path.toFile())) break
+            // Enumerasi mengalir di semua API (issue #2705):
+            // API <26 memakai Os.opendir/readdir refleksi
+            // seperti forEachFlatChild, bukan listFiles yang
+            // mematerialkan seluruh folder thumbs di STB
+            // Android 6. Lintasan pertama hanya menghitung,
+            // lintasan berikut memeriksa jendela bergilir
+            // thumbCleanupRanges agar ekor tak starvation.
+            fun enumerate(action: (File) -> Boolean) {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    java.nio.file.Files.newDirectoryStream(dir.toPath())
+                        .use { stream ->
+                            for (path in stream) {
+                                if (!action(path.toFile())) break
+                            }
+                        }
+                } else {
+                    var handle: Any? = null
+                    var osClass: Class<*>? = null
+                    try {
+                        osClass = Class.forName("android.system.Os")
+                        handle = osClass.getMethod("opendir", String::class.java)
+                            .invoke(null, dir.absolutePath)
+                        val dirClass = Class.forName("android.system.DIR")
+                        val readdir = osClass.getMethod("readdir", dirClass)
+                        while (true) {
+                            val entry = readdir.invoke(null, handle) ?: break
+                            val name = entry.javaClass.getField("d_name")
+                                .get(entry) as? String
+                                ?: throw NoSuchFieldException("d_name bukan String")
+                            if (name == "." || name == "..") continue
+                            if (!action(File(dir, name))) break
+                        }
+                    } catch (e: Exception) {
+                        // ROM menyimpang: fallback listFiles lama,
+                        // tetap beranggaran consider.
+                        for (f in dir.listFiles().orEmpty()) {
+                            if (!action(f)) break
+                        }
+                    } finally {
+                        val h = handle
+                        val oc = osClass
+                        if (h != null && oc != null) {
+                            runCatching {
+                                oc.getMethod(
+                                    "closedir",
+                                    Class.forName("android.system.DIR")
+                                ).invoke(null, h)
+                            }
+                        }
                     }
                 }
-            } else {
-                for (f in dir.listFiles().orEmpty()) {
-                    if (!consider(f)) break
+            }
+            var total = 0
+            enumerate { total++; true }
+            // Benih bergilir tiap 6 jam (issue #2705).
+            val ranges = thumbCleanupRanges(total, now / (6L * 60 * 60 * 1000))
+            for ((start, end) in ranges) {
+                var index = 0
+                enumerate { f ->
+                    val i = index++
+                    if (i < start) {
+                        true
+                    } else if (i >= end) {
+                        false
+                    } else {
+                        consider(f)
+                    }
                 }
             }
         }

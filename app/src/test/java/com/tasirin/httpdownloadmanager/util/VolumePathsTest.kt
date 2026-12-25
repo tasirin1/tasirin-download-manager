@@ -766,6 +766,18 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `jendela cleanup thumbs bergilir anti starvation (issue 2705)`() {
+        assertEquals(listOf(0 to 100), MediaLibrary.thumbCleanupRanges(100, 5L))
+        assertEquals(listOf(0 to 4096), MediaLibrary.thumbCleanupRanges(10_000, 0L))
+        assertEquals(listOf(4096 to 8192), MediaLibrary.thumbCleanupRanges(10_000, 1L))
+        assertEquals(
+            listOf(8192 to 10_000, 0 to 2288),
+            MediaLibrary.thumbCleanupRanges(10_000, 2L)
+        )
+        assertTrue(MediaLibrary.thumbCleanupRanges(0, 1L).isEmpty())
+    }
+
+    @Test
     fun `isValidTreeUriString menolak folder_uri warisan rusak`() {
         // Issue #2437.
         assertTrue(
