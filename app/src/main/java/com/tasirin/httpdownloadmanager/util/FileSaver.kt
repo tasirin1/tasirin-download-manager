@@ -1553,8 +1553,15 @@ class FileSaver(context: Context) {
                 normalized = normalized,
                 canonical = canonical,
                 roots = canonicalWriteRoots(),
+                // Kanonikal bentuk alias mount (/mnt/media_rw/...)
+                // bukan bentuk /storage yang dinilai
+                // isUserFolderPathAllowed (issue #2878): nilai
+                // bentuk leksikalnya juga -- kesetaraan alias
+                // tetap dijaga secondaryChainAllowed.
                 userFolderAllowed = ServerSecurity.isUserFolderPathAllowed(
                     canonical, Permissions.hasFullAccess(appContext)
+                ) || ServerSecurity.isUserFolderPathAllowed(
+                    normalized, Permissions.hasFullAccess(appContext)
                 )
             )
         ) return null
@@ -2099,6 +2106,8 @@ class FileSaver(context: Context) {
             roots = canonicalWriteRoots(),
             userFolderAllowed = ServerSecurity.isUserFolderPathAllowed(
                 canonical, Permissions.hasFullAccess(appContext)
+            ) || ServerSecurity.isUserFolderPathAllowed(
+                normalized, Permissions.hasFullAccess(appContext)
             )
         )
         // Bentuk leksikal yang dikembalikan: rute turunan membangun
@@ -5804,7 +5813,31 @@ internal fun secondaryChainAllowed(
             r.isNotEmpty() && (canonical == r || canonical.startsWith("$r/"))
         }
     ) return true
-    return canonical == normalized && userFolderAllowed
+    if (!userFolderAllowed) return false
+    if (canonical == normalized) return true
+    // Bentuk kanonikal sah yang berbeda tanpa symlink (issue
+    // #2878): kapital aktual volume FAT, dan alias mount volume
+    // yang sama (/mnt/media_rw/<uuid>/... untuk
+    // /storage/<uuid>/...). Sisa path wajib sama persis (atau
+    // beda kapital di FAT) -- symlink ke folder lain mengubah
+    // sisa itu dan tetap tertolak.
+    val fat = StoragePrefs.isFatVolumePath(normalized)
+    if (fat && canonical.equals(normalized, ignoreCase = true)) {
+        return true
+    }
+    val rest = normalized.removePrefix("/storage/")
+    if (rest == normalized) return false
+    val volume = rest.substringBefore('/')
+    if (volume.isEmpty() || volume == "emulated") return false
+    val tail = rest.removePrefix(volume)
+    return listOf(
+        "/mnt/media_rw/", "/mnt/runtime/write/",
+        "/mnt/runtime/default/"
+    ).any { prefix ->
+        val alias = prefix + volume + tail
+        canonical == alias ||
+            (fat && canonical.equals(alias, ignoreCase = true))
+    }
 }
 
 /** Probe tulis direktori tanpa menyentuh berkas pengguna (issue

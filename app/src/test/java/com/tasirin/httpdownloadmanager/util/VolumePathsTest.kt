@@ -466,6 +466,37 @@ class VolumePathsTest {
         assertFalse(
             secondaryChainAllowed("/storage/A", "/storage/A", emptyList(), false)
         )
+        // Issue #2878 (port2878.py): kapital FAT dan alias mount
+        // volume yang sama sah; folder lain tetap tertolak.
+        assertTrue(
+            secondaryChainAllowed(
+                "/storage/6EC3-C749/download",
+                "/storage/6EC3-C749/Download", emptyList(), true
+            )
+        )
+        assertTrue(
+            secondaryChainAllowed(
+                "/storage/6EC3-C749/Download",
+                "/mnt/media_rw/6EC3-C749/Download", emptyList(), true
+            )
+        )
+        assertTrue(
+            secondaryChainAllowed(
+                "/storage/6EC3-C749/download",
+                "/mnt/media_rw/6ec3-c749/Download", emptyList(), true
+            )
+        )
+        assertFalse(
+            secondaryChainAllowed(
+                "/storage/6EC3-C749/Download",
+                "/mnt/media_rw/6EC3-C749/Lain", emptyList(), true
+            )
+        )
+        assertFalse(
+            secondaryChainAllowed(
+                "/storage/A/Film", "/storage/A/film", emptyList(), true
+            )
+        )
     }
 
     @Test
