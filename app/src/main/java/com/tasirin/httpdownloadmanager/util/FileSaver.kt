@@ -2950,6 +2950,28 @@ class FileSaver(context: Context) {
         }
     }
 
+    /** Sidecar mengikuti locator filePath pasangan sesudah rename/
+     *  organize SAF/MediaStore (issue #2537): berkas utama berpindah
+     *  lewat provider, sidecar di sebelah path lama wajib ikut ke
+     *  sebelah path baru. Induk sumber diverifikasi terhadap
+     *  jangkar publish / vonis kepemilikan sebelum menyentuh path. */
+    private fun followSidecars(
+        oldPath: String?,
+        newPath: String?,
+        anchorCanon: String?,
+        knownDirs: Set<String>
+    ) {
+        if (oldPath.isNullOrEmpty() || newPath.isNullOrEmpty()) return
+        if (oldPath == newPath) return
+        val old = File(oldPath)
+        val parent = old.parentFile ?: return
+        val trusted = anchorCanon
+            ?: isPublishedFileAllowed(old, knownDirs) ?: return
+        if (dirStillCanonical(parent, trusted)) {
+            renameSidecars(old, File(newPath))
+        }
+    }
+
     /** Hapus HANYA temp adaptif (video/audio/keluaran remux) milik
      *  item — bukan partial segmen/.part, bukan berkas terbit. Dipakai
      *  cancel dan gagal terminal (diagnosis bug-99 B1/B2): pada kedua
@@ -3452,6 +3474,12 @@ class FileSaver(context: Context) {
                                 // Nama aktual provider (issue #2532):
                                 // kedua locator diturunkan darinya.
                                 val actual = mediaStoreActualName(uri, finalName)
+                                followSidecars(
+                                    item.filePath,
+                                    renamedSiblingPath(item.filePath, actual),
+                                    null,
+                                    knownPublishDirs(listOf(item))
+                                )
                                 PublishResult(
                                     contentUri = item.contentUri,
                                     filePath = renamedSiblingPath(item.filePath, actual),
@@ -3488,6 +3516,12 @@ class FileSaver(context: Context) {
                             // tertutup untuk rename). Cabang MediaStore
                             // tertolong ContentObserver; cabang SAF tidak.
                             MediaLibrary.invalidateScanCache()
+                            followSidecars(
+                                item.filePath,
+                                renamedSiblingPath(item.filePath, actual),
+                                null,
+                                knownPublishDirs(listOf(item))
+                            )
                             PublishResult(
                                 contentUri = newUri.toString(),
                                 filePath = renamedSiblingPath(item.filePath, actual),
@@ -3612,67 +3646,79 @@ class FileSaver(context: Context) {
             // bernama final di folder tujuan. Nama unik dipilih di
             // dalam kunci nama TANPA membuat dokumen final lebih dulu
             // agar rename bisa mendarat.
-            val staged = copyToStagingDoc(tree, item.fileName) { out ->
-                val input = when {
-                    !srcContentUri.isNullOrEmpty() ->
-                        appContext.contentResolver.openInputStream(srcContentUri.toUri())
-                    !srcFilePath.isNullOrEmpty() ->
-                        // Verifikasi ulang induk segera sebelum bukaan
-                        // (issue #2165): staging SAF + IPC di atas
-                        // memberi jendela lebar untuk menukar induk.
-                        if (srcParentStillCanonical()) {
-                            runCatching { openNoFollowInput(File(srcFilePath)) }.getOrNull()
-                        } else {
-                            null
-                        }
-                    else -> null
-                } ?: throw java.io.IOException("Failed to open move source")
-                input.use { src -> src.copyTo(out, IO_BUF) }
-            }
-            val claimResult: Pair<DocumentFile, String> = staged ?: run {
-                // Jalan terakhir: tulis langsung ke dokumen final
-                // (perilaku lama). Klaim berkunci seperti publish folder
-                // kustom (issue #410): pola cek-lalu-buat tanpa kunci di
-                // sini bisa memilih nama yang sama dengan publish paralel
-                // bernama sama.
-                val (t, u, createdDoc) = claimCustomDoc(tree, item.fileName) ?: return null
-                try {
-                    // Sumber dibaca di dalam try: bila tak bisa dibuka (URI basi /
-                    // file hilang / null), target kosong yang terlanjur dibuat
-                    // wajib dibuang agar tak jadi yatim di folder tujuan.
-                    val input = when {
-                        !srcContentUri.isNullOrEmpty() ->
-                            appContext.contentResolver.openInputStream(srcContentUri.toUri())
-                        !srcFilePath.isNullOrEmpty() ->
-                            // (issue #1953): tanpa-follow-symlink seperti
-                            // situs staging di atas — symlink yang ditanam
-                            // sesudah validasi membuat open gagal (ELOOP).
-                            // (issue #2165): verifikasi ulang induk segera
-                            // sebelum bukaan, seperti situs staging.
-                            if (srcParentStillCanonical()) {
-                                runCatching { openNoFollowInput(File(srcFilePath)) }.getOrNull()
-                            } else {
-                                null
-                            }
-                        else -> null
-                    } ?: throw java.io.IOException("Failed to open move source")
-                    input.use { src ->
-                        val out = appContext.contentResolver.openOutputStream(t.uri, "wt")
-                            ?: throw java.io.IOException("Failed to open move destination")
-                        out.use { dst -> src.copyTo(dst, IO_BUF) }
+            // Issue #2537: pasangan locator contentUri+filePath --
+            // contentUri basi (gagal buka/baca) jatuh ke filePath
+            // yang masih sah, bukan langsung gagal total. Percobaan
+            // kedua memaksa sumber filePath; staging/klaim percobaan
+            // pertama sudah dibuang jalur gagalnya masing-masing.
+            fun openMoveSource(preferFile: Boolean): java.io.InputStream? {
+                if (!preferFile && !srcContentUri.isNullOrEmpty()) {
+                    return appContext.contentResolver
+                        .openInputStream(srcContentUri.toUri())
+                }
+                if (!srcFilePath.isNullOrEmpty()) {
+                    // Tanpa-follow-symlink + verifikasi ulang induk
+                    // segera sebelum bukaan (issue #1953/#2165).
+                    return if (srcParentStillCanonical()) {
+                        runCatching { openNoFollowInput(File(srcFilePath)) }
+                            .getOrNull()
+                    } else {
+                        null
                     }
-                } catch (e: Exception) {
-                    // Hanya dokumen yang BARU dibuat panggilan ini yang boleh
-                    // dibuang (issue #447): claimCustomDoc bisa mengembalikan
-                    // dokumen yang sudah ada (lomba eksternal), dan kegagalan
-                    // sebelum openOutputStream (mis. sumber tak bisa dibuka)
-                    // tidak menyentuhnya — menghapusnya menghancurkan berkas
-                    // lama milik pengguna.
-                    if (createdDoc) runCatching { t.delete() }
+                }
+                return null
+            }
+            fun attemptMoveCopy(
+                preferFile: Boolean
+            ): Pair<DocumentFile, String>? {
+                val staged = copyToStagingDoc(tree, item.fileName) { out ->
+                    val input = openMoveSource(preferFile)
+                        ?: throw java.io.IOException("Failed to open move source")
+                    input.use { src -> src.copyTo(out, IO_BUF) }
+                }
+                val claimResult: Pair<DocumentFile, String> = staged ?: run {
+                    // Jalan terakhir: tulis langsung ke dokumen final
+                    // (perilaku lama). Klaim berkunci seperti publish folder
+                    // kustom (issue #410): pola cek-lalu-buat tanpa kunci di
+                    // sini bisa memilih nama yang sama dengan publish paralel
+                    // bernama sama.
+                    val (t, u, createdDoc) = claimCustomDoc(tree, item.fileName) ?: return null
+                    try {
+                        // Sumber dibaca di dalam try: bila tak bisa dibuka (URI basi /
+                        // file hilang / null), target kosong yang terlanjur dibuat
+                        // wajib dibuang agar tak jadi yatim di folder tujuan.
+                        val input = openMoveSource(preferFile)
+                            ?: throw java.io.IOException("Failed to open move source")
+                        input.use { src ->
+                            val out = appContext.contentResolver.openOutputStream(t.uri, "wt")
+                                ?: throw java.io.IOException("Failed to open move destination")
+                            out.use { dst -> src.copyTo(dst, IO_BUF) }
+                        }
+                    } catch (e: Exception) {
+                        // Hanya dokumen yang BARU dibuat panggilan ini yang boleh
+                        // dibuang (issue #447): claimCustomDoc bisa mengembalikan
+                        // dokumen yang sudah ada (lomba eksternal), dan kegagalan
+                        // sebelum openOutputStream (mis. sumber tak bisa dibuka)
+                        // tidak menyentuhnya — menghapusnya menghancurkan berkas
+                        // lama milik pengguna.
+                        if (createdDoc) runCatching { t.delete() }
+                        throw e
+                    }
+                    t to u
+                }
+                return claimResult
+            }
+            val claimResult: Pair<DocumentFile, String> = try {
+                attemptMoveCopy(preferFile = false)
+            } catch (e: Exception) {
+                if (!srcContentUri.isNullOrEmpty() &&
+                    !srcFilePath.isNullOrEmpty()
+                ) {
+                    attemptMoveCopy(preferFile = true)
+                } else {
                     throw e
                 }
-                t to u
-            }
+            } ?: return null
             val target = claimResult.first
             val unique = claimResult.second
             // Sidecar checksum ikut pindah (issue #1248): tanpa ini
@@ -4018,6 +4064,9 @@ class FileSaver(context: Context) {
 
     fun organizeByType(result: PublishResult, fileName: String): PublishResult {
         if (result.contentUri == null && result.filePath == null) return result
+        // Jangkar publish ditangkap sekali (issue #2537): dipakai
+        // sidecar pasangan dan pasca-cek induk sumber.
+        val publishAnchor = result.parentCanon
         val sub = subfolderFor(fileName) ?: return result
         return runCatching {
             when {
@@ -4067,6 +4116,12 @@ class FileSaver(context: Context) {
                                 // Nama aktual provider (issue #2532)
                                 // + locator pasangan ikut subfolder.
                                 val actual = mediaStoreActualName(uri, unique)
+                                followSidecars(
+                                    result.filePath,
+                                    organizedSiblingPath(result.filePath, sub, actual),
+                                    publishAnchor,
+                                    knownPublishDirs(emptyList())
+                                )
                                 result.copy(
                                     fileName = actual,
                                     filePath = organizedSiblingPath(
@@ -4121,6 +4176,12 @@ class FileSaver(context: Context) {
                             }
                             // Nama hasil staging ikut dikembalikan
                             // (issue #457/#468), sama seperti jalur klaim.
+                            followSidecars(
+                                result.filePath,
+                                organizedSiblingPath(result.filePath, sub, stagedUnique),
+                                publishAnchor,
+                                knownPublishDirs(emptyList())
+                            )
                             return PublishResult(
                                 contentUri = stagedDoc.uri.toString(),
                                 // filePath pasangan (rute ESP, issue
@@ -4185,6 +4246,12 @@ class FileSaver(context: Context) {
                         // (issue #468), bukan target.name yang nullable
                         // dari query DISPLAY_NAME provider.
                         // Sama seperti writeCustomFolder (issue #569).
+                        followSidecars(
+                            result.filePath,
+                            organizedSiblingPath(result.filePath, sub, unique),
+                            publishAnchor,
+                            knownPublishDirs(emptyList())
+                        )
                         PublishResult(
                             contentUri = target.uri.toString(),
                             filePath = organizedSiblingPath(result.filePath, sub, unique),
@@ -4215,7 +4282,7 @@ class FileSaver(context: Context) {
                     // ditukar SEBELUM cabang dimasuki (residu #2200(1)).
                     // Tangkapan segar hanya fallback hasil warisan tanpa
                     // jangkar (parentCanon null).
-                    val trustedSourceCanon = result.parentCanon
+                    val trustedSourceCanon = publishAnchor
                         ?: runCatching { parent.canonicalFile.absolutePath }.getOrNull()
                     // Validasi kanonik tujuan (issue #1893, lolos dari
                     // #1639): subfolder jenis (Videos/...) di-kanonikkan
