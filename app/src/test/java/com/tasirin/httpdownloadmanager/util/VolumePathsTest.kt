@@ -469,6 +469,26 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `safTreeForFolder melewati gerbang kanonikal rantai sekunder`() {
+        // Issue #2752: rute hibah SAF dicoba lebih dulu di semua
+        // pemanggil; tanpa gerbang ini segmen folder yang ditukar
+        // symlink diterima navigasi dokumen dan tulis mendarat di
+        // target tautan. Gerbang wajib dinilai sebelum hibah
+        // dicocokkan (safGrantForPath).
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/util/FileSaver.kt"
+        )?.readText() ?: error("FileSaver.kt tidak ditemukan")
+        val start = src.indexOf("private fun safTreeForFolder(")
+        assertTrue("safTreeForFolder tidak ditemukan", start >= 0)
+        val body = src.substring(start, src.indexOf("private fun writeViaMediaStoreData(", start))
+        val gate = body.indexOf("secondaryChainAllowed(")
+        val grant = body.indexOf("VolumePaths.safGrantForPath(")
+        assertTrue("gerbang kanonikal wajib ada di safTreeForFolder", gate >= 0)
+        assertTrue("gerbang wajib sebelum pencocokan hibah", gate < grant)
+        assertTrue(body.contains("normalizeLexically(folderPath.trim())"))
+    }
+
+    @Test
     fun `probeWritableDirectory tak menghapus berkas probe pengguna`() {
         // Issue #2432.
         val dir = temp.newFolder("probe")

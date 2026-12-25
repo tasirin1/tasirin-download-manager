@@ -1500,6 +1500,29 @@ class FileSaver(context: Context) {
                 Build.VERSION.SDK_INT, Permissions.hasFullAccess(appContext)
             )
         ) return null
+        // Gerbang kanonikal/symlink leluhur yang sama dengan rantai
+        // sekunder tanpa hibah (issue #2752): rute hibah ini dicoba
+        // lebih dulu di semua pemanggil, tetapi dulu hanya
+        // mencocokkan path leksikal ke hibah lalu menavigasi segmen
+        // relatif -- segmen yang sudah ditukar symlink ke folder
+        // lain diterima sebagai direktori dan tulis mendarat di
+        // target tautan, melewati validasi-ulang yang dijaga semua
+        // jalur berkas polos. Folder dinormalisasi leksikal dan
+        // kanonikal segarnya dinilai secondaryChainAllowed sebelum
+        // hibah dicocokkan/navigasi apa pun.
+        val normalized = VolumePaths.normalizeLexically(folderPath.trim())
+        val canonical = runCatching {
+            File(normalized).canonicalFile.absolutePath
+        }.getOrNull() ?: return null
+        if (!secondaryChainAllowed(
+                normalized = normalized,
+                canonical = canonical,
+                roots = canonicalWriteRoots(),
+                userFolderAllowed = ServerSecurity.isUserFolderPathAllowed(
+                    canonical, Permissions.hasFullAccess(appContext)
+                )
+            )
+        ) return null
         val writePerms = runCatching {
             appContext.contentResolver.persistedUriPermissions.filter {
                 it.isWritePermission &&
@@ -1518,7 +1541,7 @@ class FileSaver(context: Context) {
             docId to perm.uri
         }
         val (docId, relative) = VolumePaths.safGrantForPath(
-            folderPath, grants.map { it.first }
+            normalized, grants.map { it.first }
         ) ?: run {
             // Diagnostik lapangan (#2424): tanpa baris ini kegagalan
             // tulis volume sekunder tak bisa dibedakan antara hibah
