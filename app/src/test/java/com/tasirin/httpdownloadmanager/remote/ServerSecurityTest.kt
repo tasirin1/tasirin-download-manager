@@ -3420,6 +3420,11 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isDocumentIdUnderTree("primary:DCIM/video.mp4", tree))
         assertFalse(ServerSecurity.isDocumentIdUnderTree("primary:Download2/video.mp4", tree))
         assertFalse(ServerSecurity.isDocumentIdUnderTree("primary:Download", "primary:DCIM"))
+        // Issue #2751: segmen .. keluar pohon walau berawalan pohon;
+        // nama mirip .. bukan segmen ...
+        assertFalse(ServerSecurity.isDocumentIdUnderTree("primary:Download/../DCIM/korban.jpg", tree))
+        assertFalse(ServerSecurity.isDocumentIdUnderTree("primary:Download/film.mp4", "primary:Download/.."))
+        assertTrue(ServerSecurity.isDocumentIdUnderTree("primary:Download/..film.mp4", tree))
     }
 
     @Test
@@ -4413,20 +4418,28 @@ class ServerSecurityTest {
         // atau dokumen di bawah pohon yang dihibahkan.
         val doc = "primary:Download/film.mp4"
         val tree = "primary:Download"
+        val esp = "com.android.externalstorage.documents"
         val uri = "content://com.android.externalstorage.documents/document/primary%3ADownload%2Ffilm.mp4"
         val treeUri = "content://com.android.externalstorage.documents/tree/primary%3ADownload"
         // Hibah dokumen tunggal: URI persis.
-        assertTrue(ServerSecurity.isUriUnderPersistedGrant(uri, listOf(uri), doc, emptyList()))
+        assertTrue(ServerSecurity.isUriUnderPersistedGrant(uri, esp, listOf(uri to esp), doc, emptyList()))
         // Hibah pohon: anak di bawahnya, dan pohon itu sendiri.
-        assertTrue(ServerSecurity.isUriUnderPersistedGrant(uri, emptyList(), doc, listOf(tree)))
-        assertTrue(ServerSecurity.isUriUnderPersistedGrant(uri, emptyList(), tree, listOf(tree)))
+        assertTrue(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), doc, listOf(tree to esp)))
+        assertTrue(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), tree, listOf(tree to esp)))
         // Tanpa hibah apa pun.
-        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, emptyList(), doc, emptyList()))
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), doc, emptyList()))
         // Hibah pohon TIDAK cocok lewat cabang URI persis (harus lewat ID pohon).
-        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, listOf(treeUri), doc, emptyList()))
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, listOf(treeUri to esp), doc, emptyList()))
         // Di bawah pohon lain, dan batas segmen (Download2 bukan Download).
-        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, emptyList(), "primary:DCIM/foto.mp4", listOf(tree)))
-        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, emptyList(), "primary:Download2/film.mp4", listOf(tree)))
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), "primary:DCIM/foto.mp4", listOf(tree to esp)))
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), "primary:Download2/film.mp4", listOf(tree to esp)))
+        // Issue #2751, ekspektasi port-2751.py: hibah provider lain
+        // ber-docId/URI sama tak membuktikan kepemilikan, segmen ..
+        // keluar pohon ditolak, otoritas target null tak cocok.
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, listOf(uri to "com.other.provider"), doc, emptyList()))
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), doc, listOf(tree to "com.other.provider")))
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), "primary:Download/../DCIM/korban.jpg", listOf(tree to esp)))
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, null, listOf(uri to esp), doc, listOf(tree to esp)))
     }
 
     @Test

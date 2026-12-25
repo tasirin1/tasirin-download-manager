@@ -2486,9 +2486,20 @@ object ServerSecurity {
     /** True bila ID dokumen SAF berada di bawah pohon yang dihibahkan
      *  (issue #1867): dokumen itu sendiri atau anaknya (batas segmen
      *  wajib — "primary:Download2" bukan anak "primary:Download").
-     *  Murni, bisa diuji. */
-    fun isDocumentIdUnderTree(documentId: String, treeDocumentId: String): Boolean =
-        documentId == treeDocumentId || documentId.startsWith("$treeDocumentId/")
+     *  Segmen ".." ditolak fail-closed (issue #2751):
+     *  "primary:Download/../DCIM/korban.jpg" berawalan pohon secara
+     *  string tetapi menunjuk keluar pohon, dan jalur ESP di
+     *  sebelahnya sudah menolaknya -- cabang hibah tak boleh
+     *  membatalkan penolakan itu. Murni, bisa diuji. */
+    fun isDocumentIdUnderTree(documentId: String, treeDocumentId: String): Boolean {
+        if (documentId.split('/').any { it == ".." } ||
+            treeDocumentId.split('/').any { it == ".." }
+        ) {
+            return false
+        }
+        return documentId == treeDocumentId ||
+            documentId.startsWith("$treeDocumentId/")
+    }
 
     /** Vonis murni gerbang hapus filePath (issue #1912): inti
      *  `FileSaver.isPublishedFileAllowed` yang bisa diuji JVM.
@@ -2536,15 +2547,24 @@ object ServerSecurity {
      *  URI persis yang dihibahkan ATAU dokumen di bawah salah satu
      *  pohon yang dihibahkan (batas segmen lewat
      *  [isDocumentIdUnderTree]); hibah baca saja sudah disaring
-     *  pemanggil. Murni, bisa diuji. */
+     *  pemanggil. Hibah terikat OTORITASNYA (issue #2751): tiap
+     *  hibah dibawa sebagai pasangan (nilai, otoritas), dan hibah
+     *  provider lain yang docId-nya kebetulan berbentuk sama
+     *  ("primary:Download") tak membuktikan kepemilikan dokumen
+     *  provider ini. Murni, bisa diuji. */
     fun isUriUnderPersistedGrant(
         targetUri: String,
-        grantedUriStrings: Collection<String>,
+        targetAuthority: String?,
+        grantedUris: Collection<Pair<String, String?>>,
         documentId: String,
-        grantedTreeIds: Collection<String>
+        grantedTrees: Collection<Pair<String, String?>>
     ): Boolean =
-        targetUri in grantedUriStrings ||
-            grantedTreeIds.any { isDocumentIdUnderTree(documentId, it) }
+        grantedUris.any { (uri, authority) ->
+            uri == targetUri && authority == targetAuthority
+        } || grantedTrees.any { (treeId, authority) ->
+            authority == targetAuthority &&
+                isDocumentIdUnderTree(documentId, treeId)
+        }
 
     /** true bila path (terenkode) memuat segmen ".." sesudah %XX
      *  di-decode — termasuk ".." mentah, "%2E%2E" (huruf besar/kecil),

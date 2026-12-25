@@ -3518,12 +3518,17 @@ class FileSaver(context: Context) {
         // agar bisa diuji JVM. Hibah dokumen tunggal cocok lewat URI
         // persisnya; hibah pohon lewat ID pohonnya.
         val writePerms = appContext.contentResolver.persistedUriPermissions.filter { it.isWritePermission }
+        // Otoritas tiap hibah ikut dibawa (issue #2751): hibah
+        // provider lain ber-docId sama tak membuktikan kepemilikan
+        // dokumen provider ini.
         return ServerSecurity.isUriUnderPersistedGrant(
             uri.toString(),
-            writePerms.map { it.uri.toString() },
+            uri.authority,
+            writePerms.map { it.uri.toString() to it.uri.authority },
             docId,
             writePerms.mapNotNull { perm ->
-                runCatching { DocumentsContract.getTreeDocumentId(perm.uri) }.getOrNull()
+                runCatching { DocumentsContract.getTreeDocumentId(perm.uri) }
+                    .getOrNull()?.let { it to perm.uri.authority }
             }
         )
     }
