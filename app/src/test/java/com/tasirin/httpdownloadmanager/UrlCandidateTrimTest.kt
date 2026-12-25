@@ -92,6 +92,26 @@ class UrlCandidateTrimTest {
     }
 
     @Test
+    fun `url melewati plafon dihitung untuk dilaporkan`() {
+        // Ekspektasi port Python 1:1 port-ui6.py (issue #2825).
+        val long1 = "https://x.example/" + "a".repeat(9000)
+        assertEquals(1, countTooLongUrls(long1))
+        assertEquals(1, countTooLongUrls("https://a.example " + long1))
+        assertEquals(1, countTooLongUrls(long1 + " " + long1))
+        assertEquals(
+            2,
+            countTooLongUrls(
+                long1 + " https://y.example/" + "b".repeat(9000)
+            )
+        )
+        assertEquals(
+            0, countTooLongUrls("https://x.example/" + "a".repeat(8000))
+        )
+        assertEquals(0, countTooLongUrls("tanpa url"))
+        assertEquals(1, countTooLongUrls(long1 + "."))
+    }
+
+    @Test
     fun `teks masuk dan bahan sidik intent berplafon`() {
         // Ekspektasi port Python 1:1 port-2764.py.
         assertEquals(262_144, capIncomingText("x".repeat(300_000)).length)

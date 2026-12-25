@@ -698,7 +698,16 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             Intent.ACTION_VIEW -> intent.data?.toString()
             else -> null
         } ?: return
-        if (extractUrls(raw).isEmpty()) return
+        if (extractUrls(raw).isEmpty()) {
+            // URL tunggal melewati plafon 8192 disebut sebabnya
+            // (issue #2825), bukan diam tanpa dialog.
+            if (countTooLongUrls(raw) > 0) {
+                Toast.makeText(
+                    this, R.string.add_value_too_long, Toast.LENGTH_LONG
+                ).show()
+            }
+            return
+        }
         // Teruskan teks UTUH seperti jalur clipboard (issue #907):
         // submit dialog mengekstrak semua URL dari teks input, jadi
         // mengambil firstOrNull di sini membuang tautan ke-2 dan
@@ -1416,9 +1425,23 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             setGravity(Gravity.BOTTOM)
         }
         fun submitDownload() {
-            val urls = extractUrls(urlInput.text?.toString()?.trim().orEmpty())
+            val urlText = urlInput.text?.toString()?.trim().orEmpty()
+            val urls = extractUrls(urlText)
+            // URL melewati plafon 8192 dihitung + disebut
+            // (issue #2825), sejajar penolakan admission lain:
+            // dulu URL tunggal raksasa disebut invalid dan URL
+            // raksasa di batch hilang senyap.
+            val tooLongUrls = countTooLongUrls(urlText) +
+                countTooLongUrls(
+                    mirrorInput.text?.toString()?.trim().orEmpty()
+                )
             if (urls.isEmpty()) {
-                Toast.makeText(this, R.string.invalid_url, Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this,
+                    if (tooLongUrls > 0) R.string.add_value_too_long
+                    else R.string.invalid_url,
+                    Toast.LENGTH_SHORT
+                ).show()
                 return
             }
             // Penghitung per-submit (issue #2512): dialog bisa tetap
@@ -1563,6 +1586,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             // alasan sekaligus, jadi pesannya digabung, bukan hanya
             // alasan berprioritas tertinggi yang tampil.
             val rejectionMessages = buildList {
+                if (tooLongUrls > 0) add(getString(R.string.add_value_too_long))
                 if (queueFullRejected > 0) add(getString(R.string.add_queue_full))
                 if (valueTooLongRejected > 0) add(getString(R.string.add_value_too_long))
                 if (blockedHostRejected > 0) add(getString(R.string.add_blocked_host))
@@ -1570,7 +1594,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 if (checksumRejected > 0) add(getString(R.string.add_invalid_checksum))
                 if (duplicateRejected > 0) add(getString(R.string.add_duplicate))
                 if (queueLoadingRejected > 0) add(getString(R.string.add_queue_loading))
-            }
+            }.distinct()
             if (rejectionMessages.isNotEmpty()) {
                 Toast.makeText(
                     this, rejectionMessages.joinToString("\n"), Toast.LENGTH_LONG
@@ -2743,6 +2767,29 @@ internal fun extractUrls(text: String): List<String> =
         .distinct()
         .take(200)
         .toList()
+
+/** Jumlah URL unik melewati plafon 8192 yang dibuang
+ *  [extractUrls] (issue #2825): pindai + trim + normalisasi
+ *  skema yang sama, supaya hitungan penolakan yang disebut
+ *  ke pengguna persis yang hilang dari daftar. Murni. */
+internal fun countTooLongUrls(text: String): Int =
+    URL_PATTERN.findAll(text.take(262_144))
+        .map { match ->
+            val trimmed = trimUrlCandidate(match.value)
+            val sep = trimmed.indexOf("://")
+            if (sep > 0) {
+                trimmed.substring(0, sep).lowercase() +
+                    trimmed.substring(sep)
+            } else {
+                trimmed
+            }
+        }
+        .filter {
+            it.length > 8192 &&
+                (it.startsWith("http://") || it.startsWith("https://"))
+        }
+        .distinct()
+        .count()
 
 // Tak peka huruf pada skema (issue #1014): gerbang engine
 // sendiri menerima skema tak peka huruf, jadi URL tempelan
