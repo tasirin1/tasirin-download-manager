@@ -114,6 +114,21 @@ object MediaLibrary {
         else -> wrapExamined
     }
 
+    /** Lintasan bungkus cleanup tuntas (issue #2835, murni):
+     *  enumerate mengembalikan false BAIK saat anggaran habis
+     *  MAUPUN saat lambda menghentikannya sesudah seluruh
+     *  entri sebelum kursor terperiksa — yang kedua adalah
+     *  cakupan penuh dan kursor wajib reset 0, bukan menetap
+     *  di start. [wrapIndex] menghitung entri yang terlihat
+     *  di lintasan bungkus termasuk entri penghenti sesudah
+     *  start; EOF enumerate (folder menyusut di bawah start)
+     *  juga tuntas. Ekspektasi dibuktikan port Python 1:1. */
+    internal fun thumbWrapCompleted(
+        wrapIndex: Int,
+        start: Int,
+        enumerateCompleted: Boolean
+    ): Boolean = enumerateCompleted || wrapIndex > start
+
     /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
      *  plafon entri diterima saja tak membatasi traversal -- pohon
      *  SAF/folder raksasa berisi sedikit video ditelusuri penuh
@@ -2012,9 +2027,21 @@ object MediaLibrary {
             if (firstCompleted && start > 0 && examined < MAX_THUMB_CLEANUP_EXAMINED) {
                 var wrapIndex = 0
                 val before = examined
-                wrapCompleted = enumerate { f ->
-                    if (wrapIndex++ >= start) false else consider(f)
+                val wrapEnumerated = enumerate { f ->
+                    // Berhenti tepat sesudah entri sebelum kursor
+                    // habis terperiksa: jangan enumerasi ulang
+                    // ekornya (issue #2835).
+                    if (wrapIndex >= start) {
+                        wrapIndex++
+                        false
+                    } else {
+                        wrapIndex++
+                        consider(f)
+                    }
                 }
+                wrapCompleted = thumbWrapCompleted(
+                    wrapIndex, start, wrapEnumerated
+                )
                 wrapExamined = examined - before
             }
             StoragePrefs.setThumbCleanupCursor(
