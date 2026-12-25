@@ -53,4 +53,15 @@ class ForegroundStartWarnTest {
             assertFalse(shouldWarnForegroundStart(state, null))
         }
     }
+
+    @Test
+    fun `posting progres - latch berhenti menutup posting (issue 2862)`() {
+        assertTrue(shouldPostProgressNotification(false, true, false))
+        assertTrue(shouldPostProgressNotification(false, false, true))
+        assertFalse(shouldPostProgressNotification(false, false, false))
+        // Sesudah rangkaian berhenti terpasang, snapshot aktif basi
+        // tak boleh menghidupkan notifikasi lagi.
+        assertFalse(shouldPostProgressNotification(true, true, false))
+        assertFalse(shouldPostProgressNotification(true, false, true))
+    }
 }

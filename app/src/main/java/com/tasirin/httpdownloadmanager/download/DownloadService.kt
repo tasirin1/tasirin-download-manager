@@ -152,34 +152,38 @@ class DownloadService : Service() {
                         val now = android.os.SystemClock.elapsedRealtime()
                         if (!membershipChanged && now - lastUiUpdate < 1000) return@runCatching
                         lastUiUpdate = now
-                        // Nilai ulang keadaan SEGAR tepat sebelum posting
-                        // (issue #1510): stopSelfIfNoWork di atas menilai
-                        // snapshot emisi ini, tetapi penilai berhenti lain
-                        // bisa sudah menyelesaikan rangkaian berhentinya
-                        // (posting final -> stopForeground(REMOVE) ->
-                        // stopSelf) dari snapshot yang lebih baru di
-                        // antara cek itu dan posting ini. Memposting
-                        // snapshot basi sesudah pencabutan melahirkan
-                        // notifikasi ongoing mandiri yang tak ada yang
-                        // mencabutnya. Bila keadaan segar sudah tak punya
-                        // pekerjaan aktif dan server tak aktif, lewati
-                        // posting progres — penilai yang menang sudah
-                        // menangani notifikasi akhirnya.
-                        val freshItems = App.engine.items.value
-                        val freshActive = freshItems.any {
-                            it.state == DownloadState.DOWNLOADING ||
-                                it.state == DownloadState.PENDING
+                        // Nilai ulang keadaan SEGAR + posting di DALAM
+                        // stopDecisionGuard (issue #2862, menutup residu
+                        // #1510/#1530): cek segar di luar gerbang masih
+                        // menyisakan jendela bagi penilai berhenti lain
+                        // menyelesaikan posting-final ->
+                        // stopForeground(REMOVE) -> stopSelf di antara
+                        // cek dan posting ini, lalu posting snapshot
+                        // ber-item-aktif menghidupkan notifikasi ongoing
+                        // mandiri yang tak ada yang mencabutnya (latch
+                        // stopSelfDone membuat penilai berikutnya pulang
+                        // tanpa menyentuh notifikasi). Di dalam gerbang
+                        // yang sama urutannya atomik: posting ini lebih
+                        // dulu (pencabutan penilai sesudahnya yang
+                        // menang) atau latch sudah terpasang (posting
+                        // dilewati). Isi notifikasi dari keadaan segar
+                        // (issue #1561), bukan snapshot emisi.
+                        synchronized(stopDecisionGuard) {
+                            val freshItems = App.engine.items.value
+                            val freshActive = freshItems.any {
+                                it.state == DownloadState.DOWNLOADING ||
+                                    it.state == DownloadState.PENDING
+                            }
+                            val freshServerActive = isServerActive()
+                            if (shouldPostProgressNotification(
+                                    stopSelfDone, freshActive, freshServerActive
+                                )
+                            ) {
+                                NotificationHelper.updateNotification(
+                                    this@DownloadService, freshItems, freshServerActive
+                                )
+                            }
                         }
-                        // Isi notifikasi juga dari keadaan segar
-                        // (issue #1561): memposting komposisi snapshot
-                        // emisi di sini membuat notifikasi menampilkan
-                        // item yang baru saja selesai/mulai secara keliru
-                        // sampai emisi berikutnya.
-                        val freshServerActive = isServerActive()
-                        if (!freshActive && !freshServerActive) return@runCatching
-                        NotificationHelper.updateNotification(
-                            this@DownloadService, freshItems, freshServerActive
-                        )
                     }
                 }
             }
@@ -494,3 +498,15 @@ class DownloadService : Service() {
         }
     }
 }
+
+/** Posting notifikasi progres boleh jalan (issue #2862)? Hanya
+ *  bila rangkaian berhenti belum terpasang latch-nya dan keadaan
+ *  segar masih punya pekerjaan (item aktif atau server aktif).
+ *  Dinilai di dalam stopDecisionGuard bersama postingnya agar
+ *  atomik terhadap pencabutan foreground penilai berhenti.
+ *  Murni agar bisa di-unit-test. */
+internal fun shouldPostProgressNotification(
+    stopSelfDone: Boolean,
+    freshActive: Boolean,
+    freshServerActive: Boolean
+): Boolean = !stopSelfDone && (freshActive || freshServerActive)
