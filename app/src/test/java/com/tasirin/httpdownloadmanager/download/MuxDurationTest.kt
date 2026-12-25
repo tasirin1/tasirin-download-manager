@@ -35,6 +35,18 @@ class MuxDurationTest {
     }
 
     @Test
+    fun `offset awal track tidak menutupi pemotongan ekor (issue 2498)`() {
+        // Audio mulai 5 detik sesudah video, durasi dinyatakan 60
+        // detik, isi tersalin hanya 53 detik (PTS mentah 5..58 detik).
+        assertEquals(53_000_000L, trackCopiedDurationUs(5_000_000, 58_000_000))
+        assertFalse(isTrackComplete(trackCopiedDurationUs(5_000_000, 58_000_000), 60_000_000))
+        // Isi utuh dengan offset yang sama tetap lolos.
+        assertTrue(isTrackComplete(trackCopiedDurationUs(5_000_000, 64_900_000), 60_000_000))
+        assertEquals(-1L, trackCopiedDurationUs(null, null))
+        assertEquals(0L, trackCopiedDurationUs(0, 0))
+    }
+
+    @Test
     fun `offset awal A V dipertahankan basis bersama (issue 2457)`() {
         // Audio mulai 0,5 detik lebih lambat: jeda itu tetap ada.
         val baseAudioLate = muxPtsBase(videoFirstPts = 0, audioFirstPts = 500_000)

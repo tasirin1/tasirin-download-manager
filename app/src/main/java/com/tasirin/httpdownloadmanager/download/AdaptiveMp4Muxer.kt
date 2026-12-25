@@ -184,6 +184,12 @@ object AdaptiveMp4Muxer {
         var trackBytes = 0L
         var lastPts = -1L
         var drift = 0L
+        // PTS mentah pertama + terbesar track ini sendiri (issue
+        // #2498): cek kelengkapan durasi harus sebanding dengan
+        // KEY_DURATION track, bukan PTS ternormalisasi basis bersama
+        // yang memuat offset awal antar-track.
+        var firstRawPts: Long? = null
+        var maxRawPts: Long? = null
         // Lompatan sampel korup (issue #1626): dihitung pencatat di bawah,
         // bukan diam-diam — lihat CorruptSkipTracker.
         val skips = CorruptSkipTracker()
@@ -221,6 +227,8 @@ object AdaptiveMp4Muxer {
             buffer.position(0)
             buffer.limit(size)
             val pts = ext.sampleTime
+            if (firstRawPts == null) firstRawPts = pts
+            if (maxRawPts == null || pts > maxRawPts!!) maxRawPts = pts
             // Basis bersama kedua track (issue #2457), bukan PTS
             // pertama track ini: offset awal antar-track dipertahankan.
             var normalized = normalizeMuxPts(pts, ptsBase, drift)
@@ -250,12 +258,15 @@ object AdaptiveMp4Muxer {
             }
             if (!ext.advance()) break
         }
-        // Kelengkapan durasi (issue #1606): lihat KDoc fungsi. lastPts
-        // adalah PTS ternormalisasi sampel terakhir — untuk berkas utuh ia
-        // hanya tertinggal satu durasi sampel dari durasi yang dinyatakan.
-        if (!isTrackComplete(lastPts, declaredDurationUs)) {
+        // Kelengkapan durasi (issue #1606): lihat KDoc fungsi. Yang
+        // dibandingkan durasi isi track ini sendiri (PTS mentah
+        // terbesar - pertama, issue #2498), bukan lastPts
+        // ternormalisasi basis bersama: offset awal track yang mulai
+        // lebih lambat tak boleh menutupi pemotongan ekor.
+        val copiedUs = trackCopiedDurationUs(firstRawPts, maxRawPts)
+        if (!isTrackComplete(copiedUs, declaredDurationUs)) {
             throw IOException(
-                "track truncated: wrote ${lastPts}us of declared ${declaredDurationUs}us"
+                "track truncated: wrote ${copiedUs}us of declared ${declaredDurationUs}us"
             )
         }
         // Lompatan di tengah aliran (issue #1626): cek durasi di atas
@@ -298,6 +309,11 @@ object AdaptiveMp4Muxer {
  *  5% durasi, mana yang lebih besar, menutup jeda itu tanpa menutupi
  *  pemotongan nyata (video 300 detik yang hanya tersalin 30 detik gagal
  *  jauh di luar toleransi). Murni agar bisa di-unit-test. */
+// Durasi isi track yang tersalin (issue #2498) dari PTS mentah track
+// itu sendiri; -1 bila tak ada sampel. Murni agar bisa di-unit-test.
+internal fun trackCopiedDurationUs(firstRawPts: Long?, maxRawPts: Long?): Long =
+    if (firstRawPts == null || maxRawPts == null) -1L else maxRawPts - firstRawPts
+
 internal fun isTrackComplete(writtenUs: Long, declaredUs: Long): Boolean {
     if (declaredUs <= 0) return true
     if (writtenUs < 0) return false
