@@ -191,11 +191,12 @@ class LogActivity : AppCompatActivity() {
                     appendLine()
                     append(if (log.isBlank()) "(No server activity yet)\n" else log)
                     val crashText = runCatching {
-                        // Baca dari folder data eksternal (sinkron dengan CrashLog).
+                        // Baca dari folder data eksternal (sinkron
+                        // dengan CrashLog, termasuk .bak yatim
+                        // sesudah restore gagal — issue #2837).
                         val dir = getExternalFilesDir(null) ?: filesDir
-                        val f = File(dir, App.CRASH_LOG_FILE)
-                        // audit-ignore-next: unbounded_read_text (crash log dibatasi 100KB oleh CrashLog)
-                        if (f.exists()) f.readText().trim() else ""
+                        com.tasirin.httpdownloadmanager.util.CrashLog
+                            .readExportText(dir)
                     }.getOrDefault("")
                     if (crashText.isNotEmpty()) {
                         appendLine()

@@ -55,6 +55,15 @@ class CrashLogTrimTest {
     }
 
     @Test
+    fun `sumber ekspor bak yatim terlihat, bak basi tidak diduplikat`() {
+        // Issue #2837, port Python 1:1.
+        assertEquals("file", CrashLog.crashLogExportSource(true, true))
+        assertEquals("bak", CrashLog.crashLogExportSource(false, true))
+        assertEquals("file", CrashLog.crashLogExportSource(true, false))
+        assertEquals("none", CrashLog.crashLogExportSource(false, false))
+    }
+
+    @Test
     fun `ambang trim 150 ribu byte`() {
         // MAX_BYTES 100_000 x 1,5: tepat di ambang belum di-trim.
         assertFalse(CrashLog.shouldTrimCrashLog(0L))
