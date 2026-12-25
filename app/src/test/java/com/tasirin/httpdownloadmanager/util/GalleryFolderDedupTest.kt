@@ -192,6 +192,59 @@ class GalleryFolderDedupTest {
     }
 
     @Test
+    fun `cleanFolderList - alias titik-titik dedupe akar gugur daftar panjang utuh`() {
+        // Issue #2899, ekspektasi port Python 1:1.
+        assertEquals(
+            listOf("/storage/emulated/0/link/../Movies"),
+            StoragePrefs.cleanFolderList(
+                listOf(
+                    "/storage/emulated/0/link/../Movies",
+                    "/sdcard/link/../Movies"
+                )
+            )
+        )
+        // Bentuk ber-.. tak menyatu dengan leksikal tanpa ..:
+        // target symlink bisa folder lain.
+        assertEquals(
+            2,
+            StoragePrefs.cleanFolderList(
+                listOf(
+                    "/storage/emulated/0/link/../Movies",
+                    "/storage/emulated/0/Movies"
+                )
+            ).size
+        )
+        assertEquals(
+            listOf("/storage/emulated/0/Movies"),
+            StoragePrefs.cleanFolderList(
+                listOf("/", "/../..", "/storage/emulated/0/Movies")
+            )
+        )
+        val many = (0 until 100).map { "/storage/emulated/0/F$it" }
+        assertEquals(100, StoragePrefs.cleanFolderList(many).size)
+        // Path mentah panjang yang kanoniknya pendek selamat.
+        val longRaw = "/storage/emulated/0/" + "./".repeat(3000) + "Movies"
+        assertEquals(
+            listOf("/storage/emulated/0/Movies"),
+            StoragePrefs.cleanFolderList(listOf(longRaw))
+        )
+    }
+
+    @Test
+    fun `cleanTextFolder - validasi sama seperti daftar folder`() {
+        // Issue #2900.
+        assertEquals(
+            "/storage/emulated/0/Download",
+            StoragePrefs.cleanTextFolder("/sdcard/Download/")
+        )
+        assertEquals(null, StoragePrefs.cleanTextFolder("Download"))
+        assertEquals(null, StoragePrefs.cleanTextFolder("/"))
+        assertEquals(null, StoragePrefs.cleanTextFolder("/storage/emulated/0/A\nB"))
+        assertEquals(null, StoragePrefs.cleanTextFolder(null))
+        assertEquals(null, StoragePrefs.cleanTextFolder("   "))
+    }
+
+    @Test
     fun `isFatVolumePath - hanya segmen ID FAT XXXX-XXXX`() {
         assertTrue(StoragePrefs.isFatVolumePath("/storage/6EC3-C749/Download"))
         assertTrue(StoragePrefs.isFatVolumePath("/storage/6EC3-C749"))

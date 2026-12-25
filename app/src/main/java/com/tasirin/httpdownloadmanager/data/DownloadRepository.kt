@@ -45,8 +45,15 @@ class DownloadRepository(context: Context) {
     // gagal (issue #2547): blob pra-pembatalan masih di disk, jadi
     // penghapusan dicoba lagi di writePrepared/load berikutnya dan
     // overlay load dilewati selama flag ini hidup. Hanya disentuh di
-    // dalam monitor kelas ini.
-    private var progressInvalidationPending = false
+    // dalam monitor kelas ini. Utang ini juga PERSISTEN (issue
+    // #2894): penanda di berkas progres dicatat SEBELUM penghapusan
+    // blob dicoba dan baru dibersihkan sesudah penghapusan terbukti,
+    // jadi kematian proses tak membangkitkan byte yang dibatalkan.
+    // Nilai awal dibaca dari disk agar instance baru langsung tahu.
+    private var progressInvalidationPending: Boolean =
+        runCatching {
+            progressPrefs.getBoolean(KEY_PROGRESS_INVALIDATED, false)
+        }.getOrDefault(false)
 
     // True bila load terakhir menemukan kredensial tersimpan lemah
     // (plaintext eksplisit/legacy) — engine menindaklanjutinya dengan
@@ -147,11 +154,22 @@ class DownloadRepository(context: Context) {
         storedCreds.clear()
         storedCreds.putAll(storedCredsOf(decodedItems, authOverflow))
         recomputeWeakStorage()
+        // Penanda persisten bisa mendarat sesudah instance ini
+        // dibuat (issue #2894): baca ulang dari disk.
+        if (!progressInvalidationPending) {
+            progressInvalidationPending = runCatching {
+                progressPrefs.getBoolean(KEY_PROGRESS_INVALIDATED, false)
+            }.getOrDefault(false)
+        }
         if (!shouldOverlayStoredProgress(progressInvalidationPending)) {
             // Blob progres pra-pembatalan belum terhapus dari disk
             // (issue #2547): coba hapus lagi, dan jangan overlay
             // nilainya ke snapshot yang sudah dibatalkan.
-            if (clearProgressBlobs(blocking = true)) {
+            if (progressInvalidationSettled(
+                    clearProgressBlobs(blocking = true),
+                    clearProgressInvalidationFlag(blocking = true)
+                )
+            ) {
                 progressInvalidationPending = false
             } else {
                 Log.w("DownloadRepository", "Progress invalidation retry failed at load")
@@ -247,8 +265,12 @@ class DownloadRepository(context: Context) {
         // commit gagal yang tetap menaikkan versi membuat snapshot
         // penuh berikutnya mengira ada progres lebih baru dan tidak
         // menghapus blob lama, yang lalu ter-overlay basi saat load.
+        // Blob segar + pembersihan penanda utang dalam SATU commit
+        // (issue #2894): penanda tak boleh tersisa menuduh blob
+        // segar ini sebagai pra-pembatalan sesudah restart.
         val commitOk = progressPrefs.edit()
-            .putString(KEY_PROGRESS, DownloadItemCodec.encodeProgress(items)).commit()
+            .putString(KEY_PROGRESS, DownloadItemCodec.encodeProgress(items))
+            .remove(KEY_PROGRESS_INVALIDATED).commit()
         progressVersion = progressVersionAfterSave(progressVersion, commitOk)
         if (commitOk) {
             // Blob kini progres segar pasca-pembatalan; utang
@@ -279,7 +301,16 @@ class DownloadRepository(context: Context) {
     fun invalidateProgress() {
         progressEpoch++
         progressVersion++
-        if (clearProgressBlobs(blocking = true)) {
+        // Catat utang di disk DULU (issue #2894): bila commit
+        // penghapusan blob sesudah ini gagal lalu proses mati,
+        // instance berikutnya tetap tahu overlay wajib dilewati.
+        val flagPersisted = progressPrefs.edit()
+            .putBoolean(KEY_PROGRESS_INVALIDATED, true).commit()
+        if (progressInvalidationSettled(
+                clearProgressBlobs(blocking = true),
+                clearProgressInvalidationFlag(blocking = true)
+            )
+        ) {
             progressInvalidationPending = false
         } else {
             // Jangan diam: blob pra-pembatalan masih di disk dan
@@ -287,7 +318,11 @@ class DownloadRepository(context: Context) {
             // (issue #2547). Flag pending memaksa percobaan ulang
             // penghapusan + melewati overlay sampai berhasil.
             progressInvalidationPending = true
-            Log.w("DownloadRepository", "Progress invalidation commit failed; retry pending")
+            Log.w(
+                "DownloadRepository",
+                "Progress invalidation commit failed; retry pending " +
+                    "(flagPersisted=$flagPersisted)"
+            )
         }
     }
 
@@ -451,7 +486,10 @@ class DownloadRepository(context: Context) {
             )
         ) {
             val clearOk = clearProgressBlobs(blocking)
-            if (clearOk) {
+            if (progressInvalidationSettled(
+                    clearOk, clearProgressInvalidationFlag(blocking)
+                )
+            ) {
                 progressInvalidationPending = false
             } else {
                 // Snapshot barusan terbukti tertulis; penghapusan
@@ -490,6 +528,23 @@ class DownloadRepository(context: Context) {
         }
         return progressClearSucceeded(newOk, legacyOk)
     }
+
+    /** Bersihkan penanda utang persisten (issue #2894) sesudah blob
+     *  terbukti terhapus. True hanya bila commit terbukti; gagal =
+     *  utang tetap pending dan load berikutnya mencoba lagi (blob
+     *  sudah absen, jadi percobaan ulang itu murah). Hanya di dalam
+     *  monitor kelas ini. */
+    private fun clearProgressInvalidationFlag(blocking: Boolean): Boolean =
+        if (blocking) {
+            progressPrefs.edit().remove(KEY_PROGRESS_INVALIDATED).commit()
+        } else {
+            // Sejalan penghapusan blob non-blocking: apply yang
+            // hilang karena proses mati menyisakan penanda, dan
+            // load berikutnya mencoba lagi — tak pernah membangkitkan
+            // blob, hanya menunda pembersihan penanda.
+            progressPrefs.edit().remove(KEY_PROGRESS_INVALIDATED).apply()
+            true
+        }
 
     /** Quad cabang restore (issue #2635): field gagal decrypt
      *  mempertahankan blob tersimpan, field sehat dienkripsi
@@ -621,6 +676,7 @@ class DownloadRepository(context: Context) {
     companion object {
         private const val KEY_ITEMS = "items"
         private const val KEY_PROGRESS = "progress"
+        private const val KEY_PROGRESS_INVALIDATED = "progress_invalidated"
         private const val MAX_CRED_CACHE = 128
     }
 }
@@ -766,6 +822,16 @@ internal fun shouldClearProgressBlob(
  *  invalidate masih pending (issue #2547). Murni. */
 internal fun shouldOverlayStoredProgress(invalidationPending: Boolean): Boolean =
     !invalidationPending
+
+/** Utang penghapusan progres lunas hanya bila blob terhapus DAN
+ *  penanda persistennya ikut terhapus (issue #2894): penanda yang
+ *  tersisa membuat load berikutnya melewati overlay dan mencoba
+ *  lagi, blob yang tersisa tak boleh ter-overlay. Murni;
+ *  ekspektasi dibuktikan port Python 1:1. */
+internal fun progressInvalidationSettled(
+    clearOk: Boolean,
+    flagCleared: Boolean
+): Boolean = clearOk && flagCleared
 
 /** Baca String prefs tahan tipe salah (issue #2592):
  *  SharedPreferences.getString melempar ClassCastException bila

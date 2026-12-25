@@ -28,6 +28,24 @@ class SocialMediaExtractorTest {
         // Nilai boleh mengandung ':' (URL, waktu).
         val colon = SocialMediaExtractor.parseUserHeaders("Referer: https://example.com:8080/a?x=1:2")
         assertEquals("https://example.com:8080/a?x=1:2", colon["Referer"])
+        // Issue #2904, ekspektasi port Python 1:1: CR tengah
+        // nilai dan nama ber-spasi dibuang per header, duplikat
+        // beda kapital dimenangkan terakhir, jumlah berplafon.
+        assertEquals(
+            mapOf("cookie" to "y=2"),
+            SocialMediaExtractor.parseUserHeaders("Cookie: x=1\r\ncookie: y=2")
+        )
+        assertEquals(
+            mapOf("Good" to "v"),
+            SocialMediaExtractor.parseUserHeaders("Bad Key: v\nGood: v")
+        )
+        assertTrue(SocialMediaExtractor.parseUserHeaders("X: a\rb").isEmpty())
+        assertEquals(
+            64,
+            SocialMediaExtractor.parseUserHeaders(
+                (0 until 100).joinToString("\n") { "H$it: v" }
+            ).size
+        )
     }
 
     @Test
@@ -739,6 +757,15 @@ class SocialMediaExtractorTest {
         assertNull(SocialMediaExtractor.twitterApiPath("/%252e%252e/admin"))
         assertNull(SocialMediaExtractor.twitterApiPath("/..;param/admin"))
         assertNull(SocialMediaExtractor.twitterApiPath("/user/%5c..%5cadmin"))
+        // Issue #2902, ekspektasi port Python 1:1: overlong
+        // UTF-8 dan encoding lima lapis ikut ditolak, UTF-8
+        // sah tetap lolos.
+        assertNull(SocialMediaExtractor.twitterApiPath("/u/..%c0%af/x"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/u/%252525252f/x"))
+        assertEquals(
+            "/u/%c3%a9/x",
+            SocialMediaExtractor.twitterApiPath("/u/%c3%a9/x")
+        )
     }
 
     @Test
@@ -1603,6 +1630,25 @@ class SocialMediaExtractorTest {
             "value=\"12345678-1234-1234-1234-123456789abc\" name=\"uuid\""
         )
         assertEquals(expected, SocialMediaExtractor.parseDriveConfirmUrl(swapped))
+        // Issue #2905: entitas HTML nilai field di-decode sebelum
+        // encode query; duplikat field dimenangkan pertama.
+        val entity = html
+            .replace(
+                "12345678-1234-1234-1234-123456789abc",
+                "abc&amp;def&#38;ghi"
+            )
+            .replace(
+                "</form>",
+                "<input type=\"hidden\" name=\"uuid\" value=\"PENIMPA\"></form>"
+            )
+        assertEquals(
+            expected.replace(
+                "uuid=12345678-1234-1234-1234-123456789abc",
+                "uuid=abc%26def%26ghi"
+            ),
+            SocialMediaExtractor.parseDriveConfirmUrl(entity)
+        )
+        assertEquals("&amp;", SocialMediaExtractor.decodeHtmlEntities("&amp;amp;"))
         // Form asing lebih dulu di dokumen tidak membuat menyerah, dan
         // field asing bernama sama di luar form unduh tidak mencemari (#247).
         val decoy = "<form action=\"https://example.com/search\">" +
@@ -2167,9 +2213,40 @@ class SocialMediaExtractorTest {
             listOf("a=\"b", "d=e"),
             SocialMediaExtractor.splitResultCookiePairs("a=\"b;d=e")
         )
+        // Issue #2901, ekspektasi port Python 1:1: kutip pembuka
+        // pasangan berikutnya bukan penutup nilai tak tertutup,
+        // dan nilai diawali '=' lalu kutip tetap berkutip.
+        assertEquals(
+            listOf("a=\"x", "b=\"y\""),
+            SocialMediaExtractor.splitResultCookiePairs("a=\"x; b=\"y\"")
+        )
+        assertEquals(
+            listOf("a==\"x;y\"", "c=d"),
+            SocialMediaExtractor.splitResultCookiePairs("a==\"x;y\"; c=d")
+        )
         assertEquals(
             "a=\"x;y\"; b=2",
             SocialMediaExtractor.mergeCookiePairs("a=\"x;y\"", "b=2")
+        )
+        // Issue #2906, ekspektasi port Python 1:1: scope mengikuti
+        // pasangan pemenang per nama, bukan union kedua tahap.
+        val hostOnlyWins = SocialMediaExtractor.mergeScopedCookies(
+            "session=p", setOf("session"), emptyMap(),
+            "session=s; other=o", emptySet(),
+            mapOf("session" to "facebook.com", "other" to "facebook.com")
+        )
+        assertEquals("session=p; other=o", hostOnlyWins.cookies)
+        assertEquals(setOf("session"), hostOnlyWins.hostOnlyNames)
+        assertEquals(
+            mapOf("other" to "facebook.com"), hostOnlyWins.cookieDomains
+        )
+        val domainWins = SocialMediaExtractor.mergeScopedCookies(
+            "session=p", emptySet(), mapOf("session" to "facebook.com"),
+            "session=s", setOf("session"), emptyMap()
+        )
+        assertEquals(emptySet<String>(), domainWins.hostOnlyNames)
+        assertEquals(
+            mapOf("session" to "facebook.com"), domainWins.cookieDomains
         )
         assertEquals(
             "a=\"x;y\"",
@@ -2501,6 +2578,15 @@ class SocialMediaExtractorTest {
             "{\"a\":\"[[[[[[[[[[\"}"))
         assertNull(SocialMediaExtractor.parseJsonObjectOrNull(
             "{\"a\":" + "[".repeat(600) + "]".repeat(600) + "}"))
+        // Issue #2903: gerbang kedalaman yang sama untuk array
+        // dan daftar episode titipan WebView.
+        assertNull(SocialMediaExtractor.parseJsonArrayOrNull(
+            "[".repeat(600) + "]".repeat(600)))
+        assertEquals(
+            emptyList<SocialMediaExtractor.EpisodeLink>(),
+            SocialMediaExtractor.parseEpisodeLinks(
+                "[".repeat(600) + "]".repeat(600))
+        )
         // Domain=<host>.local eksplisit = host-only (#2372).
         assertEquals(true, SocialMediaExtractor
             .isDotlessLocalCookieDomain("nas", "nas.local"))

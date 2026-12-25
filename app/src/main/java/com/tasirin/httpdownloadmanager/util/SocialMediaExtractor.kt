@@ -480,7 +480,10 @@ object SocialMediaExtractor {
                     cur.append(c)
                     if (c == '=' && !seenEquals) {
                         seenEquals = true
-                    } else if (seenEquals && !c.isWhitespace()) {
+                    } else if (seenEquals && !c.isWhitespace() && c != '=') {
+                        // '=' di awal nilai (issue #2901) belum
+                        // memulai nilai: a=="x;y" nilai berkutipnya
+                        // sesudah '=' kedua.
                         valueStarted = true
                     }
                 }
@@ -490,8 +493,13 @@ object SocialMediaExtractor {
         return out
     }
 
-    /** Ada kutip penutup tak ter-escape sesudah [from]
-     *  (issue #2841, murni). */
+    /** Ada kutip penutup tak ter-escape sesudah [from] sebelum
+     *  batas pasangan berikutnya (issue #2841 + #2901, murni):
+     *  pada a="x; b="y" kutip pembuka nilai b bukan penutup
+     *  nilai a -- ';' yang diikuti pola nama= adalah batas
+     *  pasangan, jadi kutip sesudahnya milik pasangan itu.
+     *  ';' di dalam nilai berkutip sah (a="x;y") tak diikuti
+     *  pola nama= sebelum kutip penutupnya. */
     private fun hasClosingQuote(text: String, from: Int): Boolean {
         var escaped = false
         for (i in from + 1 until text.length) {
@@ -500,6 +508,18 @@ object SocialMediaExtractor {
                 escaped -> escaped = false
                 c == '\\' -> escaped = true
                 c == '"' -> return true
+                c == ';' -> {
+                    var j = i + 1
+                    while (j < text.length && text[j] == ' ') j++
+                    var k = j
+                    while (k < text.length &&
+                        text[k] != '=' && text[k] != ';' &&
+                        text[k] != '"' && !text[k].isWhitespace()
+                    ) k++
+                    if (k > j && k < text.length && text[k] == '=') {
+                        return false
+                    }
+                }
             }
         }
         return false
@@ -584,6 +604,46 @@ object SocialMediaExtractor {
             if (seen.add(name)) merged += pair
         }
         return merged.joinToString("; ")
+    }
+
+    /** Hasil gabungan cookie beserta scope pemenang per nama
+     *  (issue #2906). */
+    internal data class MergedCookieScope(
+        val cookies: String,
+        val hostOnlyNames: Set<String>,
+        val cookieDomains: Map<String, String>
+    )
+
+    /** Gabung cookie dua tahap dengan scope mengikuti pasangan
+     *  PEMENANG per nama (issue #2906): pasangan primer menang
+     *  atas ekstra bernama sama, jadi host-only/Domain yang
+     *  berlaku adalah milik sumber pemenang -- bukan union
+     *  kedua sumber yang membuat cookie ber-Domain tercopot
+     *  sebagai host-only, atau cookie host-only dinilai
+     *  ber-Domain milik pasangan yang kalah. Murni. */
+    internal fun mergeScopedCookies(
+        primaryCookies: String,
+        primaryHostOnly: Set<String>,
+        primaryDomains: Map<String, String>,
+        extraCookies: String,
+        extraHostOnly: Set<String>,
+        extraDomains: Map<String, String>
+    ): MergedCookieScope {
+        fun namesOf(cookies: String): List<String> =
+            splitResultCookiePairs(cookies)
+                .map { it.substringBefore('=').trim() }
+        val primaryNames = namesOf(primaryCookies).toSet()
+        val extraWinnerNames = namesOf(extraCookies)
+            .filter { it !in primaryNames }.toSet()
+        val hostOnly = primaryHostOnly.filter { it in primaryNames }.toSet() +
+            extraHostOnly.filter { it in extraWinnerNames }
+        val domains = extraDomains.filterKeys { it in extraWinnerNames } +
+            primaryDomains.filterKeys { it in primaryNames }
+        return MergedCookieScope(
+            mergeCookiePairs(primaryCookies, extraCookies),
+            hostOnly,
+            domains
+        )
     }
 
     /** Peta header memuat [name] dengan kapitalisasi apa pun (issue
@@ -1850,6 +1910,12 @@ object SocialMediaExtractor {
         if (jsonNestingTooDeep(text)) null
         else runCatching { JSONObject(text) }.getOrNull()
 
+    /** Parse JSONArray dengan gerbang kedalaman yang sama
+     *  (issue #2903). */
+    internal fun parseJsonArrayOrNull(text: String): JSONArray? =
+        if (jsonNestingTooDeep(text)) null
+        else runCatching { JSONArray(text) }.getOrNull()
+
     // ── TikTok ───────────────────────────────────────────────────────────
 
     private fun extractTikTok(url: String): Result? {
@@ -1900,7 +1966,7 @@ object SocialMediaExtractor {
                     timeoutMs = budgetMs.toInt(),
                     chainBudgetMs = budgetMs
                 ) ?: continue
-                val parsed = runCatching { JSONObject(json) }.getOrNull() ?: continue
+                val parsed = parseJsonObjectOrNull(json) ?: continue
                 if (parsed.optInt("code", -1) == 0) {
                     found = parsed
                     break
@@ -2778,7 +2844,7 @@ object SocialMediaExtractor {
             timeoutMs = PAGE_TIMEOUT_MS
         ) ?: return VisionosFetch(null, page)
         val player = runCatching {
-            val obj = JSONObject(json)
+            val obj = parseJsonObjectOrNull(json) ?: return@runCatching null
             if (obj.optJSONObject("playabilityStatus")?.optString("status") != "OK") {
                 return@runCatching null
             }
@@ -3288,7 +3354,7 @@ object SocialMediaExtractor {
                     timeoutMs = 4000,
                     race = race
                 ) ?: return@runCatching null
-                val obj = JSONObject(http.body)
+                val obj = parseJsonObjectOrNull(http.body) ?: return@runCatching null
                 val title = capExtractTitle(obj.optString("title", "YouTube_$videoId"))
                 val streams = obj.optJSONArray("videoStreams") ?: return@runCatching null
                 // Pasangan audio untuk stream video-only (issue #537):
@@ -3393,7 +3459,7 @@ object SocialMediaExtractor {
             // (Sebelumnya `return ...?.let { return it }` membuat parse tanpa URL
             // langsung me-return null dari fungsi sehingga loop tak pernah lanjut.)
             val result = runCatching {
-                val obj = JSONObject(resp)
+                val obj = parseJsonObjectOrNull(resp) ?: return@runCatching null
                 val status = obj.optString("status", "")
                 val url = obj.optString("url", "")
                 if (status.isNotEmpty() && isExtractRedirectAllowed(url)) {
@@ -3956,7 +4022,7 @@ object SocialMediaExtractor {
      *  WebExtract) — halaman yang dimanipulasi tak bisa menanam episode
      *  /watch/ dari host asing. Tanpa jangkar, perilaku lama berlaku. */
     internal fun parseEpisodeLinks(json: String, excludeUrl: String = ""): List<EpisodeLink> {
-        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+        val arr = parseJsonArrayOrNull(json) ?: return emptyList()
         val anchorHost = runCatching { URL(excludeUrl).host }
             .getOrDefault("").lowercase(Locale.ROOT)
         val seen = LinkedHashSet<String>()
@@ -3999,11 +4065,22 @@ object SocialMediaExtractor {
         if (!path.startsWith("/") || path.contains('\\')) return null
         for (segment in path.split('/')) {
             var decoded = segment
-            repeat(4) {
+            // Decode sampai stabil berplafon (issue #2902):
+            // encoding lima lapis dulu lolos karena decode
+            // berhenti di empat; masih berubah sesudah plafon
+            // dinilai tak sah, bukan diloloskan.
+            var layers = 0
+            while (layers < 16) {
                 val next = percentDecodeSegment(decoded)
-                if (next == decoded) return@repeat
+                if (next == decoded) break
                 decoded = next
+                layers++
+                // Overlong UTF-8 (issue #2902): %c0%af adalah
+                // bentuk overlong '/' yang server agresif bisa
+                // normalisasi menjadi pemisah.
+                if (hasOverlongUtf8(decoded)) return null
             }
+            if (percentDecodeSegment(decoded) != decoded) return null
             if (decoded.any { it == '/' || it == '\\' || it == '?' || it == '#' }) {
                 return null
             }
@@ -4036,6 +4113,28 @@ object SocialMediaExtractor {
             }
         }
         return sb.toString()
+    }
+
+    /** Bentuk overlong/invalid UTF-8 pada byte hasil decode
+     *  persen (issue #2902, murni): lead C0/C1 dan F5+ selalu
+     *  overlong/invalid, E0/F0 dengan byte kedua terlalu kecil
+     *  overlong, ED A0+ adalah surrogate. UTF-8 sah (mis.
+     *  C3 A9) tak tertolak. */
+    private fun hasOverlongUtf8(decoded: String): Boolean {
+        for (i in decoded.indices) {
+            val b = decoded[i].code
+            if (b > 0xFF) continue
+            if (b == 0xC0 || b == 0xC1 || b >= 0xF5) return true
+            if (i + 1 < decoded.length) {
+                val next = decoded[i + 1].code
+                if (next <= 0xFF &&
+                    ((b == 0xE0 && next < 0xA0) ||
+                        (b == 0xF0 && next < 0x90) ||
+                        (b == 0xED && next >= 0xA0))
+                ) return true
+            }
+        }
+        return false
     }
 
     private fun extractAllTwitter(url: String): List<Result> {
@@ -4113,7 +4212,25 @@ object SocialMediaExtractor {
                 if (idx > 0) {
                     val key = line.substring(0, idx).trim()
                     val value = line.substring(idx + 1).trim()
-                    if (key.isNotEmpty() && value.isNotEmpty()) out[key] = value
+                    // Validasi + plafon (issue #2904): nama wajib
+                    // token HTTP, nilai tanpa kontrol (CR di
+                    // tengah nilai membuat setRequestProperty
+                    // melempar dan menggagalkan seluruh ekstraksi),
+                    // duplikat beda kapital dimenangkan yang
+                    // terakhir secara deterministik.
+                    if (key.isNotEmpty() && value.isNotEmpty() &&
+                        key.length <= 128 && value.length <= 8192 &&
+                        key.all { isHttpTokenChar(it) } &&
+                        value.none {
+                            (it.code < 32 && it != '\t') || it.code == 127
+                        }
+                    ) {
+                        val existing = out.keys.firstOrNull {
+                            it.equals(key, ignoreCase = true)
+                        }
+                        if (existing != null) out.remove(existing)
+                        if (out.size < 64) out[key] = value
+                    }
                 }
             }
             if (nl < 0) break
@@ -4121,6 +4238,11 @@ object SocialMediaExtractor {
         }
         return out
     }
+
+    /** Karakter token nama header HTTP (issue #2904, murni). */
+    private fun isHttpTokenChar(c: Char): Boolean =
+        c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' ||
+            c in "!#$%&'*+-.^_`|~"
 
     // ── Google Drive ─────────────────────────────────────────────────────
 
@@ -4194,6 +4316,43 @@ object SocialMediaExtractor {
      *  `http://127.0.0.1/usercontent.google.com/download`.
      *  Mengembalikan null bila form unduh tidak ada (halaman kuota habis,
      *  wajib masuk, atau berkas tidak ditemukan). Murni. */
+    /** Decode entitas HTML satu lintasan (issue #2905, murni):
+     *  bernama dasar + numerik desimal/heksa; entitas tak
+     *  dikenal dibiarkan harfiah dan hasil decode tak di-decode
+     *  ulang (&amp;amp; menjadi &amp;, bukan &). */
+    internal fun decodeHtmlEntities(text: String): String {
+        if (!text.contains('&')) return text
+        return HTML_ENTITY_RE.replace(text) { m ->
+            val entity = m.groupValues[1]
+            when (entity) {
+                "amp" -> "&"
+                "lt" -> "<"
+                "gt" -> ">"
+                "quot" -> "\""
+                "apos" -> "'"
+                else -> {
+                    val codePoint = when {
+                        entity.startsWith("#x") || entity.startsWith("#X") ->
+                            entity.substring(2).toIntOrNull(16)
+                        entity.startsWith("#") ->
+                            entity.substring(1).toIntOrNull()
+                        else -> null
+                    }
+                    if (codePoint != null && codePoint in 1..0x10FFFF &&
+                        codePoint !in 0xD800..0xDFFF
+                    ) {
+                        String(Character.toChars(codePoint))
+                    } else {
+                        m.value
+                    }
+                }
+            }
+        }
+    }
+
+    private val HTML_ENTITY_RE =
+        Regex("""&(#x[0-9a-fA-F]+|#X[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);""")
+
     internal fun parseDriveConfirmUrl(html: String): String? {
         // Form yang dipakai adalah form UNDUH-nya, bukan form pertama
         // dokumen (#247): halaman perantara bisa memuat form lain lebih
@@ -4204,17 +4363,27 @@ object SocialMediaExtractor {
         for (form in GD_FORM_BLOCK_RE.findAll(html)) {
             // Plafon pindai form (issue #2603).
             if (++formsExamined > 64) break
-            val action = form.groupValues[1].replace("&amp;", "&")
+            val action = decodeHtmlEntities(form.groupValues[1])
             if (!isDriveConfirmAction(action)) continue
             val body = form.groupValues[2]
             val fields = LinkedHashMap<String, String>()
+            // Nilai field di-decode entitas HTML (issue #2905)
+            // seperti action: uuid ber-&amp; terkirim sebagai &
+            // sesudah encode, bukan %26amp%3B. Duplikat field
+            // dimenangkan kemunculan pertama, bukan terakhir.
             for (m in GD_FORM_FIELD_A_RE.findAll(body)) {
                 if (fields.size >= 64) break
-                fields[m.groupValues[1]] = m.groupValues[2]
+                fields.putIfAbsent(
+                    decodeHtmlEntities(m.groupValues[1]),
+                    decodeHtmlEntities(m.groupValues[2])
+                )
             }
             for (m in GD_FORM_FIELD_B_RE.findAll(body)) {
                 if (fields.size >= 64) break
-                fields.putIfAbsent(m.groupValues[2], m.groupValues[1])
+                fields.putIfAbsent(
+                    decodeHtmlEntities(m.groupValues[2]),
+                    decodeHtmlEntities(m.groupValues[1])
+                )
             }
             if (fields["id"].isNullOrBlank() || fields["uuid"].isNullOrBlank()) {
                 // Form unduh tak lengkap tidak menggugurkan form unduh
@@ -4702,11 +4871,17 @@ object SocialMediaExtractor {
             // plugin membuang seluruh cookie sesi tahap 1. Nama yang
             // dipasang plugin menang (lebih segar/spesifik halaman),
             // sisanya diisi tahap 1 lewat mergeCookiePairs.
+            val pluginScope = mergeScopedCookies(
+                pluginRes?.cookies.orEmpty(),
+                pluginRes?.hostOnlyNames.orEmpty(),
+                pluginRes?.cookieDomains.orEmpty(),
+                cookies, fbHostOnly, fbDomains
+            )
             val fromPlugin = parseFacebookPage(
                 plugin, nameId,
-                mergeCookiePairs(pluginRes?.cookies.orEmpty(), cookies),
-                pluginRes?.hostOnlyNames.orEmpty() + fbHostOnly,
-                fbDomains + pluginRes?.cookieDomains.orEmpty()
+                pluginScope.cookies,
+                pluginScope.hostOnlyNames,
+                pluginScope.cookieDomains
             )
             if (fromPlugin.isNotEmpty()) return fromPlugin
         }
@@ -4722,11 +4897,17 @@ object SocialMediaExtractor {
             if (embed.isNotEmpty()) {
                 // Sama seperti plugin: cookie halaman embed digabung
                 // dengan cookie tahap 1, bukan menggantikannya.
+                val embedScope = mergeScopedCookies(
+                    embedRes?.cookies.orEmpty(),
+                    embedRes?.hostOnlyNames.orEmpty(),
+                    embedRes?.cookieDomains.orEmpty(),
+                    cookies, fbHostOnly, fbDomains
+                )
                 val fromEmbed = parseFacebookPage(
                     embed, nameId,
-                    mergeCookiePairs(embedRes?.cookies.orEmpty(), cookies),
-                    embedRes?.hostOnlyNames.orEmpty() + fbHostOnly,
-                    fbDomains + embedRes?.cookieDomains.orEmpty()
+                    embedScope.cookies,
+                    embedScope.hostOnlyNames,
+                    embedScope.cookieDomains
                 )
                 if (fromEmbed.isNotEmpty()) return fromEmbed
             }
@@ -4966,7 +5147,7 @@ object SocialMediaExtractor {
                 timeoutMs = 15000
             ) ?: continue
             val result = runCatching {
-                val obj = JSONObject(resp)
+                val obj = parseJsonObjectOrNull(resp) ?: return@runCatching null
                 val status = obj.optString("status", "")
                 val mediaUrl = obj.optString("url", "")
                 if (status.isNotEmpty() && isExtractRedirectAllowed(mediaUrl)) {

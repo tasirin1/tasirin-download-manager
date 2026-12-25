@@ -649,6 +649,29 @@ class StoragePrefsCommitTest {
     }
 
     @Test
+    fun `plafon keras klaim membatasi pertumbuhan dan cap masa depan gugur`() {
+        // Issue #2895, ekspektasi port Python 1:1: 300 entri segar
+        // di atas plafon lunak 256 selamat, 2000 entri segar
+        // terpotong ke plafon keras 1024 tertua dibuang, cap masa
+        // depan jauh tak lagi abadi.
+        val now = 1_700_000_000_000L
+        val fresh300 = (0 until 300).map { "k$it|" + (now - it * 1000L) }
+        assertEquals(300, pruneStaleClaimEntries(fresh300, now, 256).size)
+        val many = (0 until 2000).map { "k$it|" + (now - it * 1000L) }
+        val capped = pruneStaleClaimEntries(many, now, 256)
+        assertEquals(1024, capped.size)
+        assertEquals("k0|$now", capped.first())
+        val future = (0 until 300).map {
+            "f$it|" + (now + 365L * 24 * 60 * 60 * 1000)
+        }
+        assertEquals(
+            emptyList<String>(), pruneStaleClaimEntries(future, now, 256)
+        )
+        assertEquals(3, capClaimEntries(fresh300.take(10), 3).size)
+        assertEquals(fresh300.take(10), capClaimEntries(fresh300.take(10), 0))
+    }
+
+    @Test
     fun `lupa batch sapuan hanya membuang entri snapshot persis`() {
         // Issue #2813, ekspektasi port-storage-maraton6.py: klaim
         // baru senama selama sapuan ber-cap waktu beda, selamat.

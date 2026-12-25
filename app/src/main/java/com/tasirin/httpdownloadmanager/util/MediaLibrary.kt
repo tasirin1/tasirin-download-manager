@@ -22,6 +22,10 @@ import kotlin.concurrent.withLock
 object MediaLibrary {
 
     private const val SCAN_TTL_MS = 30_000L
+    /** Batas tunggu penunggu scan galeri (issue #2897): scan
+     *  pemilik giliran yang macet di IPC provider tak boleh
+     *  mengunci semua permintaan galeri berikutnya selamanya. */
+    internal const val SCAN_WAIT_TIMEOUT_MS = 60_000L
     // TTL fallback panjang (dulu 600_000L) DIHAPUS — issue #1648: ia
     // dibenarkan dengan "perubahan MediaStore membatalkan cache via
     // ContentObserver", tetapi isi hasil fallback BUKAN dari MediaStore —
@@ -456,7 +460,40 @@ object MediaLibrary {
      *  /mnt/sdcard, /storage/emulated/legacy) ke bentuk kanonik
      *  /storage/emulated/0 (issue #2542, murni). */
     internal fun canonicalPrimaryFolder(folder: String): String {
-        val clean = VolumePaths.canonicalGrantPath(folder.trim())
+        // Segmen ".." sesudah symlink wajib diselesaikan OS, bukan
+        // leksikal (issue #2893): link/../Movies dengan link ->
+        // Private/Sub adalah Private/Movies (yang di-walk blok
+        // filesystem), sedangkan penyelesaian string menunjuk
+        // Movies senama yang tak dipilih. canonicalPath mengikuti
+        // symlink; awalan internal hasil resolusi dipetakan balik
+        // ke bentuk /storage/emulated/0 agar cocok dengan
+        // RELATIVE_PATH/DATA MediaStore. Tanpa ".." tak ada I/O.
+        val trimmed = folder.trim()
+        val resolved = if (trimmed.split('/').any { it == ".." }) {
+            runCatching { File(trimmed).canonicalPath }.getOrNull()
+                ?.let { canon ->
+                    var mapped = canon
+                    for (internal in listOf(
+                        "/data/media/0",
+                        "/mnt/user/0/emulated/0",
+                        "/mnt/runtime/default/emulated/0",
+                        "/mnt/runtime/read/emulated/0",
+                        "/mnt/runtime/write/emulated/0"
+                    )) {
+                        if (mapped == internal ||
+                            mapped.startsWith("$internal/")
+                        ) {
+                            mapped = "/storage/emulated/0" +
+                                mapped.substring(internal.length)
+                            break
+                        }
+                    }
+                    mapped
+                } ?: trimmed
+        } else {
+            trimmed
+        }
+        val clean = VolumePaths.canonicalGrantPath(resolved)
         val legacy = "/storage/emulated/legacy"
         return when {
             clean == legacy -> "/storage/emulated/0"
@@ -513,13 +550,30 @@ object MediaLibrary {
                 args += volume
                 continue
             }
-            // Nama folder asli bisa mengandung "%"/"_" (mis. "100%"):
-            // escape agar LIKE tidak melebar ke folder lain.
-            clauses += "(($volCol = ?) AND " +
-                "($relCol LIKE ? ESCAPE '\\' OR $relCol = ?))"
-            args += volume
-            args += escapeLike(rel) + "/%"
-            args += "$rel/"
+            if (volume == "external_primary") {
+                // Volume primer case-sensitive (issue #2898): LIKE
+                // SQLite tak peka kapital ASCII sehingga sibling
+                // movies/ ikut tertarik dan menggerus anggaran
+                // pindai sebelum ditolak saringan final. Awalan
+                // eksak substr membandingkan persis kapitalnya;
+                // nama ber-%/_ tak butuh escape di bentuk ini.
+                clauses += "(($volCol = ?) AND " +
+                    "(substr($relCol, 1, ?) = ? OR $relCol = ?))"
+                args += volume
+                args += (rel.length + 1).toString()
+                args += "$rel/"
+                args += "$rel/"
+            } else {
+                // Volume sekunder FAT tak membedakan kapital:
+                // LIKE longgar memang semantiknya. Nama folder
+                // asli bisa mengandung "%"/"_" (mis. "100%"):
+                // escape agar LIKE tidak melebar ke folder lain.
+                clauses += "(($volCol = ?) AND " +
+                    "($relCol LIKE ? ESCAPE '\\' OR $relCol = ?))"
+                args += volume
+                args += escapeLike(rel) + "/%"
+                args += "$rel/"
+            }
         }
         if (clauses.isEmpty()) return null
         return clauses.joinToString(" OR ") to args.toTypedArray()
@@ -707,6 +761,12 @@ object MediaLibrary {
      *  fallback yang terawasi. */
     internal fun scanTtlMs(usedFallback: Boolean, hadError: Boolean): Long = SCAN_TTL_MS
 
+    /** Sisa waktu tunggu scan (issue #2897); <= 0 berarti
+     *  deadline lewat dan penunggu wajib berhenti menunggu.
+     *  Murni. */
+    internal fun scanWaitRemainingMs(deadlineMs: Long, nowMs: Long): Long =
+        deadlineMs - nowMs
+
     /** MediaStore bisa menyimpan baris lama setelah file dihapus/dipindah
      *  langsung oleh filesystem. Galeri hanya percaya URI bila file fisiknya
      *  tetap ada atau item memang hanya memiliki content URI. */
@@ -751,7 +811,7 @@ object MediaLibrary {
         // Folder alias primer dinilai dari bentuk kanoniknya
         // (issue #2542): /sdcard/Movies adalah folder primer yang
         // sama dengan /storage/emulated/0/Movies.
-        private val canonRaw: String =
+        val canonRaw: String =
             canonicalPrimaryFolder(raw).trimEnd('/')
         // Batas segmen (issue #2436): sibling berawalan sama
         // (/storage/emulated/0evil) bukan di bawah root.
@@ -899,6 +959,12 @@ object MediaLibrary {
 
     // internal (bukan private) agar uji galeri menyusun jalur produksi
     // yang sama persis, bukan wrapper khusus uji (issue #684).
+    /** Segmen ".." persis di path baris MediaStore (issue
+     *  #2896); nama yang hanya memuat titik tak ikut tertolak.
+     *  Murni. */
+    internal fun hasDotDotSegment(path: String): Boolean =
+        path.split('/').any { it == ".." }
+
     internal fun allowedFoldersFor(selectedFolders: List<String>, externalRoot: String): List<AllowedFolder> =
         selectedFolders.map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
             .map { AllowedFolder(it, externalRoot) }
@@ -911,6 +977,12 @@ object MediaLibrary {
     ): Boolean {
         val fp = dataPath?.trim()?.trimEnd('/').orEmpty()
         if (fp.isNotEmpty()) {
+            // Baris ber-segmen ".." ditolak fail-closed (issue
+            // #2896): prefix mentah Movies/ meloloskan
+            // Movies/../Secret/x.mp4 padahal berkas sebenarnya di
+            // folder tak terpilih; MediaStore normal tak pernah
+            // menyimpan bentuk itu.
+            if (hasDotDotSegment(fp)) return false
             return allowed.any { pathMatchesFolder(fp, it) }
         }
         // Baris DATA-null dinilai terhadap volume folder terpilih
@@ -921,6 +993,8 @@ object MediaLibrary {
         // lolos lewat folder primer senama.
         val rowVolume = volumeName ?: "external_primary"
         val rel = relativePath?.trim('/')?.trimEnd('/').orEmpty()
+        // RELATIVE_PATH ber-".." sama ditolaknya (issue #2896).
+        if (hasDotDotSegment(rel)) return false
         if (rel.isEmpty()) {
             // Video tepat di akar volume (issue #2297): DATA null +
             // RELATIVE_PATH kosong adalah bentuk sah baris akar;
@@ -983,6 +1057,13 @@ object MediaLibrary {
      *  dengan cabang relativePath yang menolak volume non-primer. */
     private fun pathMatchesFolder(fp: String, folder: AllowedFolder): Boolean {
         if (fp == folder.raw || fp.startsWith(folder.prefix)) return true
+        // Bentuk kanonik hasil resolusi OS (issue #2893): DATA baris
+        // target sebenarnya (Private/Movies/...) wajib cocok walau
+        // ejaan folder terpilih memuat symlink + "..".
+        if (folder.canonRaw.isNotEmpty() &&
+            (fp == folder.canonRaw ||
+                fp.startsWith(folder.canonRaw + "/"))
+        ) return true
         // Awalan case-insensitive tanpa alokasi lowercase (panas: per baris scan),
         // hanya untuk volume sekunder FAT (issue #2833).
         if (!folder.caseSensitive && fp.length >= folder.raw.length &&
@@ -1036,6 +1117,7 @@ object MediaLibrary {
         // menunggu karena kuncinya hanya dipegang sesaat (issue #1051).
         var genAtStart = -1L
         var ownScan = false
+        var waitDeadlineMs = -1L
         scanLock.withLock {
             while (true) {
                 // Jam monotonik: TTL cache tidak goyah bila jam dinding berubah.
@@ -1060,8 +1142,29 @@ object MediaLibrary {
                     genAtStart = scanCacheGeneration
                     break
                 }
+                // Tunggu berdeadline (issue #2897): lewat batas,
+                // sajikan cache basi/kosong ber-error seperti jalur
+                // interupsi, bukan menggantung selamanya di belakang
+                // scan yang macet.
+                if (waitDeadlineMs < 0L) {
+                    waitDeadlineMs = now + SCAN_WAIT_TIMEOUT_MS
+                }
+                val remainingMs = scanWaitRemainingMs(waitDeadlineMs, now)
+                if (remainingMs <= 0L) {
+                    val stale = scanCache
+                    return if (stale != null && scanCacheFolderKey == selectedFolders) {
+                        MediaScanResult(
+                            stale.items.take(limit), stale.total,
+                            stale.usedFallback, hadError = true
+                        )
+                    } else {
+                        MediaScanResult(emptyList(), 0, hadError = true)
+                    }
+                }
                 try {
-                    scanDone.await()
+                    scanDone.await(
+                        remainingMs, java.util.concurrent.TimeUnit.MILLISECONDS
+                    )
                 } catch (_: InterruptedException) {
                     // Terinterupsi saat menunggu giliran (issue
                     // #2440): JANGAN menjalankan scan berat kedua

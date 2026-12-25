@@ -304,31 +304,34 @@ class GalleryFolderFilterTest {
     }
 
     @Test
-    fun `selection - hanya subfolder menghasilkan klausa LIKE per folder`() {
+    fun `selection - subfolder primer klausa substr eksak per folder`() {
+        // Issue #2898: LIKE tak peka kapital menarik sibling
+        // beda kapital volume primer; substr eksak tidak.
         val built = MediaLibrary.bangunSelectionFolder(
             listOf("$root/Movies", "$root/DCIM/Camera"), root, "relative_path"
         )
         assertEquals(
-            "((volume_name = ?) AND (relative_path LIKE ? ESCAPE '\\' OR relative_path = ?)) OR " +
-                "((volume_name = ?) AND (relative_path LIKE ? ESCAPE '\\' OR relative_path = ?))",
+            "((volume_name = ?) AND (substr(relative_path, 1, ?) = ? OR relative_path = ?)) OR " +
+                "((volume_name = ?) AND (substr(relative_path, 1, ?) = ? OR relative_path = ?))",
             built!!.first
         )
         assertArrayEquals(
             arrayOf(
-                "external_primary", "Movies/%", "Movies/",
-                "external_primary", "DCIM/Camera/%", "DCIM/Camera/"
+                "external_primary", "7", "Movies/", "Movies/",
+                "external_primary", "12", "DCIM/Camera/", "DCIM/Camera/"
             ),
             built.second
         )
     }
 
     @Test
-    fun `selection - nama folder berkoma persen di-escape`() {
+    fun `selection - nama folder persen primer tanpa escape LIKE`() {
+        // Bentuk substr eksak tak mengenal wildcard (issue #2898).
         val built = MediaLibrary.bangunSelectionFolder(
             listOf("$root/100%"), root, "relative_path"
         )
         assertArrayEquals(
-            arrayOf("external_primary", "100\\%/%", "100%/"), built!!.second
+            arrayOf("external_primary", "5", "100%/", "100%/"), built!!.second
         )
     }
 

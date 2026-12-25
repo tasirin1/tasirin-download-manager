@@ -55,4 +55,13 @@ class ScanCacheTest {
         assertFalse(MediaLibrary.isMediaEntryReadable(null, "u:saf-only", { false }))
         assertFalse(MediaLibrary.isMediaEntryReadable(null, null, { true }))
     }
+
+    @Test
+    fun `penunggu scan berdeadline tidak menggantung selamanya`() {
+        // Issue #2897, ekspektasi port Python 1:1.
+        assertEquals(60_000L, MediaLibrary.SCAN_WAIT_TIMEOUT_MS)
+        assertEquals(60_000L, MediaLibrary.scanWaitRemainingMs(60_000L, 0L))
+        assertEquals(0L, MediaLibrary.scanWaitRemainingMs(60_000L, 60_000L))
+        assertTrue(MediaLibrary.scanWaitRemainingMs(60_000L, 61_000L) < 0L)
+    }
 }
