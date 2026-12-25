@@ -1859,6 +1859,20 @@ class SocialMediaExtractorTest {
             listOf("A.mp4", "a.mp4"),
             SocialMediaExtractor.numberFileNameCollisions(listOf("A.mp4", "a.mp4"))
         )
+        // Nama literal berakhiran -2 tak ditabrak penomoran
+        // (issue #2712).
+        assertEquals(
+            listOf("a.mp4", "a-3.mp4", "a-2.mp4"),
+            SocialMediaExtractor.numberFileNameCollisions(
+                listOf("a.mp4", "a.mp4", "a-2.mp4")
+            )
+        )
+        assertEquals(
+            listOf("a-2.mp4", "a.mp4", "a-3.mp4"),
+            SocialMediaExtractor.numberFileNameCollisions(
+                listOf("a-2.mp4", "a.mp4", "a.mp4")
+            )
+        )
     }
 
     @Test

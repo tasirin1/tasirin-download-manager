@@ -2575,19 +2575,35 @@ object SocialMediaExtractor {
      *  ujung. Urutan dan panjang daftar dipertahankan. */
     internal fun numberFileNameCollisions(names: List<String>): List<String> {
         val used = mutableMapOf<String, Int>()
+        // Nama hasil penomoran tak boleh bertabrakan dengan
+        // nama literal lain di daftar asal (issue #2712):
+        // [a, a, a-2] menjadi [a, a-3, a-2], bukan dua a-2.
+        val reserved = names.toSet()
+        val assigned = mutableSetOf<String>()
+        fun numbered(name: String, k: Int): String {
+            val dot = name.lastIndexOf('.')
+            return if (dot > 0) {
+                name.substring(0, dot) + "-" + k + name.substring(dot)
+            } else {
+                "$name-$k"
+            }
+        }
         return names.map { name ->
             val n = (used[name] ?: 0) + 1
             used[name] = n
-            if (n == 1) {
+            val candidate = if (n == 1) {
                 name
             } else {
-                val dot = name.lastIndexOf('.')
-                if (dot > 0) {
-                    name.substring(0, dot) + "-" + n + name.substring(dot)
-                } else {
-                    "$name-$n"
+                var k = n
+                var cand = numbered(name, k)
+                while (cand in reserved || cand in assigned) {
+                    k++
+                    cand = numbered(name, k)
                 }
+                cand
             }
+            assigned.add(candidate)
+            candidate
         }
     }
 
