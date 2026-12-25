@@ -244,6 +244,17 @@ class SocialMediaExtractorTest {
         assertEquals("", cappedUrls.audioUrl)
         assertEquals("https://cdn.example.com/x.mp4", cappedUrls.videoUrl)
         assertEquals("", cappedUrls.cookies)
+        // Saring sebelum potong (issue #2775): 50 hasil raksasa
+        // tak membuang hasil sah ke-51.
+        val fiftyFirst = SocialMediaExtractor.capExtractResults(
+            List(50) {
+                SocialMediaExtractor.Result("x".repeat(9000), "v.mp4", "Judul")
+            } + SocialMediaExtractor.Result(
+                "https://cdn.example.com/v.mp4", "v.mp4", "Judul"
+            )
+        )
+        assertEquals(1, fiftyFirst.size)
+        assertEquals("https://cdn.example.com/v.mp4", fiftyFirst[0].directUrl)
         assertEquals(64, bloated.quality.length)
         assertEquals(128, bloated.mimeType.length)
         assertEquals("a".repeat(236) + ".mp4", bloated.fileName)
@@ -356,6 +367,20 @@ class SocialMediaExtractorTest {
         assertEquals("HD", opts[0].quality)
         assertTrue(opts[0].directUrl.endsWith("-high.mp4"))
         assertEquals("SD", opts[1].quality)
+    }
+
+    @Test
+    fun `parseXVideosPage - manifes m3u8 high low dibuang (issue 2781)`() {
+        val html = "<html><head><title>Cool video - XVIDEOS.COM</title></head><body>" +
+            "<script>html5player.setVideoUrlHigh('https://cdn.example.com/hls.m3u8');" +
+            "html5player.setVideoUrlLow('https://cdn.example.com/low.mp4');</script></body></html>"
+        val opts = SocialMediaExtractor.parseXVideosPage(html)
+        assertEquals(1, opts.size)
+        assertEquals("SD", opts[0].quality)
+        val onlyManifest = "<html><head><title>Cool video - XVIDEOS.COM</title></head><body>" +
+            "<script>html5player.setVideoUrlHigh('https://cdn.example.com/hls.M3U8?token=1');" +
+            "</script></body></html>"
+        assertTrue(SocialMediaExtractor.parseXVideosPage(onlyManifest).isEmpty())
     }
 
     @Test
@@ -492,8 +517,11 @@ class SocialMediaExtractorTest {
             probed.clear()
             return SocialMediaExtractor.filterForbiddenProbe(
                 options, budgetMs, { now }
-            ) { url, _ ->
+            ) { url, _, remainingMs ->
                 probed.add(url)
+                // Sisa anggaran diteruskan (issue #2774): tak
+                // pernah melebihi anggaran dan selalu positif.
+                assertTrue(remainingMs in 1..budgetMs)
                 now += probeCostNs
                 url in forbidden
             }
@@ -522,6 +550,10 @@ class SocialMediaExtractorTest {
             runFilter(listOf(deadAudio), setOf("Q.a"), budgetMs = 1L, probeCostNs = 2_000_000L)
         )
         assertEquals(listOf("Q.v"), probed)
+        // Timeout probe dari sisa anggaran (issue #2774).
+        assertEquals(1000 to 1000, SocialMediaExtractor.probeTimeoutsMs(2000L))
+        assertEquals(6000 to 6000, SocialMediaExtractor.probeTimeoutsMs(15_000L))
+        assertEquals(1 to 1, SocialMediaExtractor.probeTimeoutsMs(1L))
     }
 
     @Test
@@ -667,6 +699,18 @@ class SocialMediaExtractorTest {
             "Judul_Video_1080p.webm",
             SocialMediaExtractor.youtubeFileName("Judul_Video", "1080p", "webm")
         )
+    }
+
+    @Test
+    fun `twitterApiPath - segmen titik ditolak (issue 2783)`() {
+        assertEquals(
+            "/user/status/123",
+            SocialMediaExtractor.twitterApiPath("/user/status/123")
+        )
+        assertNull(SocialMediaExtractor.twitterApiPath("/../../admin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/%2e%2e/admin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/user/./status/1"))
+        assertNull(SocialMediaExtractor.twitterApiPath("user/status/1"))
     }
 
     @Test
@@ -1291,6 +1335,11 @@ class SocialMediaExtractorTest {
         // Luas dibandingkan, bukan sisi saja: 320x240 > 150x150.
         assertEquals(s320, SocialMediaExtractor.pickIgVariant(s150, s320))
         assertEquals(s320, SocialMediaExtractor.pickIgVariant(s320, s150))
+        // Penanda dimensi absurd dinilai nol (issue #2782).
+        val absurd = "$base?stp=dst-jpg_s99999999999999999999x100"
+        assertEquals(0L, SocialMediaExtractor.igVariantArea(absurd))
+        assertEquals(s640, SocialMediaExtractor.pickIgVariant(s640, absurd))
+        assertEquals(s640, SocialMediaExtractor.pickIgVariant(absurd, s640))
     }
 
     @Test
@@ -2051,13 +2100,35 @@ class SocialMediaExtractorTest {
 
     @Test
     fun `joinCookiePairsCapped - pasangan yang tak muat dibuang utuh (issue 2234)`() {
-        // Pasangan pertama muat, kedua raksasa dibuang, ketiga tak
-        // dicoba lagi — gabungan tak pernah melewati plafon.
+        // Pasangan raksasa dilewati, pasangan kecil sesudahnya
+        // tetap dicoba (issue #2776) — gabungan tak pernah
+        // melewati plafon.
         assertEquals(
-            "a=1",
+            "a=1; c=3",
             SocialMediaExtractor.joinCookiePairsCapped(
                 listOf("a=1", "b=" + "x".repeat(9000), "c=3"), 8192
             )
+        )
+        // Tanpa spasi sesudah ';' tetap terbelah; ';' berkutip
+        // bukan pemisah (issue #2776).
+        assertEquals(
+            listOf("b=2"),
+            SocialMediaExtractor.splitResultCookiePairs(
+                "a=" + "x".repeat(9000) + ";b=2"
+            ).drop(1)
+        )
+        assertEquals(
+            listOf("a=\"x;y\"", "b=2"),
+            SocialMediaExtractor.splitResultCookiePairs("a=\"x;y\"; b=2")
+        )
+        assertEquals(
+            "b=2",
+            SocialMediaExtractor.capExtractResult(
+                SocialMediaExtractor.Result(
+                    "https://cdn.example.com/v.mp4", "v.mp4", "Judul",
+                    cookies = "a=" + "x".repeat(9000) + ";b=2"
+                )
+            )!!.cookies
         )
         // Tepat di plafon: "a=1" (3) + "; " (2) + "b=xx" (4) = 9.
         assertEquals(
@@ -2159,6 +2230,12 @@ class SocialMediaExtractorTest {
         assertTrue(SocialMediaExtractor.cookieJarVisible(
             "::ffff:127.0.0.1", "::ffff:127.0.0.1"))
         assertFalse(SocialMediaExtractor.cookieJarVisible("", "x.com"))
+        // Label kosong (issue #2773): a..com dan b..com bukan
+        // satu tenant walau dua label terakhirnya sama-sama
+        // ["", "com"]; kecocokan persis tetap terlihat.
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a..com", "b..com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a..com", "x.a..com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("a..com", "a..com"))
         assertFalse(SocialMediaExtractor.cookieJarVisible("x.com", ""))
         // Akhiran publik dua lapis (#285): a.co.uk dan b.co.uk adalah
         // dua pemilik berbeda; subdomain satu domain teregistrasi sama
@@ -3791,6 +3868,16 @@ class SocialMediaExtractorTest {
             true, "a.example", "a.example"))
         assertFalse(SocialMediaExtractor.isExtractJarEntryVisibleForResult(
             true, "a.example", "cdn.a.example"))
+        // Issue #2772: penghapusan tanpa Path membuang semua
+        // Path nama+domain sama, bukan nama/domain lain.
+        val other = SocialMediaExtractor.extractJarKey("other", "a.example", "/")
+        val foreign = SocialMediaExtractor.extractJarKey("session", "b.example", "/")
+        assertEquals(
+            listOf(dl, root),
+            SocialMediaExtractor.extractJarDeleteKeys(
+                listOf(dl, root, other, foreign), "session", "a.example"
+            )
+        )
     }
 
     @Test
@@ -3806,6 +3893,12 @@ class SocialMediaExtractorTest {
             "http://watch.example.com/v.mp4", "https://watch.example.com/watch/1"))
         assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
             "https://watch.example.com:8443/v.mp4", "https://watch.example.com/watch/1"))
+        // Sisi tontonan port non-standar / http juga ditolak
+        // (issue #2777).
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://watch.example.com/v.mp4", "https://watch.example.com:8443/watch/1"))
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://watch.example.com/v.mp4", "http://watch.example.com/watch/1"))
         // Host tak peka huruf besar-kecil.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
             "https://WATCH.example.com/v.mp4", "https://watch.example.com/"))

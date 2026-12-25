@@ -92,26 +92,28 @@ object MediaLibrary {
      *  (issue #2645); sisanya dibersihkan startup berikut. */
     private const val MAX_THUMB_CLEANUP_EXAMINED = 4096
 
-    /** Jendela indeks cleanup thumbs yang bergilir (issue
-     *  #2705): anggaran periksa tetap, tetapi titik mulainya
-     *  berputar per benih waktu agar kelompok pertama yang
-     *  masih segar tak membuat ekor lama tak pernah diperiksa.
-     *  Rentang [awal, akhir) boleh membungkus ke awal. Murni;
-     *  ekspektasi dibuktikan port Python 1:1. */
-    internal fun thumbCleanupRanges(
-        total: Int,
-        seed: Long
-    ): List<Pair<Int, Int>> {
-        if (total <= 0) return emptyList()
-        if (total <= MAX_THUMB_CLEANUP_EXAMINED) return listOf(0 to total)
-        val offset = ((seed * MAX_THUMB_CLEANUP_EXAMINED) % total).toInt()
-        val end = offset + MAX_THUMB_CLEANUP_EXAMINED
-        return if (end <= total) {
-            listOf(offset to end)
-        } else {
-            listOf(offset to total, 0 to end - total)
-        }
+    /** Kursor cleanup berikutnya (issue #2770, murni;
+     *  benih waktu lama dibuang issue #2771 karena selaras
+     *  cadence mingguan dan ekor bisa starvation permanen —
+     *  kursor maju per run, tak peduli jarak antar-run):
+     *  lintasan pertama berhenti karena anggaran -> lanjut dari
+     *  start+terperiksa; mencapai EOF lalu membungkus -> lanjut
+     *  dari jumlah terperiksa sesudah bungkus, atau 0 bila
+     *  seluruh folder sudah terperiksa. Ekspektasi dibuktikan
+     *  port Python 1:1 (audit-dm-20261225-5/port-2770.py). */
+    internal fun nextThumbCleanupCursor(
+        start: Int,
+        examinedFirst: Int,
+        firstCompleted: Boolean,
+        wrapExamined: Int,
+        wrapCompleted: Boolean
+    ): Int = when {
+        !firstCompleted -> start + examinedFirst
+        start == 0 -> 0
+        wrapCompleted -> 0
+        else -> wrapExamined
     }
+
     /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
      *  plafon entri diterima saja tak membatasi traversal -- pohon
      *  SAF/folder raksasa berisi sedikit video ditelusuri penuh
@@ -344,18 +346,23 @@ object MediaLibrary {
         volumeName: String? = null
     ): String {
         if (filePath != null) {
-            val root = galleryRoot.trimEnd('/')
-            if (filePath.startsWith("$root/")) {
-                return "rel:" + filePath.substring(root.length + 1)
+            // Alias root primer dinormalkan (issue #2779):
+            // kandidat folder terpilih /sdcard/Movies/x.mp4 dan
+            // baris MediaStore /storage/emulated/0/Movies/x.mp4
+            // adalah berkas sama dan wajib satu kunci.
+            val canonicalPath = canonicalPrimaryFolder(filePath)
+            val root = canonicalPrimaryFolder(galleryRoot).trimEnd('/')
+            if (canonicalPath.startsWith("$root/")) {
+                return "rel:" + canonicalPath.substring(root.length + 1)
             }
             // Volume sekunder (#1646): DATA /storage/<UUID>/... dipetakan
             // ke kunci berlingkup volume agar menyatu dengan pasangan SAF /
             // MediaStore ber-DATA null di volume yang sama — dan tak pernah
             // menabrak berkas senama di volume lain (lindungan #532).
-            secondaryVolumeRelative(filePath)?.let { (vol, rel) ->
+            secondaryVolumeRelative(canonicalPath)?.let { (vol, rel) ->
                 return "vol:$vol:$rel"
             }
-            return "abs:$filePath"
+            return "abs:$canonicalPath"
         }
         // Volume non-primer (issue #532): relativePath entri ini
         // relatif terhadap volume ASALNYA (mis. SD card), bukan
@@ -561,10 +568,24 @@ object MediaLibrary {
             Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING
         )
 
-    /** Token query terpanjang yang masih di-decode: token asli (base64
-     *  path/URI) selalu pendek; tanpa batas, token raksasa di query langsung
-     *  menjadi byte[] di RAM sebelum validasi apa pun. */
-    const val MAX_TOKEN_LENGTH = 4096
+    /** Token query terpanjang yang masih di-decode (issue
+     *  #2780): plafon lama 4096 menolak token yang dibuat
+     *  sendiri untuk path/URI sah panjang (path 8192 char
+     *  BMP = 24576 byte UTF-8; segel IV+tag 28 byte; Base64
+     *  tanpa padding + awalan v1. = 32811 char), sehingga
+     *  entri tampil di galeri tetapi tak pernah bisa
+     *  disajikan. Plafon kini di atas turunan terburuk itu;
+     *  token raksasa di luar itu tetap ditolak sebelum
+     *  decode agar tak menjadi byte[] raksasa di RAM. */
+    const val MAX_TOKEN_LENGTH = 36_864
+
+    /** Panjang token tersegel untuk payload mentah sejumlah
+     *  byte (issue #2780, murni): awalan v1. + Base64 tanpa
+     *  padding atas IV 12 + ciphertext + tag GCM 16. */
+    internal fun sealedTokenLength(rawByteCount: Int): Int {
+        val blob = 12 + rawByteCount + 16
+        return 3 + (blob * 8 + 5) / 6
+    }
 
     /** Buka token media (#1645): hanya token tersegel "v1." yang
      *  diterima, dibuka dengan secret sesi SAAT INI — token lama
@@ -1873,7 +1894,8 @@ object MediaLibrary {
             // thumbs tanpa batas sebelum satu pun dinilai.
             var examined = 0
             fun consider(f: File): Boolean {
-                if (++examined > MAX_THUMB_CLEANUP_EXAMINED) return false
+                if (examined >= MAX_THUMB_CLEANUP_EXAMINED) return false
+                examined++
                 if (f.isFile) {
                     runCatching {
                         val size = f.length()
@@ -1890,18 +1912,21 @@ object MediaLibrary {
             // API <26 memakai Os.opendir/readdir refleksi
             // seperti forEachFlatChild, bukan listFiles yang
             // mematerialkan seluruh folder thumbs di STB
-            // Android 6. Lintasan pertama hanya menghitung,
-            // lintasan berikut memeriksa jendela bergilir
-            // thumbCleanupRanges agar ekor tak starvation.
-            fun enumerate(action: (File) -> Boolean) {
+            // Android 6. Kursor persisten di bawah menentukan
+            // titik mulai agar ekor tak starvation.
+            // True bila enumerasi mencapai EOF; false bila
+            // action menghentikannya (anggaran penuh).
+            fun enumerate(action: (File) -> Boolean): Boolean {
                 if (Build.VERSION.SDK_INT >= 26) {
                     java.nio.file.Files.newDirectoryStream(dir.toPath())
                         .use { stream ->
                             for (path in stream) {
-                                if (!action(path.toFile())) break
+                                if (!action(path.toFile())) return false
                             }
                         }
+                    return true
                 } else {
+                    var delivered = 0
                     var handle: Any? = null
                     var osClass: Class<*>? = null
                     try {
@@ -1916,14 +1941,21 @@ object MediaLibrary {
                                 .get(entry) as? String
                                 ?: throw NoSuchFieldException("d_name bukan String")
                             if (name == "." || name == "..") continue
-                            if (!action(File(dir, name))) break
+                            delivered++
+                            if (!action(File(dir, name))) return false
                         }
+                        return true
                     } catch (e: Exception) {
                         // ROM menyimpang: fallback listFiles lama,
-                        // tetap beranggaran consider.
+                        // tetap beranggaran consider. Bila sebagian
+                        // entri sudah terkirim, JANGAN putar ulang
+                        // dari awal (issue #2770): action yang sudah
+                        // berjalan tak boleh diulang.
+                        if (delivered > 0) return false
                         for (f in dir.listFiles().orEmpty()) {
-                            if (!action(f)) break
+                            if (!action(f)) return false
                         }
+                        return true
                     } finally {
                         val h = handle
                         val oc = osClass
@@ -1938,23 +1970,36 @@ object MediaLibrary {
                     }
                 }
             }
-            var total = 0
-            enumerate { total++; true }
-            // Benih bergilir tiap 6 jam (issue #2705).
-            val ranges = thumbCleanupRanges(total, now / (6L * 60 * 60 * 1000))
-            for ((start, end) in ranges) {
-                var index = 0
-                enumerate { f ->
-                    val i = index++
-                    if (i < start) {
-                        true
-                    } else if (i >= end) {
-                        false
-                    } else {
-                        consider(f)
-                    }
-                }
+            // Satu lintasan dari kursor persisten (issue
+            // #2770): tanpa lintasan hitung seluruh folder dan
+            // tanpa enumerasi ulang jendela dari awal. Entri
+            // sebelum kursor hanya dilewati readdir (tanpa
+            // stat); berhenti begitu anggaran penuh. Bila EOF
+            // tercapai sebelum anggaran habis, bungkus sekali
+            // ke awal untuk sisa anggaran.
+            val start = StoragePrefs.thumbCleanupCursor(context)
+            var index = 0
+            val firstCompleted = enumerate { f ->
+                if (index++ < start) true else consider(f)
             }
+            val examinedFirst = examined
+            var wrapExamined = 0
+            var wrapCompleted = false
+            if (firstCompleted && start > 0 && examined < MAX_THUMB_CLEANUP_EXAMINED) {
+                var wrapIndex = 0
+                val before = examined
+                wrapCompleted = enumerate { f ->
+                    if (wrapIndex++ >= start) false else consider(f)
+                }
+                wrapExamined = examined - before
+            }
+            StoragePrefs.setThumbCleanupCursor(
+                context,
+                nextThumbCleanupCursor(
+                    start, examinedFirst, firstCompleted,
+                    wrapExamined, wrapCompleted
+                )
+            )
         }
         return freed
     }

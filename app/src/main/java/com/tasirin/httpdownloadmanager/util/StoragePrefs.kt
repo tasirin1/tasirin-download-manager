@@ -103,6 +103,7 @@ object StoragePrefs {
     private const val KEY_READ_TIMEOUT_SEC = "read_timeout_sec"
     private const val KEY_COLLAPSED_SECTIONS = "collapsed_sections"
     private const val KEY_THUMB_CLEANUP_LAST = "thumb_cleanup_last"
+    private const val KEY_THUMB_CLEANUP_CURSOR = "thumb_cleanup_cursor"
     private const val KEY_PARTIAL_STREAM_SECRET = "partial_stream_secret"
     private const val KEY_SERVER_SESSION_SECRET = "server_session_secret"
     private const val KEY_USER_AGENT = "user_agent"
@@ -1037,6 +1038,17 @@ object StoragePrefs {
     fun setThumbCleanupDone(context: Context, timeMs: Long) {
         prefs(context)
             .edit { putLong(KEY_THUMB_CLEANUP_LAST, timeMs) }
+    }
+
+    /** Kursor indeks cleanup thumbs (issue #2770): posisi
+     *  enumerasi berikutnya agar cleanup satu lintasan tanpa
+     *  lintasan hitung seluruh folder. */
+    fun thumbCleanupCursor(context: Context): Int =
+        prefs(context).safeInt(KEY_THUMB_CLEANUP_CURSOR, 0).coerceAtLeast(0)
+
+    fun setThumbCleanupCursor(context: Context, cursor: Int) {
+        prefs(context)
+            .edit { putInt(KEY_THUMB_CLEANUP_CURSOR, cursor.coerceAtLeast(0)) }
     }
 
     fun getUserAgent(context: Context): String =

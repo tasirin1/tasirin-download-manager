@@ -142,6 +142,13 @@ object CrashLog {
         else -> "restore"
     }
 
+    /** Tujuan tulis sesudah percobaan restore .bak (issue
+     *  #2785, murni): restore gagal -> entri baru menempel ke
+     *  .bak itu sendiri, bukan membuat crash.log parsial yang
+     *  membuat append berikutnya membuang riwayat utuh. */
+    internal fun crashLogAppendTarget(restored: Boolean): String =
+        if (restored) "file" else "bak"
+
     fun append(context: Context, tag: String, t: Throwable) {
         synchronized(trimLock) {
             runCatching {
@@ -153,13 +160,23 @@ object CrashLog {
                 // #2707): tanpa ini riwayat crash sebelumnya
                 // hilang dari crash.log selamanya.
                 val bak = File(dir, "$FILE_NAME.bak")
+                var target = file
                 when (crashLogBakAction(file.exists(), bak.exists())) {
                     "restore" -> {
-                        if (!bak.renameTo(file)) {
-                            runCatching {
-                                bak.copyTo(file, overwrite = false)
-                                bak.delete()
-                            }
+                        // Salin lewat tmp (issue #2785): copy
+                        // langsung yang gagal di tengah menyisakan
+                        // crash.log parsial di samping .bak utuh,
+                        // dan append berikutnya membuang .bak.
+                        val restored = bak.renameTo(file) || runCatching {
+                            val tmp = File(dir, "$FILE_NAME.tmp")
+                            tmp.delete()
+                            bak.copyTo(tmp, overwrite = false)
+                            val moved = tmp.renameTo(file)
+                            if (moved) bak.delete() else tmp.delete()
+                            moved
+                        }.getOrDefault(false)
+                        if (crashLogAppendTarget(restored) == "bak") {
+                            target = bak
                         }
                     }
                     "delete" -> bak.delete()
@@ -182,11 +199,14 @@ object CrashLog {
                     ServerSecurity.redactLogTextForExport(it)
                 }
                 BufferedWriter(
-                    OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8)
+                    OutputStreamWriter(FileOutputStream(target, true), Charsets.UTF_8)
                 ).use { it.write(safeText) }
                 // Trim bila melebihi batas: baca dari akhir file (RandomAccessFile)
                 // supaya tidak perlu load seluruh file ke memori.
-                if (shouldTrimCrashLog(file.length())) {
+                // Trim hanya untuk crash.log sungguhan: target
+                // .bak (restore gagal) tak boleh masuk jalur
+                // trim yang memakai .bak sebagai cadangan.
+                if (target == file && shouldTrimCrashLog(file.length())) {
                     val buf = ByteArray(MAX_BYTES)
                     java.io.RandomAccessFile(file, "r").use { raf ->
                         raf.seek(raf.length() - MAX_BYTES)

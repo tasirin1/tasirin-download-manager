@@ -416,6 +416,18 @@ class DownloadItemCodecTest {
         assertEquals(null, DownloadItemCodec.decodedError("\u2060\u0001"))
         assertEquals("biasa", DownloadItemCodec.decodedError("biasa"))
         assertEquals(null, DownloadItemCodec.decodedError(""))
+        // Issue #2769: sapuan berhenti di plafon — hasil sama
+        // dengan sapu penuh untuk error raksasa, termasuk yang
+        // 500 char pertamanya spasi/kontrol semua.
+        assertEquals(
+            "x".repeat(DownloadItemCodec.MAX_ERROR_CHARS),
+            DownloadItemCodec.decodedError("x".repeat(100_000))
+        )
+        assertEquals(null, DownloadItemCodec.decodedError(" ".repeat(600) + "abc"))
+        assertEquals(
+            "a".repeat(499),
+            DownloadItemCodec.decodedError("a".repeat(499) + "\n" + "b".repeat(100))
+        )
     }
 
     @Test

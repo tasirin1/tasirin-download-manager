@@ -126,5 +126,9 @@ class CrashLogTrimTest {
         assertEquals("delete", CrashLog.crashLogBakAction(true, true))
         assertEquals("none", CrashLog.crashLogBakAction(false, false))
         assertEquals("none", CrashLog.crashLogBakAction(true, false))
+        // Restore gagal: entri baru ke .bak, bukan crash.log
+        // parsial (issue #2785).
+        assertEquals("file", CrashLog.crashLogAppendTarget(true))
+        assertEquals("bak", CrashLog.crashLogAppendTarget(false))
     }
 }

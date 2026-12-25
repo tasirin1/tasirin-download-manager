@@ -100,6 +100,18 @@ class DownloadItemTest {
     fun `aggregateDownloadProgress - byte dijepit ke total per item`() {
         val over = item(bytesDownloaded = 5000, totalBytes = 1000)
         assertEquals(100, aggregateDownloadProgress(listOf(over)))
+        // Total ekstrem tak meluap (issue #2784).
+        val hugeA = item(
+            bytesDownloaded = Long.MAX_VALUE / 2, totalBytes = Long.MAX_VALUE
+        )
+        val hugeB = item(
+            bytesDownloaded = Long.MAX_VALUE / 2, totalBytes = Long.MAX_VALUE
+        )
+        assertEquals(49, aggregateDownloadProgress(listOf(hugeA, hugeB)))
+        val hugeDone = item(
+            bytesDownloaded = Long.MAX_VALUE, totalBytes = Long.MAX_VALUE
+        )
+        assertEquals(100, aggregateDownloadProgress(listOf(hugeDone, hugeDone)))
     }
 
     @Test

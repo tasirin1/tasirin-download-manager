@@ -503,18 +503,28 @@ class DownloadRepository(context: Context) {
             attempt++
             generationAtStart = Crypto.keyGeneration
             quad = Quad(
-                if (shouldRestoreStored(item.username, stored.first, DownloadItemCodec.MAX_ADD_AUTH_CHARS)) stored.first
-                else Crypto.encrypt(item.username),
-                if (shouldRestoreStored(item.password, stored.second, DownloadItemCodec.MAX_ADD_AUTH_CHARS)) stored.second
-                else Crypto.encrypt(item.password),
-                if (shouldRestoreStored(item.headers, stored.third, DownloadItemCodec.MAX_ADD_HEADERS_CHARS)) stored.third
-                else Crypto.encrypt(item.headers),
-                if (shouldRestoreStored(item.postBody, stored.fourth, DownloadItemCodec.MAX_ADD_POST_BODY_CHARS)) stored.fourth
-                else Crypto.encrypt(item.postBody)
+                restoredField(item.username, stored.first, DownloadItemCodec.MAX_ADD_AUTH_CHARS),
+                restoredField(item.password, stored.second, DownloadItemCodec.MAX_ADD_AUTH_CHARS),
+                restoredField(item.headers, stored.third, DownloadItemCodec.MAX_ADD_HEADERS_CHARS),
+                restoredField(item.postBody, stored.fourth, DownloadItemCodec.MAX_ADD_POST_BODY_CHARS)
             )
         } while (shouldRetryCredEncryption(attempt, generationAtStart, Crypto.keyGeneration))
         return quad
     }
+
+    /** Satu field cabang restore (issue #2768): blob v1: gagal
+     *  decrypt dipertahankan verbatim, tetapi plaintext warisan
+     *  di atas plafon decode dienkripsi ulang dari plaintext-nya
+     *  — dulu ditulis verbatim tiap persist sehingga plaintext
+     *  dan peringatan penyimpanan lemah menetap selamanya.
+     *  Enkripsi yang jatuh ke fallback plain: tetap lemah dan
+     *  dicoba lagi save berikut, sama seperti jalur normal. */
+    private fun restoredField(current: String, stored: String, cap: Int): String =
+        when (restoredFieldAction(current, stored, cap)) {
+            RestoredFieldAction.KEEP_STORED -> stored
+            RestoredFieldAction.REENCRYPT_STORED -> Crypto.encrypt(Crypto.decrypt(stored))
+            RestoredFieldAction.ENCRYPT_CURRENT -> Crypto.encrypt(current)
+        }
 
     private fun encryptedCreds(item: DownloadItem): Quad {
         // headers/postBody bisa memuat token Authorization dan secret POST,
@@ -646,6 +656,27 @@ internal fun shouldRestoreStored(
             // dikosongkan pengguna — panjang melewati plafon
             // membedakannya dari pengosongan eksplisit.
             !DownloadItemCodec.storedFieldWithinCap(storedEnc, plainCap))
+
+internal enum class RestoredFieldAction { KEEP_STORED, REENCRYPT_STORED, ENCRYPT_CURRENT }
+
+/** Keputusan murni satu field restore (issue #2768): hanya
+ *  payload v1: yang dipertahankan verbatim (gagal decrypt);
+ *  plaintext/legacy di atas plafon decode wajib dienkripsi
+ *  ulang agar tak menetap plaintext; sisanya enkripsi nilai
+ *  kini (termasuk pengosongan eksplisit). Ekspektasi
+ *  dibuktikan port Python 1:1 (audit-dm-20261225-5/port-2768.py). */
+internal fun restoredFieldAction(
+    currentPlain: String,
+    storedEnc: String?,
+    plainCap: Int
+): RestoredFieldAction = when {
+    currentPlain.isEmpty() && !storedEnc.isNullOrEmpty() &&
+        Crypto.isEncrypted(storedEnc) -> RestoredFieldAction.KEEP_STORED
+    currentPlain.isEmpty() && !storedEnc.isNullOrEmpty() &&
+        !DownloadItemCodec.storedFieldWithinCap(storedEnc, plainCap) ->
+        RestoredFieldAction.REENCRYPT_STORED
+    else -> RestoredFieldAction.ENCRYPT_CURRENT
+}
 
 /** True bila salah satu dari empat field kredensial tersimpan lemah
  *  (plaintext eksplisit `plain:` atau legacy tanpa prefix). Murni agar

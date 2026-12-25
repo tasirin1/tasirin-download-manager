@@ -887,15 +887,49 @@ class VolumePathsTest {
     }
 
     @Test
-    fun `jendela cleanup thumbs bergilir anti starvation (issue 2705)`() {
-        assertEquals(listOf(0 to 100), MediaLibrary.thumbCleanupRanges(100, 5L))
-        assertEquals(listOf(0 to 4096), MediaLibrary.thumbCleanupRanges(10_000, 0L))
-        assertEquals(listOf(4096 to 8192), MediaLibrary.thumbCleanupRanges(10_000, 1L))
-        assertEquals(
-            listOf(8192 to 10_000, 0 to 2288),
-            MediaLibrary.thumbCleanupRanges(10_000, 2L)
-        )
-        assertTrue(MediaLibrary.thumbCleanupRanges(0, 1L).isEmpty())
+    fun `kursor cleanup thumbs tak selaras cadence mingguan (issue 2771)`() {
+        // Benih waktu lama: seed naik 28 per minggu sehingga
+        // offset untuk total 8192/16384 selalu 0 dan ekor tak
+        // pernah dinilai. Kursor maju per run: total 8192
+        // bergilir 0 lalu 4096, total 16384 menyapu empat
+        // jendela. Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-5/port-2771.py); urutan diturunkan
+        // dari nextThumbCleanupCursor seperti pemanggilnya.
+        fun sequence(total: Int, runs: Int): List<Int> {
+            var cursor = 0
+            val starts = mutableListOf<Int>()
+            repeat(runs) {
+                starts.add(cursor)
+                val examinedFirst =
+                    if (cursor < total) minOf(4096, total - cursor) else 0
+                val firstCompleted = cursor + examinedFirst >= total
+                val wrapExamined = if (firstCompleted && cursor > 0) {
+                    minOf(4096 - examinedFirst, cursor, total)
+                } else {
+                    0
+                }
+                val wrapCompleted = firstCompleted && cursor > 0 &&
+                    wrapExamined >= minOf(cursor, total)
+                cursor = MediaLibrary.nextThumbCleanupCursor(
+                    cursor, examinedFirst, firstCompleted,
+                    wrapExamined, wrapCompleted
+                )
+            }
+            return starts
+        }
+        assertEquals(listOf(0, 4096, 0, 4096), sequence(8192, 4))
+        assertEquals(listOf(0, 4096, 8192, 12288, 0), sequence(16384, 5))
+    }
+
+    @Test
+    fun `kursor cleanup thumbs satu lintasan maju dan membungkus (issue 2770)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-5/port-2770.py).
+        assertEquals(4096, MediaLibrary.nextThumbCleanupCursor(0, 4096, false, 0, false))
+        assertEquals(8192, MediaLibrary.nextThumbCleanupCursor(4096, 4096, false, 0, false))
+        assertEquals(4096, MediaLibrary.nextThumbCleanupCursor(8192, 0, true, 4096, false))
+        assertEquals(0, MediaLibrary.nextThumbCleanupCursor(4096, 100, true, 4096, true))
+        assertEquals(0, MediaLibrary.nextThumbCleanupCursor(0, 100, true, 0, false))
     }
 
     @Test

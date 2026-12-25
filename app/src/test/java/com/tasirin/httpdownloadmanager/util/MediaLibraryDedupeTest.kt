@@ -34,6 +34,28 @@ class MediaLibraryDedupeTest {
     }
 
     @Test
+    fun `alias root primer menyatu dengan path kanonik (issue 2779)`() {
+        val kanonik = MediaLibrary.kunciDedupeGaleri(
+            "/storage/emulated/0/Movies/film.mp4", null, "film.mp4",
+            null, "f:x", root
+        )
+        for (alias in listOf(
+            "/sdcard/Movies/film.mp4",
+            "/storage/self/primary/Movies/film.mp4",
+            "/mnt/sdcard/Movies/film.mp4",
+            "/storage/emulated/legacy/Movies/film.mp4"
+        )) {
+            assertEquals(
+                kanonik,
+                MediaLibrary.kunciDedupeGaleri(
+                    alias, null, "film.mp4", null, "f:y", root
+                )
+            )
+        }
+        assertEquals("rel:Movies/film.mp4", kanonik)
+    }
+
+    @Test
     fun `berkas berbeda tetap berbeda kunci`() {
         val a = MediaLibrary.kunciDedupeGaleri(
             null, "Movies/", "a.mp4", "content://x/1", "u:1", root
