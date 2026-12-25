@@ -175,7 +175,7 @@ object SocialMediaExtractor {
         Regex("https?://[^\"]{0,2000}scontent[^\"]{0,2000}\\.(?:jpg|jpeg|png|webp)[^\"]{0,2000}")
     private val IG_FILE_ID_RE = Regex("/(\\d+_\\d+_\\d+)_[a-z0-9]+\\.(?:jpg|jpeg|png|webp)")
     private val IG_SIZE_MARKER_RE = Regex("""s(\d+)x(\d+)""")
-    private val IG_VIDEO_URL_RE = Regex("\"url\"\\s*:\\s*\"(https?://[^\"]+\\.mp4[^\"]*)\"")
+    private val IG_VIDEO_URL_RE = Regex("\"url\"\\s{0,64}:\\s{0,64}\"(https?://[^\"]{1,2048}?\\.mp4[^\"]{0,2048})\"")
     private val IG_CONTEXT_OR_TOKEN_RE = Regex("contextJSON\\s*=\\s*\"|\"token\"\\s*:\\s*\"")
     private val YT_PLAYER_RESP_RE =
         Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});\s*(?:var\s|</script)""")
@@ -237,29 +237,36 @@ object SocialMediaExtractor {
     private val YT_ID_PATH_RE = Regex("\\A/(?:live|embed|v)/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
     private val YT_ID_VALUE_RE = Regex("\\A([A-Za-z0-9_-]{11})\\z")
     private val YT_ID_YOUTU_RE = Regex("\\A/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
-    private val HP_URL_HIGH_RE = Regex("""setVideoUrlHigh\s*\(\s*['"](https?://[^'"]+)['"]""")
-    private val HP_URL_LOW_RE = Regex("""setVideoUrlLow\s*\(\s*['"](https?://[^'"]+)['"]""")
-    private val HP_TITLE_RE = Regex("""setVideoTitle\s*\(\s*['"](.+?)['"]\s*\)""")
-    private val HP_OG_VIDEO_RE = Regex("""<meta[^>]+property\s*=\s*["']og:video["'][^>]+content\s*=\s*["'](https?://[^"']+)["']""")
-    private val HP_OG_TITLE_RE = Regex("""<meta[^>]+property\s*=\s*["']og:title["'][^>]+content\s*=\s*["'](.+?)["']""")
-    private val HP_TITLE_TAG_RE = Regex("""<title>(.+?)</title>""")
-    private val PH_MEDIA_VIDEO_URL_RE = Regex("\"videoUrl\"\\s*:\\s*\"(https?:[^\"]+)\"")
-    private val PH_MEDIA_QUALITY_RE = Regex("\"quality\"\\s*:\\s*\"?(\\d+)")
-    private val PH_FLASHVARS_Q_RE = Regex("\"quality_(\\d+)p\"\\s*:\\s*\"(https?:[^\"]+)\"")
-    private val PH_VIDEO_URL_RE = Regex("\"video_url\"\\s*:\\s*\"(https?:[^\"]+)\"")
+    // Semua rentang parser di bawah dibatasi (issue #2601, pola
+    // #1874/#350): dua rentang tak terbatas bersifat kuadratik pada
+    // halaman berisi ribuan tag tanpa penutup, dan
+    // withTimeoutOrNull tak bisa menginterupsi loop regex. Rentang
+    // dalam tag juga mengecualikan '<' agar tag berikutnya tak
+    // dipindai ulang dari tag sebelumnya; batasnya jauh di atas
+    // tag/URL nyata (URL hasil memang diplafon 2000 di jalur FB).
+    private val HP_URL_HIGH_RE = Regex("""setVideoUrlHigh\s{0,64}\(\s{0,64}['"](https?://[^'"]{1,2048})['"]""")
+    private val HP_URL_LOW_RE = Regex("""setVideoUrlLow\s{0,64}\(\s{0,64}['"](https?://[^'"]{1,2048})['"]""")
+    private val HP_TITLE_RE = Regex("""setVideoTitle\s{0,64}\(\s{0,64}['"](.{1,2048}?)['"]\s{0,64}\)""")
+    private val HP_OG_VIDEO_RE = Regex("""<meta[^><]{1,1024}property\s{0,64}=\s{0,64}["']og:video["'][^><]{1,1024}content\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
+    private val HP_OG_TITLE_RE = Regex("""<meta[^><]{1,1024}property\s{0,64}=\s{0,64}["']og:title["'][^><]{1,1024}content\s{0,64}=\s{0,64}["'](.{1,2048}?)["']""")
+    private val HP_TITLE_TAG_RE = Regex("""<title>(.{1,2048}?)</title>""")
+    private val PH_MEDIA_VIDEO_URL_RE = Regex("\"videoUrl\"\\s{0,64}:\\s{0,64}\"(https?:[^\"]{1,2048})\"")
+    private val PH_MEDIA_QUALITY_RE = Regex("\"quality\"\\s{0,64}:\\s{0,64}\"?(\\d{1,10})")
+    private val PH_FLASHVARS_Q_RE = Regex("\"quality_(\\d{1,10})p\"\\s{0,64}:\\s{0,64}\"(https?:[^\"]{1,2048})\"")
+    private val PH_VIDEO_URL_RE = Regex("\"video_url\"\\s{0,64}:\\s{0,64}\"(https?:[^\"]{1,2048})\"")
     private val HH_RES_TAG_RE = Regex(
         """(?<![0-9])(2160|1440|1080|720|480|360|240)p(?![0-9A-Za-z])""",
         RegexOption.IGNORE_CASE
     )
     private val HH_DIM_TAG_RE = Regex("""(?<![0-9])([0-9]{3,4})x([0-9]{3,4})(?![0-9])""")
-    private val HH_HOST_TAG_RE = Regex("""://([^/?#]+)""")
-    private val HH_VIDEO_TAG_RE = Regex("""<video[^>]+src\s*=\s*["'](https?://[^"']+)["']""")
-    private val HH_SOURCE_TAG_RE = Regex("""<source[^>]+src\s*=\s*["'](https?://[^"']+)["']""")
-    private val HH_DATA_SRC_RE = Regex("""<(?:video|source)[^>]+data-(?:src|video|source)\s*=\s*["'](https?://[^"']+)["']""")
-    private val HH_JWPLAYER_RE = Regex("""(?:file|src|source)\s*:\s*["'](https?://[^"']+\.(?:mp4|m3u8)[^"']*)["']""")
-    private val HH_TWITTER_STREAM_RE = Regex("""<meta[^>]+(?:name|property)\s*=\s*["']twitter:player:stream["'][^>]+content\s*=\s*["'](https?://[^"']+)["']""")
-    private val HH_PRELOAD_RE = Regex("""<link[^>]+href\s*=\s*["'](https?://[^"']+\.(?:mp4|m3u8)[^"']*)["']""")
-    private val HH_GENERIC_MEDIA_RE = Regex("""https?://[^\s"'<>]+\.(?:mp4|m3u8)[^\s"'<>]*""")
+    private val HH_HOST_TAG_RE = Regex("""://([^/?#]{1,512})""")
+    private val HH_VIDEO_TAG_RE = Regex("""<video[^><]{1,1024}src\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
+    private val HH_SOURCE_TAG_RE = Regex("""<source[^><]{1,1024}src\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
+    private val HH_DATA_SRC_RE = Regex("""<(?:video|source)[^><]{1,1024}data-(?:src|video|source)\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
+    private val HH_JWPLAYER_RE = Regex("""(?:file|src|source)\s{0,64}:\s{0,64}["'](https?://[^"']{1,2048}?\.(?:mp4|m3u8)[^"']{0,2048})["']""")
+    private val HH_TWITTER_STREAM_RE = Regex("""<meta[^><]{1,1024}(?:name|property)\s{0,64}=\s{0,64}["']twitter:player:stream["'][^><]{1,1024}content\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048})["']""")
+    private val HH_PRELOAD_RE = Regex("""<link[^><]{1,1024}href\s{0,64}=\s{0,64}["'](https?://[^"']{1,2048}?\.(?:mp4|m3u8)[^"']{0,2048})["']""")
+    private val HH_GENERIC_MEDIA_RE = Regex("""https?://[^\s"'<>]{1,512}?\.(?:mp4|m3u8)[^\s"'<>]{0,2048}""")
     private val SANITIZE_BAD_CHARS_RE = Regex("[^A-Za-z0-9_\\-. ]")
     private val SANITIZE_WS_RE = Regex("\\s+")
 
@@ -3722,9 +3729,9 @@ object SocialMediaExtractor {
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
     private val GD_FORM_FIELD_A_RE =
-        Regex("<input[^>]+name=\"([^\"]+)\"[^>]+value=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
+        Regex("<input[^><]{1,1024}name=\"([^\"]{1,256})\"[^><]{1,1024}value=\"([^\"]{0,4096})\"", RegexOption.IGNORE_CASE)
     private val GD_FORM_FIELD_B_RE =
-        Regex("<input[^>]+value=\"([^\"]*)\"[^>]+name=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+        Regex("<input[^><]{1,1024}value=\"([^\"]{0,4096})\"[^><]{1,1024}name=\"([^\"]{1,256})\"", RegexOption.IGNORE_CASE)
 
     /** Action form konfirmasi Drive yang sah (#1633): URL absolut ke
      *  host `drive.usercontent.google.com` dengan path persis `/download`.
@@ -3786,7 +3793,7 @@ object SocialMediaExtractor {
     }
 
     private val GD_NAME_RE =
-        Regex("""<span class="uc-name-size"[^>]*>\s*<a[^>]*>([^<]+)</a>""", RegexOption.IGNORE_CASE)
+        Regex("""<span class="uc-name-size"[^><]{0,1024}>\s{0,64}<a[^><]{0,1024}>([^<]{1,512})</a>""", RegexOption.IGNORE_CASE)
 
     /** Nama berkas yang ditampilkan halaman perantara Drive. Murni.
      *  Ini nama berkas ASLI (bukan judul halaman), jadi dibersihkan
@@ -3799,8 +3806,8 @@ object SocialMediaExtractor {
     // filename* RFC 5987: charset'bahasa'nilai — charset apa pun
     // dihormati, bukan hanya UTF-8 (issue #2476).
     private val GD_CD_STAR_RE =
-        Regex("""filename\*\s*=\s*([^';\s]+)'[^']*'([^;]+)""")
-    private val GD_CD_NAME_RE = Regex("""filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)""")
+        Regex("""filename\*\s{0,64}=\s{0,64}([^';\s]{1,64})'[^']{0,64}'([^;]{1,512})""")
+    private val GD_CD_NAME_RE = Regex("""filename\s{0,64}=\s{0,64}"([^"]{1,512})"|filename\s{0,64}=\s{0,64}([^;\s]{1,512})""")
 
     /** Nama berkas dari header Content-Disposition (bentuk filename*=
      *  RFC 5987 didahulukan dari filename= biasa). Murni. Nama asli dari
@@ -4108,13 +4115,13 @@ object SocialMediaExtractor {
         "Accept-Language" to "en-US,en;q=0.9,id;q=0.8"
     )
 
-    private val FB_HD_SRC_RE = Regex("\"hd_src\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_BROWSER_HD_RE = Regex("\"browser_native_hd_url\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_PLAYABLE_HD_RE = Regex("\"playable_url_quality_hd\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_SD_SRC_RE = Regex("\"sd_src\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_BROWSER_SD_RE = Regex("\"browser_native_sd_url\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_PLAYABLE_RE = Regex("\"playable_url\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_BROWSER_URL_RE = Regex("\"browser_native_url\"\\s*:\\s*\"([^\"]+)\"")
+    private val FB_HD_SRC_RE = Regex("\"hd_src\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_BROWSER_HD_RE = Regex("\"browser_native_hd_url\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_PLAYABLE_HD_RE = Regex("\"playable_url_quality_hd\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_SD_SRC_RE = Regex("\"sd_src\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_BROWSER_SD_RE = Regex("\"browser_native_sd_url\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_PLAYABLE_RE = Regex("\"playable_url\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
+    private val FB_BROWSER_URL_RE = Regex("\"browser_native_url\"\\s{0,64}:\\s{0,64}\"([^\"]{1,2048})\"")
     // Plafon panjang ID Facebook (issue #2556): ID numerik nyata
     // belasan digit; tanpa plafon, v= ribuan digit menjadi nama
     // berkas mustahil. Lookahead negatif menolak ID kepanjangan
@@ -4122,7 +4129,7 @@ object SocialMediaExtractor {
     private val FB_VIDEO_ID_JSON_RE =
         Regex("\"(?:video_id|videoID|videoId)\"\\s*:\\s*\"([0-9]{1,32})\"")
     private val FB_VIDEO_ID_ATTR_RE = Regex("data-video-id=\"([0-9]{1,32})\"")
-    private val FB_OG_VIDEO_RE = Regex("<meta[^>]+property=\"og:video[^\"]*\"[^>]+content=\"([^\"]+)\"")
+    private val FB_OG_VIDEO_RE = Regex("<meta[^><]{1,1024}property=\"og:video[^\"]{0,64}\"[^><]{1,1024}content=\"([^\"]{1,2048})\"")
     private val FB_URL_V_RE = Regex("[?&]v=([0-9]{1,32})(?![0-9])")
     private val FB_URL_PATH_ID_RE = Regex("/(?:videos|reel)/([0-9]{1,32})(?![0-9])")
     private val FB_SHARE_ID_RE = Regex("/v/([A-Za-z0-9_-]{1,64})(?![A-Za-z0-9_-])")

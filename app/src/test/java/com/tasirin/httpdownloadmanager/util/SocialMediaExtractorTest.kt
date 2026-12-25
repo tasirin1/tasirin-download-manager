@@ -490,6 +490,23 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `parser halaman - tag tanpa penutup massal tidak kuadratik (issue 2601)`() {
+        // Rentang regex parser kini dibatasi: halaman jahat berisi
+        // ribuan tag tanpa '>' penutup menghasilkan kosong, bukan
+        // mengunci benang ekstraksi (bukti waktu di port Python).
+        val jahat = "<video a ".repeat(8000) + "<meta a ".repeat(8000) +
+            "<input a ".repeat(8000) + "https://x".repeat(8000)
+        assertTrue(SocialMediaExtractor.parseHentaiHavenPage(jahat).isEmpty())
+        assertTrue(SocialMediaExtractor.parsePornhubPage(jahat).isEmpty())
+        assertTrue(SocialMediaExtractor.parseXVideosPage(jahat).isEmpty())
+        assertTrue(SocialMediaExtractor.parseXnxxPage(jahat).isEmpty())
+        // Bentuk sah tetap terparse sesudah pembatasan rentang.
+        val sah = "<meta property=\"og:video\" " +
+            "content=\"https://cdn.example.com/v.mp4\">"
+        assertEquals(1, SocialMediaExtractor.parseXVideosPage(sah).size)
+    }
+
+    @Test
     fun `parseHentaiHavenPage - judul seri berpemisah tidak terpotong di tengah`() {
         // Issue #1493: judul cadangan (tag <title> tanpa og:title)
         // dulu dipotong di " - " pertama sehingga penanda episode
