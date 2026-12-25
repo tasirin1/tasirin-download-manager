@@ -65,13 +65,28 @@ fun decodePercentEncoded(encoded: String, charsetName: String): String? =
 fun readBounded(input: InputStream, max: Int): String =
     readBoundedFlagged(input, max).text
 
+/** Varian ber-deadline total (issue #2637): readTimeout soket
+ *  hanya membatasi SATU operasi baca, jadi server slow-drip
+ *  (1 byte tiap sedikit di bawah timeout) menahan thread jauh
+ *  melewati anggaran rantai pemanggil. Deadline dinilai
+ *  sebelum tiap read; lewat = parsial + terpotong. Satu read
+ *  yang sedang memblokir tetap dibatasi readTimeout pemanggil,
+ *  yang wajib menyusutkannya ke sisa anggaran. */
+fun readBounded(input: InputStream, max: Int, deadlineNanos: Long): String =
+    readBoundedFlagged(input, max, deadlineNanos).text
+
 /** Hasil baca terbatas + penanda terpotong batas (issue #1241):
  *  pemanggil yang memvonis isi dari EKOR badan wajib membedakan
  *  "isi memang tak ada" dari "isi terpotong plafon", kalau tidak
  *  vonisnya bohong. */
 class BoundedRead(val text: String, val truncated: Boolean)
 
-fun readBoundedFlagged(input: InputStream, max: Int): BoundedRead {
+fun readBoundedFlagged(
+    input: InputStream,
+    max: Int,
+    deadlineNanos: Long = Long.MAX_VALUE,
+    nowNanos: () -> Long = System::nanoTime
+): BoundedRead {
     // Plafon nol/negatif (issue #2471): jangan mengonsumsi byte probe
     // dari stream milik pemanggil dan jangan melempar dari kapasitas
     // negatif. Kelengkapan tak terbukti tanpa membaca, jadi
@@ -85,6 +100,12 @@ fun readBoundedFlagged(input: InputStream, max: Int): BoundedRead {
     var zeroStreak = 0
     var stalled = false
     while (remaining > 0) {
+        // Deadline total body (issue #2637), dinilai sebelum
+        // tiap read agar drip tak melewati anggaran rantai.
+        if (nowNanos() >= deadlineNanos) {
+            stalled = true
+            break
+        }
         val n = input.read(buf, 0, minOf(buf.size, remaining))
         if (n < 0) break
         if (n == 0) {

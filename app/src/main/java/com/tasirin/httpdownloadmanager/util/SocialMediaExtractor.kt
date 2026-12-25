@@ -13,7 +13,6 @@ import android.content.Context
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.TimeZone
 import java.util.Locale
@@ -4160,7 +4159,7 @@ object SocialMediaExtractor {
                     .filter { !hostOnlyJarKeys.contains(it.key) }
                     .associate { it.key.first to it.value.second }
                 val html = if (type.contains("text/html", ignoreCase = true)) {
-                    readBodyLimited(conn.inputStream)
+                    readBodyLimited(conn, deadline)
                 } else {
                     null
                 }
@@ -4629,9 +4628,23 @@ object SocialMediaExtractor {
     /** Batas max body response (16 MB) supaya redirect ke HTML raksasa tidak OOM. */
     private const val MAX_RESPONSE_BYTES = 16L * 1024 * 1024
 
-    /** Baca body response secara terbatas — delegasi ke readBounded bersama. */
-    private fun readBodyLimited(input: InputStream): String {
-        return readBounded(input, MAX_RESPONSE_BYTES.toInt())
+    /** Baca body response terbatas ukuran DAN deadline total
+     *  rantai (issue #2637): readTimeout disusutkan ke sisa
+     *  anggaran agar satu read memblokir pun tak melewatinya,
+     *  dan readBounded menilai deadline sebelum tiap read
+     *  agar slow-drip berhenti di anggaran. */
+    private fun readBodyLimited(
+        conn: HttpURLConnection,
+        deadlineElapsedMs: Long
+    ): String {
+        val remainingMs = deadlineElapsedMs -
+            android.os.SystemClock.elapsedRealtime()
+        if (remainingMs <= 0L) return ""
+        conn.readTimeout = remainingMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        return readBounded(
+            conn.inputStream, MAX_RESPONSE_BYTES.toInt(),
+            System.nanoTime() + remainingMs * 1_000_000L
+        )
     }
 
     /** Redirect manual ekstraktor: HttpURLConnection mengirim ulang header Cookie/
@@ -5195,7 +5208,7 @@ object SocialMediaExtractor {
                     .filter { !hostOnlyJarKeys.contains(it.key) }
                     .associate { it.key.first to it.value.second }
                 // Baca terbatas: hindari OOM dari body redirect/HTML raksasa.
-                val body = readBodyLimited(conn.inputStream)
+                val body = readBodyLimited(conn, chainDeadline)
                 return HttpResult(body, cookies, hostOnlyNames, cookieDomains)
             } catch (_: Exception) { return null } finally {
                 race?.unregister(conn)
@@ -5274,7 +5287,7 @@ object SocialMediaExtractor {
                     return@repeat
                 }
                 if (code !in 200..299) return null
-                return readBodyLimited(conn.inputStream)
+                return readBodyLimited(conn, chainDeadline)
             } catch (_: Exception) { return null } finally {
                 race?.unregister(conn)
                 conn.disconnect()
