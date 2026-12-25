@@ -323,7 +323,7 @@ object StoragePrefs {
     // warisan >64 tetap utuh bagi inventaris hibah SAF.
     internal fun cleanFolderList(
         folders: List<String>,
-        cap: Int = MAX_FOLDER_ROWS
+        cap: Int = Int.MAX_VALUE
     ): List<String> =
         folders.map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -1187,7 +1187,8 @@ object StoragePrefs {
      *  pada semua unduhan atau menyuntikkan header tambahan.
      *  Plafon panjang diterapkan sesudah pembersihan. */
     internal fun sanitizeUserAgent(value: String): String =
-        value.filterNot { it.isISOControl() }
+        value.replace(Regex("\\r\\n|\\r|\\n"), " ")
+            .filterNot { it.isISOControl() }
             .trim()
             .take(MAX_USER_AGENT_LENGTH)
 

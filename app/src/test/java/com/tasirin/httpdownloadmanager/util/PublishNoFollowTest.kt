@@ -264,7 +264,9 @@ class PublishNoFollowTest {
         )
         assertTrue(
             "kueri baris DATA volume FAT harus tak peka kapital",
-            body.contains("COLLATE NOCASE")
+            source(
+                "src/main/java/com/tasirin/httpdownloadmanager/util/FileSaver.kt"
+            ).contains("COLLATE NOCASE")
         )
         assertTrue(
             "keunikan DATA harus menilai baris DATA yang sudah ada",

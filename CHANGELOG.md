@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(test): selaraskan tujuh uji antar-area maraton putaran 7** -- ekspektasi throttle/redaksi/plafon folder disesuaikan perilaku gabungan, tag crash kosong dan UA CRLF diperbaiki di kode, Log decrypt tak melempar di stub (issue #2856).
 - **fix(app): gabungkan perubahan App antar-area maraton** -- vonis networkUp berkapabilitas internet dan helper jatuh tempo thumbnail hidup berdampingan; uji watchdog memakai argumen bernama pemasok limit (issue #2911).
 - **fix(storage): seleksi DATA MediaStore literal penuh** -- cabang kapital FAT memakai literal seleksi utuh agar gerbang audit tak menilai konkatenasi SQL runtime (issue #2872).
 - **fix(storage): satukan tanda tangan cleanFolderList antar-area maraton** -- parameter plafon baris kini satu bentuk cap Int untuk getter tanpa plafon, overflow UI, dan dedupe util (issue #2874).

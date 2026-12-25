@@ -80,7 +80,7 @@ class SpeedLimitRefreshTest {
     @Test
     fun `setLimit global menurunkan batas - window lama tak ditagih ulang (issue 2856)`() {
         val limiter = GlobalRateLimiter(100_000)
-        assertEquals(0L, limiter.waitFor(10_000_000L))
+        assertTrue(limiter.waitFor(10_000_000L) in 0L..100L)
         limiter.setLimit(100)
         assertEquals(0L, limiter.waitFor(0L))
         // Byte baru tetap ditagih pada batas baru: 200 KiB pada

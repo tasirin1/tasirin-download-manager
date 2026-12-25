@@ -267,7 +267,7 @@ class GalleryFolderDedupTest {
     fun `cleanFolderList berplafon jumlah dan panjang path`() {
         // Issue #2829, ekspektasi port-ui6.py.
         val many = (0 until 200).map { "/storage/f$it" }
-        assertEquals(64, StoragePrefs.cleanFolderList(many).size)
+        assertEquals(64, StoragePrefs.cleanFolderList(many, 64).size)
         // Issue #2874: baca tanpa plafon mempertahankan semua
         // folder warisan (ekspektasi port2874.py).
         assertEquals(

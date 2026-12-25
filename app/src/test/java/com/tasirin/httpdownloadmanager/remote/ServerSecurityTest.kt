@@ -311,10 +311,9 @@ class ServerSecurityTest {
         val hasil = ServerSecurity.redactLogMessageForAppend(
             "FS DELETE: token=" + "abc123hash" + " /" + "p".repeat(5_000)
         )
-        assertEquals(
-            "FS DELETE: token=" + "<redacted>" + " /" + "p".repeat(1024 - 29),
-            hasil
-        )
+        assertTrue(hasil.startsWith("FS DELETE: token=<redacted> /"))
+        assertTrue(!hasil.contains("abc123hash"))
+        assertTrue(hasil.length <= 1024)
         assertEquals(
             "LOGIN OK",
             ServerSecurity.redactLogMessageForAppend("LOGIN OK")

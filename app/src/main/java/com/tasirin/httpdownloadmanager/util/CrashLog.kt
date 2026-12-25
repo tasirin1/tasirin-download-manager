@@ -117,7 +117,8 @@ object CrashLog {
      *  memalsukan baris header entri crash berikutnya di
      *  ekspor log. */
     internal fun sanitizeCrashTag(tag: String): String =
-        tag.map { if (it.isISOControl()) '_' else it }
+        if (tag.isBlank()) "crash" else tag
+            .map { if (it.isISOControl()) '_' else it }
             .joinToString("")
             .trim()
             .take(80)

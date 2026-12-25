@@ -245,7 +245,12 @@ object Crypto {
                 // Format v1: rusak (pemisah IV hilang): catat agar bisa
                 // dibedakan dari 'memang tak ada kredensial' (issue
                 // #1077). Payload TIDAK ikut dicatat (kredensial).
-                android.util.Log.w("Crypto", "decrypt: malformed v1 payload (missing IV separator)")
+                runCatching {
+                    android.util.Log.w(
+                        "Crypto",
+                        "decrypt: malformed v1 payload (missing IV separator)"
+                    )
+                }
                 decryptFailureFound = true
                 return@runCatching ""
             }
