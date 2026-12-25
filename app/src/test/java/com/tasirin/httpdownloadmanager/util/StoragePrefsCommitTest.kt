@@ -625,6 +625,42 @@ class StoragePrefsCommitTest {
     }
 
     @Test
+    fun `saklar keamanan memeriksa hasil commit dan memulihkan memori`() {
+        // Issue #2753: kelas yang sama dengan kredensial dan
+        // catatan klaim -- edit(commit = true) membuang Boolean,
+        // jadi saklar keamanan yang gagal commit tampak berlaku
+        // dalam proses lalu nilai lama yang lebih longgar hidup
+        // lagi sesudah restart tanpa jejak.
+        val src = stripNonCode(prefsSource())
+        for (anchor in listOf(
+            "fun setPinEnforced(",
+            "fun setFsFullAccessEnabled(",
+            "fun setFullAccessPending(",
+            "fun setServerReadOnly("
+        )) {
+            val body = bodyOf(src, anchor)
+            assertTrue(
+                "$anchor wajib lewat commitSecuritySwitchLocked",
+                body.contains("commitSecuritySwitchLocked(")
+            )
+            assertEquals(
+                "$anchor tak boleh membuang hasil commit",
+                0, countOccurrences(body, "edit(commit = true)")
+            )
+        }
+        val helper = bodyOf(src, "fun commitSecuritySwitchLocked(")
+        assertTrue(
+            "helper wajib memeriksa hasil editor.commit()",
+            helper.contains("if (editor.commit()) return true")
+        )
+        assertTrue(
+            "commit gagal wajib memulihkan memori + berjejak log",
+            helper.contains("restore.apply()") &&
+                prefsSource().contains("security switch commit failed")
+        )
+    }
+
+    @Test
     fun `coba ulang klaim kotor berbackoff dan log hanya kegagalan pertama`() {
         // Issue #2750, ekspektasi port-2750.py.
         assertTrue(dirtyClaimRetryDue(0L, 1_000_000L))

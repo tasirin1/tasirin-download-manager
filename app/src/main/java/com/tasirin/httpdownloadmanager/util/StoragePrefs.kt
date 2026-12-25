@@ -572,6 +572,31 @@ object StoragePrefs {
         editor.apply()
     }
 
+    /** Commit saklar keamanan dengan hasil diperiksa (issue
+     *  #2753): pola edit(commit = true) membuang Boolean hasil
+     *  commit, jadi disk penuh saat menyalakan PIN-enforced /
+     *  mematikan full-access / menyalakan read-only tampak berlaku
+     *  dalam proses lalu nilai lama yang lebih longgar hidup lagi
+     *  sesudah restart tanpa jejak. Gagal = memori prefs dipulihkan
+     *  ke nilai tangkapan lama (pola kredensial), jejak log, dan
+     *  false ke pemanggil. Pemanggil wajib memegang prefsLock dan
+     *  menangkap nilai lama sebelum editor dibuat. */
+    private fun commitSecuritySwitchLocked(
+        context: Context,
+        label: String,
+        editor: SharedPreferences.Editor,
+        restoreOld: (SharedPreferences.Editor) -> Unit
+    ): Boolean {
+        if (editor.commit()) return true
+        val restore = prefs(context).edit()
+        restoreOld(restore)
+        restore.apply()
+        com.tasirin.httpdownloadmanager.App.logEvent(
+            "STORAGE security switch commit failed: $label"
+        )
+        return false
+    }
+
     /** Cadangan saat tulis secret gagal (issue #2017): kembalikan secret
      *  lama yang masih tersimpan (cache dulu, lalu tangkapan nilai
      *  lama) supaya nilai yang dipakai pemanggil sama dengan yang
@@ -746,56 +771,89 @@ object StoragePrefs {
         prefs(context)
             .safeBoolean(KEY_PIN_ENFORCED, true)
 
-    fun setPinEnforced(context: Context, enabled: Boolean) {
-        // Saklar keamanan ditulis commit sinkron (issue #2374):
-        // apply() asinkron bisa hilang bila proses mati paksa
-        // sebelum flush, menghidupkan nilai lama yang lebih longgar.
-        prefs(context).edit(commit = true) {
-            putBoolean(KEY_PIN_ENFORCED, enabled)
+    fun setPinEnforced(context: Context, enabled: Boolean): Boolean =
+        synchronized(prefsLock) {
+            // Saklar keamanan ditulis commit sinkron (issue #2374):
+            // apply() asinkron bisa hilang bila proses mati paksa
+            // sebelum flush, menghidupkan nilai lama yang lebih
+            // longgar. Hasil commit diperiksa (issue #2753).
+            val old = prefs(context).safeBoolean(KEY_PIN_ENFORCED, true)
+            val editor = prefs(context).edit()
+            editor.putBoolean(KEY_PIN_ENFORCED, enabled)
+            commitSecuritySwitchLocked(context, "pin enforced", editor) {
+                it.putBoolean(KEY_PIN_ENFORCED, old)
+            }
         }
-    }
 
     fun isFsFullAccessEnabled(context: Context): Boolean =
         prefs(context)
             .safeBoolean(KEY_FS_FULL_ACCESS, false)
 
-    fun setFsFullAccessEnabled(context: Context, enabled: Boolean) {
-        // Saklar keamanan ditulis commit sinkron (issue #2374):
-        // apply() asinkron bisa hilang bila proses mati paksa
-        // sebelum flush, menghidupkan nilai lama yang lebih longgar.
-        prefs(context).edit(commit = true) {
-            putBoolean(KEY_FS_FULL_ACCESS, enabled)
+    fun setFsFullAccessEnabled(context: Context, enabled: Boolean): Boolean =
+        synchronized(prefsLock) {
+            // Saklar keamanan ditulis commit sinkron (issue #2374),
+            // hasil commit diperiksa (issue #2753).
+            val old = prefs(context).safeBoolean(KEY_FS_FULL_ACCESS, false)
+            val oldPending =
+                prefs(context).safeBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
+            val oldPendingAt =
+                prefs(context).safeLong(KEY_FS_FULL_ACCESS_PENDING_AT, 0L)
+            val editor = prefs(context).edit()
+            editor.putBoolean(KEY_FS_FULL_ACCESS, enabled)
             // Mematikan saklar membatalkan niat pending (issue
             // #2442): pemberian izin manual belakangan tak boleh
             // menghidupkan lagi pref yang sengaja dimatikan.
             if (!enabled) {
-                putBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
-                remove(KEY_FS_FULL_ACCESS_PENDING_AT)
+                editor.putBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
+                editor.remove(KEY_FS_FULL_ACCESS_PENDING_AT)
+            }
+            commitSecuritySwitchLocked(context, "fs full access", editor) {
+                it.putBoolean(KEY_FS_FULL_ACCESS, old)
+                it.putBoolean(KEY_FS_FULL_ACCESS_PENDING, oldPending)
+                if (oldPendingAt > 0L) {
+                    it.putLong(KEY_FS_FULL_ACCESS_PENDING_AT, oldPendingAt)
+                } else {
+                    it.remove(KEY_FS_FULL_ACCESS_PENDING_AT)
+                }
             }
         }
-    }
 
     /** true = user baru saja menekan Enable (halaman izin sistem dibuka); dipakai
      *  untuk auto-aktifkan "Full access to main storage" setelah izin diberikan. */
     fun isFullAccessPending(context: Context): Boolean =
         prefs(context).safeBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
 
-    fun setFullAccessPending(context: Context, pending: Boolean) {
-        // Commit sinkron (issue #2543, pola saklar keamanan #2374):
-        // niat ditulis sebelum halaman izin sistem dibuka; apply()
-        // asinkron bisa hilang bila proses mati di halaman itu.
-        prefs(context).edit(commit = true) {
-            putBoolean(KEY_FS_FULL_ACCESS_PENDING, pending)
+    fun setFullAccessPending(context: Context, pending: Boolean): Boolean =
+        synchronized(prefsLock) {
+            // Commit sinkron (issue #2543, pola saklar keamanan
+            // #2374), hasil commit diperiksa (issue #2753): niat
+            // ditulis sebelum halaman izin sistem dibuka; apply()
+            // asinkron bisa hilang bila proses mati di halaman itu.
+            val oldPending =
+                prefs(context).safeBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
+            val oldPendingAt =
+                prefs(context).safeLong(KEY_FS_FULL_ACCESS_PENDING_AT, 0L)
+            val editor = prefs(context).edit()
+            editor.putBoolean(KEY_FS_FULL_ACCESS_PENDING, pending)
             // Stempel waktu niat (issue #2442) agar pending bisa
             // kedaluwarsa; tanpa stempel pending warisan dianggap
             // sudah kedaluwarsa oleh pembaca umur di bawah.
             if (pending) {
-                putLong(KEY_FS_FULL_ACCESS_PENDING_AT, System.currentTimeMillis())
+                editor.putLong(
+                    KEY_FS_FULL_ACCESS_PENDING_AT, System.currentTimeMillis()
+                )
             } else {
-                remove(KEY_FS_FULL_ACCESS_PENDING_AT)
+                editor.remove(KEY_FS_FULL_ACCESS_PENDING_AT)
+            }
+            commitSecuritySwitchLocked(context, "full access pending", editor) {
+                it.putBoolean(KEY_FS_FULL_ACCESS_PENDING, oldPending)
+                if (oldPendingAt > 0L) {
+                    it.putLong(KEY_FS_FULL_ACCESS_PENDING_AT, oldPendingAt)
+                } else {
+                    it.remove(KEY_FS_FULL_ACCESS_PENDING_AT)
+                }
             }
         }
-    }
 
     /** Umur pending full-access (ms), atau null bila tak ada
      *  stempel (pending warisan versi lama). */
@@ -819,14 +877,17 @@ object StoragePrefs {
         prefs(context)
             .safeBoolean(KEY_SERVER_READ_ONLY, false)
 
-    fun setServerReadOnly(context: Context, enabled: Boolean) {
-        // Saklar keamanan ditulis commit sinkron (issue #2374):
-        // apply() asinkron bisa hilang bila proses mati paksa
-        // sebelum flush, menghidupkan nilai lama yang lebih longgar.
-        prefs(context).edit(commit = true) {
-            putBoolean(KEY_SERVER_READ_ONLY, enabled)
+    fun setServerReadOnly(context: Context, enabled: Boolean): Boolean =
+        synchronized(prefsLock) {
+            // Saklar keamanan ditulis commit sinkron (issue #2374),
+            // hasil commit diperiksa (issue #2753).
+            val old = prefs(context).safeBoolean(KEY_SERVER_READ_ONLY, false)
+            val editor = prefs(context).edit()
+            editor.putBoolean(KEY_SERVER_READ_ONLY, enabled)
+            commitSecuritySwitchLocked(context, "server read only", editor) {
+                it.putBoolean(KEY_SERVER_READ_ONLY, old)
+            }
         }
-    }
 
     fun isServerAutoStartEnabled(context: Context): Boolean =
         prefs(context)
