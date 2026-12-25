@@ -873,7 +873,7 @@ class SocialMediaExtractorTest {
         // Kunci semantik jendela segmen (issue #636): quality hanya
         // boleh dari irisan objek pemilik videoUrl itu sendiri.
         val sb = StringBuilder("{\"mediaDefinitions\":[")
-        for (i in 0 until 500) {
+        for (i in 0 until 50) { // di bawah plafon periksa #2640
             sb.append("{\"videoUrl\":\"https://cdn.ph.com/n$i.mp4\",\"format\":\"mp4\"},")
         }
         sb.append("{\"videoUrl\":\"https://cdn.ph.com/last.mp4\",\"quality\":\"720\"}]}")

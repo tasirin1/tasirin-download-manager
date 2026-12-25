@@ -1629,6 +1629,8 @@ class FileSaver(context: Context) {
         val relativeSegments = segments.drop(2)
         val relative = relativeSegments.joinToString("/")
         val docId = if (relative.isEmpty()) "$volume:" else "$volume:$relative"
+        val safeVolume = redactDiagnosticVolume(volume)
+        val safeDocId = redactDiagnosticDocId(docId)
         // Folder tujuan yang belum ada dibuatkan segmen demi segmen
         // dari akar volume (issue #2431, pola safTreeForFolder):
         // dulu pohon langsung dibangun ke folder tujuan sehingga
@@ -1653,14 +1655,14 @@ class FileSaver(context: Context) {
                         // penuh ikut ke ekspor log.
                         noteSecondaryDiagnostic(
                             "ExternalStorageProvider cannot create subfolder " +
-                                "… under ${redactDiagnosticVolume(volume)}:"
+                                "… under $safeVolume:"
                         )
                         return null
                     }
                 else -> {
                     noteSecondaryDiagnostic(
                         "ExternalStorageProvider … under " +
-                            "${redactDiagnosticVolume(volume)}: is not a directory"
+                            "$safeVolume: is not a directory"
                     )
                     return null
                 }
@@ -1670,7 +1672,7 @@ class FileSaver(context: Context) {
         if (result == null) {
             noteSecondaryDiagnostic(
                 "ExternalStorageProvider tree " +
-                    "${redactDiagnosticDocId(docId)}: create/write refused"
+                    "$safeDocId: create/write refused"
             )
         }
         // Baca balik nama AKTUAL dokumen (issue #2443) sebelum

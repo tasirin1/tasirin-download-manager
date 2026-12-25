@@ -88,7 +88,7 @@ class MediaLibraryNomediaTest {
         assertTrue(src.contains("if (!hasNomediaAncestor(f, rootCanon))"))
         assertTrue(src.contains("if (!hasNomediaAncestor(dir, rootCanon))"))
         // Blok 2 (SAF tree): pangkas dari daftar anak yang dibaca.
-        assertTrue(src.contains("it.second == \".nomedia\""))
+        assertTrue(src.contains("childName == \".nomedia\""))
     }
 
     @Test

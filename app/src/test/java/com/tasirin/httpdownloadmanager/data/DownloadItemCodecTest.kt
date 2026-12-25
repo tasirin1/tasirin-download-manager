@@ -567,7 +567,7 @@ class DownloadItemCodecTest {
                 """"contentUri":"$longPath","filePath":"$longPath","destination":"$longPath",""" +
                 """"folderPath":"$longPath","method":"DELETE","replacesItemId":"$longPath"}]"""
         )[0]
-        assertEquals(DownloadItemCodec.MAX_FILE_NAME_CHARS, item.fileName.length)
+        assertEquals(255, item.fileName.length) // plafon byte filesystem #2643
         assertEquals(null, item.contentUri)
         assertEquals(null, item.filePath)
         assertEquals("", item.destination)
