@@ -396,6 +396,28 @@ class LogActivity : AppCompatActivity() {
             return text
         }
         val sb = SpannableStringBuilder(text)
+        // Urutan span menentukan warna tumpang tindih (issue #2590):
+        // merah baris ERROR/FAILED dipasang DULU, sorotan pencarian
+        // (teks gelap di atas kuning) TERAKHIR, agar kata yang dicari
+        // di baris error tak tampil merah di atas kuning pucat
+        // berkontras rendah.
+        var lineStart = 0
+        while (lineStart < sb.length) {
+            val lineEnd = text.indexOf('\n', lineStart)
+            val end = if (lineEnd < 0) sb.length else lineEnd
+            // Tanpa substring per baris: regionMatches langsung di CharSequence
+            // sumber sehingga highlight pencarian tak memicu jank pada log besar.
+            if (lineContains(text, lineStart, end, "ERROR") ||
+                lineContains(text, lineStart, end, "FAILED")
+            ) {
+                sb.setSpan(
+                    ForegroundColorSpan(0xFFC62828.toInt()), // merah palet tema terang (issue #712), bukan Color.RED mentah
+                    lineStart, end, SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            if (lineEnd < 0) break
+            lineStart = lineEnd + 1
+        }
         if (q.isNotEmpty()) {
             // Cari tanpa mengalokasikan salinan string lowercase per baris log.
             var from = 0
@@ -422,23 +444,6 @@ class LogActivity : AppCompatActivity() {
                 )
                 from = idx + q.length
             }
-        }
-        var lineStart = 0
-        while (lineStart < sb.length) {
-            val lineEnd = text.indexOf('\n', lineStart)
-            val end = if (lineEnd < 0) sb.length else lineEnd
-            // Tanpa substring per baris: regionMatches langsung di CharSequence
-            // sumber sehingga highlight pencarian tak memicu jank pada log besar.
-            if (lineContains(text, lineStart, end, "ERROR") ||
-                lineContains(text, lineStart, end, "FAILED")
-            ) {
-                sb.setSpan(
-                    ForegroundColorSpan(0xFFC62828.toInt()), // merah palet tema terang (issue #712), bukan Color.RED mentah
-                    lineStart, end, SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-            }
-            if (lineEnd < 0) break
-            lineStart = lineEnd + 1
         }
         return sb
     }
