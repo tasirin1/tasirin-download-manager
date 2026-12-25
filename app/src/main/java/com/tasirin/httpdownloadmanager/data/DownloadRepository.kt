@@ -72,7 +72,27 @@ class DownloadRepository(context: Context) {
     // kredensial pulihan-decrypt tertimpa/nol permanen.
     @Synchronized
     fun load(): List<DownloadItem> {
-        val raw = prefs.getString(KEY_ITEMS, null)
+        // Tipe nilai salah (issue #2592): getString melempar
+        // ClassCastException bila blob tersimpan bukan String
+        // (restore rusak/edit tangan/korupsi berkas prefs).
+        // Pengecualian itu dulu keluar sebelum degradedLoad diset,
+        // pemanggil menelannya sebagai daftar kosong, dan save
+        // rutin pertama menimpa blob mentah permanen — persis
+        // kehilangan yang dicegah degradasi blob JSON korup.
+        // Kini diperlakukan sama: degradasi, save diblokir.
+        val (raw, itemsTypeCorrupt) = readPrefsString {
+            prefs.getString(KEY_ITEMS, null)
+        }
+        if (itemsTypeCorrupt) {
+            Log.w(
+                "DownloadRepository",
+                "Queue blob has non-String type; saves blocked until explicit clear"
+            )
+            degradedLoad = true
+            storedCreds.clear()
+            recomputeWeakStorage()
+            return emptyList()
+        }
         if (raw == null) {
             // Blob absen (issue #2557): state load sebelumnya dalam
             // proses yang sama wajib ikut reset — tanpa ini flag
@@ -139,8 +159,28 @@ class DownloadRepository(context: Context) {
      *  agar resume sesudah upgrade tak kehilangan progres terakhir.
      *  Hanya dipanggil dari load yang @Synchronized. */
     private fun readProgressRaw(): String? {
-        val newRaw = progressPrefs.getString(KEY_PROGRESS, null)
-        val legacyRaw = if (newRaw == null) prefs.getString(KEY_PROGRESS, null) else null
+        // Tipe nilai salah di berkas progres (issue #2592) tak
+        // boleh melempar sesudah item berhasil di-decode — dulu
+        // hasilnya daftar kosong + save menimpa antrean sehat.
+        // Progres bertipe salah diabaikan (snapshot antrean tetap
+        // membawa byte terakhirnya); salinan legacy yang lebih tua
+        // tidak dibangkitkan menggantikan berkas baru yang korup.
+        val (newRaw, newTypeCorrupt) = readPrefsString {
+            progressPrefs.getString(KEY_PROGRESS, null)
+        }
+        if (newTypeCorrupt) {
+            Log.w("DownloadRepository", "Progress blob has non-String type; ignored")
+            return null
+        }
+        val (legacyRaw, legacyTypeCorrupt) = if (newRaw == null) {
+            readPrefsString { prefs.getString(KEY_PROGRESS, null) }
+        } else {
+            null to false
+        }
+        if (legacyTypeCorrupt) {
+            Log.w("DownloadRepository", "Legacy progress has non-String type; ignored")
+            return null
+        }
         return when (progressSource(newRaw != null, legacyRaw != null)) {
             ProgressSource.NEW_FILE -> newRaw
             ProgressSource.LEGACY_MIGRATE -> {
@@ -593,3 +633,17 @@ internal fun shouldClearProgressBlob(
  *  invalidate masih pending (issue #2547). Murni. */
 internal fun shouldOverlayStoredProgress(invalidationPending: Boolean): Boolean =
     !invalidationPending
+
+/** Baca String prefs tahan tipe salah (issue #2592):
+ *  SharedPreferences.getString melempar ClassCastException bila
+ *  nilai tersimpan bukan String. Hasil (nilai, tipeKorup) —
+ *  nilai absen (null, false) beda dari tipe salah (null, true):
+ *  yang pertama antrean kosong sah, yang kedua blob korup yang
+ *  wajib memblokir save. Murni; ekspektasi dibuktikan port
+ *  Python 1:1. */
+internal fun readPrefsString(read: () -> String?): Pair<String?, Boolean> =
+    try {
+        read() to false
+    } catch (e: ClassCastException) {
+        null to true
+    }

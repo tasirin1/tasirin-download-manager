@@ -81,6 +81,34 @@ class RepositoryDegradedLoadTest {
     }
 
     @Test
+    fun `tipe nilai prefs salah dibedakan dari blob absen (issue 2592)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-2/port_2592_prefs_string.py).
+        assertEquals("[]" to false, readPrefsString { "[]" })
+        assertEquals(null to false, readPrefsString { null })
+        assertEquals(
+            null to true,
+            readPrefsString { throw ClassCastException("Integer cannot be cast") }
+        )
+        // Wiring: load() menilai tipe korup sebagai degradasi
+        // (save rutin diblokir), bukan daftar kosong yang bisa
+        // ditimpa save pertama.
+        val rel =
+            "src/main/java/com/tasirin/httpdownloadmanager/data/DownloadRepository.kt"
+        val found = com.tasirin.httpdownloadmanager.SourceLocator.findSource(rel)
+        assertTrue("DownloadRepository.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val loadStart = src.indexOf("fun load()")
+        val corruptBranch = src.substring(
+            src.indexOf("if (itemsTypeCorrupt)", loadStart),
+            src.indexOf("if (raw == null)", loadStart)
+        )
+        assertTrue(corruptBranch.contains("degradedLoad = true"))
+        assertTrue(src.contains("if (newTypeCorrupt)"))
+        assertTrue(src.contains("if (legacyTypeCorrupt)"))
+    }
+
+    @Test
     fun `load blob absen mereset state degradasi dan kredensial (issue 2557)`() {
         // load() butuh Context: wiring reset di cabang blob-absen
         // dikunci struktural.
