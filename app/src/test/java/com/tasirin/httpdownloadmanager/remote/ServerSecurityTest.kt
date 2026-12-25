@@ -402,6 +402,37 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_delimiterBersarangDiNilaiDisamarkan() {
+        // Issue #2616: parameter redirect/next yang membawa
+        // path matrix-param pihak ketiga di dalam nilainya.
+        val cases = mapOf(
+            "?next=/cb/token=SECRET123&x=1"
+                to "?next=/cb/token=<redacted>&x=1",
+            "?next=token=SECRET123" to "?next=token=<redacted>",
+            "?a=1%2Ftoken=SECRET123" to "?a=1%2Ftoken=<redacted>",
+            "?a=1/token=SECRET123" to "?a=1/token=<redacted>",
+            "?a=1\\token=SECRET123" to "?a=1\\token=<redacted>",
+            "?a=1%5Ctoken=SECRET123" to "?a=1%5Ctoken=<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        // Nama jinak dan penjaga hitung bersarang tetap tampil.
+        assertEquals(
+            "?next=/cb/name=hello",
+            ServerSecurity.redactQueryForLog("?next=/cb/name=hello")
+        )
+        assertEquals(
+            "?next=/cb/token_count=3",
+            ServerSecurity.redactQueryForLog("?next=/cb/token_count=3")
+        )
+        assertEquals(
+            "?name=mytoken=x",
+            ServerSecurity.redactQueryForLog("?name=mytoken=x")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).

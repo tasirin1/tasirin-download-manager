@@ -557,11 +557,25 @@ object ServerSecurity {
      *  terenkode/ganda-terenkodenya yang berakhir tepat di [i]. */
     private fun hasLogDelimiterBefore(text: String, i: Int): Boolean {
         if (i == 0) return true
-        if (text[i - 1] in "?&;,|# \t\r\n{[(\"'") return true
+        if (text[i - 1] in "?&;,|# \t\r\n{[(\"'/\\=") return true
         val before = text.substring(0, i).lowercase()
         return before.endsWith("%2526") || before.endsWith("%253f") ||
             before.endsWith("%253b") || before.endsWith("%3f") ||
-            before.endsWith("%26") || before.endsWith("%3b")
+            before.endsWith("%26") || before.endsWith("%3b") ||
+            before.endsWith("%2f") || before.endsWith("%5c")
+    }
+
+    /** Delimiter bersarang di dalam nilai query (issue #2616:
+     *  `next=/cb/token=…`, `next=token=…`, `a=1%2Ftoken=…`) —
+     *  nama polos sesudah delimiter ini adalah pemicu pemindai
+     *  tambahan, karena pola utama tak mengenal delimiter itu. */
+    private fun hasSupplementalLogDelimiterBefore(
+        text: String,
+        i: Int
+    ): Boolean {
+        if (i > 0 && text[i - 1] in "/\\=") return true
+        val before = text.substring(0, i).lowercase()
+        return before.endsWith("%2f") || before.endsWith("%5c")
     }
 
     private fun isLogNameChar(c: Char): Boolean =
@@ -637,7 +651,8 @@ object ServerSecurity {
                             rawName.contains('[') ||
                             rawName.contains(']') ||
                             rawName.lowercase().replace('-', '_')
-                                .endsWith("_authorization")
+                                .endsWith("_authorization") ||
+                            hasSupplementalLogDelimiterBefore(text, i)
                         ) {
                             val decoded = percentDecodeNameForLog(rawName)
                             if (decoded.isNotEmpty() && decoded.all {
