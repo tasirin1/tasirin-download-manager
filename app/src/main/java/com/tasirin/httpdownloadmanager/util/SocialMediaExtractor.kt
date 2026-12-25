@@ -4523,9 +4523,15 @@ object SocialMediaExtractor {
             FB_PLAYABLE_RE to "SD",
             FB_BROWSER_URL_RE to ""
         )
+        // Entri invalid ikut menagih plafon pemeriksaan
+        // (issue #2702, pola #2640): tanpa itu halaman penuh
+        // pola hd_src tak sah dipindai utuh tujuh kali.
+        var examined = 0
         for ((regex, label) in candidates) {
             for (m in regex.findAll(html)) {
                 if (found.size >= MAX_EXTRACT_CANDIDATES) break
+                if (extractCandidateCapReached(examined)) break
+                examined++
                 val mediaUrl = unescapeFb(m.groupValues[1])
                 if (isValidFacebookMediaUrl(mediaUrl) && mediaUrl.length in 20..2000) {
                     found.putIfAbsent(mediaUrl, label)
@@ -4537,6 +4543,7 @@ object SocialMediaExtractor {
             // pilihan itu, jadi halaman utuh tak dipindai 7x percuma.
             // Urutan kandidat HD-dulu menjaga firstOrNull{HD} identik.
             if (label == "HD" && found.values.any { it == "HD" }) break
+            if (extractCandidateCapReached(examined)) break
         }
         // Cadangan: URL mp4 langsung yang diapit tanda kutip di halaman.
         // Hanya bila belum ada HD — temuan HD dari sini pun tak akan

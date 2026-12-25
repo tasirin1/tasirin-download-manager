@@ -1746,6 +1746,15 @@ class SocialMediaExtractorTest {
         assertTrue(SocialMediaExtractor.parseFacebookPage(lookasideOnly, "1", "").isEmpty())
         // Halaman terlalu pendek ditolak.
         assertTrue(SocialMediaExtractor.parseFacebookPage("{}", "1", "").isEmpty())
+        // Entri invalid menagih plafon periksa (issue #2702):
+        // 250 hd_src tak sah sebelum yang sah membuat lintasan
+        // terstruktur berhenti; yang tersisa hanya fallback
+        // generik berlabel SD, bukan HD terstruktur.
+        val flooded = "{\"pad\":\"" + "a".repeat(200) + "\"," +
+            (1..250).joinToString(",") { "\"hd_src\":\"x\"" } +
+            ",\"hd_src\":\"https://video.xx.fbcdn.net/o1/hd.mp4?_nc_cat=108\"}"
+        val floodedOptions = SocialMediaExtractor.parseFacebookPage(flooded, "1", "")
+        assertTrue(floodedOptions.none { it.quality == "HD" })
     }
 
     @Test
