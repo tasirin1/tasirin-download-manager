@@ -12,6 +12,14 @@ import java.net.URL
 
 class RedirectSafetyTest {
     @Test
+    fun `anggaran permintaan redirect - lima hop sah sampai target (issue 2864)`() {
+        // 5 redirect = 6 permintaan (termasuk final ke target);
+        // anggaran lama 5 memvonis hop kelima tanpa meminta target.
+        assertEquals(6, redirectRequestBudget(5))
+        assertEquals(1, redirectRequestBudget(0))
+    }
+
+    @Test
     fun `referer asal menyertakan port non-bawaan saja`() {
         // Issue #1488: nilai harapan dibuktikan port Python 1:1
         // (audit-dm-r17/port_1488.py).

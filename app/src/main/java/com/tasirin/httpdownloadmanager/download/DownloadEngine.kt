@@ -1635,7 +1635,12 @@ class DownloadEngine(appContext: Context) {
         // dengan ekstraktor #1901). configure menerima metode efektif
         // hop ini agar penulis body bisa melewati hop yang sudah GET.
         var effectiveMethod = method
-        repeat(MAX_REDIRECTS) {
+        // Anggaran permintaan = redirect yang boleh diikuti + satu
+        // permintaan final ke targetnya (issue #2864): repeat
+        // sejumlah MAX_REDIRECTS saja membuat rantai sah tepat 5
+        // redirect divonis "Too many redirects" pada hop kelima
+        // tanpa pernah meminta targetnya.
+        repeat(redirectRequestBudget(MAX_REDIRECTS)) {
             // Gerbang SSRF per hop (#1638): URL awal hanya dicek sekali
             // di sisi ekstraktor/admission, dan hop redirect dijaga
             // redirectTarget yang fail-open saat DNS gagal — DNS bisa
@@ -9164,6 +9169,13 @@ internal fun safeMulDiv(a: Long, b: Long, div: Long): Long {
  *  negatif saat dijumlah. Murni agar bisa di-unit-test. */
 internal fun saturatingAdd(a: Long, b: Long): Long =
     if (b > 0 && a > Long.MAX_VALUE - b) Long.MAX_VALUE else (a + b).coerceAtLeast(0L)
+
+/** Jumlah permintaan untuk mengikuti sampai [maxRedirects]
+ *  redirect: tiap redirect satu permintaan, ditambah permintaan
+ *  final ke target terakhir (issue #2864). Murni agar bisa
+ *  di-unit-test. */
+internal fun redirectRequestBudget(maxRedirects: Int): Int =
+    maxRedirects.coerceAtLeast(0) + 1
 
 internal fun redirectTarget(base: String, location: String?): String? {
     if (location.isNullOrBlank()) return null
