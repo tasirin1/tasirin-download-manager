@@ -1,6 +1,7 @@
 package com.tasirin.httpdownloadmanager.download
 
 import com.tasirin.httpdownloadmanager.SourceLocator
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,5 +47,23 @@ class PredecessorMediaStoreTest {
         assertTrue(rollbackEnd > rollbackStart)
         val rollbackBody = src.substring(rollbackStart, rollbackEnd)
         assertTrue(rollbackBody.contains("val backupFile = pending.backup ?: return"))
+    }
+
+    @Test
+    fun `completePublished membuang terbitan bila item sudah hilang (issue 2506)`() {
+        val src = engineSource()
+        val start = src.indexOf("private fun completePublished(")
+        val end = src.indexOf("private fun finishMuxed(", start)
+        assertTrue(start >= 0 && end > start)
+        val body = src.substring(start, end)
+        // Hasil publish wajib diteruskan ke corong selesai...
+        assertTrue(body.contains("published: FileSaver.PublishResult"))
+        // ...dan dibuang bila penulisan COMPLETED tak menemukan item.
+        val finishedNull = body.indexOf("if (finished == null)")
+        val delete = body.indexOf("deletePublished(published)", finishedNull)
+        assertTrue(finishedNull >= 0 && delete > finishedNull)
+        // Ketiga jalur finalisasi meneruskan terbitannya.
+        assertTrue(src.contains("completePublished(item, published)"))
+        assertEquals(2, src.split("completePublished(item, published, afterPersist").size - 1)
     }
 }

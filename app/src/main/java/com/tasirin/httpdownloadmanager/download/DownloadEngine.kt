@@ -4536,6 +4536,7 @@ class DownloadEngine(appContext: Context) {
      *  [afterPersist] (pembersihan/log per-jalur), lalu notifikasi. */
     private fun completePublished(
         item: DownloadItem,
+        published: FileSaver.PublishResult,
         afterPersist: () -> Unit = {},
         buildCompleted: (DownloadItem) -> DownloadItem
     ): DownloadItem? {
@@ -4570,6 +4571,14 @@ class DownloadEngine(appContext: Context) {
                 checksum = ""
             )
         })
+        // Item dihapus sesudah ensurePublishedKept tetapi sebelum
+        // penulisan COMPLETED ini (issue #2506): remove() menghapus
+        // entri menurut snapshot lama yang belum memuat path
+        // terbitan, jadi terbitan dibuang di sini agar tak yatim.
+        if (finished == null) {
+            deletePublished(published)
+            return null
+        }
         // Plafon riwayat (issue #2204): riwayat bertambah tepat di
         // sini (item baru COMPLETED) — pangkas kelebihan tertua
         // supaya blob tak tumbuh tanpa batas di dalam satu sesi
@@ -4604,7 +4613,7 @@ class DownloadEngine(appContext: Context) {
         val actualSize = published.filePath?.let { path ->
             runCatching { File(path).takeIf { it.isFile }?.length() }.getOrNull()
         }?.takeIf { it > 0 } ?: downloaded
-        completePublished(item) {
+        completePublished(item, published) {
             it.copy(
                 state = DownloadState.COMPLETED,
                 fileName = published.fileName ?: finalName,
@@ -4958,7 +4967,7 @@ class DownloadEngine(appContext: Context) {
         verifySize(item.id, downloaded, total, fileName, partialFile.length())
 
         val (published, finalName) = publishCommitOrganize(item, saver, partialFile, fileName)
-        completePublished(item, afterPersist = {
+        completePublished(item, published, afterPersist = {
             App.logEvent("DOWNLOAD COMPLETED: $finalName (${Formats.bytes(downloaded)})")
         }) {
             it.copy(
@@ -5371,7 +5380,7 @@ class DownloadEngine(appContext: Context) {
         // tahap penggabungan, jadi jalur publish/MediaStore/SAF tak berubah.
         ensureItemKept(item.id, merged)
         val (published, finalName) = publishCommitOrganize(item, saver, merged, fileName)
-        completePublished(item, afterPersist = {
+        completePublished(item, published, afterPersist = {
             clearSegProgress(item.id)
             App.logEvent("DOWNLOAD COMPLETED: $finalName (${Formats.bytes(current.bytesDownloaded)})")
         }) {
