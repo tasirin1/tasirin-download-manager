@@ -1381,16 +1381,15 @@ object StoragePrefs {
                 // membuang klaim SEGAR diam-diam saat daftar penuh —
                 // staging yang masih hidup lalu hilang perlindungannya
                 // dan bisa disapu sebagai yatim. Ambang sama dengan
-                // sapuan FileSaver (EXTERNAL_STAGING_MIN_AGE_MS, 2 jam):
-                // entri yang lebih tua dari itu memang sudah tak
-                // melindungi apa pun. Bila semua entri masih segar,
+                // ambang pangkas plafon (issue #2815, 30 hari --
+                // BUKAN ambang sapuan 2 jam: klaim aktif publish/
+                // unduhan panjang berumur >2 jam masih hidup).
+                // Bila semua entri belum melewati ambang itu,
                 // daftar DIBIARKAN melewati cap — klaim segar tak boleh
                 // dikorbankan demi batas administratif.
-                val now = System.currentTimeMillis()
-                kept = kept.filter { entry ->
-                    val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
-                    now - notedAt < EXTERNAL_STAGING_MIN_AGE_MS
-                }
+                kept = pruneStaleClaimEntries(
+                    kept, System.currentTimeMillis(), 0
+                )
             }
             val entry = stagingClaimEntry(key, System.currentTimeMillis())
             // Commit sinkron (issue #2574): catatan klaim ini ada
@@ -1579,12 +1578,23 @@ internal fun dirtyClaimRetryDue(lastAttemptMs: Long, nowMs: Long): Boolean =
 internal fun shouldLogClaimCommitFailure(wasDirty: Boolean): Boolean =
     !wasDirty
 
+/** Umur minimum entri klaim boleh dipangkas plafon (issue
+ *  #2815): jauh di atas ambang sapuan 2 jam karena klaim final
+ *  publish salinan raksasa, baris pending penulis macet, dan
+ *  klaim .part unduhan panjang dicatat sekali lalu tetap aktif
+ *  berjam-jam -- memangkasnya hanya karena >2 jam menghilangkan
+ *  catatan yang masih hidup. Sapuan berkala tetap melupakan
+ *  yatim sungguhan jauh sebelum ambang ini; plafon hanya
+ *  pengaman kebocoran permanen. */
+internal const val CLAIM_PRUNE_MIN_AGE_MS =
+    30L * 24 * 60 * 60 * 1000
+
 /** Pangkas entri klaim basi saat plafon tercapai (issue #2754):
  *  di bawah plafon daftar utuh; mencapai plafon, hanya entri yang
  *  cap waktunya (segmen sesudah '|' terakhir) sudah melewati
- *  ambang sapuan 2 jam yang dibuang -- entri segar tak pernah
- *  dikorbankan demi batas administratif, daftar boleh melewati
- *  plafon (pola staging eksternal). Cap waktu tak terbaca dinilai
+ *  [CLAIM_PRUNE_MIN_AGE_MS] yang dibuang -- entri yang mungkin
+ *  masih aktif tak pernah dikorbankan demi batas administratif,
+ *  daftar boleh melewati plafon. Cap waktu tak terbaca dinilai
  *  basi. Murni agar bisa di-unit-test. */
 internal fun pruneStaleClaimEntries(
     entries: List<String>,
@@ -1594,7 +1604,7 @@ internal fun pruneStaleClaimEntries(
     if (entries.size < cap) return entries
     return entries.filter { entry ->
         val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
-        nowMs - notedAt < EXTERNAL_STAGING_MIN_AGE_MS
+        nowMs - notedAt < CLAIM_PRUNE_MIN_AGE_MS
     }
 }
 
