@@ -1135,25 +1135,6 @@ _SKENARIO_PR = {
     "workflow_run": {**_konteks_skenario(
         "workflow_run", "refs/heads/main"),
         "github.head_ref": "", "github.base_ref": ""},
-    # Reusable workflow mewarisi event/ref pemanggilnya (issue
-    # #2786), jadi satu skenario PR tak cukup: pemanggil
-    # issue_comment/pull_request_target berjalan di konteks dasar
-    # ber-ref branch dasar dengan secret yang bisa diteruskan
-    # pemanggil, dan pemanggil push cabang membawa ref cabang
-    # bebas bukan main. Nilai berupa daftar skenario pemanggil.
-    "workflow_call": [
-        _konteks_skenario("pull_request", "refs/pull/1/merge"),
-        _konteks_skenario(
-            "pull_request_target", "refs/heads/main"),
-        {**_konteks_skenario("issue_comment", "refs/heads/main"),
-         "github.head_ref": "", "github.base_ref": ""},
-        {**_konteks_skenario("push", "refs/heads/cabang-fitur"),
-         "github.ref": _NilaiBebas(("refs/heads/main",)),
-         "github.ref_name": _NilaiBebas(("main",)),
-         "github.head_ref": "", "github.base_ref": ""},
-        {**_konteks_skenario("workflow_run", "refs/heads/main"),
-         "github.head_ref": "", "github.base_ref": ""},
-    ],
     # Trigger tetangga PR (issue #2715): berjalan dalam konteks
     # repo dasar (definisi dari branch dasar, secret tersedia) dan
     # dapat dipicu aktivitas pihak luar pada PR/issue/diskusi, jadi
@@ -1184,6 +1165,24 @@ _SKENARIO_PR = {
         "refs/heads/gh-readonly-queue/main/pr-1-abc"),
         "github.head_ref": "", "github.base_ref": ""},
 }
+
+# Reusable workflow mewarisi event/ref pemanggilnya (issue #2786),
+# jadi skenario pemanggilnya adalah SELURUH skenario konteks-dasar
+# di atas — daftar lima pilihan manual dulu melewatkan issues/
+# discussion/fork/watch/review/merge_group yang bisa dipicu pihak
+# luar, sehingga gerbang event_name tetangga di dalam reusable
+# dinilai terbukti mati padahal pemanggil bertrigger itu yang
+# meneruskan secret membuatnya hidup (issue #2848) — ditambah
+# pemanggil push cabang ber-ref bebas bukan main. Pemanggil
+# konteks tepercaya pemelihara (schedule/dispatch/release) tidak
+# dimodelkan, sejajar gerbang push+main yang memang disahkan.
+_SKENARIO_PR["workflow_call"] = [
+    *_SKENARIO_PR.values(),
+    {**_konteks_skenario("push", "refs/heads/cabang-fitur"),
+     "github.ref": _NilaiBebas(("refs/heads/main",)),
+     "github.ref_name": _NilaiBebas(("main",)),
+     "github.head_ref": "", "github.base_ref": ""},
+]
 
 
 def _skenario_pemicu(nama: str) -> list:
@@ -1533,6 +1532,25 @@ def _uji_gerbang_workflow() -> list:
     harap("reusable gerbang komentar", bool(wf("workflow_call", {
         **langkah_secret,
         "if": "github.event_name == 'issue_comment'"})), True)
+    # Pemanggil konteks-dasar tetangga (issue #2848): gerbang
+    # event tetangga + ref main di dalam reusable hidup pada
+    # pemanggil bertrigger itu, jadi wajib tertangkap; kontrol
+    # push+main di atas tetap sah.
+    for ev in ("issues", "discussion", "discussion_comment",
+               "fork", "watch", "pull_request_review",
+               "pull_request_review_comment"):
+        harap(f"reusable gerbang pemanggil {ev}", bool(wf(
+            "workflow_call", {**langkah_secret,
+                              "if": f"github.event_name == '{ev}' && "
+                                    "github.ref == "
+                                    "'refs/heads/main'"})), True)
+    harap("reusable gerbang pemanggil merge_group", bool(wf(
+        "workflow_call", {**langkah_secret,
+                          "if": "github.event_name == "
+                                "'merge_group' && "
+                                "startsWith(github.ref, "
+                                "'refs/heads/gh-readonly-queue/"
+                                "main/')"})), True)
     for pemicu in ("pull_request_review",
                    "pull_request_review_comment", "issue_comment",
                    "issues", "discussion", "discussion_comment",
@@ -1821,6 +1839,16 @@ def _uji_gerbang_workflow() -> list:
                   {"if": "github.event_name == 'push' && "
                          "github.ref == 'refs/heads/main'"},
                   {"push", "pull_request", pemicu})), False)
+    # Publish lewat pemanggil issues (issue #2848): cabang
+    # issues+main hidup pada reusable yang dipanggil workflow
+    # issues, jadi kondisi itu tak sah walau push+main sah.
+    harap("publish reusable pemanggil issues", bool(
+        _masalah_gerbang_publish(
+            {"if": "github.event_name == 'push' && "
+                   "github.ref == 'refs/heads/main' || "
+                   "github.event_name == 'issues' && "
+                   "github.ref == 'refs/heads/main'"},
+            {"push", "pull_request", "workflow_call"})), True)
     # Netralisasi langkah gerbang (issue #2523): matriks dua arah
     # atas _run_nyata/_kondisi_mati dengan perintah gerbang contoh.
     perintah = "python3 scripts/check_repo.py"
