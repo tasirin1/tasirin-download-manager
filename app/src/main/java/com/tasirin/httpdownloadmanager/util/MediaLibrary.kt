@@ -568,10 +568,24 @@ object MediaLibrary {
             Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING
         )
 
-    /** Token query terpanjang yang masih di-decode: token asli (base64
-     *  path/URI) selalu pendek; tanpa batas, token raksasa di query langsung
-     *  menjadi byte[] di RAM sebelum validasi apa pun. */
-    const val MAX_TOKEN_LENGTH = 4096
+    /** Token query terpanjang yang masih di-decode (issue
+     *  #2780): plafon lama 4096 menolak token yang dibuat
+     *  sendiri untuk path/URI sah panjang (path 8192 char
+     *  BMP = 24576 byte UTF-8; segel IV+tag 28 byte; Base64
+     *  tanpa padding + awalan v1. = 32811 char), sehingga
+     *  entri tampil di galeri tetapi tak pernah bisa
+     *  disajikan. Plafon kini di atas turunan terburuk itu;
+     *  token raksasa di luar itu tetap ditolak sebelum
+     *  decode agar tak menjadi byte[] raksasa di RAM. */
+    const val MAX_TOKEN_LENGTH = 36_864
+
+    /** Panjang token tersegel untuk payload mentah sejumlah
+     *  byte (issue #2780, murni): awalan v1. + Base64 tanpa
+     *  padding atas IV 12 + ciphertext + tag GCM 16. */
+    internal fun sealedTokenLength(rawByteCount: Int): Int {
+        val blob = 12 + rawByteCount + 16
+        return 3 + (blob * 8 + 5) / 6
+    }
 
     /** Buka token media (#1645): hanya token tersegel "v1." yang
      *  diterima, dibuka dengan secret sesi SAAT INI — token lama

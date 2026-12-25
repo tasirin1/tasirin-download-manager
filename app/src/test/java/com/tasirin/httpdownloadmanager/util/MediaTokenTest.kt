@@ -1,6 +1,8 @@
 package com.tasirin.httpdownloadmanager.util
 
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MediaTokenTest {
@@ -12,6 +14,14 @@ class MediaTokenTest {
         // Guard panjang wajib bekerja tanpa menyentuh Base64 (tanpa alokasi besar).
         assertNull(MediaLibrary.decodeToken("a".repeat(MediaLibrary.MAX_TOKEN_LENGTH + 1), secret))
         assertNull(MediaLibrary.decodeToken("a".repeat(1_000_000), secret))
+    }
+
+    @Test
+    fun `plafon token menampung path sah terpanjang (issue 2780)`() {
+        // Path 8192 char BMP: payload f: + 24576 byte UTF-8.
+        val worst = MediaLibrary.sealedTokenLength(2 + 8192 * 3)
+        assertEquals(32811, worst)
+        assertTrue(worst <= MediaLibrary.MAX_TOKEN_LENGTH)
     }
 
     @Test
