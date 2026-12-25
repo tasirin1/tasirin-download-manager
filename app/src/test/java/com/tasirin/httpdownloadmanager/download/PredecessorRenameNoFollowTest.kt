@@ -17,9 +17,9 @@ import org.junit.Test
  * dan unduhan monitor berikutnya yang gagal checksum lalu
  * "memulihkan" versi lama justru menghidupkan tautan itu sebagai
  * berkas terbit yang dipercaya. Kelima situs jalur pendahulu di
- * `DownloadEngine` (geser ke `.replaced`/`.stale` di `publishItem`,
+ * `DownloadEngine` (geser ke `.replaced`/`.stale` di `publishItemLocked`,
  * pemulihan cadangan saat publish gagal, pemulihan di
- * `rollbackReplacement`) — ditambah situs keenam sekelas di
+ * `rollbackReplacementLocked`) — ditambah situs keenam sekelas di
  * `reconcileOrphanedReplacements` (pemulihan cadangan sesudah proses
  * mati) — wajib memindah lewat `FileSaver.renameRegularFile`, yang
  * (1) mencegat symlink sumber dengan `lstat` tepat sebelum rename,
@@ -148,25 +148,25 @@ class PredecessorRenameNoFollowTest {
     }
 
     @Test
-    fun `publishItem menggeser pendahulu lewat renameRegularFile bukan renameTo langsung`() {
-        val body = bodyOf(engineStripped(), "fun publishItem(")
+    fun `publishItemLocked menggeser pendahulu lewat renameRegularFile bukan renameTo langsung`() {
+        val body = bodyOf(engineStripped(), "fun publishItemLocked(")
         assertEquals(
-            "publishItem tak boleh lagi renameTo langsung (tautan ikut pindah)",
+            "publishItemLocked tak boleh lagi renameTo langsung (tautan ikut pindah)",
             0, countOccurrences(body, ".renameTo(")
         )
         assertEquals(
-            "publishItem harus menggeser pendahulu ke .stale lewat renameRegularFile (#2111)",
+            "publishItemLocked harus menggeser pendahulu ke .stale lewat renameRegularFile (#2111)",
             1, countOccurrences(body, "saver.renameRegularFile(predFile, staleFile)")
         )
         assertEquals(
-            "publishItem harus menggeser pendahulu ke .replaced lewat renameRegularFile di kedua situs (#2111)",
+            "publishItemLocked harus menggeser pendahulu ke .replaced lewat renameRegularFile di kedua situs (#2111)",
             2, countOccurrences(body, "saver.renameRegularFile(predFile, aside)")
         )
     }
 
     @Test
-    fun `publishItem memulihkan cadangan saat publish gagal lewat renameRegularFile`() {
-        val body = bodyOf(engineStripped(), "fun publishItem(")
+    fun `publishItemLocked memulihkan cadangan saat publish gagal lewat renameRegularFile`() {
+        val body = bodyOf(engineStripped(), "fun publishItemLocked(")
         assertEquals(
             "pemulihan cadangan saat publish gagal harus lewat renameRegularFile (#2111)",
             1, countOccurrences(body, "saver.renameRegularFile(b, target)")
@@ -174,31 +174,31 @@ class PredecessorRenameNoFollowTest {
     }
 
     @Test
-    fun `rollbackReplacement memulihkan cadangan lewat renameRegularFile bukan renameTo langsung`() {
-        val body = bodyOf(engineStripped(), "fun rollbackReplacement(successorId:")
+    fun `rollbackReplacementLocked memulihkan cadangan lewat renameRegularFile bukan renameTo langsung`() {
+        val body = bodyOf(engineStripped(), "fun rollbackReplacementLocked(successorId:")
         assertEquals(
-            "rollbackReplacement tak boleh lagi renameTo langsung (tautan ikut pindah)",
+            "rollbackReplacementLocked tak boleh lagi renameTo langsung (tautan ikut pindah)",
             0, countOccurrences(body, ".renameTo(")
         )
         assertEquals(
-            "rollbackReplacement harus memulihkan cadangan lewat renameRegularFile (#2111)",
+            "rollbackReplacementLocked harus memulihkan cadangan lewat renameRegularFile (#2111)",
             1, countOccurrences(body, "fileSaver.renameRegularFile(backupFile, target)")
         )
     }
 
     @Test
-    fun `rollbackReplacement menjangkarkan hapus target ke shouldRestorePredecessor`() {
-        val body = bodyOf(engineStripped(), "fun rollbackReplacement(successorId:")
+    fun `rollbackReplacementLocked menjangkarkan hapus target ke shouldRestorePredecessor`() {
+        val body = bodyOf(engineStripped(), "fun rollbackReplacementLocked(successorId:")
         assertTrue(
-            "rollbackReplacement harus mencari penerus untuk jangkar ukuran (issue #2250)",
+            "rollbackReplacementLocked harus mencari penerus untuk jangkar ukuran (issue #2250)",
             body.contains("_items.value.find { it.id == successorId }")
         )
         assertTrue(
-            "rollbackReplacement harus memeriksa kepemilikan path oleh item hidup lain (issue #2250)",
+            "rollbackReplacementLocked harus memeriksa kepemilikan path oleh item hidup lain (issue #2250)",
             body.contains("it.id != pending.predecessor.id && it.id != successorId")
         )
         assertEquals(
-            "rollbackReplacement harus memakai shouldRestorePredecessor yang sama dengan rekonsiliasi #1620",
+            "rollbackReplacementLocked harus memakai shouldRestorePredecessor yang sama dengan rekonsiliasi #1620",
             1, countOccurrences(body, "shouldRestorePredecessor(")
         )
         val anchorAt = body.indexOf("shouldRestorePredecessor(")
@@ -208,8 +208,8 @@ class PredecessorRenameNoFollowTest {
             anchorAt >= 0 && deleteAt >= 0 && anchorAt < deleteAt
         )
         assertTrue(
-            "rollbackReplacement harus mencatat hapus yang dilewati karena target tampak berkas baru",
-            bodyOf(engineRaw(), "fun rollbackReplacement(successorId:")
+            "rollbackReplacementLocked harus mencatat hapus yang dilewati karena target tampak berkas baru",
+            bodyOf(engineRaw(), "fun rollbackReplacementLocked(successorId:")
                 .contains("REPLACE ROLLBACK: skip delete")
         )
     }
