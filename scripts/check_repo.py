@@ -309,9 +309,10 @@ def _coe_menetralkan(nilai) -> bool:
     menggagalkan apa pun, jadi ia bukan bukti gerbang hidup."""
     if nilai is None or nilai is False:
         return False
-    if isinstance(nilai, str) and nilai.strip().lower() in (
-            "false", "0", ""):
-        return False
+    # String mentah "false"/"0" bukan boolean false di GitHub
+    # (perlu fromJSON untuk itu) — ia menetralkan (issue #2651).
+    if isinstance(nilai, str) and nilai.strip() == "":
+        return True
     if isinstance(nilai, (int, float)) and nilai == 0:
         return False
     return True
@@ -779,12 +780,9 @@ def _kebenaran(nilai):
     if isinstance(nilai, (int, float)):
         return nilai != 0
     if isinstance(nilai, str):
-        rendah = nilai.strip().lower()
-        if rendah in ("true",):
-            return True
-        if rendah in ("false", ""):
-            return False
-        return True
+        # Falsy GitHub hanya false/0/-0/""/''/null sebagai nilai;
+        # string 'false'/'0' non-kosong adalah truthy (issue #2651).
+        return nilai != ""
     return None
 
 
@@ -818,9 +816,17 @@ def _nilai_kondisi(kondisi, konteks: dict):
         return kondisi != 0
     if not isinstance(kondisi, str):
         return None
+    import re as _re
     teks = kondisi.strip()
     if teks.startswith("${{") and teks.endswith("}}"):
         teks = teks[3:-2].strip()
+    elif teks.lower() in ("false", "true", "null") or _re.fullmatch(
+            r"-?\d+(?:\.\d+)?", teks):
+        # `if: "false"` ter-quote di YAML sampai sebagai string
+        # non-kosong yang truthy, beda dari boolean false tak
+        # ter-quote (sudah ditangani di atas) dan dari ekspresi
+        # ${{ false }} (issue #2651).
+        return True
     token = _token_ekspresi(teks)
     if token is None:
         return None
@@ -1160,7 +1166,8 @@ def _uji_gerbang_workflow() -> list:
             ("always() && github.event_name != 'pull_request'", False),
             ("!contains(github.ref, 'pull')", False),
             ("github['event_name'] != 'pull_request'", False),
-            (None, True), (False, False), ("false", False)):
+            (None, True), (False, False), ("false", True),
+            ("${{ false }}", False), ("'false'", True)):
         harap(f"kondisi {kondisi!r}", _nilai_kondisi(kondisi, pr), mau)
 
     def wf(pemicu, langkah, job_extra=None, wf_extra=None):
@@ -1356,8 +1363,16 @@ def _uji_gerbang_workflow() -> list:
         perintah, job_extra={"continue-on-error": True}), False)
     harap("coe ekspresi", run_nyata(
         perintah, {"continue-on-error": "${{ true }}"}), False)
+    for coe in ("false", "0", ""):
+        harap(f"coe string {coe!r}", run_nyata(
+            perintah, {"continue-on-error": coe}), False)
+    harap("if string false secret", bool(wf(
+        "pull_request", {**langkah_secret, "if": "false"})), True)
+    harap("if boolean false secret", bool(wf(
+        "pull_request", {**langkah_secret, "if": False})), False)
     for kondisi, mati in (
-            ("false", True), ("${{ false || false }}", True),
+            ("false", False), (False, True),
+            ("${{ false || false }}", True),
             ("${{ !true || false }}", True), ("1 == 2", True),
             ("github.event_name == 'never'", True),
             ("success() && false", True),
