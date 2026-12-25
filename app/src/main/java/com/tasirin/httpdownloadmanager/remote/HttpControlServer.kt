@@ -60,6 +60,7 @@ import java.io.BufferedOutputStream
 import java.net.Inet4Address
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -717,7 +718,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // uploadLocks: entry diam > retensi sesi (#252)
         if (uploadLocks.size > 4) {
             uploadLocks.entries.removeIf {
-                now - it.value.lastUse.get() > UPLOAD_IDLE_RETENTION_MS
+                ServerSecurity.isUploadLockPrunable(
+                        it.value.lastUse.get(), it.value.active.get(),
+                        now, UPLOAD_IDLE_RETENTION_MS
+                    )
             }
         }
         // Berkas tmp upload yatim (#218): upload yang ditinggalkan (browser
@@ -745,7 +749,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     val id = f.name.removePrefix("up_").removeSuffix(".tmp")
                     val lock = uploadLocks[id]
                     if ((lock == null ||
-                            now - lock.lastUse.get() > UPLOAD_IDLE_RETENTION_MS) &&
+                            ServerSecurity.isUploadLockPrunable(
+                                lock.lastUse.get(), lock.active.get(),
+                                now, UPLOAD_IDLE_RETENTION_MS
+                            )) &&
                         now - f.lastModified() > UPLOAD_IDLE_RETENTION_MS &&
                         !finalizingUploads.containsKey(id)
                     ) {
@@ -2158,6 +2165,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val resp = jsonResponse(JSONObject().put("ok", false).put("error", "Too many uploads in progress"))
             return if (drained) resp else resp.closeConnection()
         }
+        // Penanda aktif (issue #2744): selama chunk ditulis atau
+        // menunggu lock ini, cleanup tak boleh membuang entrinya
+        // walau lastUse menua melewati retensi.
+        lock.active.incrementAndGet()
+        try {
         synchronized(lock.lock) {
             // Finalisasi ID ini sedang berjalan membaca tmp: chunk baru
             // (termasuk chunk 0 mulai ulang yang memotong tmp) akan merusak
@@ -2214,6 +2226,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 chunkIdx, chunks, length, offset, lock.chunkTracker
             )
         }
+        } finally {
+            lock.active.decrementAndGet()
+            lock.lastUse.set(System.currentTimeMillis())
+        }
     }
 
     private fun uploadLockFor(id: String): UploadLock? {
@@ -2222,13 +2238,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val now = System.currentTimeMillis()
             if (uploadLocks.size > 256) {
                 uploadLocks.entries.removeIf {
-                    now - it.value.lastUse.get() > UPLOAD_IDLE_RETENTION_MS
+                    ServerSecurity.isUploadLockPrunable(
+                        it.value.lastUse.get(), it.value.active.get(),
+                        now, UPLOAD_IDLE_RETENTION_MS
+                    )
                 }
             }
             // Tegakkan batas di lock yang sama dengan pembuatan: cek-terpisah
             // di canAcceptUploadLock bisa lolos ganda untuk dua ID baru paralel.
             if (uploadLocks.size >= MAX_UPLOAD_LOCKS) {
-                uploadLocks.entries.removeIf { now - it.value.lastUse.get() > UPLOAD_IDLE_RETENTION_MS }
+                uploadLocks.entries.removeIf { ServerSecurity.isUploadLockPrunable(
+                        it.value.lastUse.get(), it.value.active.get(),
+                        now, UPLOAD_IDLE_RETENTION_MS
+                    ) }
                 if (uploadLocks.size >= MAX_UPLOAD_LOCKS) return null
             }
             return uploadLocks.getOrPut(id) { UploadLock() }.also { it.lastUse.set(now) }
@@ -2240,7 +2262,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             if (uploadLocks.containsKey(id)) return true
             val now = System.currentTimeMillis()
             if (uploadLocks.size >= MAX_UPLOAD_LOCKS) {
-                uploadLocks.entries.removeIf { now - it.value.lastUse.get() > UPLOAD_IDLE_RETENTION_MS }
+                uploadLocks.entries.removeIf { ServerSecurity.isUploadLockPrunable(
+                        it.value.lastUse.get(), it.value.active.get(),
+                        now, UPLOAD_IDLE_RETENTION_MS
+                    ) }
             }
             return uploadLocks.size < MAX_UPLOAD_LOCKS
         }
@@ -7064,6 +7089,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private class UploadLock {
         val lock = Any()
         val lastUse = AtomicLong(System.currentTimeMillis())
+        /** Chunk yang sedang menulis/menunggu lock ini (issue
+         *  #2744); cleanup hanya membuang lock ber-aktif nol. */
+        val active = AtomicInteger(0)
 
         // Ikatan sesi upload (issue #1575): identitas pengirim pertama
         // ID ini; hanya disentuh di bawah lock di atas.

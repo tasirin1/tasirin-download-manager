@@ -2282,6 +2282,21 @@ object ServerSecurity {
     fun isUploadSessionBindingExpired(lastActivityMs: Long, nowMs: Long, ttlMs: Long): Boolean =
         nowMs - lastActivityMs > ttlMs
 
+    /** Lock upload boleh dibuang cleanup (issue #2744): hanya bila
+     *  diam melewati retensi DAN tak ada chunk yang sedang
+     *  ditulis/ditunggu di lock itu. lastUse hanya disentuh saat
+     *  lock diambil, jadi chunk yang ditulis lebih lama dari
+     *  retensi tampak idle; membuang entrinya membuat chunk
+     *  berikutnya lahir dengan lock + ikatan sesi baru dan menulis
+     *  tmp yang sama paralel. Murni agar bisa diuji. */
+    fun isUploadLockPrunable(
+        lastUseMs: Long,
+        activeChunks: Int,
+        nowMs: Long,
+        retentionMs: Long
+    ): Boolean =
+        activeChunks == 0 && nowMs - lastUseMs > retentionMs
+
     /** Nonce CSRF halaman login (issue #1219): token HMAC tanpa state
      *  berbentuk "expiry.signature" dengan domain "login:". Form HTML
      *  polos tak bisa memasang header X-Requested-With, jadi /api/login

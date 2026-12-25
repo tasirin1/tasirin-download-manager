@@ -3367,6 +3367,17 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isUploadLockPrunable_lockAktifTakDibuang() {
+        // Issue #2744: ekspektasi dibuktikan port Python 1:1.
+        val now = 10_000_000L
+        val retention = 4L * 60 * 60 * 1000
+        assertTrue(ServerSecurity.isUploadLockPrunable(now - retention - 1, 0, now, retention))
+        assertFalse(ServerSecurity.isUploadLockPrunable(now - retention - 1, 1, now, retention))
+        assertFalse(ServerSecurity.isUploadLockPrunable(now - retention, 0, now, retention))
+        assertFalse(ServerSecurity.isUploadLockPrunable(now, 0, now, retention))
+    }
+
+    @Test
     fun pinLockUntilAfter_belumAmbang_0() {
         assertEquals(0L, ServerSecurity.pinLockUntilAfter(4, 5, 30_000, 1234))
     }
