@@ -138,6 +138,38 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `url fetch mempertahankan port dan userinfo (issue 2561)`() {
+        assertEquals(
+            "https://www.facebook.com:8443/watch?v=1",
+            SocialMediaExtractor.socialFetchUrl(
+                "https://www.facebook.com:8443/watch?v=1"
+            )
+        )
+        assertEquals(
+            "https://user:pass@www.facebook.com/watch",
+            SocialMediaExtractor.socialFetchUrl(
+                "https://user:pass@www.facebook.com/watch"
+            )
+        )
+        // Skema tetap dilengkapi untuk tempelan tanpa skema.
+        assertEquals(
+            "https://www.facebook.com:8443/watch",
+            SocialMediaExtractor.socialFetchUrl("www.facebook.com:8443/watch")
+        )
+        assertEquals(
+            "https://www.facebook.com/watch",
+            SocialMediaExtractor.socialFetchUrl("//www.facebook.com/watch")
+        )
+        // Bentuk kanonis untuk deteksi tetap membuang port/userinfo.
+        assertEquals(
+            "https://www.facebook.com/watch?v=1",
+            SocialMediaExtractor.canonicalSocialUrl(
+                "https://user@www.facebook.com:8443/watch?v=1"
+            )
+        )
+    }
+
+    @Test
     fun `isSocialMediaUrl - CDN media bukan URL sosial`() {
         // CDN media sudah di-extract; jangan salah deteksi ulang.
         assertFalse(SocialMediaExtractor.isSocialMediaUrl(

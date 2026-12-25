@@ -1417,7 +1417,12 @@ object SocialMediaExtractor {
      *  adanya. Userinfo dibuang dari authority sungguhan, jadi
      *  "youtube.com@evil.example" tetap host evil (bukan YouTube).
      *  Path/query tak disentuh. Murni. */
-    internal fun canonicalSocialUrl(url: String): String {
+    /** URL yang benar-benar di-fetch ekstraktor (issue #2561):
+     *  hanya skema yang dilengkapi; port non-standar, userinfo, dan
+     *  titik akhir host tempelan pengguna dipertahankan apa adanya.
+     *  Kanonisasi pembuang port/userinfo hanya untuk penilaian
+     *  regex host (canonicalSocialUrl), bukan target fetch. Murni. */
+    internal fun socialFetchUrl(url: String): String {
         var u = url.trim()
         if (u.startsWith("//")) {
             u = "https:$u"
@@ -1425,6 +1430,11 @@ object SocialMediaExtractor {
             val first = u.split('/', '?', '#').firstOrNull().orEmpty()
             if (first.contains('.')) u = "https://$u"
         }
+        return u
+    }
+
+    internal fun canonicalSocialUrl(url: String): String {
+        val u = socialFetchUrl(url)
         val schemeEnd = u.indexOf("://")
         if (schemeEnd < 0) return u
         val authStart = schemeEnd + 3
@@ -1506,20 +1516,22 @@ object SocialMediaExtractor {
             // memakai API pihak ketiga sehingga tak menerima header user
             // (cookie tak boleh bocor ke host lain).
             val user = parseUserHeaders(headers)
-            val canonicalUrl = canonicalSocialUrl(url)
-            val lower = canonicalUrl.lowercase(Locale.ROOT)
+            // Dispatch dinilai dari bentuk kanonis, fetch memakai
+            // URL tempelan apa adanya (issue #2561).
+            val lower = canonicalSocialUrl(url).lowercase(Locale.ROOT)
+            val fetchUrl = socialFetchUrl(url)
             when {
-                TT_HOST_RE.containsMatchIn(lower) -> extractTikTok(canonicalUrl)
-                IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractInstagram(canonicalUrl, user)
+                TT_HOST_RE.containsMatchIn(lower) -> extractTikTok(fetchUrl)
+                IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractInstagram(fetchUrl, user)
                 TW_HOST_RE.containsMatchIn(lower) || X_URL_RE.containsMatchIn(lower) ->
-                    extractTwitter(canonicalUrl)
-                YT_HOST_RE.containsMatchIn(lower) -> extractYouTube(canonicalUrl, user)
-                XV_HOST_RE.containsMatchIn(lower) -> extractXVideos(canonicalUrl, user)
-                XN_HOST_RE.containsMatchIn(lower) -> extractXnxx(canonicalUrl, user)
-                PH_HOST_RE.containsMatchIn(lower) -> extractPornhub(canonicalUrl, user)
-                HH_HOST_RE.containsMatchIn(lower) -> extractHentaiHaven(canonicalUrl, user)
-                GD_HOST_RE.containsMatchIn(lower) -> extractGoogleDrive(canonicalUrl, user)
-                FB_HOST_RE.containsMatchIn(lower) -> extractFacebook(canonicalUrl, user)
+                    extractTwitter(fetchUrl)
+                YT_HOST_RE.containsMatchIn(lower) -> extractYouTube(fetchUrl, user)
+                XV_HOST_RE.containsMatchIn(lower) -> extractXVideos(fetchUrl, user)
+                XN_HOST_RE.containsMatchIn(lower) -> extractXnxx(fetchUrl, user)
+                PH_HOST_RE.containsMatchIn(lower) -> extractPornhub(fetchUrl, user)
+                HH_HOST_RE.containsMatchIn(lower) -> extractHentaiHaven(fetchUrl, user)
+                GD_HOST_RE.containsMatchIn(lower) -> extractGoogleDrive(fetchUrl, user)
+                FB_HOST_RE.containsMatchIn(lower) -> extractFacebook(fetchUrl, user)
                 else -> null
             }
         } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; null }
@@ -1535,23 +1547,24 @@ object SocialMediaExtractor {
         withTimeoutOrNull(EXTRACT_TOTAL_TIMEOUT_MS) {
             try {
                 val user = parseUserHeaders(headers)
-                val canonicalUrl = canonicalSocialUrl(url)
-                val lower = canonicalUrl.lowercase(Locale.ROOT)
+                // Dispatch kanonis, fetch apa adanya (issue #2561).
+                val lower = canonicalSocialUrl(url).lowercase(Locale.ROOT)
+                val fetchUrl = socialFetchUrl(url)
                 // Cap bersama di pintu keluar (issue #2470): semua
                 // situs terplafon sekaligus, termasuk jalur yang
                 // parsernya belum bercap sendiri.
                 capExtractResults(when {
-                    TT_HOST_RE.containsMatchIn(lower) -> extractAllTikTok(canonicalUrl)
-                    IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractAllInstagram(canonicalUrl, user)
+                    TT_HOST_RE.containsMatchIn(lower) -> extractAllTikTok(fetchUrl)
+                    IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractAllInstagram(fetchUrl, user)
                     TW_HOST_RE.containsMatchIn(lower) || X_URL_RE.containsMatchIn(lower) ->
-                        extractAllTwitter(canonicalUrl)
-                    YT_HOST_RE.containsMatchIn(lower) -> extractAllYouTube(canonicalUrl, user)
-                    XV_HOST_RE.containsMatchIn(lower) -> extractAllXVideos(canonicalUrl, user)
-                    XN_HOST_RE.containsMatchIn(lower) -> extractAllXnxx(canonicalUrl, user)
-                    PH_HOST_RE.containsMatchIn(lower) -> extractAllPornhub(canonicalUrl, user)
-                    HH_HOST_RE.containsMatchIn(lower) -> extractAllHentaiHaven(canonicalUrl, user)
-                    GD_HOST_RE.containsMatchIn(lower) -> extractAllGoogleDrive(canonicalUrl, user)
-                    FB_HOST_RE.containsMatchIn(lower) -> extractAllFacebook(canonicalUrl, user)
+                        extractAllTwitter(fetchUrl)
+                    YT_HOST_RE.containsMatchIn(lower) -> extractAllYouTube(fetchUrl, user)
+                    XV_HOST_RE.containsMatchIn(lower) -> extractAllXVideos(fetchUrl, user)
+                    XN_HOST_RE.containsMatchIn(lower) -> extractAllXnxx(fetchUrl, user)
+                    PH_HOST_RE.containsMatchIn(lower) -> extractAllPornhub(fetchUrl, user)
+                    HH_HOST_RE.containsMatchIn(lower) -> extractAllHentaiHaven(fetchUrl, user)
+                    GD_HOST_RE.containsMatchIn(lower) -> extractAllGoogleDrive(fetchUrl, user)
+                    FB_HOST_RE.containsMatchIn(lower) -> extractAllFacebook(fetchUrl, user)
                     else -> emptyList()
                 })
             } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; emptyList() }
