@@ -2107,8 +2107,17 @@ def admin_consistency() -> Result:
         audit_run = "\n".join(
             _shell_hidup(str(s.get("run", "")))
             for s in _langkah_hidup(audit_data))
-        if 'startswith("[audit] ")' not in audit_run or 'startswith("Audit Putaran ")' not in audit_run:
+        if 'startswith("[audit] ")' not in audit_run or 'startswith("audit putaran ")' not in audit_run:
             problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit] ' atau isi 'Audit Putaran ' wajib dikenali (issue #1989)")
+        # Sidik teks bisa dipalsukan akun luar demi label
+        # pengecualian stale (issue #2927): pelabelan wajib
+        # penulis tepercaya, di kedua jalur pemicu.
+        if "{number, title, body, labels, author_association}" \
+                not in audit_run or \
+                '.author_association == "OWNER"' not in audit_run or \
+                '.author_association == "COLLABORATOR"' \
+                not in audit_run:
+            problems.append("audit-label.yml: gerbang penulis tepercaya hilang — sidik audit bisa dipalsukan akun luar demi kebal stale (issue #2927)")
         if '--add-label "audit,security"' not in audit_run:
             problems.append("audit-label.yml: penambah label 'audit,security' hilang — issue audit tak terlindung dari stale (issue #1989)")
     except Exception as exc:  # bernama, bukan traceback (#2495)
