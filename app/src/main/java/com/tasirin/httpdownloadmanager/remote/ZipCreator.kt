@@ -609,7 +609,10 @@ object ZipCreator {
                 truncated = true
                 continue
             }
-            total += size
+            // Penjumlahan jenuh (issue #2806): ukuran sparse
+            // Long.MAX_VALUE sesudah entri kecil tak boleh meluap
+            // negatif dan meloloskan pra-cek ambang.
+            total = ServerSecurity.saturatingAddSizes(total, size)
             if (total > maxBytes) break
         }
         return total to truncated

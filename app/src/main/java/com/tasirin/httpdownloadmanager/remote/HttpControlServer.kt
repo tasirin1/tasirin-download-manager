@@ -3023,10 +3023,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 raw.startsWith(FS_PREFIX) -> {
                     val f = File(raw.removePrefix(FS_PREFIX))
                     if (f.isFile) {
-                        total += f.length()
+                        // Penjumlahan jenuh (issue #2806): total
+                        // folder fsStats bisa Long.MAX_VALUE, dan
+                        // penjumlahan biasa sesudah token kecil
+                        // meluap negatif sehingga pra-cek lolos.
+                        total = ServerSecurity.saturatingAddSizes(total, f.length())
                     } else if (f.isDirectory) {
                         val (_, folderTotal, folderTruncated) = fsStats(f.absolutePath)
-                        total += folderTotal
+                        total = ServerSecurity.saturatingAddSizes(total, folderTotal)
                         if (folderTruncated) truncated = true
                     }
                     // Path hilang di antara validasi dan pra-cek: zipTokens
@@ -3035,7 +3039,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 }
                 raw.startsWith("u:") -> {
                     val size = ZipCreator.mediaUriSize(context, raw.removePrefix("u:").toUri())
-                    if (size < 0) truncated = true else total += size
+                    if (size < 0) {
+                        truncated = true
+                    } else {
+                        total = ServerSecurity.saturatingAddSizes(total, size)
+                    }
                 }
             }
             if (total > ZIP_SOURCE_MAX_BYTES) break
