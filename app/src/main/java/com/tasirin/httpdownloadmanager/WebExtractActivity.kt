@@ -453,7 +453,7 @@ class WebExtractActivity : AppCompatActivity() {
             Intent()
                 .putExtra(EXTRA_VIDEO_URL, videoUrl)
                 .putExtra(EXTRA_COOKIES, extractCookies())
-                .putExtra(EXTRA_TITLE, title)
+                .putExtra(EXTRA_TITLE, capGrabTitle(title))
                 .putExtra(EXTRA_WATCH_URL, watchUrl)
                 .putExtra(EXTRA_EPISODES_JSON, episodesJson)
         )
@@ -461,7 +461,10 @@ class WebExtractActivity : AppCompatActivity() {
     }
 
     /** Halaman tanpa video tapi berisi daftar episode (mis. halaman seri):
-     *  kembalikan daftarnya agar pemanggil bisa menawarkan unduh batch. */
+     *  kembalikan daftarnya agar pemanggil bisa menawarkan unduh batch.
+     *  Judul dipangkas di titik putExtra kedua fungsi hasil (issue
+     *  #2759): jalur kehabisan rantai meneruskan webView.title mentah,
+     *  dan judul raksasa membuat parcel hasil meledak di binder. */
     private fun onEpisodesOnly(episodesJson: String, title: String) {
         finished = true
         handler.removeCallbacks(grabLoop)
@@ -471,7 +474,7 @@ class WebExtractActivity : AppCompatActivity() {
             Intent()
                 .putExtra(EXTRA_VIDEO_URL, "")
                 .putExtra(EXTRA_COOKIES, extractCookies())
-                .putExtra(EXTRA_TITLE, title)
+                .putExtra(EXTRA_TITLE, capGrabTitle(title))
                 .putExtra(EXTRA_WATCH_URL, watchUrl)
                 .putExtra(EXTRA_EPISODES_JSON, episodesJson)
         )
