@@ -488,11 +488,29 @@ class DownloadRepository(context: Context) {
         // #2301): ciphertext lama tak akan pernah bisa didekripsi
         // lagi — buang seluruh cache sebelum menilai, bukan
         // menyajikannya selamanya untuk kredensial yang sama.
-        if (shouldClearCredCache(credCacheKeyGeneration, Crypto.keyGeneration)) {
+        // Generasi dinilai ULANG sesudah lookup (issue #2595):
+        // invalidasi dari thread lain (jalur encrypt cookie di
+        // engine berjalan di luar monitor repository) yang
+        // mendarat di antara cek dan return membuat cache-hit
+        // kunci lama yatim tetap dikembalikan dan tersimpan
+        // permanen, padahal plaintext-nya masih di memori untuk
+        // dienkripsi ulang. Berplafon seperti loop enkripsi di
+        // bawah; tak stabil di plafon = jatuh ke enkripsi ulang.
+        var lookupAttempt = 0
+        while (lookupAttempt < 4) {
+            lookupAttempt++
+            val generationAtLookup = Crypto.keyGeneration
+            if (shouldClearCredCache(credCacheKeyGeneration, generationAtLookup)) {
+                synchronized(credCache) { credCache.clear() }
+                credCacheKeyGeneration = generationAtLookup
+            }
+            val cached = credCache[cacheKey] ?: break
+            if (shouldReturnCachedCreds(generationAtLookup, Crypto.keyGeneration)) {
+                return cached
+            }
             synchronized(credCache) { credCache.clear() }
             credCacheKeyGeneration = Crypto.keyGeneration
         }
-        credCache[cacheKey]?.let { return it }
         // Invalidasi di tengah Quad: field awal bisa terenkripsi
         // kunci lama — enkripsi ulang utuh sampai generasi stabil
         // selama percobaan (issue #2545; dulu hanya sekali, jadi
@@ -691,3 +709,13 @@ internal fun readPrefsString(read: () -> String?): Pair<String?, Boolean> =
  *  ekspektasi dibuktikan port Python 1:1. */
 internal fun progressClearSucceeded(newOk: Boolean, legacyOk: Boolean): Boolean =
     newOk && legacyOk
+
+/** Cache-hit kredensial hanya boleh dikembalikan bila generasi
+ *  kunci tak berubah selama lookup (issue #2595); berubah =
+ *  ciphertext kunci lama yatim, wajib buang cache dan enkripsi
+ *  ulang dari plaintext yang masih di memori. Murni;
+ *  ekspektasi dibuktikan port Python 1:1. */
+internal fun shouldReturnCachedCreds(
+    generationAtLookup: Long,
+    currentGeneration: Long
+): Boolean = generationAtLookup == currentGeneration
