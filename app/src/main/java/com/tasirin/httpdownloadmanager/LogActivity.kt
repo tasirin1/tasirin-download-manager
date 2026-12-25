@@ -22,6 +22,7 @@ import androidx.lifecycle.lifecycleScope
 import com.tasirin.httpdownloadmanager.databinding.ActivityLogBinding
 import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
+import com.tasirin.httpdownloadmanager.util.openNewNoFollowOutput
 import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.versionCodeCompat
 import com.tasirin.httpdownloadmanager.util.packageInfoCompat
@@ -284,24 +285,44 @@ class LogActivity : AppCompatActivity() {
                             Environment.DIRECTORY_DOWNLOADS
                         )
                         if (!dir.isDirectory && !dir.mkdirs()) return@runCatching false
-                        // Nama unik (issue #2388): ekspor senama di
-                        // Download publik tak menimpa berkas lama.
-                        var target = File(dir, "httpdm-serverlog-$stamp.txt")
-                        var suffix = 1
-                        while (target.exists()) {
-                            target = File(
-                                dir, "httpdm-serverlog-$stamp ($suffix).txt"
+                        // Nama unik diklaim atomik tanpa mengikuti
+                        // symlink (issue #2388 + #2760): exists()
+                        // buta terhadap symlink putus yang ditanam
+                        // aplikasi lain di Download publik, dan
+                        // writeText mengikuti tautan itu menimpa
+                        // berkas tujuannya. openNewNoFollowOutput
+                        // (O_CREAT|O_EXCL|O_NOFOLLOW) gagal
+                        // FileAlreadyExists untuk nama terpakai
+                        // apa pun — termasuk symlink putus — lalu
+                        // sufiks berikutnya dicoba.
+                        var suffix = 0
+                        var exportedLegacy = false
+                        while (suffix <= 1000) {
+                            val target = File(
+                                dir, logExportFileName(stamp, suffix)
                             )
-                            suffix++
+                            val stream = try {
+                                openNewNoFollowOutput(target)
+                            } catch (e: kotlin.io.FileAlreadyExistsException) {
+                                suffix++
+                                continue
+                            } catch (e: Exception) {
+                                break
+                            }
+                            exportedLegacy = runCatching {
+                                stream.use {
+                                    it.write(exportText.toByteArray())
+                                }
+                                true
+                            }.getOrElse {
+                                // Tulis gagal di tengah: buang
+                                // berkas setengah jadi milik sendiri.
+                                runCatching { target.delete() }
+                                false
+                            }
+                            break
                         }
-                        runCatching {
-                            target.writeText(exportText)
-                            true
-                        }.getOrElse {
-                            // Tulis gagal di tengah: buang file setengah jadi.
-                            runCatching { target.delete() }
-                            false
-                        }
+                        exportedLegacy
                     }
                 }
                     // CancellationException tak boleh tertelan runCatching
@@ -469,6 +490,16 @@ class LogActivity : AppCompatActivity() {
         return true
     }
 }
+
+/** Nama berkas ekspor log pra-API 29 (issue #2760): sufiks
+ *  nol/negatif = nama polos, positif = penanda unik dalam
+ *  kurung. Murni agar bisa di-unit-test. */
+internal fun logExportFileName(stamp: String, suffix: Int): String =
+    if (suffix <= 0) {
+        "httpdm-serverlog-$stamp.txt"
+    } else {
+        "httpdm-serverlog-$stamp ($suffix).txt"
+    }
 
 /** Posisi sorotan pencarian log berplafon (issue #2694):
  *  paling banyak [cap] kecocokan pertama yang disorot agar
