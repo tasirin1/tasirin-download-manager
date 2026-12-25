@@ -2475,7 +2475,20 @@ class SettingsActivity : AppCompatActivity() {
                 // tersimpan; bendera itu hanya untuk kolom port.
                 if (value == "CUSTOM") {
                     customUAInput.visibility = View.VISIBLE
-                    if (!isInitial) customUAInput.requestFocus()
+                    if (!isInitial) {
+                        // Memilih Custom lagi sesudah preset wajib
+                        // menerapkan teks yang tampil (issue
+                        // #2634): tanpa bendera kotor, gerbang
+                        // flush #2583 membuat UI menunjukkan
+                        // Custom + teks lama sedangkan UA aktif
+                        // tetap preset. Flush sinkron sejajar
+                        // preset yang langsung tersimpan; penjaga
+                        // nilai-sama di runnable menahan tulis
+                        // bila teks memang sudah aktif.
+                        customUaEdited = true
+                        flushCustomUa?.invoke()
+                        customUAInput.requestFocus()
+                    }
                 } else {
                     customUAInput.visibility = View.GONE
                     // #2242: preset dipilih — ketikan kustom lama

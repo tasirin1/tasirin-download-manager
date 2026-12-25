@@ -163,6 +163,24 @@ class DirtyFormRestoreTest {
     }
 
     @Test
+    fun `memilih ulang Custom UA menerapkan teks yang tampil (issue #2634)`() {
+        val wire = functionBody(settingsSource(), "private fun wireDownloadSettings()")
+        val customBranch = wire.indexOf("if (value == \"CUSTOM\")")
+        assertTrue(customBranch >= 0)
+        val branch = wire.substring(customBranch)
+        // Bukan callback awal: bendera kotor dipasang lalu flush
+        // sinkron menerapkan teks kolom, sebelum fokus diminta.
+        val guard = branch.indexOf("if (!isInitial)")
+        val edited = branch.indexOf("customUaEdited = true", guard)
+        val flush = branch.indexOf("flushCustomUa?.invoke()", edited)
+        val focus = branch.indexOf("customUAInput.requestFocus()", flush)
+        assertTrue(guard >= 0)
+        assertTrue(edited > guard)
+        assertTrue(flush > edited)
+        assertTrue(focus > flush)
+    }
+
+    @Test
     fun `debounce UA kustom di-flush saat Simpan dan onPause`() {
         // Issue #2484: ketikan UA <450 ms sebelum Simpan/Back dulu
         // hilang diam-diam karena runnable debounce menempel pada
