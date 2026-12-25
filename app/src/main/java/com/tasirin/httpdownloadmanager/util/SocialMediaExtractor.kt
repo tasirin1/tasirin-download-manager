@@ -4196,7 +4196,12 @@ object SocialMediaExtractor {
         repeat(6) {
             val remainingMs = deadline - android.os.SystemClock.elapsedRealtime()
             if (remainingMs <= 0L) return null
-            val conn = openTlsConn(current)
+            // Vonis DNS/loopback openTlsConn = hop ini gagal,
+            // bukan membatalkan fallback pemanggil (issue #2798):
+            // kontrak helper null = coba host/strategi berikutnya.
+            val conn = try {
+                openTlsConn(current)
+            } catch (_: Exception) { return null }
             try {
                 val hopTimeout = remainingMs.coerceIn(1_000L, PAGE_TIMEOUT_MS.toLong()).toInt()
                 conn.connectTimeout = hopTimeout
@@ -5336,7 +5341,12 @@ object SocialMediaExtractor {
             val remainingMs = chainDeadline -
                 android.os.SystemClock.elapsedRealtime()
             if (remainingMs <= 0L) return null
-            val conn = openTlsConn(current)
+            // Vonis DNS/loopback openTlsConn = hop ini gagal,
+            // bukan membatalkan fallback pemanggil (issue #2798):
+            // kontrak helper null = coba host/strategi berikutnya.
+            val conn = try {
+                openTlsConn(current)
+            } catch (_: Exception) { return null }
             race?.register(conn)
             try {
                 val hopTimeout = remainingMs
@@ -5568,7 +5578,12 @@ object SocialMediaExtractor {
             val remainingMs = chainDeadline -
                 android.os.SystemClock.elapsedRealtime()
             if (remainingMs <= 0L) return null
-            val conn = openTlsConn(current)
+            // Vonis DNS/loopback openTlsConn = hop ini gagal,
+            // bukan membatalkan fallback pemanggil (issue #2798):
+            // kontrak helper null = coba host/strategi berikutnya.
+            val conn = try {
+                openTlsConn(current)
+            } catch (_: Exception) { return null }
             race?.register(conn)
             try {
                 conn.requestMethod = method

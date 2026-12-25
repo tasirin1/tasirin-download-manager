@@ -2626,6 +2626,23 @@ class SocialMediaExtractorTest {
         assertTrue(src.contains("isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme)"))
     }
 
+    @Test
+    fun `openTlsConn helper dibungkus try agar fallback hidup (issue 2798)`() {
+        // Pengunci struktural: fetchDrive/httpGetWithCookies/
+        // httpPostJson membuka koneksi di luar try badan hop,
+        // sehingga lemparan vonis DNS openTlsConn lolos keluar
+        // helper dan membatalkan fallback host/strategi pemanggil
+        // (mis. host cadangan TikTok tak pernah dicoba). Ketiganya
+        // wajib menangkapnya menjadi null.
+        val src = source(
+            "src/main/java/com/tasirin/httpdownloadmanager/util/SocialMediaExtractor.kt"
+        )
+        val wrapped = "val conn = try {\n                openTlsConn(current)"
+        assertEquals(3, src.split(wrapped).size - 1)
+        // Tak ada lagi pembukaan telanjang selevel helper.
+        assertTrue(!src.contains("\n            val conn = openTlsConn(current)"))
+    }
+
     private fun source(rel: String): String {
         val found = SourceLocator.findSource(rel)
         assertTrue(
