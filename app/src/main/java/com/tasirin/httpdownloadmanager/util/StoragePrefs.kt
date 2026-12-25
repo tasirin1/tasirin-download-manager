@@ -268,7 +268,7 @@ object StoragePrefs {
         prefs(context)
             .safeString(KEY_EXTRA_FOLDERS, null)
             ?.split("\n")
-            ?.let { cleanFolderList(it) }
+            ?.let { cleanFolderList(it, capRows = false) }
             .orEmpty()
 
     /** Pola ID volume FAT/exFAT (issue #2016): segmen volume sekunder
@@ -308,7 +308,14 @@ object StoragePrefs {
      *  pertahanan terakhir — Simpan menolak entri itu lebih dulu di
      *  validasi (normalizeFolderPaths) supaya barisnya ditandai,
      *  bukan hilang diam-diam. */
-    internal fun cleanFolderList(folders: List<String>): List<String> =
+    // Plafon baris hanya saat MENYIMPAN (issue #2874): getter
+    // membaca tanpa plafon supaya daftar warisan >64 tetap utuh
+    // bagi inventaris hibah SAF -- plafon saat baca membuat hibah
+    // folder ke-65+ dinilai yatim lalu dilepas sapuan permanen.
+    internal fun cleanFolderList(
+        folders: List<String>,
+        capRows: Boolean = true
+    ): List<String> =
         folders.map { it.trim() }
             .filter { it.isNotEmpty() }
             .filter { it.length <= MAX_FOLDER_PATH_CHARS }
@@ -335,7 +342,7 @@ object StoragePrefs {
                 }
             }
             .distinctBy { if (isFatVolumePath(it)) it.lowercase(Locale.ROOT) else it }
-            .take(MAX_FOLDER_ROWS)
+            .let { if (capRows) it.take(MAX_FOLDER_ROWS) else it }
 
     fun setExtraFolders(context: Context, folders: List<String>) {
         prefs(context).edit {
@@ -1095,7 +1102,7 @@ object StoragePrefs {
     fun getGalleryFolders(context: Context): List<String> =
         prefs(context).safeString(KEY_GALLERY_FOLDERS, null)
             ?.split("\n")
-            ?.let { cleanFolderList(it) }
+            ?.let { cleanFolderList(it, capRows = false) }
             ?: emptyList()
 
     fun setGalleryFolders(context: Context, folders: List<String>) {
