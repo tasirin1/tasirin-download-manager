@@ -492,8 +492,11 @@ class SocialMediaExtractorTest {
             probed.clear()
             return SocialMediaExtractor.filterForbiddenProbe(
                 options, budgetMs, { now }
-            ) { url, _ ->
+            ) { url, _, remainingMs ->
                 probed.add(url)
+                // Sisa anggaran diteruskan (issue #2774): tak
+                // pernah melebihi anggaran dan selalu positif.
+                assertTrue(remainingMs in 1..budgetMs)
                 now += probeCostNs
                 url in forbidden
             }
@@ -522,6 +525,10 @@ class SocialMediaExtractorTest {
             runFilter(listOf(deadAudio), setOf("Q.a"), budgetMs = 1L, probeCostNs = 2_000_000L)
         )
         assertEquals(listOf("Q.v"), probed)
+        // Timeout probe dari sisa anggaran (issue #2774).
+        assertEquals(1000 to 1000, SocialMediaExtractor.probeTimeoutsMs(2000L))
+        assertEquals(6000 to 6000, SocialMediaExtractor.probeTimeoutsMs(15_000L))
+        assertEquals(1 to 1, SocialMediaExtractor.probeTimeoutsMs(1L))
     }
 
     @Test

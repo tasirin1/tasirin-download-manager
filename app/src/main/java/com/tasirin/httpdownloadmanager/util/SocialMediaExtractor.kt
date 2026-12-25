@@ -2857,8 +2857,8 @@ object SocialMediaExtractor {
      *  sendiri bisa memakan belasan detik; anggaran habis di tengah
      *  probe = sisa kandidat dipertahankan apa adanya. */
     private fun filterForbidden(options: List<Result>, budgetMs: Long): List<Result> =
-        filterForbiddenProbe(options, budgetMs, { System.nanoTime() }) { url, cookies ->
-            isUrlForbidden(url, cookies)
+        filterForbiddenProbe(options, budgetMs, { System.nanoTime() }) { url, cookies, remainingMs ->
+            isUrlForbidden(url, cookies, remainingMs)
         }
 
     /** Inti [filterForbidden] dengan probe + jam yang disuntik agar
@@ -2874,7 +2874,7 @@ object SocialMediaExtractor {
         options: List<Result>,
         budgetMs: Long,
         nanoTime: () -> Long,
-        isForbidden: (String, String) -> Boolean
+        isForbidden: (String, String, Long) -> Boolean
     ): List<Result> {
         if (options.isEmpty()) return options
         val deadline = nanoTime() + budgetMs * 1_000_000L
@@ -2889,12 +2889,21 @@ object SocialMediaExtractor {
                 kept.add(opt)
                 continue
             }
-            if (isForbidden(opt.directUrl, opt.cookies)) {
+            // Sisa anggaran diteruskan ke probe (issue #2774):
+            // satu HEAD tak boleh berjalan 12 dtk melewati sisa
+            // 2 dtk lalu membuat seluruh tahap dibuang cap.
+            val remainingMs = (deadline - nanoTime()) / 1_000_000L
+            if (remainingMs <= 0L) {
+                kept.add(opt)
+                continue
+            }
+            if (isForbidden(opt.directUrl, opt.cookies, remainingMs)) {
                 // Terbukti 403: buang, lanjut probe kandidat berikutnya.
                 continue
             }
-            if (opt.audioUrl.isNotBlank() && nanoTime() < deadline &&
-                isForbidden(opt.audioUrl, opt.cookies)
+            val audioRemainingMs = (deadline - nanoTime()) / 1_000_000L
+            if (opt.audioUrl.isNotBlank() && audioRemainingMs > 0L &&
+                isForbidden(opt.audioUrl, opt.cookies, audioRemainingMs)
             ) {
                 // Audio pasangan terbukti 403: buang pasangan, lanjut
                 // probe kandidat berikutnya (issue #1467).
@@ -2913,13 +2922,30 @@ object SocialMediaExtractor {
         // Port non-standar juga ditolak (issue #2636).
         if (isStandardHttpsUrl(url)) cookies else ""
 
-    private fun isUrlForbidden(url: String, cookies: String): Boolean {
+    /** Timeout connect/read satu probe dari sisa anggaran
+     *  (issue #2774, murni): masing-masing separuh sisa,
+     *  diplafon 6 dtk seperti sebelumnya, sehingga jumlahnya
+     *  tak melewati sisa. Ekspektasi dibuktikan port Python
+     *  1:1 (audit-dm-20261225-5/port-2774.py). */
+    internal fun probeTimeoutsMs(remainingMs: Long): Pair<Int, Int> {
+        val each = (remainingMs / 2).coerceIn(1L, 6000L).toInt()
+        return each to each
+    }
+
+    private fun isUrlForbidden(url: String, cookies: String, remainingMs: Long): Boolean {
         return runCatching {
+            val startNanos = System.nanoTime()
             val conn = openTlsConn(url)
             try {
+                // Resolve DNS di openTlsConn ikut menagih sisa
+                // anggaran (issue #2774).
+                val leftMs = remainingMs -
+                    (System.nanoTime() - startNanos) / 1_000_000L
+                if (leftMs <= 0L) return@runCatching false
+                val (connectMs, readMs) = probeTimeoutsMs(leftMs)
                 conn.requestMethod = "HEAD"
-                conn.connectTimeout = 6000
-                conn.readTimeout = 6000
+                conn.connectTimeout = connectMs
+                conn.readTimeout = readMs
                 // Jangan ikuti redirect otomatis: Cookie hanya untuk host asal,
                 // redirect manual di sini tidak diteruskan agar tak bocor lintas origin.
                 conn.instanceFollowRedirects = false
