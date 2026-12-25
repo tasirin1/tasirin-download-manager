@@ -45,6 +45,34 @@ class StorageGuardTest {
     }
 
     @Test
+    fun `anggaran adaptif bersama menolak jumlah kedua sisi (issue 2667)`() {
+        // 600+600 pada ruang 1000: sisi kedua ditolak klaim temp
+        // maupun tujuan, walau masing-masing lolos sendirian.
+        val temp = AdaptiveSharedBudget(1000L, 1000L, 2L)
+        assertTrue(temp.claimNewBytes(600L))
+        assertFalse(temp.claimNewBytes(600L))
+        val dest = AdaptiveSharedBudget(1000L, 1000L, 2L)
+        assertTrue(dest.claimTotal(600L))
+        assertFalse(dest.claimTotal(600L))
+        // Pas muat sesudah cadangan: kedua sisi lolos.
+        val pas = AdaptiveSharedBudget(1002L, 1002L, 2L)
+        assertTrue(pas.claimNewBytes(500L) && pas.claimNewBytes(500L))
+        assertTrue(pas.claimTotal(500L) && pas.claimTotal(500L))
+        // Klaim tak dikenal tak menolak.
+        val nol = AdaptiveSharedBudget(0L, 0L, 2L)
+        assertTrue(nol.claimNewBytes(0L) && nol.claimTotal(-1L))
+    }
+
+    @Test
+    fun `tulis adaptif gabungan dibatasi plafon bersama (issue 2667)`() {
+        val budget = AdaptiveSharedBudget(1000L, 1000L, 2L)
+        assertTrue(budget.tryWrite(600L))
+        assertFalse(budget.tryWrite(600L))
+        assertTrue(budget.tryWrite(398L))
+        assertFalse(budget.tryWrite(1L))
+    }
+
+    @Test
     fun `baca ruang gagal - lewati cek, jangan vonis palsu`() {
         // Kegagalan StatFs sesaat tak boleh terbaca ruang 0 (issue #810).
         assertFalse(isStorageAlmostFull(null, minFree))

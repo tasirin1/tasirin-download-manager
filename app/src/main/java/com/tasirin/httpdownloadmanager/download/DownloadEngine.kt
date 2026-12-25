@@ -4104,6 +4104,11 @@ class DownloadEngine(appContext: Context) {
         // 4x StatFs + baca prefs per evaluasi) mubazir. Null = nilai
         // belum disediakan pemanggil, evaluasi segar di tempat.
         destFreeBytes: Long? = null,
+        // Anggaran ruang BERSAMA kedua sisi paralel (issue #2667):
+        // snapshot ruang yang sama tak boleh dipakai penuh oleh
+        // video DAN audio masing-masing. Null = pemanggil tanpa
+        // pasangan, cek per-sisi lama yang menilai.
+        sharedBudget: AdaptiveSharedBudget? = null,
         // Jangkar auth kaki ini (issue #1954): bawaan URL item, tetapi
         // downloadAdaptiveMuxed meneruskan URL kaki sendiri agar header
         // item (termasuk Cookie) sampai ke kedua shard.
@@ -4142,6 +4147,17 @@ class DownloadEngine(appContext: Context) {
                 AdaptiveResumeAction.COMPLETE -> {
                     // 416 + total server == ukuran temp: berkas sudah
                     // utuh dari attempt sebelumnya, tak ada yang diunduh.
+                    // Totalnya tetap mengklaim anggaran tujuan bersama
+                    // (issue #2667): hasil mux sebesar jumlah kedua
+                    // sisi harus muat, bukan sisi ini saja.
+                    if (sharedBudget != null && !sharedBudget.claimTotal(existing)) {
+                        runCatching { conn.disconnect() }
+                        throw IOException(
+                            "Not enough storage at destination for adaptive files: " +
+                                "combined ${Formats.bytes(sharedBudget.claimedTotalBytes())}, " +
+                                "available ${Formats.bytes(sharedBudget.destFreeBytes)}"
+                        )
+                    }
                     runCatching { conn.disconnect() }
                     totalSink?.set(existing)
                     bytesSink?.set(existing)
@@ -4164,6 +4180,7 @@ class DownloadEngine(appContext: Context) {
                         mayResume = false, totalSink = totalSink,
                         bytesSink = bytesSink,
                         destFreeBytes = destFreeBytes,
+                        sharedBudget = sharedBudget,
                         authAnchorUrl = authAnchorUrl
                     )
                 }
@@ -4216,7 +4233,17 @@ class DownloadEngine(appContext: Context) {
             // Volume temp hanya menanggung byte BARU attempt ini: pada
             // resume 206 itu sisanya saja (pola needBytes runSingle) —
             // total penuh akan menolak resume besar yang sebenarnya muat.
-            if (respLen > 0 && respLen > freeAtStart - MIN_FREE_BYTES) {
+            // Dengan pasangan paralel klaim dinilai GABUNGAN (issue
+            // #2667): snapshot yang sama tak boleh lolos penuh dua kali.
+            if (sharedBudget != null) {
+                if (!sharedBudget.claimNewBytes(respLen)) {
+                    throw IOException(
+                        "Not enough storage for adaptive files: combined need " +
+                            "${Formats.bytes(sharedBudget.claimedNewBytes())}, " +
+                            "available ${Formats.bytes(sharedBudget.tempFreeBytes)}"
+                    )
+                }
+            } else if (respLen > 0 && respLen > freeAtStart - MIN_FREE_BYTES) {
                 throw IOException(
                     "Not enough storage for adaptive file: need " +
                         "${Formats.bytes(respLen)}, available ${Formats.bytes(freeAtStart)}"
@@ -4232,13 +4259,28 @@ class DownloadEngine(appContext: Context) {
             if (total > 0) {
                 // Nilai bersama per attempt dari downloadAdaptiveMuxed
                 // (issue #1457); fallback evaluasi segar untuk pemanggil
-                // yang tak menyediakannya.
-                val destFree = destFreeBytes ?: fileSaver.destinationFreeBytes(item.folderPath)
-                if (total > destFree - MIN_FREE_BYTES) {
-                    throw IOException(
-                        "Not enough storage at destination for adaptive file: need " +
-                            "${Formats.bytes(total)}, available ${Formats.bytes(destFree)}"
-                    )
+                // yang tak menyediakannya. Dengan pasangan paralel
+                // total dinilai GABUNGAN terhadap snapshot tujuan yang
+                // sama (issue #2667) — hasil mux ~jumlah kedua sisi,
+                // jadi lolos per-sisi saja bisa gagal publish sesudah
+                // kedua unduhan tuntas.
+                if (sharedBudget != null) {
+                    if (!sharedBudget.claimTotal(total)) {
+                        throw IOException(
+                            "Not enough storage at destination for adaptive files: " +
+                                "combined need " +
+                                "${Formats.bytes(sharedBudget.claimedTotalBytes())}, " +
+                                "available ${Formats.bytes(sharedBudget.destFreeBytes)}"
+                        )
+                    }
+                } else {
+                    val destFree = destFreeBytes ?: fileSaver.destinationFreeBytes(item.folderPath)
+                    if (total > destFree - MIN_FREE_BYTES) {
+                        throw IOException(
+                            "Not enough storage at destination for adaptive file: need " +
+                                "${Formats.bytes(total)}, available ${Formats.bytes(destFree)}"
+                        )
+                    }
                 }
             }
             val byteCap = (freeAtStart - MIN_FREE_BYTES).coerceAtLeast(0)
@@ -4295,7 +4337,15 @@ class DownloadEngine(appContext: Context) {
                         }
                         bytes += toWrite
                         written += toWrite
-                        if (written > byteCap) {
+                        // Plafon tulis GABUNGAN kedua sisi (issue
+                        // #2667): klaim chunked/overrun yang tak
+                        // terdaftar di claimNewBytes tetap berhenti
+                        // sebelum jumlah tulis melewati cadangan.
+                        if (sharedBudget != null) {
+                            if (!sharedBudget.tryWrite(toWrite.toLong())) {
+                                throw IOException("adaptive files exceed available storage")
+                            }
+                        } else if (written > byteCap) {
                             throw IOException("adaptive file exceeds available storage")
                         }
                         out.write(buffer, 0, toWrite)
@@ -4430,6 +4480,15 @@ class DownloadEngine(appContext: Context) {
         // sisi (issue #1457): folderPath-nya sama, dan nilai di awal
         // attempt cukup mutakhir untuk cek di muka kedua sisi.
         val attemptDestFreeBytes = saver.destinationFreeBytes(item.folderPath)
+        // Anggaran ruang bersama kedua sisi (issue #2667): snapshot
+        // temp (kedua temp satu direktori) + tujuan yang sama hanya
+        // boleh dipakai SEKALI berdua, bukan penuh oleh tiap sisi.
+        val sharedBudget = AdaptiveSharedBudget(
+            tempFreeBytes = videoMp4.absoluteFile.parentFile?.usableSpace
+                ?: Long.MAX_VALUE,
+            destFreeBytes = attemptDestFreeBytes,
+            minFreeBytes = MIN_FREE_BYTES
+        )
         suspend fun fetchAdaptive(
             url: String, target: File, label: String,
             totalSink: AtomicLong, bytesSink: AtomicLong
@@ -4446,6 +4505,7 @@ class DownloadEngine(appContext: Context) {
                     item, url, target, ByteArray(BUFFER_SIZE), throttle, progress,
                     totalSink = totalSink, bytesSink = bytesSink,
                     destFreeBytes = attemptDestFreeBytes,
+                    sharedBudget = sharedBudget,
                     authAnchorUrl = url
                 )
                 if (!ok) throw IOException("adaptive $label download failed")
@@ -7576,6 +7636,62 @@ internal fun applyLimitAndPriority(
  *  Murni agar bisa di-unit-test. */
 internal fun isStorageAlmostFull(freeBytes: Long?, minFreeBytes: Long): Boolean =
     freeBytes != null && freeBytes < minFreeBytes
+
+/** Anggaran ruang BERSAMA video+audio adaptif paralel (issue
+ *  #2667): kedua sisi dulu masing-masing menilai klaimnya terhadap
+ *  snapshot ruang bebas penuh yang sama, jadi 600+600 MB lolos pada
+ *  ruang 1 GB dan bersama mengisi disk melewati cadangan; hasil
+ *  mux (~jumlah keduanya) pun dinilai per-sisi terhadap snapshot
+ *  tujuan yang sama. Kini klaim byte-baru (volume temp), klaim
+ *  total penuh (volume tujuan hasil mux), dan tulis aktual
+ *  gabungan (chunked/overrun tanpa klaim) masing-masing dijumlah
+ *  atomik dan dibatasi snapshot dikurangi cadangan. Klaim
+ *  nonpositif (tak dikenal) tak menolak — tulis aktual yang
+ *  menjaganya. Murni agar bisa di-unit-test. */
+internal class AdaptiveSharedBudget(
+    val tempFreeBytes: Long,
+    val destFreeBytes: Long,
+    minFreeBytes: Long
+) {
+    private val tempCap = (tempFreeBytes - minFreeBytes).coerceAtLeast(0)
+    private val destCap = (destFreeBytes - minFreeBytes).coerceAtLeast(0)
+    private val claimedNew = AtomicLong(0)
+    private val claimedTotal = AtomicLong(0)
+    private val written = AtomicLong(0)
+
+    // Klaim CAS tanpa overflow: klaim raksasa dekat Long.MAX_VALUE
+    // tak boleh membungkus jumlah gabungan jadi negatif lalu lolos.
+    fun claimNewBytes(bytes: Long): Boolean = claim(claimedNew, bytes, tempCap)
+
+    fun claimTotal(bytes: Long): Boolean = claim(claimedTotal, bytes, destCap)
+
+    private fun claim(counter: AtomicLong, bytes: Long, cap: Long): Boolean {
+        if (bytes <= 0) return true
+        while (true) {
+            val current = counter.get()
+            // Klaim yang gagal tetap tercatat agar pesan gabungan
+            // pemanggil menunjukkan jumlah sebenarnya; jenuh di
+            // Long.MAX_VALUE, bukan membungkus.
+            val next = if (bytes > Long.MAX_VALUE - current) {
+                Long.MAX_VALUE
+            } else {
+                current + bytes
+            }
+            if (counter.compareAndSet(current, next)) return next <= cap
+        }
+    }
+
+    fun tryWrite(bytes: Long): Boolean {
+        while (true) {
+            val current = written.get()
+            if (bytes > tempCap - current) return false
+            if (written.compareAndSet(current, current + bytes)) return true
+        }
+    }
+
+    fun claimedNewBytes(): Long = claimedNew.get()
+    fun claimedTotalBytes(): Long = claimedTotal.get()
+}
 
 /** Awalan peringatan overrun ukuran (issue #1629) — dipakai
  *  verifyChecksum untuk mencabut peringatan hanya bila error saat ini
