@@ -14,9 +14,16 @@ const kode = fs.readFileSync(SRC, 'utf8');
 
 function buatDunia(opsi) {
   const elemen = opsi.elemen || {};
+  let html = opsi.html || '';
+  let bacaHtml = 0;
+  let pengamat = 0;
+  const documentElement = {};
+  Object.defineProperty(documentElement, 'innerHTML', {
+    get() { bacaHtml++; return html; },
+  });
   const doc = {
     title: 'uji',
-    documentElement: { innerHTML: opsi.html || '' },
+    documentElement,
     getElementsByTagName: (nama) => elemen[nama] || [],
     querySelector: () => null,
   };
@@ -30,12 +37,19 @@ function buatDunia(opsi) {
       hostname: 'contoh.test',
     },
     URL,
-    MutationObserver: class { observe() {} },
+    MutationObserver: class {
+      constructor() { pengamat++; }
+      observe() {}
+    },
     JSON,
   };
   konteks.globalThis = konteks;
   vm.createContext(konteks);
-  return { konteks, window };
+  return {
+    konteks, window,
+    stats: () => ({ bacaHtml, pengamat }),
+    setHtml: (baru) => { html = baru; },
+  };
 }
 
 function jalankan(opsi) {
@@ -95,6 +109,67 @@ harap('cache racunan ditolak', r.hasil.src === 'https://cdn.test/nyata.mp4');
   }));
   jalankan({ elemen: { video: videos }, html: '' });
   harap('plafon periksa elemen', diperiksa <= 20000);
+}
+
+// Cache terkunci bentuk tak sah (issue #2791): pindah ke nama
+// cadangan sekali — satu pengamat, satu pindai innerHTML selama
+// lima polling, hasil tetap benar.
+{
+  const dunia = buatDunia({
+    html: '<a href="https://cdn.test/nyata.mp4">v</a>',
+  });
+  Object.defineProperty(dunia.window, '__extractScanCache', {
+    value: 'racun', writable: false, configurable: false,
+  });
+  let src = '';
+  for (let i = 0; i < 5; i++) {
+    src = JSON.parse(vm.runInContext(kode, dunia.konteks)).src;
+  }
+  const s = dunia.stats();
+  harap('cache terkunci tak sah pindah cadangan',
+        src === 'https://cdn.test/nyata.mp4'
+        && s.pengamat === 1 && s.bacaHtml === 1);
+}
+
+// Cache sah yang di-freeze halaman (issue #2791): hasil tak
+// membeku basi; cache cadangan mengambil alih dan sesudahnya
+// bersih tanpa pindai ulang.
+{
+  const dunia = buatDunia({
+    html: '<a href="https://cdn.test/a.mp4">v</a>',
+  });
+  const pertama = JSON.parse(vm.runInContext(kode, dunia.konteks));
+  Object.freeze(dunia.window.__extractScanCache);
+  dunia.setHtml('<a href="https://cdn.test/b.mp4">v</a>');
+  const kedua = JSON.parse(vm.runInContext(kode, dunia.konteks));
+  const ketiga = JSON.parse(vm.runInContext(kode, dunia.konteks));
+  const s = dunia.stats();
+  harap('cache beku tak membekukan hasil',
+        pertama.src === 'https://cdn.test/a.mp4'
+        && kedua.src === 'https://cdn.test/b.mp4'
+        && ketiga.src === kedua.src
+        && s.pengamat === 2 && s.bacaHtml === 2);
+}
+
+// Kedua nama terkunci tak sah: tanpa cache dan tanpa pengamat
+// baru, hasil tetap segar tiap evaluasi.
+{
+  const dunia = buatDunia({
+    html: '<a href="https://cdn.test/nyata.mp4">v</a>',
+  });
+  for (const nama of ['__extractScanCache',
+                      '__extractScanCacheCadangan']) {
+    Object.defineProperty(dunia.window, nama, {
+      value: 42, writable: false, configurable: false,
+    });
+  }
+  let src = '';
+  for (let i = 0; i < 3; i++) {
+    src = JSON.parse(vm.runInContext(kode, dunia.konteks)).src;
+  }
+  harap('kedua nama terkunci tanpa pengamat menumpuk',
+        src === 'https://cdn.test/nyata.mp4'
+        && dunia.stats().pengamat === 0);
 }
 
 if (gagal) process.exit(1);
