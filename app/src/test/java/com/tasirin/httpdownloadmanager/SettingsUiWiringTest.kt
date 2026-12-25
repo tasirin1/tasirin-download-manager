@@ -30,6 +30,20 @@ class SettingsUiWiringTest {
     }
 
     @Test
+    fun `hasil commit saklar keamanan dikonsumsi pemanggil`() {
+        // Issue #2843: Boolean setter saklar tak boleh dibuang;
+        // gagal commit memperingatkan dan efek samping tak jalan.
+        val src = settingsSource()
+        assertTrue(src.contains("if (!StoragePrefs.setPinEnforced(this, false))"))
+        assertTrue(src.contains("if (!StoragePrefs.setPinEnforced(this, next))"))
+        assertTrue(src.contains("if (StoragePrefs.setFsFullAccessEnabled(this, true))"))
+        assertTrue(src.contains("if (StoragePrefs.setFsFullAccessEnabled(this, false))"))
+        assertTrue(src.contains("if (StoragePrefs.setServerReadOnly(this, false))"))
+        assertTrue(src.contains("if (StoragePrefs.setServerReadOnly(this, true))"))
+        assertTrue(src.contains("R.string.settings_switch_save_failed"))
+    }
+
+    @Test
     fun `header seksi mengumumkan status buka tutup`() {
         // Issue #2515: chevron header seksi disembunyikan dari
         // aksesibilitas; status wajib ada di contentDescription
