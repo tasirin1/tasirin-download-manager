@@ -187,7 +187,9 @@ class FlatScanSymlinkTest {
         // mengalirkan anak lewat Os.opendir/readdir/closedir agar
         // anggaran kunjungan menghentikan enumerasi itu sendiri;
         // listFiles hanya fallback bila enumerasi refleksi gagal
-        // sebelum handle terbuka. Penstrip mengosongkan isi
+        // sebelum handle terbuka, sebelum anak pertama terkumpul,
+        // atau karena refleksi ROM menyimpang (issue #2625).
+        // Penstrip mengosongkan isi
         // literal string, jadi struktur dinilai dari penanda yang
         // bertahan sesudah kupas (getMethod/Class.forName dengan
         // string kosong) dan nama metode refleksinya dinilai dari
@@ -207,15 +209,23 @@ class FlatScanSymlinkTest {
             "handle = osClass.getMethod(\"\", String::class.java)"
         )
         assertTrue("panggilan opendir refleksi tidak ditemukan", opendirAt >= 0)
-        val catchAt = src.indexOf("catch (_: Exception)", opendirAt)
+        val catchAt = src.indexOf("catch (e: Exception)", opendirAt)
         val listAt = src.indexOf("dir.listFiles", opendirAt)
         assertTrue(
             "listFiles datar hanya boleh sesudah catch enumerasi refleksi",
             catchAt > opendirAt && listAt > catchAt
         )
         assertTrue(
-            "fallback listFiles hanya bila handle belum terbuka",
-            src.indexOf("if (handle == null)", catchAt) in (catchAt + 1) until listAt
+            "fallback listFiles bila handle belum terbuka, belum ada " +
+                "anak terkumpul, atau refleksi gagal (issue #2625)",
+            src.indexOf(
+                "if (handle == null || delivered == 0 || reflectionFailed)",
+                catchAt
+            ) in (catchAt + 1) until listAt
+        )
+        assertTrue(
+            "anak terkumpul dihitung sebelum action dipanggil",
+            src.indexOf("delivered++", opendirAt) in (opendirAt + 1) until catchAt
         )
     }
 }

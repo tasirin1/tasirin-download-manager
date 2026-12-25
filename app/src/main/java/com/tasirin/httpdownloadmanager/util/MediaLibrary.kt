@@ -1192,6 +1192,7 @@ object MediaLibrary {
                 // ini hanya API <26, sebelum pembatasan hidden API.
                 var handle: Any? = null
                 var osClass: Class<*>? = null
+                var delivered = 0
                 try {
                     osClass = Class.forName("android.system.Os")
                     handle = osClass.getMethod("opendir", String::class.java)
@@ -1205,16 +1206,27 @@ object MediaLibrary {
                         if (name == "." || name == "..") continue
                         if (scanVisitBudgetExhausted(++visitedNodes)) break
                         if (videoOnly && !isGalleryVideo(name)) continue
+                        delivered++
                         if (!action(File(dir, name))) break
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     // Folder tak terbaca/hilang di tengah enumerasi
                     // (ErrnoException terbungkus InvocationTargetException)
                     // atau ROM tanpa opendir: jatuh ke listFiles lama,
                     // iterasinya tetap beranggaran kunjungan. Anak yang
                     // sudah terkumpul bisa terulang di fallback; dedupe
-                    // pemanggil menelan pengulangan itu.
-                    if (handle == null) {
+                    // pemanggil menelan pengulangan itu. Gerbangnya
+                    // keberhasilan enumerasi, bukan handle (issue
+                    // #2625): kegagalan refleksi sesudah opendir
+                    // berhasil (readdir/d_name menyimpang di ROM) atau
+                    // kegagalan sebelum anak pertama terkumpul wajib
+                    // fallback juga, atau folder itu tak dipindai sama
+                    // sekali. Kegagalan I/O sesudah sebagian anak
+                    // terkumpul berhenti di hasil sebagian itu.
+                    val reflectionFailed = e is NoSuchMethodException ||
+                        e is NoSuchFieldException ||
+                        e is ClassNotFoundException
+                    if (handle == null || delivered == 0 || reflectionFailed) {
                         val children = if (videoOnly) {
                             dir.listFiles(java.io.FilenameFilter { _, name ->
                                 isGalleryVideo(name)
