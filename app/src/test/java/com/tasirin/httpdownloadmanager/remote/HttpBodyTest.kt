@@ -87,6 +87,61 @@ class HttpBodyTest {
     }
 
     @Test
+    fun `timeout soket per-baca mengikuti sisa anggaran tenggat`() {
+        // Issue #2868: vonis sesudah read() saja membiarkan klien
+        // 1-byte-lalu-diam menahan worker sampai timeout soket
+        // 60 detik. Anggaran bentuk baru setara rumus lama dan
+        // timeout per-baca adalah sisa anggaran ter-clamp;
+        // ekspektasi dibuktikan port Python 1:1.
+        assertEquals(15_000L, formBodyBudgetMs(0))
+        assertEquals(15_000L, formBodyBudgetMs(1))
+        assertEquals(18_662L, formBodyBudgetMs(60_000))
+        assertEquals(180_000L, formBodyBudgetMs(4L * 1024 * 1024))
+        assertEquals(30_000L, bodyReadBudgetMs(0))
+        assertEquals(88_593L, bodyReadBudgetMs(60_000))
+        assertEquals(1, socketTimeoutForRemainingMs(-5))
+        assertEquals(1, socketTimeoutForRemainingMs(0))
+        assertEquals(15_000, socketTimeoutForRemainingMs(15_000))
+        assertEquals(60_000, socketTimeoutForRemainingMs(180_000))
+
+        // Pembungkus stream memasang soTimeout dari tenggat
+        // terdaftar, kembali ke bawaan tanpa tenggat, dan
+        // menolak membaca bila tenggat sudah lewat.
+        val recorded = mutableListOf<Int>()
+        val fakeSocket = object : java.net.Socket() {
+            override fun setSoTimeout(timeout: Int) {
+                recorded.add(timeout)
+            }
+        }
+        val stream = DeadlineSocketInputStream(
+            ByteArrayInputStream("HELLO".toByteArray()), fakeSocket
+        )
+        val buf = ByteArray(2)
+        assertEquals(2, stream.read(buf, 0, 2))
+        assertEquals(listOf(60_000), recorded)
+        val deadline = BodyReadDeadline(System.nanoTime(), ::formBodyBudgetMs)
+        withBodyReadDeadline(deadline) {
+            assertEquals(2, stream.read(buf, 0, 2))
+        }
+        assertEquals(2, recorded.size)
+        assertTrue(recorded[1] in 14_000..15_000)
+        val expired = BodyReadDeadline(
+            System.nanoTime() - 20_000_000_000L, ::formBodyBudgetMs
+        )
+        try {
+            withBodyReadDeadline(expired) { stream.read(buf, 0, 1) }
+            throw AssertionError("harusnya SocketTimeoutException")
+        } catch (_: java.net.SocketTimeoutException) {
+            // diharapkan: tenggat lewat sebelum byte dibaca
+        }
+        // Wiring server: stream klien dibungkus penjaga tenggat.
+        val server = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(server.contains("DeadlineSocketInputStream(inputStream, acceptSocket)"))
+    }
+
+    @Test
     fun `chunked body detected case-insensitively`() {
         assertTrue(isChunkedBody(mapOf("transfer-encoding" to "chunked")))
         assertTrue(isChunkedBody(mapOf("Transfer-Encoding" to "Chunked")))

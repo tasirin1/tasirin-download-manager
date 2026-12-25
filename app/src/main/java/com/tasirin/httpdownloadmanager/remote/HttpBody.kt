@@ -1,8 +1,12 @@
 package com.tasirin.httpdownloadmanager.remote
 
 import fi.iki.elonen.NanoHTTPD
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
 
 private const val MAX_BODY_SIZE = 4L * 1024 * 1024
@@ -23,11 +27,19 @@ private const val MAX_ZERO_READS = 32
 private const val BODY_BASE_BUDGET_MS = 30_000L
 private const val BODY_MIN_BYTES_PER_SEC = 1024L
 
+/** Anggaran total baca body unggahan/drain untuk [receivedBytes]
+ *  byte yang sudah diterima (issue #2868): bentuk anggaran dari
+ *  rumus tenggat yang sama, dipakai memasang timeout soket
+ *  per-baca sebesar sisa anggaran. Murni agar bisa di-unit-test;
+ *  kesetaraan dengan rumus lama dibuktikan port Python 1:1. */
+internal fun bodyReadBudgetMs(receivedBytes: Long): Long =
+    BODY_BASE_BUDGET_MS + receivedBytes * 1000L / BODY_MIN_BYTES_PER_SEC
+
 /** True bila baca body sudah melewati tenggat laju minimum
  *  (issue #2742). Murni agar bisa di-unit-test; pemanggil menilai
  *  sesudah tiap baca dengan jam monotonik. */
 internal fun isBodyReadTooSlow(elapsedMs: Long, receivedBytes: Long): Boolean =
-    elapsedMs > BODY_BASE_BUDGET_MS + receivedBytes * 1000L / BODY_MIN_BYTES_PER_SEC
+    elapsedMs > bodyReadBudgetMs(receivedBytes)
 
 /** Tenggat khusus body FORM (issue #2803): form resmi paling besar
  *  4 MiB dan dikirim browser di LAN, jadi lajunya dituntut jauh
@@ -41,17 +53,118 @@ private const val FORM_BASE_BUDGET_MS = 15_000L
 private const val FORM_MIN_BYTES_PER_SEC = 16_384L
 private const val FORM_MAX_BUDGET_MS = 180_000L
 
+/** Anggaran total baca body form untuk [receivedBytes] byte yang
+ *  sudah diterima (issue #2868): bentuk anggaran dari rumus
+ *  tenggat form yang sama. Murni agar bisa di-unit-test. */
+internal fun formBodyBudgetMs(receivedBytes: Long): Long = minOf(
+    FORM_MAX_BUDGET_MS,
+    FORM_BASE_BUDGET_MS + receivedBytes * 1000L / FORM_MIN_BYTES_PER_SEC
+)
+
 /** True bila baca body form melewati tenggatnya (issue #2803).
  *  Murni agar bisa di-unit-test; nilai harapan dibuktikan port
  *  Python 1:1 (port-maraton6-remote.py). */
 internal fun isFormBodyTooSlow(elapsedMs: Long, receivedBytes: Long): Boolean =
-    elapsedMs > minOf(
-        FORM_MAX_BUDGET_MS,
-        FORM_BASE_BUDGET_MS + receivedBytes * 1000L / FORM_MIN_BYTES_PER_SEC
-    )
+    elapsedMs > formBodyBudgetMs(receivedBytes)
 
 private fun bodyElapsedMs(startNanos: Long): Long =
     (System.nanoTime() - startNanos) / 1_000_000L
+
+/** Timeout soket bawaan server (samakan SERVER_SOCKET_TIMEOUT_MS
+ *  di HttpControlServer): plafon timeout per-baca di luar loop
+ *  body beranggaran, mis. membaca header request berikutnya. */
+internal const val DEFAULT_SOCKET_TIMEOUT_MS = 60_000
+
+/** Timeout soket untuk satu bacaan body dengan sisa anggaran
+ *  [remainingMs] (issue #2868): sisa anggaran itu sendiri,
+ *  diplafon timeout bawaan dan dilantai 1 ms (0 berarti tanpa
+ *  batas di API soket, tak boleh terjadi). Murni agar bisa
+ *  di-unit-test; nilai harapan dibuktikan port Python 1:1. */
+internal fun socketTimeoutForRemainingMs(remainingMs: Long): Int =
+    remainingMs.coerceIn(1L, DEFAULT_SOCKET_TIMEOUT_MS.toLong()).toInt()
+
+/** Tenggat baca body yang sedang berjalan di thread worker ini
+ *  (issue #2868). Vonis tenggat sesudah `read()` kembali saja tak
+ *  cukup: klien yang mengirim 1 byte lalu diam membuat `read()`
+ *  memblokir sampai timeout soket bawaan 60 detik, jauh melewati
+ *  anggaran dasar form 15 detik. Loop baca mendaftarkan tenggat
+ *  ini selama berjalan; [DeadlineSocketInputStream] memasang
+ *  `soTimeout` sebesar sisa anggaran sebelum tiap bacaan soket,
+ *  jadi bacaan yang menggantung gugur tepat di tenggatnya.
+ *  [received] diperbarui loop sesudah tiap bacaan sehingga
+ *  anggaran tumbuh mengikuti byte yang benar-benar diterima. */
+internal class BodyReadDeadline(
+    private val startedAtNanos: Long,
+    private val budgetMs: (Long) -> Long
+) {
+    @Volatile
+    var received: Long = 0L
+
+    fun remainingMs(): Long =
+        budgetMs(received) - bodyElapsedMs(startedAtNanos)
+}
+
+private val currentBodyDeadline = ThreadLocal<BodyReadDeadline?>()
+
+/** Jalankan [block] dengan [deadline] terdaftar sebagai tenggat
+ *  baca body thread ini; pendaftaran lama dipulihkan sesudahnya
+ *  agar bacaan di luar loop (header request berikutnya di
+ *  koneksi keep-alive yang sama) kembali ke timeout bawaan. */
+internal inline fun <T> withBodyReadDeadline(
+    deadline: BodyReadDeadline,
+    block: () -> T
+): T {
+    val previous = currentBodyDeadline.get()
+    currentBodyDeadline.set(deadline)
+    try {
+        return block()
+    } finally {
+        currentBodyDeadline.set(previous)
+    }
+}
+
+/** Pasang timeout soket untuk bacaan berikutnya menurut tenggat
+ *  terdaftar (issue #2868); tanpa tenggat terdaftar kembali ke
+ *  timeout bawaan. Tenggat yang sudah lewat melempar
+ *  [SocketTimeoutException] sebelum satu byte pun dibaca. */
+internal fun applyBodyReadSocketTimeout(socket: Socket) {
+    val deadline = currentBodyDeadline.get()
+    if (deadline == null) {
+        socket.soTimeout = DEFAULT_SOCKET_TIMEOUT_MS
+        return
+    }
+    val remaining = deadline.remainingMs()
+    if (remaining <= 0L) throw SocketTimeoutException("Request body too slow")
+    socket.soTimeout = socketTimeoutForRemainingMs(remaining)
+}
+
+/** Pembungkus stream soket klien (issue #2868): tiap bacaan
+ *  memasang `soTimeout` dari tenggat baca body yang terdaftar di
+ *  thread worker, sehingga `read()` yang menggantung karena
+ *  klien diam gugur di tenggat anggaran, bukan di timeout soket
+ *  bawaan 60 detik. Dipasang HttpControlServer lewat
+ *  createClientHandler; NanoHTTPD membungkusnya lagi dengan
+ *  BufferedInputStream, jadi bacaan dari buffer tak menyentuh
+ *  soket dan vonis sesudah-baca di loop tetap penjaga keduanya. */
+internal class DeadlineSocketInputStream(
+    delegate: InputStream,
+    private val socket: Socket
+) : FilterInputStream(delegate) {
+    override fun read(): Int {
+        applyBodyReadSocketTimeout(socket)
+        return super.read()
+    }
+
+    override fun read(b: ByteArray): Int {
+        applyBodyReadSocketTimeout(socket)
+        return super.read(b)
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        applyBodyReadSocketTimeout(socket)
+        return super.read(b, off, len)
+    }
+}
 
 /** Body POST melebihi batas; koneksi harus ditutup agar sisa body tidak
  * terbaca sebagai request HTTP berikutnya pada keep-alive. */
@@ -194,23 +307,38 @@ internal fun readForm(
         var remaining = length
         var zeroStreak = 0
         val startedAt = System.nanoTime()
-        while (remaining > 0) {
-            val toRead = minOf(buf.size, remaining)
-            val read = session.inputStream.read(buf, 0, toRead)
-            if (isFormBodyTooSlow(bodyElapsedMs(startedAt), (length - remaining).toLong())) {
-                throw IOException("Request body too slow")
+        // Tenggat terdaftar (issue #2868): bacaan yang menggantung
+        // gugur di sisa anggaran lewat soTimeout, bukan menunggu
+        // timeout soket bawaan 60 detik.
+        val deadline = BodyReadDeadline(startedAt, ::formBodyBudgetMs)
+        try {
+            withBodyReadDeadline(deadline) {
+                while (remaining > 0) {
+                    val toRead = minOf(buf.size, remaining)
+                    val read = session.inputStream.read(buf, 0, toRead)
+                    // Byte bacaan terakhir ikut dihitung sebelum
+                    // vonis (issue #2868).
+                    if (read > 0) {
+                        remaining -= read
+                        deadline.received = (length - remaining).toLong()
+                    }
+                    if (isFormBodyTooSlow(bodyElapsedMs(startedAt), deadline.received)) {
+                        throw IOException("Request body too slow")
+                    }
+                    // Stream putus sebelum Content-Length terpenuhi: jangan parse
+                    // parsial sebagai form valid (bisa jadi login/pin terpotong).
+                    if (read == -1) throw IOException("Request body truncated")
+                    // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya.
+                    if (read == 0) {
+                        if (++zeroStreak >= MAX_ZERO_READS) throw IOException("Request body stalled")
+                        continue
+                    }
+                    zeroStreak = 0
+                    collected.write(buf, 0, read)
+                }
             }
-            // Stream putus sebelum Content-Length terpenuhi: jangan parse
-            // parsial sebagai form valid (bisa jadi login/pin terpotong).
-            if (read == -1) throw IOException("Request body truncated")
-            // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya.
-            if (read == 0) {
-                if (++zeroStreak >= MAX_ZERO_READS) throw IOException("Request body stalled")
-                continue
-            }
-            zeroStreak = 0
-            collected.write(buf, 0, read)
-            remaining -= read
+        } catch (_: SocketTimeoutException) {
+            throw IOException("Request body too slow")
         }
         // Loop tanpa split("&") — hindari alokasi List<String> per request POST.
         val body = String(collected.toByteArray(), Charsets.UTF_8)
@@ -268,20 +396,33 @@ internal fun drainBody(session: NanoHTTPD.IHTTPSession): Boolean {
     var remaining = declared
     var zeroStreak = 0
     val startedAt = System.nanoTime()
-    while (remaining > 0) {
-        val chunk = minOf(buffer.size.toLong(), remaining).toInt()
-        val read = session.inputStream.read(buffer, 0, chunk)
-        // Tenggat laju (issue #2742): false = tutup koneksi.
-        if (isBodyReadTooSlow(bodyElapsedMs(startedAt), declared - remaining)) return false
-        if (read == -1) return false
-        // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya; false =
-        // pemanggil menutup koneksi seperti stream terputus.
-        if (read == 0) {
-            if (++zeroStreak >= MAX_ZERO_READS) return false
-            continue
+    // Tenggat terdaftar (issue #2868): bacaan menggantung gugur
+    // di sisa anggaran; timeout soket diterjemahkan false (tutup
+    // koneksi) sesuai kontrak drainBody.
+    val deadline = BodyReadDeadline(startedAt, ::bodyReadBudgetMs)
+    try {
+        withBodyReadDeadline(deadline) {
+            while (remaining > 0) {
+                val chunk = minOf(buffer.size.toLong(), remaining).toInt()
+                val read = session.inputStream.read(buffer, 0, chunk)
+                if (read > 0) {
+                    remaining -= read
+                    deadline.received = declared - remaining
+                }
+                // Tenggat laju (issue #2742): false = tutup koneksi.
+                if (isBodyReadTooSlow(bodyElapsedMs(startedAt), deadline.received)) return false
+                if (read == -1) return false
+                // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya; false =
+                // pemanggil menutup koneksi seperti stream terputus.
+                if (read == 0) {
+                    if (++zeroStreak >= MAX_ZERO_READS) return false
+                    continue
+                }
+                zeroStreak = 0
+            }
         }
-        zeroStreak = 0
-        remaining -= read
+    } catch (_: SocketTimeoutException) {
+        return false
     }
     return true
 }
@@ -297,21 +438,32 @@ internal fun copyUploadBody(session: NanoHTTPD.IHTTPSession, length: Long, out: 
         var total = 0L
         var zeroStreak = 0
         val startedAt = System.nanoTime()
-        while (true) {
-            val read = input.read(buffer)
-            if (isBodyReadTooSlow(bodyElapsedMs(startedAt), total)) {
-                throw IOException("Upload body too slow")
+        // Tenggat terdaftar (issue #2868) seperti loop form/drain.
+        val deadline = BodyReadDeadline(startedAt, ::bodyReadBudgetMs)
+        try {
+            withBodyReadDeadline(deadline) {
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read > 0) {
+                        total += read
+                        deadline.received = total
+                    }
+                    if (isBodyReadTooSlow(bodyElapsedMs(startedAt), total)) {
+                        throw IOException("Upload body too slow")
+                    }
+                    if (read == -1) break
+                    // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya.
+                    if (read == 0) {
+                        if (++zeroStreak >= MAX_ZERO_READS) throw IOException("Upload body stalled")
+                        continue
+                    }
+                    zeroStreak = 0
+                    if (total > MAX_UPLOAD_BYTES) throw BodyTooLargeException()
+                    out.write(buffer, 0, read)
+                }
             }
-            if (read == -1) break
-            // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya.
-            if (read == 0) {
-                if (++zeroStreak >= MAX_ZERO_READS) throw IOException("Upload body stalled")
-                continue
-            }
-            zeroStreak = 0
-            total += read
-            if (total > MAX_UPLOAD_BYTES) throw BodyTooLargeException()
-            out.write(buffer, 0, read)
+        } catch (_: SocketTimeoutException) {
+            throw IOException("Upload body too slow")
         }
         return
     }
@@ -325,21 +477,32 @@ internal fun copyUploadBody(session: NanoHTTPD.IHTTPSession, length: Long, out: 
     var remaining = length
     var zeroStreak = 0
     val startedAt = System.nanoTime()
-    while (remaining > 0) {
-        val chunk = minOf(buffer.size.toLong(), remaining).toInt()
-        val read = input.read(buffer, 0, chunk)
-        if (isBodyReadTooSlow(bodyElapsedMs(startedAt), length - remaining)) {
-            throw IOException("Upload body too slow")
+    // Tenggat terdaftar (issue #2868) seperti loop form/drain.
+    val deadline = BodyReadDeadline(startedAt, ::bodyReadBudgetMs)
+    try {
+        withBodyReadDeadline(deadline) {
+            while (remaining > 0) {
+                val chunk = minOf(buffer.size.toLong(), remaining).toInt()
+                val read = input.read(buffer, 0, chunk)
+                if (read > 0) {
+                    remaining -= read
+                    deadline.received = length - remaining
+                }
+                if (isBodyReadTooSlow(bodyElapsedMs(startedAt), deadline.received)) {
+                    throw IOException("Upload body too slow")
+                }
+                if (read == -1) break
+                // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya.
+                if (read == 0) {
+                    if (++zeroStreak >= MAX_ZERO_READS) throw IOException("Upload body stalled")
+                    continue
+                }
+                zeroStreak = 0
+                out.write(buffer, 0, read)
+            }
         }
-        if (read == -1) break
-        // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya.
-        if (read == 0) {
-            if (++zeroStreak >= MAX_ZERO_READS) throw IOException("Upload body stalled")
-            continue
-        }
-        zeroStreak = 0
-        out.write(buffer, 0, read)
-        remaining -= read
+    } catch (_: SocketTimeoutException) {
+        throw IOException("Upload body too slow")
     }
     if (remaining > 0) {
         throw IOException(

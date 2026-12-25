@@ -85,6 +85,21 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         setAsyncRunner(BoundedHttpRunner())
     }
 
+    /** Bungkus stream soket klien dengan penjaga tenggat baca body
+     *  (issue #2868): loop baca body mendaftarkan anggarannya di
+     *  thread worker, pembungkus memasang soTimeout sebesar sisa
+     *  anggaran sebelum tiap bacaan soket sehingga klien yang
+     *  mengirim 1 byte lalu diam gugur di tenggat form 15 detik,
+     *  bukan di timeout soket bawaan 60 detik. */
+    override fun createClientHandler(
+        acceptSocket: java.net.Socket,
+        inputStream: InputStream
+    ): NanoHTTPD.ClientHandler =
+        super.createClientHandler(
+            acceptSocket,
+            DeadlineSocketInputStream(inputStream, acceptSocket)
+        )
+
     @Volatile
     var lastError: String? = null
         private set
@@ -7264,7 +7279,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         /** Regex sanitasi log — dihoist agar tidak dikompilasi ulang per panggilan log. */
         private const val SERVER_IO_BUF = 64 * 1024
         private val LOG_SANITIZE_RE = Regex("[\r\n\t]+")
-        private const val SERVER_SOCKET_TIMEOUT_MS = 60_000
+        private const val SERVER_SOCKET_TIMEOUT_MS = DEFAULT_SOCKET_TIMEOUT_MS
         /** Batas pekerja HTTP (issue #1563): 32 pekerja + antrean 32
          *  jauh di atas kebutuhan remote satu pengguna (browser ±6
          *  koneksi + SSE + streaming Range), dan menjadi plafon keras
