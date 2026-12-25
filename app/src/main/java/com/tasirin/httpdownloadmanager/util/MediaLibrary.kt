@@ -80,6 +80,17 @@ object MediaLibrary {
      *  jaring pengaman kerja untuk pustaka patologis, bukan pemotong
      *  hasil folder terpilih. */
     private const val MAX_SCAN_SKIPPED_ROWS = MAX_SCAN_EXAMINED_ROWS * 8
+
+    /** Plafon baris dilewati tercapai (issue #2645): baris
+     *  DISPLAY_NAME null ikut menagih plafon longgar ini —
+     *  dulu continue sebelum kedua penghitung, jadi kursor
+     *  jutaan baris null-name dipindai seluruhnya. Murni. */
+    internal fun scanSkippedCapReached(skipped: Int): Boolean =
+        skipped > MAX_SCAN_SKIPPED_ROWS
+
+    /** Anggaran berkas thumbs yang diperiksa per cleanup
+     *  (issue #2645); sisanya dibersihkan startup berikut. */
+    private const val MAX_THUMB_CLEANUP_EXAMINED = 4096
     /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
      *  plafon entri diterima saja tak membatasi traversal -- pohon
      *  SAF/folder raksasa berisi sedikit video ditelusuri penuh
@@ -1304,24 +1315,41 @@ object MediaLibrary {
                         )
                     }.getOrNull() ?: return
                     var examined = 0
+                    var nomediaFound = false
                     cursor.use { c ->
                         val limit = scanVisitTake(visitedNodes, Int.MAX_VALUE)
                         while (examined < limit && c.moveToNext()) {
                             examined++
+                            val childName = c.getString(1)
+                            if (childName == ".nomedia") nomediaFound = true
                             children.add(
                                 Triple(
                                     c.getString(0) ?: continue,
-                                    c.getString(1),
+                                    childName,
                                     c.getString(2) ==
                                         DocumentsContract.Document.MIME_TYPE_DIR
                                 )
                             )
                         }
+                        // .nomedia di luar jendela anggaran tetap
+                        // dicari nama-saja berplafon longgar (issue
+                        // #2645): tanpa ini folder tersembunyi
+                        // raksasa tetap ditelusuri subtree-nya.
+                        var extra = 0
+                        while (!nomediaFound && extra < limit * 8 &&
+                            c.moveToNext()
+                        ) {
+                            extra++
+                            if (c.getString(1) == ".nomedia") {
+                                nomediaFound = true
+                            }
+                        }
+                        examined += extra
                     }
                     visitedNodes += examined
                     // (issue #2237): folder berisi .nomedia disembunyikan
                     // Android — jangan turun ke subtree-nya.
-                    if (children.any { !it.third && it.second == ".nomedia" }) {
+                    if (nomediaFound) {
                         return
                     }
                     for ((childId, _, isDir) in children) {
@@ -1492,7 +1520,14 @@ object MediaLibrary {
                     // DATE_MODIFIED DESC, jadi yang tertahan adalah
                     // entri terbaru, selaras potongan akhir.
                     if (list.size >= GALLERY_MAX_ENTRIES) break
-                    val name = c.getString(iName) ?: continue
+                    // Baris nama null menagih plafon skipped
+                    // (issue #2645), bukan lolos kedua plafon.
+                    val rawName = c.getString(iName)
+                    if (rawName == null) {
+                        if (scanSkippedCapReached(++mediaStoreSkipped)) break
+                        continue
+                    }
+                    val name = rawName
                     val filePath = c.getString(iData)?.takeIf { it.isNotBlank() }
                     // Nilai mentah dipertahankan (issue #525): string
                     // kosong berarti berkas di akar volume dan harus
@@ -1519,7 +1554,7 @@ object MediaLibrary {
                         // galeri folder itu tampil tak lengkap di
                         // API <29. Baris yang dilewati dihitung plafon
                         // longgarnya sendiri (MAX_SCAN_SKIPPED_ROWS).
-                        if (++mediaStoreSkipped > MAX_SCAN_SKIPPED_ROWS) break
+                        if (scanSkippedCapReached(++mediaStoreSkipped)) break
                         continue
                     }
                     // Batas baris RELEVAN yang diperiksa (issue #1479):
@@ -1775,7 +1810,12 @@ object MediaLibrary {
             val dir = File(context.cacheDir, "thumbs")
             if (!dir.isDirectory) return freed
             val now = System.currentTimeMillis()
-            dir.listFiles()?.forEach { f ->
+            // Anggaran periksa + enumerasi mengalir (issue
+            // #2645): listFiles mematerialkan seluruh folder
+            // thumbs tanpa batas sebelum satu pun dinilai.
+            var examined = 0
+            fun consider(f: File): Boolean {
+                if (++examined > MAX_THUMB_CLEANUP_EXAMINED) return false
                 if (f.isFile) {
                     runCatching {
                         val size = f.length()
@@ -1785,6 +1825,18 @@ object MediaLibrary {
                         // deleteThumbCacheFileIfOld).
                         if (deleteThumbCacheFileIfOld(f, now, maxAgeMs)) freed += size
                     }
+                }
+                return true
+            }
+            if (Build.VERSION.SDK_INT >= 26) {
+                java.nio.file.Files.newDirectoryStream(dir.toPath()).use { stream ->
+                    for (path in stream) {
+                        if (!consider(path.toFile())) break
+                    }
+                }
+            } else {
+                for (f in dir.listFiles().orEmpty()) {
+                    if (!consider(f)) break
                 }
             }
         }
