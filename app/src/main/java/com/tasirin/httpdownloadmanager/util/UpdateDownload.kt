@@ -196,7 +196,11 @@ object UpdateDownload {
             } catch (e: InterruptedException) {
                 return@Thread
             }
-            if (!done.get()) {
+            // CAS satu pemenang (issue #2824): cek-lalu-aksi
+            // lama bisa memutus koneksi yang headernya baru
+            // saja selesai dan badannya mulai dibaca, bila
+            // penghenti berjalan di antara cek dan disconnect.
+            if (done.compareAndSet(false, true)) {
                 onFire()
                 runCatching { conn.disconnect() }
             }
@@ -205,7 +209,7 @@ object UpdateDownload {
         watchdog.name = "update-header-watchdog"
         watchdog.start()
         return {
-            done.set(true)
+            done.compareAndSet(false, true)
             watchdog.interrupt()
         }
     }
