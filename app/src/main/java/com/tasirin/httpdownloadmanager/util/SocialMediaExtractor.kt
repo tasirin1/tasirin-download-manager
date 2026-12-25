@@ -4056,19 +4056,19 @@ object SocialMediaExtractor {
         // #396): kunci nama saja membuat cookie bernama sama dari host
         // kedua menimpa entri + tag host host pertama, sehingga saringan
         // visibilitas menilai dari host pemasang yang salah.
-        val cookieJar = LinkedHashMap<Pair<String, String>, Pair<String, String>>()
+        val cookieJar = LinkedHashMap<Triple<String, String, String>, Pair<String, String>>()
         // Kunci jar yang dipasang lewat https (issue #1924): cookie sesi
         // dari hop https tak boleh dikirim ulang lewat http polos.
-        val secureJarKeys = mutableSetOf<Pair<String, String>>()
+        val secureJarKeys = mutableSetOf<Triple<String, String, String>>()
         // Kunci jar yang dipasang TANPA atribut Domain (issue
         // #2239): host-only, hanya ke host persis pemasangnya.
-        val hostOnlyJarKeys = mutableSetOf<Pair<String, String>>()
+        val hostOnlyJarKeys = mutableSetOf<Triple<String, String, String>>()
         // Path tiap entri jar (issue #2239): tanpa atribut Path
         // berarti "/" (pola acceptedResponseCookies engine).
-        val jarPaths = mutableMapOf<Pair<String, String>, String>()
+        val jarPaths = mutableMapOf<Triple<String, String, String>, String>()
         // Asal (skema, port eksplisit) tiap entri jar (issue
         // #2636): cookie tak menyeberang ke port efektif lain.
-        val jarOrigins = mutableMapOf<Pair<String, String>, Pair<String, Int>>()
+        val jarOrigins = mutableMapOf<Triple<String, String, String>, Pair<String, Int>>()
         // Deadline total rantai hop (#246): 6 hop x 20 dtk bisa 120 dtk,
         // melampaui anggaran ekstraksi 60 dtk dan membuat tahap ini
         // ditinggal withTimeoutOrNull tanpa hasil. Hop berhenti di 45 dtk
@@ -4151,11 +4151,13 @@ object SocialMediaExtractor {
                         val effectiveDomain =
                             if (hostOnlyCookie) currentHost
                             else parsed.domain!!
-                        val key = parsed.name to effectiveDomain
+                        val key = extractJarKey(parsed.name, effectiveDomain, parsed.path)
                         if (parsed.delete) {
                             if (!isExtractCookieDeleteAllowed(
                                     currentHost, parsed.domain,
-                                    secureJarKeys.contains(key), currentScheme
+                                    secureJarKeys.any {
+                                        it.first == key.first && it.second == key.second
+                                    }, currentScheme
                                 )
                             ) return@forEach
                             cookieJar.remove(key)
@@ -4179,7 +4181,9 @@ object SocialMediaExtractor {
                         ) return@forEach
                         if (!isExtractCookieStoreAllowed(
                                 parsed.name, parsed.domain, parsed.path,
-                                parsed.secure, secureJarKeys.contains(key),
+                                parsed.secure, secureJarKeys.any {
+                                    it.first == key.first && it.second == key.second
+                                },
                                 currentScheme
                             )
                         ) return@forEach
@@ -4224,9 +4228,9 @@ object SocialMediaExtractor {
                 // bukan dipangkas — string raksasa tak pernah lolos ke
                 // merge/persist.
                 val finalVisible = cookieJar.entries
-                    .filter { isExtractJarEntryVisible(
+                    .filter { isExtractJarEntryVisibleForResult(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
-                        currentHost, jarPaths[it.key] ?: "/", currentPath
+                        currentHost
                     ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) &&
                         jarOrigins[it.key]?.let { origin ->
                             isJarEntryPortSendable(
@@ -5050,6 +5054,30 @@ object SocialMediaExtractor {
         return cookiePathMatches(targetPath.ifEmpty { "/" }, cookiePath.ifEmpty { "/" })
     }
 
+    /** Kunci jar cookie (issue #2711): nama + domain efektif
+     *  + Path — cookie nama+domain sama dengan Path berbeda
+     *  hidup berdampingan (RFC 6265), tak saling menimpa.
+     *  Murni; dibuktikan port Python 1:1. */
+    internal fun extractJarKey(
+        name: String,
+        effectiveDomain: String,
+        path: String?
+    ): Triple<String, String, String> =
+        Triple(name, effectiveDomain, path ?: "/")
+
+    /** Visibilitas cookie untuk HASIL ekstraksi (issue #2711):
+     *  path halaman final tak menyaring — cookie ber-Path
+     *  media (mis. /download) yang dipasang halaman /watch
+     *  justru dibutuhkan URL unduhan di path itu; scoping
+     *  host tetap berlaku. Murni. */
+    internal fun isExtractJarEntryVisibleForResult(
+        hostOnly: Boolean,
+        setHost: String,
+        targetHost: String
+    ): Boolean = isExtractJarEntryVisible(
+        hostOnly, setHost, targetHost, "/", "/"
+    )
+
     /** Kredensial tontonan WebExtract (Cookie + Referer) hanya boleh
      *  dikirim bila host video SAMA PERSIS dengan host situs tontonan
      *  (issue #1651): cookie WebView (termasuk HttpOnly seperti
@@ -5129,19 +5157,19 @@ object SocialMediaExtractor {
         // hasil. Kunci memuat host (#321): nama generik yang sama
         // (mis. session) dari host kedua tidak boleh menimpa milik
         // host pertama beserta tag hostnya.
-        val cookieJar = LinkedHashMap<Pair<String, String>, Pair<String, String>>()
+        val cookieJar = LinkedHashMap<Triple<String, String, String>, Pair<String, String>>()
         // Kunci jar yang dipasang lewat https (issue #1924): cookie sesi
         // dari hop https tak boleh dikirim ulang lewat http polos.
-        val secureJarKeys = mutableSetOf<Pair<String, String>>()
+        val secureJarKeys = mutableSetOf<Triple<String, String, String>>()
         // Kunci jar yang dipasang TANPA atribut Domain (issue
         // #2239): host-only, hanya ke host persis pemasangnya.
-        val hostOnlyJarKeys = mutableSetOf<Pair<String, String>>()
+        val hostOnlyJarKeys = mutableSetOf<Triple<String, String, String>>()
         // Path tiap entri jar (issue #2239): tanpa atribut Path
         // berarti "/" (pola acceptedResponseCookies engine).
-        val jarPaths = mutableMapOf<Pair<String, String>, String>()
+        val jarPaths = mutableMapOf<Triple<String, String, String>, String>()
         // Asal (skema, port eksplisit) tiap entri jar (issue
         // #2636): cookie tak menyeberang ke port efektif lain.
-        val jarOrigins = mutableMapOf<Pair<String, String>, Pair<String, Int>>()
+        val jarOrigins = mutableMapOf<Triple<String, String, String>, Pair<String, Int>>()
         // Deadline total rantai (#307, pola fetchDrive #246): timeout
         // per hop yang dipasang ulang PENUH membuat satu rantai 6 hop
         // bisa 90-120 dtk — jauh melampaui cap tahap pemanggil — dan
@@ -5241,11 +5269,13 @@ object SocialMediaExtractor {
                         val effectiveDomain =
                             if (hostOnlyCookie) currentHost
                             else parsed.domain!!
-                        val key = parsed.name to effectiveDomain
+                        val key = extractJarKey(parsed.name, effectiveDomain, parsed.path)
                         if (parsed.delete) {
                             if (!isExtractCookieDeleteAllowed(
                                     currentHost, parsed.domain,
-                                    secureJarKeys.contains(key), currentScheme
+                                    secureJarKeys.any {
+                                        it.first == key.first && it.second == key.second
+                                    }, currentScheme
                                 )
                             ) return@forEach
                             cookieJar.remove(key)
@@ -5269,7 +5299,9 @@ object SocialMediaExtractor {
                         ) return@forEach
                         if (!isExtractCookieStoreAllowed(
                                 parsed.name, parsed.domain, parsed.path,
-                                parsed.secure, secureJarKeys.contains(key),
+                                parsed.secure, secureJarKeys.any {
+                                    it.first == key.first && it.second == key.second
+                                },
                                 currentScheme
                             )
                         ) return@forEach
@@ -5312,9 +5344,9 @@ object SocialMediaExtractor {
                 // Gabungan dicap (issue #2234, pola yang sama dengan
                 // fetchDrive di atas).
                 val finalVisible = cookieJar.entries
-                    .filter { isExtractJarEntryVisible(
+                    .filter { isExtractJarEntryVisibleForResult(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
-                        currentHost, jarPaths[it.key] ?: "/", currentPath
+                        currentHost
                     ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) &&
                         jarOrigins[it.key]?.let { origin ->
                             isJarEntryPortSendable(

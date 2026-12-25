@@ -3758,6 +3758,22 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+        fun `kunci jar memuat path dan hasil tak disaring path halaman (issue 2711)`() {
+        val root = SocialMediaExtractor.extractJarKey("session", "a.example", "/")
+        val dl = SocialMediaExtractor.extractJarKey("session", "a.example", "/download")
+        assertTrue(root != dl)
+        assertEquals(
+            Triple("session", "a.example", "/"),
+            SocialMediaExtractor.extractJarKey("session", "a.example", null)
+        )
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisibleForResult(
+            true, "a.example", "a.example"))
+        assertFalse(SocialMediaExtractor.isExtractJarEntryVisibleForResult(
+            true, "a.example", "cdn.a.example"))
+    }
+
+    @Test
+@Test
     fun `watchCredentialsAllowed - hanya host video sama persis dengan host tontonan`() {
         // Host sama persis: Cookie + Referer boleh dikirim.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
