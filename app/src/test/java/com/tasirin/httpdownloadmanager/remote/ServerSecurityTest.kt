@@ -179,6 +179,23 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_segmenPanjangTanpaGarisMiringTetapDisamarkan() {
+        // Issue #2676: pemeriksaan delimiter hanya menilai ekor
+        // pendek, jadi segmen puluhan ribu karakter tanpa garis
+        // miring tak lagi kuadratik; vonis redaksinya tak berubah,
+        // termasuk delimiter terenkode di ujung segmen panjang.
+        val panjang = "a".repeat(20_000)
+        assertEquals(
+            panjang + " token=<redacted>",
+            ServerSecurity.redactLogTextForExport(panjang + " token=SECRET123")
+        )
+        assertEquals(
+            panjang + "%2526token%253D<redacted>",
+            ServerSecurity.redactQueryForLog(panjang + "%2526token%253DSECRET123")
+        )
+    }
+
+    @Test
     fun redactQuery_pemisahTakLazimDisamarkan() {
         // Issue #2570: pemisah ganda-terenkode dan tak lazim di
         // query bersarang tak lagi meloloskan rahasia pihak ketiga.

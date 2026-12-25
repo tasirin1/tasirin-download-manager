@@ -565,7 +565,11 @@ object ServerSecurity {
     private fun hasLogDelimiterBefore(text: String, i: Int): Boolean {
         if (i == 0) return true
         if (text[i - 1] in "?&;,|# \t\r\n{[(\"'/\\=") return true
-        val before = text.substring(0, i).lowercase()
+        // Hanya ekor 6 karakter yang dinilai (akhiran terpanjang
+        // "&#x26;"/"\\u0026"): menyalin seluruh awalan membuat
+        // ekspor log kuadratik pada segmen tanpa garis miring
+        // (issue #2676).
+        val before = text.substring(maxOf(0, i - 6), i).lowercase()
         return before.endsWith("%2526") || before.endsWith("%253f") ||
             before.endsWith("%253b") || before.endsWith("%252c") ||
             before.endsWith("%257c") || before.endsWith("%2523") ||
@@ -585,7 +589,9 @@ object ServerSecurity {
         i: Int
     ): Boolean {
         if (i > 0 && text[i - 1] in "/\\=") return true
-        val before = text.substring(0, i).lowercase()
+        // Ekor 6 karakter saja, sama seperti helper di atas
+        // (issue #2676).
+        val before = text.substring(maxOf(0, i - 6), i).lowercase()
         // Delimiter ganda-terenkode (issue #2617) sejajar bentuk
         // tunggalnya di atas.
         return before.endsWith("%2f") || before.endsWith("%5c") ||
