@@ -1760,6 +1760,17 @@ object ServerSecurity {
     ): Boolean =
         bound != null && isUploadSessionMatch(bound, remoteIp, name, storage, folderPath, chunks)
 
+    /** Ikatan sesi upload kedaluwarsa dari AKTIVITAS TERAKHIR pengirim
+     *  sah, bukan waktu pembuatan (issue #2510): stempel disegarkan
+     *  tiap chunk yang lolos cocok sesi, retry cabang cepat yang lolos
+     *  gerbang, dan saat finalisasi selesai — upload >1 jam di LAN
+     *  lambat tak lagi kehilangan ikatannya di tengah jalan lalu
+     *  retry sahnya ditolak "session mismatch". Batas tegas `>`:
+     *  tepat di TTL belum kedaluwarsa. Murni agar bisa diuji; nilai
+     *  harapan dibuktikan port Python 1:1 (port2510.py). */
+    fun isUploadSessionBindingExpired(lastActivityMs: Long, nowMs: Long, ttlMs: Long): Boolean =
+        nowMs - lastActivityMs > ttlMs
+
     /** Nonce CSRF halaman login (issue #1219): token HMAC tanpa state
      *  berbentuk "expiry.signature" dengan domain "login:". Form HTML
      *  polos tak bisa memasang header X-Requested-With, jadi /api/login

@@ -3106,6 +3106,30 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun uploadSessionBinding_kedaluwarsaDariAktivitasTerakhir() {
+        // Issue #2510: ekspektasi dibuktikan port2510.py (port 1:1).
+        val ttl = 3_600_000L
+        assertFalse(ServerSecurity.isUploadSessionBindingExpired(0L, ttl, ttl))
+        assertTrue(ServerSecurity.isUploadSessionBindingExpired(0L, ttl + 1, ttl))
+        assertFalse(ServerSecurity.isUploadSessionBindingExpired(ttl, ttl, ttl))
+        assertFalse(ServerSecurity.isUploadSessionBindingExpired(2 * ttl, ttl, ttl))
+        // Wiring: stempel disegarkan pada chunk yang cocok, retry
+        // cabang cepat, dan finalisasi selesai; prune berkala memakai
+        // predikat yang sama terhadap stempel aktivitas terakhir.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(src.contains("ServerSecurity.isUploadSessionBindingExpired("))
+        assertTrue(
+            src.split("uploadSessionBindings[id] = it.first to System.currentTimeMillis()")
+                .size - 1 >= 2
+        )
+        assertTrue(
+            src.contains("uploadSessionBindings[id] = it to System.currentTimeMillis()")
+        )
+    }
+
+    @Test
     fun uploadVerifyToken_terikatIdDanWaktu() {
         val token = ServerSecurity.createUploadVerifyToken("upload-id", 1000L, "secret")
         assertTrue(

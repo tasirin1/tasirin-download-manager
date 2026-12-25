@@ -688,10 +688,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 }
             }
         }
-        // uploadSessionBindings: entry > 1 jam (seumur completedUploads,
-        // issue #2464) agar peta ikatan tak tumbuh tanpa batas.
+        // uploadSessionBindings: diam > 1 jam sejak AKTIVITAS TERAKHIR
+        // pengirim sah (seumur completedUploads, issue #2464 + #2510)
+        // agar peta ikatan tak tumbuh tanpa batas tanpa memangkas
+        // upload panjang yang masih aktif.
         if (uploadSessionBindings.size > 8) {
-            uploadSessionBindings.entries.removeIf { now - it.value.second > 3_600_000L }
+            uploadSessionBindings.entries.removeIf {
+                ServerSecurity.isUploadSessionBindingExpired(it.value.second, now, 3_600_000L)
+            }
         }
         // completedUploads: entry > 1 jam
         if (completedUploads.size > 8) {
@@ -1940,6 +1944,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             )
             return if (drained) resp else resp.closeConnection()
         }
+        // Retry sah yang lolos gerbang di atas adalah aktivitas
+        // pengirim terikat: segarkan stempel ikatan (issue #2510) agar
+        // retry berikutnya tak kehilangan ikatan di tengah jendela
+        // completed/finalizing.
+        if (completedUploads.containsKey(id) || finalizingUploads.containsKey(id)) {
+            uploadSessionBindings[id]?.let {
+                uploadSessionBindings[id] = it.first to System.currentTimeMillis()
+            }
+        }
         // Upload sudah selesai / sedang difinalisasi: balas cepat. Body tetap
         // dibaca & dibuang supaya koneksi keep-alive tidak rusak dan browser
         // tidak menganggap permintaan gagal (menutup koneksi saat body masih
@@ -2116,6 +2129,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 return jsonResponse(
                     JSONObject().put("ok", false).put("error", "Upload session mismatch")
                 ).closeConnection()
+            }
+            // Chunk yang lolos cocok sesi = aktivitas terakhir pengirim
+            // sah: segarkan stempel ikatan (issue #2510), bukan hanya
+            // saat chunk pertama membuatnya.
+            lock.binding?.let {
+                uploadSessionBindings[id] = it to System.currentTimeMillis()
             }
             return writeUploadChunk(
                 session, id, name, storage, folderPath,
@@ -2324,6 +2343,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // salah. Selaras jalur single-shot.
                         val doneName = published.fileName ?: finalName
                         completedUploads[id] = doneName to System.currentTimeMillis()
+                        // Umur ikatan diselaraskan dengan completedUploads
+                        // (issue #2510): finalisasi berkas besar bisa
+                        // berjalan lama sesudah chunk terakhir.
+                        uploadSessionBindings[id]?.let {
+                            uploadSessionBindings[id] = it.first to System.currentTimeMillis()
+                        }
                         appendLog("UPLOAD #$id COMPLETED -> $doneName")
                     } catch (e: Exception) {
                         // Pesan mentah exception (bisa memuat path absolut
