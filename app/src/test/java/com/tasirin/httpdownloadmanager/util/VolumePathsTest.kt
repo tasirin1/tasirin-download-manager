@@ -827,6 +827,29 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `enumerasi API lama menagih anggaran sebelum d_name (issue 2703)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/MediaLibrary.kt"
+        val src = SourceLocator.findSource(rel)!!.readText()
+        val loopAt = src.indexOf("val entry = readdir.invoke")
+        val budgetAt = src.indexOf("scanVisitBudgetExhausted(++visitedNodes)", loopAt)
+        val nameAt = src.indexOf("getField(\"d_name\")", loopAt)
+        assertTrue(loopAt >= 0 && budgetAt in loopAt until nameAt)
+        assertTrue(src.contains("throw NoSuchFieldException(\"d_name bukan String\")"))
+    }
+
+    @Test
+    fun `jendela cleanup thumbs bergilir anti starvation (issue 2705)`() {
+        assertEquals(listOf(0 to 100), MediaLibrary.thumbCleanupRanges(100, 5L))
+        assertEquals(listOf(0 to 4096), MediaLibrary.thumbCleanupRanges(10_000, 0L))
+        assertEquals(listOf(4096 to 8192), MediaLibrary.thumbCleanupRanges(10_000, 1L))
+        assertEquals(
+            listOf(8192 to 10_000, 0 to 2288),
+            MediaLibrary.thumbCleanupRanges(10_000, 2L)
+        )
+        assertTrue(MediaLibrary.thumbCleanupRanges(0, 1L).isEmpty())
+    }
+
+    @Test
     fun `isValidTreeUriString menolak folder_uri warisan rusak`() {
         // Issue #2437.
         assertTrue(

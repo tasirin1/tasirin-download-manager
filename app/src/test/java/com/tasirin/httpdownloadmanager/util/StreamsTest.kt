@@ -99,6 +99,18 @@ class StreamsTest {
         )
         assertEquals("abc", whole.text)
         assertEquals(false, whole.truncated)
+        // Probe sesudah plafon menilai deadline (issue #2706):
+        // deadline lewat saat plafon tercapai = terpotong
+        // tanpa mengonsumsi byte probe.
+        var calls = 0
+        val probeInput = ByteArrayInputStream("abcdeX".toByteArray())
+        val probed = readBoundedFlagged(
+            probeInput, 5, deadlineNanos = 100L,
+            nowNanos = { if (calls++ == 0) 0L else 100L }
+        )
+        assertEquals("abcde", probed.text)
+        assertEquals(true, probed.truncated)
+        assertEquals('X'.code, probeInput.read())
     }
 
     @Test

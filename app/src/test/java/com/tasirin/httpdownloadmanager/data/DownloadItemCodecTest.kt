@@ -408,6 +408,17 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - error disanitasi dari kontrol dan bidi (issue 2709)`() {
+        assertEquals(
+            "gagal abc def",
+            DownloadItemCodec.decodedError("gagal\u202Eabc\ndef")
+        )
+        assertEquals(null, DownloadItemCodec.decodedError("\u2060\u0001"))
+        assertEquals("biasa", DownloadItemCodec.decodedError("biasa"))
+        assertEquals(null, DownloadItemCodec.decodedError(""))
+    }
+
+    @Test
     fun `decode - entri url header postBody raksasa dilewati, mirror raksasa dibuang (issue 2169)`() {
         // "https://example.com/" = 20 char, jadi 2029 'a' = 2049 char.
         val longUrl = "https://example.com/" + "a".repeat(2029)

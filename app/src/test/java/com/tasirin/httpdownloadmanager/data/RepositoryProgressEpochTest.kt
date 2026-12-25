@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.data
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,5 +47,13 @@ class RepositoryProgressEpochTest {
         assertFalse(shouldClearProgressBlob(5, 3, invalidationPending = false))
         assertTrue(shouldOverlayStoredProgress(invalidationPending = false))
         assertFalse(shouldOverlayStoredProgress(invalidationPending = true))
+    }
+    @Test
+    fun `reprepare tak menyalin progressVersion terkini (issue 2699)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/data/DownloadRepository.kt"
+        val src = SourceLocator.findSource(rel)!!.readText()
+        assertFalse(src.contains("prepared.progressVersion = fresh.progressVersion"))
+        // Versi lama 2 vs progres baru 3: blob tak boleh dihapus.
+        assertFalse(shouldClearProgressBlob(3, 2, invalidationPending = false))
     }
 }

@@ -24,8 +24,12 @@ class FileNamesTest {
         assertEquals("a_b.mp4", FileNames.safe("a\u0085b.mp4"))
         assertEquals("_..mp4", FileNames.safe("..mp4"))
         assertEquals("download", FileNames.safe(".."))
-        // Nama bertitik satu di depan (hidden file) tetap sah.
-        assertEquals(".hidden", FileNames.safe(".hidden"))
+        // Nama bertitik satu di depan dinetralkan (issue #2710):
+        // tak menjadi berkas tersembunyi.
+        assertEquals("_.hidden", FileNames.safe(".hidden"))
+        assertEquals("film_.mp4", FileNames.safe("film\u2060.mp4"))
+        assertEquals("a_b.mp4", FileNames.safe("a\u00ADb.mp4"))
+        assertEquals("a_b.mp4", FileNames.safe("a\uDB40\uDC41b.mp4"))
         // Hasil sanitasi lolos validator lengkap.
         assertTrue(
             com.tasirin.httpdownloadmanager.remote.ServerSecurity

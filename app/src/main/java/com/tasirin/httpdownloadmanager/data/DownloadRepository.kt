@@ -112,10 +112,10 @@ class DownloadRepository(context: Context) {
         // plafon hasil, dan plafon panjang field yang sama
         // persis dengan decode — bukan sapuan terpisah yang bisa
         // mengambil entri invalid/duplikat/di luar plafon.
-        val decodedItems = if (arr != null) {
-            DownloadItemCodec.decode(arr)
+        val (decodedItems, authOverflow) = if (arr != null) {
+            DownloadItemCodec.decodeWithStoredAuthOverflow(arr)
         } else {
-            emptyList()
+            emptyList<DownloadItem>() to emptyMap()
         }
         val items = decodedItems.map { item ->
             // Kredensial dan secret header/body disimpan terenkripsi (API 23+);
@@ -145,7 +145,7 @@ class DownloadRepository(context: Context) {
         }
         degradedLoad = isDegradedLoad(dropped, items.size, arr?.length())
         storedCreds.clear()
-        storedCreds.putAll(storedCredsOf(decodedItems))
+        storedCreds.putAll(storedCredsOf(decodedItems, authOverflow))
         recomputeWeakStorage()
         if (!shouldOverlayStoredProgress(progressInvalidationPending)) {
             // Blob progres pra-pembatalan belum terhapus dari disk
@@ -363,10 +363,10 @@ class DownloadRepository(context: Context) {
             generationAtStart = Crypto.keyGeneration
             encItems = items.map { item ->
                 val stored = storedCreds[item.id]
-                if (stored != null && (shouldRestoreStored(item.username, stored.first) ||
-                            shouldRestoreStored(item.password, stored.second) ||
-                            shouldRestoreStored(item.headers, stored.third) ||
-                            shouldRestoreStored(item.postBody, stored.fourth))
+                if (stored != null && (shouldRestoreStored(item.username, stored.first, DownloadItemCodec.MAX_ADD_AUTH_CHARS) ||
+                            shouldRestoreStored(item.password, stored.second, DownloadItemCodec.MAX_ADD_AUTH_CHARS) ||
+                            shouldRestoreStored(item.headers, stored.third, DownloadItemCodec.MAX_ADD_HEADERS_CHARS) ||
+                            shouldRestoreStored(item.postBody, stored.fourth, DownloadItemCodec.MAX_ADD_POST_BODY_CHARS))
                 ) {
                     // Sebagian field gagal di-decrypt: enkripsi ulang
                     // per field yang sehat dengan stabilitas generasi
@@ -411,7 +411,11 @@ class DownloadRepository(context: Context) {
             val fresh = preparePersist(prepared.sourceItems, prepared.userCleared)
                 ?: return
             prepared.encoded = fresh.encoded
-            prepared.progressVersion = fresh.progressVersion
+            // progressVersion SENGAJA tak disalin dari fresh
+            // (issue #2699): sourceItems tetap snapshot lama,
+            // jadi versi progresnya wajib versi saat snapshot
+            // itu disiapkan — menyalin versi terkini membuat
+            // blob progres yang lebih baru ikut terhapus.
             prepared.newStoredCreds = fresh.newStoredCreds
             prepared.keyGeneration = fresh.keyGeneration
         }
@@ -499,13 +503,13 @@ class DownloadRepository(context: Context) {
             attempt++
             generationAtStart = Crypto.keyGeneration
             quad = Quad(
-                if (shouldRestoreStored(item.username, stored.first)) stored.first
+                if (shouldRestoreStored(item.username, stored.first, DownloadItemCodec.MAX_ADD_AUTH_CHARS)) stored.first
                 else Crypto.encrypt(item.username),
-                if (shouldRestoreStored(item.password, stored.second)) stored.second
+                if (shouldRestoreStored(item.password, stored.second, DownloadItemCodec.MAX_ADD_AUTH_CHARS)) stored.second
                 else Crypto.encrypt(item.password),
-                if (shouldRestoreStored(item.headers, stored.third)) stored.third
+                if (shouldRestoreStored(item.headers, stored.third, DownloadItemCodec.MAX_ADD_HEADERS_CHARS)) stored.third
                 else Crypto.encrypt(item.headers),
-                if (shouldRestoreStored(item.postBody, stored.fourth)) stored.fourth
+                if (shouldRestoreStored(item.postBody, stored.fourth, DownloadItemCodec.MAX_ADD_POST_BODY_CHARS)) stored.fourth
                 else Crypto.encrypt(item.postBody)
             )
         } while (shouldRetryCredEncryption(attempt, generationAtStart, Crypto.keyGeneration))
@@ -630,8 +634,18 @@ class DownloadRepository(context: Context) {
  *  mungkin. Fitur edit kredensial di masa depan WAJIB memakai jalur
  *  eksplisit di repository (mis. membuang entri storedCreds item itu)
  *  untuk pengosongan, bukan sekadar mengosongkan field in-memory. */
-internal fun shouldRestoreStored(currentPlain: String, storedEnc: String?): Boolean =
-    currentPlain.isEmpty() && Crypto.isEncrypted(storedEnc)
+internal fun shouldRestoreStored(
+    currentPlain: String,
+    storedEnc: String?,
+    plainCap: Int = Int.MAX_VALUE
+): Boolean =
+    currentPlain.isEmpty() && !storedEnc.isNullOrEmpty() &&
+        (Crypto.isEncrypted(storedEnc) ||
+            // Auth warisan di atas plafon decode (issue #2708):
+            // field kosong karena dibuang decode, bukan karena
+            // dikosongkan pengguna — panjang melewati plafon
+            // membedakannya dari pengosongan eksplisit.
+            !DownloadItemCodec.storedFieldWithinCap(storedEnc, plainCap))
 
 /** True bila salah satu dari empat field kredensial tersimpan lemah
  *  (plaintext eksplisit `plain:` atau legacy tanpa prefix). Murni agar
@@ -768,9 +782,13 @@ internal fun shouldRepreparePreparedSave(
  *  id, plafon hasil, dan plafon panjang decode. Murni;
  *  ekspektasi dibuktikan port Python 1:1. */
 internal fun storedCredsOf(
-    decodedItems: List<DownloadItem>
+    decodedItems: List<DownloadItem>,
+    authOverflow: Map<String, Pair<String, String>> = emptyMap()
 ): Map<String, DownloadRepository.Quad> = decodedItems.associate {
+    val over = authOverflow[it.id]
     it.id to DownloadRepository.Quad(
-        it.username, it.password, it.headers, it.postBody
+        over?.first?.ifEmpty { it.username } ?: it.username,
+        over?.second?.ifEmpty { it.password } ?: it.password,
+        it.headers, it.postBody
     )
 }

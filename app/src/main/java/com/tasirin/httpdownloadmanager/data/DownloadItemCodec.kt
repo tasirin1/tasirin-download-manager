@@ -228,12 +228,26 @@ object DownloadItemCodec {
     /** Varian array: pemanggil yang sudah memegang JSONArray terparse (mis.
      *  DownloadRepository.load yang butuh panjang + kredensial dari blob yang
      *  sama) tak perlu parse ulang blob besar yang sama berkali-kali. */
-    fun decode(arr: JSONArray, coerceActiveToPaused: Boolean = true): List<DownloadItem> {
+    fun decode(arr: JSONArray, coerceActiveToPaused: Boolean = true): List<DownloadItem> =
+        decodeWithStoredAuthOverflow(arr, coerceActiveToPaused).first
+
+    /** Decode + auth tersimpan yang melewati plafon decode
+     *  (issue #2708): username/password raksasa dibuang dari
+     *  item, tetapi blob tersimpannya wajib dipertahankan
+     *  repository agar save pertama tak menghapusnya permanen.
+     *  Hanya dari entri valid pertama per id yang sama dengan
+     *  hasil decode (validitas/dedupe/plafon selaras #2644). */
+    internal fun decodeWithStoredAuthOverflow(
+        arr: JSONArray,
+        coerceActiveToPaused: Boolean = true
+    ): Pair<List<DownloadItem>, Map<String, Pair<String, String>>> {
         val items = mutableListOf<DownloadItem>()
+        val overflow = mutableMapOf<String, Pair<String, String>>()
         val seenIds = HashSet<String>()
         for (i in 0 until minOf(arr.length(), MAX_SCANNED_ITEMS)) {
             if (items.size >= MAX_DECODED_ITEMS) break
-            val item = parseItem(arr.optJSONObject(i), coerceActiveToPaused) ?: continue
+            val obj = arr.optJSONObject(i)
+            val item = parseItem(obj, coerceActiveToPaused) ?: continue
             // Id duplikat dari blob korup/asing (issue #942): engine
             // menilai per-id dengan first-match, jadi duplikat kedua
             // akan membeku permanen dan remove(id) menghapus daftarnya
@@ -242,8 +256,17 @@ object DownloadItemCodec {
             // sejajar postur defensif codec (#733/#748).
             if (!seenIds.add(item.id)) continue
             items.add(item)
+            val rawUser = obj?.optString("username").orEmpty()
+            val rawPass = obj?.optString("password").orEmpty()
+            val userOver = !storedFieldWithinCap(rawUser, MAX_ADD_AUTH_CHARS)
+            val passOver = !storedFieldWithinCap(rawPass, MAX_ADD_AUTH_CHARS)
+            if (userOver || passOver) {
+                overflow[item.id] =
+                    (if (userOver) rawUser else "") to
+                        (if (passOver) rawPass else "")
+            }
         }
-        return items
+        return items to overflow
     }
 
     /** Jumlah entri blob yang hilang saat decode: gagal parse ATAU id
@@ -335,8 +358,7 @@ object DownloadItemCodec {
                 // Pesan error raksasa dari blob lama dipangkas saat decode
                 // (issue #1675): tanpa ini nilai yang pernah tersimpan
                 // utuh sebelum plafon ikut ter-encode ulang selamanya.
-                error = o.optString("error").ifEmpty { null }
-                    ?.let { FileNames.take(it, MAX_ERROR_CHARS) },
+                error = decodedError(o.optString("error")),
                 contentUri = o.optString("contentUri")
                     .takeIf { it.length <= MAX_PATH_CHARS }?.ifEmpty { null },
                 filePath = o.optString("filePath")
@@ -440,22 +462,53 @@ object DownloadItemCodec {
      *  (issue #2643): 512 char CJK = 1536 byte dulu lolos dan
      *  gagal ENAMETOOLONG sebagai kunci .part/nama terbit.
      *  Murni; ekspektasi dibuktikan port Python 1:1. */
+    /** Pesan error dari blob disanitasi (issue #2709):
+     *  kontrol, newline, bidi, dan pemformat tak terlihat
+     *  diganti spasi agar tak menypoofing tampilan status di
+     *  UI/notifikasi/log; plafon panjang tetap berlaku.
+     *  Murni; ekspektasi dibuktikan port Python 1:1. */
+    internal fun decodedError(raw: String): String? {
+        if (raw.isEmpty()) return null
+        val sb = StringBuilder(minOf(raw.length, MAX_ERROR_CHARS))
+        var i = 0
+        while (i < raw.length) {
+            val cp = Character.codePointAt(raw, i)
+            val bad = cp < 0x20 || cp in 0x7F..0x9F ||
+                cp == 0x061C || cp == 0xFEFF || cp == 0x2060 ||
+                cp == 0x00AD || cp == 0x034F ||
+                cp in 0x200B..0x200F || cp in 0x2028..0x202E ||
+                cp in 0x2066..0x206F || cp in 0xFFF9..0xFFFB ||
+                cp == 0xE0001 || cp in 0xE0020..0xE007F
+            if (bad) sb.append(' ') else sb.appendCodePoint(cp)
+            i += Character.charCount(cp)
+        }
+        return FileNames.take(sb.toString(), MAX_ERROR_CHARS)
+            .trim().ifEmpty { null }
+    }
+
     internal fun decodedFileName(raw: String): String {
         val capped = FileNames.take(raw, MAX_FILE_NAME_CHARS)
         val sb = StringBuilder(capped.length)
-        for (c in capped) {
+        var idx = 0
+        while (idx < capped.length) {
+            val cp = Character.codePointAt(capped, idx)
+            val c = capped[idx]
             if (c == '/' || c == '\\' || c.isISOControl() ||
                 c in '\u200E'..'\u200F' || c in '\u202A'..'\u202E' ||
                 c == '\u061C' || c in '\u200B'..'\u200D' ||
                 c == '\uFEFF' || c in '\u2028'..'\u2029' ||
-                c in '\u2066'..'\u2069' ||
+                c in '\u2066'..'\u206F' || c == '\u2060' ||
+                c == '\u00AD' || c == '\u034F' ||
+                c in '\uFFF9'..'\uFFFB' ||
+                cp == 0xE0001 || cp in 0xE0020..0xE007F ||
                 c == ':' || c == '*' || c == '?' || c == '"' ||
                 c == '<' || c == '>' || c == '|'
-            ) sb.append('_') else sb.append(c)
+            ) sb.append('_') else sb.appendCodePoint(cp)
+            idx += Character.charCount(cp)
         }
         var clean = sb.toString().trim().trimEnd('.', ' ')
         if (clean.isEmpty() || clean == "." || clean == "..") return "unknown"
-        if (clean.startsWith("..")) clean = "_$clean"
+        if (clean.startsWith(".")) clean = "_$clean"
         val base = clean.substringBefore('.').trimEnd('.', ' ')
             .uppercase(Locale.ROOT)
         if (base in RESERVED_NAMES) clean = "_$clean"

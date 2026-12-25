@@ -232,6 +232,18 @@ class SocialMediaExtractorTest {
                 mimeType = "m".repeat(500)
             )
         ))[0]
+        // URL/cookies raksasa diplafon (issue #2701).
+        assertNull(SocialMediaExtractor.capExtractResult(
+            SocialMediaExtractor.Result("x".repeat(8193), "v.mp4", "Judul")))
+        val cappedUrls = SocialMediaExtractor.capExtractResult(
+            SocialMediaExtractor.Result(
+                "https://cdn.example.com/v.mp4", "v.mp4", "Judul",
+                cookies = "k=" + "y".repeat(9000),
+                audioUrl = "a".repeat(8193), videoUrl = "https://cdn.example.com/x.mp4"
+            ))!!
+        assertEquals("", cappedUrls.audioUrl)
+        assertEquals("https://cdn.example.com/x.mp4", cappedUrls.videoUrl)
+        assertEquals("", cappedUrls.cookies)
         assertEquals(64, bloated.quality.length)
         assertEquals(128, bloated.mimeType.length)
         assertEquals("a".repeat(236) + ".mp4", bloated.fileName)
@@ -1734,6 +1746,15 @@ class SocialMediaExtractorTest {
         assertTrue(SocialMediaExtractor.parseFacebookPage(lookasideOnly, "1", "").isEmpty())
         // Halaman terlalu pendek ditolak.
         assertTrue(SocialMediaExtractor.parseFacebookPage("{}", "1", "").isEmpty())
+        // Entri invalid menagih plafon periksa (issue #2702):
+        // 250 hd_src tak sah sebelum yang sah membuat lintasan
+        // terstruktur berhenti; yang tersisa hanya fallback
+        // generik berlabel SD, bukan HD terstruktur.
+        val flooded = "{\"pad\":\"" + "a".repeat(200) + "\"," +
+            (1..250).joinToString(",") { "\"hd_src\":\"x\"" } +
+            ",\"hd_src\":\"https://video.xx.fbcdn.net/o1/hd.mp4?_nc_cat=108\"}"
+        val floodedOptions = SocialMediaExtractor.parseFacebookPage(flooded, "1", "")
+        assertTrue(floodedOptions.none { it.quality == "HD" })
     }
 
     @Test
@@ -1837,6 +1858,20 @@ class SocialMediaExtractorTest {
         assertEquals(
             listOf("A.mp4", "a.mp4"),
             SocialMediaExtractor.numberFileNameCollisions(listOf("A.mp4", "a.mp4"))
+        )
+        // Nama literal berakhiran -2 tak ditabrak penomoran
+        // (issue #2712).
+        assertEquals(
+            listOf("a.mp4", "a-3.mp4", "a-2.mp4"),
+            SocialMediaExtractor.numberFileNameCollisions(
+                listOf("a.mp4", "a.mp4", "a-2.mp4")
+            )
+        )
+        assertEquals(
+            listOf("a-2.mp4", "a.mp4", "a-3.mp4"),
+            SocialMediaExtractor.numberFileNameCollisions(
+                listOf("a-2.mp4", "a.mp4", "a.mp4")
+            )
         )
     }
 
@@ -3737,13 +3772,34 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+        fun `kunci jar memuat path dan hasil tak disaring path halaman (issue 2711)`() {
+        val root = SocialMediaExtractor.extractJarKey("session", "a.example", "/")
+        val dl = SocialMediaExtractor.extractJarKey("session", "a.example", "/download")
+        assertTrue(root != dl)
+        assertEquals(
+            Triple("session", "a.example", "/"),
+            SocialMediaExtractor.extractJarKey("session", "a.example", null)
+        )
+        assertTrue(SocialMediaExtractor.isExtractJarEntryVisibleForResult(
+            true, "a.example", "a.example"))
+        assertFalse(SocialMediaExtractor.isExtractJarEntryVisibleForResult(
+            true, "a.example", "cdn.a.example"))
+    }
+
+    @Test
+@Test
     fun `watchCredentialsAllowed - hanya host video sama persis dengan host tontonan`() {
         // Host sama persis: Cookie + Referer boleh dikirim.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
             "https://watch.example.com/v.mp4", "https://watch.example.com/watch/1"))
-        // Skema/port beda tak masalah: yang dibandingkan hanya host.
+        // Port standar eksplisit tetap sah.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
-            "http://watch.example.com:8080/v.mp4", "https://watch.example.com/watch/1"))
+            "https://watch.example.com:443/v.mp4", "https://watch.example.com/watch/1"))
+        // Http polos / port non-standar sehost: ditolak (issue #2700).
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "http://watch.example.com/v.mp4", "https://watch.example.com/watch/1"))
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://watch.example.com:8443/v.mp4", "https://watch.example.com/watch/1"))
         // Host tak peka huruf besar-kecil.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
             "https://WATCH.example.com/v.mp4", "https://watch.example.com/"))

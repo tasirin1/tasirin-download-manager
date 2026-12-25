@@ -200,4 +200,11 @@ class MediaLibraryNomediaTest {
         assertTrue(MediaLibrary.scanSkippedCapReached(96_001))
         assertFalse(MediaLibrary.scanSkippedCapReached(0))
     }
+    @Test
+    fun `pencarian nomedia ekstra tak dibebankan anggaran global (issue 2704)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/MediaLibrary.kt"
+        val src = SourceLocator.findSource(rel)!!.readText()
+        assertFalse(src.contains("examined += extra"))
+        assertTrue(src.contains("visitedNodes += examined"))
+    }
 }
