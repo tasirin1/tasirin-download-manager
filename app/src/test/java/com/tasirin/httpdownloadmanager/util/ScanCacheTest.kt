@@ -55,4 +55,12 @@ class ScanCacheTest {
         assertFalse(MediaLibrary.isMediaEntryReadable(null, "u:saf-only", { false }))
         assertFalse(MediaLibrary.isMediaEntryReadable(null, null, { true }))
     }
+
+    @Test
+    fun `debounce observer menjadwalkan invalidasi ekor`() {
+        // Issue #2916: di dalam jendela = sisa + 1, lewat = sekarang.
+        assertEquals(0L, MediaLibrary.observerDebounceDelayMs(20_001L, 10_000L))
+        assertEquals(5_001L, MediaLibrary.observerDebounceDelayMs(15_000L, 10_000L))
+        assertEquals(1L, MediaLibrary.observerDebounceDelayMs(20_000L, 10_000L))
+    }
 }
