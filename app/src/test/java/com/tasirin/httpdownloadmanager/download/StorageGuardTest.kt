@@ -64,6 +64,26 @@ class StorageGuardTest {
     }
 
     @Test
+    fun `klaim mux adaptif berbagi anggaran temp (issue 2730)`() {
+        // Contoh audit: bebas 1000, cadangan 2, total gabungan 600.
+        // Byte baru lolos, salinan mux ketiga harus ditolak di muka.
+        val budget = AdaptiveSharedBudget(1000L, 1000L, 2L)
+        assertTrue(budget.claimNewBytes(600L))
+        assertFalse(budget.claimMuxBytes(600L))
+        // Resume penuh: byte baru 0, mux 600 muat di bebas segar.
+        val resume = AdaptiveSharedBudget(1000L, 1000L, 2L)
+        assertTrue(resume.claimNewBytes(0L) && resume.claimMuxBytes(600L))
+        // Pas muat: 499 + 499 = 998 = plafon.
+        val pas = AdaptiveSharedBudget(1000L, 1000L, 2L)
+        assertTrue(pas.claimNewBytes(499L) && pas.claimMuxBytes(499L))
+        // Cek segar pra-remux (chunked tanpa klaim muka).
+        assertTrue(muxOutputFitsTemp(1000L, 998L, 2L))
+        assertFalse(muxOutputFitsTemp(1000L, 999L, 2L))
+        assertFalse(muxOutputFitsTemp(1L, 1L, 2L))
+        assertTrue(muxOutputFitsTemp(1000L, 0L, 2L))
+    }
+
+    @Test
     fun `tulis adaptif gabungan dibatasi plafon bersama (issue 2667)`() {
         val budget = AdaptiveSharedBudget(1000L, 1000L, 2L)
         assertTrue(budget.tryWrite(600L))

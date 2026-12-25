@@ -4177,6 +4177,17 @@ class DownloadEngine(appContext: Context) {
                                 "available ${Formats.bytes(sharedBudget.destFreeBytes)}"
                         )
                     }
+                    // Salinan ketiga hasil mux tinggal di volume temp
+                    // yang sama (issue #2730): total sisi ini ikut
+                    // mengklaim anggaran temp, bukan hanya tujuan.
+                    if (sharedBudget != null && !sharedBudget.claimMuxBytes(existing)) {
+                        runCatching { conn.disconnect() }
+                        throw IOException(
+                            "Not enough storage for adaptive merge: combined need " +
+                                "${Formats.bytes(sharedBudget.claimedNewBytes())}, " +
+                                "available ${Formats.bytes(sharedBudget.tempFreeBytes)}"
+                        )
+                    }
                     runCatching { conn.disconnect() }
                     totalSink?.set(existing)
                     bytesSink?.set(existing)
@@ -4290,6 +4301,18 @@ class DownloadEngine(appContext: Context) {
                                 "combined need " +
                                 "${Formats.bytes(sharedBudget.claimedTotalBytes())}, " +
                                 "available ${Formats.bytes(sharedBudget.destFreeBytes)}"
+                        )
+                    }
+                    // Hasil remux adalah salinan ketiga sebesar total
+                    // gabungan di volume temp (issue #2730): klaim
+                    // mux berbagi penghitung temp dengan byte baru,
+                    // jadi jejak temp+mux dinilai di muka, bukan
+                    // ENOSPC di tengah remux sesudah unduhan tuntas.
+                    if (!sharedBudget.claimMuxBytes(total)) {
+                        throw IOException(
+                            "Not enough storage for adaptive merge: combined need " +
+                                "${Formats.bytes(sharedBudget.claimedNewBytes())}, " +
+                                "available ${Formats.bytes(sharedBudget.tempFreeBytes)}"
                         )
                     }
                 } else {
@@ -4560,6 +4583,18 @@ class DownloadEngine(appContext: Context) {
             // selalu tertelan throttle 1 detik, jadi tanpa flush ini
             // tampilan membeku di ±99% selama remux berjalan — dan di
             // perangkat lambat remux bisa ber menit-menit.
+            // Total tak dikenal (chunked) tak pernah mengklaim mux di
+            // muka (issue #2730): nilai salinan ketiga terhadap ruang
+            // temp SEGAR sebelum remux menulis, gagal jelas di sini
+            // (temp dipertahankan) bukan ENOSPC di tengah muxer.
+            val muxBytes = videoMp4.length() + audioM4a.length()
+            val tempFreeNow = mp4.absoluteFile.parentFile?.usableSpace ?: Long.MAX_VALUE
+            if (!muxOutputFitsTemp(tempFreeNow, muxBytes, MIN_FREE_BYTES)) {
+                throw IOException(
+                    "Not enough storage for adaptive merge: need " +
+                        "${Formats.bytes(muxBytes)}, available ${Formats.bytes(tempFreeNow)}"
+                )
+            }
             val mergeStartPercent = flushMuxProgress(item, progress)
             // Job ditangkap di badan coroutine: coroutineContext tidak sah
             // diakses dari lambda non-suspend isCancelled milik muxer.
@@ -7672,6 +7707,13 @@ internal fun applyLimitAndPriority(
 internal fun isStorageAlmostFull(freeBytes: Long?, minFreeBytes: Long): Boolean =
     freeBytes != null && freeBytes < minFreeBytes
 
+/** Hasil mux sebesar [muxBytes] muat di ruang temp segar
+ *  [freeBytes] sesudah cadangan (issue #2730)? Dinilai sebelum
+ *  remux untuk total tak dikenal yang tak mengklaim di muka.
+ *  Murni agar bisa di-unit-test. */
+internal fun muxOutputFitsTemp(freeBytes: Long, muxBytes: Long, minFreeBytes: Long): Boolean =
+    muxBytes <= (freeBytes - minFreeBytes).coerceAtLeast(0)
+
 /** Anggaran ruang BERSAMA video+audio adaptif paralel (issue
  *  #2667): kedua sisi dulu masing-masing menilai klaimnya terhadap
  *  snapshot ruang bebas penuh yang sama, jadi 600+600 MB lolos pada
@@ -7697,6 +7739,11 @@ internal class AdaptiveSharedBudget(
     // Klaim CAS tanpa overflow: klaim raksasa dekat Long.MAX_VALUE
     // tak boleh membungkus jumlah gabungan jadi negatif lalu lolos.
     fun claimNewBytes(bytes: Long): Boolean = claim(claimedNew, bytes, tempCap)
+
+    /** Klaim salinan hasil mux di volume temp (issue #2730):
+     *  berbagi penghitung yang sama dengan byte baru, karena jejak
+     *  temp saat remux = temp video+audio + hasil mux. */
+    fun claimMuxBytes(bytes: Long): Boolean = claim(claimedNew, bytes, tempCap)
 
     fun claimTotal(bytes: Long): Boolean = claim(claimedTotal, bytes, destCap)
 
