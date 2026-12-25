@@ -80,6 +80,32 @@ class UrlCandidateTrimTest {
             extractUrls("x".repeat(300_000) + " https://late.example")
         )
         assertEquals(emptyList<String>(), extractUrls("tanpa url"))
+        // URL tunggal raksasa dibuang utuh (issue #2764).
+        assertEquals(
+            emptyList<String>(),
+            extractUrls("https://x.example/" + "a".repeat(9000))
+        )
+        assertEquals(
+            listOf("https://x.example/" + "a".repeat(8000)),
+            extractUrls("https://x.example/" + "a".repeat(8000))
+        )
+    }
+
+    @Test
+    fun `teks masuk dan bahan sidik intent berplafon`() {
+        // Ekspektasi port Python 1:1 port-2764.py.
+        assertEquals(262_144, capIncomingText("x".repeat(300_000)).length)
+        assertEquals("abc", capIncomingText("abc"))
+        assertEquals("abc", intentSigMaterial("abc"))
+        val material = intentSigMaterial(
+            "a".repeat(10_000) + "b".repeat(10_000)
+        )
+        assertEquals(8192 + 1 + 5 + 1 + 8192, material.length)
+        assertEquals(
+            true,
+            intentSigMaterial("a".repeat(20_000)) !=
+                intentSigMaterial("a".repeat(19_999) + "b")
+        )
     }
 
     @Test

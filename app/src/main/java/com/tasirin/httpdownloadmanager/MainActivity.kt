@@ -659,7 +659,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 "view:" + intent.data?.toString().orEmpty()
             else -> return null
         }
-        return sha256Hex(raw)
+        return sha256Hex(intentSigMaterial(raw))
     }
 
     // Sidik intent lewat StoragePrefs (issue #1076): berkas prefs
@@ -743,7 +743,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             }
         }
         val urlInput = view.findViewById<EditText>(R.id.input_url)
-        if (!prefillUrl.isNullOrBlank()) urlInput.setText(prefillUrl)
+        // Teks masuk berplafon sebelum masuk EditText (issue
+        // #2764): share/clipboard raksasa tak di-layout utuh;
+        // plafon sama dengan pindai extractUrls, jadi tak ada
+        // URL yang hilang dari yang memang akan diekstrak.
+        if (!prefillUrl.isNullOrBlank()) {
+            urlInput.setText(capIncomingText(prefillUrl))
+        }
         val nameInput = view.findViewById<EditText>(R.id.input_name)
         val usernameInput = view.findViewById<EditText>(R.id.input_username)
         val passwordInput = view.findViewById<EditText>(R.id.input_password)
@@ -781,7 +787,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             if (text.isEmpty()) {
                 Toast.makeText(this, R.string.clipboard_empty, Toast.LENGTH_SHORT).show()
             } else {
-                urlInput.setText(text)
+                urlInput.setText(capIncomingText(text))
                 urlInput.setSelection(urlInput.text.length)
             }
         }
@@ -2677,6 +2683,23 @@ internal fun shouldHandleIncomingIntent(
 ): Boolean =
     isAddShortcut || !restored || (intentSig != null && intentSig != lastIntentSig)
 
+/** Teks share/clipboard berplafon sebelum masuk EditText
+ *  (issue #2764): sama dengan plafon pindai extractUrls,
+ *  jadi pemangkasan tak membuang URL yang akan diekstrak.
+ *  Murni agar bisa di-unit-test. */
+internal fun capIncomingText(text: String): String =
+    text.take(262_144)
+
+/** Bahan sidik intent berplafon (issue #2764): hash tak lagi
+ *  menelan teks share utuh di main thread; awal + panjang +
+ *  akhir cukup membedakan share yang berbeda. Murni. */
+internal fun intentSigMaterial(raw: String): String =
+    if (raw.length <= 16_384) {
+        raw
+    } else {
+        raw.take(8192) + ":" + raw.length + ":" + raw.takeLast(8192)
+    }
+
 /** Ekstraksi URL dari teks tempelan/share berplafon (issue
  *  #2695): pindai paling banyak 262144 char pertama dan
  *  kembalikan paling banyak 200 URL unik (plafon antrean
@@ -2696,7 +2719,11 @@ internal fun extractUrls(text: String): List<String> =
             }
         }
         .filter {
-            it.startsWith("http://") || it.startsWith("https://")
+            // URL tunggal berplafon 8192 (issue #2764, pola
+            // capGrabUrl): kandidat raksasa dibuang utuh,
+            // bukan diteruskan ke probe/intent.
+            it.length <= 8192 &&
+                (it.startsWith("http://") || it.startsWith("https://"))
         }
         .distinct()
         .take(200)
