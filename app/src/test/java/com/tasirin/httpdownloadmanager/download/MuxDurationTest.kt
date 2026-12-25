@@ -123,4 +123,29 @@ class MuxDurationTest {
         }
         assertEquals(0, clamped.rememberedPtsCount)
     }
+
+    @Test
+    fun `duplikat atas blok kontigu penuh - lompat ke ujung blok (issue 2861)`() {
+        // Pola rakitan audit: isi 0..8191 lalu duplikat 0,1,2,...
+        // Nilai harapan dibuktikan port Python 1:1 interval.
+        val writer = MuxPtsWriter()
+        repeat(MuxPtsWriter.MAX_REMEMBERED_PTS) { i ->
+            assertEquals(i.toLong(), writer.next(i.toLong(), 0L, bFramesSupported = true))
+        }
+        repeat(MuxPtsWriter.MAX_REMEMBERED_PTS) { i ->
+            assertEquals(
+                (MuxPtsWriter.MAX_REMEMBERED_PTS + i).toLong(),
+                writer.next(i.toLong(), 0L, bFramesSupported = true)
+            )
+        }
+        assertEquals(MuxPtsWriter.MAX_REMEMBERED_PTS, writer.rememberedPtsCount)
+        // Lubang bebas di tengah blok dipakai lagi, bukan dilompati.
+        val holed = MuxPtsWriter()
+        assertEquals(
+            listOf(0L, 2L, 3L, 1L, 4L),
+            listOf(0L, 2L, 2L, 0L, 2L).map {
+                holed.next(it, 0L, bFramesSupported = true)
+            }
+        )
+    }
 }

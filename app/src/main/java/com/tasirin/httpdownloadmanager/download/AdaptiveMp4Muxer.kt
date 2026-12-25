@@ -8,6 +8,7 @@ import android.os.Build
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.TreeMap
 import java.util.concurrent.CancellationException
 
 /** Remux video MP4 (video-only) + audio MP4/M4A (AAC, keduanya dari
@@ -407,17 +408,72 @@ internal class MuxPtsWriter {
     private val usedPts = LinkedHashSet<Long>()
     private var lastPts = -1L
     private var negativeClampFloor = 0L
-    private val nextDuplicateCandidate = HashMap<Long, Long>()
+
+    // Interval PTS terpakai yang berdampingan digabung (issue
+    // #2861): mencari nilai bebas berikutnya sesudah blok kontigu
+    // sepanjang jendela ingatan cukup melompat ke ujung intervalnya
+    // (log jumlah interval), bukan memindai tiap entri — pola
+    // duplikat rakitan atas blok 0..8191 dulu memindai ±8192 entri
+    // per duplikat. Kunci = awal interval, nilai = ujung inklusif;
+    // interval tak pernah berdampingan (selalu digabung saat add).
+    private val usedIntervals = TreeMap<Long, Long>()
 
     /** Jumlah PTS yang sedang diingat (seam uji plafon #2800). */
     internal val rememberedPtsCount: Int get() = usedPts.size
 
+    /** Nilai bebas terkecil >= [from] menurut interval terpakai. */
+    private fun nextFreePts(from: Long): Long {
+        val floor = usedIntervals.floorEntry(from) ?: return from
+        return if (floor.value < from) from else floor.value + 1
+    }
+
+    private fun intervalAdd(x: Long) {
+        val floor = usedIntervals.floorEntry(x)
+        if (floor != null && floor.value >= x - 1) {
+            var end = maxOf(floor.value, x)
+            val next = usedIntervals.higherEntry(floor.key)
+            if (next != null && next.key <= end + 1) {
+                end = maxOf(end, next.value)
+                usedIntervals.remove(next.key)
+            }
+            usedIntervals[floor.key] = end
+            return
+        }
+        val next = usedIntervals.higherEntry(x)
+        if (next != null && next.key == x + 1) {
+            usedIntervals.remove(next.key)
+            usedIntervals[x] = next.value
+        } else {
+            usedIntervals[x] = x
+        }
+    }
+
+    private fun intervalRemove(x: Long) {
+        val floor = usedIntervals.floorEntry(x) ?: return
+        val start = floor.key
+        val end = floor.value
+        if (end < x) return
+        when {
+            start == end -> usedIntervals.remove(start)
+            x == start -> {
+                usedIntervals.remove(start)
+                usedIntervals[start + 1] = end
+            }
+            x == end -> usedIntervals[start] = end - 1
+            else -> {
+                usedIntervals[start] = x - 1
+                usedIntervals[x + 1] = end
+            }
+        }
+    }
+
     private fun remember(out: Long) {
-        usedPts.add(out)
+        if (usedPts.add(out)) intervalAdd(out)
         if (usedPts.size > MAX_REMEMBERED_PTS) {
             val eldest = usedPts.iterator()
-            eldest.next()
+            val evicted = eldest.next()
             eldest.remove()
+            intervalRemove(evicted)
         }
     }
 
@@ -439,24 +495,11 @@ internal class MuxPtsWriter {
         }
         val out = when {
             normalized < 0 -> {
-                var candidate = negativeClampFloor
-                while (candidate in usedPts) candidate++
+                val candidate = nextFreePts(negativeClampFloor)
                 negativeClampFloor = candidate + 1
                 candidate
             }
-            normalized in usedPts -> {
-                var candidate = nextDuplicateCandidate[normalized]
-                    ?: (normalized + 1)
-                while (candidate in usedPts) candidate++
-                // Peta kandidat ikut berplafon (issue #2800):
-                // dibersihkan penuh, kandidat dihitung ulang dari
-                // normalized+1 dan while di atas tetap menjaganya.
-                if (nextDuplicateCandidate.size >= MAX_REMEMBERED_PTS) {
-                    nextDuplicateCandidate.clear()
-                }
-                nextDuplicateCandidate[normalized] = candidate + 1
-                candidate
-            }
+            normalized in usedPts -> nextFreePts(normalized + 1)
             else -> normalized
         }
         remember(out)
