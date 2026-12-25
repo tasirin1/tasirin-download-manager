@@ -238,6 +238,14 @@ class StagingNoFollowTest {
             "preparedWriteDir gagal untuk folder baru harus jatuh ke folder aplikasi SSD",
             resolve.contains("secondaryAppPartialDir(destPath, create = true)")
         )
+        // Issue #2580: varian baca-saja mencerminkan cabang tulis --
+        // validatedWriteDir gagal + gerbang rantai sekunder lolos =
+        // folder aplikasi SSD, bukan langsung internal. Tiga situs
+        // create=false: cermin itu, cabang tak-bisa-tulis, dan
+        // kelengketan folder aplikasi.
+        assertEquals(
+            3, countOccurrences(resolve, "secondaryAppPartialDir(destPath, create = false)")
+        )
         val esp = bodyOf(fileSaverStripped(), "fun writeViaExternalStorageProvider(")
         assertTrue(
             "ESP harus membuat direktori antara yang belum ada",

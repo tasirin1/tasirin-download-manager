@@ -170,7 +170,19 @@ class FileSaver(context: Context) {
                 }
             } ?: return downloadDir
         } else {
-            validatedWriteDir(File(destPath)) ?: return downloadDir
+            validatedWriteDir(File(destPath)) ?: run {
+                // Cerminkan cabang tulis (issue #2580): folder tujuan
+                // yang keluar dari root tulis saat ini tetapi lolos
+                // gerbang rantai sekunder menyelesaikan ke folder
+                // aplikasi SSD yang sama, bukan langsung internal --
+                // penjaga ruang baca-saja wajib menilai volume tempat
+                // .part item benar-benar hidup.
+                if (secondaryChainFolder(destPath) != null) {
+                    secondaryAppPartialDir(destPath, create = false)
+                } else {
+                    null
+                }
+            } ?: return downloadDir
         }
         if (create && (!destDir.isDirectory || !destDir.canWrite())) {
             // Folder tujuan volume sekunder tak bisa ditulis mentah
