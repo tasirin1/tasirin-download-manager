@@ -541,7 +541,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val query = ServerSecurity.redactQueryForLog(session.queryParameterString?.take(160))
         // Path ikut disensor: /share/<token> setara password dan tak boleh
         // masuk buffer log / ekspor TXT (query token= sudah disensor).
-        val safeUri = ServerSecurity.redactUriForLog(session.uri)
+        // URI dipotong sebelum redaksi (issue #2866): buffer log
+        // hanya menyimpan 400 char, URI raksasa tak perlu diproses
+        // utuh; token rute /share/ berada di awal path.
+        val safeUri = ServerSecurity.redactUriForLog(session.uri.take(512))
         appendLog(
             "${session.method.name} $safeUri$query -> HTTP ${response.status.requestStatus} " +
                 "(${elapsedMs}ms) $remote"
@@ -7114,7 +7117,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // sekaligus, termasuk jalur yang akan datang. Idempotent atas
         // baris yang sudah teredaksi di appendRequestLog; buffer log
         // adalah sumber ekspor TXT yang sama (dipakai juga #1657).
-        ServerSecurity.redactLogTextForExport(message).replace(LOG_SANITIZE_RE, " ")
+        ServerSecurity.redactLogMessageForAppend(message).replace(LOG_SANITIZE_RE, " ")
     )
 
     fun logVersion(): Long = serverLog.version()
@@ -7132,11 +7135,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     fun clearLog() = serverLog.clear()
 
     private fun logError(e: Throwable) {
-        // Redaksi baris log server (issue #1689): pesan exception bisa
-        // memuat URL bertanda tangan / token — CrashLog.append sudah
-        // menyensor isinya sendiri (#1661), tetapi baris "ERROR ..."
-        // di log server (LogActivity + ekspor) masih mentah.
-        appendLog(ServerSecurity.redactLogTextForExport("ERROR ${e.message}"))
+        // Redaksi baris log server: pesan exception bisa memuat URL
+        // bertanda tangan / token — appendLog meredaksi (dan memotong
+        // sebelum redaksi, issue #2866) semua baris yang masuk buffer,
+        // jadi tak perlu redaksi terpisah atas pesan utuh di sini.
+        appendLog("ERROR ${e.message}")
         // Throttle crash.log per tanda tangan (issue #1689): exception
         // serve yang berulang (mis. endpoint rusak dihantam loop)
         // menulis stack trace lengkap tiap kali dan mengusir bukti

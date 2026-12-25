@@ -276,6 +276,52 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_uriRaksasaTanpaSkemaTetapUtuhDanCepat() {
+        // Issue #2866: skema URL di teks bebas kini dibatasi
+        // 32 char; rentetan alfanumerik raksasa tanpa "://" tak
+        // lagi kuadratik dan vonis redaksinya tak berubah.
+        val panjang = "a".repeat(50_000)
+        assertEquals(
+            "GET /$panjang -> HTTP 401",
+            ServerSecurity.redactLogTextForExport("GET /$panjang -> HTTP 401")
+        )
+        // Skema tepat 32 char dan skema lebih panjang sama-sama
+        // tetap menyamarkan userinfo + query token.
+        val skema32 = "a".repeat(32)
+        assertEquals(
+            "$skema32://<redacted>@h/f?token=<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "$skema32://user:sandi123@h/f?token=" + "abc123hash"
+            )
+        )
+        val skema40 = "a".repeat(40)
+        assertEquals(
+            "$skema40://<redacted>@h/f?token=<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "$skema40://user:sandi123@h/f?token=" + "abc123hash"
+            )
+        )
+    }
+
+    @Test
+    fun redactLogMessageForAppend_potongSebelumRedaksi() {
+        // Issue #2866: pesan baris log dipotong 1.024 char
+        // sebelum pipa redaksi; rahasia di dalam jendela tetap
+        // tersamar, ekor raksasa tak diproses.
+        val hasil = ServerSecurity.redactLogMessageForAppend(
+            "FS DELETE: token=" + "abc123hash" + " /" + "p".repeat(5_000)
+        )
+        assertEquals(
+            "FS DELETE: token=" + "<redacted>" + " /" + "p".repeat(1024 - 29),
+            hasil
+        )
+        assertEquals(
+            "LOGIN OK",
+            ServerSecurity.redactLogMessageForAppend("LOGIN OK")
+        )
+    }
+
+    @Test
     fun redactQuery_pemisahTakLazimDisamarkan() {
         // Issue #2570: pemisah ganda-terenkode dan tak lazim di
         // query bersarang tak lagi meloloskan rahasia pihak ketiga.

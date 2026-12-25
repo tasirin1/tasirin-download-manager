@@ -1173,6 +1173,18 @@ object ServerSecurity {
         return redactTokenValues(uriRedacted)
     }
 
+    /** Redaksi satu baris log sebelum masuk buffer (issue #2866):
+     *  pesan dipotong 1.024 char SEBELUM pipa redaksi, bukan
+     *  sesudahnya. Buffer log sendiri hanya menyimpan 400 char
+     *  per baris, jadi memproses pesan utuh (URI ±100 KB dari
+     *  LAN, path form sampai 4 MiB) hanya membakar worker.
+     *  Potongan 1.024 > 400 yang disimpan memberi margin agar
+     *  rahasia yang mulai di dalam jendela simpan tetap utuh
+     *  bentuknya saat pola redaksi menilai. Ekspor teks utuh
+     *  tetap memakai [redactLogTextForExport] tanpa potongan. */
+    fun redactLogMessageForAppend(message: String): String =
+        redactLogTextForExport(message.take(1024))
+
     /** Header kredensial di teks bebas (issue #2568): nilai
      *  sampai akhir baris — `Authorization: Bearer …` dua token
      *  dan `Cookie: a=b; c=d` ber-`;` tak boleh tersisa sebagian.
@@ -1249,9 +1261,17 @@ object ServerSecurity {
     /** URL di dalam teks bebas (issue #2568: skema apa pun +
      *  protocol-relative, bukan hanya http — userinfo
      *  `ftp://user:sandi@host`/`//user:sandi@host` sama
-     *  rahasianya): berhenti di whitespace atau pembatas markup. */
+     *  rahasianya): berhenti di whitespace atau pembatas markup.
+     *  Panjang skema dibatasi 32 char (issue #2866): tanpa batas,
+     *  rentetan alfanumerik panjang tanpa `://` membuat pola ini
+     *  kuadratik (di tiap posisi kelas skema rakus sampai ujung
+     *  lalu mundur selangkah demi selangkah) sehingga satu URI
+     *  ±100 KB dari LAN membakar worker puluhan detik hanya untuk
+     *  redaksi log. Skema sah terpanjang jauh di bawah 32; skema
+     *  lebih panjang tetap tertangkap mulai ≤32 char sebelum
+     *  `://` sehingga userinfo/query-nya tetap tersamar. */
     private val LOG_URL_IN_TEXT_RE =
-        Regex("(?:[A-Za-z][A-Za-z0-9+.-]*://|//)[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+        Regex("(?:[A-Za-z][A-Za-z0-9+.-]{0,31}://|//)[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
 
     /** Redaksi URL lengkap untuk log (issue #1611): query disamarkan
      *  seperti redactQueryForLog (token/sig/signature/hmac/X-Amz-Signature
