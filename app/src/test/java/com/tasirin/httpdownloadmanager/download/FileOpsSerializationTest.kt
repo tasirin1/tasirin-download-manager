@@ -102,6 +102,26 @@ class FileOpsSerializationTest {
     }
 
     @Test
+    fun `penanda commit dicabut sesudah handleFailure selesai (issue 2731)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val body = src!!
+        // Pembungkus handleFailure menjalankan badan di try dan
+        // mencabut penanda di finally: tak ada pencabutan di awal
+        // badan yang membuka jendela cancel/remove sebelum status
+        // berubah.
+        val wrapperAt = body.indexOf("private fun handleFailure(id: String, message: String?) {")
+        val innerAt = body.indexOf("private fun handleFailureInner(id: String, message: String?) {")
+        assertTrue(wrapperAt >= 0 && innerAt > wrapperAt)
+        val wrapper = body.substring(wrapperAt, innerAt)
+        assertTrue(wrapper.contains("handleFailureInner(id, message)"))
+        assertTrue(wrapper.indexOf("finally") < wrapper.indexOf("committedReplacements.remove(id)"))
+        val innerHead = body.substring(innerAt, innerAt + 600)
+        assertTrue(!innerHead.contains("committedReplacements.remove(id)"))
+    }
+
+    @Test
     fun `cancel penerus sesudah commit penggantian ditolak (issue 2664)`() {
         val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
         val src = SourceLocator.findSource(rel)?.readText()

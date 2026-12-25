@@ -3269,12 +3269,22 @@ class DownloadEngine(appContext: Context) {
     }
 
     private fun handleFailure(id: String, message: String?) {
-        // Finalisasi gagal sesudah commit penggantian (issue
-        // #2661, mis. organize melempar): penanda commit dicabut
-        // agar item yang kini FAILED/retry bisa dihapus pengguna
-        // lagi — penghapusan sesudah titik ini adalah niat
-        // eksplisit atas item gagal, bukan yatim finalisasi.
-        committedReplacements.remove(id)
+        // Penanda commit penggantian baru dicabut SESUDAH seluruh
+        // pemrosesan gagal selesai (issue #2731): mencabutnya di
+        // awal membuka lagi jendela cancel/remove yang ditutup
+        // #2661/#2664 selama item masih DOWNLOADING dan berkas
+        // terbit penerus masih satu-satunya salinan. finally
+        // menjamin pencabutan di semua cabang (FAILED/PENDING/
+        // PAUSED/mirror/item hilang) sesudah transisi statusnya
+        // tertulis, sejajar completePublished.
+        try {
+            handleFailureInner(id, message)
+        } finally {
+            committedReplacements.remove(id)
+        }
+    }
+
+    private fun handleFailureInner(id: String, message: String?) {
         // Jaring pengaman parkiran penggantian (issue #896) berjalan
         // SEBELUM penilaian item (issue #908): rollback tak bergantung
         // pada item, dan item yang sudah terhapus dari daftar (dihapus
