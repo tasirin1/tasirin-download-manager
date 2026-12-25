@@ -56,6 +56,34 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `permintaan update baru diantre saat winding down atau versi lain`() {
+        // Ekspektasi port Python 1:1 port-2763.py (6 kasus OK).
+        val downloading = UpdateFlow.SessionPhase.DOWNLOADING
+        assertTrue(
+            UpdateFlow.shouldQueueUpdateRequest(downloading, true, 10, 10)
+        )
+        assertTrue(
+            UpdateFlow.shouldQueueUpdateRequest(downloading, true, 10, 11)
+        )
+        assertTrue(
+            UpdateFlow.shouldQueueUpdateRequest(downloading, false, 10, 11)
+        )
+        assertTrue(
+            !UpdateFlow.shouldQueueUpdateRequest(downloading, false, 10, 10)
+        )
+        assertTrue(
+            !UpdateFlow.shouldQueueUpdateRequest(
+                UpdateFlow.SessionPhase.READY, false, 10, 11
+            )
+        )
+        assertTrue(
+            !UpdateFlow.shouldQueueUpdateRequest(
+                UpdateFlow.SessionPhase.FAILED, false, 10, 11
+            )
+        )
+    }
+
+    @Test
     fun `apk cache dibuat terbaca installer android enam`() {
         val dir = Files.createTempDirectory("update-flow").toFile()
         try {

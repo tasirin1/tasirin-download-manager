@@ -77,6 +77,27 @@ object UpdateFlow {
         SessionPhase.FAILED -> AttachAction.SHOW_FAILURE
     }
 
+    /** Permintaan cek baru wajib diantre, bukan dibuang (issue
+     *  #2763): sesi lama sedang winding-down sesudah batal,
+     *  atau sedang mengunduh versi lain dari yang baru
+     *  ditemukan. Versi sama yang sehat cukup ditempel.
+     *  Murni agar bisa di-unit-test. */
+    internal fun shouldQueueUpdateRequest(
+        phase: SessionPhase,
+        cancelRequested: Boolean,
+        existingVersionCode: Int,
+        newVersionCode: Int
+    ): Boolean = phase == SessionPhase.DOWNLOADING &&
+        (cancelRequested || newVersionCode != existingVersionCode)
+
+    /** Permintaan update yang diantre selagi sesi lama
+     *  winding-down / mengunduh versi lain (issue #2763). */
+    private class PendingRequest(
+        val info: UpdateInfo,
+        val activity: WeakReference<AppCompatActivity>,
+        val onStatus: (String) -> Unit
+    )
+
     private class Session(val info: UpdateInfo) {
         var phase: SessionPhase = SessionPhase.DOWNLOADING
         val cancelled = AtomicBoolean(false)
@@ -100,6 +121,9 @@ object UpdateFlow {
     @Volatile
     private var session: Session? = null
 
+    @Volatile
+    private var pendingRequest: PendingRequest? = null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     /**
@@ -119,17 +143,40 @@ object UpdateFlow {
             when {
                 existing.phase == SessionPhase.DOWNLOADING -> {
                     bind(existing, activity, onStatus)
-                    if (existing.cancelled.get()) {
+                    if (shouldQueueUpdateRequest(
+                            existing.phase,
+                            existing.cancelled.get(),
+                            existing.info.versionCode,
+                            info.versionCode
+                        )
+                    ) {
+                        // Antre, jangan buang diam-diam (issue
+                        // #2763): dimulai otomatis sesudah sesi
+                        // lama selesai winding-down / selesai
+                        // mengunduh versi lamanya. Batal eksplisit
+                        // sesudah ini membuang antrean
+                        // (requestCancel).
+                        pendingRequest = PendingRequest(
+                            info, WeakReference(activity), onStatus
+                        )
                         onStatus(
                             activity.getString(
-                                R.string.update_already_downloading
+                                R.string.update_downloading,
+                                info.versionName
                             )
                         )
-                        Toast.makeText(
-                            activity,
-                            R.string.update_already_downloading,
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        if (existing.cancelled.get()) {
+                            Toast.makeText(
+                                activity,
+                                activity.getString(
+                                    R.string.update_downloading,
+                                    info.versionName
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            attach(existing, activity)
+                        }
                     } else {
                         attach(existing, activity)
                     }
@@ -144,6 +191,7 @@ object UpdateFlow {
                 else -> clearSession(existing)
             }
         }
+        pendingRequest = null
         val fresh = Session(info)
         session = fresh
         bind(fresh, activity, onStatus)
@@ -285,6 +333,24 @@ object UpdateFlow {
         } else {
             result
         }
+        // Antrean permintaan baru (issue #2763) dimulai
+        // menggantikan vonis sesi lama: versi yang pengguna
+        // minta terakhir yang diunduh/ditawarkan, bukan versi
+        // lama yang sudah disusul atau sesi yang dibatalkan.
+        val pending = pendingRequest
+        if (pending != null) {
+            pendingRequest = null
+            val pendingActivity = pending.activity.get()?.takeIf {
+                !it.isFinishing && !it.isDestroyed
+            }
+            if (pendingActivity != null) {
+                clearSession(target)
+                downloadAndOfferInstall(
+                    pendingActivity, pending.info, pending.onStatus
+                )
+                return
+            }
+        }
         when (effective) {
             is UpdateDownload.Result.Ok -> {
                 target.phase = SessionPhase.READY
@@ -378,6 +444,12 @@ object UpdateFlow {
      *  responseCode/read bangun sekarang, bukan sesudah
      *  timeout 20-30 detik. */
     private fun requestCancel(target: Session) {
+        // Batal eksplisit juga membuang antrean versi lain
+        // (issue #2763): pengguna menyatakan berhenti sekarang.
+        // Antrean yang dibuat SESUDAH batal (cek ulang saat
+        // winding-down) tidak kena, karena requestCancel tak
+        // dipanggil lagi untuknya.
+        pendingRequest = null
         target.cancelled.set(true)
         runCatching { target.connection.get()?.disconnect() }
     }
