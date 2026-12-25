@@ -632,6 +632,11 @@ class VolumePathsTest {
         assertEquals(null, claimedDocName("film (1).mp4", "film.mp4", 5L))
         assertEquals(null, claimedDocName("film.mp4", "film.mp4", null))
         assertEquals("film.mp4", claimedDocName(null, "film.mp4", 0L))
+        // Issue #2581: nama aktual kosong/blank jatuh ke nama
+        // diminta; ekspektasi port Python 1:1
+        // (audit-dm-20261225-2/port-2581.py).
+        assertEquals("film.mp4", claimedDocName("", "film.mp4", 0L))
+        assertEquals("film.mp4", claimedDocName("   ", "film.mp4", 0L))
     }
 
     @Test

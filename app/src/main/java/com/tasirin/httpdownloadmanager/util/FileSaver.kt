@@ -5141,12 +5141,17 @@ internal fun grantStillNeeded(
  *  murni): dokumen baru selalu kosong, jadi ukuran >0 berarti provider
  *  mengembalikan dokumen lama milik pihak lain — apa pun nama
  *  aktualnya. length() yang melempar (null) gagal-tertutup, bukan
- *  dianggap kosong. null = tolak, jangan truncate/hapus. */
+ *  dianggap kosong. null = tolak, jangan truncate/hapus. Nama
+ *  aktual kosong/blank dari provider jatuh ke nama diminta (issue
+ *  #2581, sejajar actualNameOrFallback) -- nama hasil klaim kosong
+ *  tak boleh menjadi nama terbitan. */
 internal fun claimedDocName(
     actual: String?,
     requested: String,
     size: Long?
-): String? = if (size == null || size > 0L) null else actual ?: requested
+): String? =
+    if (size == null || size > 0L) null
+    else actualNameOrFallback(actual, requested)
 
 /** Masa tenggang prune hibah SAF baru (issue #2531, murni): hibah
  *  yang dicatat <24 jam lalu tak dilepas walau foldernya belum
