@@ -45,6 +45,20 @@ class AddDownloadDialogTest {
     }
 
     @Test
+    fun `plafon gulir dihitung ulang di dalam listener layout`() {
+        // Issue #2511: activity tidak dibuat ulang saat rotasi
+        // (configChanges), jadi plafon yang dihitung sekali sebelum
+        // listener terpasang basi sesudah portrait diputar ke
+        // landscape. Perhitungan plafon wajib berada SESUDAH
+        // addOnLayoutChangeListener agar tiap layout memakai tinggi
+        // layar terkini.
+        val src = mainSource()
+        val listener = src.indexOf("addScrollContent.addOnLayoutChangeListener")
+        val cap = src.indexOf("val addScrollCap")
+        assertTrue(listener >= 0 && cap > listener)
+    }
+
+    @Test
     fun `toggle advanced focusable dan mengumumkan statusnya`() {
         // Issue #2483: tanpa focusable eksplisit D-pad API 23-25
         // melewati toggle; status buka/tutup wajib ada di

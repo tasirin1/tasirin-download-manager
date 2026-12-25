@@ -690,10 +690,17 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         // memasang tinggi ScrollView tak mengubah tinggi isinya.
         val addScroll = view.findViewById<ScrollView>(R.id.add_download_scroll)
         val addScrollContent = view.findViewById<View>(R.id.add_download_scroll_content)
-        val addScrollCap = (
-            (resources.displayMetrics.heightPixels * 0.92f).toInt() - dp(132)
-            ).coerceAtLeast(dp(160))
         addScrollContent.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            // Plafon dihitung ulang tiap layout (issue #2511):
+            // activity tidak dibuat ulang saat rotasi (configChanges),
+            // jadi plafon yang dihitung sekali saat dialog dibuka
+            // basi sesudah portrait diputar ke landscape dan sheet
+            // kembali meluber. Listener menembak lagi saat batas isi
+            // berubah karena rotasi, dan resources saat itu sudah
+            // memuat tinggi layar yang baru.
+            val addScrollCap = (
+                (resources.displayMetrics.heightPixels * 0.92f).toInt() - dp(132)
+                ).coerceAtLeast(dp(160))
             val target = minOf(bottom - top, addScrollCap)
             if (target > 0 && addScroll.layoutParams.height != target) {
                 addScroll.layoutParams.height = target
