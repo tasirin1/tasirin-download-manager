@@ -2089,24 +2089,7 @@ class FileSaver(context: Context) {
     /** Lepas hibah tulis persisten yang tak lagi menaungi folder
      *  terkonfigurasi atau lokasi item mana pun (issue #2434). */
     private fun pruneStaleSafGrants(items: List<DownloadItem>) {
-        val configured = buildList {
-            StoragePrefs.getTextFolder(appContext)?.let { add(it) }
-            addAll(StoragePrefs.getExtraFolders(appContext))
-            addAll(StoragePrefs.getGalleryFolders(appContext))
-            items.forEach { item ->
-                item.folderPath?.takeIf { it.isNotBlank() }
-                    ?.let { dirForFolderPath(it)?.absolutePath }?.let { add(it) }
-                item.filePath?.takeIf { it.startsWith("/") }
-                    ?.let { File(it).parent }?.let { add(it) }
-                item.contentUri?.takeIf { it.isNotEmpty() }?.let { uriText ->
-                    val docId = runCatching {
-                        DocumentsContract.getDocumentId(uriText.toUri())
-                    }.getOrNull()
-                    docId?.let { VolumePaths.treeDocumentIdToPath(it) }
-                        ?.let { add(File(it).parent ?: it) }
-                }
-            }
-        }
+        val configured = configuredSafGrantPaths(appContext, items)
         val customUri = customFolderUri()?.toString()
         val resolver = appContext.contentResolver
         resolver.persistedUriPermissions
@@ -4778,6 +4761,56 @@ internal fun probeWritableDirectory(dir: File): Boolean {
  *  wajib menaungi, dinaungi, atau persis folder terkonfigurasi /
  *  lokasi item (batas segmen). Hibah tanpa path terpetakan dan
  *  bukan folder kustom adalah yatim. */
+/** Inventaris path yang masih membutuhkan hibah SAF (issue #2513):
+ *  folder teks, Extra, Galeri tersimpan, dan lokasi tiap item.
+ *  Satu sumber untuk sapuan hibah yatim DAN pelepasan hibah sesudah
+ *  move/pilih folder yang gagal — pelepasan yang menilai dari
+ *  inventaris lebih sempit mencabut hibah lama yang masih dipakai
+ *  konfigurasi/item lain (takePersistableUriPermission atas pohon
+ *  yang sudah berhibah bersifat idempoten). */
+internal fun configuredSafGrantPaths(
+    context: Context,
+    items: List<DownloadItem>
+): List<String> = buildList {
+    StoragePrefs.getTextFolder(context)?.let { add(it) }
+    addAll(StoragePrefs.getExtraFolders(context))
+    addAll(StoragePrefs.getGalleryFolders(context))
+    items.forEach { item ->
+        item.folderPath?.takeIf { it.isNotBlank() }
+            ?.let { dirForFolderPath(it)?.absolutePath }?.let { add(it) }
+        item.filePath?.takeIf { it.startsWith("/") }
+            ?.let { File(it).parent }?.let { add(it) }
+        item.contentUri?.takeIf { it.isNotEmpty() }?.let { uriText ->
+            val docId = runCatching {
+                DocumentsContract.getDocumentId(uriText.toUri())
+            }.getOrNull()
+            docId?.let { VolumePaths.treeDocumentIdToPath(it) }
+                ?.let { add(File(it).parent ?: it) }
+        }
+    }
+}
+
+/** Vonis satu hibah pohon masih dibutuhkan konfigurasi/item mana
+ *  pun (issue #2513), termasuk folder kustom folder_uri. Wajib
+ *  dinilai sebelum releasePersistableUriPermission pada jalur
+ *  gagal: hibah yang dilepas bisa jadi hibah lama yang menaungi
+ *  folder Extra/teks/Galeri atau lokasi item selesai lain. */
+internal fun safGrantStillNeeded(
+    context: Context,
+    uri: Uri,
+    items: List<DownloadItem>
+): Boolean {
+    val grantPath = runCatching {
+        DocumentsContract.getTreeDocumentId(uri)
+    }.getOrNull()?.let { VolumePaths.treeDocumentIdToPath(it) }
+    return grantStillNeeded(
+        grantPath = grantPath,
+        configuredPaths = configuredSafGrantPaths(context, items),
+        isCustomFolderUri = uri.toString() ==
+            StoragePrefs.getFolderUri(context)?.toString()
+    )
+}
+
 internal fun grantStillNeeded(
     grantPath: String?,
     configuredPaths: List<String>,

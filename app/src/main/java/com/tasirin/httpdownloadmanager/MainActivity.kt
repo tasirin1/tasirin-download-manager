@@ -71,6 +71,7 @@ import com.tasirin.httpdownloadmanager.util.setupSpinner
 import com.tasirin.httpdownloadmanager.util.versionCodeCompat
 import com.tasirin.httpdownloadmanager.util.packageInfoCompat
 import com.tasirin.httpdownloadmanager.util.SpeedOptions
+import com.tasirin.httpdownloadmanager.util.safGrantStillNeeded
 import com.tasirin.httpdownloadmanager.util.sha256Hex
 import com.tasirin.httpdownloadmanager.util.OpenDocumentTreePersistable
 import kotlinx.coroutines.Dispatchers
@@ -214,10 +215,19 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                         // rename/hapus berikutnya membutuhkannya;
                         // sapuan hibah yatim yang membersihkannya
                         // sesudah item tak lagi di sana.
-                        if (message == R.string.move_destination_unavailable ||
-                            message == R.string.move_destination_read_only ||
-                            message == R.string.move_source_unavailable ||
-                            message == R.string.move_failed
+                        // Pelepasan hanya bila hibah itu tak lagi
+                        // dibutuhkan konfigurasi/item lain (issue
+                        // #2513): take atas pohon yang sudah
+                        // berhibah idempoten, jadi hibah ini bisa
+                        // jadi hibah lama folder Extra/Galeri/item
+                        // selesai lain di pohon yang sama.
+                        if ((message == R.string.move_destination_unavailable ||
+                                message == R.string.move_destination_read_only ||
+                                message == R.string.move_source_unavailable ||
+                                message == R.string.move_failed) &&
+                            !safGrantStillNeeded(
+                                this@MainActivity, uri, App.engine.items.value
+                            )
                         ) {
                             runCatching {
                                 contentResolver.releasePersistableUriPermission(

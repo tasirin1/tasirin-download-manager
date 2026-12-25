@@ -50,6 +50,7 @@ import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.Updater
 import com.tasirin.httpdownloadmanager.util.VolumePaths
 import com.tasirin.httpdownloadmanager.util.OpenDocumentTreePersistable
+import com.tasirin.httpdownloadmanager.util.safGrantStillNeeded
 import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.setupSpinner
 import java.io.File
@@ -2975,8 +2976,14 @@ class SettingsActivity : AppCompatActivity() {
             if (!resolved.admitted) {
                 // Admission final menolak (issue #2434): hibah yang
                 // sempat diambil sesudah pra-saring dilepas lagi
-                // kecuali ia menaungi folder tersimpan.
-                if (!coversConfigured) {
+                // kecuali ia masih dibutuhkan konfigurasi/item lain
+                // (issue #2513: coversConfigured hanya menilai
+                // Extra + teks, bukan Galeri/folder_uri/lokasi item).
+                if (!coversConfigured &&
+                    !safGrantStillNeeded(
+                        this@SettingsActivity, uri, App.engine.items.value
+                    )
+                ) {
                     runCatching {
                         contentResolver.releasePersistableUriPermission(
                             uri,
