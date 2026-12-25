@@ -143,4 +143,27 @@ class SettingsUiWiringTest {
         assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = true)").size - 1 >= 3)
         assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = false)").size - 1 >= 3)
     }
+
+    @Test
+    fun `penyegaran UA dari prefs tanpa efek samping pilihan pengguna`() {
+        // Issue #2822: setSelection penyegaran dulu diperlakukan
+        // listener sebagai ketukan Custom (requestFocus + flush
+        // teks lama). Penanda programatik + posisi yang
+        // diharapkan wajib ada, dan teks kolom diperbarui
+        // sebelum seleksi berubah.
+        val src = settingsSource()
+        assertTrue(src.contains("private var updatingUaSelection = false"))
+        assertTrue(src.contains("private var uaProgrammaticPosition = -1"))
+        assertTrue(src.contains("if (!isInitial && !isProgrammatic)"))
+        assertTrue(src.contains("uaCustomSelected && !updatingUaSelection"))
+        val refresh = src.substring(
+            src.indexOf("private fun refreshUserAgentFromPrefs"),
+            src.indexOf("private fun refreshSpinnerSelection")
+        )
+        assertTrue(refresh.contains("updatingUaSelection = true"))
+        assertTrue(
+            refresh.indexOf("input.setText(savedUA)") <
+                refresh.indexOf("spinner.setSelection(idx)")
+        )
+    }
 }

@@ -169,6 +169,16 @@ class SettingsActivity : AppCompatActivity() {
     // sumber yang sama di wiring awal dan di penyegaran.
     private var spinnerUserAgent: Spinner? = null
     private var customUaInput: EditText? = null
+    // Penanda seleksi UA programatik dari penyegaran prefs
+    // (issue #2822, pola updatingPortInput): listener spinner
+    // tak boleh memperlakukan penyegaran sebagai pilihan
+    // pengguna (merebut fokus + flush teks kolom lama).
+    // Callback Spinner bisa terposting sesudah setSelection
+    // kembali, jadi posisi yang diharapkan ikut disimpan dan
+    // dikonsumsi callback pertamanya; callback posisi lain
+    // membatalkannya.
+    private var updatingUaSelection = false
+    private var uaProgrammaticPosition = -1
     // Flush debounce UA kustom (issue #2484): diisi wireDownloadSettings
     // dengan penutup atas runnable debounce-nya, dipanggil wireSave +
     // onPause agar ketikan <450 ms sebelum Simpan/Back tak hilang.
@@ -2492,11 +2502,18 @@ class SettingsActivity : AppCompatActivity() {
                 uaCustomSelected = position == uaPresets.size - 1
                 val isInitial = uaInitialCallbackPending
                 uaInitialCallbackPending = false
+                // Seleksi programatik penyegaran prefs (issue
+                // #2822): tampilkan/sembunyikan kolom saja, tanpa
+                // efek samping pilihan pengguna di bawah.
+                val expectedProgrammatic = uaProgrammaticPosition
+                uaProgrammaticPosition = -1
+                val isProgrammatic = updatingUaSelection ||
+                    position == expectedProgrammatic
                 // Tanpa formEdited (issue #1654): spinner langsung
                 // tersimpan; bendera itu hanya untuk kolom port.
                 if (value == "CUSTOM") {
                     customUAInput.visibility = View.VISIBLE
-                    if (!isInitial) {
+                    if (!isInitial && !isProgrammatic) {
                         // Memilih Custom lagi sesudah preset wajib
                         // menerapkan teks yang tampil (issue
                         // #2634): tanpa bendera kotor, gerbang
@@ -2515,10 +2532,15 @@ class SettingsActivity : AppCompatActivity() {
                     // #2242: preset dipilih — ketikan kustom lama
                     // ditinggalkan pengguna, bendera kotornya gugur
                     // supaya onResume boleh menyegarkan lagi dari prefs.
-                    customUaEdited = false
+                    // Seleksi programatik penyegaran (#2822) tak
+                    // menyentuh bendera maupun prefs: nilainya
+                    // memang sudah dari prefs.
+                    if (!isProgrammatic) customUaEdited = false
                     // Penjaga nilai-sama (issue #1100): callback awal tak
                     // menulis ulang UA yang sama + me-refresh engine.
-                    if (value != StoragePrefs.getUserAgent(this@SettingsActivity)) {
+                    if (!isProgrammatic &&
+                        value != StoragePrefs.getUserAgent(this@SettingsActivity)
+                    ) {
                         StoragePrefs.setUserAgent(this@SettingsActivity, value)
                         runCatching { App.engine.refreshUserAgent() }
                     }
@@ -2569,7 +2591,9 @@ class SettingsActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                if (uaCustomSelected) {
+                // setText penyegaran prefs bukan ketikan (issue
+                // #2822): jangan tandai kotor/jadwalkan tulis-balik.
+                if (uaCustomSelected && !updatingUaSelection) {
                     // #2242: ketikan kustom kini kotor (belum di prefs)
                     // sampai debounce di atas menulisnya.
                     customUaEdited = true
@@ -3929,10 +3953,22 @@ class SettingsActivity : AppCompatActivity() {
         val savedUA = StoragePrefs.getUserAgent(this)
         val idx = uaPresetValues.indexOf(savedUA)
             .let { if (it >= 0) it else uaPresetValues.size - 1 }
-        spinner.setSelection(idx)
-        input.visibility = if (idx == uaPresetValues.size - 1) View.VISIBLE else View.GONE
-        if (input.text?.toString().orEmpty() != savedUA) {
-            input.setText(savedUA)
+        // Seluruh penyegaran di bawah penanda programatik
+        // (issue #2822), dan teks kolom diperbarui SEBELUM
+        // seleksi berubah: urutan callback spinner terhadap
+        // setText tak lagi menentukan apakah flush menulis
+        // teks lama menimpa UA baru dari remote.
+        updatingUaSelection = true
+        try {
+            if (input.text?.toString().orEmpty() != savedUA) {
+                input.setText(savedUA)
+            }
+            uaProgrammaticPosition = idx
+            spinner.setSelection(idx)
+            input.visibility =
+                if (idx == uaPresetValues.size - 1) View.VISIBLE else View.GONE
+        } finally {
+            updatingUaSelection = false
         }
     }
 
