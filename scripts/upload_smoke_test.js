@@ -108,6 +108,7 @@ function makeEl(id) {
     set innerHTML(v) { this._html = String(v); this.children = []; },
     get innerHTML() { return this._html; },
     appendChild(c) { this.children.push(c); return c; },
+    remove() {},
     querySelector() { return makeEl(); },
     querySelectorAll() { return []; },
     addEventListener(type, fn) { (this._handlers[type] = this._handlers[type] || []).push(fn); },
@@ -179,6 +180,7 @@ const uploadState = {}; // id -> { name, path, chunks, total, sizes, offsets } (
 // snapshot yang basi SESUDAH SSE yang lebih baru diterapkan.
 const eventSources = [];
 let galleryRequests = 0;
+let galleryResponse = { items: [], total: 1, hasMore: true };
 const downloadsResolvers = [];
 function snapItem(id, name) {
   return {
@@ -211,7 +213,7 @@ function stubFetch(url) {
   }
   if (u.indexOf('/api/gallery') >= 0) {
     galleryRequests++;
-    return Promise.resolve(jsonRes({ items: [], total: 1, hasMore: true }));
+    return Promise.resolve(jsonRes(galleryResponse));
   }
   if (u.indexOf('/api/pin_enabled') >= 0) {
     return Promise.resolve(jsonRes({ enabled: false }));
@@ -594,6 +596,41 @@ async function runSnapshotTests() {
     && vm.runInContext('galleryHasMore', sandbox) === false,
     'halaman galeri kosong menghentikan hasMore (request: '
     + galleryRequests + ')');
+  // Galeri: halaman duplikat ber-hasMore benar berhenti, bukan
+  // berputar menambah duplikat tanpa batas (issue #2796).
+  galleryResponse = {
+    items: [{ token: 'x', isVideo: false }], total: 10,
+    hasMore: true,
+  };
+  vm.runInContext(
+    "galleryItems = [{ token: 'x', isVideo: false }];" +
+    'galleryLoaded = 1; galleryPage = 1; galleryHasMore = true;' +
+    'gallerySentinel = null;',
+    sandbox);
+  await sandbox.loadGallery(false);
+  await new Promise(function (r) { setTimeout(r, 20); });
+  fsExpect(galleryRequests === 2
+    && vm.runInContext('galleryItems.length', sandbox) === 1
+    && vm.runInContext('galleryHasMore', sandbox) === false,
+    'halaman galeri duplikat menghentikan hasMore (request: '
+    + galleryRequests + ')');
+  // Sebagian duplikat + satu baru: item baru masuk, lalu halaman
+  // duplikat berikutnya menghentikan rantai sentinel.
+  galleryResponse = {
+    items: [{ token: 'x', isVideo: false },
+            { token: 'y', isVideo: false }],
+    total: 10, hasMore: true,
+  };
+  vm.runInContext(
+    "galleryItems = [{ token: 'x', isVideo: false }];" +
+    'galleryLoaded = 2; galleryPage = 1; galleryHasMore = true;' +
+    'gallerySentinel = null;',
+    sandbox);
+  await sandbox.loadGallery(false);
+  await new Promise(function (r) { setTimeout(r, 50); });
+  fsExpect(vm.runInContext('galleryItems.length', sandbox) === 2
+    && vm.runInContext('galleryHasMore', sandbox) === false,
+    'halaman galeri sebagian duplikat hanya menambah yang baru');
   snapshotDone = true;
 }
 runSnapshotTests().catch(function (e) {
