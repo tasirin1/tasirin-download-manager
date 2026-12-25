@@ -5647,6 +5647,32 @@ internal fun dataRowProvesPublished(
  *  dari sapuan klaim sendiri selalu sisi aman. Murni. */
 internal fun isUniquifiedVariantOf(name: String, baseName: String): Boolean {
     if (name == baseName) return true
+    // Isi sufiks hanya bentuk yang benar-benar dihasilkan
+    // FileNames.unique/suffixed (issue #2876): angka 1..999,
+    // nanoTime panjang, 8 heksa UUID, atau penghitung "u<n>".
+    // Alfanumerik bebas ("film (2024)", "film (backup)") adalah
+    // nama asing yang yatim klaimnya wajib tetap tersapu.
+    fun suffixOk(suffix: String): Boolean {
+        if (!suffix.startsWith(" (") || !suffix.endsWith(")")) return false
+        val inner = suffix.substring(2, suffix.length - 1)
+        if (inner.isEmpty()) return false
+        if (inner.all { it.isDigit() }) {
+            return (inner.length <= 3 &&
+                inner.toInt() in 1..999) || inner.length >= 10
+        }
+        if (inner.startsWith("-") &&
+            inner.drop(1).all { it.isDigit() }
+        ) {
+            return inner.length >= 11
+        }
+        if (inner.length == 8 &&
+            inner.all { it in '0'..'9' || it in 'a'..'f' }
+        ) {
+            return true
+        }
+        return inner.length > 1 && inner[0] == 'u' &&
+            inner.drop(1).all { it.isDigit() }
+    }
     val dot = baseName.lastIndexOf('.')
     val stem = if (dot > 0) baseName.substring(0, dot) else baseName
     val ext = if (dot > 0) baseName.substring(dot) else ""
@@ -5654,19 +5680,15 @@ internal fun isUniquifiedVariantOf(name: String, baseName: String): Boolean {
     val middle = name.removeSuffix(ext)
     if (!middle.startsWith(stem) && stem.length > 32) {
         // Basis terpotong batas byte saat diunikkkan: stem nama
-        // aktual adalah awalan stem diminta.
+        // aktual adalah awalan stem diminta -- tetapi potongan
+        // sungguhan menyisakan awalan panjang (issue #2876),
+        // bukan 1 karakter yang melindungi nama mirip apa pun.
         val cut = middle.removeSuffix(")").substringBeforeLast(" (", "")
-        if (cut.isEmpty() || !stem.startsWith(cut)) return false
-        val suffix = middle.removePrefix(cut)
-        return suffix.length >= 4 && suffix.startsWith(" (") &&
-            suffix.endsWith(")")
+        if (cut.length < 32 || !stem.startsWith(cut)) return false
+        return suffixOk(middle.removePrefix(cut))
     }
     if (!middle.startsWith(stem)) return false
-    val suffix = middle.removePrefix(stem)
-    return suffix.length >= 4 && suffix.startsWith(" (") &&
-        suffix.endsWith(")") &&
-        suffix.substring(2, suffix.length - 1)
-            .all { it.isLetterOrDigit() }
+    return suffixOk(middle.removePrefix(stem))
 }
 
 /** Path [path] terlindungi sebagai terbitan item terdaftar

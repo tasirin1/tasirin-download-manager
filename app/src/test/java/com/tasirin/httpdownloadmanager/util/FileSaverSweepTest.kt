@@ -157,6 +157,26 @@ class FileSaverSweepTest {
         assertTrue(isUniquifiedVariantOf("film.mp4", "film.mp4"))
         assertTrue(isUniquifiedVariantOf("film (1).mp4", "film.mp4"))
         assertTrue(isUniquifiedVariantOf("film (12).mp4", "film.mp4"))
+        // Issue #2876 (port2876.py): sufiks asing tak terlindungi,
+        // bentuk sufiks FileNames.unique tetap terlindungi.
+        assertTrue(isUniquifiedVariantOf("film (999).mp4", "film.mp4"))
+        assertFalse(isUniquifiedVariantOf("film (2024).mp4", "film.mp4"))
+        assertFalse(isUniquifiedVariantOf("film (backup).mp4", "film.mp4"))
+        assertFalse(isUniquifiedVariantOf("film (0).mp4", "film.mp4"))
+        assertTrue(isUniquifiedVariantOf("film (a1b2c3d4).mp4", "film.mp4"))
+        assertTrue(isUniquifiedVariantOf("film (u12).mp4", "film.mp4"))
+        assertTrue(
+            isUniquifiedVariantOf("film (1234567890123).mp4", "film.mp4")
+        )
+        assertFalse(
+            isUniquifiedVariantOf("f (1).mp4", "f" + "x".repeat(40) + ".mp4")
+        )
+        assertTrue(
+            isUniquifiedVariantOf(
+                "a".repeat(40) + " (1).mp4",
+                "a".repeat(40) + "b".repeat(40) + ".mp4"
+            )
+        )
         assertFalse(isUniquifiedVariantOf("film2.mp4", "film.mp4"))
         assertFalse(isUniquifiedVariantOf("film (1).mkv", "film.mp4"))
         val variants = listOf(
