@@ -157,6 +157,26 @@ class FileSaverSweepTest {
         assertTrue(isUniquifiedVariantOf("film.mp4", "film.mp4"))
         assertTrue(isUniquifiedVariantOf("film (1).mp4", "film.mp4"))
         assertTrue(isUniquifiedVariantOf("film (12).mp4", "film.mp4"))
+        // Issue #2876 (port2876.py): sufiks asing tak terlindungi,
+        // bentuk sufiks FileNames.unique tetap terlindungi.
+        assertTrue(isUniquifiedVariantOf("film (999).mp4", "film.mp4"))
+        assertFalse(isUniquifiedVariantOf("film (2024).mp4", "film.mp4"))
+        assertFalse(isUniquifiedVariantOf("film (backup).mp4", "film.mp4"))
+        assertFalse(isUniquifiedVariantOf("film (0).mp4", "film.mp4"))
+        assertTrue(isUniquifiedVariantOf("film (a1b2c3d4).mp4", "film.mp4"))
+        assertTrue(isUniquifiedVariantOf("film (u12).mp4", "film.mp4"))
+        assertTrue(
+            isUniquifiedVariantOf("film (1234567890123).mp4", "film.mp4")
+        )
+        assertFalse(
+            isUniquifiedVariantOf("f (1).mp4", "f" + "x".repeat(40) + ".mp4")
+        )
+        assertTrue(
+            isUniquifiedVariantOf(
+                "a".repeat(40) + " (1).mp4",
+                "a".repeat(40) + "b".repeat(40) + ".mp4"
+            )
+        )
         assertFalse(isUniquifiedVariantOf("film2.mp4", "film.mp4"))
         assertFalse(isUniquifiedVariantOf("film (1).mkv", "film.mp4"))
         val variants = listOf(
@@ -207,5 +227,52 @@ class FileSaverSweepTest {
         assertFalse(FileSaver.isDefaultDownloadArea("Downloads/Koleksi"))
         assertFalse(FileSaver.isDefaultDownloadArea("DownloadSaya/X"))
         assertFalse(FileSaver.isDefaultDownloadArea("Downloads"))
+    }
+
+    @Test
+    fun `entri klaim tersapu cocok beda kapital FAT dan duplikat ikut`() {
+        // Issue #2877, ekspektasi port2877.py.
+        val entries = listOf(
+            "/storage/6EC3-C749/Download/Film.mp4.part|100",
+            "/storage/6EC3-C749/Download/Film.mp4.part|200",
+            "/storage/emulated/0/Download/Film.mp4.part|300",
+            "content://x/tree/p|a.part|400"
+        )
+        assertEquals(
+            entries.take(2),
+            sweptStagingEntries(
+                entries,
+                listOf("/storage/6ec3-c749/download/film.mp4.part")
+            )
+        )
+        assertEquals(
+            emptyList<String>(),
+            sweptStagingEntries(
+                entries,
+                listOf("/storage/emulated/0/download/film.mp4.part")
+            )
+        )
+        assertEquals(
+            listOf(entries[3]),
+            sweptStagingEntries(entries, listOf("content://x/tree/p|a.part"))
+        )
+    }
+
+    @Test
+    fun `staging asing tak memblokir sapuan klaim final`() {
+        // Issue #2879, ekspektasi port2879.py.
+        assertTrue(stagingBlocksFinalSweep("film.mp4.part", "film.mp4", true))
+        assertTrue(
+            stagingBlocksFinalSweep("film.mp4 (1).part", "film.mp4", true)
+        )
+        assertFalse(
+            stagingBlocksFinalSweep("film.mp4 (1).part", "film.mp4", false)
+        )
+        assertFalse(
+            stagingBlocksFinalSweep(
+                "film.mp4 (salinan).part", "film.mp4", true
+            )
+        )
+        assertFalse(stagingBlocksFinalSweep("film.mp4.part", "film.mp4", false))
     }
 }

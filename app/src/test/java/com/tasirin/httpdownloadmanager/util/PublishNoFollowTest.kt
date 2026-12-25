@@ -249,7 +249,22 @@ class PublishNoFollowTest {
         val body = bodyOf(saverStripped(), "fun writeViaMediaStoreData(")
         assertTrue(
             "klaim nama DATA harus di dalam kunci nama",
-            body.contains("synchronized(mergeLockFor(FileNames.safe(fileName)))")
+            body.contains("synchronized(mergeLockFor(lockKey))")
+        )
+        // Issue #2872: volume FAT tak peka kapital -- kunci dilipat,
+        // klaim dinilai isPathClaimed, baris DATA COLLATE NOCASE.
+        assertTrue(
+            "kunci klaim DATA volume FAT harus dilipat huruf kecil",
+            body.contains("it.lowercase(java.util.Locale.ROOT)")
+        )
+        assertTrue(
+            "keunikan DATA harus menilai klaim sadar-kapital-FAT",
+            body.contains("isPathClaimed(f.absolutePath, recorded)") &&
+                body.contains("isPathClaimed(f.absolutePath, inFlightStagingNames)")
+        )
+        assertTrue(
+            "kueri baris DATA volume FAT harus tak peka kapital",
+            body.contains("COLLATE NOCASE")
         )
         assertTrue(
             "keunikan DATA harus menilai baris DATA yang sudah ada",
@@ -274,6 +289,36 @@ class PublishNoFollowTest {
         assertEquals(
             "writePlainFileStaged harus memindah staging lewat renameRegularFile (#2036)",
             1, countOccurrences(body, "renameRegularFile(staging, target)")
+        )
+    }
+
+    @Test
+    fun `publishFileIntoDir mencatat klaim staging di dalam try finally-nya`() {
+        // Issue #2871: cek catat klaim di luar try membocorkan staging
+        // + penanda in-flight selamanya saat commit klaim gagal.
+        val body = bodyOf(saverStripped(), "fun publishFileIntoDir(")
+            .replace(Regex("\\s+"), "")
+        assertEquals(
+            "kedua cabang publishFileIntoDir harus mencatat klaim staging di dalam try",
+            2, countOccurrences(
+                body,
+                "inFlightStagingNames.add(staging.absolutePath)try{" +
+                    "if(!StoragePrefs.noteExternalStagingClaim("
+            )
+        )
+    }
+
+    @Test
+    fun `partialFiles menilai klaim sadar kapital FAT`() {
+        // Issue #2873.
+        val body = bodyOf(saverStripped(), "fun partialFiles(")
+        assertTrue(
+            "partialFiles harus memakai isPathClaimed",
+            body.contains("isPathClaimed(f.absolutePath, claims)")
+        )
+        assertEquals(
+            "partialFiles tak boleh mencocokkan klaim secara persis",
+            0, countOccurrences(body, "f.absolutePath in claims")
         )
     }
 }

@@ -138,6 +138,38 @@ class VolumePathsTest {
         assertEquals("6EC3-C749", VolumePaths.volumeSegmentOfPath("/storage/6EC3-C749/Movies/Action"))
         assertEquals("primary", VolumePaths.volumeSegmentOfPath("/storage/emulated/0/Download"))
         assertEquals("primary", VolumePaths.volumeSegmentOfPath("/storage/emulated/0"))
+        // Issue #2880 (port2880.py): alias self/primary adalah
+        // primer; user emulated lain volumenya sendiri.
+        assertEquals(
+            "primary",
+            VolumePaths.volumeSegmentOfPath("/storage/self/primary/Download")
+        )
+        assertNull(VolumePaths.volumeSegmentOfPath("/storage/self"))
+        assertEquals(
+            "emulated/1",
+            VolumePaths.volumeSegmentOfPath("/storage/emulated/1/Download")
+        )
+        assertNull(VolumePaths.volumeSegmentOfPath("/storage/../etc"))
+        assertEquals(
+            File("/storage/emulated/1"),
+            VolumePaths.volumeRootOfPath("/storage/emulated/1/Download")
+        )
+        assertEquals(
+            "Download",
+            VolumePaths.relativeOfPath("/storage/self/primary/Download")
+        )
+        assertEquals(
+            "primary:Download",
+            VolumePaths.documentIdOfPath("/storage/self/primary/Download")
+        )
+        assertNull(
+            VolumePaths.documentIdOfPath("/storage/emulated/1/Download")
+        )
+        assertEquals(
+            "primary",
+            VolumePaths.volumeIdOf(File("/storage/self/primary"))
+        )
+        assertNull(VolumePaths.volumeIdOf(File("/storage/self")))
         assertNull(VolumePaths.volumeSegmentOfPath("/storage/emulated"))
         assertNull(VolumePaths.volumeSegmentOfPath("/storage"))
         assertNull(VolumePaths.volumeSegmentOfPath("/data/data/com.example/files"))
@@ -466,6 +498,37 @@ class VolumePathsTest {
         assertFalse(
             secondaryChainAllowed("/storage/A", "/storage/A", emptyList(), false)
         )
+        // Issue #2878 (port2878.py): kapital FAT dan alias mount
+        // volume yang sama sah; folder lain tetap tertolak.
+        assertTrue(
+            secondaryChainAllowed(
+                "/storage/6EC3-C749/download",
+                "/storage/6EC3-C749/Download", emptyList(), true
+            )
+        )
+        assertTrue(
+            secondaryChainAllowed(
+                "/storage/6EC3-C749/Download",
+                "/mnt/media_rw/6EC3-C749/Download", emptyList(), true
+            )
+        )
+        assertTrue(
+            secondaryChainAllowed(
+                "/storage/6EC3-C749/download",
+                "/mnt/media_rw/6ec3-c749/Download", emptyList(), true
+            )
+        )
+        assertFalse(
+            secondaryChainAllowed(
+                "/storage/6EC3-C749/Download",
+                "/mnt/media_rw/6EC3-C749/Lain", emptyList(), true
+            )
+        )
+        assertFalse(
+            secondaryChainAllowed(
+                "/storage/A/Film", "/storage/A/film", emptyList(), true
+            )
+        )
     }
 
     @Test
@@ -532,6 +595,18 @@ class VolumePathsTest {
         assertEquals(emptyList<String>(), dir.listFiles()!!.map { it.name })
         // Issue #2820: kueri MediaStore diagnostik ber-LIMIT.
         assertEquals("_id ASC LIMIT 20001", diagnosticMediaSortOrder(20_000))
+        // Issue #2881 (port2881.py): ".." sesudah symlink dinilai
+        // dari kanonikal OS, bukan penyelesaian leksikal.
+        assertEquals(
+            "/storage/Y/Download",
+            diagnosticFolderPath(
+                "/storage/X/link/../Download", "/storage/Y/Download"
+            )
+        )
+        assertEquals(
+            "/storage/X/link/../Download",
+            diagnosticFolderPath("/storage/X/link/../Download", null)
+        )
     }
 
     @Test
@@ -545,9 +620,19 @@ class VolumePathsTest {
             "/storage/emulated/0/…/…",
             redactDiagnosticPath("/storage/emulated/0/Download/rahasia")
         )
+        // Issue #2882 (port2882.py): paket aplikasi lain disamarkan,
+        // paket sendiri dipertahankan.
         assertEquals(
-            "/storage/ABCD…/Android/data/com.x/files/…",
+            "/storage/ABCD…/Android/data/…/files/…",
             redactDiagnosticPath("/storage/ABCD-1234/Android/data/com.x/files/a.part")
+        )
+        assertEquals(
+            "/storage/ABCD…/Android/data/" +
+                "com.tasirin.httpdownloadmanager/files/…",
+            redactDiagnosticPath(
+                "/storage/ABCD-1234/Android/data/" +
+                    "com.tasirin.httpdownloadmanager/files/a.part"
+            )
         )
         assertEquals(
             "/mnt/runtime/write/ABCD…/…",
@@ -770,9 +855,12 @@ class VolumePathsTest {
         assertEquals("film.mp4", claimedDocName("   ", "film.mp4", 0L))
         // Issue #2819: dokumen ditolak hanya dibuang bila cek
         // ulang terbukti kosong.
-        assertTrue(rejectedDocDeletable(0L))
-        assertFalse(rejectedDocDeletable(5L))
-        assertFalse(rejectedDocDeletable(null))
+        // Issue #2875: kedua bacaan wajib 0 (port2875.py).
+        assertTrue(rejectedDocDeletable(0L, 0L))
+        assertFalse(rejectedDocDeletable(null, 0L))
+        assertFalse(rejectedDocDeletable(5L, 0L))
+        assertFalse(rejectedDocDeletable(0L, 5L))
+        assertFalse(rejectedDocDeletable(0L, null))
     }
 
     @Test
