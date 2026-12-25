@@ -51,6 +51,7 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tasirin.httpdownloadmanager.data.DownloadItem
+import com.tasirin.httpdownloadmanager.util.CrashLog
 import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.SocialMediaExtractor
 import com.tasirin.httpdownloadmanager.data.DownloadState
@@ -571,10 +572,16 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
      *  dibatasi 160 karakter (sejajar ringkasan App.appendCrash).
      *  Baris pesan berikutnya + bingkai stack tak ikut tampil. */
     private fun fatalSummary(t: Throwable): String {
-        val msg = t.message?.lineSequence()?.firstOrNull()?.trim().orEmpty().take(160)
-        val raw = if (msg.isEmpty()) t.javaClass.simpleName
-            else "${t.javaClass.simpleName}: $msg"
-        return ServerSecurity.redactLogTextForExport(raw)
+        val firstLine =
+            t.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+        // Redaksi sebelum potong (issue #2691, pola #2642):
+        // take(160) dulu membelah token di batas potong dan
+        // fragmennya lolos pola redaksi ke layar.
+        val msg = CrashLog.capRedactedLogMessage(firstLine, 160) { text ->
+            ServerSecurity.redactLogTextForExport(text)
+        }
+        return if (msg.isEmpty()) t.javaClass.simpleName
+        else "${t.javaClass.simpleName}: $msg"
     }
 
     /** Buka halaman remote web di browser. */
