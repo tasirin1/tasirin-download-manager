@@ -4979,8 +4979,12 @@ object SocialMediaExtractor {
     private val EXTRACT_HEADER_KEEP = setOf(
         "user-agent", "accept", "accept-language", "accept-encoding", "range", "referer"
     )
+    // cookie/credential/signature/bearer menutup ejaan nonstandar
+    // Cookie2/Cookies/X-Cookie/Set-Cookie/Bearer/X-Credential/
+    // X-Signature yang lolos daftar lama (issue #2639).
     private val EXTRACT_CREDENTIAL_HEADER_PARTS = listOf(
-        "key", "token", "auth", "secret", "session", "password", "visitor"
+        "key", "token", "auth", "secret", "session", "password", "visitor",
+        "cookie", "credential", "signature", "bearer"
     )
 
     // internal agar bisa di-unit-test (issue #1564).

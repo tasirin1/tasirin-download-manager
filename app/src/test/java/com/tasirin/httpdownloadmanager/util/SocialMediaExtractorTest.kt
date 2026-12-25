@@ -911,6 +911,17 @@ class SocialMediaExtractorTest {
             mapOf("Referer" to "https://a.com:8443/watch")
         )
         assertEquals("https://a.com:8443/", ref["Referer"])
+        // Ejaan nonstandar (issue #2639): ekspektasi port Python
+        // 1:1 (audit-dm-20261225-3/port-2639.py).
+        val nonstandard = SocialMediaExtractor.stripExtractCredentials(
+            mapOf(
+                "Cookie2" to "a", "Cookies" to "b", "X-Cookie" to "c",
+                "Set-Cookie" to "d", "Bearer" to "e",
+                "X-Credential" to "f", "X-Signature" to "g",
+                "Content-Type" to "application/json"
+            )
+        )
+        assertEquals(mapOf("Content-Type" to "application/json"), nonstandard)
     }
 
     @Test
