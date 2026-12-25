@@ -330,4 +330,19 @@ class PermissionOfferReturnTest {
         val claimIdx = body.indexOf("savingSettings = true")
         assertTrue(waitIdx >= 0 && claimIdx > waitIdx)
     }
+
+    @Test
+    fun `tawaran izin tertahan dialog lain diantrekan bukan batal`() {
+        // Issue #2696: showOnce null berarti dialog Settings
+        // lain sedang tampil, bukan pengguna menekan Cancel.
+        val src = settingsSource()
+        val start = src.indexOf("private fun offerSystemAllFilesAccess")
+        assertTrue(start >= 0)
+        val body = src.substring(
+            start, src.indexOf("private fun markCancelledPermissionRows", start)
+        )
+        assertTrue(body.contains("pendingDialogRetries.add"))
+        assertTrue(!body.contains(".showOnce() ?: onCancel"))
+        assertTrue(src.contains("pendingDialogRetries.removeFirstOrNull()"))
+    }
 }

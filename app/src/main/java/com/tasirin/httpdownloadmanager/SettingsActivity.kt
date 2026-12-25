@@ -473,6 +473,10 @@ class SettingsActivity : AppCompatActivity() {
     // yang butuh tindak lanjut memeriksa hasil null).
     private var activeSettingsDialog: AlertDialog? = null
 
+    // Dialog yang tertahan dialog lain dan wajib tampil
+    // sesudahnya (issue #2696), bukan dibuang seolah batal.
+    private val pendingDialogRetries = ArrayDeque<() -> Unit>()
+
     private fun AlertDialog.Builder.showOnce(): AlertDialog? {
         if (activeSettingsDialog?.isShowing == true) return null
         val dialog = create()
@@ -480,6 +484,11 @@ class SettingsActivity : AppCompatActivity() {
         dialog.setOnDismissListener {
             if (activeSettingsDialog === dialog) {
                 activeSettingsDialog = null
+            }
+            if (!isFinishing && !isDestroyed) {
+                pendingDialogRetries.removeFirstOrNull()?.invoke()
+            } else {
+                pendingDialogRetries.clear()
             }
         }
         dialog.show()
@@ -533,7 +542,12 @@ class SettingsActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel) { _, _ -> onCancel?.invoke() }
             .setOnCancelListener { onCancel?.invoke() }
-            .showOnce() ?: onCancel?.invoke()
+            // Dialog lain sedang tampil bukan penolakan pengguna
+            // (issue #2696): antrekan tawaran ini sesudah dialog
+            // itu tutup, jangan panggil onCancel.
+            .showOnce() ?: pendingDialogRetries.add {
+                offerSystemAllFilesAccess(messageRes, onConfirm, onCancel)
+            }
     }
 
     /** #2013: tandai baris izin (+ toast) saat dialog izin path utama
