@@ -292,8 +292,15 @@ def _kondisi_mati(kondisi) -> bool:
             ("release", "refs/tags/v1"),
         )
     ]
+    diperluas = []
+    for konteks in skenario:
+        if konteks["github.event_name"] in (
+                "pull_request", "pull_request_target"):
+            diperluas += _varian_pr(konteks)
+        else:
+            diperluas.append(konteks)
     return all(_nilai_kondisi(kondisi, konteks) is False
-               for konteks in skenario)
+               for konteks in diperluas)
 
 
 def _coe_menetralkan(nilai) -> bool:
@@ -977,10 +984,23 @@ def _pemicu_nama(data: dict) -> set:
     return set()
 
 
+def _varian_pr(konteks: dict) -> list:
+    """Varian head/base PR (issue #2650): keduanya nama branch
+    yang dikendalikan pembuat PR — PR bisa datang dari branch
+    bernama main dan bisa menarget branch selain main, jadi satu
+    sampel tunggal tak membuktikan kondisi mati di semua PR."""
+    return [{**konteks, "github.head_ref": head,
+             "github.base_ref": base}
+            for head in ("cabang-fitur", "main")
+            for base in ("main", "cabang-lain")]
+
+
 def _terbukti_mati_di_pr(kondisi, skenario: list) -> bool:
-    """True bila kondisi terbukti False di SEMUA skenario PR."""
-    return all(_nilai_kondisi(kondisi, konteks) is False
-               for konteks in skenario)
+    """True bila kondisi terbukti False di SEMUA skenario PR,
+    termasuk varian head/base yang dikendalikan pembuat PR."""
+    return all(_nilai_kondisi(kondisi, varian) is False
+               for konteks in skenario
+               for varian in _varian_pr(konteks))
 
 
 def _secret_signing(teks: str) -> str | None:
@@ -1103,7 +1123,13 @@ def _masalah_gerbang_publish(job_publish: dict,
                 (nama_pemicu, _SKENARIO_PR[nama_pemicu], False))
     masalah = []
     for nama, konteks, mau in skenario:
-        dapat = _nilai_kondisi(kondisi, konteks)
+        varian = (_varian_pr(konteks) if mau is False and konteks[
+            "github.event_name"] in (
+            "pull_request", "pull_request_target") else [konteks])
+        dapat = (False if all(
+            _nilai_kondisi(kondisi, v) is False for v in varian)
+            else _nilai_kondisi(kondisi, konteks)
+            if mau else True)
         if dapat is not mau:
             masalah.append(
                 f"build.yml: job publish pada skenario {nama} bernilai "
@@ -1200,6 +1226,15 @@ def _uji_gerbang_workflow() -> list:
         job_extra={"if": "github.event_name == 'push'"})), False)
     harap("akses kurung siku", bool(wf("pull_request", {
         "name": "s", "run": "echo ${{ secrets['KEYSTORE_BASE64'] }}"})), True)
+    for kondisi in ("github.head_ref == 'main'",
+                    "github.base_ref != 'main'",
+                    "github.head_ref == 'main' && "
+                    "github.base_ref == 'main'"):
+        harap(f"gerbang branch PR {kondisi}", bool(wf(
+            "pull_request", {**langkah_secret, "if": kondisi})), True)
+    harap("gerbang branch PR-target", bool(wf(
+        "pull_request_target",
+        {**langkah_secret, "if": "github.head_ref == 'main'"})), True)
     harap("gerbang target di PR", bool(wf("pull_request", {
         **langkah_secret,
         "if": "github.event_name != 'pull_request_target'"})), True)
