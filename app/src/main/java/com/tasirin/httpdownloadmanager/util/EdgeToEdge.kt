@@ -25,19 +25,23 @@ fun ComponentActivity.applyEdgeToEdge(root: View, darkBars: Boolean = false) {
         statusBarStyle = barStyle,
         navigationBarStyle = barStyle
     )
-    // Padding XML kiri/kanan root dipertahankan dan insets
-    // display-cutout ikut dihitung (issue #2480): konten tak lagi
-    // tertutup notch saat landscape atau kehilangan padding desain.
+    // Padding XML root keempat sisi dipertahankan dan insets
+    // display-cutout ikut dihitung (issue #2480, vertikal #2562):
+    // konten tak lagi tertutup notch saat landscape atau kehilangan
+    // padding desain — termasuk padding atas/bawah XML yang dulu
+    // ditimpa murni insets.
     val baseLeft = root.paddingLeft
+    val baseTop = root.paddingTop
     val baseRight = root.paddingRight
+    val baseBottom = root.paddingBottom
     ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
         val bars = insets.getInsets(
             WindowInsetsCompat.Type.systemBars() or
                 WindowInsetsCompat.Type.displayCutout()
         )
         v.setPadding(
-            baseLeft + bars.left, bars.top,
-            baseRight + bars.right, bars.bottom
+            baseLeft + bars.left, baseTop + bars.top,
+            baseRight + bars.right, baseBottom + bars.bottom
         )
         WindowInsetsCompat.CONSUMED
     }
