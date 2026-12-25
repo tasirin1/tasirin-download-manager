@@ -180,19 +180,31 @@ class DownloadQueueTest {
         assertEquals(listOf(4, 1, 2, 3), rotateFrom(listOf(1, 2, 3, 4), 7))
         assertEquals(emptyList<Int>(), rotateFrom(emptyList<Int>(), 3))
         assertEquals(listOf(9), rotateFrom(listOf(9), 5))
-        assertEquals(3, nextMonitorCursor(0, 3, 10))
-        assertEquals(3, nextMonitorCursor(8, 5, 10))
-        assertEquals(0, nextMonitorCursor(0, 10, 10))
-        assertEquals(2, nextMonitorCursor(2, 0, 10))
-        assertEquals(0, nextMonitorCursor(2, 1, 0))
         // Simulasi: 10 item, anggaran 3 per tick — 4 tick
         // mencakup semuanya, tak ada ekor yang kelaparan.
         var cursor = 0
         val seen = mutableListOf<Int>()
         repeat(4) {
             seen += rotateFrom((0 until 10).toList(), cursor).take(3)
-            cursor = nextMonitorCursor(cursor, 3, 10)
+            cursor = (cursor + 3) % 10
         }
         assertEquals((0 until 10).toSet(), seen.toSet())
+    }
+
+    @Test
+    fun `kursor monitor berbasis identitas item (issue 2671)`() {
+        // Item baru masuk kepala: kursor id tetap menunjuk item
+        // tertunda yang sama di posisi barunya (indeks lama 2
+        // kini menunjuk b, membuat c terlewat).
+        assertEquals(
+            3,
+            monitorStartIndex(listOf("x", "a", "b", "c", "d"), "c", 2)
+        )
+        // Item sebelum kursor dihapus: posisi baru tetap ketemu.
+        assertEquals(1, monitorStartIndex(listOf("b", "c", "d"), "c", 2))
+        // Item kursor hilang: fallback indeks dilipat modulo.
+        assertEquals(2, monitorStartIndex(listOf("a", "b", "c"), "hilang", 5))
+        assertEquals(0, monitorStartIndex(emptyList(), "c", 3))
+        assertEquals(0, monitorStartIndex(listOf("a"), null, 0))
     }
 }

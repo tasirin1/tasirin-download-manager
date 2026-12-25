@@ -82,3 +82,4 @@ progressChanges
 bindInfoText
 updateProgressPercents
 isIpv4Literal
+nextMonitorCursor

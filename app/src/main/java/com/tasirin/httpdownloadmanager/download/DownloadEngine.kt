@@ -355,12 +355,14 @@ class DownloadEngine(appContext: Context) {
     private val monitorSentuhanPengguna: MutableSet<String> =
         Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
-    /** Kursor rotasi tick monitor (issue #2663): indeks target
-     *  tertunda pertama tick sebelumnya. Hanya disentuh
-     *  monitorLoop (satu coroutine), jadi Int polos cukup. Murni
-     *  memori — proses mati mulai dari kepala lagi, bukan regresi
-     *  kelaparan (rotasi berjalan lagi sejak tick pertama). */
-    private var monitorCursor = 0
+    /** Kursor rotasi tick monitor berbasis IDENTITAS (issue
+     *  #2671): id target tertunda pertama tick sebelumnya, plus
+     *  indeks terakhirnya sebagai fallback bila item itu hilang
+     *  dari daftar. Hanya disentuh monitorLoop (satu coroutine).
+     *  Murni memori — proses mati mulai dari kepala lagi, bukan
+     *  regresi kelaparan (rotasi berjalan lagi sejak tick pertama). */
+    private var monitorCursorId: String? = null
+    private var monitorCursorFallback = 0
 
     /** URL sosial media original per item (YouTube/TikTok/etc) — disimpan saat ekstraksi
      *  menghasilkan URL langsung; dipakai untuk re-extract saat URL CDN kedaluwarsa. */
@@ -2389,19 +2391,23 @@ class DownloadEngine(appContext: Context) {
         // terprobe ikut tick berikutnya. Jam monotonik (kebal lompatan
         // jam dinding) seperti penghitung progres.
         val deadline = monotonicNow() + MONITOR_TICK_BUDGET_MS
-        // Rotasi antartick (issue #2663): mulai dari item tertunda
-        // tick sebelumnya, bukan selalu kepala daftar — item
-        // terawal yang selalu timeout tak lagi menghabiskan
-        // anggaran dan membuat ekor daftar kelaparan probe
-        // selamanya. Kursor diperbarui di kepala tiap iterasi ke
-        // item saat ini, jadi break anggaran maupun pembatalan
-        // scope sama-sama melanjutkan dari item yang belum
-        // terprobe; tick yang tuntas kembali ke kepala.
-        val start = if (targets.isEmpty()) 0 else monitorCursor % targets.size
-        val ordered = rotateFrom(targets, monitorCursor)
+        // Rotasi antartick (issue #2663) berbasis identitas item
+        // (issue #2671): mulai dari item tertunda tick sebelumnya
+        // di posisi barunya pada daftar yang mungkin berubah,
+        // bukan indeks lama yang kini menunjuk item berbeda.
+        // Kursor diperbarui di kepala tiap iterasi ke item saat
+        // ini, jadi break anggaran maupun pembatalan scope
+        // sama-sama melanjutkan dari item yang belum terprobe;
+        // tick yang tuntas kembali ke kepala.
+        val start = monitorStartIndex(
+            targets.map { it.id }, monitorCursorId, monitorCursorFallback
+        )
+        val ordered = rotateFrom(targets, start)
         var deferred = false
         for ((index, item) in ordered.withIndex()) {
-            monitorCursor = nextMonitorCursor(start, index, targets.size)
+            monitorCursorId = item.id
+            monitorCursorFallback =
+                if (targets.isEmpty()) 0 else (start + index) % targets.size
             if (monotonicNow() >= deadline) {
                 App.logEvent(
                     "MONITOR: tick budget ${MONITOR_TICK_BUDGET_MS / 1000}s reached, " +
@@ -2514,7 +2520,10 @@ class DownloadEngine(appContext: Context) {
         }
         // Tick tuntas tanpa tertunda: tick berikut mulai dari
         // kepala lagi (issue #2663).
-        if (!deferred) monitorCursor = 0
+        if (!deferred) {
+            monitorCursorId = null
+            monitorCursorFallback = 0
+        }
     }
 
     @Volatile private var sharedLimiter: GlobalRateLimiter? = null

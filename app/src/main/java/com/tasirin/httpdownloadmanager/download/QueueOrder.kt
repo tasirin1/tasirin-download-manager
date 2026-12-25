@@ -116,13 +116,24 @@ internal fun <T> rotateFrom(items: List<T>, start: Int): List<T> {
     return if (s == 0) items else items.subList(s, items.size) + items.subList(0, s)
 }
 
-/** Kursor tick monitor berikut (issue #2663): indeks item
- *  tertunda pertama sesudah [processed] item diproses dari
- *  [start], melingkar melewati ekor daftar. Semua terproses
- *  (processed == size) kembali ke kepala; daftar kosong 0.
- *  Murni agar bisa di-unit-test. */
-internal fun nextMonitorCursor(start: Int, processed: Int, size: Int): Int =
-    if (size <= 0) 0 else (start + processed) % size
+/** Indeks mulai tick monitor dari IDENTITAS item tertunda
+ *  (issue #2671, menggantikan kursor indeks #2663): daftar target
+ *  berubah antar-tick (item selesai baru masuk kepala, item
+ *  dihapus/dimatikan monitornya), jadi indeks lama menunjuk item
+ *  berbeda — satu item terlewat seputaran atau ter-probe dua
+ *  kali. [cursorId] yang masih ada di daftar selalu menang di
+ *  posisi barunya; bila item kursor sudah hilang, [fallbackIndex]
+ *  (posisi terakhirnya) dilipat modulo sebagai pendekatan
+ *  terdekat. Daftar kosong 0. Murni agar bisa di-unit-test. */
+internal fun monitorStartIndex(
+    ids: List<String>,
+    cursorId: String?,
+    fallbackIndex: Int
+): Int {
+    if (ids.isEmpty()) return 0
+    val byId = if (cursorId == null) -1 else ids.indexOf(cursorId)
+    return if (byId >= 0) byId else fallbackIndex % ids.size
+}
 
 /** Nama [name] sudah terpakai item lain bagi pengklaim [itemId]
  *  (issue #2662)? Pendahulu yang digantikan pengklaim
