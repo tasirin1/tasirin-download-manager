@@ -226,6 +226,11 @@ object UpdateFlow {
      *  Latest (termasuk sesudah instalasi sukses). Unduhan
      *  yang sedang berjalan tak disentuh. */
     fun clearCachedUpdate(context: Context) {
+        // Vonis Latest membuang antrean versi lain juga
+        // (issue #2845): sesi berjalan tak disentuh, tetapi
+        // permintaan terantre yang sudah tak relevan tak
+        // boleh dimulai sesudah sesi itu selesai.
+        pendingRequest = null
         // Di bawah kunci folder yang sama dengan unduhan
         // (issue #2693): bila unduhan baru saja mulai, seluruh
         // pembersihan dilewati, bukan balapan hapus.
