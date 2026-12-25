@@ -1003,11 +1003,10 @@ class FileSaver(context: Context) {
                     // catatannya yang dilupakan, berkas kosong yang
                     // sah tak dihapus. Klaim final polos tanpa klaim
                     // staging senama tetap tersapu seperti semula.
-                    val stagingClaimed = isPathClaimed(
-                        path,
+                    val stagingClaims =
                         StoragePrefs.externalStagingClaimEntries(appContext)
                             .map(::stagingClaimKey)
-                    )
+                    val stagingClaimed = isPathClaimed(path, stagingClaims)
                     if (stagingClaimed && dataRowProvesPublished(
                             mediaStoreDataRowSizes(path), f.length()
                         )
@@ -1024,9 +1023,16 @@ class FileSaver(context: Context) {
                     // pernah tersapu dan namanya selamanya kena sufiks
                     // (1) — dan dengan staging milik unduhan lain yang
                     // nama finalnya berawalan sama.
+                    // Issue #2879: pola nama saja tak cukup --
+                    // berkas asing "<final> (...).part" dulu
+                    // memblokir sapuan selamanya. Staging hidup
+                    // wajib tercatat klaimnya atau sedang in-flight.
                     val stagingAlive = f.parentFile?.listFiles()?.any {
-                        it.name == f.name + ".part" ||
-                            (it.name.startsWith(f.name + " (") && it.name.endsWith(".part"))
+                        stagingBlocksFinalSweep(
+                            it.name, f.name,
+                            isPathClaimed(it.absolutePath, stagingClaims) ||
+                                it.absolutePath in inFlightStagingNames
+                        )
                     } ?: false
                     if (!stagingAlive && runCatching { f.delete() }.getOrDefault(false)) {
                         forgetEntries.add(entry)
@@ -5672,6 +5678,17 @@ internal fun dataRowProvesPublished(
  *  terbitan sah bernama "film (1).mp4" tak terlindungi. Sufiks
  *  acak fallback FileNames.unique ikut diterima -- melindungi
  *  dari sapuan klaim sendiri selalu sisi aman. Murni. */
+/** Staging [candidateName] menahan sapuan klaim final
+ *  [finalName] (issue #2879, murni): namanya staging klaim ini
+ *  (persis "<final>.part" atau varian terunikkannya) DAN ia
+ *  tercatat/in-flight -- pola nama asing tak memblokir. */
+internal fun stagingBlocksFinalSweep(
+    candidateName: String,
+    finalName: String,
+    claimedOrInFlight: Boolean
+): Boolean = claimedOrInFlight &&
+    isUniquifiedVariantOf(candidateName, finalName + ".part")
+
 internal fun isUniquifiedVariantOf(name: String, baseName: String): Boolean {
     if (name == baseName) return true
     // Isi sufiks hanya bentuk yang benar-benar dihasilkan

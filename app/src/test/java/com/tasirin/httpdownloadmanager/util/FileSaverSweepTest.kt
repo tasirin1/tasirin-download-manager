@@ -257,4 +257,22 @@ class FileSaverSweepTest {
             sweptStagingEntries(entries, listOf("content://x/tree/p|a.part"))
         )
     }
+
+    @Test
+    fun `staging asing tak memblokir sapuan klaim final`() {
+        // Issue #2879, ekspektasi port2879.py.
+        assertTrue(stagingBlocksFinalSweep("film.mp4.part", "film.mp4", true))
+        assertTrue(
+            stagingBlocksFinalSweep("film.mp4 (1).part", "film.mp4", true)
+        )
+        assertFalse(
+            stagingBlocksFinalSweep("film.mp4 (1).part", "film.mp4", false)
+        )
+        assertFalse(
+            stagingBlocksFinalSweep(
+                "film.mp4 (salinan).part", "film.mp4", true
+            )
+        )
+        assertFalse(stagingBlocksFinalSweep("film.mp4.part", "film.mp4", false))
+    }
 }
