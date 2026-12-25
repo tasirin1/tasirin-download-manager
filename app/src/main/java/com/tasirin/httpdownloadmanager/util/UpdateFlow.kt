@@ -92,6 +92,7 @@ object UpdateFlow {
         var progressBar: ProgressBar? = null
         var progressLabel: TextView? = null
         var observedActivity: WeakReference<AppCompatActivity>? = null
+        var lifecycleObserver: LifecycleEventObserver? = null
     }
 
     /** Satu sesi update aktif untuk seluruh aplikasi
@@ -222,18 +223,27 @@ object UpdateFlow {
         // sesi singleton tak menahan activity lama (issue #2692);
         // sesi sendiri tetap hidup untuk ditempel ulang.
         if (target.observedActivity?.get() !== activity) {
-            target.observedActivity = WeakReference(activity)
-            activity.lifecycle.addObserver(
-                LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_DESTROY &&
-                        target.activityRef?.get() === activity
-                    ) {
-                        dismissDialog(target)
-                        target.onStatus = null
-                        target.activityRef = null
-                    }
+            // Observer lama dilepas dari activity sebelumnya
+            // (issue #2762): ping-pong Main-Settings mengikat
+            // sesi yang sama bergantian, dan tanpa pelepasan
+            // observer menumpuk di activity yang sama tiap
+            // kembali, masing-masing menangkap activity kuat.
+            target.lifecycleObserver?.let { old ->
+                target.observedActivity?.get()
+                    ?.lifecycle?.removeObserver(old)
+            }
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_DESTROY &&
+                    target.activityRef?.get() === activity
+                ) {
+                    dismissDialog(target)
+                    target.onStatus = null
+                    target.activityRef = null
                 }
-            )
+            }
+            target.lifecycleObserver = observer
+            target.observedActivity = WeakReference(activity)
+            activity.lifecycle.addObserver(observer)
         }
     }
 
@@ -633,6 +643,15 @@ object UpdateFlow {
         dismissDialog(target)
         target.onStatus = null
         target.activityRef = null
+        // Observer sesi yang dibuang ikut dilepas (issue
+        // #2762), bukan menunggu activity hancur sambil
+        // menangkap sesi mati.
+        target.lifecycleObserver?.let { observer ->
+            target.observedActivity?.get()
+                ?.lifecycle?.removeObserver(observer)
+        }
+        target.lifecycleObserver = null
+        target.observedActivity = null
     }
 
     /** Buat APK di cache privat terbaca installer sistem

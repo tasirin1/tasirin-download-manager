@@ -90,6 +90,20 @@ class UpdateFlowTest {
             src.indexOf("private fun attach(")
         )
         assertTrue(present.contains("dismissDialog(target)"))
+        // Observer lama wajib dilepas saat sesi berpindah
+        // activity dan saat sesi dibuang (issue #2762), bukan
+        // menumpuk tiap ping-pong Main-Settings.
+        val bind = src.substring(
+            src.indexOf("private fun bind("),
+            src.indexOf("private suspend fun runSession")
+        )
+        assertTrue(bind.contains("removeObserver(old)"))
+        assertTrue(bind.contains("target.lifecycleObserver = observer"))
+        val clear = src.substring(
+            src.indexOf("private fun clearSession"),
+            src.indexOf("internal fun makeInstallerReadable")
+        )
+        assertTrue(clear.contains("removeObserver(observer)"))
     }
 
     @Test
