@@ -3917,8 +3917,12 @@ class SettingsActivity : AppCompatActivity() {
      *  (issue #1552): prefs bisa berubah dari remote web selama
      *  Settings tertutup; tanpa penyegaran, tampilan basi — dan
      *  saveSettings membaca port dari kolom, jadi port basi akan
-     *  ditulis balik + server di-restart. Hanya berjalan saat
-     *  kolom port bersih: ketikan pengguna tak pernah ditimpa.
+     *  ditulis balik + server di-restart. Kolom port hanya
+     *  disegarkan saat bersih: ketikan pengguna tak pernah
+     *  ditimpa — tetapi bendera kotor port tak lagi membekukan
+     *  penyegaran kolom lain (issue #2832); tiap kolom punya
+     *  penjaganya sendiri (port formEdited, path
+     *  storagePathEdited, UA fokus/kotor).
      *  Spinner kecepatan dan User-Agent ikut disegarkan sejak
      *  issue #1840: pengecualian lama berdalih keduanya menyimpan
      *  seketika berdasar pref segar, tetapi TAMPILANnya tetap basi
@@ -3929,8 +3933,7 @@ class SettingsActivity : AppCompatActivity() {
      *  Custom dinamis tertangani); UA lewat refreshUserAgentFromPrefs
      *  dengan penjaga fokus agar ketikan tak ditimpa. */
     private fun refreshFormFromPrefs() {
-        if (formEdited) return
-        refreshPortInput()
+        if (!formEdited) refreshPortInput()
         if (!storagePathEdited) refreshActiveStorageUi()
         // Spinner berdaftar tetap: setSelection dari prefs memakai
         // rumus yang sama seperti wiring; callback listener yang

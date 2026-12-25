@@ -172,4 +172,19 @@ class SettingsUiWiringTest {
                 refresh.indexOf("spinner.setSelection(idx)")
         )
     }
+
+    @Test
+    fun `bendera kotor port tak membekukan penyegaran formulir`() {
+        // Issue #2832: early-return formEdited dulu ikut
+        // melewatkan penyegaran spinner, UA, dan path dari
+        // prefs selama kolom port kotor.
+        val src = settingsSource()
+        val refresh = src.substring(
+            src.indexOf("private fun refreshFormFromPrefs"),
+            src.indexOf("private fun refreshUserAgentFromPrefs")
+        )
+        assertTrue(!refresh.contains("if (formEdited) return"))
+        assertTrue(refresh.contains("if (!formEdited) refreshPortInput()"))
+        assertTrue(refresh.contains("refreshUserAgentFromPrefs()"))
+    }
 }
