@@ -86,6 +86,24 @@ class UpdateDownloadTest {
     }
 
     @Test
+    fun `gerbang single-flight menolak unduhan kedua`() {
+        // Ekspektasi port Python 1:1 port-2628.py (9 kasus OK).
+        val gate = UpdateDownload.SingleFlightGate()
+        assertFalse(gate.isBusy)
+        assertTrue(gate.tryAcquire())
+        assertTrue(gate.isBusy)
+        assertFalse(gate.tryAcquire())
+        assertFalse(gate.tryAcquire())
+        gate.release()
+        assertFalse(gate.isBusy)
+        assertTrue(gate.tryAcquire())
+        gate.release()
+        gate.release()
+        assertTrue(gate.tryAcquire())
+        gate.release()
+    }
+
+    @Test
     fun `persen progres terkurung nol sampai seratus`() {
         assertEquals(25, UpdateDownload.percentOf(50, 200))
         assertEquals(100, UpdateDownload.percentOf(300, 200))

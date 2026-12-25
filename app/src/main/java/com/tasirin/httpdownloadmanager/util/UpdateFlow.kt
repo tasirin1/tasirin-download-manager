@@ -31,6 +31,11 @@ import kotlinx.coroutines.withContext
  */
 object UpdateFlow {
 
+    /** Penjaga satu alur unduh update aktif (issue #2628):
+     *  dilepas hanya sesudah hasil ditangani, bukan saat
+     *  coroutine diluncurkan. */
+    private val flowBusy = AtomicBoolean(false)
+
     /**
      * Mulai unduh [info] sekarang. [onStatus] menerima teks
      * status Inggris untuk baris status pemanggil (Settings).
@@ -41,6 +46,15 @@ object UpdateFlow {
         onStatus: (String) -> Unit = {}
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
+        if (!flowBusy.compareAndSet(false, true)) {
+            onStatus(activity.getString(R.string.update_already_downloading))
+            Toast.makeText(
+                activity,
+                R.string.update_already_downloading,
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         val cancelled = AtomicBoolean(false)
         val pad = (24 * activity.resources.displayMetrics.density).toInt()
         val bar = ProgressBar(
@@ -60,70 +74,91 @@ object UpdateFlow {
             addView(label)
             addView(bar)
         }
-        val dialog = AlertDialog.Builder(activity)
-            .setTitle(R.string.update_title)
-            .setView(box)
-            .setCancelable(false)
-            .setNegativeButton(R.string.cancel) { _, _ ->
-                cancelled.set(true)
-            }
-            .show()
+        val dialog = runCatching {
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.update_title)
+                .setView(box)
+                .setCancelable(false)
+                .setNegativeButton(R.string.cancel) { _, _ ->
+                    cancelled.set(true)
+                }
+                .show()
+        }.getOrElse {
+            flowBusy.set(false)
+            return
+        }
         onStatus(
             activity.getString(R.string.update_downloading, info.versionName)
         )
         activity.lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                UpdateDownload.download(
-                    activity.applicationContext,
-                    info,
-                    isCancelled = { cancelled.get() },
-                    onProgress = { done, total ->
-                        activity.runOnUiThread {
-                            if (activity.isFinishing || activity.isDestroyed) {
-                                return@runOnUiThread
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    UpdateDownload.download(
+                        activity.applicationContext,
+                        info,
+                        isCancelled = { cancelled.get() },
+                        onProgress = { done, total ->
+                            activity.runOnUiThread {
+                                if (activity.isFinishing || activity.isDestroyed) {
+                                    return@runOnUiThread
+                                }
+                                val pct = UpdateDownload.percentOf(done, total)
+                                if (total > 0L) bar.progress = pct
+                                label.text = activity.getString(
+                                    R.string.update_download_progress,
+                                    info.versionName,
+                                    Formats.bytes(done),
+                                    Formats.bytes(total),
+                                    pct
+                                )
                             }
-                            val pct = UpdateDownload.percentOf(done, total)
-                            if (total > 0L) bar.progress = pct
-                            label.text = activity.getString(
-                                R.string.update_download_progress,
-                                info.versionName,
-                                Formats.bytes(done),
-                                Formats.bytes(total),
-                                pct
-                            )
                         }
+                    )
+                }
+                runCatching { dialog.dismiss() }
+                if (activity.isFinishing || activity.isDestroyed) return@launch
+                when (result) {
+                    is UpdateDownload.Result.Ok -> {
+                        App.logEvent("UPDATE downloaded ${info.versionName}")
+                        onStatus(
+                            activity.getString(
+                                R.string.update_ready, info.versionName
+                            )
+                        )
+                        offerInstall(activity, info, result.file)
                     }
-                )
-            }
-            runCatching { dialog.dismiss() }
-            if (activity.isFinishing || activity.isDestroyed) return@launch
-            when (result) {
-                is UpdateDownload.Result.Ok -> {
-                    App.logEvent("UPDATE downloaded ${info.versionName}")
-                    onStatus(
-                        activity.getString(
-                            R.string.update_ready, info.versionName
+                    UpdateDownload.Result.Cancelled -> {
+                        onStatus(activity.getString(R.string.update_cancelled))
+                        Toast.makeText(
+                            activity,
+                            R.string.update_cancelled,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    is UpdateDownload.Result.Failed -> {
+                        App.logEvent("UPDATE download failed: ${result.reason}")
+                        onStatus(
+                            activity.getString(
+                                R.string.update_download_failed, result.reason
+                            )
                         )
-                    )
-                    offerInstall(activity, info, result.file)
-                }
-                UpdateDownload.Result.Cancelled -> {
-                    onStatus(activity.getString(R.string.update_cancelled))
-                    Toast.makeText(
-                        activity,
-                        R.string.update_cancelled,
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-                is UpdateDownload.Result.Failed -> {
-                    App.logEvent("UPDATE download failed: ${result.reason}")
-                    onStatus(
-                        activity.getString(
-                            R.string.update_download_failed, result.reason
+                        showFailure(activity, info, result.reason)
+                    }
+                    UpdateDownload.Result.Busy -> {
+                        onStatus(
+                            activity.getString(
+                                R.string.update_already_downloading
+                            )
                         )
-                    )
-                    showFailure(activity, info, result.reason)
+                        Toast.makeText(
+                            activity,
+                            R.string.update_already_downloading,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
+            } finally {
+                flowBusy.set(false)
             }
         }
     }

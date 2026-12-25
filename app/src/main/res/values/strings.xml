@@ -35,6 +35,7 @@
     <string name="update_download_progress">Downloading %1$s — %2$s of %3$s (%4$d%%)</string>
     <string name="update_ready">%1$s downloaded and verified. Install it now?</string>
     <string name="update_install">Install</string>
+    <string name="update_already_downloading">Update download already in progress</string>
     <string name="update_cancelled">Update download cancelled</string>
     <string name="update_download_failed">Update download failed: %1$s</string>
     <string name="server_network_warning">Warning: the remote server exposes your files to the local network. Keep PIN required on shared or untrusted Wi-Fi.</string>

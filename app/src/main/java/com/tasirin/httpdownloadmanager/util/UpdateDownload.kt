@@ -8,6 +8,7 @@ import com.tasirin.httpdownloadmanager.download.openPinnedConnection
 import java.io.File
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -43,8 +44,25 @@ object UpdateDownload {
     sealed class Result {
         data class Ok(val file: File) : Result()
         object Cancelled : Result()
+        object Busy : Result()
         data class Failed(val reason: String) : Result()
     }
+
+    /** Gerbang single-flight unduhan update (issue #2628):
+     *  hanya satu unduhan boleh menyapu/menulis folder updates
+     *  pada satu waktu. Murni agar bisa di-unit-test. */
+    internal class SingleFlightGate {
+        private val busy = AtomicBoolean(false)
+        fun tryAcquire(): Boolean = busy.compareAndSet(false, true)
+        fun release() { busy.set(false) }
+        val isBusy: Boolean get() = busy.get()
+    }
+
+    private val gate = SingleFlightGate()
+
+    /** True bila unduhan update sedang berjalan (termasuk
+     *  winding-down sesudah Cancel/rotasi). */
+    internal fun isDownloading(): Boolean = gate.isBusy
 
     /** True bila URL redirect unduhan update boleh diikuti: https,
      *  tanpa userinfo/port asing, host persis asset GitHub.
@@ -84,6 +102,25 @@ object UpdateDownload {
      * potongan. Berkas parsial/gagal selalu dibersihkan.
      */
     fun download(
+        context: Context,
+        info: UpdateInfo,
+        isCancelled: () -> Boolean,
+        onProgress: (done: Long, total: Long) -> Unit
+    ): Result {
+        // Single-flight (issue #2628): penjaga klik pemanggil
+        // dilepas sebelum unduhan selesai dan Cancel menutup
+        // dialog selagi thread lama winding-down, jadi gerbang
+        // wajib hidup di sini — unduhan kedua tak boleh menyapu
+        // folder/menulis .part yang sama dengan yang pertama.
+        if (!gate.tryAcquire()) return Result.Busy
+        try {
+            return downloadLocked(context, info, isCancelled, onProgress)
+        } finally {
+            gate.release()
+        }
+    }
+
+    private fun downloadLocked(
         context: Context,
         info: UpdateInfo,
         isCancelled: () -> Boolean,
