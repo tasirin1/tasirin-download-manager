@@ -55,7 +55,7 @@ class CookieSessionTest {
     fun `muat - cookie blob lama tanpa flag tidak turun ke http tapi tetap terkirim lewat https (issue 2082)`() {
         // Peta gerbang hasil pemulihan blob lama (tanpa flag -> https).
         val httpsSet = mapOf(
-            cookieOriginKey("sess", "example.com") to
+            cookieIdentityKey("sess", "example.com", "/") to
                 restoredCookieSetHttps(hasFlag = false, storedFlag = false)
         )
         val c = HttpCookie("sess", "abc")
@@ -97,7 +97,7 @@ class CookieSessionTest {
         c.path = "/"
         c.maxAge = 3600
         c.secure = true
-        val httpsSet = mapOf(cookieOriginKey("sess", "example.com") to false)
+        val httpsSet = mapOf(cookieIdentityKey("sess", "example.com", "/") to false)
         assertEquals("", jarCookieHeaderFor(listOf(c), "example.com", "http", "/", httpsSet))
         assertEquals("sess=abc", jarCookieHeaderFor(listOf(c), "example.com", "https", "/", httpsSet))
     }
@@ -183,5 +183,52 @@ class CookieSessionTest {
         assertEquals(16_018, header.length)
         assertTrue(header.contains("c3="))
         assertFalse(header.contains("c4="))
+    }
+
+    @Test
+    fun `kunci metadata - path membedakan cookie se-nama (issue 2501)`() {
+        assertFalse(
+            cookieIdentityKey("sid", "example.com", "/app") ==
+                cookieIdentityKey("sid", "example.com", "/")
+        )
+        assertTrue(
+            cookieIdentityKey("sid", ".Example.COM", "/app") ==
+                cookieIdentityKey("sid", "example.com", "/app")
+        )
+        // Path default platform: direktori URI permintaan.
+        assertEquals("/", cookieDefaultPath(""))
+        assertEquals("/", cookieDefaultPath("/file"))
+        assertEquals("/app/", cookieDefaultPath("/app/file"))
+        assertEquals("/app/", cookieDefaultPath("/app/"))
+        assertEquals("/a/b/", cookieDefaultPath("/a/b/c"))
+        // Tanpa Path dari /app/file: path tersimpan /app/, bukan /.
+        val accepted = acceptedResponseCookies(
+            "example.com",
+            mapOf("Set-Cookie" to listOf("sid=abc; Max-Age=3600")),
+            "https", "/app/file"
+        )
+        assertEquals("/app/", accepted[0].path)
+    }
+
+    @Test
+    fun `kirim - flag httpsSet per path tidak menular ke cookie se-nama (issue 2501)`() {
+        fun sid(value: String, path: String): HttpCookie =
+            HttpCookie("sid", value).apply {
+                domain = "example.com"; this.path = path; maxAge = 3600
+            }
+        val cookies = listOf(sid("app", "/app"), sid("root", "/"))
+        val httpsSet = mapOf(
+            cookieIdentityKey("sid", "example.com", "/app") to true,
+            cookieIdentityKey("sid", "example.com", "/") to false
+        )
+        // Turun ke http di /app/x: hanya sid root yang boleh terkirim.
+        assertEquals(
+            "sid=root",
+            jarCookieHeaderFor(cookies, "example.com", "http", "/app/x", httpsSet)
+        )
+        assertEquals(
+            "sid=app; sid=root",
+            jarCookieHeaderFor(cookies, "example.com", "https", "/app/x", httpsSet)
+        )
     }
 }

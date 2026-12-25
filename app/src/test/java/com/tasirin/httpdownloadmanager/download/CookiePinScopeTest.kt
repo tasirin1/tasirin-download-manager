@@ -96,7 +96,7 @@ class CookiePinScopeTest {
         // tetap menerima, dan cookie ber-Domain tetap boleh ke
         // subdomain (kontrol: perilaku #2028 tak berubah).
         val hostOnly = mapOf(
-            cookieOriginKey("sess", "victim.example.com") to true
+            cookieIdentityKey("sess", "victim.example.com", "/") to true
         )
         val cookies = listOf(cookie("sess", "abc", "victim.example.com"))
         assertEquals(
@@ -111,7 +111,7 @@ class CookiePinScopeTest {
             "sess=abc",
             jarCookieHeaderFor(
                 cookies, "api.victim.example.com", "https", "/", emptyMap(),
-                mapOf(cookieOriginKey("sess", "victim.example.com") to false)
+                mapOf(cookieIdentityKey("sess", "victim.example.com", "/") to false)
             )
         )
         // Tanpa jejak (pemanggil lama): perilaku lama dipertahankan.
@@ -126,7 +126,7 @@ class CookiePinScopeTest {
         // Bentuk `host.local` (host tanpa titik) adalah host itu
         // sendiri, bukan subdomain — jangan sampai gerbang host-only
         // membuang cookie sesi host dotless yang sah.
-        val hostOnly = mapOf(cookieOriginKey("sess", "nas.local") to true)
+        val hostOnly = mapOf(cookieIdentityKey("sess", "nas.local", "/") to true)
         assertEquals(
             "sess=abc",
             jarCookieHeaderFor(
@@ -149,7 +149,7 @@ class CookiePinScopeTest {
             )
         )
         assertEquals(
-            setOf(cookieOriginKey("sess", "victim.example.com")),
+            setOf(cookieIdentityKey("sess", "victim.example.com", "/")),
             hostOnlyKeys
         )
         // Sepakat dengan acceptedResponseCookies: yang diterima hanya
@@ -170,8 +170,8 @@ class CookiePinScopeTest {
     @Test
     fun `saring host-only - nama cookie host-only yang bocor ke subdomain diambil untuk get() (issue 2137)`() {
         val hostOnly = mapOf(
-            cookieOriginKey("sess", "victim.example.com") to true,
-            cookieOriginKey("pref", "victim.example.com") to false
+            cookieIdentityKey("sess", "victim.example.com", "/") to true,
+            cookieIdentityKey("pref", "victim.example.com", "/") to false
         )
         // Subdomain: hanya sess (host-only) yang bocor lewat
         // suffix-match platform — pref ber-Domain bukan urusan
@@ -229,7 +229,7 @@ class CookiePinScopeTest {
 
     @Test
     fun `kirim - cookie yang dipasang lewat https tidak turun ke http (issue 2028)`() {
-        val httpsSet = mapOf(cookieOriginKey("sess", "example.com") to true)
+        val httpsSet = mapOf(cookieIdentityKey("sess", "example.com", "/") to true)
         val dropped = jarCookieHeaderFor(
             listOf(cookie("sess", "abc", "example.com")),
             "example.com", "http", "/", httpsSet
@@ -244,7 +244,7 @@ class CookiePinScopeTest {
 
     @Test
     fun `kirim - cookie yang dipasang lewat http tetap terkirim lewat http (issue 2028)`() {
-        val httpsSet = mapOf(cookieOriginKey("sess", "example.com") to false)
+        val httpsSet = mapOf(cookieIdentityKey("sess", "example.com", "/") to false)
         val header = jarCookieHeaderFor(
             listOf(cookie("sess", "abc", "example.com")),
             "example.com", "http", "/", httpsSet
@@ -338,9 +338,9 @@ class CookiePinScopeTest {
     @Test
     fun `saring https - nama hanya diambil bila domainnya mencakup host target (issue 2028)`() {
         val httpsSet = mapOf(
-            cookieOriginKey("sess", "example.com") to true,
-            cookieOriginKey("other", "victim.com") to true,
-            cookieOriginKey("plain", "example.com") to false
+            cookieIdentityKey("sess", "example.com", "/") to true,
+            cookieIdentityKey("other", "victim.com", "/") to true,
+            cookieIdentityKey("plain", "example.com", "/") to false
         )
         assertEquals(setOf("sess"), httpsSetCookieNamesFor("www.example.com", httpsSet))
         assertEquals(emptySet<String>(), httpsSetCookieNamesFor("evil.com", httpsSet))

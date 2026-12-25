@@ -88,7 +88,7 @@ class DownloadEngine(appContext: Context) {
     // Cookie manager in-memory: store per-host cookies so subsequent requests
     // can carry server-set session cookies (helps sites that require cookies,
     // but does not bypass Cloudflare JS challenges).
-    // Asal cookie per kunci nama+domain (issue #2026): CookieStore
+    // Asal cookie per kunci nama+domain+path (issue #2026, #2501): CookieStore
     // platform tidak menyimpan host pemasang — tanpa catatan ini blob
     // persisten tak bisa membedakan cookie sah dari cookie racun
     // lintas-domain pra-#1956. Dicatat saat put(), dipakai persist
@@ -99,7 +99,7 @@ class DownloadEngine(appContext: Context) {
     // Skema pasang tiap cookie (issue #2028): true bila terakhir
     // dipasang lewat https — dipakai gerbang turun-skema #1924 di
     // sisi kirim (cookie yang dipasang lewat https tak boleh turun ke
-    // http polos). Kunci sama dengan cookieOrigins (nama+domain).
+    // http polos). Kunci sama dengan cookieOrigins (nama+domain+path).
     // Dipersist ke blob bersama cookie dan dipulihkan saat muat
     // (issue #2082) — tanpanya gerbang ini mati sesudah restart.
     private val cookieSetHttps = ConcurrentHashMap<String, Boolean>()
@@ -113,7 +113,7 @@ class DownloadEngine(appContext: Context) {
     // ber-`Domain` — tanpa peta ini `jarCookieHeaderFor` menilai
     // kirim dengan suffix-match dan cookie sesi host-only bocor ke
     // subdomain mana pun. Kunci sama dengan cookieOrigins
-    // (nama+domain); dipersist ke blob dan dipulihkan saat muat
+    // (nama+domain+path); dipersist ke blob dan dipulihkan saat muat
     // seperti cookieSetHttps, supaya gerbang ini hidup lintas
     // restart. Blob lama tanpa kunci "hostOnly" dipulihkan
     // gagal-tertutup lewat restoredCookieHostOnly.
@@ -126,7 +126,7 @@ class DownloadEngine(appContext: Context) {
     // sehingga cookie tak pernah mati lintas restart. Kedaluwarsa
     // absolut dicatat sekali saat cookie dipasang (recordCookieOrigins)
     // atau dimuat dari blob, lalu persist menulis nilai yang sama persis.
-    // Kunci sama dengan cookieOrigins (nama+domain).
+    // Kunci sama dengan cookieOrigins (nama+domain+path).
     private val cookieExpiresAt = ConcurrentHashMap<String, Long>()
 
     // Kebijakan ber-scope (issue #1956), BUKAN CookiePolicy.ACCEPT_ALL:
@@ -167,7 +167,7 @@ class DownloadEngine(appContext: Context) {
                     cookieIdentityKey(it.name, it.domain.orEmpty(), it.path.orEmpty())
                 }.toSet()
             }.getOrDefault(emptySet())
-            recordCookieOrigins(host, responseHeaders, uri?.scheme)
+            recordCookieOrigins(host, responseHeaders, uri?.scheme, uri?.path.orEmpty())
             super.put(uri, responseHeaders)
             // Plafon jar (issue #2500): super.put platform menyimpan
             // tanpa batas jumlah/ukuran, jadi kelebihan dibuang di
@@ -183,15 +183,21 @@ class DownloadEngine(appContext: Context) {
             // terbuang bila ditimpa tanaman http: gagal-tertutup, sesi
             // login ulang lebih murah daripada fiksasi sesi.
             if (uri?.scheme.equals("http", ignoreCase = true)) {
-                val planted = acceptedResponseCookies(host, responseHeaders)
+                val planted = acceptedResponseCookies(
+                    host, responseHeaders, requestPath = uri?.path.orEmpty()
+                )
                     .filter { it.secure }
-                    .map { cookieOriginKey(it.name, it.domain.orEmpty()) }
+                    .map {
+                        cookieIdentityKey(it.name, it.domain.orEmpty(), it.path.orEmpty())
+                    }
                     .toSet()
                 if (planted.isNotEmpty()) {
                     cookieStore.cookies
                         .filter {
                             it.secure &&
-                                cookieOriginKey(it.name, it.domain.orEmpty()) in planted
+                                cookieIdentityKey(
+                                    it.name, it.domain.orEmpty(), it.path.orEmpty()
+                                ) in planted
                         }
                         .forEach { runCatching { cookieStore.remove(null, it) } }
                     retainCookieMetadata()
@@ -6372,16 +6378,17 @@ class DownloadEngine(appContext: Context) {
     private val cookieWriteLock = Any()
 
     /** Catat host pemasang tiap `Set-Cookie` yang lolos kebijakan
-     *  ber-scope (issue #2026). Kunci sengaja tanpa path: platform
-     *  mengisi path default sendiri saat put() sehingga kunci ber-path
-     *  di sini bisa meleset dari kunci saat persist; nama+domain adalah
-     *  identitas scope-nya, dan pencatatan yang digerbang kebijakan
-     *  membuat host asing tak bisa menimpa asal entri yang tak bisa
+     *  ber-scope (issue #2026). Kunci memuat path (issue #2501):
+     *  path default platform ditiru cookieDefaultPath agar kunci di
+     *  sini cocok dengan kunci saat persist, dan cookie se-nama
+     *  beda path tak saling menimpa metadata. Pencatatan yang
+     *  digerbang kebijakan membuat host asing tak bisa menimpa
+     *  asal entri yang tak bisa
      *  ia tanam. Header dicari case-insensitive seperti put() bawaan;
      *  baris malformed dilewati, bukan menggagalkan put().
      *  Mengembalikan cookie yang lolos (issue #2028): domain
      *  dinormalisasi (host-only -> host peminta, tanpa titik tepi)
-     *  dan path default "/" — dipakai panen literal-IP yang menulis
+     *  dan path default platform — dipakai panen literal-IP yang menulis
      *  langsung ke store (put() platform menolak URI literal).
      *  [scheme] dicatat per kunci ke cookieSetHttps untuk gerbang
      *  turun-skema #1924 di sisi kirim. Jejak host-only (issue
@@ -6395,14 +6402,20 @@ class DownloadEngine(appContext: Context) {
     private fun recordCookieOrigins(
         host: String?,
         responseHeaders: Map<String, List<String>>,
-        scheme: String? = null
+        scheme: String? = null,
+        requestPath: String = "/"
     ): List<HttpCookie> {
         val origin = host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
         if (origin.isEmpty()) return emptyList()
-        val accepted = acceptedResponseCookies(origin, responseHeaders, scheme)
-        val hostOnlyKeys = hostOnlyResponseCookieKeys(origin, responseHeaders)
+        val accepted = acceptedResponseCookies(origin, responseHeaders, scheme, requestPath)
+        val hostOnlyKeys = hostOnlyResponseCookieKeys(origin, responseHeaders, requestPath)
         for (cookie in accepted) {
-            val key = cookieOriginKey(cookie.name, cookie.domain.orEmpty())
+            // Kunci memuat path (issue #2501): cookie se-nama beda
+            // path adalah cookie berbeda; metadata-nya tak boleh
+            // saling menimpa.
+            val key = cookieIdentityKey(
+                cookie.name, cookie.domain.orEmpty(), cookie.path.orEmpty()
+            )
             cookieOrigins[key] = origin
             cookieHostOnly[key] = key in hostOnlyKeys
             // Kedaluwarsa absolut dicatat saat pasang (issue #2444):
@@ -6442,7 +6455,7 @@ class DownloadEngine(appContext: Context) {
                     cookieIdentityKey(it.name, it.domain.orEmpty(), it.path.orEmpty())
                 }.toSet()
             }.getOrDefault(emptySet())
-            val accepted = recordCookieOrigins(host, responseHeaders, uri.scheme)
+            val accepted = recordCookieOrigins(host, responseHeaders, uri.scheme, uri.path.orEmpty())
             for (cookie in accepted) {
                 runCatching { cookieManager.cookieStore.add(uri, cookie) }
             }
@@ -6474,7 +6487,9 @@ class DownloadEngine(appContext: Context) {
         runCatching {
             val liveKeys = cookieManager.cookieStore.cookies
                 .filter { !it.hasExpired() }
-                .map { cookieOriginKey(it.name, it.domain.orEmpty()) }
+                .map {
+                    cookieIdentityKey(it.name, it.domain.orEmpty(), it.path.orEmpty())
+                }
                 .toSet()
             cookieOrigins.keys.retainAll(liveKeys)
             cookieHostOnly.keys.retainAll(liveKeys)
@@ -6537,7 +6552,7 @@ class DownloadEngine(appContext: Context) {
                 // cookie ter-persist sehingga jejak host-only
                 // cookie sesi terbuang tengah sesi dan gerbang
                 // #2137 mati selagi cookie-nya masih hidup.
-                liveKeys.add(cookieOriginKey(c.name, c.domain.orEmpty()))
+                liveKeys.add(cookieIdentityKey(c.name, c.domain.orEmpty(), c.path.orEmpty()))
                 // Cookie sesi tak dipersist (issue #1855): cookie tanpa
                 // maxAge (<= 0) semestinya mati bersama proses — memberi
                 // TTL fallback 7 hari justru menghidupkannya sampai
@@ -6560,7 +6575,7 @@ class DownloadEngine(appContext: Context) {
                 // memperpanjang umur cookie tiap persist. Cookie yang
                 // masuk store tanpa catatan (jalur asing) dicatat sekali
                 // di sini agar persist berikutnya tak memperpanjangnya.
-                val expKey = cookieOriginKey(c.name, c.domain.orEmpty())
+                val expKey = cookieIdentityKey(c.name, c.domain.orEmpty(), c.path.orEmpty())
                 val expAt = cookieExpiresAt[expKey]
                     ?: cookieExpiryAtMillis(now, c.maxAge, null).also {
                         if (it > 0) cookieExpiresAt.putIfAbsent(expKey, it)
@@ -6570,7 +6585,7 @@ class DownloadEngine(appContext: Context) {
                 // muat dan akan dibuang di sana. Kunci hidup ikut
                 // dicatat agar peta asal tak menumpuk entri cookie
                 // yang sudah kedaluwarsa/dihapus.
-                val originKey = cookieOriginKey(c.name, c.domain.orEmpty())
+                val originKey = cookieIdentityKey(c.name, c.domain.orEmpty(), c.path.orEmpty())
                 val origin = cookieOrigins[originKey]
                 arr.put(JSONObject().apply {
                     put("name", c.name)
@@ -6702,13 +6717,13 @@ class DownloadEngine(appContext: Context) {
                     // Kedaluwarsa absolut ikut dicatat (issue #2444):
                     // persist berikutnya menulis expAt yang sama, bukan
                     // sekarang + sisa TTL yang dibulatkan ke atas.
-                    cookieExpiresAt[cookieOriginKey(cookie.name, domain)] =
+                    cookieExpiresAt[cookieIdentityKey(cookie.name, domain, cookie.path.orEmpty())] =
                         if (expAt > 0) expAt
                         else cookieExpiryAtMillis(now, cookie.maxAge, null)
                     // Asal ikut dicatat kembali (issue #2026): tanpa ini
                     // persist berikutnya menulis entri tanpa origin dan
                     // muat berikutnya membuang cookie sah ini.
-                    cookieOrigins[cookieOriginKey(cookie.name, domain)] = origin
+                    cookieOrigins[cookieIdentityKey(cookie.name, domain, cookie.path.orEmpty())] = origin
                     // Flag skema ikut dipulihkan (issue #2082): tanpa ini
                     // gerbang turun-skema #1924 mati sesudah restart.
                     // Blob lama tanpa kunci "httpsSet" dianggap dipasang
@@ -6717,7 +6732,7 @@ class DownloadEngine(appContext: Context) {
                     // lewat http sampai dipasang ulang lewat http secara
                     // eksplisit — sesi sah yang memang dipasang lewat
                     // http perlu login ulang sekali.
-                    cookieSetHttps[cookieOriginKey(cookie.name, domain)] =
+                    cookieSetHttps[cookieIdentityKey(cookie.name, domain, cookie.path.orEmpty())] =
                         restoredCookieSetHttps(obj.has("httpsSet"), obj.optBoolean("httpsSet", true))
                     // Jejak host-only ikut dipulihkan (issue #2137):
                     // tanpa ini gerbang host-only mati sesudah restart
@@ -6729,7 +6744,7 @@ class DownloadEngine(appContext: Context) {
                     // host pemasangnya; cookie ber-Domain yang
                     // Domain-nya lebih pendek dari origin sudah pasti
                     // bukan host-only).
-                    cookieHostOnly[cookieOriginKey(cookie.name, domain)] =
+                    cookieHostOnly[cookieIdentityKey(cookie.name, domain, cookie.path.orEmpty())] =
                         restoredCookieHostOnly(
                             obj.has("hostOnly"), obj.optBoolean("hostOnly", true),
                             domain, origin
@@ -7421,16 +7436,27 @@ internal fun cookieOriginKey(name: String, domain: String): String =
  *  (issue #2028): hanya cookie yang lolos kebijakan ber-scope #1956
  *  yang dikembalikan, dengan domain dinormalisasi (host-only ->
  *  host peminta; tanpa titik tepi — bentuk yang sama dengan
- *  [cookieOriginKey]) dan path default "/" bila tak disebut.
+ *  [cookieIdentityKey]) dan path default platform bila tak disebut.
  *  Baris malformed dilewati, bukan menggagalkan panen. Jejak
  *  host-only (ada/tidaknya atribut Domain) TIDAK dibawa nilai
  *  kembalian ini — `HttpCookie` tak punya kolomnya — melainkan
  *  dicatat terpisah lewat [hostOnlyResponseCookieKeys] (issue
  *  #2137). Murni agar bisa di-unit-test. */
+// Path default cookie tanpa atribut Path (issue #2501), meniru
+// CookieManager.put platform: direktori URI permintaan dengan
+// slash akhir ("/app/file" -> "/app/", "/file" -> "/").
+// Murni agar bisa di-unit-test.
+internal fun cookieDefaultPath(requestPath: String): String {
+    if (requestPath.endsWith("/")) return requestPath
+    val i = requestPath.lastIndexOf('/')
+    return if (i > 0) requestPath.substring(0, i + 1) else "/"
+}
+
 internal fun acceptedResponseCookies(
     requestHost: String,
     responseHeaders: Map<String, List<String>>,
-    scheme: String? = null
+    scheme: String? = null,
+    requestPath: String = "/"
 ): List<HttpCookie> {
     val origin = requestHost.trim().lowercase(Locale.ROOT).trimEnd('.')
     if (origin.isEmpty()) return emptyList()
@@ -7454,7 +7480,13 @@ internal fun acceptedResponseCookies(
                 // Plafon ukuran per-cookie (issue #2500).
                 if (!isCookieSizeAllowed(cookie.name, cookie.value.orEmpty())) return@forEach
                 cookie.domain = domain
-                if (cookie.path.isNullOrEmpty()) cookie.path = "/"
+                // Path default platform (issue #2501): direktori
+                // URI permintaan, bukan selalu "/" — kunci metadata
+                // ber-path harus cocok dengan path yang benar-benar
+                // disimpan CookieManager.put.
+                if (cookie.path.isNullOrEmpty()) {
+                    cookie.path = cookieDefaultPath(requestPath)
+                }
                 accepted += cookie
             }
         }
@@ -7485,7 +7517,7 @@ internal fun cookiePathMatches(requestPath: String, cookiePath: String): Boolean
  *  harus cocok batas segmen RFC 6265 atas path target (issue #2084),
  *  kedaluwarsa dibuang, dan cookie yang
  *  dipasang lewat https tak boleh turun ke http (aturan #1924,
- *  lewat peta [httpsSet] berkunci [cookieOriginKey]). Cookie
+ *  lewat peta [httpsSet] berkunci [cookieIdentityKey]). Cookie
  *  ber-domain IP literal hanya cocok dengan target IP yang sama
  *  persis — tak pernah dengan hostname lain, walau berbagi IP.
  *  Murni agar bisa di-unit-test. */
@@ -7520,7 +7552,7 @@ internal fun jarCookieHeaderFor(
         // jalur engine selalu memasok peta yang dicatat
         // recordCookieOrigins, dan blob lama dipulihkan
         // gagal-tertutup lewat restoredCookieHostOnly.
-        val originKey = cookieOriginKey(cookie.name, domain)
+        val originKey = cookieIdentityKey(cookie.name, domain, cookie.path.orEmpty())
         if (hostOnly[originKey] == true && domain != host &&
             !(!host.contains('.') && domain == "$host.local")
         ) continue
@@ -7545,7 +7577,7 @@ internal fun jarCookieHeaderFor(
 }
 
 /** Kunci cookie host-only dari `Set-Cookie` jawaban (issue #2137):
- *  kunci `nama + \u0000 + domain` (lihat [cookieOriginKey]) untuk
+ *  kunci identitas nama+domain+path (lihat [cookieIdentityKey]) untuk
  *  tiap cookie yang lolos kebijakan ber-scope #1956 DAN dipasang
  *  TANPA atribut Domain — bentuk yang `acceptedResponseCookies`
  *  simpan dengan domain = host peminta sehingga jejaknya hilang.
@@ -7557,7 +7589,8 @@ internal fun jarCookieHeaderFor(
  *  di-unit-test. */
 internal fun hostOnlyResponseCookieKeys(
     requestHost: String,
-    responseHeaders: Map<String, List<String>>
+    responseHeaders: Map<String, List<String>>,
+    requestPath: String = "/"
 ): Set<String> {
     val origin = requestHost.trim().lowercase(Locale.ROOT).trimEnd('.')
     if (origin.isEmpty()) return emptySet()
@@ -7575,7 +7608,10 @@ internal fun hostOnlyResponseCookieKeys(
                 if (!cookie.domain.isNullOrBlank()) return@forEach
                 if (!isCookieSizeAllowed(cookie.name, cookie.value.orEmpty())) return@forEach
                 if (!SocialMediaExtractor.isDownloadCookieDomainAcceptable(origin, cookie.domain)) return@forEach
-                keys += cookieOriginKey(cookie.name, origin)
+                keys += cookieIdentityKey(
+                    cookie.name, origin,
+                    cookie.path.orEmpty().ifEmpty { cookieDefaultPath(requestPath) }
+                )
             }
         }
     }
@@ -7604,7 +7640,7 @@ internal fun hostOnlyCookieNamesFor(
         val sep = key.indexOf('\u0000')
         if (sep < 0) continue
         val name = key.substring(0, sep)
-        val domain = key.substring(sep + 1)
+        val domain = key.substring(sep + 1).substringBefore('\u0000')
         if (name.isEmpty() || domain.isEmpty()) continue
         if (domain == target) continue
         if (!target.contains('.') && domain == "$target.local") continue
@@ -7646,7 +7682,7 @@ internal fun httpsSetCookieNamesFor(host: String, httpsSet: Map<String, Boolean>
         val sep = key.indexOf('\u0000')
         if (sep < 0) continue
         val name = key.substring(0, sep)
-        val domain = key.substring(sep + 1)
+        val domain = key.substring(sep + 1).substringBefore('\u0000')
         if (name.isEmpty() || domain.isEmpty()) continue
         if (SocialMediaExtractor.isDownloadCookieDomainAcceptable(target, domain)) {
             names += name
