@@ -1563,13 +1563,27 @@ object ServerSecurity {
      *  pemanggil berulang tak membayar canonicalize per panggilan — varian
      *  List<File> yang mendelegasikan ke sini dihapus pada issue #1387
      *  (tak ada pemanggil produksi; polanya sama dengan #1017). */
+    /** Normalisasi SATU-SATUNYA path relatif MediaStore (issue #2508):
+     *  whitespace + slash di kedua tepi dibuang berurutan, spasi
+     *  internal nama folder utuh. Semua penjaga (izin, penolakan akar
+     *  ZIP) dan semua kreasi/pencarian (zipMedia, stamp, pra-cek
+     *  ukuran, listing) wajib memakai hasil yang sama — dulu izin
+     *  memangkas whitespace sedangkan penolakan akar/kreasi hanya
+     *  memangkas slash, jadi `m:%20` lolos sebagai akar kosong yang
+     *  diizinkan lalu tersaji ZIP kosong sukses, dan `m:Download%20`
+     *  dinilai izin sebagai `Download` tetapi dicari kreasi sebagai
+     *  folder ber-whitespace. Murni agar bisa diuji; nilai harapan
+     *  dibuktikan port Python 1:1 (port2508.py). */
+    fun normalizeMediaRelativePath(relativePath: String): String =
+        relativePath.trim().trim('/').trim()
+
     fun isMediaStorePathAllowedFast(
         relativePath: String,
         canonicalRoots: List<String>,
         fullAccess: Boolean,
         mediaRoot: String = "/storage/emulated/0"
     ): Boolean {
-        val clean = relativePath.trim().trim('/')
+        val clean = normalizeMediaRelativePath(relativePath)
         if (clean.isEmpty()) return fullAccess
         if (clean.contains('\\') || hasBadSegment(clean)) {
             return false
@@ -1579,14 +1593,59 @@ object ServerSecurity {
         return isPathAllowedFast(virtualPath, canonicalRoots)
     }
 
-    /** ZIP folder MediaStore berrelatif kosong (akar volume) wajib
+    /** Vonis baca/tulis satu URI MediaStore SADAR VOLUME (issue #2507):
+     *  RELATIVE_PATH relatif terhadap volume ASAL berkas, jadi memetakannya
+     *  selalu ke root primer ([isMediaStorePathAllowedFast]) meloloskan
+     *  berkas SD/USB berfolder senama (mis. `Download/` di kartu) seolah
+     *  berada di `/storage/emulated/0/Download` — token `u:` hanya Base64
+     *  polos dan `fs_action` menerima URI arbitrer, jadi klien bersesi
+     *  bisa menempa URI volume sekunder di luar root. Di sini volume
+     *  menentukan akar virtualnya: primer (`external_primary`, alias lama
+     *  `external`) ke [mediaRoot], volume lain yang bentuknya sah
+     *  (satu segmen `[A-Za-z0-9._-]`, mis. UUID `1234-ABCD`) ke
+     *  `[storageRoot]/<volume>` sehingga hanya lolos bila root terdaftar
+     *  memang mencakup volume itu. Volume tak dikenal/kosong/berbentuk
+     *  traversal gagal tertutup — termasuk saat akses penuh, karena
+     *  bentuknya sendiri tak bisa dibuktikan. Akses penuh tetap
+     *  meloloskan volume sah mana pun (izin semua berkas memang
+     *  menjangkau SD/USB). Murni agar bisa diuji; nilai harapan
+     *  dibuktikan port Python 1:1 (port2507.py). */
+    fun isMediaStoreUriPathAllowedFast(
+        relativePath: String,
+        volumeName: String?,
+        canonicalRoots: List<String>,
+        fullAccess: Boolean,
+        mediaRoot: String = "/storage/emulated/0",
+        storageRoot: String = "/storage"
+    ): Boolean {
+        val clean = normalizeMediaRelativePath(relativePath)
+        if (clean.isNotEmpty() && (clean.contains('\\') || hasBadSegment(clean))) {
+            return false
+        }
+        val volume = volumeName?.trim()
+        val volumeRoot = when {
+            volume == "external_primary" || volume == "external" -> mediaRoot
+            !volume.isNullOrEmpty() && volume != "." && volume != ".." &&
+                volume.all {
+                    it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' ||
+                        it == '.' || it == '-' || it == '_'
+                } -> "$storageRoot/$volume"
+            else -> return false
+        }
+        if (clean.isEmpty()) return fullAccess
+        if (fullAccess) return true
+        return isPathAllowedFast("$volumeRoot/$clean", canonicalRoots)
+    }
+
+    /** ZIP folder MediaStore berrelatif kosong (akar volume, termasuk
+     *  yang hanya whitespace/slash sesudah normalisasi #2508) wajib
      *  ditolak jujur (issue #2465): zipMedia membangun folder "/"
      *  sehingga seleksi RELATIVE_PATH LIKE '/%' tak pernah cocok dan
      *  ZIP kosong 22 byte tersaji sebagai sukses ter-cache. Akar juga
      *  bukan satu koleksi MediaStore, jadi isinya tak bisa dijanjikan
      *  utuh. Murni agar bisa diuji. */
     fun isMediaZipRootRejected(relativePath: String): Boolean =
-        relativePath.trim('/').isEmpty()
+        normalizeMediaRelativePath(relativePath).isEmpty()
 
     /** Token stream parsial berumur pendek (id.expiry.signature HMAC-SHA256).
      *  HMAC (bukan SHA-256 polos) agar tak rentan length-extension. */
@@ -1700,6 +1759,17 @@ object ServerSecurity {
         chunks: Int
     ): Boolean =
         bound != null && isUploadSessionMatch(bound, remoteIp, name, storage, folderPath, chunks)
+
+    /** Ikatan sesi upload kedaluwarsa dari AKTIVITAS TERAKHIR pengirim
+     *  sah, bukan waktu pembuatan (issue #2510): stempel disegarkan
+     *  tiap chunk yang lolos cocok sesi, retry cabang cepat yang lolos
+     *  gerbang, dan saat finalisasi selesai — upload >1 jam di LAN
+     *  lambat tak lagi kehilangan ikatannya di tengah jalan lalu
+     *  retry sahnya ditolak "session mismatch". Batas tegas `>`:
+     *  tepat di TTL belum kedaluwarsa. Murni agar bisa diuji; nilai
+     *  harapan dibuktikan port Python 1:1 (port2510.py). */
+    fun isUploadSessionBindingExpired(lastActivityMs: Long, nowMs: Long, ttlMs: Long): Boolean =
+        nowMs - lastActivityMs > ttlMs
 
     /** Nonce CSRF halaman login (issue #1219): token HMAC tanpa state
      *  berbentuk "expiry.signature" dengan domain "login:". Form HTML

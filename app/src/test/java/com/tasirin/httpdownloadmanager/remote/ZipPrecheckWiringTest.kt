@@ -101,6 +101,13 @@ class ZipPrecheckWiringTest {
         }
         // Penanda terpotong listing diteruskan ke respons, bukan diam.
         assertTrue(functionBody(src, "private fun fsListMedia").contains("totalTruncated"))
+        // Issue #2509 (port2509.py): fallback full-scan berhenti di
+        // plafon yang sama, jadi ia wajib menandai totalnya sendiri
+        // dan meneruskannya ke respons seperti jalur utama.
+        val fullScan = functionBody(src, "private fun fsListMediaFullScan")
+        assertTrue(fullScan.contains("FS_LISTING_MAX"))
+        assertTrue(fullScan.contains("totalTruncated = true"))
+        assertTrue(fullScan.contains("\"totalTruncated\""))
         val zip = zipCreatorSource()
         assertTrue(
             "zipMedia tanpa plafon MAX_ZIP_SCAN_ROWS",

@@ -688,10 +688,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 }
             }
         }
-        // uploadSessionBindings: entry > 1 jam (seumur completedUploads,
-        // issue #2464) agar peta ikatan tak tumbuh tanpa batas.
+        // uploadSessionBindings: diam > 1 jam sejak AKTIVITAS TERAKHIR
+        // pengirim sah (seumur completedUploads, issue #2464 + #2510)
+        // agar peta ikatan tak tumbuh tanpa batas tanpa memangkas
+        // upload panjang yang masih aktif.
         if (uploadSessionBindings.size > 8) {
-            uploadSessionBindings.entries.removeIf { now - it.value.second > 3_600_000L }
+            uploadSessionBindings.entries.removeIf {
+                ServerSecurity.isUploadSessionBindingExpired(it.value.second, now, 3_600_000L)
+            }
         }
         // completedUploads: entry > 1 jam
         if (completedUploads.size > 8) {
@@ -1940,6 +1944,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             )
             return if (drained) resp else resp.closeConnection()
         }
+        // Retry sah yang lolos gerbang di atas adalah aktivitas
+        // pengirim terikat: segarkan stempel ikatan (issue #2510) agar
+        // retry berikutnya tak kehilangan ikatan di tengah jendela
+        // completed/finalizing.
+        if (completedUploads.containsKey(id) || finalizingUploads.containsKey(id)) {
+            uploadSessionBindings[id]?.let {
+                uploadSessionBindings[id] = it.first to System.currentTimeMillis()
+            }
+        }
         // Upload sudah selesai / sedang difinalisasi: balas cepat. Body tetap
         // dibaca & dibuang supaya koneksi keep-alive tidak rusak dan browser
         // tidak menganggap permintaan gagal (menutup koneksi saat body masih
@@ -2116,6 +2129,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 return jsonResponse(
                     JSONObject().put("ok", false).put("error", "Upload session mismatch")
                 ).closeConnection()
+            }
+            // Chunk yang lolos cocok sesi = aktivitas terakhir pengirim
+            // sah: segarkan stempel ikatan (issue #2510), bukan hanya
+            // saat chunk pertama membuatnya.
+            lock.binding?.let {
+                uploadSessionBindings[id] = it to System.currentTimeMillis()
             }
             return writeUploadChunk(
                 session, id, name, storage, folderPath,
@@ -2324,6 +2343,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // salah. Selaras jalur single-shot.
                         val doneName = published.fileName ?: finalName
                         completedUploads[id] = doneName to System.currentTimeMillis()
+                        // Umur ikatan diselaraskan dengan completedUploads
+                        // (issue #2510): finalisasi berkas besar bisa
+                        // berjalan lama sesudah chunk terakhir.
+                        uploadSessionBindings[id]?.let {
+                            uploadSessionBindings[id] = it.first to System.currentTimeMillis()
+                        }
                         appendLog("UPLOAD #$id COMPLETED -> $doneName")
                     } catch (e: Exception) {
                         // Pesan mentah exception (bisa memuat path absolut
@@ -2414,13 +2439,23 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         if (raw.startsWith(FS_PREFIX) && !isFsPathAllowed(raw.removePrefix(FS_PREFIX))) {
             return notFound()
         }
-        if (raw.startsWith(MS_PREFIX) && !isMediaStorePathAllowed(raw.removePrefix(MS_PREFIX))) {
+        // Relatif m: dinormalkan SEKALI (issue #2508) dan hasil yang
+        // sama dipakai izin, penolakan akar, nama folder, kunci cache,
+        // cap, pra-cek ukuran, dan kreasi — ejaan whitespace varian
+        // tak lagi dinilai folder lain oleh kreasi.
+        val msRelative = if (raw.startsWith(MS_PREFIX)) {
+            ServerSecurity.normalizeMediaRelativePath(raw.removePrefix(MS_PREFIX))
+        } else {
+            ""
+        }
+        if (raw.startsWith(MS_PREFIX) && !isMediaStorePathAllowed(msRelative)) {
             return notFound()
         }
-        // Akar MediaStore (m: kosong) ditolak jujur (issue #2465),
-        // sebelum cap/pra-cek/kreasi: dulu ZIP kosong tersaji sukses.
+        // Akar MediaStore (m: kosong/whitespace) ditolak jujur
+        // (issue #2465 + #2508), sebelum cap/pra-cek/kreasi: dulu ZIP
+        // kosong tersaji sukses.
         if (raw.startsWith(MS_PREFIX) &&
-            ServerSecurity.isMediaZipRootRejected(raw.removePrefix(MS_PREFIX))
+            ServerSecurity.isMediaZipRootRejected(msRelative)
         ) {
             return jsonResponse(
                 JSONObject().put("ok", false)
@@ -2428,7 +2463,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             )
         }
         val folderName = when {
-            raw.startsWith(MS_PREFIX) -> raw.removePrefix(MS_PREFIX).trim('/').substringAfterLast('/')
+            raw.startsWith(MS_PREFIX) -> msRelative.substringAfterLast('/')
             else -> File(raw.removePrefix(FS_PREFIX)).name
         }.ifEmpty { "folder" }
         // Kunci cache memakai path KANONIK untuk berkas biasa: izin sudah
@@ -2441,8 +2476,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // jadi kunci path saja menyajikan ZIP basi sampai TTL 60 detik.
         // Parser kunci di invalidateZipCacheFor memotong segmen ini.
         val key = if (raw.startsWith(MS_PREFIX)) {
-            "fs:" + raw + "|s:" + memoizedZipStamp("ms:$raw") {
-                zipMediaFolderStamp(raw.removePrefix(MS_PREFIX))
+            // Kunci dari ejaan ternormalisasi: varian whitespace/slash
+            // folder yang sama berbagi satu entri cache (issue #2508).
+            val msRaw = MS_PREFIX + msRelative
+            "fs:" + msRaw + "|s:" + memoizedZipStamp("ms:$msRaw") {
+                zipMediaFolderStamp(msRelative)
             }
         } else {
             val canon = runCatching {
@@ -2494,7 +2532,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // memakai kolom SIZE yang sama dengan zipMedia (stat saja,
             // tanpa buka/kompres); null = ukuran tak bisa dibaca, pra-cek
             // dilewati dan ZIP gagal alami seperti sebelumnya.
-            val mediaSize = zipMediaFolderSize(raw.removePrefix(MS_PREFIX))
+            val mediaSize = zipMediaFolderSize(msRelative)
             if (mediaSize != null &&
                 ServerSecurity.isZipSourceTooLarge(mediaSize.first, mediaSize.second, ZIP_SOURCE_MAX_BYTES)
             ) {
@@ -2515,7 +2553,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     // sama seperti mediaZip (issue #886): ditulis di dalam
                     // lambda pembuat, dibaca untuk header/log di bawah.
                     val counts = if (raw.startsWith(MS_PREFIX)) {
-                        ZipCreator.zipMedia(zos, raw.removePrefix(MS_PREFIX), context)
+                        ZipCreator.zipMedia(zos, msRelative, context)
                     } else {
                         ZipCreator.zipFile(
                             zos, File(raw.removePrefix(FS_PREFIX)), "",
@@ -2685,7 +2723,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  jendela basi menyusut dari 60 detik menjadi sekitar satu detik. */
     private fun zipMediaFolderStamp(relative: String): String {
         if (Build.VERSION.SDK_INT < 29) return "pre29"
-        val base = relative.trim('/')
+        val base = ServerSecurity.normalizeMediaRelativePath(relative)
         val folder = base + "/"
         val collection = MediaLibrary.mediaCollectionForRoot(base)
         val projection = arrayOf(
@@ -2747,7 +2785,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  bukan 0. */
     private fun zipMediaFolderSize(relative: String): Pair<Long, Boolean>? {
         if (Build.VERSION.SDK_INT < 29) return null
-        val base = relative.trim('/')
+        val base = ServerSecurity.normalizeMediaRelativePath(relative)
         val folder = base + "/"
         val collection = MediaLibrary.mediaCollectionForRoot(base)
         val projection = arrayOf(
@@ -4391,7 +4429,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             JSONObject().put("items", items).put("total", total)
         )
         if (Build.VERSION.SDK_INT >= 29) {
-            val base = relative.trim('/')
+            val base = ServerSecurity.normalizeMediaRelativePath(relative)
             val folder = if (base.isEmpty()) "" else base + "/"
             val now = System.currentTimeMillis()
             // Nama subfolder + jumlah berkas langsung (issue #1581):
@@ -4563,6 +4601,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun fsListMediaFullScan(relative: String, offset: Int, limit: Int): Response {
         val items = JSONArray()
         var total = 0
+        // Penanda terpotong yang sama dengan jalur utama (issue #2461,
+        // residu #2509): fallback ini berhenti di plafon yang sama,
+        // jadi totalnya wajib ditandai tak pasti, bukan tampak final.
+        var totalTruncated = false
         // Penjaga jalur MediaStore: panggil Fast langsung seperti helper
         // privat isMediaStorePathAllowed itu sendiri (yang mendelegasikan
         // ke Fast dengan argumen yang sama) — tanpa perantara.
@@ -4574,7 +4616,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             JSONObject().put("items", items).put("total", total)
         )
         if (Build.VERSION.SDK_INT >= 29) {
-            val base = relative.trim('/')
+            val base = ServerSecurity.normalizeMediaRelativePath(relative)
             val folder = if (base.isEmpty()) "" else base + "/"
             val resolver = context.contentResolver
             val collection = MediaLibrary.mediaCollectionForRoot(base)
@@ -4591,8 +4633,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 "${MediaStore.MediaColumns._ID} ASC"
             val dirs = LinkedHashSet<String>()
             val found = mutableListOf<FsMediaEntry>()
-            runCatching {
-                resolver.query(collection, projection, selection, selArgs, sortOrder)?.use { c ->
+            val scanOutcome = runCatching {
+                val cursor = resolver.query(collection, projection, selection, selArgs, sortOrder)
+                // Kursor null = kueri gagal: total tak diketahui,
+                // tandai terpotong (bukan folder kosong pasti).
+                if (cursor == null) totalTruncated = true
+                cursor?.use { c ->
                     val iId = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                     val iName = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                     val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
@@ -4603,9 +4649,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // Plafon full-scan (issue #2351): berhenti
                         // mematerialkan sesudah FS_LISTING_MAX entri/
                         // baris terpindai — fallback ini justru jalan
-                        // saat provider bermasalah.
-                        if (found.size + dirs.size >= FS_LISTING_MAX) break
-                        if (++scannedRows > FS_LISTING_MAX * 4) break
+                        // saat provider bermasalah. Break di sini berarti
+                        // baris ini belum terproses: total terpotong
+                        // (issue #2509). Pindai yang tuntas persis di
+                        // plafon tanpa baris sisa tak ditandai.
+                        if (found.size + dirs.size >= FS_LISTING_MAX) {
+                            totalTruncated = true
+                            break
+                        }
+                        if (++scannedRows > FS_LISTING_MAX * 4) {
+                            totalTruncated = true
+                            break
+                        }
                         val relPath = c.getString(iRel) ?: continue
                         if (folder.isNotEmpty() && !relPath.startsWith(folder)) continue
                         val rest = relPath.removePrefix(folder).trim('/')
@@ -4627,6 +4682,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     }
                 }
             }
+            // Kueri/iterasi melempar di tengah: hasil sebagian, total
+            // tak pasti — tandai seperti kena plafon (issue #2509).
+            if (scanOutcome.isFailure) totalTruncated = true
             val dirNames = dirs.sortedWith(String.CASE_INSENSITIVE_ORDER)
             val files = found.sortedWith(
                 compareBy<FsMediaEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
@@ -4668,6 +4726,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         return jsonResponse(
             JSONObject().put("path", relative).put("items", items).put("total", total)
+                .put("totalTruncated", totalTruncated)
         )
     }
 
@@ -5522,7 +5581,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     return moveMediaToFile(uri, dest.removePrefix(FS_PREFIX))
                 }
                 val relative = dest.removePrefix(MS_PREFIX)
-                if (!isMediaStorePathAllowed(relative)) return false
+                // Tujuan m: mendarat di volume ASAL berkas (update
+                // RELATIVE_PATH tak berpindah volume), jadi vonisnya
+                // sadar volume yang sama (issue #2507) — folder tujuan
+                // senama di primer tak meloloskan pindah di SD.
+                val destAllowed = if (Build.VERSION.SDK_INT >= 29) {
+                    ServerSecurity.isMediaStoreUriPathAllowedFast(
+                        relative, mediaUriVolumeName(uri), canonicalFsRoots(),
+                        Permissions.hasFullAccess(context)
+                    )
+                } else {
+                    isMediaStorePathAllowed(relative)
+                }
+                if (!destAllowed) return false
                 val rel = dest.removePrefix(MS_PREFIX).trim('/') + "/"
                     // Nama ikut diunikkkan di folder tujuan (issue #459):
                     // pindah dulu lolos tanpa cek apa pun, sehingga berkas
@@ -5860,8 +5931,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     /** Kolom MediaStore satu URI untuk gerbang folder galeri (#1644):
      *  DATA + RELATIVE_PATH + VOLUME_NAME — masukan yang sama dengan
-     *  saringan scan (inSelectedFoldersPrecomputed). Dipakai hanya untuk
-     *  URI koleksi video; URI lain cukup mediaStoreRelativePath. */
+     *  saringan scan (inSelectedFoldersPrecomputed). Sejak issue #2507
+     *  VOLUME_NAME-nya juga dipakai vonis baca/tulis koleksi non-video
+     *  lewat [mediaUriVolumeName]. */
     private data class MediaStoreRow(
         val dataPath: String?,
         val relativePath: String?,
@@ -5890,6 +5962,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             )
         }
     }.getOrNull()
+
+    /** Nama volume asal baris MediaStore satu URI (issue #2507):
+     *  HANYA dari kolom VOLUME_NAME baris itu sendiri, bukan segmen
+     *  volume URI tempaan klien — segmen bisa menyebut primer untuk
+     *  ID berkas volume sekunder. Baris/kolom tak terbaca = null =
+     *  vonis gagal tertutup di ServerSecurity. */
+    private fun mediaUriVolumeName(uri: Uri): String? =
+        mediaStoreRow(uri)?.volumeName
 
     // ---------- Keamanan FS: hanya izinkan path di dalam root yang sah ----------
 
@@ -6051,8 +6131,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // di dalam root yang sama seperti jalur tulis,
                         // atau tercakup izin baca persisten (berkas yang
                         // dipilih pengguna untuk dibagikan).
-                        ServerSecurity.isMediaStorePathAllowedFast(
-                            relative.trim('/'), canonicalFsRoots(),
+                        // Sadar volume (issue #2507): RELATIVE_PATH
+                        // relatif terhadap volume asal, bukan selalu
+                        // primer — berkas SD berfolder senama tak boleh
+                        // lolos lewat root primer.
+                        ServerSecurity.isMediaStoreUriPathAllowedFast(
+                            relative.trim('/'), mediaUriVolumeName(uri),
+                            canonicalFsRoots(),
                             Permissions.hasFullAccess(context)
                         ) ||
                             context.contentResolver.persistedUriPermissions.any {
@@ -6100,8 +6185,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     val fullAccess = Permissions.hasFullAccess(context)
                     if (Build.VERSION.SDK_INT >= 29) {
                         val relative = mediaStoreRelativePath(uri) ?: return@runCatching false
-                        ServerSecurity.isMediaStorePathAllowedFast(
-                            relative.trim('/'), canonicalFsRoots(), fullAccess
+                        // Sadar volume (issue #2507), pola yang sama
+                        // dengan vonis baca koleksi non-video.
+                        ServerSecurity.isMediaStoreUriPathAllowedFast(
+                            relative.trim('/'), mediaUriVolumeName(uri),
+                            canonicalFsRoots(), fullAccess
                         )
                     } else {
                         val data = mediaStoreData(uri) ?: return@runCatching false
