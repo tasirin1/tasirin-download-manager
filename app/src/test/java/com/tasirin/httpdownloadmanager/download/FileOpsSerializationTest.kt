@@ -40,4 +40,43 @@ class FileOpsSerializationTest {
         )
         assertTrue(body.contains("private fun clearCompletedLocked()"))
     }
+
+    @Test
+    fun `publish penerus dan pendahulu terparkir terserialisasi (issue 2564)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val body = src!!
+        // Publish penerus monitor (backup pendahulu -> parkiran ->
+        // tulis ke path pendahulu) wajib di bawah fileOpsLock yang
+        // sama dengan rename/move/remove/clearCompleted; publish
+        // item biasa tetap tanpa kunci.
+        assertTrue(
+            body.contains(
+                "synchronized(fileOpsLock) { publishItemLocked(saver, partial, fileName, item) }"
+            )
+        )
+        assertTrue(body.contains("private fun publishItemLocked("))
+        // Jendela checksum/organize sesudah publishItem kembali:
+        // rename/move menolak pendahulu terparkir, clearCompleted
+        // melewatinya (berkas di path pendahulu milik penerus).
+        assertTrue(body.contains("private fun isParkedPredecessor(id: String): Boolean"))
+        assertTrue(body.contains("if (isParkedPredecessor(id)) return false"))
+        assertTrue(
+            body.contains("if (isParkedPredecessor(id)) return MoveOutcome.FAILED")
+        )
+        assertTrue(body.contains("it.id !in parkedPredecessorIds"))
+        // Pelepasan parkiran (commit/rollback) atomik terhadap
+        // operasi berkas pendahulu di kunci yang sama.
+        assertTrue(
+            body.contains(
+                "synchronized(fileOpsLock) { commitReplacementLocked(successorId) }"
+            )
+        )
+        assertTrue(
+            body.contains(
+                "synchronized(fileOpsLock) { rollbackReplacementLocked(successorId) }"
+            )
+        )
+    }
 }

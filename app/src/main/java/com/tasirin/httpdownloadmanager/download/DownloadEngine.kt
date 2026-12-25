@@ -1266,6 +1266,15 @@ class DownloadEngine(appContext: Context) {
     fun clearCompleted() = synchronized(fileOpsLock) { clearCompletedLocked() }
 
     private fun clearCompletedLocked() {
+        // Pendahulu terparkir dilewati (issue #2564): membuang
+        // entrinya di jendela verifikasi penerus membuat rollback
+        // memulihkan berkas pendahulu tanpa entri yang menunjuknya
+        // (yatim); commit memensiunkan entri itu sendiri, rollback
+        // mengembalikannya ke daftar selesai biasa untuk dibersihkan
+        // pada sapuan berikut.
+        val parkedPredecessorIds = synchronized(pendingReplacements) {
+            pendingReplacements.values.map { it.predecessor.id }.toSet()
+        }
         // Hanya membersihkan daftar; file hasil download TIDAK dihapus.
         // State per-ID ikut dibersihkan seperti clearFailed agar tak ada
         // sisa retry/progres/url-sosial dari item yang sudah dibuang.
@@ -1276,8 +1285,12 @@ class DownloadEngine(appContext: Context) {
         // tanpa terhitung flushSave/shouldWipeBlobAfterClear.
         val removed = mutableListOf<DownloadItem>()
         updateTransformed { daftar ->
-            removed.addAll(daftar.filter { it.state == DownloadState.COMPLETED })
-            daftar.filterNot { it.state == DownloadState.COMPLETED }
+            removed.addAll(daftar.filter {
+                it.state == DownloadState.COMPLETED && it.id !in parkedPredecessorIds
+            })
+            daftar.filterNot {
+                it.state == DownloadState.COMPLETED && it.id !in parkedPredecessorIds
+            }
         }
         removed.forEach {
             retryAttempts.remove(it.id)
@@ -2084,9 +2097,25 @@ class DownloadEngine(appContext: Context) {
     fun rename(id: String, newName: String): Boolean =
         synchronized(fileOpsLock) { renameLocked(id, newName) }
 
+    /** Pendahulu yang penggantiannya sedang terparkir (issue #2564):
+     *  berkas di path pendahulu saat ini milik PENERUS yang belum
+     *  terverifikasi (byte pendahulu asli ada di cadangan .replaced),
+     *  jadi rename/move atas pendahulu akan memindahkan berkas
+     *  penerus dan commitReplacement sesudahnya meninggalkan
+     *  penerus COMPLETED menunjuk path yang sudah tidak ada.
+     *  Operasi berkas atas pendahulu ditolak selama parkiran hidup;
+     *  sesudah commit entri pendahulu memang pensiun, sesudah
+     *  rollback berkasnya pulih dan operasi sah lagi. Urutan kunci
+     *  fileOpsLock -> pendingReplacements, sama dengan remove(). */
+    private fun isParkedPredecessor(id: String): Boolean =
+        synchronized(pendingReplacements) {
+            pendingReplacements.values.any { it.predecessor.id == id }
+        }
+
     private fun renameLocked(id: String, newName: String): Boolean {
         val item = _items.value.find { it.id == id } ?: return false
         if (item.state != DownloadState.COMPLETED) return false
+        if (isParkedPredecessor(id)) return false
         // Unikkan terhadap item lain agar file hasil rename tidak menimpa
         // milik item lain (renameTo Linux menggantikan target diam-diam).
         val clean = FileNames.unique(FileNames.safe(newName.trim())) { n ->
@@ -2502,6 +2531,9 @@ class DownloadEngine(appContext: Context) {
     private fun moveLocked(id: String, destTreeUri: Uri): MoveOutcome {
         val item = _items.value.find { it.id == id } ?: return MoveOutcome.FAILED
         if (item.state != DownloadState.COMPLETED) return MoveOutcome.FAILED
+        // Pendahulu terparkir (issue #2564): berkas di path-nya milik
+        // penerus belum terverifikasi -- pola renameLocked.
+        if (isParkedPredecessor(id)) return MoveOutcome.FAILED
         val moved = fileSaver.move(item, destTreeUri) ?: return MoveOutcome.FAILED
         val result = uniquifyActualName(id, item, moved)
         updateItem(id) {
@@ -2627,6 +2659,30 @@ class DownloadEngine(appContext: Context) {
     }
 
     private fun publishItem(
+        saver: FileSaver,
+        partial: File,
+        fileName: String,
+        item: DownloadItem
+    ): FileSaver.PublishResult =
+        // Publish penerus monitor ikut fileOpsLock (issue #2564):
+        // backup pendahulu -> parkiran -> tulis berkas penerus ke
+        // path pendahulu wajib atomik terhadap rename/move/remove/
+        // clearCompleted pendahulu. Tanpa kunci bersama, move yang
+        // mulai lebih dulu (salin lama di bawah fileOpsLock) bisa
+        // menghapus sumbernya sesudah publish menulis penerus di
+        // path yang sama, dan rename yang menyela sesudah backup
+        // memindahkan berkas penerus. Publish item biasa tak
+        // menyentuh berkas item lain, jadi tak ikut mengunci.
+        // Jendela sesudah publishItem kembali (checksum/organize
+        // sampai commit/rollback) dijaga isParkedPredecessor di
+        // rename/move/clearCompleted.
+        if (item.replacesItemId.isNotEmpty()) {
+            synchronized(fileOpsLock) { publishItemLocked(saver, partial, fileName, item) }
+        } else {
+            publishItemLocked(saver, partial, fileName, item)
+        }
+
+    private fun publishItemLocked(
         saver: FileSaver,
         partial: File,
         fileName: String,
@@ -2912,8 +2968,18 @@ class DownloadEngine(appContext: Context) {
         return true
     }
 
-    /** Verifikasi penerus lolos: pensiunkan pendahulu (#215). */
-    private fun commitReplacement(successorId: String) {
+    /** Verifikasi penerus lolos: pensiunkan pendahulu (#215).
+     *  Ikut fileOpsLock (issue #2564): pelepasan parkiran + pensiun
+     *  entri pendahulu wajib atomik terhadap rename/move/
+     *  clearCompleted pendahulu -- tanpa itu operasi berkas yang
+     *  snapshot-nya diambil sebelum commit bisa lolos cek
+     *  isParkedPredecessor sesudah parkiran lepas lalu memindahkan
+     *  berkas penerus di path bersama. Urutan kunci
+     *  fileOpsLock -> pendingReplacements, sama dengan remove(). */
+    private fun commitReplacement(successorId: String) =
+        synchronized(fileOpsLock) { commitReplacementLocked(successorId) }
+
+    private fun commitReplacementLocked(successorId: String) {
         // Monitor yang sama dengan keputusan parkiran di remove()
         // (issue #1377): ditahan dari pengambilan parkiran sampai
         // pendahulu terhapus dari daftar, agar remove() tak bisa menyela
@@ -2958,7 +3024,13 @@ class DownloadEngine(appContext: Context) {
         }
     }
 
-    private fun rollbackReplacement(successorId: String) {
+    // Ikut fileOpsLock seperti commitReplacement (issue #2564):
+    // pelepasan parkiran + pemulihan berkas pendahulu atomik
+    // terhadap rename/move/clearCompleted pendahulu.
+    private fun rollbackReplacement(successorId: String) =
+        synchronized(fileOpsLock) { rollbackReplacementLocked(successorId) }
+
+    private fun rollbackReplacementLocked(successorId: String) {
         // Pengambilan parkiran + pemulihan berkas diserialkan terhadap
         // remove()/commitReplacement lewat monitor yang sama (issue
         // #1619): tanpa ini remove(pendahulu) bisa menyela di antara
