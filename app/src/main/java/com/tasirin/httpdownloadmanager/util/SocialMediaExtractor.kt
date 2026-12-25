@@ -480,7 +480,10 @@ object SocialMediaExtractor {
                     cur.append(c)
                     if (c == '=' && !seenEquals) {
                         seenEquals = true
-                    } else if (seenEquals && !c.isWhitespace()) {
+                    } else if (seenEquals && !c.isWhitespace() && c != '=') {
+                        // '=' di awal nilai (issue #2901) belum
+                        // memulai nilai: a=="x;y" nilai berkutipnya
+                        // sesudah '=' kedua.
                         valueStarted = true
                     }
                 }
@@ -490,8 +493,13 @@ object SocialMediaExtractor {
         return out
     }
 
-    /** Ada kutip penutup tak ter-escape sesudah [from]
-     *  (issue #2841, murni). */
+    /** Ada kutip penutup tak ter-escape sesudah [from] sebelum
+     *  batas pasangan berikutnya (issue #2841 + #2901, murni):
+     *  pada a="x; b="y" kutip pembuka nilai b bukan penutup
+     *  nilai a -- ';' yang diikuti pola nama= adalah batas
+     *  pasangan, jadi kutip sesudahnya milik pasangan itu.
+     *  ';' di dalam nilai berkutip sah (a="x;y") tak diikuti
+     *  pola nama= sebelum kutip penutupnya. */
     private fun hasClosingQuote(text: String, from: Int): Boolean {
         var escaped = false
         for (i in from + 1 until text.length) {
@@ -500,6 +508,18 @@ object SocialMediaExtractor {
                 escaped -> escaped = false
                 c == '\\' -> escaped = true
                 c == '"' -> return true
+                c == ';' -> {
+                    var j = i + 1
+                    while (j < text.length && text[j] == ' ') j++
+                    var k = j
+                    while (k < text.length &&
+                        text[k] != '=' && text[k] != ';' &&
+                        text[k] != '"' && !text[k].isWhitespace()
+                    ) k++
+                    if (k > j && k < text.length && text[k] == '=') {
+                        return false
+                    }
+                }
             }
         }
         return false

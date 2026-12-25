@@ -2167,6 +2167,17 @@ class SocialMediaExtractorTest {
             listOf("a=\"b", "d=e"),
             SocialMediaExtractor.splitResultCookiePairs("a=\"b;d=e")
         )
+        // Issue #2901, ekspektasi port Python 1:1: kutip pembuka
+        // pasangan berikutnya bukan penutup nilai tak tertutup,
+        // dan nilai diawali '=' lalu kutip tetap berkutip.
+        assertEquals(
+            listOf("a=\"x", "b=\"y\""),
+            SocialMediaExtractor.splitResultCookiePairs("a=\"x; b=\"y\"")
+        )
+        assertEquals(
+            listOf("a==\"x;y\"", "c=d"),
+            SocialMediaExtractor.splitResultCookiePairs("a==\"x;y\"; c=d")
+        )
         assertEquals(
             "a=\"x;y\"; b=2",
             SocialMediaExtractor.mergeCookiePairs("a=\"x;y\"", "b=2")
