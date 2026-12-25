@@ -530,6 +530,8 @@ class VolumePathsTest {
         assertTrue(probeWritableDirectory(dir) { leftover = it })
         assertNull(leftover)
         assertEquals(emptyList<String>(), dir.listFiles()!!.map { it.name })
+        // Issue #2820: kueri MediaStore diagnostik ber-LIMIT.
+        assertEquals("_id ASC LIMIT 20001", diagnosticMediaSortOrder(20_000))
     }
 
     @Test

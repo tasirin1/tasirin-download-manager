@@ -34,17 +34,30 @@ object StorageDiagnostics {
             // klaim staging (issue #2755) agar sapuan yatim
             // membuangnya, bukan menumpuk tiap ekspor log.
             val writable = probeWritableDirectory(dir) { probe ->
-                StoragePrefs.noteExternalStagingClaim(
-                    context, probe.absolutePath
-                )
+                // Hasil catat klaim diperiksa + berjejak (issue
+                // #2820, sejajar FileSaver.noteProbeLeftover):
+                // commit gagal saat disk penuh dulu senyap dan
+                // sisa probe tak dikenal sapuan mana pun.
+                if (!StoragePrefs.noteExternalStagingClaim(
+                        context, probe.absolutePath
+                    )
+                ) {
+                    com.tasirin.httpdownloadmanager.App.logEvent(
+                        "STORAGE diagnostic probe leftover claim unrecorded"
+                    )
+                }
                 val parent = probe.parentFile
                 val canonParent = parent?.let {
                     runCatching { it.canonicalFile.absolutePath }.getOrNull()
                 }
                 if (canonParent != null) {
                     val canonPath = File(canonParent, probe.name).absolutePath
-                    if (canonPath != probe.absolutePath) {
-                        StoragePrefs.noteExternalStagingClaim(context, canonPath)
+                    if (canonPath != probe.absolutePath &&
+                        !StoragePrefs.noteExternalStagingClaim(context, canonPath)
+                    ) {
+                        com.tasirin.httpdownloadmanager.App.logEvent(
+                            "STORAGE diagnostic probe leftover claim unrecorded"
+                        )
                     }
                 }
             }
@@ -227,12 +240,25 @@ object StorageDiagnostics {
         lines += "Documents providers (${providers.size}):"
         providers.forEach { lines += "  $it" }
         val mediaRows = runCatching {
-            context.contentResolver.query(
-                android.provider.MediaStore.Files
-                    .getContentUri("external"),
-                arrayOf(android.provider.MediaStore.Files.FileColumns.DATA),
-                null, null, null
-            )?.use { cursor ->
+            // LIMIT di sortOrder (issue #2820): kursor tanpa batas
+            // bisa mematerialisasi seluruh tabel Files di provider
+            // sebelum break plafon sisi aplikasi -- persis beban
+            // STB yang hendak dicegah plafon pindai. Provider yang
+            // menolak LIMIT jatuh ke kueri polos berplafon aplikasi.
+            val mediaUri = android.provider.MediaStore.Files
+                .getContentUri("external")
+            val mediaProj = arrayOf(
+                android.provider.MediaStore.Files.FileColumns.DATA
+            )
+            val limited = runCatching {
+                context.contentResolver.query( // audit-ignore: sql_injection_sink (sortOrder hanya menginterpolasi konstanta Int LIMIT internal, tanpa masukan pengguna)
+                    mediaUri, mediaProj, null, null,
+                    diagnosticMediaSortOrder(MEDIA_ROW_SCAN_LIMIT)
+                )
+            }.getOrNull()
+            (limited ?: context.contentResolver.query(
+                mediaUri, mediaProj, null, null, null
+            ))?.use { cursor ->
                 // Kueri berbatas (issue #2433): pustaka besar tak
                 // boleh membuat ekspor log memindai seluruh tabel
                 // MediaStore di STB; hitungan di atas batas
@@ -440,3 +466,9 @@ internal fun capDiagnosticRootCounts(
     val rest = ordered.drop(cap.coerceAtLeast(0))
     return top to (rest.size to rest.sumOf { it.second })
 }
+
+/** SortOrder kueri MediaStore diagnostik ber-LIMIT (issue
+ *  #2820, murni): satu baris di atas plafon agar penanda
+ *  terpotong sisi aplikasi tetap bisa menyala. */
+internal fun diagnosticMediaSortOrder(scanLimit: Int): String =
+    "_id ASC LIMIT " + (scanLimit + 1)
