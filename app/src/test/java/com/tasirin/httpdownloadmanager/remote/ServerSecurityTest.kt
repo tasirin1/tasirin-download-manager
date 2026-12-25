@@ -41,6 +41,166 @@ class ServerSecurityTest {
         assertEquals("/file/abc123", ServerSecurity.redactUriForLog("/file/abc123"))
         assertEquals("/api/downloads", ServerSecurity.redactUriForLog("/api/downloads"))
         assertEquals("", ServerSecurity.redactUriForLog(""))
+        // Issue #2569: matrix param kredensial di path request
+        // sendiri ikut tersamar, segmen sesudahnya tetap tampil.
+        assertEquals(
+            "/token=<redacted>",
+            ServerSecurity.redactUriForLog("/token=SECRET123")
+        )
+        assertEquals(
+            "/app;token=<redacted>/f",
+            ServerSecurity.redactUriForLog("/app;token=SECRET123/f")
+        )
+        assertEquals(
+            "/cookie=<redacted>",
+            ServerSecurity.redactUriForLog("/cookie=SECRET123")
+        )
+        assertEquals(
+            "/tok%65n=<redacted>",
+            ServerSecurity.redactUriForLog("/tok%65n=SECRET123")
+        )
+    }
+
+    @Test
+    fun redactQuery_namaTerenkodeHurufDisamarkan() {
+        // Issue #2566: server men-decode nama parameter, jadi
+        // p%69n/tok%65n/z%74 adalah pin/token/zt yang sah dan
+        // nilainya tak boleh tercatat mentah di log/ekspor.
+        assertEquals(
+            "?p%69n=<redacted>&nonce=<redacted>",
+            ServerSecurity.redactQueryForLog("?p%69n=SECRET123&nonce=abc")
+        )
+        assertEquals(
+            "?tok%65n=<redacted>",
+            ServerSecurity.redactQueryForLog("?tok%65n=SECRET123")
+        )
+        assertEquals(
+            "?z%74=<redacted>",
+            ServerSecurity.redactQueryForLog("?z%74=SECRET123")
+        )
+        assertEquals(
+            "?%74oken=<redacted>",
+            ServerSecurity.redactQueryForLog("?%74oken=SECRET123")
+        )
+        assertEquals(
+            "?auth%5Ftok%65n=<redacted>",
+            ServerSecurity.redactQueryForLog("?auth%5Ftok%65n=SECRET123")
+        )
+        // Penjaga hitung dan nama jinak terenkode tetap tampil.
+        assertEquals(
+            "?p%69n_count=3",
+            ServerSecurity.redactQueryForLog("?p%69n_count=3")
+        )
+        assertEquals(
+            "?n%61me=hello",
+            ServerSecurity.redactQueryForLog("?n%61me=hello")
+        )
+        // Segmen path URL eksternal ikut dipindai nama terenkode.
+        assertEquals(
+            "https://cdn.example.com/tok%65n=<redacted>/f.mp4",
+            ServerSecurity.redactUrlForLog("https://cdn.example.com/tok%65n=SECRET123/f.mp4")
+        )
+    }
+
+    @Test
+    fun redactQuery_namaKredensialUmumDisamarkan() {
+        // Issue #2567: cookie/csrf/jwt/code dan kawan-kawannya,
+        // termasuk bentuk bersegmen keluarga kode yang fused-nya
+        // sudah ditutup #2206.
+        val names = listOf(
+            "cookie", "cookies", "set-cookie", "sessioncookie", "authcookie",
+            "cookie_value", "cookie_hash", "csrf", "xsrf", "csrf_hash", "jwt",
+            "code", "refresh", "access", "oauth", "ticket", "remember_me",
+            "security_code", "securitycode", "access_code", "recovery_code",
+            "backup_code", "sms_code", "email_code", "login_code", "one_time_code"
+        )
+        for (name in names) {
+            assertEquals(
+                "?$name=<redacted>",
+                ServerSecurity.redactQueryForLog("?$name=SECRET123")
+            )
+        }
+        // Bentuk camelCase ikut tertutup.
+        assertEquals(
+            "?userCookie=<redacted>",
+            ServerSecurity.redactQueryForLog("?userCookie=SECRET123")
+        )
+        assertEquals(
+            "?cookieValue=<redacted>",
+            ServerSecurity.redactQueryForLog("?cookieValue=SECRET123")
+        )
+        assertEquals(
+            "?accessCode=<redacted>",
+            ServerSecurity.redactQueryForLog("?accessCode=SECRET123")
+        )
+        // Penjaga hitung dan keputusan tampil lama tetap berlaku.
+        for (name in listOf("cookie_count", "code_count", "access_count", "mytoken", "client_id")) {
+            assertEquals(
+                "?$name=SECRET123",
+                ServerSecurity.redactQueryForLog("?$name=SECRET123")
+            )
+        }
+    }
+
+    @Test
+    fun redactLogText_headerJsonKolonDisamarkan() {
+        // Issue #2568: bentuk header/JSON/kolon di teks bebas log
+        // (pesan exception, dump header) tak boleh lolos ke ekspor.
+        val cases = mapOf(
+            "Authorization: Bearer SECRET123" to "Authorization: <redacted>",
+            "Authorization: Basic SECRET123" to "Authorization: <redacted>",
+            "Cookie: session=SECRET123; theme=dark" to "Cookie: <redacted>",
+            "Set-Cookie: session=SECRET123; Path=/" to "Set-Cookie: <redacted>",
+            "X-Api-Key: SECRET123" to "X-Api-Key: <redacted>",
+            "token: SECRET123" to "token: <redacted>",
+            "pin: SECRET123" to "pin: <redacted>",
+            "{\"token\":\"SECRET123\"}" to "{\"token\":\"<redacted>\"}",
+            "{\"pin\":123456}" to "{\"pin\":<redacted>}",
+            "{\"cookie\":\"SECRET123\"}" to "{\"cookie\":\"<redacted>\"}",
+            "{\"authorization\":\"Bearer SECRET123\"}"
+                to "{\"authorization\":\"<redacted>\"}",
+            "?data={\"token\":\"SECRET123\"}" to "?data={\"token\":\"<redacted>\"}",
+            "ftp://user:SECRET123@h/f" to "ftp://<redacted>@h/f",
+            "ws://user:SECRET123@h/f" to "ws://<redacted>@h/f",
+            "//user:SECRET123@h/f" to "//<redacted>@h/f"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Log biasa dan nama hitung tetap tampil utuh.
+        assertEquals(
+            "LOGIN FAILED: wrong PIN (attempt 2)",
+            ServerSecurity.redactLogTextForExport("LOGIN FAILED: wrong PIN (attempt 2)")
+        )
+        assertEquals(
+            "token_count: 3",
+            ServerSecurity.redactLogTextForExport("token_count: 3")
+        )
+    }
+
+    @Test
+    fun redactQuery_pemisahTakLazimDisamarkan() {
+        // Issue #2570: pemisah ganda-terenkode dan tak lazim di
+        // query bersarang tak lagi meloloskan rahasia pihak ketiga.
+        val cases = mapOf(
+            "?a=1%26token%253DSECRET123" to "?a=1%26token%253D<redacted>",
+            "?a=1,token=SECRET123" to "?a=1,token=<redacted>",
+            "?a=1|token=SECRET123" to "?a=1|token=<redacted>",
+            "?a=1#token=SECRET123" to "?a=1#token=<redacted>",
+            "?token:SECRET123" to "?token:<redacted>",
+            "?token%3ASECRET123" to "?token%3A<redacted>",
+            "?token%20=%20SECRET123" to "?token%20=%20<redacted>",
+            "?token+=SECRET123" to "?token+=<redacted>",
+            "?a=1%2526token%253DSECRET123" to "?a=1%2526token%253D<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        // Penjaga hitung berlaku juga untuk bentuk kolon.
+        assertEquals(
+            "?token_count:3",
+            ServerSecurity.redactQueryForLog("?token_count:3")
+        )
     }
 
     @Test
@@ -3307,6 +3467,15 @@ class ServerSecurityTest {
             "Download/Sub Folder",
             ServerSecurity.normalizeMediaRelativePath("Download/Sub Folder")
         )
+        // Issue #2572: idempoten untuk ejaan whitespace/slash
+        // bergantian — fsZip (normalisasi dulu) dan fsList (nilai
+        // mentah) kini memvonis ejaan yang sama sama.
+        for (raw in listOf("/ /Download", "Download/ /", " / ", "/Download/")) {
+            val once = ServerSecurity.normalizeMediaRelativePath(raw)
+            assertEquals(once, ServerSecurity.normalizeMediaRelativePath(once))
+        }
+        assertEquals("Download", ServerSecurity.normalizeMediaRelativePath("/ /Download"))
+        assertEquals("Download", ServerSecurity.normalizeMediaRelativePath("Download/ /"))
         // Wiring: fsZip menolak akar sebelum kreasi ZIP, dan relatif
         // m: dinormalkan sekali untuk izin/kunci/kreasi.
         val src = SourceLocator.findSource(
@@ -3317,6 +3486,21 @@ class ServerSecurityTest {
         assertTrue(gate >= 0 && create > gate)
         assertTrue(src.contains("val msRelative = if (raw.startsWith(MS_PREFIX))"))
         assertTrue(src.contains("ZipCreator.zipMedia(zos, msRelative, context)"))
+        // Issue #2571 (residu #2508): tujuan move MediaStore ditulis
+        // dengan normalisasi yang sama seperti vonisnya — bukan
+        // trim('/') saja yang membiarkan spasi ekor jadi folder
+        // saudara di luar root yang dinilai.
+        assertTrue(
+            src.contains(
+                "val relativeNorm = ServerSecurity.normalizeMediaRelativePath(relative)"
+            )
+        )
+        assertTrue(
+            src.contains(
+                "val rel = ServerSecurity.normalizeMediaRelativePath(relative)"
+            )
+        )
+        assertFalse(src.contains("dest.removePrefix(MS_PREFIX).trim('/')"))
     }
 
     @Test

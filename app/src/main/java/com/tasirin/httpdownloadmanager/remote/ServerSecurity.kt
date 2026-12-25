@@ -297,6 +297,22 @@ object ServerSecurity {
      *  `client%5Fsecret` ikut tersamar — query mentah NanoHTTPD
      *  (`queryParameterString`) sampai ke redaktor masih terenkode,
      *  dan jalur teks bebas pun memakai bentuk terenkode itu.
+     *  Kata kunci baru (issue #2567): `cookie(s)`, `csrf`, `xsrf`,
+     *  `jwt`, `code`, `refresh`, `access`, `oauth`, `ticket`,
+     *  `remember` sebagai komponen — menutup `set-cookie`,
+     *  `cookie_value`, `csrf_hash`, `remember_me`, dan bentuk
+     *  bersegmen keluarga kode (`access_code`, `recovery_code`,
+     *  `one_time_code`, …) yang fused-nya sudah ditutup #2206 —
+     *  plus fused `sessioncookie`/`authcookie`/`securitycode` di
+     *  ketiga salinan daftar fused. Penjaga hitung tetap berlaku
+     *  (`cookie_count`/`code_count`/`access_count` tampil).
+     *  Pemisah tak lazim (issue #2570): delimiter juga mengenal
+     *  `,`/`|`/`#` dan bentuk ganda-terenkode `%2526`/`%253F`/
+     *  `%253B`; tanda sama-dengan juga mengenal `%253D`, kolon
+     *  (`token:…`/`token%3A…`), spasi terenkode (`token%20=%20…`),
+     *  dan `token+=…` — rahasia pihak ketiga di URL bersarang
+     *  yang ditempel pengguna tak lagi lolos lewat ejaan itu.
+     *  Penjaga hitung memakai daftar sama-dengan yang sama.
      *  Fused lain tanpa pemisah tak bisa digeneralisasi
      *  tanpa ikut menyensor `mytoken`, jadi hanya yang eksplisit ini.
      *  Bentuk camelCase (`accessToken`, `apiKey`) ditangani pola kedua
@@ -318,7 +334,7 @@ object ServerSecurity {
             // `?key=`) dan bentuk majemuk/camelCase — x-amz-signature,
             // x-goog-signature, x-amz-credential, access_token, api_key
             // kini tertutup bentuk komponen, bukan daftar nama persis.
-            "(^|[?&;]|%3F|%26|%3B)((?:(?!(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key|credentials|secrets|passwords|pins|keys|nonces|sessions|totp|pincode|authcode|accesscode|verifycode|verificationcode|verificationtoken|verification|verifytoken|recoverycode|backupcodes|backupcode|smscode|emailcode)(?:[0-9]*(?:value|hash)?[0-9]*)?(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key|credentials|secrets|passwords|pins|keys|nonces|sessions|totp|pincode|authcode|accesscode|verifycode|verificationcode|verificationtoken|verification|verifytoken|recoverycode|backupcodes|backupcode|smscode|emailcode)(?:[0-9]*(?:value|hash)?[0-9]*)?(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|(?:(?!(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2|masterkey|servicekey|clientkey|serverkey|rootkey|sessionkey|consumerkey|encryptionkey|encryptkey|newpass|oldpass|confirmpass|changepass|loginpass|loginpassword|serverpass|serverpassword|rootpass|rootpassword|clientpassword|webhookpassword|webhooktoken|logintoken|clienttoken|apptoken|appkey|oauthtoken|oauthsecret|securetoken|securekey|privatetoken|slacktoken|botapikey|sessionsecret|refreshsecret|accesssecret|hmacsecret|hmackey|signkey|masterpwd|dbpwd|dbsecret|mysecretkey|clientsecretkey|password1|password2|confirmpassword|userpassword3|apikey2|admintoken2|accesstoken2|otpcode2|passcode2|userpwd2|loginpwd2|dbpass2|dbpassword2|userpasswd2|passphrase2|adminpassphrase|tokenid|keyid|secretid|secrettoken|bearertoken|jwttoken|jwtsecret|privateapikey|accesstokenid|refreshtokenid|jsessionid|phpsessid|aspsessionid|csrftoken|xsrftoken|mykey|thekey|devicekey|accountkey|paymentkey|stripekey|githubtoken|gitlabtoken|bearer)(?:[0-9]*(?:value|hash)?[0-9]*)?(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:=|%3D))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2|masterkey|servicekey|clientkey|serverkey|rootkey|sessionkey|consumerkey|encryptionkey|encryptkey|newpass|oldpass|confirmpass|changepass|loginpass|loginpassword|serverpass|serverpassword|rootpass|rootpassword|clientpassword|webhookpassword|webhooktoken|logintoken|clienttoken|apptoken|appkey|oauthtoken|oauthsecret|securetoken|securekey|privatetoken|slacktoken|botapikey|sessionsecret|refreshsecret|accesssecret|hmacsecret|hmackey|signkey|masterpwd|dbpwd|dbsecret|mysecretkey|clientsecretkey|password1|password2|confirmpassword|userpassword3|apikey2|admintoken2|accesstoken2|otpcode2|passcode2|userpwd2|loginpwd2|dbpass2|dbpassword2|userpasswd2|passphrase2|adminpassphrase|tokenid|keyid|secretid|secrettoken|bearertoken|jwttoken|jwtsecret|privateapikey|accesstokenid|refreshtokenid|jsessionid|phpsessid|aspsessionid|csrftoken|xsrftoken|mykey|thekey|devicekey|accountkey|paymentkey|stripekey|githubtoken|gitlabtoken|bearer)(?:[0-9]*(?:value|hash)?[0-9]*)?(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*))(?:=|%3D))[^&]*",
+            "(^|[?&;,|#]|%3F|%26|%3B|%2526|%253F|%253B)((?:(?!(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key|credentials|secrets|passwords|pins|keys|nonces|sessions|totp|pincode|authcode|accesscode|verifycode|verificationcode|verificationtoken|verification|verifytoken|recoverycode|backupcodes|backupcode|smscode|emailcode|cookies|cookie|csrf|xsrf|jwt|code|refresh|access|oauth|ticket|remember)(?:[0-9]*(?:value|hash)?[0-9]*)?(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:(?:%20)?=(?:%20)?|%3D|%253D|:|%3A|\+=))(?:[A-Za-z0-9]+(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee]))*(?:tokens|token|pin|verify|zt|password|passwds|passwd|passcode|passphrase|pwd|userpwd|mypwd|pass|otpcode|otp|awsaccesskeyid|accesskeyid|accesskey|secret|auth|sig|signature|hmac|lsig|oh|credential|session|nonce|key|credentials|secrets|passwords|pins|keys|nonces|sessions|totp|pincode|authcode|accesscode|verifycode|verificationcode|verificationtoken|verification|verifytoken|recoverycode|backupcodes|backupcode|smscode|emailcode|cookies|cookie|csrf|xsrf|jwt|code|refresh|access|oauth|ticket|remember)(?:[0-9]*(?:value|hash)?[0-9]*)?(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*|(?:(?!(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2|masterkey|servicekey|clientkey|serverkey|rootkey|sessionkey|consumerkey|encryptionkey|encryptkey|newpass|oldpass|confirmpass|changepass|loginpass|loginpassword|serverpass|serverpassword|rootpass|rootpassword|clientpassword|webhookpassword|webhooktoken|logintoken|clienttoken|apptoken|appkey|oauthtoken|oauthsecret|securetoken|securekey|privatetoken|slacktoken|botapikey|sessionsecret|refreshsecret|accesssecret|hmacsecret|hmackey|signkey|masterpwd|dbpwd|dbsecret|mysecretkey|clientsecretkey|password1|password2|confirmpassword|userpassword3|apikey2|admintoken2|accesstoken2|otpcode2|passcode2|userpwd2|loginpwd2|dbpass2|dbpassword2|userpasswd2|passphrase2|adminpassphrase|tokenid|keyid|secretid|secrettoken|bearertoken|jwttoken|jwtsecret|privateapikey|accesstokenid|refreshtokenid|jsessionid|phpsessid|aspsessionid|csrftoken|xsrftoken|mykey|thekey|devicekey|accountkey|paymentkey|stripekey|githubtoken|gitlabtoken|bearer|sessioncookie|authcookie|securitycode)(?:[0-9]*(?:value|hash)?[0-9]*)?(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])(?:counts?|sizes?|lengths?)(?:(?:%20)?=(?:%20)?|%3D|%253D|:|%3A|\+=))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2|masterkey|servicekey|clientkey|serverkey|rootkey|sessionkey|consumerkey|encryptionkey|encryptkey|newpass|oldpass|confirmpass|changepass|loginpass|loginpassword|serverpass|serverpassword|rootpass|rootpassword|clientpassword|webhookpassword|webhooktoken|logintoken|clienttoken|apptoken|appkey|oauthtoken|oauthsecret|securetoken|securekey|privatetoken|slacktoken|botapikey|sessionsecret|refreshsecret|accesssecret|hmacsecret|hmackey|signkey|masterpwd|dbpwd|dbsecret|mysecretkey|clientsecretkey|password1|password2|confirmpassword|userpassword3|apikey2|admintoken2|accesstoken2|otpcode2|passcode2|userpwd2|loginpwd2|dbpass2|dbpassword2|userpasswd2|passphrase2|adminpassphrase|tokenid|keyid|secretid|secrettoken|bearertoken|jwttoken|jwtsecret|privateapikey|accesstokenid|refreshtokenid|jsessionid|phpsessid|aspsessionid|csrftoken|xsrftoken|mykey|thekey|devicekey|accountkey|paymentkey|stripekey|githubtoken|gitlabtoken|bearer|sessioncookie|authcookie|securitycode)(?:[0-9]*(?:value|hash)?[0-9]*)?(?:(?:[_.-]|%5[Ff]|%2[Dd]|%2[Ee])[A-Za-z0-9]+)*))(?:(?:%20)?=(?:%20)?|%3D|%253D|:|%3A|\+=))[^&]*",
             RegexOption.IGNORE_CASE
         )
 
@@ -401,11 +417,88 @@ object ServerSecurity {
      *  cabang pertama karena tersubsamsi kata kunci kapital lama
      *  + ekor `[A-Za-z0-9]*` (`Verify`, `Pin`, `Auth`).
      *  Daftar fused cabang kelima bertambah 75 nama yang SAMA
-     *  persis dengan LOG_SECRET_RE (invarian #2135). */
+     *  persis dengan LOG_SECRET_RE (invarian #2135).
+     *  Kata kunci baru (issue #2567): `Cookie`/`Csrf`/`Xsrf`/`Jwt`/
+     *  `Refresh`/`Access`/`Oauth`/`Ticket`/`Remember` di cabang
+     *  pertama dan padanan huruf kecilnya (+ `cookies`/`code`) di
+     *  cabang ketiga, sejajar kata kunci komponen LOG_SECRET_RE;
+     *  fused cabang kelima bertambah tiga nama yang sama. */
     private val LOG_SECRET_CAMEL_RE =
         Regex(
-            "(^|[?&;]|%3[Ff]|%26|%3[Bb])((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key|Apikey|APIKey|Totp|Accesscode|Recoverycode|Backupcode|Smscode|Emailcode|Verification)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp|Accesskey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth|credentials|secrets|passwords|pins|keys|nonces|sessions|totp|pincode|authcode|accesscode|verifycode|verificationcode|verificationtoken|verification|verifytoken|recoverycode|backupcodes|backupcode|smscode|emailcode)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:passwd|pwd|pass|otp|passcode|otpcode|passphrase|accesskey)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:=|%3[Dd]))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2|masterkey|servicekey|clientkey|serverkey|rootkey|sessionkey|consumerkey|encryptionkey|encryptkey|newpass|oldpass|confirmpass|changepass|loginpass|loginpassword|serverpass|serverpassword|rootpass|rootpassword|clientpassword|webhookpassword|webhooktoken|logintoken|clienttoken|apptoken|appkey|oauthtoken|oauthsecret|securetoken|securekey|privatetoken|slacktoken|botapikey|sessionsecret|refreshsecret|accesssecret|hmacsecret|hmackey|signkey|masterpwd|dbpwd|dbsecret|mysecretkey|clientsecretkey|password1|password2|confirmpassword|userpassword3|apikey2|admintoken2|accesstoken2|otpcode2|passcode2|userpwd2|loginpwd2|dbpass2|dbpassword2|userpasswd2|passphrase2|adminpassphrase|tokenid|keyid|secretid|secrettoken|bearertoken|jwttoken|jwtsecret|privateapikey|accesstokenid|refreshtokenid|jsessionid|phpsessid|aspsessionid|csrftoken|xsrftoken|mykey|thekey|devicekey|accountkey|paymentkey|stripekey|githubtoken|gitlabtoken|bearer)[0-9]*(?=[A-Z])[A-Za-z0-9]*))(?:=|%3[Dd]))[^&]*"
+            "(^|[?&;,|#]|%3[Ff]|%26|%3[Bb]|%2526|%253[Ff]|%253[Bb])((?:(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:(?:%20)?=(?:%20)?|%3[Dd]|%253[Dd]|:|%3[Aa]|\+=))(?:[A-Za-z0-9]*[a-z0-9])?(?:Tokens|Token|Pin|Verify|Zt|Password|Secret|Auth|Sig|Signature|Hmac|Lsig|Oh|Credential|Session|Nonce|Key|Apikey|APIKey|Totp|Accesscode|Recoverycode|Backupcode|Smscode|Emailcode|Verification|Cookie|Csrf|Xsrf|Jwt|Refresh|Access|Oauth|Ticket|Remember)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:(?:%20)?=(?:%20)?|%3[Dd]|%253[Dd]|:|%3[Aa]|\+=))(?:[A-Za-z0-9]*[a-z0-9])?(?:Passwd|Pwd|Pass|Otp|Accesskey)[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:(?:%20)?=(?:%20)?|%3[Dd]|%253[Dd]|:|%3[Aa]|\+=))(?:tokens|token|pin|verify|zt|password|secret|sig|signature|hmac|lsig|oh|credential|session|nonce|key|auth|credentials|secrets|passwords|pins|keys|nonces|sessions|totp|pincode|authcode|accesscode|verifycode|verificationcode|verificationtoken|verification|verifytoken|recoverycode|backupcodes|backupcode|smscode|emailcode|cookies|cookie|csrf|xsrf|jwt|code|refresh|access|oauth|ticket|remember)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:(?:%20)?=(?:%20)?|%3[Dd]|%253[Dd]|:|%3[Aa]|\+=))(?:passwd|pwd|pass|otp|passcode|otpcode|passphrase|accesskey)(?=[A-Z])[A-Za-z0-9]*)|(?:(?![A-Za-z0-9]*(?:Counts?|Sizes?|Lengths?)(?:(?:%20)?=(?:%20)?|%3[Dd]|%253[Dd]|:|%3[Aa]|\+=))(?:authorization|sessionid|authtoken|accesstoken|refreshtoken|apikey|clientsecret|appsecret|apisecret|consumersecret|adminpwd|loginpwd|rootpwd|userpasswd|dbpasswd|userpasscode|mypassword|dbpassword|oldpassword|newpassword|userpass|masterpass|adminpass|userotp|adminotp|userotpcode|userpassphrase|mysecret|usersecret|tokensecret|webhooksecret|signingsecret|myapisecret|myaccesstoken|mysessionid|myaccesskey|authkey|privatekey|secretkey|awssecretkey|apitoken|myapitoken|bottoken|userpin|adminpin|dbpass|userpassword|adminpassword|userapikey|usertoken|admintoken|useraccesstoken|adminapikey|dbapikey|userauthtoken|usersessionid|sessiontoken|myapikey|idtoken|clientapikey|appapikey|serviceapikey|authsecret|apisecretkey|usertotp|adminkey|userkey|dbtoken|userapisecret|webhookkey|signingkey|adminsecret|usersecretcode|tokenkey|apikeyid|userpassword2|masterkey|servicekey|clientkey|serverkey|rootkey|sessionkey|consumerkey|encryptionkey|encryptkey|newpass|oldpass|confirmpass|changepass|loginpass|loginpassword|serverpass|serverpassword|rootpass|rootpassword|clientpassword|webhookpassword|webhooktoken|logintoken|clienttoken|apptoken|appkey|oauthtoken|oauthsecret|securetoken|securekey|privatetoken|slacktoken|botapikey|sessionsecret|refreshsecret|accesssecret|hmacsecret|hmackey|signkey|masterpwd|dbpwd|dbsecret|mysecretkey|clientsecretkey|password1|password2|confirmpassword|userpassword3|apikey2|admintoken2|accesstoken2|otpcode2|passcode2|userpwd2|loginpwd2|dbpass2|dbpassword2|userpasswd2|passphrase2|adminpassphrase|tokenid|keyid|secretid|secrettoken|bearertoken|jwttoken|jwtsecret|privateapikey|accesstokenid|refreshtokenid|jsessionid|phpsessid|aspsessionid|csrftoken|xsrftoken|mykey|thekey|devicekey|accountkey|paymentkey|stripekey|githubtoken|gitlabtoken|bearer|sessioncookie|authcookie|securitycode)[0-9]*(?=[A-Z])[A-Za-z0-9]*))(?:(?:%20)?=(?:%20)?|%3[Dd]|%253[Dd]|:|%3[Aa]|\+=))[^&]*"
         )
+
+    /** Nama parameter terenkode-huruf (issue #2566): pola nama di
+     *  atas hanya mengenal huruf literal (+ pemisah terenkode),
+     *  padahal server men-decode nama parameter (`p%69n` dibaca
+     *  `pin`, `tok%65n` dibaca `token` yang sah), jadi PIN/token
+     *  mentah tercatat di log + ekspor TXT. Pra-pindai ini menangkap
+     *  nama yang memuat `%XX`, men-decode-nya, lalu memvonis nama
+     *  hasil decode dengan pola yang sama persis (termasuk penjaga
+     *  hitung: `p%69n_count` tetap tampil) — bukan daftar kata kunci
+     *  kedua yang bisa menyimpang. Nilai berhenti di `&` mentah,
+     *  sama seperti LOG_SECRET_RE. Nama tanpa `%` tak disentuh di
+     *  sini; pola utama yang menanganinya. */
+    private val LOG_ENCODED_NAME_RE =
+        Regex("(^|[?&;,|#]|%3F|%26|%3B|%2526|%253F|%253B)((?:[A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+)(=|%3D|%253D|:|%3A|%20=%20|\+=)([^&]*)", RegexOption.IGNORE_CASE)
+
+    /** Vonis satu nama parameter utuh memakai kedua pola nama:
+     *  probe sintetis `?nama=x` disamarkan = nama itu rahasia. */
+    private fun isSecretNameForLog(name: String): Boolean {
+        val probe = "?$name=x"
+        val redacted = LOG_SECRET_CAMEL_RE.replace(
+            LOG_SECRET_RE.replace(probe) { m ->
+                m.groupValues[1] + m.groupValues[2] + "<redacted>"
+            }
+        ) { m -> m.groupValues[1] + m.groupValues[2] + "<redacted>" }
+        return redacted.contains("<redacted>")
+    }
+
+    /** Decode `%XX` ASCII pada nama parameter; urutan tak sah atau
+     *  byte non-ASCII dibiarkan apa adanya (nama kredensial server
+     *  ini ASCII, dan yang tak ter-decode tak akan cocok pola). */
+    private fun percentDecodeNameForLog(raw: String): String {
+        val out = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            if (raw[i] == '%' && i + 2 < raw.length) {
+                val byte = raw.substring(i + 1, i + 3).toIntOrNull(16)
+                if (byte != null && byte < 128) {
+                    out.append(byte.toChar())
+                    i += 3
+                    continue
+                }
+            }
+            out.append(raw[i])
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun redactEncodedSecretNames(text: String): String =
+        LOG_ENCODED_NAME_RE.replace(text) { m ->
+            val rawName = m.groupValues[2]
+            if (!rawName.contains('%') ||
+                !isSecretNameForLog(percentDecodeNameForLog(rawName))
+            ) {
+                m.value
+            } else {
+                m.groupValues[1] + rawName + m.groupValues[3] + "<redacted>"
+            }
+        }
+
+    /** Pindai nama rahasia `nama=nilai` pada satu potongan teks
+     *  (query tanpa `?` awal, atau satu segmen path): nama
+     *  terenkode-huruf dulu (#2566), lalu pola utama, lalu pola
+     *  camelCase case-sensitive (#1974). */
+    private fun redactSecretNames(text: String): String {
+        val named = LOG_SECRET_RE.replace(redactEncodedSecretNames(text)) { m ->
+            m.groupValues[1] + m.groupValues[2] + "<redacted>"
+        }
+        return LOG_SECRET_CAMEL_RE.replace(named) { m ->
+            m.groupValues[1] + m.groupValues[2] + "<redacted>"
+        }
+    }
 
     // Segmen URL sesudah pemisah skema di dalam nilai query, untuk
     // penyamaran userinfo oleh maskUserinfo (issue #913, diperluas
@@ -609,14 +702,9 @@ object ServerSecurity {
 
     fun redactQueryForLog(query: String?): String {
         if (query.isNullOrEmpty()) return ""
-        val named = LOG_SECRET_RE.replace(query.trimStart('?')) { m ->
-            m.groupValues[1] + m.groupValues[2] + "<redacted>"
-        }
-        // Bentuk camelCase (issue #1974): pola terpisah yang
-        // case-sensitive — lihat LOG_SECRET_CAMEL_RE.
-        val camelRedacted = LOG_SECRET_CAMEL_RE.replace(named) { m ->
-            m.groupValues[1] + m.groupValues[2] + "<redacted>"
-        }
+        // Nama terenkode-huruf (#2566) + pola utama + camelCase
+        // (#1974) dalam satu pindai — lihat redactSecretNames.
+        val camelRedacted = redactSecretNames(query.trimStart('?'))
         // Nilai token modern (issue #2086): samarkan nilai berbentuk
         // token walau nama parameternya generik (`?q=AIza…`) —
         // diterapkan sesudah maskUserinfo supaya userinfo yang sudah
@@ -688,13 +776,22 @@ object ServerSecurity {
     /** Redaksi token pada path untuk log request: `/share/<token>` dan
      *  `/stream_part/<token>` setara password (berlaku 24 jam) sehingga URI
      *  mentah tidak boleh masuk buffer log / ekspor TXT. ID item biasa
-     *  (`/file/<id>`) bukan rahasia dan tetap tampil untuk korelasi debug. */
+     *  (`/file/<id>`) bukan rahasia dan tetap tampil untuk korelasi debug.
+     *  Segmen path juga dipindai `nama=nilai` (issue #2569, sejajar
+     *  matrix param URL eksternal #2207): `/token=…`,
+     *  `/app;token=…/f`, `/cookie=…` pada request LAN mana pun
+     *  (termasuk 404 tanpa sesi) sebelumnya masuk log mentah karena
+     *  hanya dua rute token itu yang dikenal. Nilai berhenti di
+     *  segmennya sendiri supaya segmen sesudahnya tetap tampil. */
     private val LOG_PATH_TOKEN_RE =
         Regex("(^|/)(share|stream_part)/[^/?#\\s]+", RegexOption.IGNORE_CASE)
 
     fun redactUriForLog(uri: String): String {
         if (uri.isEmpty()) return uri
-        return LOG_PATH_TOKEN_RE.replace(uri, "$1$2/<redacted>")
+        val segmented = uri.split('/').joinToString("/") { segment ->
+            redactSecretNames(segment)
+        }
+        return LOG_PATH_TOKEN_RE.replace(segmented, "$1$2/<redacted>")
     }
 
     /** Sensor ulang isi log sebelum diekspor ke TXT publik (issue
@@ -712,26 +809,85 @@ object ServerSecurity {
      *  — buffer log adalah sumber ekspor yang sama, jadi redaksi di
      *  corong itu menutup semua jalur log sekaligus. Path absolut dan IP klien SENGAJA dibiarkan
      *  — keduanya dibutuhkan untuk diagnosis dan sudah terlihat di
-     *  layar log itu sendiri. Parameter query telanjang di luar URL
-     *  (mis. `GET /api/x?token=...`) TIDAK disensor di sini — bentuk
-     *  itu sudah teredaksi di `appendRequestLog`; menerapkan
-     *  LOG_SECRET_RE mentah ke teks bebas berbahaya karena nilainya
-     *  berjalan sampai `&` berikut atau akhir teks. Murni agar bisa
-     *  di-unit-test. */
+     *  layar log itu sendiri. Bentuk header/JSON/kolon (issue
+     *  #2568) ikut disamarkan: header kredensial
+     *  (`Authorization:`/`Cookie:`/`Set-Cookie:`/`X-Api-Key:` …)
+     *  sampai akhir baris, pasangan JSON `"nama":"nilai"` dan
+     *  `nama: nilai`/`nama=nilai` telanjang yang namanya divonis
+     *  rahasia oleh pola nama yang sama — nilai bentuk-bentuk ini
+     *  berhenti di whitespace/pemisah, tidak seperti LOG_SECRET_RE
+     *  mentah yang nilainya berjalan sampai `&` berikut sehingga
+     *  tetap tidak diterapkan ke teks bebas. URL skema apa pun
+     *  (bukan hanya http) dan protocol-relative ikut dipindai
+     *  supaya userinfo `ftp://user:sandi@host` tak lolos. Murni
+     *  agar bisa di-unit-test. */
     fun redactLogTextForExport(text: String): String {
         if (text.isEmpty()) return text
+        // Header kredensial dulu (issue #2568): nilainya sampai
+        // akhir baris (Bearer/Basic dua token, Cookie ber-`;`),
+        // jadi tak boleh dipotong pola nama:nilai di bawah.
+        val headerRedacted = LOG_HEADER_RE.replace(text) { m ->
+            m.groupValues[1] + m.groupValues[2] + "<redacted>"
+        }
         // URUTAN PENTING: URL dulu, baru token path. redactUriForLog
         // menyisipkan "<redacted>" — kurung sudut itu memutus run URL
         // (LOG_URL_IN_TEXT_RE berhenti di < >), sehingga query token
         // sesudah token path yang sudah disensor lolos tak tersensor.
-        val urlRedacted = LOG_URL_IN_TEXT_RE.replace(text) { m -> redactUrlForLog(m.value) }
-        return redactTokenValues(redactUriForLog(urlRedacted))
+        val urlRedacted = LOG_URL_IN_TEXT_RE.replace(headerRedacted) { m ->
+            redactUrlForLog(m.value)
+        }
+        // JSON `"nama":"nilai"` lalu `nama: nilai`/`nama=nilai`
+        // telanjang (issue #2568): nama divonis pola yang sama
+        // (penjaga hitung berlaku), nilai berhenti di pemisah.
+        val jsonRedacted = LOG_JSON_VALUE_RE.replace(urlRedacted) { m ->
+            if (!isSecretNameForLog(m.groupValues[2])) {
+                m.value
+            } else {
+                val rawValue = m.groupValues[4]
+                val masked = if (rawValue.firstOrNull() == '"' ||
+                    rawValue.firstOrNull() == '\''
+                ) {
+                    rawValue.first() + "<redacted>" + rawValue.first()
+                } else {
+                    "<redacted>"
+                }
+                m.groupValues[1] + m.groupValues[2] + m.groupValues[1] +
+                    m.groupValues[3] + masked
+            }
+        }
+        val namedRedacted = LOG_NAME_VALUE_RE.replace(jsonRedacted) { m ->
+            if (!isSecretNameForLog(m.groupValues[1])) {
+                m.value
+            } else {
+                m.groupValues[1] + m.groupValues[2] + "<redacted>"
+            }
+        }
+        return redactTokenValues(redactUriForLog(namedRedacted))
     }
 
-    /** URL http(s) di dalam teks bebas: berhenti di whitespace atau
-     *  pembatas markup — cukup untuk baris log. */
+    /** Header kredensial di teks bebas (issue #2568): nilai
+     *  sampai akhir baris — `Authorization: Bearer …` dua token
+     *  dan `Cookie: a=b; c=d` ber-`;` tak boleh tersisa sebagian. */
+    private val LOG_HEADER_RE =
+        Regex("\\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api-key)(\\s*:\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+
+    /** Pasangan JSON `"nama":"nilai"` / `'nama':123` di teks bebas
+     *  (issue #2568); nama divonis [isSecretNameForLog]. */
+    private val LOG_JSON_VALUE_RE =
+        Regex("([\"'])([A-Za-z][A-Za-z0-9_.-]*)\\1(\\s*:\\s*)(\"(?:[^\"\\\\]|\\\\.)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[0-9]+)", RegexOption.IGNORE_CASE)
+
+    /** `nama: nilai` / `nama=nilai` telanjang di teks bebas
+     *  (issue #2568); nilai berhenti di whitespace/pemisah supaya
+     *  sisa kalimat log tetap tampil. */
+    private val LOG_NAME_VALUE_RE =
+        Regex("\\b([A-Za-z][A-Za-z0-9_.-]*)(\\s*[:=]\\s*)([^\\s,;\\]}\"']+)", RegexOption.IGNORE_CASE)
+
+    /** URL di dalam teks bebas (issue #2568: skema apa pun +
+     *  protocol-relative, bukan hanya http — userinfo
+     *  `ftp://user:sandi@host`/`//user:sandi@host` sama
+     *  rahasianya): berhenti di whitespace atau pembatas markup. */
     private val LOG_URL_IN_TEXT_RE =
-        Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+        Regex("(?:[A-Za-z][A-Za-z0-9+.-]*://|//)[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
 
     /** Redaksi URL lengkap untuk log (issue #1611): query disamarkan
      *  seperti redactQueryForLog (token/sig/signature/hmac/X-Amz-Signature
@@ -752,9 +908,16 @@ object ServerSecurity {
         val beforeQuery = if (qIdx >= 0) noFrag.substring(0, qIdx) else noFrag
         val query = if (qIdx >= 0) noFrag.substring(qIdx) else ""
         // Samarkan userinfo: semua sebelum '@' terakhir di otoritas.
+        // Protocol-relative `//user:sandi@host` (issue #2568)
+        // otoritasnya mulai sesudah `//` tanpa skema.
         val schemeIdx = beforeQuery.indexOf("://")
-        val maskedBase = if (schemeIdx >= 0) {
-            val afterScheme = schemeIdx + 3
+        val authStart = when {
+            schemeIdx >= 0 -> schemeIdx + 3
+            beforeQuery.startsWith("//") -> 2
+            else -> -1
+        }
+        val maskedBase = if (authStart >= 0) {
+            val afterScheme = authStart
             val slashIdx = beforeQuery.indexOf('/', afterScheme)
             val authority = if (slashIdx >= 0) {
                 beforeQuery.substring(afterScheme, slashIdx)
@@ -782,13 +945,7 @@ object ServerSecurity {
         // (jangkar `^`): segmen path berbentuk kredensial adalah
         // kredensial — fail-closed yang diterima.
         val maskedPath = maskedBase.split('/').joinToString("/") { segment ->
-            LOG_SECRET_CAMEL_RE.replace(
-                LOG_SECRET_RE.replace(segment) { m ->
-                    m.groupValues[1] + m.groupValues[2] + "<redacted>"
-                }
-            ) { m ->
-                m.groupValues[1] + m.groupValues[2] + "<redacted>"
-            }
+            redactSecretNames(segment)
         }
         return redactTokenValues(maskedPath) + if (query.isEmpty()) "" else redactQueryForLog(query)
     }
@@ -1547,7 +1704,7 @@ object ServerSecurity {
         val clean = path.trim()
         if (clean.isEmpty()) return true
         if (clean.startsWith("m:")) {
-            val relative = clean.removePrefix("m:").trim().trim('/')
+            val relative = normalizeMediaRelativePath(clean.removePrefix("m:"))
             if (relative.isEmpty()) return true
             if (relative.contains('\\')) return false
             if (hasBadSegment(relative)) return false
@@ -1573,9 +1730,20 @@ object ServerSecurity {
      *  diizinkan lalu tersaji ZIP kosong sukses, dan `m:Download%20`
      *  dinilai izin sebagai `Download` tetapi dicari kreasi sebagai
      *  folder ber-whitespace. Murni agar bisa diuji; nilai harapan
-     *  dibuktikan port Python 1:1 (port2508.py). */
-    fun normalizeMediaRelativePath(relativePath: String): String =
-        relativePath.trim().trim('/').trim()
+     *  dibuktikan port Python 1:1 (port2508.py).
+     *  Idempoten (issue #2572): trim sekali tak cukup untuk ejaan
+     *  whitespace/slash bergantian (`/ /Download` -> `/Download`
+     *  -> `Download`), sehingga pemanggil yang menormalisasi dulu
+     *  (fsZip) dan yang menilai mentah (fsList) memvonis ejaan yang
+     *  sama berbeda; ulangi sampai stabil. */
+    fun normalizeMediaRelativePath(relativePath: String): String {
+        var clean = relativePath
+        while (true) {
+            val next = clean.trim().trim('/').trim()
+            if (next == clean) return clean
+            clean = next
+        }
+    }
 
     fun isMediaStorePathAllowedFast(
         relativePath: String,
