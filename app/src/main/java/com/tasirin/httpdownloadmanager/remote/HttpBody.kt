@@ -230,10 +230,14 @@ internal fun queryStringKeys(query: String?): Set<String> {
 }
 
 /** Baca form POST (x-www-form-urlencoded) dari body sesi NanoHTTPD,
- *  gabung dengan parameter query. Dibatasi 4 MB. */
+ *  gabung dengan parameter query. Dibatasi 4 MB. Multipart ditolak
+ *  secara bawaan (issue #2869): cabang parseBody tak punya titik
+ *  cek tenggat laju, jadi jalur aman haruslah jalur yang didapat
+ *  pemanggil yang lupa argumen — mengizinkan multipart wajib
+ *  eksplisit per pemanggil. */
 internal fun readForm(
     session: NanoHTTPD.IHTTPSession,
-    allowMultipart: Boolean = true
+    allowMultipart: Boolean = false
 ): Map<String, String> {
     val map = mutableMapOf<String, String>()
     session.getParameters().forEach { (k, v) ->

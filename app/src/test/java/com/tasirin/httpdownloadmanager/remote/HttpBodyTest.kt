@@ -37,8 +37,9 @@ class HttpBodyTest {
         assertFalse(isBodyReadTooSlow(59_000, 60_000))
         assertTrue(isBodyReadTooSlow(120_000, 60_000))
         assertFalse(isBodyReadTooSlow(3_600_000, 500L * 1024 * 1024))
-        // Multipart ditolak di jalur yang tak mengizinkannya
-        // (login pra-auth) sebelum parseBody membaca apa pun.
+        // Multipart ditolak secara BAWAAN (issue #2869): pemanggil
+        // yang lupa argumen tak menghidupkan lagi jalur parseBody
+        // tanpa tenggat; penolakan sebelum parseBody membaca apa pun.
         val s = FakeSession(
             mapOf(
                 "content-type" to "multipart/form-data; boundary=x",
@@ -47,7 +48,7 @@ class HttpBodyTest {
             "HELLO".toByteArray()
         )
         try {
-            readForm(s, allowMultipart = false)
+            readForm(s)
             throw AssertionError("harusnya IOException")
         } catch (_: java.io.IOException) {
             // diharapkan
@@ -84,6 +85,8 @@ class HttpBodyTest {
             "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpBody.kt"
         )!!.readText()
         assertTrue(body.contains("isFormBodyTooSlow(bodyElapsedMs(startedAt)"))
+        // Bawaan allowMultipart adalah false (issue #2869).
+        assertTrue(body.contains("allowMultipart: Boolean = false"))
     }
 
     @Test
