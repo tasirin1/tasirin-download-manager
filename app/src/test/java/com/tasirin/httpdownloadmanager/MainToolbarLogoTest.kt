@@ -35,4 +35,19 @@ class MainToolbarLogoTest {
         assertTrue(src.contains("done == lastShownDone && failed == lastShownFailed"))
         assertTrue(!src.contains("lastToolbarSig"))
     }
+
+    @Test
+    fun `empty view mengikuti lebar jendela bukan 320dp tetap`() {
+        // Issue #2589: lebar tetap terpotong di split-screen sempit.
+        val found = SourceLocator.findSource(
+            "src/main/res/layout/activity_main.xml"
+        )
+        assertTrue("activity_main.xml tidak ditemukan", found != null)
+        val xml = found!!.readText()
+        val start = xml.indexOf("android:id=\"@+id/empty_view\"")
+        assertTrue(start >= 0)
+        val block = xml.substring(start, xml.indexOf(">", start))
+        assertTrue(block.contains("android:layout_width=\"match_parent\""))
+        assertTrue(!block.contains("320dp"))
+    }
 }
