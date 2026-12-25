@@ -493,6 +493,13 @@ object ServerSecurity {
             .replace(' ', '_').replace('\t', '_')
             .trim('_', '.', '-')
         if (trimmed.isEmpty()) return false
+        // Nama CSRF baku Django (issue #2619) yang fused-nya
+        // tak dikenal pola utama.
+        if (trimmed.lowercase().replace('-', '_') in
+            setOf("csrfmiddlewaretoken", "x_csrftoken")
+        ) {
+            return true
+        }
         // Komponen authorization di akhir nama (issue #2615:
         // `proxy_authorization`) — kata itu hanya ada di daftar
         // fused pola utama, jadi bentuk bersegmennya tak cocok.
@@ -619,6 +626,7 @@ object ServerSecurity {
             entity != null -> k += entity.length
             rest.startsWith("%253d") || rest.startsWith("%253a") -> k += 5
             rest.startsWith("%3d") || rest.startsWith("%3a") -> k += 3
+            rest.startsWith("=>") || rest.startsWith(":=") -> k += 2
             k < text.length && text[k] in ":=" -> k++
             else -> return -1
         }
@@ -667,7 +675,10 @@ object ServerSecurity {
                         val sep = text.substring(j, sepEnd)
                         if (rawName.contains('%') || sep.contains('%') ||
                             sep.contains('+') || sep.contains('&') ||
-                            sep.contains('\\') ||
+                            sep.contains('\\') || sep.contains('>') ||
+                            sep.contains(":=") ||
+                            rawName.lowercase().replace('-', '_') in
+                            setOf("csrfmiddlewaretoken", "x_csrftoken") ||
                             rawName.first() in "_.-" ||
                             rawName.last() in "_.-" ||
                             rawName.contains('[') ||
@@ -1114,7 +1125,7 @@ object ServerSecurity {
      *  `proxy_authorization: …`, `x-auth: …`, `set_cookie: …`)
      *  supaya ekor sesudah kata skema tak tersisa. */
     private val LOG_HEADER_RE =
-        Regex("\\b(authorization|proxy[-_]authorization|cookie|set[-_]cookie|x[-_]api[-_]key|x[-_]auth(?:[-_]token)?|api[-_]key)(\\s*[:=]\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+        Regex("\\b(authorization|proxy[-_]authorization|cookie|set[-_]cookie|x[-_]api[-_]key|x[-_]auth(?:[-_]token)?|x[-_]csrf[-_]?token|api[-_]key)(\\s*[:=]\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
 
     /** Pasangan JSON `"nama":"nilai"` / `'nama':123` di teks bebas
      *  (issue #2568); nama divonis [isSecretNameForLog]. Nilai
@@ -1124,7 +1135,7 @@ object ServerSecurity {
      *  dan ber-escape unicode, nilai boleh array/objek bersarang
      *  dan angka negatif (issue #2614). */
     private val LOG_JSON_VALUE_RE =
-        Regex("([\"'])((?:[A-Za-z_.-]|\\\\u[0-9A-Fa-f]{4})(?:[A-Za-z0-9_.\\- ]|\\\\u[0-9A-Fa-f]{4})*)\\1(\\s*:\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|\\[(?:[^\\[\\]]|\\[[^\\]]*\\])*\\]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)", RegexOption.IGNORE_CASE)
+        Regex("([\"'])((?:[A-Za-z_.-]|\\\\u[0-9A-Fa-f]{4})(?:[A-Za-z0-9_.\\- ]|\\\\u[0-9A-Fa-f]{4})*)\\1(\\s*(?:=>|:=|:)\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|\\[(?:[^\\[\\]]|\\[[^\\]]*\\])*\\]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)", RegexOption.IGNORE_CASE)
 
     /** `nama: nilai` / `nama=nilai` telanjang di teks bebas
      *  (issue #2568); nilai berhenti di whitespace/pemisah supaya
@@ -1142,7 +1153,7 @@ object ServerSecurity {
      *  `{[(` supaya nama bersarang di `headers={token: '…'}`
      *  tak tertelan match nama luar yang jinak. */
     private val LOG_NAME_VALUE_RE =
-        Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*[:=]\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[^\\s,;\\]}\"'<{\\[(][^\\s,;\\]}\"'{\\[(]*)", RegexOption.IGNORE_CASE)
+        Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*(?:=>|:=|[:=])\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[^\\s,;\\]}\"'<{\\[(][^\\s,;\\]}\"'{\\[(]*)", RegexOption.IGNORE_CASE)
 
     /** URL di dalam teks bebas (issue #2568: skema apa pun +
      *  protocol-relative, bukan hanya http — userinfo

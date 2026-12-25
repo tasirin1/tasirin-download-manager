@@ -494,6 +494,45 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redact_pemisahPanahDanNamaCsrfDjangoDisamarkan() {
+        // Issue #2619: dump hash PHP/Ruby (=>, :=) dan nama
+        // CSRF baku Django sebelumnya lolos.
+        assertEquals(
+            "12:00 token => <redacted>",
+            ServerSecurity.redactLogTextForExport("12:00 token => SECRET123")
+        )
+        assertEquals(
+            "12:00 token := <redacted>",
+            ServerSecurity.redactLogTextForExport("12:00 token := SECRET123")
+        )
+        assertEquals(
+            "\"token\" => \"<redacted>\"",
+            ServerSecurity.redactLogTextForExport(
+                "\"token\" => \"SECRET123\""
+            )
+        )
+        assertEquals(
+            "?csrfmiddlewaretoken=<redacted>",
+            ServerSecurity.redactQueryForLog(
+                "?csrfmiddlewaretoken=SECRET123"
+            )
+        )
+        assertEquals(
+            "X-CSRFToken: <redacted>",
+            ServerSecurity.redactLogTextForExport("X-CSRFToken: SECRET123")
+        )
+        // Penjaga hitung dan nama jinak berpanah tetap tampil.
+        assertEquals(
+            "?csrfmiddlewaretoken_count=3",
+            ServerSecurity.redactQueryForLog("?csrfmiddlewaretoken_count=3")
+        )
+        assertEquals(
+            "name => hello",
+            ServerSecurity.redactLogTextForExport("name => hello")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).
