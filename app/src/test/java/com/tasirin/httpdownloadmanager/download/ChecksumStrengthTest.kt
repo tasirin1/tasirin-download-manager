@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.download
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,5 +19,18 @@ class ChecksumStrengthTest {
         assertFalse(isStrongChecksumAlgo("sha1"))
         assertFalse(isStrongChecksumAlgo("sha256"))
         assertFalse(isStrongChecksumAlgo(""))
+    }
+
+    @Test
+    fun `checksum berlencana dipertahankan sesudah selesai (issue 2660)`() {
+        val sha = "a".repeat(64)
+        // Bukti lencana: decode menuntut checksum SHA-256 sah
+        // tersimpan, jadi nilai terverifikasi tak boleh dibuang.
+        assertEquals(sha, retainedChecksumOnComplete(sha, true))
+        // Belum terverifikasi / MD5 tanpa lencana: muatan mati dibuang.
+        assertEquals("", retainedChecksumOnComplete(sha, false))
+        assertEquals("", retainedChecksumOnComplete("b".repeat(32), false))
+        assertEquals("", retainedChecksumOnComplete("", true))
+        assertEquals("", retainedChecksumOnComplete("", false))
     }
 }
