@@ -199,7 +199,9 @@ object CrashLog {
     /** Teks crash untuk ekspor log dari [dir] (issue #2837):
      *  membaca sumber menurut [crashLogExportSource]; kedua
      *  berkas dibatasi trim append sehingga bacaan terbatas. */
-    fun readExportText(dir: File): String {
+    fun readExportText(dir: File): String = synchronized(trimLock) {
+        // Seirama append/trim (issue #2908): ekspor tak
+        // membaca berkas di tengah penggantian trim.
         val file = File(dir, FILE_NAME)
         val bak = File(dir, "$FILE_NAME.bak")
         val source = when (crashLogExportSource(file.isFile, bak.isFile)) {
@@ -215,7 +217,7 @@ object CrashLog {
         if (text.isEmpty() && source == file && bak.isFile) {
             return readCrashLogTail(bak).trim()
         }
-        return text
+        text
     }
 
     fun append(context: Context, tag: String, t: Throwable) {
@@ -288,17 +290,32 @@ object CrashLog {
                     val tmp = File(dir, "$FILE_NAME.tmp")
                     FileOutputStream(tmp).use {
                         it.write(buf, start, buf.size - start)
+                        // fsync sebelum rename (issue #2908):
+                        // power-loss sesudah rename tak boleh
+                        // menyisakan berkas kosong/parsial.
+                        it.fd.sync()
                     }
                     if (target == bak && !tmp.renameTo(bak)) {
-                        // Rename menimpa .bak gagal: tulis jendela
-                        // langsung ke .bak agar tetap berplafon
-                        // (cadangan trim tak bisa memakai dirinya).
-                        runCatching {
-                            FileOutputStream(bak).use {
-                                it.write(buf, start, buf.size - start)
+                        // Rename menimpa .bak gagal (issue
+                        // #2908): JANGAN overwrite .bak langsung
+                        // (proses mati di tengah = riwayat
+                        // hilang). Geser .bak ke nama swap, pasang
+                        // tmp, pulihkan swap bila pemasangan
+                        // gagal; bila geser pun gagal, .bak utuh
+                        // dibiarkan melewati plafon dan trim
+                        // dicoba lagi pada append berikutnya.
+                        val swap = File(dir, "$FILE_NAME.swap")
+                        swap.delete()
+                        if (bak.renameTo(swap)) {
+                            if (tmp.renameTo(bak)) {
+                                swap.delete()
+                            } else {
+                                swap.renameTo(bak)
+                                tmp.delete()
                             }
+                        } else {
+                            tmp.delete()
                         }
-                        tmp.delete()
                     } else if (target == file && !tmp.renameTo(file)) {
                         // Fallback tanpa jendela kehilangan log
                         // (issue #2648): geser asli ke cadangan,

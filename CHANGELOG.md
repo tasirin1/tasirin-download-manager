@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(util): trim cadangan crash tanpa overwrite langsung** -- kegagalan rename kini memakai geser-swap yang bisa dipulihkan, berkas sementara di-fsync sebelum dipasang, dan ekspor membaca seirama kunci trim (issue #2908).
 
 - **fix(util): ekspor crash menilai keterbacaan sumber, bukan keberadaan** -- crash.log yang diganti direktori atau rusak tak lagi menutupi cadangan yang memuat log sungguhan; bacaan kosong dari berkas utama jatuh ke cadangan (issue #2907).
 - **fix(remote): tahap URI redaksi log per baris** -- pola nama rahasia yang nilainya berjalan sampai akhir string menelan baris log sesudah header tersamar; tahap URI kini diterapkan per baris sehingga baris berikut utuh.
