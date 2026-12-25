@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.util
 
 import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -621,5 +622,18 @@ class StoragePrefsCommitTest {
             "kegagalan commit catatan klaim wajib berjejak log",
             prefsSource().contains("claim note commit failed")
         )
+    }
+
+    @Test
+    fun `coba ulang klaim kotor berbackoff dan log hanya kegagalan pertama`() {
+        // Issue #2750, ekspektasi port-2750.py.
+        assertTrue(dirtyClaimRetryDue(0L, 1_000_000L))
+        assertFalse(dirtyClaimRetryDue(1_000_000L, 1_000_001L))
+        assertFalse(dirtyClaimRetryDue(1_000_000L, 1_059_999L))
+        assertTrue(dirtyClaimRetryDue(1_000_000L, 1_060_000L))
+        assertTrue(dirtyClaimRetryDue(1_000_000L, 2_000_000L))
+        assertFalse(dirtyClaimRetryDue(2_000_000L, 1_000_000L))
+        assertTrue(shouldLogClaimCommitFailure(wasDirty = false))
+        assertFalse(shouldLogClaimCommitFailure(wasDirty = true))
     }
 }

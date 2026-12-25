@@ -943,6 +943,9 @@ class FileSaver(context: Context) {
         protectedFinalPaths: Set<String> = emptySet()
     ) {
         val now = System.currentTimeMillis()
+        // Lupa-klaim dibatch satu commit di akhir sapuan (issue
+        // #2750), bukan satu commit per entri basi.
+        val forgetPaths = mutableListOf<String>()
         StoragePrefs.finalClaimEntries(appContext).forEach { entry ->
             // Pisah pada '|' TERAKHIR (issue #1140): stempel waktu di
             // akhir entri tak pernah berisi '|', sedangkan path berkas
@@ -967,7 +970,7 @@ class FileSaver(context: Context) {
             if (!parentStable) {
                 // Induk berubah/tak terbukti: jangan hapus apa pun;
                 // lupakan catatan agar tak dinilai ulang selamanya.
-                StoragePrefs.forgetFinalClaim(appContext, path)
+                forgetPaths.add(path)
                 return@forEach
             }
             // Berkas final item terdaftar tak pernah yatim (issue
@@ -976,12 +979,12 @@ class FileSaver(context: Context) {
             // termasuk terbitan 0 byte yang tak bisa dibedakan dari
             // klaim yatim 0 byte oleh ukuran saja.
             if (path in protectedFinalPaths) {
-                StoragePrefs.forgetFinalClaim(appContext, path)
+                forgetPaths.add(path)
                 return@forEach
             }
             when {
                 !f.exists() || f.length() > 0L ->
-                    StoragePrefs.forgetFinalClaim(appContext, path)
+                    forgetPaths.add(path)
                 else -> {
                     // Terbitan 0 byte rute MediaStore DATA (issue
                     // #2748): path yang sama juga tercatat sebagai
@@ -997,7 +1000,7 @@ class FileSaver(context: Context) {
                             mediaStoreDataRowSize(path), f.length()
                         )
                     ) {
-                        StoragePrefs.forgetFinalClaim(appContext, path)
+                        forgetPaths.add(path)
                         return@forEach
                     }
                     // Staging hidup = dokumen staging milik klaim INI:
@@ -1014,13 +1017,14 @@ class FileSaver(context: Context) {
                             (it.name.startsWith(f.name + " (") && it.name.endsWith(".part"))
                     } ?: false
                     if (!stagingAlive && runCatching { f.delete() }.getOrDefault(false)) {
-                        StoragePrefs.forgetFinalClaim(appContext, path)
+                        forgetPaths.add(path)
                     }
                     // Staging masih hidup / hapus gagal: catatan dibiarkan
                     // untuk sapuan berikutnya.
                 }
             }
         }
+        StoragePrefs.forgetFinalClaims(appContext, forgetPaths)
     }
 
     @Suppress("DEPRECATION")
@@ -1103,13 +1107,18 @@ class FileSaver(context: Context) {
                         lastRefresh = now
                         // Gagal segarkan di tengah tulis (issue
                         // #2682): tulis tak dibatalkan, tetapi
-                        // percobaan berikut dimajukan ke byte
-                        // berikutnya, bukan 30 menit lagi.
+                        // percobaan berikut dimajukan -- bukan 30
+                        // menit lagi, dan bukan byte berikutnya
+                        // (issue #2750: itu membayar dua fsync prefs
+                        // + log per potong tulis saat disk penuh).
+                        // Jadwalkan ulang sesudah backoff klaim kotor.
                         if (!StoragePrefs.notePendingMediaStoreRow(
                                 appContext, uri.toString()
                             )
                         ) {
-                            lastRefresh = 0L
+                            lastRefresh = now -
+                                (30L * 60 * 1000 -
+                                    DIRTY_CLAIM_RETRY_BACKOFF_MS)
                         }
                     }
                 }
@@ -1173,6 +1182,7 @@ class FileSaver(context: Context) {
         if (Build.VERSION.SDK_INT < 29) return
         val resolver = appContext.contentResolver
         val now = System.currentTimeMillis()
+        val sweptUris = mutableListOf<String>()
         StoragePrefs.pendingMediaStoreRowEntries(appContext).forEach { entry ->
             val uriStr = entry.substringBeforeLast('|')
             val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
@@ -1200,10 +1210,11 @@ class FileSaver(context: Context) {
                 // Issue #2533: hapus gagal = catatan dipertahankan
                 // untuk sapuan berikutnya, bukan dilupakan.
                 if (swept) {
-                    StoragePrefs.forgetPendingMediaStoreRow(appContext, uriStr)
+                    sweptUris.add(uriStr)
                 }
             }
         }
+        StoragePrefs.forgetPendingMediaStoreRows(appContext, sweptUris)
     }
 
     /** Klaim dokumen tujuan di folder/dokumen SAF secara atomik dalam
@@ -2718,6 +2729,9 @@ class FileSaver(context: Context) {
             // staging yang sedang hidup. Tujuan move() sekali-pakai tak
             // tersimpan URI-nya, jadi di luar jangkauan sapuan ini
             // (batas yang disadari).
+            // Semua lupa-klaim sapuan staging di bawah dibatch satu
+            // commit di akhir (issue #2750).
+            val sweptStagingKeys = mutableListOf<String>()
             if (includeExternalDirs) customFolderUri()?.let { uri ->
                 runCatching {
                     val tree = DocumentFile.fromTreeUri(appContext, uri)
@@ -2768,7 +2782,7 @@ class FileSaver(context: Context) {
                                     val size = doc.length()
                                     if (doc.delete()) {
                                         freed += size
-                                        StoragePrefs.forgetExternalStagingClaim(appContext, stagingKey)
+                                        sweptStagingKeys.add(stagingKey)
                                     }
                                 }
                             }
@@ -2799,7 +2813,7 @@ class FileSaver(context: Context) {
                         ) ?: return@runCatching
                         val doc = tree.findFile(stagingName) ?: run {
                             // Dokumen sudah hilang: klaim selesai.
-                            StoragePrefs.forgetExternalStagingClaim(appContext, key)
+                            sweptStagingKeys.add(key)
                             return@runCatching
                         }
                         val modified = doc.lastModified()
@@ -2810,7 +2824,7 @@ class FileSaver(context: Context) {
                         val size = doc.length()
                         if (doc.delete()) {
                             freed += size
-                            StoragePrefs.forgetExternalStagingClaim(appContext, key)
+                            sweptStagingKeys.add(key)
                         }
                     }
                 }
@@ -2862,9 +2876,7 @@ class FileSaver(context: Context) {
                             mediaStoreDataRowSize(f.absolutePath), f.length()
                         )
                     ) {
-                        StoragePrefs.forgetExternalStagingClaim(
-                            appContext, f.absolutePath
-                        )
+                        sweptStagingKeys.add(f.absolutePath)
                         return@forEach
                     }
                     runCatching {
@@ -2877,7 +2889,7 @@ class FileSaver(context: Context) {
                         val stable = runCatching { f.canonicalFile.parentFile }.getOrNull() == dir
                         if (stable && f.delete()) {
                             freed += size
-                            StoragePrefs.forgetExternalStagingClaim(appContext, f.absolutePath)
+                            sweptStagingKeys.add(f.absolutePath)
                         }
                     }
                 }
@@ -2900,10 +2912,13 @@ class FileSaver(context: Context) {
                         parent != null && parent.isDirectory &&
                         !isPlantedSymlink(f)
                     ) {
-                        StoragePrefs.forgetExternalStagingClaim(appContext, key)
+                        sweptStagingKeys.add(key)
                     }
                 }
             }
+            StoragePrefs.forgetExternalStagingClaims(
+                appContext, sweptStagingKeys
+            )
         }
         // Partial video di downloadDir adalah entri galeri sungguhan
         // (blok pindai internal memang memuat .part): sapuan yang

@@ -1012,15 +1012,32 @@ object StoragePrefs {
      *  apa adanya. */
     private val dirtyClaimKeys = mutableSetOf<String>()
 
+    /** Cap percobaan commit terakhir per kunci kotor (issue
+     *  #2750), dijaga prefsLock: coba-ulang tanpa backoff membuat
+     *  tiap operasi klaim -- termasuk segarkan catatan pending per
+     *  potong tulis -- membayar fsync prefs yang gagal, persis
+     *  saat disk penuh. */
+    private val dirtyClaimLastAttemptMs = mutableMapOf<String, Long>()
+
     /** Coba commit ulang kunci klaim kotor; pemanggil wajib
      *  memegang prefsLock. Gagal lagi = tetap kotor, tanpa log
-     *  berulang (kegagalan pertama sudah berjejak). */
+     *  berulang (kegagalan pertama sudah berjejak). Percobaan
+     *  berikutnya per kunci menunggu backoff
+     *  [DIRTY_CLAIM_RETRY_BACKOFF_MS] (issue #2750). */
     private fun retryDirtyClaimCommitsLocked(context: Context) {
         if (dirtyClaimKeys.isEmpty()) return
+        val now = System.currentTimeMillis()
         for (key in dirtyClaimKeys.toList()) {
+            if (!dirtyClaimRetryDue(dirtyClaimLastAttemptMs[key] ?: 0L, now)) {
+                continue
+            }
+            dirtyClaimLastAttemptMs[key] = now
             val editor = prefs(context).edit()
             editor.putString(key, prefs(context).safeString(key, null))
-            if (editor.commit()) dirtyClaimKeys.remove(key)
+            if (editor.commit()) {
+                dirtyClaimKeys.remove(key)
+                dirtyClaimLastAttemptMs.remove(key)
+            }
         }
     }
 
@@ -1046,12 +1063,20 @@ object StoragePrefs {
     ): Boolean {
         if (editor.commit()) {
             dirtyClaimKeys.remove(key)
+            dirtyClaimLastAttemptMs.remove(key)
             return true
         }
+        val wasDirty = key in dirtyClaimKeys
         dirtyClaimKeys.add(key)
-        com.tasirin.httpdownloadmanager.App.logEvent(
-            "STORAGE claim note commit failed: $label"
-        )
+        dirtyClaimLastAttemptMs[key] = System.currentTimeMillis()
+        // Log hanya kegagalan pertama per kunci (issue #2750):
+        // kegagalan berikutnya selama kunci masih kotor dulu
+        // membanjiri log realtime per potong tulis saat disk penuh.
+        if (shouldLogClaimCommitFailure(wasDirty)) {
+            com.tasirin.httpdownloadmanager.App.logEvent(
+                "STORAGE claim note commit failed: $label"
+            )
+        }
         return false
     }
 
@@ -1314,6 +1339,90 @@ object StoragePrefs {
         }
     }
 
+    /** Lupakan banyak klaim staging sekaligus dalam satu commit
+     *  (issue #2750): sapuan dulu memanggil forget per entri --
+     *  tiap entri menulis ulang seluruh daftar + fsync, kuadratik
+     *  terhadap jumlah entri basi dan membanjiri I/O saat disk
+     *  penuh. Proses mati sebelum batch ini mendarat aman: klaim
+     *  menetap dan sapuan berikutnya menilai ulang berkas yang
+     *  sudah hilang. */
+    fun forgetExternalStagingClaims(
+        context: Context,
+        keys: Collection<String>
+    ): Boolean {
+        if (keys.isEmpty()) return true
+        val drop = keys.toSet()
+        return synchronized(prefsLock) {
+            retryDirtyClaimCommitsLocked(context)
+            val entries = externalStagingClaimEntries(context)
+            val kept = entries.filterNot { stagingClaimKey(it) in drop }
+            if (kept.size == entries.size) {
+                return@synchronized KEY_EXTERNAL_STAGING_CLAIMS !in dirtyClaimKeys
+            }
+            val editor = prefs(context).edit()
+            editor.putString(
+                KEY_EXTERNAL_STAGING_CLAIMS, kept.joinToString("\n")
+            )
+            commitClaimNote(
+                editor, "forget external staging claims",
+                KEY_EXTERNAL_STAGING_CLAIMS
+            )
+        }
+    }
+
+    /** Pasangan batch [forgetFinalClaim] untuk sapuan (issue
+     *  #2750): satu commit untuk semua entri basi. */
+    fun forgetFinalClaims(
+        context: Context,
+        paths: Collection<String>
+    ): Boolean {
+        if (paths.isEmpty()) return true
+        val drop = paths.toSet()
+        return synchronized(prefsLock) {
+            retryDirtyClaimCommitsLocked(context)
+            val entries = finalClaimEntries(context)
+            val kept = entries.filterNot { finalClaimPathOf(it) in drop }
+            if (kept.size == entries.size) {
+                return@synchronized KEY_PENDING_FINAL_CLAIMS !in dirtyClaimKeys
+            }
+            val editor = prefs(context).edit()
+            editor.putString(
+                KEY_PENDING_FINAL_CLAIMS, kept.joinToString("\n")
+            )
+            commitClaimNote(
+                editor, "forget final claims", KEY_PENDING_FINAL_CLAIMS
+            )
+        }
+    }
+
+    /** Pasangan batch [forgetPendingMediaStoreRow] untuk sapuan
+     *  (issue #2750): satu commit untuk semua baris basi. */
+    fun forgetPendingMediaStoreRows(
+        context: Context,
+        uris: Collection<String>
+    ): Boolean {
+        if (uris.isEmpty()) return true
+        val drop = uris.toSet()
+        return synchronized(prefsLock) {
+            retryDirtyClaimCommitsLocked(context)
+            val entries = pendingMediaStoreRowEntries(context)
+            val kept = entries.filterNot {
+                it.substringBeforeLast('|') in drop
+            }
+            if (kept.size == entries.size) {
+                return@synchronized KEY_PENDING_MEDIASTORE_ROWS !in dirtyClaimKeys
+            }
+            val editor = prefs(context).edit()
+            editor.putString(
+                KEY_PENDING_MEDIASTORE_ROWS, kept.joinToString("\n")
+            )
+            commitClaimNote(
+                editor, "forget pending MediaStore rows",
+                KEY_PENDING_MEDIASTORE_ROWS
+            )
+        }
+    }
+
     /** Catatan hibah SAF yang baru diambil, format "uri|epochMs"
      *  (issue #2531): dicatat SEBELUM takePersistableUriPermission
      *  agar sapuan prune yang balapan tak melepas hibah yang
@@ -1360,3 +1469,21 @@ object StoragePrefs {
             b.toByteArray(Charsets.UTF_8)
         )
 }
+
+/** Backoff coba-ulang commit kunci klaim kotor (issue #2750). */
+internal const val DIRTY_CLAIM_RETRY_BACKOFF_MS = 60_000L
+
+/** Coba-ulang commit kunci kotor sudah jatuh tempo (issue #2750):
+ *  belum pernah dicoba, atau backoff sejak percobaan terakhir
+ *  sudah lewat. Jam yang mundur tak membuat coba-ulang banjir.
+ *  Murni agar bisa di-unit-test. */
+internal fun dirtyClaimRetryDue(lastAttemptMs: Long, nowMs: Long): Boolean =
+    lastAttemptMs <= 0L ||
+        nowMs - lastAttemptMs >= DIRTY_CLAIM_RETRY_BACKOFF_MS
+
+/** Kegagalan commit catatan klaim layak berjejak log (issue
+ *  #2750): hanya kegagalan pertama per kunci; berikutnya selama
+ *  kunci masih kotor senyap agar log tak banjir saat disk penuh.
+ *  Murni agar bisa di-unit-test. */
+internal fun shouldLogClaimCommitFailure(wasDirty: Boolean): Boolean =
+    !wasDirty
