@@ -1161,7 +1161,22 @@ class FileSaver(context: Context) {
             // staging utuh dibuang di sini agar jalan terakhir
             // (tulis langsung) tak meninggalkan .part yatim.
             is StageResult.RenameFailed -> {
+                // Klaimnya hanya dilupakan bila dokumen terbukti
+                // hilang (issue #2624, cermin #2575 di
+                // writeCustomFolderTree): hapus yang gagal
+                // meninggalkan staging yang masih tercatat sehingga
+                // sapuan klaim bisa membuangnya, sedangkan hapus
+                // yang terbukti berhasil tak meninggalkan entri
+                // klaim yatim di prefs berjam-jam.
+                val stagingName = r.doc.name
                 runCatching { r.doc.delete() }
+                if (stagingName != null &&
+                    !runCatching { r.doc.exists() }.getOrDefault(true)
+                ) {
+                    StoragePrefs.forgetExternalStagingClaim(
+                        appContext, tree.uri.toString() + "|" + stagingName
+                    )
+                }
                 null
             }
             else -> null

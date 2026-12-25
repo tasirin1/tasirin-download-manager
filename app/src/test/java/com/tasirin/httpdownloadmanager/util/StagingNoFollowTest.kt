@@ -319,6 +319,12 @@ class StagingNoFollowTest {
         )
         val custom = bodyOf(fileSaverStripped(), "fun writeCustomFolderTree(")
         assertTrue(custom.contains("r.doc.exists()"))
+        // Issue #2624: saudara kembarnya copyToStagingDoc
+        // (publish/move/organize) wajib pola yang sama -- lupakan
+        // klaim hanya sesudah dokumen terbukti hilang.
+        val copy = bodyOf(fileSaverStripped(), "fun copyToStagingDoc(")
+        assertTrue(copy.contains("r.doc.exists()"))
+        assertTrue(copy.contains("forgetExternalStagingClaim("))
     }
 
     @Test
