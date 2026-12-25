@@ -3,6 +3,7 @@ package com.tasirin.httpdownloadmanager.data
 import org.json.JSONArray
 import org.json.JSONObject
 import com.tasirin.httpdownloadmanager.util.FileNames
+import java.util.Locale
 
 /** Serialisasi daftar unduhan ke/dari JSON — murni JVM (tanpa Android),
  *  supaya roundtrip bisa diuji unit di CI. Format JSON identik dengan versi
@@ -323,12 +324,11 @@ object DownloadItemCodec {
             DownloadItem(
                 id = id,
                 url = url,
-                // Nama kosong/blank di blob (issue #2478) diganti
-                // "unknown": optString default hanya untuk kunci
-                // absen, nama kosong merusak kunci .part/galeri.
-                fileName = FileNames.take(
-                    o.optString("fileName", "unknown"), MAX_FILE_NAME_CHARS
-                ).ifBlank { "unknown" },
+                // Nama dari blob diselaraskan seperti admission
+                // (issue #2597): bidi/kontrol/separator dinetralkan
+                // agar ekstensi tak tersamar dan log tak terinjeksi;
+                // nama kosong tetap "unknown" (issue #2478).
+                fileName = decodedFileName(o.optString("fileName", "unknown")),
                 state = state,
                 bytesDownloaded = plausibleProgress(o.optLong("bytesDownloaded", 0)),
                 totalBytes = totalBytes,
@@ -374,7 +374,13 @@ object DownloadItemCodec {
                 speedLimitKbps = o.optInt("speedLimitKbps", 0).coerceIn(0, 100_000),
                 priority = o.optInt("priority", 0).coerceIn(-1, 1),
                 checksum = checksum,
-                checksumVerified = o.optBoolean("checksumVerified", false),
+                // Lencana verifikasi dari blob hanya dipercaya
+                // bila item selesai dan checksum tersimpan adalah
+                // SHA-256 sah (issue #2597): flag mentah tanpa
+                // checksum kuat adalah lencana palsu.
+                checksumVerified = decodedChecksumVerified(
+                    o.optBoolean("checksumVerified", false), state, checksum
+                ),
                 mirrors = parseStringList(o.optJSONArray("mirrors")),
                 // Method asing dari blob (issue #2299) dinormalkan:
                 // engine hanya mengenal GET/POST.
@@ -414,6 +420,76 @@ object DownloadItemCodec {
             )
         }.getOrNull()
     }
+
+    private val SHA256_LABEL_RE = Regex("^sha-?256\\s*:\\s*", RegexOption.IGNORE_CASE)
+    private val WHITESPACE_RE = Regex("\\s+")
+    private val RESERVED_NAMES = setOf(
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    )
+
+    /** Nama berkas dari blob diselaraskan ke aturan admission
+     *  (issue #2597): separator, kontrol ISO C0/C1, pemformat arah
+     *  Unicode, dan karakter terlarang Windows diganti '_'
+     *  (cermin FileNames.safe), awalan ".." dan nama reserved
+     *  dinetralkan. Sengaja TANPA pangkas 200 char safe(): nama
+     *  sah sesudah sufiks unik bisa sampai 255 byte, dan
+     *  memangkasnya saat muat memutus kaitan ke berkas/.part di
+     *  disk. Plafon decode 512 char tetap berlaku. Murni;
+     *  ekspektasi dibuktikan port Python 1:1. */
+    internal fun decodedFileName(raw: String): String {
+        val capped = FileNames.take(raw, MAX_FILE_NAME_CHARS)
+        val sb = StringBuilder(capped.length)
+        for (c in capped) {
+            if (c == '/' || c == '\\' || c.isISOControl() ||
+                c in '\u200E'..'\u200F' || c in '\u202A'..'\u202E' ||
+                c in '\u2066'..'\u2069' ||
+                c == ':' || c == '*' || c == '?' || c == '"' ||
+                c == '<' || c == '>' || c == '|'
+            ) sb.append('_') else sb.append(c)
+        }
+        var clean = sb.toString().trim().trimEnd('.', ' ')
+        if (clean.isEmpty() || clean == "." || clean == "..") return "unknown"
+        if (clean.startsWith("..")) clean = "_$clean"
+        val base = clean.substringBefore('.').trimEnd('.', ' ')
+            .uppercase(Locale.ROOT)
+        if (base in RESERVED_NAMES) clean = "_$clean"
+        return clean
+    }
+
+    /** Checksum tersimpan adalah SHA-256 sah (issue #2597):
+     *  cermin semantik parseChecksum engine untuk algoritma kuat
+     *  saja — label sha256:/sha-256: opsional, token pertama 64
+     *  hex (ekor nama berkas ala sha256sum diabaikan), atau hex
+     *  berkelompok-spasi yang gabungannya 64. Murni. */
+    internal fun isSha256Checksum(raw: String): Boolean {
+        val clean = raw.trim()
+        val rest = SHA256_LABEL_RE.find(clean)
+            ?.let { clean.substring(it.value.length) } ?: clean
+        val tokens = rest.trim().split(WHITESPACE_RE).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return false
+        var candidate = tokens[0]
+        if (tokens.size > 1 && candidate.length != 64) {
+            val joined = tokens.joinToString("")
+            if (joined.length == 64 && joined.all {
+                    it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F'
+                }
+            ) candidate = joined
+        }
+        return candidate.length == 64 && candidate.all {
+            it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F'
+        }
+    }
+
+    /** Flag checksumVerified dari blob hanya dipercaya untuk item
+     *  COMPLETED ber-checksum SHA-256 sah (issue #2597). Murni. */
+    internal fun decodedChecksumVerified(
+        flag: Boolean,
+        state: DownloadState,
+        checksum: String
+    ): Boolean = flag && state == DownloadState.COMPLETED &&
+        isSha256Checksum(checksum)
 
     private fun parseStringList(arr: JSONArray?): List<String> {
         if (arr == null) return emptyList()
