@@ -97,8 +97,13 @@ if(!c||typeof c!=='object'||typeof c.dirty!=='boolean'||
 try{if(Object.isFrozen(c))return false;
 var dd=Object.getOwnPropertyDescriptor(c,'dirty');
 var du=Object.getOwnPropertyDescriptor(c,'urls');
-if(dd&&dd.writable===false)return false;
-if(du&&du.writable===false)return false;}catch(e){return false;}
+// Deskriptor accessor tak punya writable (undefined), jadi cek
+// writable===false saja meloloskan getter dirty selalu false /
+// urls selalu kosong ber-setter no-op yang membekukan hasil
+// (issue #2852): wajib deskriptor data yang bisa ditulis.
+if(!dd||!('value' in dd)||dd.writable!==true)return false;
+if(!du||!('value' in du)||du.writable!==true)return false;
+}catch(e){return false;}
 return true;}
 function cacheTerkunci(desc){
 return !!desc&&desc.writable===false&&desc.configurable===false;}

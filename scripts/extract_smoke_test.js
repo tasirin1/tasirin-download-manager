@@ -172,5 +172,33 @@ harap('cache racunan ditolak', r.hasil.src === 'https://cdn.test/nyata.mp4');
         && dunia.stats().pengamat === 0);
 }
 
+// Cache ber-accessor dirty/urls (issue #2852): deskriptor
+// accessor tak punya writable, jadi cache racunan getter selalu
+// false/kosong ber-setter no-op dulu dinilai sah dan membekukan
+// hasil basi/kosong permanen. Kini ditolak dan pindah cadangan.
+for (const bentuk of ['dirty', 'urls']) {
+  const dunia = buatDunia({
+    html: '<a href="https://cdn.test/nyata.mp4">v</a>',
+  });
+  const cache = bentuk === 'dirty'
+    ? { urls: ['https://basi.test/lama.mp4'] }
+    : { dirty: true };
+  Object.defineProperty(cache, bentuk, {
+    get: () => (bentuk === 'dirty' ? false : []),
+    set: () => {},
+  });
+  Object.defineProperty(dunia.window, '__extractScanCache', {
+    value: cache, writable: false, configurable: false,
+  });
+  const srcs = [];
+  for (let i = 0; i < 3; i++) {
+    srcs.push(JSON.parse(vm.runInContext(kode, dunia.konteks)).src);
+  }
+  harap('cache accessor ' + bentuk + ' tak membekukan hasil',
+        srcs.every((s) => s === 'https://cdn.test/nyata.mp4')
+        && dunia.stats().pengamat === 1
+        && dunia.stats().bacaHtml === 1);
+}
+
 if (gagal) process.exit(1);
 console.log('SMOKE OK: extract.js cache + plafon periksa');
