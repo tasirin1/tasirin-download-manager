@@ -52,6 +52,24 @@ ATRIBUT_SCOPE = ("group", "name", "version", "regex")
 # Pola group regex yang menaungi segalanya = kepercayaan global.
 GROUP_UNIVERSAL = {".*", ".+", "^.*$", "^.+$", "^.*", ".*$", "*",
                    "^.+$", "[\\s\\S]*", "[\\s\\S]+"}
+# Sampel nama grup/artefak/versi beragam untuk uji semantik pola
+# universal (issue #2608): daftar harfiah di atas tak mengenal
+# varian (.+), [\d\D]*, (.|\n)*, .{0,}, (?s).* dan sejenisnya.
+SAMPEL_UNIVERSAL = ("a", "org.contoh", "com.evil", "io.x-y_z1",
+                    "Com.Example-1_x", "net.a.b.c", "0abc")
+
+
+def _pola_universal(pola: str) -> bool | None:
+    """True bila regex cocok penuh dengan SEMUA sampel beragam
+    (kepercayaan global), False bila ada sampel yang tak cocok,
+    None bila pola tak terurai Python (sintaks khusus Java) —
+    pemanggil gagal-tertutup. Murni."""
+    try:
+        terkompilasi = re.compile(pola.replace(r"\z", r"\Z"))
+    except re.error:
+        return None
+    return all(terkompilasi.fullmatch(sampel)
+               for sampel in SAMPEL_UNIVERSAL)
 
 
 def _kanonik_scope(sidik: str, atribut: dict) -> str:
@@ -247,6 +265,30 @@ def baca_kunci_metadata(path: Path) -> tuple[list[str], list[str], list[str], li
                     f"{atribut['group']!r} — kepercayaan global "
                     "(issue #2524)")
                 continue
+            if atribut.get("regex", "false").lower() == "true":
+                # Uji semantik (issue #2608): varian universal di
+                # luar daftar harfiah tetap kepercayaan global,
+                # untuk group maupun name/version.
+                universal = [
+                    kunci for kunci in ATRIBUT_SCOPE[:3]
+                    if kunci in atribut
+                    and _pola_universal(atribut[kunci].strip())]
+                tak_terurai = [
+                    kunci for kunci in ATRIBUT_SCOPE[:3]
+                    if kunci in atribut
+                    and _pola_universal(atribut[kunci].strip()) is None]
+                if universal:
+                    masalah.append(
+                        f"{path.name}: scope {sidik} {universal} "
+                        "berpola regex universal — kepercayaan "
+                        "global (issue #2608)")
+                    continue
+                if tak_terurai:
+                    masalah.append(
+                        f"{path.name}: scope {sidik} {tak_terurai} "
+                        "berpola regex tak terurai gerbang — "
+                        "tinjau manual (issue #2608)")
+                    continue
             scope.append(_kanonik_scope(sidik, atribut))
     return kunci, abai, scope, masalah
 
@@ -286,14 +328,43 @@ def _self_test() -> int:
          "</trusted-key>", 1),
         ("scope tanpa group",
          f'<trusted-key id="{fp}" name="contoh"/>', 1),
+        # Varian universal di luar daftar harfiah (issue #2608):
+        # scope-nya sengaja tercantum di daftar dikenal uji di
+        # bawah, jadi yang menggagalkan adalah lapis penolakan
+        # eksplisitnya, bukan scope tak dikenal.
+        ("universal (.+)",
+         f'<trusted-key id="{fp}" group="(.+)" regex="true"/>', 1),
+        ("universal digit/nondigit",
+         f'<trusted-key id="{fp}" group="[\\d\\D]*" regex="true"/>', 1),
+        ("universal alternasi newline",
+         f'<trusted-key id="{fp}" group="(.|\\n)*" regex="true"/>', 1),
+        ("universal .{0,}",
+         f'<trusted-key id="{fp}" group=".{{0,}}" regex="true"/>', 1),
+        ("universal (?s).*",
+         f'<trusted-key id="{fp}" group="(?s).*" regex="true"/>', 1),
+        ("universal name",
+         f'<trusted-key id="{fp}" group="org.contoh" name="(.+)" '
+         'regex="true"/>', 1),
+        ("regex sempit sah",
+         f'<trusted-key id="{fp}" group="[a-z.]+" regex="true"/>', 0),
     ]
     gagal = 0
     with tempfile.TemporaryDirectory() as tmp:
         akar_tmp = Path(tmp)
         (akar_tmp / "known.txt").write_text(fp + "\n")
         (akar_tmp / "ignored.txt").write_text("# kosong\n")
+        baris_scope = [
+            f"{fp} group=org.contoh",
+            f"{fp} group=(.+) regex=true",
+            f"{fp} group=[\\d\\D]* regex=true",
+            f"{fp} group=(.|\\n)* regex=true",
+            f"{fp} group=.{{0,}} regex=true",
+            f"{fp} group=(?s).* regex=true",
+            f"{fp} group=org.contoh name=(.+) regex=true",
+            f"{fp} group=[a-z.]+ regex=true",
+        ]
         (akar_tmp / "scopes.txt").write_text(
-            f"{fp} group=org.contoh\n")
+            "\n".join(sorted(baris_scope)) + "\n")
         for nama, isi, mau in kasus:
             (akar_tmp / "meta.xml").write_text(kepala + isi + ekor)
             with redirect_stdout(io.StringIO()), \
