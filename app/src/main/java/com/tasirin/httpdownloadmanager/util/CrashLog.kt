@@ -128,6 +128,20 @@ object CrashLog {
         return if (boundary >= 0) cut.substring(boundary + 1) else ""
     }
 
+    /** Vonis pemulihan crash.log.bak yatim (issue #2707):
+     *  proses mati di tengah fallback trim bisa meninggalkan
+     *  .bak tanpa crash.log (wajib dipulihkan) atau .bak basi
+     *  di samping crash.log baru yang sudah terpasang (wajib
+     *  dibuang). Murni; dibuktikan port Python 1:1. */
+    internal fun crashLogBakAction(
+        fileExists: Boolean,
+        bakExists: Boolean
+    ): String = when {
+        !bakExists -> "none"
+        fileExists -> "delete"
+        else -> "restore"
+    }
+
     fun append(context: Context, tag: String, t: Throwable) {
         synchronized(trimLock) {
             runCatching {
@@ -135,6 +149,21 @@ object CrashLog {
                 // (terlihat dari file manager tanpa root; otomatis dihapus saat uninstall).
                 val dir = context.getExternalFilesDir(null) ?: context.filesDir
                 val file = File(dir, FILE_NAME)
+                // Pulihkan .bak yatim sebelum menulis (issue
+                // #2707): tanpa ini riwayat crash sebelumnya
+                // hilang dari crash.log selamanya.
+                val bak = File(dir, "$FILE_NAME.bak")
+                when (crashLogBakAction(file.exists(), bak.exists())) {
+                    "restore" -> {
+                        if (!bak.renameTo(file)) {
+                            runCatching {
+                                bak.copyTo(file, overwrite = false)
+                                bak.delete()
+                            }
+                        }
+                    }
+                    "delete" -> bak.delete()
+                }
                 // withInitial tak pernah null: tanpa fallback Elvis mati
                 // (pola sama seperti DEFAULT_NAME_FORMAT jilid 3).
                 val stamp = stampFormat.get().format(Date())

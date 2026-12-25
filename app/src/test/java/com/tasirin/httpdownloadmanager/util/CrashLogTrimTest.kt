@@ -120,4 +120,11 @@ class CrashLogTrimTest {
             "satu dua", CrashLog.trimPartialTokenHead("satu dua tiga empat", 11)
         )
     }
+    @Test
+    fun `bak yatim dipulihkan atau dibuang (issue 2707)`() {
+        assertEquals("restore", CrashLog.crashLogBakAction(false, true))
+        assertEquals("delete", CrashLog.crashLogBakAction(true, true))
+        assertEquals("none", CrashLog.crashLogBakAction(false, false))
+        assertEquals("none", CrashLog.crashLogBakAction(true, false))
+    }
 }
