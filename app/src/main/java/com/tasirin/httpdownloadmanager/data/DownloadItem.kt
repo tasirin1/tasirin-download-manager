@@ -102,10 +102,33 @@ data class DownloadItem(
 internal fun aggregateDownloadProgress(items: List<DownloadItem>): Int? {
     val known = items.filter { it.totalBytes > 0 }
     if (known.isEmpty()) return null
-    val total = known.sumOf { it.totalBytes }
-    if (total <= 0) return null
-    val done = known.sumOf { it.bytesDownloaded.coerceIn(0L, it.totalBytes) }
-    return ((done * 100) / total).toInt().coerceIn(0, 100)
+    // Jumlah jenuh saja tak cukup (issue #2784): dua total
+    // mendekati Long.MAX meluap negatif dan progres jadi
+    // indeterminate, sedangkan saturasi kedua sisi merusak
+    // rasio. Jalur cepat Long eksak; luapan jatuh ke
+    // BigInteger yang eksak untuk klaim Content-Length
+    // ekstrem server nakal.
+    return runCatching {
+        var total = 0L
+        var done = 0L
+        for (item in known) {
+            total = Math.addExact(total, item.totalBytes)
+            done = Math.addExact(
+                done, item.bytesDownloaded.coerceIn(0L, item.totalBytes)
+            )
+        }
+        (Math.multiplyExact(done, 100L) / total).toInt()
+    }.getOrElse {
+        var total = java.math.BigInteger.ZERO
+        var done = java.math.BigInteger.ZERO
+        for (item in known) {
+            total += java.math.BigInteger.valueOf(item.totalBytes)
+            done += java.math.BigInteger.valueOf(
+                item.bytesDownloaded.coerceIn(0L, item.totalBytes)
+            )
+        }
+        (done * java.math.BigInteger.valueOf(100L) / total).toInt()
+    }.coerceIn(0, 100)
 }
 
 /** Progres galeri per nama file (#1647): nama HANYA dipetakan bila
