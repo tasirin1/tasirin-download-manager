@@ -54,4 +54,31 @@ class UrlCandidateTrimTest {
             trimUrlCandidate("https://example.com:8080/a")
         )
     }
+
+    @Test
+    fun `ekstraksi url berplafon jumlah dan panjang pindai`() {
+        // Ekspektasi port Python 1:1 port-2695.py (6 kasus OK).
+        assertEquals(
+            listOf("https://Example.com/A", "http://b.example/x"),
+            extractUrls(
+                "lihat HTTPS://Example.com/A. dan http://b.example/x"
+            )
+        )
+        assertEquals(
+            listOf("https://a.example"),
+            extractUrls("https://a.example https://a.example")
+        )
+        val many = (0 until 5000).joinToString(" ") {
+            "https://example.com/$it"
+        }
+        assertEquals(200, extractUrls(many).size)
+        assertEquals(
+            "https://example.com/199", extractUrls(many).last()
+        )
+        assertEquals(
+            emptyList<String>(),
+            extractUrls("x".repeat(300_000) + " https://late.example")
+        )
+        assertEquals(emptyList<String>(), extractUrls("tanpa url"))
+    }
 }

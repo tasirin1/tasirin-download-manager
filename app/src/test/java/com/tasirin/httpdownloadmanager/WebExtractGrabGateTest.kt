@@ -97,4 +97,23 @@ class WebExtractGrabGateTest {
         assertTrue(capGrabUrl("x".repeat(8193)).isEmpty())
         assertTrue(capGrabTitle("y".repeat(999)).length == 512)
     }
+
+    @Test
+    fun `plafon payload menghitung escape json dan cookie`() {
+        // Ekspektasi port Python 1:1 port-2689.py (10 kasus OK).
+        assertTrue(jsonEscapedLength("abc") == 3)
+        assertTrue(jsonEscapedLength("a\"b") == 4)
+        assertTrue(jsonEscapedLength("a\\b") == 4)
+        assertTrue(jsonEscapedLength("a\nb") == 4)
+        assertTrue(jsonEscapedLength("a\u0001b") == 8)
+        assertTrue(jsonEscapedLength("\"".repeat(100)) == 200)
+        assertTrue(capGrabCookies("a=1; b=2") == "a=1; b=2")
+        assertTrue(capGrabCookies("x".repeat(20_000)).isEmpty())
+        assertTrue(
+            capGrabCookies(
+                "a=" + "x".repeat(100) + "; b=" + "y".repeat(20_000)
+            ) == "a=" + "x".repeat(100)
+        )
+        assertTrue(capGrabCookies("a=1; ".repeat(10_000)).length <= 16_384)
+    }
 }

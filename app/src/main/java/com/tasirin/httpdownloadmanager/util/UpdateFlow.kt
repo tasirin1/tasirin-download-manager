@@ -14,6 +14,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.tasirin.httpdownloadmanager.App
 import com.tasirin.httpdownloadmanager.R
 import java.io.File
@@ -84,6 +85,7 @@ object UpdateFlow {
         var dialogActivity: WeakReference<AppCompatActivity>? = null
         var progressBar: ProgressBar? = null
         var progressLabel: TextView? = null
+        var observedActivity: WeakReference<AppCompatActivity>? = null
     }
 
     /** Satu sesi update aktif untuk seluruh aplikasi
@@ -169,13 +171,26 @@ object UpdateFlow {
      *  Latest (termasuk sesudah instalasi sukses). Unduhan
      *  yang sedang berjalan tak disentuh. */
     fun clearCachedUpdate(context: Context) {
-        val pending = session
-        if (pending?.phase == SessionPhase.DOWNLOADING) return
-        if (pending != null) clearSession(pending)
-        deleteUpdatesDir(context)
+        // Di bawah kunci folder yang sama dengan unduhan
+        // (issue #2693): bila unduhan baru saja mulai, seluruh
+        // pembersihan dilewati, bukan balapan hapus.
+        UpdateDownload.tryWithUpdatesDirLock {
+            val pending = session
+            if (pending?.phase == SessionPhase.DOWNLOADING) {
+                return@tryWithUpdatesDirLock
+            }
+            if (pending != null) clearSession(pending)
+            deleteUpdatesDirLocked(context)
+        }
     }
 
     private fun deleteUpdatesDir(context: Context) {
+        UpdateDownload.tryWithUpdatesDirLock {
+            deleteUpdatesDirLocked(context)
+        }
+    }
+
+    private fun deleteUpdatesDirLocked(context: Context) {
         runCatching {
             File(context.cacheDir, "updates").listFiles()?.forEach {
                 runCatching { it.delete() }
@@ -195,6 +210,24 @@ object UpdateFlow {
         // gugur, jangan menulis ke binding yang sudah mati.
         if (onStatus != null || previous !== activity) {
             target.onStatus = onStatus
+        }
+        // Lepas referensi kuat sesi (dialog/view/callback yang
+        // menunjuk binding) saat activity pemilik hancur, agar
+        // sesi singleton tak menahan activity lama (issue #2692);
+        // sesi sendiri tetap hidup untuk ditempel ulang.
+        if (target.observedActivity?.get() !== activity) {
+            target.observedActivity = WeakReference(activity)
+            activity.lifecycle.addObserver(
+                LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_DESTROY &&
+                        target.activityRef?.get() === activity
+                    ) {
+                        dismissDialog(target)
+                        target.onStatus = null
+                        target.activityRef = null
+                    }
+                }
+            )
         }
     }
 
@@ -349,6 +382,9 @@ object UpdateFlow {
         if (!activity.lifecycle.currentState
                 .isAtLeast(Lifecycle.State.STARTED)
         ) {
+            // Tak terlihat: dialog lama dilepas sekarang, bukan
+            // menunggu tempel-ulang berikutnya (issue #2692).
+            dismissDialog(target)
             return
         }
         attach(target, activity)

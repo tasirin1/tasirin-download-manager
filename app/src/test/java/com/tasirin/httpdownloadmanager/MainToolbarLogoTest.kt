@@ -50,4 +50,20 @@ class MainToolbarLogoTest {
         assertTrue(block.contains("android:layout_width=\"match_parent\""))
         assertTrue(!block.contains("320dp"))
     }
+
+    @Test
+    fun `ringkasan fatal meredaksi sebelum memotong`() {
+        // Issue #2691: take(160) sebelum redaksi membelah token
+        // di batas potong dan fragmennya tampil di layar fatal.
+        val found = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"
+        )
+        assertTrue("MainActivity.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val start = src.indexOf("private fun fatalSummary")
+        assertTrue(start >= 0)
+        val body = src.substring(start, src.indexOf("\n    }", start))
+        assertTrue(body.contains("CrashLog.capRedactedLogMessage(firstLine, 160)"))
+        assertTrue(!body.contains(".take(160)"))
+    }
 }

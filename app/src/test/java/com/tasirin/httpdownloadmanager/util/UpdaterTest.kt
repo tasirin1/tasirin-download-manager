@@ -367,4 +367,17 @@ class UpdaterTest {
         assertNull(Updater.codeFromRelease("release-foo", "mapping.txt"))
         assertNull(Updater.codeFromRelease("", ""))
     }
+
+    @Test
+    fun `deadline total cek update memutus drip api`() {
+        // Ekspektasi port Python 1:1 port-2697.py (8 kasus OK).
+        assertEquals(15_000, Updater.checkTimeoutMs(60_000))
+        assertEquals(15_000, Updater.checkTimeoutMs(15_000))
+        assertEquals(3_000, Updater.checkTimeoutMs(3_000))
+        assertEquals(1, Updater.checkTimeoutMs(0))
+        assertEquals(1, Updater.checkTimeoutMs(-5))
+        assertFalse(Updater.isCheckDeadlineExceeded(59_999, 60_000))
+        assertTrue(Updater.isCheckDeadlineExceeded(60_000, 60_000))
+        assertTrue(Updater.isCheckDeadlineExceeded(90_000, 60_000))
+    }
 }

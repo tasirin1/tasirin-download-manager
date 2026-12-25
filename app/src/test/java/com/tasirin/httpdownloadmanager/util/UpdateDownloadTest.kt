@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Logika murni unduh update langsung (keputusan owner
  *  2026-12-25); ekspektasi dibuktikan port Python 1:1
@@ -89,7 +91,8 @@ class UpdateDownloadTest {
     }
 
     @Test
-    fun `sidik sertifikat wajib sama persis tak kosong`() {
+    fun `sidik sertifikat lineage rotasi diterima multi persis`() {
+        // Ekspektasi port Python 1:1 port-2690.py (9 kasus OK).
         assertTrue(
             UpdateDownload.certDigestsMatch(setOf("aa"), setOf("aa"))
         )
@@ -102,6 +105,40 @@ class UpdateDownloadTest {
         assertTrue(
             UpdateDownload.certDigestsMatch(
                 setOf("aa", "bb"), setOf("bb", "aa")
+            )
+        )
+        // Lompatan rotasi pertama: lineage arsip memuat kunci lama.
+        assertTrue(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa", "bb"), setOf("aa")
+            )
+        )
+        assertFalse(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa"), setOf("aa", "bb")
+            )
+        )
+        assertFalse(
+            UpdateDownload.certDigestsMatch(setOf("aa"), emptySet())
+        )
+        // Multi-penandatangan tetap wajib sama persis.
+        assertTrue(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa", "bb"), setOf("bb", "aa"),
+                archiveMultipleSigners = true,
+                installedMultipleSigners = true
+            )
+        )
+        assertFalse(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa", "bb"), setOf("aa"),
+                archiveMultipleSigners = true
+            )
+        )
+        assertFalse(
+            UpdateDownload.certDigestsMatch(
+                setOf("aa"), setOf("aa", "bb"),
+                installedMultipleSigners = true
             )
         )
     }
@@ -143,10 +180,62 @@ class UpdateDownloadTest {
     }
 
     @Test
+    fun `deadline total dan stall memutus drip`() {
+        // Ekspektasi port Python 1:1 port-2688.py (11 kasus OK).
+        assertEquals(300_000L, UpdateDownload.downloadDeadlineMs(0))
+        assertEquals(
+            300_000L, UpdateDownload.downloadDeadlineMs(1024L * 1024)
+        )
+        assertEquals(
+            1_024_000L,
+            UpdateDownload.downloadDeadlineMs(16L * 1024 * 1024)
+        )
+        assertEquals(
+            1_500_000L,
+            UpdateDownload.downloadDeadlineMs(200L * 1024 * 1024)
+        )
+        assertEquals(300_000L, UpdateDownload.downloadDeadlineMs(-5))
+        assertFalse(UpdateDownload.isDownloadStalled(89_999, 0))
+        assertTrue(UpdateDownload.isDownloadStalled(90_000, 0))
+        assertTrue(UpdateDownload.isDownloadStalled(90_000, 3))
+        assertTrue(
+            UpdateDownload.isDownloadStalled(90_000, 16L * 1024 - 1)
+        )
+        assertFalse(
+            UpdateDownload.isDownloadStalled(90_000, 16L * 1024)
+        )
+        assertFalse(
+            UpdateDownload.isDownloadStalled(600_000, 1024L * 1024)
+        )
+    }
+
+    @Test
     fun `persen progres terkurung nol sampai seratus`() {
         assertEquals(25, UpdateDownload.percentOf(50, 200))
         assertEquals(100, UpdateDownload.percentOf(300, 200))
         assertEquals(0, UpdateDownload.percentOf(10, 0))
         assertEquals(0, UpdateDownload.percentOf(0, 200))
+    }
+
+    @Test
+    fun `kunci folder updates menolak pihak kedua`() {
+        // Issue #2693: selagi satu pihak memegang kunci folder,
+        // pihak lain tak boleh menyapu/menghapus isinya.
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val owner = Thread {
+            UpdateDownload.tryWithUpdatesDirLock {
+                held.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        owner.start()
+        assertTrue(held.await(5, TimeUnit.SECONDS))
+        assertNull(UpdateDownload.tryWithUpdatesDirLock { "sapu" })
+        release.countDown()
+        owner.join(5_000)
+        assertEquals(
+            "sapu", UpdateDownload.tryWithUpdatesDirLock { "sapu" }
+        )
     }
 }

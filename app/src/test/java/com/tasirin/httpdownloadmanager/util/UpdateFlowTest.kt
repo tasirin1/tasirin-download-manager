@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
@@ -70,5 +71,24 @@ class UpdateFlowTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `sesi melepas activity lama saat hancur`() {
+        // Issue #2692: dialog/view/callback sesi adalah referensi
+        // kuat ke activity; ON_DESTROY wajib melepasnya dan
+        // present() yang tak STARTED melepas dialog lama.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )?.readText()
+        assertTrue("UpdateFlow.kt tidak ditemukan", src != null)
+        assertTrue(src!!.contains("Lifecycle.Event.ON_DESTROY"))
+        assertTrue(src.contains("target.onStatus = null"))
+        val present = src.substring(
+            src.indexOf("private fun present"),
+            src.indexOf("private fun attach(")
+        )
+        assertTrue(present.contains("dismissDialog(target)"))
     }
 }

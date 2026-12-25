@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -61,6 +62,24 @@ object UpdateDownload {
 
     private val gate = SingleFlightGate()
 
+    /** Pemilik terkunci folder cache/updates (issue #2693):
+     *  unduhan memegang kunci ini selama menyapu/menulis,
+     *  pembersih lain hanya boleh menyentuh folder bila
+     *  tryLock berhasil — cek-lalu-hapus tanpa kunci bersama
+     *  bisa meng-unlink .part yang baru mulai ditulis. */
+    private val updatesDirLock = ReentrantLock()
+
+    /** Jalankan [block] hanya bila folder updates tak sedang
+     *  dimiliki pihak lain; null bila sibuk. */
+    internal fun <T> tryWithUpdatesDirLock(block: () -> T): T? {
+        if (!updatesDirLock.tryLock()) return null
+        try {
+            return block()
+        } finally {
+            updatesDirLock.unlock()
+        }
+    }
+
     /** True bila unduhan update sedang berjalan (termasuk
      *  winding-down sesudah Cancel/rotasi). */
     internal fun isDownloading(): Boolean = gate.isBusy
@@ -98,10 +117,23 @@ object UpdateDownload {
         return expected > 0L && downloaded == expected
     }
 
-    /** Himpunan sidik sertifikat penandatangan wajib sama persis
-     *  dan tak kosong. Murni agar bisa di-unit-test. */
-    internal fun certDigestsMatch(archive: Set<String>, installed: Set<String>): Boolean =
-        archive.isNotEmpty() && installed.isNotEmpty() && archive == installed
+    /** Vonis sidik sertifikat (issue #2690): penandatangan
+     *  terpasang wajib termasuk lineage arsip (subset), agar
+     *  lompatan rotasi kunci pertama yang sah tak ditolak;
+     *  APK multi-penandatangan tetap wajib sama persis seperti
+     *  installer sistem. Keduanya wajib tak kosong. Murni. */
+    internal fun certDigestsMatch(
+        archive: Set<String>,
+        installed: Set<String>,
+        archiveMultipleSigners: Boolean = false,
+        installedMultipleSigners: Boolean = false
+    ): Boolean {
+        if (archive.isEmpty() || installed.isEmpty()) return false
+        if (archiveMultipleSigners || installedMultipleSigners) {
+            return archive == installed
+        }
+        return archive.containsAll(installed)
+    }
 
     /** Vonis akhir sesudah verifyApk (issue #2632): batal yang
      *  ditekan selama verifikasi menang atas vonis apa pun;
@@ -114,6 +146,23 @@ object UpdateDownload {
         verdict != null -> Result.Failed(verdict)
         else -> null
     }
+
+    /** Deadline total unduhan update (issue #2688): readTimeout
+     *  hanya batas per-read, jadi drip 1 byte per <30 detik tak
+     *  pernah timeout dan mengunci single-flight + wake lock.
+     *  Rata-rata minimum 16 KiB/detik, dikurung 5..25 menit
+     *  (di bawah wake lock 30 menit). Murni. */
+    internal fun downloadDeadlineMs(totalBytes: Long): Long =
+        (totalBytes * 1000L / 16_384L).coerceIn(300_000L, 1_500_000L)
+
+    /** Stall (issue #2688): dalam jendela 90 detik byte yang
+     *  bergerak di bawah 16 KiB = drip/menggantung, bukan
+     *  unduhan lambat yang sah. Murni. */
+    internal fun isDownloadStalled(
+        elapsedWindowMs: Long,
+        gainedBytes: Long
+    ): Boolean =
+        elapsedWindowMs >= 90_000L && gainedBytes < 16L * 1024L
 
     /** Persen progres 0..100, total tak diketahui = 0. Murni. */
     internal fun percentOf(done: Long, total: Long): Int {
@@ -144,11 +193,13 @@ object UpdateDownload {
         // wajib hidup di sini — unduhan kedua tak boleh menyapu
         // folder/menulis .part yang sama dengan yang pertama.
         if (!gate.tryAcquire()) return Result.Busy
+        updatesDirLock.lock()
         try {
             return downloadLocked(
                 context, info, isCancelled, onProgress, onConnection
             )
         } finally {
+            updatesDirLock.unlock()
             gate.release()
         }
     }
@@ -161,20 +212,22 @@ object UpdateDownload {
     internal fun verifiedCachedFile(
         context: Context,
         info: UpdateInfo
-    ): File? {
-        if (gate.isBusy) return null
+    ): File? = tryWithUpdatesDirLock {
+        if (gate.isBusy) return@tryWithUpdatesDirLock null
         val target = File(
             File(context.cacheDir, "updates"),
             "update-${info.versionCode}.apk"
         )
-        if (!target.isFile || target.length() <= 0L) return null
+        if (!target.isFile || target.length() <= 0L) {
+            return@tryWithUpdatesDirLock null
+        }
         // Tanpa apkSize resmi tak ada gerbang ukuran persis
         // untuk berkas cache: unduh ulang agar Content-Length
         // yang menilai (issue #2633).
         if (info.apkSize <= 0L || target.length() != info.apkSize) {
-            return null
+            return@tryWithUpdatesDirLock null
         }
-        return target.takeIf { verifyApk(context, it, info) == null }
+        target.takeIf { verifyApk(context, it, info) == null }
     }
 
     private fun downloadLocked(
@@ -197,11 +250,20 @@ object UpdateDownload {
         val partial = File(dir, "update-${info.versionCode}.apk.part")
         val target = File(dir, "update-${info.versionCode}.apk")
         var total = if (info.apkSize > 0L) info.apkSize else 0L
+        // Deadline total sejak mulai (issue #2688); dinilai di
+        // tiap putaran redirect dan tiap read (readTimeout 30
+        // detik membatasi granularitas pemeriksaannya).
+        val startMs = System.nanoTime() / 1_000_000L
+        fun elapsedMs(): Long =
+            System.nanoTime() / 1_000_000L - startMs
         try {
             var url = info.apkUrl
             var redirects = 0
             while (true) {
                 if (isCancelled()) return cancelled(partial)
+                if (elapsedMs() > downloadDeadlineMs(total)) {
+                    return failed(partial, "download timed out")
+                }
                 val conn = openPinnedConnection(url) { c ->
                     if (c is HttpsURLConnection) TlsCompat.apply(c, context)
                 }
@@ -263,6 +325,8 @@ object UpdateDownload {
                         )
                     }
                     var done = 0L
+                    var windowStartMs = elapsedMs()
+                    var windowStartBytes = 0L
                     conn.inputStream.use { input ->
                         partial.outputStream().use { output ->
                             val buf = ByteArray(64 * 1024)
@@ -271,6 +335,28 @@ object UpdateDownload {
                                 val n = input.read(buf)
                                 if (n < 0) break
                                 done += n
+                                // Deadline total + stall (issue
+                                // #2688): drip yang tak pernah
+                                // memicu readTimeout tetap mati.
+                                val nowMs = elapsedMs()
+                                if (nowMs > downloadDeadlineMs(total)) {
+                                    return failed(
+                                        partial, "download timed out"
+                                    )
+                                }
+                                val gained = done - windowStartBytes
+                                if (isDownloadStalled(
+                                        nowMs - windowStartMs, gained
+                                    )
+                                ) {
+                                    return failed(
+                                        partial, "download stalled"
+                                    )
+                                }
+                                if (gained >= 16L * 1024L) {
+                                    windowStartMs = nowMs
+                                    windowStartBytes = done
+                                }
                                 // Lewat ukuran resmi/plafon = berhenti
                                 // sekarang, jangan penuhi cache.
                                 if (done > MAX_APK_BYTES ||
@@ -345,7 +431,13 @@ object UpdateDownload {
         if (archive.versionCodeCompat() <= installed.versionCodeCompat()) {
             return "APK is not newer than the installed version"
         }
-        if (!certDigestsMatch(certDigests(archive), certDigests(installed))) {
+        val archiveCerts = certDigests(archive)
+        val installedCerts = certDigests(installed)
+        if (!certDigestsMatch(
+                archiveCerts.first, installedCerts.first,
+                archiveCerts.second, installedCerts.second
+            )
+        ) {
             return "APK signature does not match the installed app"
         }
         return null
@@ -391,27 +483,35 @@ object UpdateDownload {
         }.getOrNull()
     }
 
+    /** Sidik sertifikat + bendera multi-penandatangan. Untuk
+     *  penandatangan tunggal yang dinilai adalah riwayat
+     *  lineage-nya (issue #2690); multi-penandatangan dinilai
+     *  dari penandatangan isi saat ini. */
     @Suppress("DEPRECATION")
-    private fun certDigests(info: PackageInfo): Set<String> {
+    private fun certDigests(info: PackageInfo): Pair<Set<String>, Boolean> {
+        var multiple = false
         val certs: List<ByteArray> = if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
         ) {
-            val signing = info.signingInfo ?: return emptySet()
-            // APK dengan rotasi kunci: riwayat penandatangan ikut
-            // dinilai agar update sah pasca-rotasi tak ditolak,
-            // tetapi himpunannya tetap wajib sama persis.
-            val all = if (signing.hasMultipleSigners()) {
+            val signing = info.signingInfo
+                ?: return emptySet<String>() to false
+            multiple = signing.hasMultipleSigners()
+            val all = if (multiple) {
                 signing.apkContentsSigners
             } else {
                 signing.signingCertificateHistory
             }
             all?.map { it.toByteArray() } ?: emptyList()
         } else {
-            info.signatures?.map { it.toByteArray() } ?: emptyList()
+            val sigs = info.signatures?.map { it.toByteArray() }
+                ?: emptyList()
+            multiple = sigs.size > 1
+            sigs
         }
-        return certs.map { bytes ->
+        val digests = certs.map { bytes ->
             MessageDigest.getInstance("SHA-256").digest(bytes)
                 .joinToString("") { "%02x".format(it) }
         }.toSet()
+        return digests to multiple
     }
 }
