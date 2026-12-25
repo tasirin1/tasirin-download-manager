@@ -129,6 +129,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     // (baca cache tetap @Volatile tanpa kunci).
     private val galleryCacheLock = Any()
     private var galleryCacheGeneration = 0L
+    // Nomor urut mulai scan galeri (issue #2745): dua scan paralel
+    // tanpa invalidasi di antaranya sama-sama lolos syarat
+    // generasi, jadi yang selesai terakhir bisa menimpa hasil scan
+    // yang mulai lebih baru dengan potret lebih tua. Hanya scan
+    // berurutan mulai tertinggi yang boleh memasang. Keduanya
+    // hanya disentuh di bawah galleryCacheLock.
+    private var galleryScanSeq = 0L
+    private var galleryCacheScanSeq = 0L
     // Throttle log "galeri kosong karena filter folder" (maks 1x / 5 menit per
     // sesi server) supaya LogActivity tidak kebanjiran saat pengguna menatap
     // galeri kosong.
@@ -2753,7 +2761,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val (tmp, created, installed) = zipCached(key, generation, create) ?: return null
             val input = runCatching { FileInputStream(tmp) }.getOrNull()
             if (input == null) {
-                if (!installed) runCatching { tmp.delete() }
+                // Berkas selalu dihapus (issue #2745): entri
+                // terpasang pun dibuang di bawah, jadi membiarkan
+                // berkasnya hanya mengyatimkannya di cacheDir.
+                runCatching { tmp.delete() }
                 zipCache.entries.removeIf {
                     it.key == key && it.value.second == tmp
                 }
@@ -3054,12 +3065,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 try {
                     // Generasi dari handler (sebelum cap, issue #2739),
                     // BUKAN ditangkap di sini sesudah antre slot.
-                    val file = create() ?: return null
+                    val file = create() ?: run {
+                        // Hitungan yang ditulis lambda pembuat tak
+                        // boleh tertinggal tanpa entri (issue #2745).
+                        zipWrittenCounts.remove(key)
+                        return null
+                    }
                     // Satu stat saja: dipakai untuk guard ukuran dan disimpan agar
                     // prune berikutnya tak perlu stat ulang tiap entri cache.
                     val size = file.length()
                     if (size > ZIP_CACHE_MAX_BYTES) {
                         runCatching { file.delete() }
+                        zipWrittenCounts.remove(key)
                         return null
                     }
                     // Browser dapat membuka beberapa request Range sekaligus. Kunci per
@@ -3076,6 +3093,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                             false
                         }
                     }
+                    // Kreasi tak terpasang (generasi berubah) tak
+                    // boleh meninggalkan hitungan basi di kunci ini
+                    // untuk dibaca HIT berikutnya (issue #2745);
+                    // masih di bawah strip lock kunci yang sama.
+                    if (!installed) zipWrittenCounts.remove(key)
                     if (installed) pruneZipCache(now, key)
                     return Triple(file, true, installed)
                 } finally {
@@ -4227,13 +4249,22 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 cached.third.items.size, cached.third.total, maxEntries
             )
         ) return cached.third
-        val generation = synchronized(galleryCacheLock) { galleryCacheGeneration }
+        val (generation, scanSeq) = synchronized(galleryCacheLock) {
+            galleryCacheGeneration to ++galleryScanSeq
+        }
         val result = MediaLibrary.scan(context, maxEntries = maxEntries, selectedFolders = folders)
         // Pasang hanya bila tak ada invalidasi selama scan berjalan
-        // (issue #2679); hasil tetap dikembalikan ke pemanggil ini.
+        // (issue #2679) dan tak ada scan yang mulai lebih baru
+        // sudah terpasang (issue #2745); hasil tetap dikembalikan
+        // ke pemanggil ini. Cap TTL memakai waktu pasang, bukan
+        // waktu mulai scan, agar cache tak lahir sudah tua
+        // sebanding lama scan.
         synchronized(galleryCacheLock) {
-            if (generation == galleryCacheGeneration) {
-                galleryCache = Triple(now, folders, result)
+            if (generation == galleryCacheGeneration && scanSeq > galleryCacheScanSeq) {
+                galleryCacheScanSeq = scanSeq
+                galleryCache = Triple(
+                    android.os.SystemClock.elapsedRealtime(), folders, result
+                )
             }
         }
         // Diagnostik galeri kosong (throttle 5 menit): bedakan "filter tidak

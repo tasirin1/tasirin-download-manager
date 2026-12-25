@@ -44,11 +44,21 @@ class GalleryCacheGenerationTest {
             invalidate.contains("galleryCacheGeneration++")
         )
         val scan = functionBody(src, "private fun scannedGallery")
-        val capture = scan.indexOf("val generation = synchronized(galleryCacheLock)")
+        val capture = scan.indexOf("val (generation, scanSeq) = synchronized(galleryCacheLock)")
         val run = scan.indexOf("MediaLibrary.scan(")
         val install = scan.indexOf("if (generation == galleryCacheGeneration)")
         assertTrue("generasi tak ditangkap sebelum scan", capture in 0 until run)
         assertTrue("hasil scan dipasang tanpa syarat generasi", install > run)
+        // Issue #2745: scan yang mulai lebih tua tak menimpa hasil
+        // scan lebih baru, dan cap TTL dari waktu pasang.
+        assertTrue(
+            "pemasangan tanpa syarat nomor urut scan",
+            scan.contains("scanSeq > galleryCacheScanSeq")
+        )
+        assertTrue(
+            "cap TTL masih dari waktu mulai scan",
+            !scan.contains("Triple(now, folders, result)")
+        )
     }
 
     @Test

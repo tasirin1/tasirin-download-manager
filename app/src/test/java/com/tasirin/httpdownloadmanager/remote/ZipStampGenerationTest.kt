@@ -86,10 +86,23 @@ class ZipStampGenerationTest {
             mediaZip.contains("openZipStream(key, zipGeneration)")
         )
 
+        // Issue #2745: kreasi tak terpasang tak meninggalkan
+        // hitungan basi di kuncinya.
+        assertTrue(
+            "hitungan kreasi tak terpasang tak dibersihkan",
+            cached.contains("if (!installed) zipWrittenCounts.remove(key)")
+        )
+
         val open = functionBody(src, "private fun openZipStream")
         assertTrue(
             "hasil tak terpasang tak di-unlink sesudah stream terbuka",
             open.contains("if (!installed) runCatching { tmp.delete() }")
+        )
+        // Issue #2745: gagal membuka stream menghapus berkasnya
+        // juga untuk entri terpasang, bukan hanya tak terpasang.
+        val openFail = open.indexOf("if (input == null)")
+        val openDelete = open.indexOf("runCatching { tmp.delete() }", openFail)
+        assertTrue("berkas entri gagal-buka tak dihapus", openDelete > openFail
         )
     }
 }
