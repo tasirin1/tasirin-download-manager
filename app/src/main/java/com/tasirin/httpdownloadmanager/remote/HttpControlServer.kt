@@ -968,7 +968,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 "Too many attempts. Try again in $waitSec seconds.", loginNonceFor(ip)
             ).closeConnection()
         }
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         // Kredensial tak boleh datang dari query string (issue #1743):
         // readForm menggabungkan parameter query ke peta form
         // (terdokumentasi untuk endpoint lain), jadi sebelum ini

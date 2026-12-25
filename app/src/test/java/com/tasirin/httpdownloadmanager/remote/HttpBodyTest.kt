@@ -30,6 +30,32 @@ private class FakeSession(
 
 class HttpBodyTest {
     @Test
+    fun `tenggat laju baca body menggugurkan tetesan slow-loris`() {
+        // Issue #2742: ekspektasi dibuktikan port Python 1:1.
+        assertFalse(isBodyReadTooSlow(30_000, 0))
+        assertTrue(isBodyReadTooSlow(59_000, 1))
+        assertFalse(isBodyReadTooSlow(59_000, 60_000))
+        assertTrue(isBodyReadTooSlow(120_000, 60_000))
+        assertFalse(isBodyReadTooSlow(3_600_000, 500L * 1024 * 1024))
+        // Multipart ditolak di jalur yang tak mengizinkannya
+        // (login pra-auth) sebelum parseBody membaca apa pun.
+        val s = FakeSession(
+            mapOf(
+                "content-type" to "multipart/form-data; boundary=x",
+                "content-length" to "5"
+            ),
+            "HELLO".toByteArray()
+        )
+        try {
+            readForm(s, allowMultipart = false)
+            throw AssertionError("harusnya IOException")
+        } catch (_: java.io.IOException) {
+            // diharapkan
+        }
+        assertEquals(5, s.input.available())
+    }
+
+    @Test
     fun `chunked body detected case-insensitively`() {
         assertTrue(isChunkedBody(mapOf("transfer-encoding" to "chunked")))
         assertTrue(isChunkedBody(mapOf("Transfer-Encoding" to "Chunked")))

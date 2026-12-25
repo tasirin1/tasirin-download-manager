@@ -13,6 +13,25 @@ private const val MAX_UPLOAD_BYTES = 2L * 1024 * 1024 * 1024
  *  beruntun = stream macet, wajib gagal cepat. */
 private const val MAX_ZERO_READS = 32
 
+/** Anggaran dasar baca body (issue #2742): timeout soket NanoHTTPD
+ *  bersifat per-baca, jadi klien yang meneteskan 1 byte tiap <60
+ *  detik menahan worker tanpa batas total (slow-loris pra-auth di
+ *  /api/login). Loop baca kini punya tenggat berbasis laju:
+ *  [BODY_BASE_BUDGET_MS] ditambah jatah [BODY_MIN_BYTES_PER_SEC]
+ *  per byte yang sudah diterima — unggahan besar yang mengalir
+ *  wajar tak terpotong, tetesan gugur sesudah anggaran dasar. */
+private const val BODY_BASE_BUDGET_MS = 30_000L
+private const val BODY_MIN_BYTES_PER_SEC = 1024L
+
+/** True bila baca body sudah melewati tenggat laju minimum
+ *  (issue #2742). Murni agar bisa di-unit-test; pemanggil menilai
+ *  sesudah tiap baca dengan jam monotonik. */
+internal fun isBodyReadTooSlow(elapsedMs: Long, receivedBytes: Long): Boolean =
+    elapsedMs > BODY_BASE_BUDGET_MS + receivedBytes * 1000L / BODY_MIN_BYTES_PER_SEC
+
+private fun bodyElapsedMs(startNanos: Long): Long =
+    (System.nanoTime() - startNanos) / 1_000_000L
+
 /** Body POST melebihi batas; koneksi harus ditutup agar sisa body tidak
  * terbaca sebagai request HTTP berikutnya pada keep-alive. */
 internal class BodyTooLargeException : IOException("Request body too large")
@@ -78,13 +97,21 @@ internal fun queryStringKeys(query: String?): Set<String> {
 
 /** Baca form POST (x-www-form-urlencoded) dari body sesi NanoHTTPD,
  *  gabung dengan parameter query. Dibatasi 4 MB. */
-internal fun readForm(session: NanoHTTPD.IHTTPSession): Map<String, String> {
+internal fun readForm(
+    session: NanoHTTPD.IHTTPSession,
+    allowMultipart: Boolean = true
+): Map<String, String> {
     val map = mutableMapOf<String, String>()
     session.getParameters().forEach { (k, v) ->
         v.firstOrNull()?.let { map[k] = it }
     }
     val contentType = session.headers["content-type"].orEmpty()
     if (contentType.startsWith("multipart/form-data", ignoreCase = true)) {
+        // parseBody membaca di dalam NanoHTTPD tanpa titik cek
+        // tenggat laju (issue #2742), jadi jalur pra-auth (login,
+        // formulir resminya urlencoded) menolak multipart di pintu
+        // daripada membiarkan tetesan menahan worker.
+        if (!allowMultipart) throw IOException("Multipart body not allowed here")
         // parseBody NanoHTTPD menulis file tmp tanpa batas internal — tolak
         // sejak awal bila Content-Length deklarasi melebihi batas form.
         val declared = session.headers["content-length"]?.toLongOrNull() ?: 0L
@@ -144,9 +171,13 @@ internal fun readForm(session: NanoHTTPD.IHTTPSession): Map<String, String> {
         val collected = java.io.ByteArrayOutputStream(length.coerceAtMost(65536))
         var remaining = length
         var zeroStreak = 0
+        val startedAt = System.nanoTime()
         while (remaining > 0) {
             val toRead = minOf(buf.size, remaining)
             val read = session.inputStream.read(buf, 0, toRead)
+            if (isBodyReadTooSlow(bodyElapsedMs(startedAt), (length - remaining).toLong())) {
+                throw IOException("Request body too slow")
+            }
             // Stream putus sebelum Content-Length terpenuhi: jangan parse
             // parsial sebagai form valid (bisa jadi login/pin terpotong).
             if (read == -1) throw IOException("Request body truncated")
@@ -214,9 +245,12 @@ internal fun drainBody(session: NanoHTTPD.IHTTPSession): Boolean {
     val buffer = ByteArray(64 * 1024)
     var remaining = declared
     var zeroStreak = 0
+    val startedAt = System.nanoTime()
     while (remaining > 0) {
         val chunk = minOf(buffer.size.toLong(), remaining).toInt()
         val read = session.inputStream.read(buffer, 0, chunk)
+        // Tenggat laju (issue #2742): false = tutup koneksi.
+        if (isBodyReadTooSlow(bodyElapsedMs(startedAt), declared - remaining)) return false
         if (read == -1) return false
         // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya; false =
         // pemanggil menutup koneksi seperti stream terputus.
@@ -240,8 +274,12 @@ internal fun copyUploadBody(session: NanoHTTPD.IHTTPSession, length: Long, out: 
     if (length <= 0) {
         var total = 0L
         var zeroStreak = 0
+        val startedAt = System.nanoTime()
         while (true) {
             val read = input.read(buffer)
+            if (isBodyReadTooSlow(bodyElapsedMs(startedAt), total)) {
+                throw IOException("Upload body too slow")
+            }
             if (read == -1) break
             // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya.
             if (read == 0) {
@@ -264,9 +302,13 @@ internal fun copyUploadBody(session: NanoHTTPD.IHTTPSession, length: Long, out: 
     if (length > MAX_UPLOAD_BYTES) throw BodyTooLargeException()
     var remaining = length
     var zeroStreak = 0
+    val startedAt = System.nanoTime()
     while (remaining > 0) {
         val chunk = minOf(buffer.size.toLong(), remaining).toInt()
         val read = input.read(buffer, 0, chunk)
+        if (isBodyReadTooSlow(bodyElapsedMs(startedAt), length - remaining)) {
+            throw IOException("Upload body too slow")
+        }
         if (read == -1) break
         // Baca 0 bukan EOF: tanpa guard loop busy-loop selamanya.
         if (read == 0) {
