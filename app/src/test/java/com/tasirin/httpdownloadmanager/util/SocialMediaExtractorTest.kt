@@ -2159,6 +2159,12 @@ class SocialMediaExtractorTest {
         assertTrue(SocialMediaExtractor.cookieJarVisible(
             "::ffff:127.0.0.1", "::ffff:127.0.0.1"))
         assertFalse(SocialMediaExtractor.cookieJarVisible("", "x.com"))
+        // Label kosong (issue #2773): a..com dan b..com bukan
+        // satu tenant walau dua label terakhirnya sama-sama
+        // ["", "com"]; kecocokan persis tetap terlihat.
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a..com", "b..com"))
+        assertFalse(SocialMediaExtractor.cookieJarVisible("a..com", "x.a..com"))
+        assertTrue(SocialMediaExtractor.cookieJarVisible("a..com", "a..com"))
         assertFalse(SocialMediaExtractor.cookieJarVisible("x.com", ""))
         // Akhiran publik dua lapis (#285): a.co.uk dan b.co.uk adalah
         // dua pemilik berbeda; subdomain satu domain teregistrasi sama

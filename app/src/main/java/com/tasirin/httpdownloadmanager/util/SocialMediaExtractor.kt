@@ -1432,6 +1432,11 @@ object SocialMediaExtractor {
      *  pemanggilnya lupa menormalisasi. */
     private fun registrableDomainOf(host: String): String {
         val labels = host.trimEnd('.').split('.')
+        // Label kosong (issue #2773): host tak valid seperti
+        // a..com dulu dipetakan ke ".com" yang sama untuk
+        // b..com sehingga tenant berbeda disamakan. Fail-closed:
+        // kembalikan host utuh, hanya kecocokan persis yang sama.
+        if (labels.any { it.isEmpty() }) return host.trimEnd('.')
         val last4 = labels.takeLast(4).joinToString(".")
         if (last4 in FOUR_LEVEL_PUBLIC_SUFFIXES) {
             return labels.takeLast(5).joinToString(".")
