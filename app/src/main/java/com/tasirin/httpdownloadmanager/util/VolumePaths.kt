@@ -163,13 +163,16 @@ object VolumePaths {
      */
     fun volumeIdOf(volumeRoot: File): String? {
         val path = volumeRoot.absolutePath
-        if (path == "/storage/emulated/0") return "primary"
+        if (path == "/storage/emulated/0" ||
+            path == "/storage/self/primary"
+        ) return "primary"
         val rest = path.removePrefix("/storage/")
         if (rest == path) return null
         // Satu segmen = tanpa '/' sama sekali (tanpa split: pemisah
         // string dikompilasi tiap panggil bila lewat split).
-        if (rest.isEmpty() || rest == "emulated" || rest == "." ||
-            rest == ".." || rest.contains('/')
+        // "self" alias primer, bukan volume bernama (issue #2880).
+        if (rest.isEmpty() || rest == "emulated" || rest == "self" ||
+            rest == "." || rest == ".." || rest.contains('/')
         ) return null
         return rest
     }
@@ -241,10 +244,26 @@ object VolumePaths {
      */
     fun volumeSegmentOfPath(path: String): String? {
         if (path == "/storage/emulated/0" || path.startsWith("/storage/emulated/0/")) return "primary"
+        // Alias primer (issue #2880): "self" bukan volume bernama.
+        if (path == "/storage/self/primary" ||
+            path.startsWith("/storage/self/primary/")
+        ) return "primary"
         val rest = path.removePrefix("/storage/")
         if (rest == path) return null
         val seg = rest.substringBefore('/')
-        if (seg.isEmpty() || seg == "emulated") return null
+        if (seg == "emulated") {
+            // User emulated lain: volumenya sah dan akarnya
+            // /storage/emulated/<n> (issue #2880), walau tak ada
+            // ID dokumen SAF untuk user lain.
+            val user = rest.removePrefix("emulated/")
+                .substringBefore('/')
+            return if (user.isNotEmpty() &&
+                user.all { it.isDigit() }
+            ) "emulated/$user" else null
+        }
+        if (seg.isEmpty() || seg == "self" || seg == "." ||
+            seg == ".."
+        ) return null
         return seg
     }
 
@@ -264,9 +283,22 @@ object VolumePaths {
      * menunjuk akar volume (tanpa subfolder).
      */
     fun relativeOfPath(path: String): String? {
-        val root = volumeRootOfPath(path) ?: return null
-        val rel = path.removePrefix(root.absolutePath).trimStart('/')
-        return rel.ifEmpty { null }
+        val seg = volumeSegmentOfPath(path) ?: return null
+        // Alias self/primary menunjuk akar primer yang sama
+        // (issue #2880): kedua awalan sama-sama sah dilepas.
+        val prefixes = if (seg == "primary") {
+            listOf("/storage/self/primary", "/storage/emulated/0")
+        } else {
+            listOf("/storage/$seg")
+        }
+        for (prefix in prefixes) {
+            if (path == prefix) return null
+            if (path.startsWith("$prefix/")) {
+                return path.removePrefix("$prefix/")
+                    .ifEmpty { null }
+            }
+        }
+        return null
     }
 
     /**
@@ -281,6 +313,9 @@ object VolumePaths {
      */
     fun documentIdOfPath(path: String): String? {
         val seg = volumeSegmentOfPath(path) ?: return null
+        // Volume user emulated lain tak punya ID dokumen yang
+        // dikenal provider untuk user ini (issue #2880).
+        if (seg.startsWith("emulated/")) return null
         val rel = relativeOfPath(path)
         return if (rel == null) "$seg:" else "$seg:$rel"
     }

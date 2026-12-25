@@ -138,6 +138,38 @@ class VolumePathsTest {
         assertEquals("6EC3-C749", VolumePaths.volumeSegmentOfPath("/storage/6EC3-C749/Movies/Action"))
         assertEquals("primary", VolumePaths.volumeSegmentOfPath("/storage/emulated/0/Download"))
         assertEquals("primary", VolumePaths.volumeSegmentOfPath("/storage/emulated/0"))
+        // Issue #2880 (port2880.py): alias self/primary adalah
+        // primer; user emulated lain volumenya sendiri.
+        assertEquals(
+            "primary",
+            VolumePaths.volumeSegmentOfPath("/storage/self/primary/Download")
+        )
+        assertNull(VolumePaths.volumeSegmentOfPath("/storage/self"))
+        assertEquals(
+            "emulated/1",
+            VolumePaths.volumeSegmentOfPath("/storage/emulated/1/Download")
+        )
+        assertNull(VolumePaths.volumeSegmentOfPath("/storage/../etc"))
+        assertEquals(
+            File("/storage/emulated/1"),
+            VolumePaths.volumeRootOfPath("/storage/emulated/1/Download")
+        )
+        assertEquals(
+            "Download",
+            VolumePaths.relativeOfPath("/storage/self/primary/Download")
+        )
+        assertEquals(
+            "primary:Download",
+            VolumePaths.documentIdOfPath("/storage/self/primary/Download")
+        )
+        assertNull(
+            VolumePaths.documentIdOfPath("/storage/emulated/1/Download")
+        )
+        assertEquals(
+            "primary",
+            VolumePaths.volumeIdOf(File("/storage/self/primary"))
+        )
+        assertNull(VolumePaths.volumeIdOf(File("/storage/self")))
         assertNull(VolumePaths.volumeSegmentOfPath("/storage/emulated"))
         assertNull(VolumePaths.volumeSegmentOfPath("/storage"))
         assertNull(VolumePaths.volumeSegmentOfPath("/data/data/com.example/files"))
