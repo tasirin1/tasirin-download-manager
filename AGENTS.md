@@ -146,7 +146,8 @@ Catatan: `widget/SpeedChartView.kt` tidak ada lagi. Kecepatan ditampilkan sebaga
   `small_first`, `delete_partial_on_cancel`,
   `auto_sort`, `battery_exempt`, `collapsed_sections`, `thumb_cleanup_last`, `partial_stream_secret`,
   `server_session_secret`, `fs_full_access_pending`,
-  `auto_open_on_complete`, `user_agent`, `gallery_folders`.
+  `auto_open_on_complete`, `user_agent`, `gallery_folders`,
+  `recent_saf_grants` (catatan hibah SAF baru, issue #2531).
   Kunci galeri foto/video terpisah sudah tidak dipakai; scanner galeri sekarang video-only.
 
 ## Keputusan & larangan historis
