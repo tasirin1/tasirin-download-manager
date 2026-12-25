@@ -1028,6 +1028,23 @@ class SocialMediaExtractorTest {
         assertTrue(SocialMediaExtractor.isJarEntrySendable(false, "http"))
         assertTrue(SocialMediaExtractor.isJarEntrySendable(false, "https"))
         assertFalse(SocialMediaExtractor.isJarEntrySendable(true, "HTTP"))
+        // Port asal jar (issue #2636): ekspektasi port Python 1:1
+        // (audit-dm-20261225-3/port-2636.py).
+        assertFalse(SocialMediaExtractor.isJarEntryPortSendable("https", -1, "https", 8443))
+        assertTrue(SocialMediaExtractor.isJarEntryPortSendable("https", -1, "https", -1))
+        assertTrue(SocialMediaExtractor.isJarEntryPortSendable("https", 8443, "https", 8443))
+        assertFalse(SocialMediaExtractor.isJarEntryPortSendable("https", 8443, "https", -1))
+        assertTrue(SocialMediaExtractor.isJarEntryPortSendable("http", -1, "https", -1))
+        assertFalse(SocialMediaExtractor.isJarEntryPortSendable("http", 8080, "http", -1))
+        assertTrue(SocialMediaExtractor.isJarEntryPortSendable("https", 443, "https", -1))
+        assertFalse(SocialMediaExtractor.isJarEntryPortSendable("ftp", -1, "https", -1))
+        // Cookie Result/probe hanya https port standar.
+        assertEquals("", SocialMediaExtractor.scopedResultCookies(
+            "www.youtube.com", "https://www.youtube.com:8443/watch?v=x", "SID=abc"))
+        assertEquals("", SocialMediaExtractor.scopedResultCookies(
+            "www.youtube.com", "http://www.youtube.com/watch?v=x", "SID=abc"))
+        assertEquals("", SocialMediaExtractor.probeCookiesForUrl(
+            "https://www.youtube.com:8443/x", "s=1"))
     }
 
     @Test

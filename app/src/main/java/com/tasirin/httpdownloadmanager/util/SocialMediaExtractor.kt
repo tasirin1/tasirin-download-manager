@@ -574,6 +574,9 @@ object SocialMediaExtractor {
         cookieDomains: Map<String, String> = emptyMap()
     ): String {
         if (cookies.isEmpty()) return ""
+        // Skema/port hasil dinilai juga (issue #2636): cookie
+        // halaman tak menempel ke hasil http/port non-standar.
+        if (!isStandardHttpsUrl(resultUrl)) return ""
         val resultHost = runCatching { URL(resultUrl).host }.getOrNull().orEmpty()
         if (!cookieJarVisible(pageHost, resultHost)) return ""
         val page = pageHost.trim().lowercase(Locale.ROOT).trimEnd('.')
@@ -2816,7 +2819,8 @@ object SocialMediaExtractor {
      *  https — URL hasil berskema http tak boleh menerima cookie sesi
      *  plaintext. Murni agar bisa di-unit-test. */
     internal fun probeCookiesForUrl(url: String, cookies: String): String =
-        if (url.startsWith("https://", ignoreCase = true)) cookies else ""
+        // Port non-standar juga ditolak (issue #2636).
+        if (isStandardHttpsUrl(url)) cookies else ""
 
     private fun isUrlForbidden(url: String, cookies: String): Boolean {
         return runCatching {
@@ -3974,6 +3978,9 @@ object SocialMediaExtractor {
         // Path tiap entri jar (issue #2239): tanpa atribut Path
         // berarti "/" (pola acceptedResponseCookies engine).
         val jarPaths = mutableMapOf<Pair<String, String>, String>()
+        // Asal (skema, port eksplisit) tiap entri jar (issue
+        // #2636): cookie tak menyeberang ke port efektif lain.
+        val jarOrigins = mutableMapOf<Pair<String, String>, Pair<String, Int>>()
         // Deadline total rantai hop (#246): 6 hop x 20 dtk bisa 120 dtk,
         // melampaui anggaran ekstraksi 60 dtk dan membuat tahap ini
         // ditinggal withTimeoutOrNull tanpa hasil. Hop berhenti di 45 dtk
@@ -3994,6 +4001,8 @@ object SocialMediaExtractor {
                     .getOrNull().orEmpty()
                 val currentPath = runCatching { java.net.URI(current).path }
                     .getOrNull().orEmpty().ifEmpty { "/" }
+                val currentPort = runCatching { java.net.URI(current).port }
+                    .getOrNull() ?: -1
                 // Pisahkan Cookie user (kunci huruf apa pun): cek
                 // containsKey("Cookie") yang peka huruf dulu membuat jar
                 // menimpa cookie: huruf kecil milik user.
@@ -4011,7 +4020,12 @@ object SocialMediaExtractor {
                     .filter { isExtractJarEntryVisible(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
                         currentHost, jarPaths[it.key] ?: "/", currentPath
-                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) &&
+                        jarOrigins[it.key]?.let { origin ->
+                            isJarEntryPortSendable(
+                                origin.first, origin.second, currentScheme, currentPort
+                            )
+                        } == true }
                     .map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
                 )
@@ -4060,6 +4074,7 @@ object SocialMediaExtractor {
                             secureJarKeys.remove(key)
                             hostOnlyJarKeys.remove(key)
                             jarPaths.remove(key)
+                            jarOrigins.remove(key)
                             return@forEach
                         }
                         // Nilai raksasa (issue #2234) tak disimpan:
@@ -4091,6 +4106,7 @@ object SocialMediaExtractor {
                             hostOnlyJarKeys.remove(key)
                         }
                         jarPaths[key] = parsed.path ?: "/"
+                        jarOrigins[key] = currentScheme to currentPort
                         if (currentScheme.equals("https", ignoreCase = true) ||
                             parsed.secure
                         ) {
@@ -4123,7 +4139,12 @@ object SocialMediaExtractor {
                     .filter { isExtractJarEntryVisible(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
                         currentHost, jarPaths[it.key] ?: "/", currentPath
-                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) &&
+                        jarOrigins[it.key]?.let { origin ->
+                            isJarEntryPortSendable(
+                                origin.first, origin.second, currentScheme, currentPort
+                            )
+                        } == true }
                 val cookiesStr = joinCookiePairsCapped(
                     finalVisible.map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
@@ -4705,6 +4726,44 @@ object SocialMediaExtractor {
         return !secure || !targetScheme.equals("http", ignoreCase = true)
     }
 
+    /** Port efektif hop (issue #2636): port eksplisit, atau
+     *  bawaan skema; -1 bila skema tak dikenal. Murni. */
+    internal fun extractEffectivePort(scheme: String, explicitPort: Int): Int =
+        if (explicitPort > 0) explicitPort else when {
+            scheme.equals("https", ignoreCase = true) -> 443
+            scheme.equals("http", ignoreCase = true) -> 80
+            else -> -1
+        }
+
+    /** Entri jar hanya ke port efektif yang sama dengan hop
+     *  pemasangnya (issue #2636, model ancaman port lain =
+     *  operator lain): pengecualian hanya pasangan port bawaan
+     *  kedua skema (upgrade http:80 -> https:443 tetap sah,
+     *  downgrade tetap ditolak isJarEntrySendable). Murni;
+     *  ekspektasi dibuktikan port Python 1:1. */
+    internal fun isJarEntryPortSendable(
+        originScheme: String,
+        originPort: Int,
+        targetScheme: String,
+        targetPort: Int
+    ): Boolean {
+        val origin = extractEffectivePort(originScheme, originPort)
+        val target = extractEffectivePort(targetScheme, targetPort)
+        if (origin <= 0 || target <= 0) return false
+        if (origin == target) return true
+        return origin == extractEffectivePort(originScheme, -1) &&
+            target == extractEffectivePort(targetScheme, -1)
+    }
+
+    /** URL https berport standar (issue #2636): cookie halaman
+     *  hanya menempel ke Result/probe seperti ini — http dan
+     *  port non-standar belum tentu operator yang sama. Murni. */
+    internal fun isStandardHttpsUrl(url: String): Boolean = runCatching {
+        val u = URL(url)
+        u.protocol.equals("https", ignoreCase = true) &&
+            extractEffectivePort(u.protocol, u.port) == 443
+    }.getOrDefault(false)
+
     /** Penghapusan cookie jar (Max-Age=0 / nilai kosong) wajib lolos
      *  gerbang yang sama dengan penanaman (issue #2292): Domain harus
      *  dapat diterima dari host pengirim, dan entri Secure tak boleh
@@ -4940,6 +4999,9 @@ object SocialMediaExtractor {
         // Path tiap entri jar (issue #2239): tanpa atribut Path
         // berarti "/" (pola acceptedResponseCookies engine).
         val jarPaths = mutableMapOf<Pair<String, String>, String>()
+        // Asal (skema, port eksplisit) tiap entri jar (issue
+        // #2636): cookie tak menyeberang ke port efektif lain.
+        val jarOrigins = mutableMapOf<Pair<String, String>, Pair<String, Int>>()
         // Deadline total rantai (#307, pola fetchDrive #246): timeout
         // per hop yang dipasang ulang PENUH membuat satu rantai 6 hop
         // bisa 90-120 dtk — jauh melampaui cap tahap pemanggil — dan
@@ -4971,6 +5033,8 @@ object SocialMediaExtractor {
                     .getOrNull().orEmpty()
                 val currentPath = runCatching { java.net.URI(current).path }
                     .getOrNull().orEmpty().ifEmpty { "/" }
+                val currentPort = runCatching { java.net.URI(current).port }
+                    .getOrNull() ?: -1
                 // Cookie jar WAJIB ikut dikirim ke hop berikutnya
                 // (pola fetchDrive): versi lama hanya MENGUMPULKAN
                 // Set-Cookie tiap hop untuk hasil akhir, tetapi tidak
@@ -4993,7 +5057,12 @@ object SocialMediaExtractor {
                     .filter { isExtractJarEntryVisible(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
                         currentHost, jarPaths[it.key] ?: "/", currentPath
-                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) &&
+                        jarOrigins[it.key]?.let { origin ->
+                            isJarEntryPortSendable(
+                                origin.first, origin.second, currentScheme, currentPort
+                            )
+                        } == true }
                     .map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
                 )
@@ -5043,6 +5112,7 @@ object SocialMediaExtractor {
                             secureJarKeys.remove(key)
                             hostOnlyJarKeys.remove(key)
                             jarPaths.remove(key)
+                            jarOrigins.remove(key)
                             return@forEach
                         }
                         // Nilai raksasa (issue #2234) tak disimpan:
@@ -5074,6 +5144,7 @@ object SocialMediaExtractor {
                             hostOnlyJarKeys.remove(key)
                         }
                         jarPaths[key] = parsed.path ?: "/"
+                        jarOrigins[key] = currentScheme to currentPort
                         if (currentScheme.equals("https", ignoreCase = true) ||
                             parsed.secure
                         ) {
@@ -5104,7 +5175,12 @@ object SocialMediaExtractor {
                     .filter { isExtractJarEntryVisible(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
                         currentHost, jarPaths[it.key] ?: "/", currentPath
-                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) &&
+                        jarOrigins[it.key]?.let { origin ->
+                            isJarEntryPortSendable(
+                                origin.first, origin.second, currentScheme, currentPort
+                            )
+                        } == true }
                 val cookies = joinCookiePairsCapped(
                     finalVisible.map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
