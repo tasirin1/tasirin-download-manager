@@ -155,6 +155,25 @@ object Crypto {
         }
     }
 
+    /** Invalidasi sesudah decrypt gagal hanya sah bila generasi
+     *  kunci yang gagal masih generasi aktif (issue #2698):
+     *  generasi naik berarti encrypt lain sudah membuang kunci
+     *  lama dan mungkin membuat kunci baru yang tak boleh ikut
+     *  dibuang invalidasi basi ini. Murni, dibuktikan port Python. */
+    internal fun shouldInvalidateAfterDecrypt(
+        failedGeneration: Long,
+        currentGeneration: Long
+    ): Boolean = failedGeneration == currentGeneration
+
+    /** Cek generasi + invalidasi atomik di KEY_LOCK (issue #2698). */
+    private fun invalidateKeyIfGeneration(failedGeneration: Long) {
+        synchronized(KEY_LOCK) {
+            if (shouldInvalidateAfterDecrypt(failedGeneration, keyGeneration)) {
+                invalidateKey()
+            }
+        }
+    }
+
     /** True bila payload tersimpan lemah (plaintext eksplisit atau legacy tanpa prefix). */
     fun isWeakStorage(payload: String?): Boolean {
         if (payload.isNullOrEmpty()) return false
@@ -176,6 +195,9 @@ object Crypto {
         if (payload.isNullOrEmpty()) return ""
         if (payload.startsWith(PLAIN_PREFIX)) return payload.removePrefix(PLAIN_PREFIX)
         if (!payload.startsWith(PREFIX)) return payload
+        // Generasi kunci yang benar-benar dipakai decrypt ini,
+        // dicatat di dalam KEY_LOCK (issue #2698).
+        var failedGeneration = -1L
         return runCatching {
             val body = payload.removePrefix(PREFIX)
             val idx = body.indexOf(':')
@@ -191,6 +213,7 @@ object Crypto {
             // Sama seperti encryptOnce (issue #2477): kunci tak boleh
             // terinvalidasi di antara key() dan cipher.init.
             synchronized(KEY_LOCK) {
+                failedGeneration = keyGeneration
                 val cipher = Cipher.getInstance(TRANSFORMATION)
                 cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
                 String(cipher.doFinal(ct), Charsets.UTF_8)
@@ -213,7 +236,7 @@ object Crypto {
             // untuk penyembuhan — ciphertext ini memang tak akan
             // pernah terdekripsi lagi, dan repository mempertahankan
             // blob tersimpan untuk field yang gagal.
-            if (isKeyInvalidated(e)) invalidateKey()
+            if (isKeyInvalidated(e)) invalidateKeyIfGeneration(failedGeneration)
             ""
         }
     }

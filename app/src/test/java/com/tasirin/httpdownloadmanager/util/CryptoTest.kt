@@ -79,4 +79,9 @@ class CryptoTest {
         assertTrue(encryptStart >= 0 && lockAt in encryptStart until onceAt)
         assertTrue(invalidateAt > onceAt)
     }
+    @Test
+    fun `invalidasi decrypt basi tak membuang kunci generasi baru (issue 2698)`() {
+        assertTrue(Crypto.shouldInvalidateAfterDecrypt(3L, 3L))
+        assertTrue(!Crypto.shouldInvalidateAfterDecrypt(3L, 4L))
+    }
 }
