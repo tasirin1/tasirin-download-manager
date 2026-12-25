@@ -793,26 +793,85 @@ object ServerSecurity {
      *  — buffer log adalah sumber ekspor yang sama, jadi redaksi di
      *  corong itu menutup semua jalur log sekaligus. Path absolut dan IP klien SENGAJA dibiarkan
      *  — keduanya dibutuhkan untuk diagnosis dan sudah terlihat di
-     *  layar log itu sendiri. Parameter query telanjang di luar URL
-     *  (mis. `GET /api/x?token=...`) TIDAK disensor di sini — bentuk
-     *  itu sudah teredaksi di `appendRequestLog`; menerapkan
-     *  LOG_SECRET_RE mentah ke teks bebas berbahaya karena nilainya
-     *  berjalan sampai `&` berikut atau akhir teks. Murni agar bisa
-     *  di-unit-test. */
+     *  layar log itu sendiri. Bentuk header/JSON/kolon (issue
+     *  #2568) ikut disamarkan: header kredensial
+     *  (`Authorization:`/`Cookie:`/`Set-Cookie:`/`X-Api-Key:` …)
+     *  sampai akhir baris, pasangan JSON `"nama":"nilai"` dan
+     *  `nama: nilai`/`nama=nilai` telanjang yang namanya divonis
+     *  rahasia oleh pola nama yang sama — nilai bentuk-bentuk ini
+     *  berhenti di whitespace/pemisah, tidak seperti LOG_SECRET_RE
+     *  mentah yang nilainya berjalan sampai `&` berikut sehingga
+     *  tetap tidak diterapkan ke teks bebas. URL skema apa pun
+     *  (bukan hanya http) dan protocol-relative ikut dipindai
+     *  supaya userinfo `ftp://user:sandi@host` tak lolos. Murni
+     *  agar bisa di-unit-test. */
     fun redactLogTextForExport(text: String): String {
         if (text.isEmpty()) return text
+        // Header kredensial dulu (issue #2568): nilainya sampai
+        // akhir baris (Bearer/Basic dua token, Cookie ber-`;`),
+        // jadi tak boleh dipotong pola nama:nilai di bawah.
+        val headerRedacted = LOG_HEADER_RE.replace(text) { m ->
+            m.groupValues[1] + m.groupValues[2] + "<redacted>"
+        }
         // URUTAN PENTING: URL dulu, baru token path. redactUriForLog
         // menyisipkan "<redacted>" — kurung sudut itu memutus run URL
         // (LOG_URL_IN_TEXT_RE berhenti di < >), sehingga query token
         // sesudah token path yang sudah disensor lolos tak tersensor.
-        val urlRedacted = LOG_URL_IN_TEXT_RE.replace(text) { m -> redactUrlForLog(m.value) }
-        return redactTokenValues(redactUriForLog(urlRedacted))
+        val urlRedacted = LOG_URL_IN_TEXT_RE.replace(headerRedacted) { m ->
+            redactUrlForLog(m.value)
+        }
+        // JSON `"nama":"nilai"` lalu `nama: nilai`/`nama=nilai`
+        // telanjang (issue #2568): nama divonis pola yang sama
+        // (penjaga hitung berlaku), nilai berhenti di pemisah.
+        val jsonRedacted = LOG_JSON_VALUE_RE.replace(urlRedacted) { m ->
+            if (!isSecretNameForLog(m.groupValues[2])) {
+                m.value
+            } else {
+                val rawValue = m.groupValues[4]
+                val masked = if (rawValue.firstOrNull() == '"' ||
+                    rawValue.firstOrNull() == '\''
+                ) {
+                    rawValue.first() + "<redacted>" + rawValue.first()
+                } else {
+                    "<redacted>"
+                }
+                m.groupValues[1] + m.groupValues[2] + m.groupValues[1] +
+                    m.groupValues[3] + masked
+            }
+        }
+        val namedRedacted = LOG_NAME_VALUE_RE.replace(jsonRedacted) { m ->
+            if (!isSecretNameForLog(m.groupValues[1])) {
+                m.value
+            } else {
+                m.groupValues[1] + m.groupValues[2] + "<redacted>"
+            }
+        }
+        return redactTokenValues(redactUriForLog(namedRedacted))
     }
 
-    /** URL http(s) di dalam teks bebas: berhenti di whitespace atau
-     *  pembatas markup — cukup untuk baris log. */
+    /** Header kredensial di teks bebas (issue #2568): nilai
+     *  sampai akhir baris — `Authorization: Bearer …` dua token
+     *  dan `Cookie: a=b; c=d` ber-`;` tak boleh tersisa sebagian. */
+    private val LOG_HEADER_RE =
+        Regex("\\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api-key)(\\s*:\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+
+    /** Pasangan JSON `"nama":"nilai"` / `'nama':123` di teks bebas
+     *  (issue #2568); nama divonis [isSecretNameForLog]. */
+    private val LOG_JSON_VALUE_RE =
+        Regex("([\"'])([A-Za-z][A-Za-z0-9_.-]*)\\1(\\s*:\\s*)(\"(?:[^\"\\\\]|\\\\.)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[0-9]+)", RegexOption.IGNORE_CASE)
+
+    /** `nama: nilai` / `nama=nilai` telanjang di teks bebas
+     *  (issue #2568); nilai berhenti di whitespace/pemisah supaya
+     *  sisa kalimat log tetap tampil. */
+    private val LOG_NAME_VALUE_RE =
+        Regex("\\b([A-Za-z][A-Za-z0-9_.-]*)(\\s*[:=]\\s*)([^\\s,;\\]}\"']+)", RegexOption.IGNORE_CASE)
+
+    /** URL di dalam teks bebas (issue #2568: skema apa pun +
+     *  protocol-relative, bukan hanya http — userinfo
+     *  `ftp://user:sandi@host`/`//user:sandi@host` sama
+     *  rahasianya): berhenti di whitespace atau pembatas markup. */
     private val LOG_URL_IN_TEXT_RE =
-        Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+        Regex("(?:[A-Za-z][A-Za-z0-9+.-]*://|//)[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
 
     /** Redaksi URL lengkap untuk log (issue #1611): query disamarkan
      *  seperti redactQueryForLog (token/sig/signature/hmac/X-Amz-Signature
@@ -833,9 +892,16 @@ object ServerSecurity {
         val beforeQuery = if (qIdx >= 0) noFrag.substring(0, qIdx) else noFrag
         val query = if (qIdx >= 0) noFrag.substring(qIdx) else ""
         // Samarkan userinfo: semua sebelum '@' terakhir di otoritas.
+        // Protocol-relative `//user:sandi@host` (issue #2568)
+        // otoritasnya mulai sesudah `//` tanpa skema.
         val schemeIdx = beforeQuery.indexOf("://")
-        val maskedBase = if (schemeIdx >= 0) {
-            val afterScheme = schemeIdx + 3
+        val authStart = when {
+            schemeIdx >= 0 -> schemeIdx + 3
+            beforeQuery.startsWith("//") -> 2
+            else -> -1
+        }
+        val maskedBase = if (authStart >= 0) {
+            val afterScheme = authStart
             val slashIdx = beforeQuery.indexOf('/', afterScheme)
             val authority = if (slashIdx >= 0) {
                 beforeQuery.substring(afterScheme, slashIdx)

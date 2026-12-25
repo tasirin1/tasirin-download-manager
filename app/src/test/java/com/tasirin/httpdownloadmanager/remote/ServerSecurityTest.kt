@@ -125,6 +125,42 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_headerJsonKolonDisamarkan() {
+        // Issue #2568: bentuk header/JSON/kolon di teks bebas log
+        // (pesan exception, dump header) tak boleh lolos ke ekspor.
+        val cases = mapOf(
+            "Authorization: Bearer SECRET123" to "Authorization: <redacted>",
+            "Authorization: Basic SECRET123" to "Authorization: <redacted>",
+            "Cookie: session=SECRET123; theme=dark" to "Cookie: <redacted>",
+            "Set-Cookie: session=SECRET123; Path=/" to "Set-Cookie: <redacted>",
+            "X-Api-Key: SECRET123" to "X-Api-Key: <redacted>",
+            "token: SECRET123" to "token: <redacted>",
+            "pin: SECRET123" to "pin: <redacted>",
+            "{\"token\":\"SECRET123\"}" to "{\"token\":\"<redacted>\"}",
+            "{\"pin\":123456}" to "{\"pin\":<redacted>}",
+            "{\"cookie\":\"SECRET123\"}" to "{\"cookie\":\"<redacted>\"}",
+            "{\"authorization\":\"Bearer SECRET123\"}"
+                to "{\"authorization\":\"<redacted>\"}",
+            "?data={\"token\":\"SECRET123\"}" to "?data={\"token\":\"<redacted>\"}",
+            "ftp://user:SECRET123@h/f" to "ftp://<redacted>@h/f",
+            "ws://user:SECRET123@h/f" to "ws://<redacted>@h/f",
+            "//user:SECRET123@h/f" to "//<redacted>@h/f"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Log biasa dan nama hitung tetap tampil utuh.
+        assertEquals(
+            "LOGIN FAILED: wrong PIN (attempt 2)",
+            ServerSecurity.redactLogTextForExport("LOGIN FAILED: wrong PIN (attempt 2)")
+        )
+        assertEquals(
+            "token_count: 3",
+            ServerSecurity.redactLogTextForExport("token_count: 3")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).
