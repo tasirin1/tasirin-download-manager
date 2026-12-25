@@ -737,6 +737,41 @@ def _masalah_secret_workflow(nama_berkas: str, data: dict) -> list:
     return masalah
 
 
+def _masalah_gerbang_publish(job_publish: dict,
+                             pemicu: set | None = None) -> list:
+    """Job publish (satu-satunya bertoken tulis) wajib terbukti mati
+    di PR dan di push cabang selain main, serta hidup di push main
+    (issue #2522). Cek substring lama menerima kondisi yang benar
+    di PR asalkan dua substringnya hadir."""
+    if not job_publish:
+        return ["build.yml: job publish hilang (issue #2522)"]
+    kondisi = job_publish.get("if")
+    skenario = [
+        ("PR", _SKENARIO_PR["pull_request"], False),
+        ("push cabang lain",
+         _konteks_skenario("push", "refs/heads/cabang-fitur"), False),
+        ("push main",
+         _konteks_skenario("push", "refs/heads/main"), True),
+    ]
+    # Pemicu PR-target/reusable yang ditambahkan ke build.yml ikut
+    # dinilai: kondisi kini (bukan-PR + ref main) BENAR pada
+    # pull_request_target karena ref-nya main (issue #2522).
+    for nama_pemicu in ("pull_request_target", "workflow_call",
+                        "workflow_run"):
+        if pemicu and nama_pemicu in pemicu:
+            skenario.append(
+                (nama_pemicu, _SKENARIO_PR[nama_pemicu], False))
+    masalah = []
+    for nama, konteks, mau in skenario:
+        dapat = _nilai_kondisi(kondisi, konteks)
+        if dapat is not mau:
+            masalah.append(
+                f"build.yml: job publish pada skenario {nama} bernilai "
+                f"{dapat!r}, wajib {mau!r} — token tulis tak boleh "
+                "beredar di run PR/cabang lain (issue #2522)")
+    return masalah
+
+
 def _uji_gerbang_workflow() -> list:
     """Self-test matriks gerbang workflow (issue #2521): evaluator
     kondisi + pindai secret atas workflow sintetik dua arah."""
@@ -833,6 +868,26 @@ def _uji_gerbang_workflow() -> list:
         "pull_request", {"name": "s", "run": "true"},
         job_extra={"uses": "./x.yml",
                    "secrets": {"k": "${{ secrets.KEY_ALIAS }}"}})), True)
+    # Gerbang publish (issue #2522): matriks kondisi dua arah.
+    for kondisi, sah in (
+            ("github.event_name != 'pull_request' && "
+             "github.ref == 'refs/heads/main'", True),
+            ("github.event_name == 'pull_request' || "
+             "github.ref == 'refs/heads/main'", False),
+            ("github.event_name != 'pull_request' || "
+             "github.ref == 'refs/heads/main'", False),
+            ("github.event_name != 'pull_request'", False),
+            ("github.ref == 'refs/heads/main'", True),
+            ("github.event_name == 'push' && "
+             "github.ref == 'refs/heads/main'", True),
+            ("false", False), (None, False)):
+        harap(f"publish {kondisi!r}",
+              not _masalah_gerbang_publish({"if": kondisi}), sah)
+    harap("publish hilang", bool(_masalah_gerbang_publish({})), True)
+    harap("publish PR-target ditambah", bool(_masalah_gerbang_publish(
+        {"if": "github.event_name != 'pull_request' && "
+               "github.ref == 'refs/heads/main'"},
+        {"push", "pull_request", "pull_request_target"})), True)
     return gagal
 
 
@@ -1254,13 +1309,8 @@ def admin_consistency() -> Result:
                 problems.append(
                     f"build.yml: pemicu {pemicu_wajib} hilang (issue #2492)")
         job_publish = (build_data.get("jobs") or {}).get("publish") or {}
-        if_publish = str(job_publish.get("if", ""))
-        if (_kondisi_mati(job_publish.get("if"))
-                or "pull_request" not in if_publish
-                or "refs/heads/main" not in if_publish):
-            problems.append(
-                "build.yml: job publish tak bergerbang bukan-PR + main "
-                "(issue #2492)")
+        problems += _masalah_gerbang_publish(
+            job_publish, _pemicu_nama(build_data))
         langkah_publish = [
             s for s in _langkah_hidup(build_data)
             if "publish-audit-rilis.sh" in _shell_hidup(str(s.get("run", "")))]
