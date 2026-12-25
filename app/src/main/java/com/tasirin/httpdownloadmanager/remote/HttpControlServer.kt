@@ -3796,7 +3796,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     // berkas di path yang sama diganti isinya — galeri
                     // menampilkan thumbnail lama sampai sehari. 300 detik
                     // tetap menghemat request dalam satu sesi telusur.
-                    ).also { it.addHeader("Cache-Control", "public, max-age=300") }
+                    // private, bukan public (issue #2747): endpoint
+                    // ber-PIN, jadi cache bersama/proksi LAN tak boleh
+                    // menyimpan salinannya melewati logout/rotasi.
+                    ).also { it.addHeader("Cache-Control", "private, max-age=300") }
             }
         } ?: notFound()
     }
