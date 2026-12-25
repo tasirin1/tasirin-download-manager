@@ -655,6 +655,14 @@ class DownloadItemCodecTest {
             DownloadItemCodec.decodedFileName("\u6f22".repeat(512))
                 .toByteArray(Charsets.UTF_8).size <= 255
         )
+        // Issue #2838: basis emoji terpotong habis tak menjadi
+        // nama hanya-ekstensi tersembunyi. Port Python 1:1.
+        assertEquals(
+            "_." + "a".repeat(253),
+            DownloadItemCodec.decodedFileName(
+                "\uD83D\uDE00." + "a".repeat(253)
+            )
+        )
         // Pemformat tak terlihat tambahan ikut dinetralkan.
         assertEquals(
             "a_b_c_d_e_f.mp4",

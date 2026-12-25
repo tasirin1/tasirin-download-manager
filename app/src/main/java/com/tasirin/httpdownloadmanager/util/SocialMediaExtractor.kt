@@ -370,19 +370,9 @@ object SocialMediaExtractor {
      *  dipertahankan (issue #2641): tag/host raksasa dari API
      *  tak menjadi nama berkas raksasa sebelum admission hilir.
      *  Murni; ekspektasi dibuktikan port Python 1:1. */
-    internal fun capExtractFileName(name: String?): String? {
-        if (name == null) return null
-        if (name.toByteArray(Charsets.UTF_8).size <= 240) return name
-        val dot = name.lastIndexOf('.')
-        var base = if (dot > 0) name.substring(0, dot) else name
-        var ext = if (dot > 0) name.substring(dot) else ""
-        if (ext.toByteArray(Charsets.UTF_8).size >= 240) {
-            base = name
-            ext = ""
-        }
-        val budget = 240 - ext.toByteArray(Charsets.UTF_8).size
-        return FileNames.truncateToBytes(base, budget) + ext
-    }
+    internal fun capExtractFileName(name: String?): String? =
+        // Basis terpotong habis diganti '_' (issue #2838).
+        name?.let { FileNames.capNameBytes(it, 240) }
 
     /** Plafon URL hasil ekstraksi (issue #2701): URL tak boleh
      *  dipangkas di tengah (jadi URL lain), jadi directUrl yang

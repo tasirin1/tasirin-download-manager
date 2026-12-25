@@ -266,6 +266,14 @@ class SocialMediaExtractorTest {
                 "\u6f22".repeat(200) + ".mp4"
             )!!.toByteArray(Charsets.UTF_8).size <= 240
         )
+        // Issue #2838: cermin codec, basis terpotong habis
+        // diganti garis bawah. Port Python 1:1.
+        assertEquals(
+            "_." + "a".repeat(238),
+            SocialMediaExtractor.capExtractFileName(
+                "\uD83D\uDE00." + "a".repeat(238)
+            )
+        )
     }
 
     @Test
