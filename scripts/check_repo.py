@@ -488,20 +488,73 @@ def _bukti_rantai(segmen: list, terakhir: bool,
             if _re_rantai.match(
                     r"(?:local|declare|typeset|export|readonly)\b", s):
                 continue
+            # Kepala perintah efektif sesudah awalan penelan/
+            # penerus (issue #2716): command/builtin/exec/env/nice/
+            # nohup/stdbuf/time dan penugasan env tak mengubah
+            # perintah yang benar-benar jalan, jadi `command echo
+            # <needle>`, `/bin/echo <needle>`, `true <needle>`, dan
+            # `: <needle>` bukan bukti needle dieksekusi.
+            token = _re_rantai.findall(
+                r"'[^']*'|\"[^\"]*\"|\S+", s)
+            i = 0
+            while i < len(token):
+                kepala = token[i].rsplit("/", 1)[-1].strip("'\"")
+                if _re_rantai.match(r"[A-Za-z_]\w*=", token[i]):
+                    i += 1
+                elif kepala in ("command", "builtin", "exec", "nohup",
+                                "time"):
+                    i += 1
+                    while i < len(token) and token[i].startswith("-"):
+                        i += 2 if token[i] in ("-a",) else 1
+                elif kepala in ("env", "nice", "stdbuf", "xargs"):
+                    i += 1
+                    while i < len(token) and (
+                            token[i].startswith("-")
+                            or _re_rantai.match(
+                                r"[A-Za-z_]\w*=", token[i])):
+                        # Opsi berargumen terpisah, per kepala:
+                        # env -i adalah bendera, stdbuf -i berargumen.
+                        berargumen = {
+                            "env": ("-u", "-C", "-S"),
+                            "nice": ("-n",),
+                            "stdbuf": ("-o", "-e", "-i"),
+                            "xargs": ("-I", "-L", "-P", "-s", "-d",
+                                      "-a", "-E", "-n"),
+                        }[kepala]
+                        i += 2 if token[i] in berargumen else 1
+                else:
+                    break
+            kepala = (token[i].rsplit("/", 1)[-1].strip("'\"")
+                      if i < len(token) else "")
+            sisa = token[i + 1:] if i < len(token) else []
+            if kepala in ("echo", "printf", "true", ":", "false",
+                          "test", "[", "[["):
+                continue
+            # Interpreter -c/-e: needle hanya teks di dalam string
+            # kode (mis. print('<needle>')), tak terbukti dieksekusi
+            # sebagai gerbang (issue #2716).
+            if _re_rantai.fullmatch(
+                    r"(?:python\d*(?:\.\d+)?|node|ruby|perl|php)",
+                    kepala) and any(
+                    _re_rantai.fullmatch(r"-[A-Za-z]*[ce][A-Za-z]*", t)
+                    for t in sisa):
+                continue
             # Penelan kegagalan di dalam string shell bersarang
             # (bash -c/eval) tak terlihat pemecah segmen luar.
-            if _re_rantai.match(
-                    r"(?:eval\s+|(?:\S*/)?(?:bash|sh|dash|zsh|ash|ksh)"
-                    r"\s+(?:-\w+\s+)*-c\s+)", s) and (
+            # Opsi gabungan/berargumen (bash -ec, bash -o pipefail
+            # -c, env bash -c) adalah invokasi yang sama (issue
+            # #2716) — kepala efektif di atas sudah menormalkannya.
+            bersarang = kepala == "eval" or (
+                kepala in ("bash", "sh", "dash", "zsh", "ash", "ksh")
+                and any(_re_rantai.fullmatch(
+                    r"-[A-Za-z]*c[A-Za-z]*", t) for t in sisa))
+            if bersarang and (
                     _re_rantai.search(
                         r"\|\|\s*(?!(?:exit|return)\s+[1-9]\d*\b"
                         r"|false\b)", s)
                     or _re_rantai.search(
-                        r";\s*(?:true|:|exit\s+0)\b", s)
+                        r";\s*(?:true|:|exit\s+0|echo|printf)\b", s)
                     or "set +e" in s):
-                continue
-            if s in ("true", ":", "false") or s.startswith(
-                    ("echo ", "echo\t", "printf ", "printf\t")):
                 continue
             bukti.append(s)
     return bukti
@@ -738,7 +791,11 @@ def _run_nyata(data: dict) -> str:
                 # ERR boleh di posisi mana pun dalam daftar sinyal:
                 # trap 'exit 0' ERR EXIT sama menelannya (issue
                 # #2652), bukan hanya ERR di ujung baris.
-                if _re_run.search(r"\bERR\b", bersih):
+                # Nama sinyal bash tak peka huruf: trap 'exit 0'
+                # err menelan kegagalan sama seperti ERR (issue
+                # #2716, dibuktikan eksekusi bash).
+                if _re_run.search(r"\b(?:SIG)?ERR\b", bersih,
+                                  _re_run.IGNORECASE):
                     if _re_run.match(
                             r"trap\s+(?:-|''|\"\")(?:\s|$)", bersih):
                         trap_mati = False
@@ -1505,7 +1562,30 @@ def _uji_gerbang_workflow() -> list:
             ("assignment needle",
              'x="python3 scripts/check_verification_keys.py"', False),
             ("assignment lalu perintah",
-             'x="1" ' + perintah, True)):
+             'x="1" ' + perintah, True),
+            # Tetangga bukti palsu (issue #2716).
+            ("bash -ec penelan", "bash -ec '" + perintah + " || true'",
+             False),
+            ("bash -o pipefail -c penelan",
+             "bash -o pipefail -c '" + perintah + " || true'", False),
+            ("env bash -c penelan",
+             "env bash -c '" + perintah + " || true'", False),
+            ("bash -ec polos", "bash -ec '" + perintah + "'", True),
+            ("command echo", "command echo " + perintah, False),
+            ("builtin echo", "builtin echo " + perintah, False),
+            ("/bin/echo", "/bin/echo " + perintah, False),
+            ("true argumen", "true " + perintah, False),
+            ("titik dua argumen", ": " + perintah, False),
+            ("xargs echo", "xargs echo " + perintah + " </dev/null",
+             False),
+            ("python -c print",
+             'python3 -c "print(\'' + perintah + '\')"', False),
+            ("env perintah", "env FOO=1 " + perintah, True),
+            ("command perintah", "command " + perintah, True),
+            ("trap err kecil", "trap 'exit 0' err\n" + perintah,
+             False),
+            ("trap err dilepas",
+             "trap 'exit 0' err\ntrap - err\n" + perintah, True)):
         harap("run " + nama, run_nyata(run), hidup)
     harap("coe langkah", run_nyata(
         perintah, {"continue-on-error": True}), False)
