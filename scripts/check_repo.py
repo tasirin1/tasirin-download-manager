@@ -1025,6 +1025,35 @@ _SKENARIO_PR = {
         "pull_request", "refs/pull/1/merge"),
     "workflow_run": _konteks_skenario(
         "pull_request", "refs/pull/1/merge"),
+    # Trigger tetangga PR (issue #2715): berjalan dalam konteks
+    # repo dasar (definisi dari branch dasar, secret tersedia) dan
+    # dapat dipicu aktivitas pihak luar pada PR/issue/diskusi, jadi
+    # secret tanpa gerbang di workflow bertrigger ini sama
+    # berbahayanya — dulu tak dinilai sama sekali. Review membawa
+    # head/base PR; komentar/issue/diskusi/fork/watch tidak.
+    "pull_request_review": _konteks_skenario(
+        "pull_request_review", "refs/heads/main"),
+    "pull_request_review_comment": _konteks_skenario(
+        "pull_request_review_comment", "refs/heads/main"),
+    "issue_comment": {**_konteks_skenario(
+        "issue_comment", "refs/heads/main"),
+        "github.head_ref": "", "github.base_ref": ""},
+    "issues": {**_konteks_skenario("issues", "refs/heads/main"),
+               "github.head_ref": "", "github.base_ref": ""},
+    "discussion": {**_konteks_skenario(
+        "discussion", "refs/heads/main"),
+        "github.head_ref": "", "github.base_ref": ""},
+    "discussion_comment": {**_konteks_skenario(
+        "discussion_comment", "refs/heads/main"),
+        "github.head_ref": "", "github.base_ref": ""},
+    "fork": {**_konteks_skenario("fork", "refs/heads/main"),
+             "github.head_ref": "", "github.base_ref": ""},
+    "watch": {**_konteks_skenario("watch", "refs/heads/main"),
+              "github.head_ref": "", "github.base_ref": ""},
+    "merge_group": {**_konteks_skenario(
+        "merge_group",
+        "refs/heads/gh-readonly-queue/main/pr-1-abc"),
+        "github.head_ref": "", "github.base_ref": ""},
 }
 
 
@@ -1048,6 +1077,10 @@ def _varian_pr(konteks: dict) -> list:
     # string bebas tak-kosong pilihan pembuat PR, jadi kondisi apa
     # pun yang bergantung padanya tak terbukti mati kecuali sisi
     # lain rantai && sudah False.
+    if konteks.get("github.event_name") not in (
+            "pull_request", "pull_request_target",
+            "pull_request_review", "pull_request_review_comment"):
+        return [konteks]
     return [{**konteks,
              "github.head_ref": _NilaiBebas(("",)),
              "github.base_ref": _NilaiBebas(("",))}]
@@ -1106,7 +1139,9 @@ def _masalah_secret_workflow(nama_berkas: str, data: dict) -> list:
     """Secret signing tak boleh masuk unit yang bisa jalan di PR.
 
     Dinilai atas SEMUA workflow bertrigger PR/PR-target/reusable/
-    workflow_run (issue #2521) — bukan hanya build.yml. Unit =
+    workflow_run dan trigger tetangga konteks-dasar yang bisa
+    dipicu pihak luar (issue #2521, diperluas #2715) — bukan hanya
+    build.yml. Unit =
     env tingkat workflow, field job di luar steps (env/outputs/
     uses+secrets reusable/with), dan tiap langkah; gerbangnya
     wajib terbukti False pada skenario PR (evaluator di atas)."""
@@ -1180,16 +1215,15 @@ def _masalah_gerbang_publish(job_publish: dict,
     # Pemicu PR-target/reusable yang ditambahkan ke build.yml ikut
     # dinilai: kondisi kini (bukan-PR + ref main) BENAR pada
     # pull_request_target karena ref-nya main (issue #2522).
-    for nama_pemicu in ("pull_request_target", "workflow_call",
-                        "workflow_run"):
+    for nama_pemicu in _SKENARIO_PR:
+        if nama_pemicu == "pull_request":
+            continue
         if pemicu and nama_pemicu in pemicu:
             skenario.append(
                 (nama_pemicu, _SKENARIO_PR[nama_pemicu], False))
     masalah = []
     for nama, konteks, mau in skenario:
-        varian = (_varian_pr(konteks) if mau is False and konteks[
-            "github.event_name"] in (
-            "pull_request", "pull_request_target") else [konteks])
+        varian = _varian_pr(konteks) if mau is False else [konteks]
         dapat = (False if all(
             _nilai_kondisi(kondisi, v) is False for v in varian)
             else _nilai_kondisi(kondisi, konteks)
@@ -1248,6 +1282,24 @@ def _uji_gerbang_workflow() -> list:
           bool(wf("pull_request_target", langkah_secret)), True)
     harap("reusable tanpa gerbang",
           bool(wf("workflow_call", langkah_secret)), True)
+    for pemicu in ("pull_request_review",
+                   "pull_request_review_comment", "issue_comment",
+                   "issues", "discussion", "discussion_comment",
+                   "fork", "watch", "merge_group"):
+        harap(f"{pemicu} tanpa gerbang",
+              bool(wf(pemicu, langkah_secret)), True)
+        harap(f"{pemicu} gerbang push", bool(wf(pemicu, {
+            **langkah_secret,
+            "if": "github.event_name == 'push'"})), False)
+        # Gerbang bukan-PR saja tak cukup: langkahnya tetap jalan
+        # pada event tetangga ini yang membawa secret.
+        harap(f"{pemicu} gerbang bukan-PR saja", bool(wf(pemicu, {
+            **langkah_secret,
+            "if": "github.event_name != 'pull_request'"})), True)
+    harap("review gerbang branch bebas", bool(wf(
+        "pull_request_review", {**langkah_secret,
+                                "if": "github.head_ref == 'fitur-x'"})),
+        True)
     for nama_secret in ("SIGNING_KEYSTORE", "RELEASE_KEY_PASSWORD",
                         "MY_PRIVATE_KEY", "PASSPHRASE", "RELEASE_B64",
                         "P12_BASE64", "JKS_FILE", "DEPLOY_CRED",
