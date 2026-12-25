@@ -124,6 +124,12 @@ class GalleryFolderFilterTest {
         assertFalse(MediaLibrary.isGalleryScanFull(2999))
         assertTrue(MediaLibrary.isGalleryScanFull(3000))
         assertTrue(MediaLibrary.isGalleryScanFull(3001))
+        // Issue #2535 (port Python 1:1 /tmp/port_2535.py): blok
+        // folder terpilih beranggaran sendiri melewati plafon global.
+        assertTrue(MediaLibrary.galleryAddAllowed(2999, bypassGlobalCap = false))
+        assertFalse(MediaLibrary.galleryAddAllowed(3000, bypassGlobalCap = false))
+        assertTrue(MediaLibrary.galleryAddAllowed(3000, bypassGlobalCap = true))
+        assertTrue(MediaLibrary.galleryAddAllowed(6000, bypassGlobalCap = true))
     }
 
     @Test

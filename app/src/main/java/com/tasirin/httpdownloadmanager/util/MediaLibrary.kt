@@ -44,6 +44,12 @@ object MediaLibrary {
      *  plafon — semua video dimaterialkan + token disegel per
      *  berkas sebelum take akhir. Murni. */
     internal fun isGalleryScanFull(size: Int): Boolean = size >= GALLERY_MAX_ENTRIES
+
+    /** Penambahan blok folder terpilih boleh melewati plafon global
+     *  (issue #2535): anggaran blok itu sendiri (issue #446) yang
+     *  membatasinya, bukan sisa global yang bisa nol. Murni. */
+    internal fun galleryAddAllowed(size: Int, bypassGlobalCap: Boolean): Boolean =
+        bypassGlobalCap || !isGalleryScanFull(size)
     /** Batas baris LUAR-folder yang dilewati per scan saat saringan
      *  folder aktif (issue #1503): baris luar-folder murah (pencocokan
      *  string saja, tanpa stat sejak #1479), jadi plafonnya jauh lebih
@@ -1037,17 +1043,22 @@ object MediaLibrary {
         // sehingga token lama mati (memo ikut dibuang di cachedToken).
         val secret = StoragePrefs.serverSessionSecret(context)
 
-        fun addFile(f: File, isPartial: Boolean = false, rootCanon: String? = null) {
-            if (isGalleryScanFull(list.size)) return
-            if (!f.isFile) return
+        fun addFile(
+            f: File,
+            isPartial: Boolean = false,
+            rootCanon: String? = null,
+            bypassGlobalCap: Boolean = false
+        ): Boolean {
+            if (!galleryAddAllowed(list.size, bypassGlobalCap)) return false
+            if (!f.isFile) return false
             // (issue #1950): bila root kanonikal folder pindai diberikan
             // (blok 1 dan 5), tolak berkas yang kanoniknya keluar dari
             // root — symlink video ke luar folder tak boleh terindeks.
             // Tanpa root (blok 3 internal, walk 4b/6 yang sudah memfilter
             // sendiri) perilaku lama dipertahankan.
-            if (rootCanon != null && !staysInScanRoot(f, rootCanon)) return
+            if (rootCanon != null && !staysInScanRoot(f, rootCanon)) return false
             val name = if (isPartial) f.name.removeSuffix(".part") else f.name
-            if (!isGalleryVideo(name)) return
+            if (!isGalleryVideo(name)) return false
             list.add(
                 MediaEntry(
                     name = name,
@@ -1060,6 +1071,7 @@ object MediaLibrary {
                     progressPercent = -1
                 )
             )
+            return true
         }
 
         fun addDoc(df: DocumentFile) {
@@ -1481,7 +1493,14 @@ object MediaLibrary {
                                     ?.let { canon -> isInsideRoot(canon, rootCanon) } == true
                         }
                         .take((GALLERY_MAX_ENTRIES - addedByScan).coerceAtLeast(0))
-                        .forEach { addFile(it); addedByScan++ }
+                        .forEach {
+                            // Anggaran blok sendiri (issue #2535):
+                            // lewati plafon global, hitung hanya
+                            // penambahan yang benar-benar masuk.
+                            if (addFile(it, bypassGlobalCap = true)) {
+                                addedByScan++
+                            }
+                        }
                 }
             }
         }
