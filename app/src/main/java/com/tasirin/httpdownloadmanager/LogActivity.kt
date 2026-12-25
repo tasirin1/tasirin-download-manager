@@ -419,30 +419,29 @@ class LogActivity : AppCompatActivity() {
             lineStart = lineEnd + 1
         }
         if (q.isNotEmpty()) {
-            // Cari tanpa mengalokasikan salinan string lowercase per baris log.
-            var from = 0
-            while (true) {
-                val idx = text.indexOf(q, from, ignoreCase = true)
-                if (idx < 0) break
+            // Warna dibaca sekali, bukan per kecocokan, dan
+            // jumlah sorotan berplafon (issue #2694): kata kunci
+            // 1 karakter umum cocok belasan ribu kali dan tiap
+            // kecocokan memasang dua span.
+            val bg = ContextCompat.getColor(
+                this@LogActivity, R.color.log_highlight_bg
+            )
+            val fg = ContextCompat.getColor(
+                this@LogActivity, R.color.text_primary
+            )
+            for (idx in logHighlightPositions(text, q)) {
                 // Latar kuning pucat wajib berpasangan teks gelap
-                // (issue #712): teks tema nyaris putih di atas #FFE082
-                // berkontras +/-1,2:1 sehingga hasil pencarian justru
-                // tenggelam.
-                // Warna dari token resource sungguhan (issue #1497):
-                // token log_highlight_bg dibuat batch tampilan tetapi
-                // tak pernah dirujuk kode, jadi nilainya bisa diam-diam
-                // menyimpang dari literal di sini. Nilai token saat ini
-                // persis sama (#FFE082 / text_primary #1B1F27) —
-                // tampilan tidak berubah.
+                // (issue #712), warna dari token resource (#1497).
                 sb.setSpan(
-                    BackgroundColorSpan(ContextCompat.getColor(this@LogActivity, R.color.log_highlight_bg)),
-                    idx, idx + q.length, SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
+                    BackgroundColorSpan(bg),
+                    idx, idx + q.length,
+                    SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
                 sb.setSpan(
-                    ForegroundColorSpan(ContextCompat.getColor(this@LogActivity, R.color.text_primary)),
-                    idx, idx + q.length, SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
+                    ForegroundColorSpan(fg),
+                    idx, idx + q.length,
+                    SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
-                from = idx + q.length
             }
         }
         return sb
@@ -463,4 +462,26 @@ class LogActivity : AppCompatActivity() {
         finish()
         return true
     }
+}
+
+/** Posisi sorotan pencarian log berplafon (issue #2694):
+ *  paling banyak [cap] kecocokan pertama yang disorot agar
+ *  kata kunci 1 karakter tak membangun puluhan ribu span.
+ *  Murni agar bisa di-unit-test. */
+internal fun logHighlightPositions(
+    text: String,
+    query: String,
+    cap: Int = 500
+): List<Int> {
+    val q = query.trim()
+    if (q.isEmpty() || cap <= 0) return emptyList()
+    val out = ArrayList<Int>()
+    var from = 0
+    while (out.size < cap) {
+        val idx = text.indexOf(q, from, ignoreCase = true)
+        if (idx < 0) break
+        out.add(idx)
+        from = idx + q.length
+    }
+    return out
 }

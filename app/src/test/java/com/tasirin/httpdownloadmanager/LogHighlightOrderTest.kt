@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -25,5 +26,25 @@ class LogHighlightOrderTest {
         assertTrue(red >= 0 && searchBg >= 0 && searchFg >= 0)
         assertTrue("span merah harus mendahului sorotan pencarian", red < searchBg)
         assertTrue(red < searchFg)
+    }
+
+    @Test
+    fun `sorotan pencarian log berplafon lima ratus`() {
+        // Ekspektasi port Python 1:1 port-2694.py (7 kasus OK).
+        assertEquals(
+            listOf(0, 6, 12),
+            logHighlightPositions("Error error ERROR", "error")
+        )
+        assertEquals(listOf(0, 2), logHighlightPositions("aaaa", "aa"))
+        assertEquals(emptyList<Int>(), logHighlightPositions("abc", ""))
+        assertEquals(emptyList<Int>(), logHighlightPositions("abc", "  "))
+        assertEquals(
+            (0 until 500).toList(),
+            logHighlightPositions("e".repeat(20_000), "e")
+        )
+        assertEquals(
+            listOf(0), logHighlightPositions("abcabc", "abc", 1)
+        )
+        assertEquals(emptyList<Int>(), logHighlightPositions("abc", "x"))
     }
 }
