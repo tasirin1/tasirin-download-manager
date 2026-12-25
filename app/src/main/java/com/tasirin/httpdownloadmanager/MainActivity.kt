@@ -2581,21 +2581,6 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         private const val STATE_PENDING_MOVE_ID = "state_pending_move_id"
         private const val STATE_SUBMITTED_HEAD_ID = "state_submitted_head_id"
         private val AUTO_OPEN_VIDEO_EXTS = setOf("mp4", "mkv", "webm", "ts", "avi", "mov", "flv")
-        // Tak peka huruf pada skema (issue #1014): gerbang engine sendiri
-        // menerima skema tak peka huruf, jadi URL tempelan HTTPS:// yang
-        // sah tidak boleh gugur di ekstraktor ini.
-        private val URL_PATTERN = Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
-        private fun extractUrls(text: String): List<String> =
-            URL_PATTERN.findAll(text)
-                .map { match ->
-                    val trimmed = trimUrlCandidate(match.value)
-                    // Skema dinormalisasi huruf kecil; host/jalur utuh.
-                    val sep = trimmed.indexOf("://")
-                    if (sep > 0) trimmed.substring(0, sep).lowercase() + trimmed.substring(sep) else trimmed
-                }
-                .filter { it.startsWith("http://") || it.startsWith("https://") }
-                .distinct()
-                .toList()
         private const val EXTRA_ADD_DOWNLOAD = "com.tasirin.httpdownloadmanager.ADD_DOWNLOAD"
         private val PRIORITY_VALUES = intArrayOf(-1, 0, 1)
     }
@@ -2661,3 +2646,34 @@ internal fun shouldHandleIncomingIntent(
     lastIntentSig: String?
 ): Boolean =
     isAddShortcut || !restored || (intentSig != null && intentSig != lastIntentSig)
+
+/** Ekstraksi URL dari teks tempelan/share berplafon (issue
+ *  #2695): pindai paling banyak 262144 char pertama dan
+ *  kembalikan paling banyak 200 URL unik (plafon antrean
+ *  aktif) agar submit/probe di main thread tak membeku atas
+ *  tempelan berisi ribuan tautan. Murni. */
+internal fun extractUrls(text: String): List<String> =
+    URL_PATTERN.findAll(text.take(262_144))
+        .map { match ->
+            val trimmed = trimUrlCandidate(match.value)
+            // Skema dinormalisasi huruf kecil; host/jalur utuh.
+            val sep = trimmed.indexOf("://")
+            if (sep > 0) {
+                trimmed.substring(0, sep).lowercase() +
+                    trimmed.substring(sep)
+            } else {
+                trimmed
+            }
+        }
+        .filter {
+            it.startsWith("http://") || it.startsWith("https://")
+        }
+        .distinct()
+        .take(200)
+        .toList()
+
+// Tak peka huruf pada skema (issue #1014): gerbang engine
+// sendiri menerima skema tak peka huruf, jadi URL tempelan
+// HTTPS:// yang sah tidak boleh gugur di ekstraktor ini.
+private val URL_PATTERN =
+    Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
