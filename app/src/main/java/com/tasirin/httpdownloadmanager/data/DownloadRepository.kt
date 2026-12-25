@@ -2,7 +2,6 @@ package com.tasirin.httpdownloadmanager.data
 
 import android.content.Context
 import android.util.Log
-import androidx.core.content.edit
 import com.tasirin.httpdownloadmanager.util.Crypto
 import java.util.Collections
 
@@ -142,7 +141,7 @@ class DownloadRepository(context: Context) {
             // Blob progres pra-pembatalan belum terhapus dari disk
             // (issue #2547): coba hapus lagi, dan jangan overlay
             // nilainya ke snapshot yang sudah dibatalkan.
-            if (progressPrefs.edit().remove(KEY_PROGRESS).commit()) {
+            if (clearProgressBlobs(blocking = true)) {
                 progressInvalidationPending = false
             } else {
                 Log.w("DownloadRepository", "Progress invalidation retry failed at load")
@@ -189,7 +188,19 @@ class DownloadRepository(context: Context) {
                 // (issue #2300): commit gagal + hapus jalan = progres
                 // hilang permanen.
                 if (progressPrefs.edit().putString(KEY_PROGRESS, value).commit()) {
-                    prefs.edit(commit = true) { remove(KEY_PROGRESS) }
+                    // Hasil hapus legacy dinilai (issue #2593):
+                    // gagal = salinan basi tertutup salinan baru
+                    // untuk sementara, tetapi setiap jalur
+                    // penghapusan progres kini ikut menghapus
+                    // legacy dan kegagalannya menjadi pending —
+                    // jadi ia tak bisa membangkitkan progres yang
+                    // sudah dibatalkan sesudah berkas baru terhapus.
+                    if (!prefs.edit().remove(KEY_PROGRESS).commit()) {
+                        Log.w(
+                            "DownloadRepository",
+                            "Legacy progress removal failed; cleared with next progress clear"
+                        )
+                    }
                 } else {
                     Log.w("DownloadRepository", "Progress migration commit failed; legacy kept")
                 }
@@ -283,7 +294,7 @@ class DownloadRepository(context: Context) {
     fun invalidateProgress() {
         progressEpoch++
         progressVersion++
-        if (progressPrefs.edit().remove(KEY_PROGRESS).commit()) {
+        if (clearProgressBlobs(blocking = true)) {
             progressInvalidationPending = false
         } else {
             // Jangan diam: blob pra-pembatalan masih di disk dan
@@ -422,12 +433,7 @@ class DownloadRepository(context: Context) {
                 progressVersion, prepared.progressVersion, progressInvalidationPending
             )
         ) {
-            val clearOk = if (blocking) {
-                progressPrefs.edit().remove(KEY_PROGRESS).commit()
-            } else {
-                progressPrefs.edit().remove(KEY_PROGRESS).apply()
-                true
-            }
+            val clearOk = clearProgressBlobs(blocking)
             if (clearOk) {
                 progressInvalidationPending = false
             } else {
@@ -440,6 +446,32 @@ class DownloadRepository(context: Context) {
             }
         }
         writtenPersistSeq = prepared.seq
+    }
+
+    /** Hapus blob progres dari berkas baru DAN salinan legacy di
+     *  berkas antrean lama (issue #2593): salinan legacy yang
+     *  tertinggal sesudah migrasi yang commit hapusnya gagal
+     *  tertutup selama berkas baru ada, tetapi begitu berkas baru
+     *  terhapus (invalidate/snapshot) load berikutnya memigrasi
+     *  dan meng-overlay nilai basi itu lagi, membangkitkan byte
+     *  yang sudah dibatalkan. True hanya bila keduanya terbukti
+     *  terhapus (apply non-blocking selalu mendarat di memori
+     *  prefs); pemanggil menjadikan kegagalan utang pending.
+     *  Hanya dipanggil di dalam monitor kelas ini. */
+    private fun clearProgressBlobs(blocking: Boolean): Boolean {
+        val newOk = if (blocking) {
+            progressPrefs.edit().remove(KEY_PROGRESS).commit()
+        } else {
+            progressPrefs.edit().remove(KEY_PROGRESS).apply()
+            true
+        }
+        val legacyOk = if (blocking) {
+            prefs.edit().remove(KEY_PROGRESS).commit()
+        } else {
+            prefs.edit().remove(KEY_PROGRESS).apply()
+            true
+        }
+        return progressClearSucceeded(newOk, legacyOk)
     }
 
     private fun encryptedCreds(item: DownloadItem): Quad {
@@ -647,3 +679,10 @@ internal fun readPrefsString(read: () -> String?): Pair<String?, Boolean> =
     } catch (e: ClassCastException) {
         null to true
     }
+
+/** Penghapusan progres lunas hanya bila berkas baru DAN salinan
+ *  legacy sama-sama terhapus (issue #2593); satu gagal = pending,
+ *  overlay load dilewati dan penghapusan dicoba lagi. Murni;
+ *  ekspektasi dibuktikan port Python 1:1. */
+internal fun progressClearSucceeded(newOk: Boolean, legacyOk: Boolean): Boolean =
+    newOk && legacyOk
