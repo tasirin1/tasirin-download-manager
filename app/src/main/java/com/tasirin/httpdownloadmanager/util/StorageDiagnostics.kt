@@ -30,19 +30,23 @@ object StorageDiagnostics {
         // Probe unik atomik bersama (issue #2432): tak menghapus
         // berkas pengguna bernama probe dan tak balapan antar-probe.
         if (probeWritableDirectory(dir)) "writable" else "create refused"
-    }.getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
+    }.getOrElse { it.javaClass.simpleName }
 
     private fun folderReport(context: Context, label: String, path: String): String {
-        val dir = File(path)
+        // Segmen mentah tak boleh dipakai membangun path probe
+        // (issue #2541): ".." / alias diselesaikan leksikal dulu
+        // agar probe mendarat di folder tujuan sebenarnya.
+        val normalized = VolumePaths.canonicalGrantPath(path)
+        val dir = File(normalized)
         val lines = mutableListOf(
-            "$label: ${redactDiagnosticPath(path)} (exists=${dir.exists()}, dir=${dir.isDirectory}, " +
+            "$label: ${redactDiagnosticPath(normalized)} (exists=${dir.exists()}, dir=${dir.isDirectory}, " +
                 "read=${dir.canRead()}, write=${dir.canWrite()}, " +
-                "secondary=${VolumePaths.isSecondaryVolumePath(path)}, " +
+                "secondary=${VolumePaths.isSecondaryVolumePath(normalized)}, " +
                 "raw probe=${probeWritable(dir)})"
         )
-        val segments = path.trim('/').split('/').filter { it.isNotEmpty() }
+        val segments = normalized.trim('/').split('/').filter { it.isNotEmpty() }
         if (segments.size >= 2 && segments[0] == "storage" &&
-            VolumePaths.isSecondaryVolumePath(path)
+            VolumePaths.isSecondaryVolumePath(normalized)
         ) {
             val mediaRw = File("/mnt/media_rw/" + segments.drop(1).joinToString("/"))
             lines += "  media_rw: ${redactDiagnosticPath(mediaRw.absolutePath)} " +
@@ -64,7 +68,7 @@ object StorageDiagnostics {
                 val tree = DocumentFile.fromTreeUri(context, uri)
                 "exists=${tree?.exists()}, dir=${tree?.isDirectory}, " +
                     "read=${tree?.canRead()}, write=${tree?.canWrite()}"
-            }.getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
+            }.getOrElse { it.javaClass.simpleName }
             lines += "  ExternalStorageProvider tree ${redactDiagnosticDocId(docId)}: $esp"
         }
         return lines.joinToString("\n")
@@ -176,7 +180,7 @@ object StorageDiagnostics {
                     "path=${call("getPath")?.toString()?.let { redactDiagnosticPath(it) }} " +
                     "state=${call("getState")}"
             }
-        }.getOrElse { listOf("failed: ${it.javaClass.simpleName}: ${it.message}") }
+        }.getOrElse { listOf("failed: ${it.javaClass.simpleName}") }
         lines += "Storage volumes (${volumes.size}):"
         volumes.forEach { lines += "  $it" }
         val mounts = runCatching {
@@ -234,7 +238,7 @@ object StorageDiagnostics {
                         emptyList()
                     }
             } ?: emptyList()
-        }.getOrElse { listOf("failed: ${it.javaClass.simpleName}: ${it.message}") }
+        }.getOrElse { listOf("failed: ${it.javaClass.simpleName}") }
         lines += "MediaStore file rows by root (${mediaRows.size}):"
         mediaRows.forEach { lines += "  $it" }
         return lines.joinToString("\n")
@@ -361,12 +365,8 @@ internal fun redactDiagnosticText(text: String): String {
     val tail = text.substring(slash)
     val pathPart = tail.substringBefore(": ")
     val error = DIAGNOSTIC_ERROR_RE.find(tail)?.groupValues?.get(1)
-    val plainSuffix = tail.substringAfter(": ", "")
-        .takeIf { it.isNotEmpty() && !it.contains('/') }
-    val suffix = when {
-        error != null -> ": $error"
-        plainSuffix != null -> ": $plainSuffix"
-        else -> ""
-    }
+    // Sufiks polos sesudah ": " tak dipertahankan (issue #2541):
+    // ia bisa berupa nama berkas pribadi tanpa garis miring.
+    val suffix = if (error != null) ": $error" else ""
     return head + redactDiagnosticPath(pathPart) + suffix
 }

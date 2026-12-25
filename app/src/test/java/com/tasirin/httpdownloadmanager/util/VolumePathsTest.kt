@@ -516,6 +516,20 @@ class VolumePathsTest {
                     "IOException: ditolak"
             )
         )
+        // Issue #2541 (port Python 1:1 /tmp/port_2541.py): sufiks
+        // polos berisi nama berkas tak ikut terkirim.
+        assertEquals(
+            "probe /storage/ABCD…/…/…",
+            redactDiagnosticText(
+                "probe /storage/ABCD-1234/Film/rahasia.mp4: Permission denied"
+            )
+        )
+        assertEquals(
+            "probe /storage/ABCD…/…/…: IOException",
+            redactDiagnosticText(
+                "probe /storage/ABCD-1234/Film/f.mp4: IOException: rahasia.mp4"
+            )
+        )
         assertEquals(
             "content://com.android.externalstorage.documents/…/ABCD…:…/…",
             redactDiagnosticUri(
