@@ -398,6 +398,20 @@ object VolumePaths {
             (ka == kb || ka.startsWith("$kb/") || kb.startsWith("$ka/"))
     }
 
+    /** Apakah [ancestor] persis/menaungi [descendant] (batas
+     *  segmen), semantik kapital FAT + alias primer yang sama
+     *  dengan [grantPathsOverlap] tetapi SEARAH (issue #2686):
+     *  gerbang pengambilan hibah akar volume tak boleh memakai
+     *  overlap simetris -- pilihan di DALAM folder terkonfigurasi
+     *  bukan hibah yang menaungi folder itu. Murni. */
+    fun grantPathCovers(ancestor: String, descendant: String): Boolean {
+        val fold = isFatGrantPath(ancestor) || isFatGrantPath(descendant)
+        val ka = grantCompareKey(ancestor, fold)
+        val kd = grantCompareKey(descendant, fold)
+        return ka.isNotEmpty() && kd.isNotEmpty() &&
+            (kd == ka || kd.startsWith("$ka/"))
+    }
+
     fun safGrantForPath(
         targetPath: String,
         grantTreeDocIds: List<String>

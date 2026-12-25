@@ -2989,19 +2989,28 @@ class SettingsActivity : AppCompatActivity() {
         // sendiri ditolak (mis. akar volume) -- hibah itulah yang
         // membuat upload/publish ke SSD bisa jalan (issue #2424).
         val lexicalPath = path?.let { VolumePaths.normalizeLexically(it) }
+        // Perbandingan searah sadar kapital FAT + alias primer
+        // (issue #2686): string mentah peka kapital membuat akar
+        // SSD terpilih tak menaungi folder tersimpan berejaan
+        // kapital kecil, sehingga hibahnya diam-diam tak diambil.
         val coversConfigured = lexicalPath != null && (
             StoragePrefs.getExtraFolders(this) +
                 listOfNotNull(StoragePrefs.getTextFolder(this))
             ).any { configured ->
-                val c = configured.trim().trimEnd('/')
-                c == lexicalPath || c.startsWith("$lexicalPath/")
+                VolumePaths.grantPathCovers(lexicalPath, configured)
             }
         if (coversConfigured ||
             (lexicalPath != null &&
                 ServerSecurity.isUserFolderPathAllowed(lexicalPath, fullAccess))
         ) {
-            // Catat sebelum mengambil hibah (issue #2531).
-            StoragePrefs.noteRecentSafGrant(this, uri.toString())
+            // Catat sebelum mengambil hibah (issue #2531). Gagal
+            // catat tak membatalkan hibah (issue #2682, alasan
+            // sama dengan MainActivity); vonisnya berjejak.
+            if (!StoragePrefs.noteRecentSafGrant(this, uri.toString())) {
+                App.logEvent(
+                    "STORAGE recent SAF grant unrecorded; grant still taken"
+                )
+            }
             runCatching {
                 contentResolver.takePersistableUriPermission(
                     uri,

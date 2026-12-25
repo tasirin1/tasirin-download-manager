@@ -309,7 +309,18 @@ class FileSaver(context: Context) {
                 .externalStagingClaimEntries(appContext)
                 .any { stagingClaimKey(it) == file.absolutePath }
             if (alreadyClaimed || !file.exists()) {
-                StoragePrefs.noteExternalStagingClaim(appContext, file.absolutePath)
+                // Gagal catat tak membatalkan unduhan (issue
+                // #2682): partial adalah data pengguna, klaim di
+                // memori + coba ulang kunci kotor tetap melindungi
+                // selama proses hidup; vonisnya berjejak di log.
+                if (!StoragePrefs.noteExternalStagingClaim(
+                        appContext, file.absolutePath
+                    )
+                ) {
+                    App.logEvent(
+                        "STORAGE partial claim unrecorded; download continues"
+                    )
+                }
             }
         }
         return file
@@ -367,7 +378,15 @@ class FileSaver(context: Context) {
 
         @Synchronized
         fun noteSecondaryDiagnostic(message: String) {
-            secondaryDiagnostics += message
+            // Redaksi di SUMBER (issue #2683): pesan mentah memuat
+            // path + nama berkas + UUID volume, dan buffer ini
+            // mengalir ke log realtime DAN ekspor log (yang memang
+            // dirancang dikirim ke pihak lain) -- redaksi hanya
+            // saat laporan disusun membiarkan jalur realtime dan
+            // log HttpControlServer bocor apa adanya. Bentuk
+            // tersamar idempoten terhadap redaksi laporan.
+            val safe = redactDiagnosticText(message)
+            secondaryDiagnostics += safe
             if (secondaryDiagnostics.size > 8) {
                 secondaryDiagnostics.removeAt(0)
             }
@@ -375,7 +394,7 @@ class FileSaver(context: Context) {
             // Realtime juga (issue #2424): percobaan tulis SSD
             // terlihat di log server saat itu juga, bukan hanya
             // ringkasan sesudah finalisasi gagal.
-            com.tasirin.httpdownloadmanager.App.logEvent("STORAGE $message")
+            com.tasirin.httpdownloadmanager.App.logEvent("STORAGE $safe")
         }
 
         /** Nama staging SAF yang SEDANG ditulis (issue #1249):
@@ -730,7 +749,19 @@ class FileSaver(context: Context) {
         // catatan pending MediaStore #734). Catatan dilupakan di
         // finally: klaim yang terbit menjadi berkas sungguhan tak boleh
         // tersapu, yang gagal sudah terhapus di cabang catch.
-        StoragePrefs.noteFinalClaim(appContext, target.absolutePath, trustedDir)
+        // Klaim tak tercatat = jangan lanjut (issue #2682):
+        // writer belum terkonsumsi, klaim kosong dibuang dan
+        // pemanggil jatuh ke rute berikut/fallback.
+        if (!StoragePrefs.noteFinalClaim(
+                appContext, target.absolutePath, trustedDir
+            )
+        ) {
+            runCatching { target.delete() }
+            if (!target.exists()) {
+                StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            }
+            throw IOException("Final claim note commit failed")
+        }
         // Cermin path staging aktual untuk finally (issue #1682):
         // uniqueTargetFile bisa mengembalikan nama bersufiks bila
         // "<final>.part" sudah ada, jadi rekonstruksi
@@ -747,7 +778,16 @@ class FileSaver(context: Context) {
             val staging = uniqueTargetFile(File(dir, target.name + ".part"))
             stagingPath = staging.absolutePath
             inFlightStagingNames.add(staging.absolutePath)
-            StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
+            if (!StoragePrefs.noteExternalStagingClaim(
+                    appContext, staging.absolutePath
+                )
+            ) {
+                // Sama seperti klaim final (issue #2682): buang
+                // staging + klaim kosong sebelum writer terkonsumsi.
+                runCatching { staging.delete() }
+                runCatching { target.delete() }
+                throw IOException("Staging claim note commit failed")
+            }
             // Induk bisa ditukar di antara klaim dan bukaan —
             // periksa sebelum byte upload ditulis (#2006).
             try {
@@ -972,7 +1012,20 @@ class FileSaver(context: Context) {
         // Catat baris pending milik panggilan ini (issue #734): bila proses
         // mati sebelum IS_PENDING dicabut di bawah, baris yatimnya disapu
         // sweepStalePendingMediaStoreRows pada bersih-bersih berikutnya.
-        StoragePrefs.notePendingMediaStoreRow(appContext, uri.toString())
+        // Baris pending tak tercatat = jangan lanjut (issue
+        // #2682): writer belum terkonsumsi, baris dibuang dan
+        // pemanggil jatuh ke fallback.
+        if (!StoragePrefs.notePendingMediaStoreRow(appContext, uri.toString())) {
+            val deleted = runCatching {
+                resolver.delete(uri, null, null)
+            }.getOrDefault(0)
+            if (deleted > 0) {
+                StoragePrefs.forgetPendingMediaStoreRow(
+                    appContext, uri.toString()
+                )
+            }
+            throw IOException("Pending MediaStore row note commit failed")
+        }
         try {
             val rawOut = resolver.openOutputStream(uri)
                 ?: throw IOException("Failed to open MediaStore output")
@@ -986,7 +1039,16 @@ class FileSaver(context: Context) {
                     val now = System.currentTimeMillis()
                     if (now - lastRefresh >= 30L * 60 * 1000) {
                         lastRefresh = now
-                        StoragePrefs.notePendingMediaStoreRow(appContext, uri.toString())
+                        // Gagal segarkan di tengah tulis (issue
+                        // #2682): tulis tak dibatalkan, tetapi
+                        // percobaan berikut dimajukan ke byte
+                        // berikutnya, bukan 30 menit lagi.
+                        if (!StoragePrefs.notePendingMediaStoreRow(
+                                appContext, uri.toString()
+                            )
+                        ) {
+                            lastRefresh = 0L
+                        }
                     }
                 }
                 override fun write(b: Int) {
@@ -1168,13 +1230,15 @@ class FileSaver(context: Context) {
                 // sapuan klaim bisa membuangnya, sedangkan hapus
                 // yang terbukti berhasil tak meninggalkan entri
                 // klaim yatim di prefs berjam-jam.
-                val stagingName = r.doc.name
+                // Kunci klaim dibawa dari stageIntoDoc (issue
+                // #2685), bukan diturunkan ulang dari doc.name:
+                // nama null/kosong membuat kunci tak cocok dengan
+                // fallback yang tercatat, dan kueri nama provider
+                // yang melempar lolos sebelum delete() sempat jalan.
                 runCatching { r.doc.delete() }
-                if (stagingName != null &&
-                    !runCatching { r.doc.exists() }.getOrDefault(true)
-                ) {
+                if (!runCatching { r.doc.exists() }.getOrDefault(true)) {
                     StoragePrefs.forgetExternalStagingClaim(
-                        appContext, tree.uri.toString() + "|" + stagingName
+                        appContext, r.stagingKey
                     )
                 }
                 null
@@ -1193,7 +1257,13 @@ class FileSaver(context: Context) {
         // Rename ditolak SESUDAH writer terkonsumsi penuh (issue
         // #2267): staging berisi data utuh dipertahankan, bukan
         // dihapus lalu writer dipanggil ulang.
-        class RenameFailed(val doc: DocumentFile) : StageResult()
+        // stagingKey = kunci klaim persis yang dicatat
+        // stageIntoDoc (issue #2685): satu sumber kebenaran,
+        // pemanggil tak menurunkan ulang dari doc.name.
+        class RenameFailed(
+            val doc: DocumentFile,
+            val stagingKey: String
+        ) : StageResult()
     }
 
     /** Tarian staging SAF bersama (issue #1301): klaim nama unik + buat
@@ -1266,7 +1336,17 @@ class FileSaver(context: Context) {
         inFlightStagingNames.add(stagingKey)
         // Catat staging milik aplikasi (issue #1682) — sapuan folder luar
         // (SAF) hanya menghapus staging yang kuncinya tercatat.
-        StoragePrefs.noteExternalStagingClaim(appContext, stagingKey)
+        // Tak tercatat = jangan lanjut (issue #2682): staging
+        // dibuang sebelum writer terkonsumsi, pemanggil jatuh ke
+        // tulis langsung sebagai jalan terakhir.
+        if (!StoragePrefs.noteExternalStagingClaim(appContext, stagingKey)) {
+            inFlightStagingNames.remove(stagingKey)
+            runCatching { stagingDoc.delete() }
+            if (!runCatching { stagingDoc.exists() }.getOrDefault(true)) {
+                StoragePrefs.forgetExternalStagingClaim(appContext, stagingKey)
+            }
+            return StageResult.Unavailable
+        }
         try {
             // openOutputStream juga bisa melempar pada provider yang
             // sama (issue #1462): jalur null di bawah sudah menghapus
@@ -1304,7 +1384,7 @@ class FileSaver(context: Context) {
                 // (issue #2267) Writer sudah terkonsumsi: staging
                 // utuh dipertahankan untuk pemulihan manual.
                 stagingDipertahankan = true
-                return StageResult.RenameFailed(stagingDoc)
+                return StageResult.RenameFailed(stagingDoc, stagingKey)
             }
             renameSucceeded = true
             renamedDoc = runCatching {
@@ -1475,12 +1555,28 @@ class FileSaver(context: Context) {
             }
             val target = File(dir, unique)
             inFlightStagingNames.add(target.absolutePath)
-            StoragePrefs.noteExternalStagingClaim(appContext, target.absolutePath)
-            StoragePrefs.noteFinalClaim(
-                appContext, target.absolutePath,
-                runCatching { dir.canonicalFile.absolutePath }.getOrNull()
-                    ?: dir.absolutePath
-            )
+            // Klaim tak tercatat = rute ditolak sebelum writer
+            // terkonsumsi (issue #2682), pemanggil mencoba rute
+            // berikut; penanda in-flight tak ditinggalkan.
+            if (!StoragePrefs.noteExternalStagingClaim(
+                    appContext, target.absolutePath
+                )
+            ) {
+                inFlightStagingNames.remove(target.absolutePath)
+                throw IOException("Staging claim note commit failed")
+            }
+            if (!StoragePrefs.noteFinalClaim(
+                    appContext, target.absolutePath,
+                    runCatching { dir.canonicalFile.absolutePath }.getOrNull()
+                        ?: dir.absolutePath
+                )
+            ) {
+                inFlightStagingNames.remove(target.absolutePath)
+                StoragePrefs.forgetExternalStagingClaim(
+                    appContext, target.absolutePath
+                )
+                throw IOException("Final claim note commit failed")
+            }
             target to unique
         }
         val (target, unique) = claimed
@@ -1506,7 +1602,8 @@ class FileSaver(context: Context) {
                 // tanpa catatan (issue #2430).
                 inFlightStagingNames.remove(target.absolutePath)
                 noteSecondaryDiagnostic(
-                    "MediaStore DATA cleanup failed for ${target.absolutePath}; claim kept for sweep"
+                    "MediaStore DATA cleanup failed, claim kept for sweep: " +
+                        target.absolutePath
                 )
             }
         }
@@ -1522,7 +1619,7 @@ class FileSaver(context: Context) {
             noteSecondaryDiagnostic(
                 "MediaStore DATA insert ${target.absolutePath}: " +
                     (insertResult.exceptionOrNull()?.let {
-                        "${it.javaClass.simpleName}: ${it.message}"
+                        it.javaClass.simpleName
                     } ?: "returned null")
             )
             // Insert gagal bisa tetap membuat berkas 0 byte di
@@ -1538,7 +1635,7 @@ class FileSaver(context: Context) {
             noteSecondaryDiagnostic(
                 "MediaStore DATA open ${target.absolutePath}: " +
                     (openResult.exceptionOrNull()?.let {
-                        "${it.javaClass.simpleName}: ${it.message}"
+                        it.javaClass.simpleName
                     } ?: "returned null")
             )
             deleteRowAndForget(uri)
@@ -1672,7 +1769,7 @@ class FileSaver(context: Context) {
         if (result == null) {
             noteSecondaryDiagnostic(
                 "ExternalStorageProvider tree " +
-                    "$safeDocId: create/write refused"
+                    "create/write refused: $safeDocId"
             )
         }
         // Baca balik nama AKTUAL dokumen (issue #2443) sebelum
@@ -1756,14 +1853,14 @@ class FileSaver(context: Context) {
                 )
             ) {
                 noteSecondaryDiagnostic(
-                    "runtime/$view cannot create ${dir.absolutePath}"
+                    "runtime $view cannot create ${dir.absolutePath}"
                 )
                 continue
             }
             val probeOk = probeWritableDirectory(dir)
             if (!probeOk) {
                 noteSecondaryDiagnostic(
-                    "runtime/$view probe ${dir.absolutePath}: not writable"
+                    "runtime $view probe ${dir.absolutePath}: not writable"
                 )
                 continue
             }
@@ -1776,8 +1873,8 @@ class FileSaver(context: Context) {
                 // terkonsumsi sebab asli wajib naik apa adanya.
                 if (writerConsumed(writer)) throw e
                 noteSecondaryDiagnostic(
-                    "runtime/$view write ${dir.absolutePath}: " +
-                        "${e.javaClass.simpleName}: ${e.message}"
+                    "runtime $view write ${dir.absolutePath}: " +
+                        e.javaClass.simpleName
                 )
                 continue
             }
@@ -1863,13 +1960,13 @@ class FileSaver(context: Context) {
                 if (writerConsumed(writer)) {
                     noteSecondaryDiagnostic(
                         "secondary write $routeName failed mid-write: " +
-                            "${e.javaClass.simpleName}: ${e.message}"
+                            e.javaClass.simpleName
                     )
                     throw e
                 }
                 noteSecondaryDiagnostic(
                     "secondary write $routeName refused: " +
-                        "${e.javaClass.simpleName}: ${e.message}"
+                        e.javaClass.simpleName
                 )
                 null
             }
@@ -1883,8 +1980,14 @@ class FileSaver(context: Context) {
         // penolakan/kegagalan rute, bukan terdesak keluar oleh
         // baris sukses publish biasa.
         if (result != null) {
+            // Baris sukses tak masuk buffer attempts, jadi
+            // redaksinya di sini (issue #2683) -- path + nama
+            // berkas mentah tak boleh ke ekspor log realtime.
             App.logEvent(
-                "STORAGE secondary write OK: ${result.filePath ?: folder}/$fileName"
+                "STORAGE " + redactDiagnosticText(
+                    "secondary write OK: " +
+                        "${result.filePath ?: folder}/$fileName"
+                )
             )
         } else {
             noteSecondaryDiagnostic(
@@ -1960,7 +2063,8 @@ class FileSaver(context: Context) {
                     // menjangkaunya lewat URI pohon klaimnya.
                     throw IOException(
                         "Provider refused to rename staging file " +
-                            "${r.doc.name} to $fileName; complete staging " +
+                            "${r.stagingKey.substringAfter('|')} to " +
+                            "$fileName; complete staging " +
                             "kept at ${r.doc.uri}"
                     )
                 }
@@ -1970,13 +2074,14 @@ class FileSaver(context: Context) {
                 // bila dokumen terbukti hilang (issue #2575): hapus
                 // yang gagal meninggalkan staging yang masih tercatat
                 // sehingga sapuan klaim bisa membuangnya.
-                val stagingName = r.doc.name
+                // Kunci klaim dari stageIntoDoc (issue #2685),
+                // bukan doc.name ulang: nama null/kosong tak
+                // cocok dengan fallback tercatat dan kueri nama
+                // yang melempar lolos sebelum delete() jalan.
                 runCatching { r.doc.delete() }
-                if (stagingName != null &&
-                    !runCatching { r.doc.exists() }.getOrDefault(true)
-                ) {
+                if (!runCatching { r.doc.exists() }.getOrDefault(true)) {
                     StoragePrefs.forgetExternalStagingClaim(
-                        appContext, tree.uri.toString() + "|" + stagingName
+                        appContext, r.stagingKey
                     )
                 }
                 return null
@@ -2335,6 +2440,9 @@ class FileSaver(context: Context) {
      *  pemanggil start dingin menjadwalkan sapuan penuh terpisah
      *  sesudah start reda. */
     fun cleanupOrphanPartials(items: List<DownloadItem>, includeExternalDirs: Boolean = true): Long {
+        // Kunci klaim kotor dicoba commit ulang dulu (issue
+        // #2682) agar sapuan menilai catatan yang sudah mendarat.
+        runCatching { StoragePrefs.retryPendingClaimCommits(appContext) }
         var freed = 0L
         var deletedInternal = false
         // Baris MediaStore pending yatim milik sendiri (issue #734) disapu
@@ -2773,7 +2881,19 @@ class FileSaver(context: Context) {
         // mati di tengah publish meninggalkan klaim 0 byte yang
         // hanya bisa disapu sweepStaleFinalClaims berdasar catatan
         // ini. Dilupakan di catch + sebelum return sukses.
-        StoragePrefs.noteFinalClaim(appContext, target.absolutePath, trustedDir)
+        // Klaim tak tercatat = publish batal (issue #2682):
+        // partial utuh dipertahankan untuk percobaan berikut,
+        // klaim kosong dibuang.
+        if (!StoragePrefs.noteFinalClaim(
+                appContext, target.absolutePath, trustedDir
+            )
+        ) {
+            runCatching { target.delete() }
+            if (!target.exists()) {
+                StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            }
+            throw IOException("Final claim note commit failed")
+        }
         var completed = false
         // (issue #2198): true bila target di titik kegagalan bisa jadi
         // klaim asing — catch di bawah wajib TIDAK menghapusnya.
@@ -2814,7 +2934,14 @@ class FileSaver(context: Context) {
                     // Catat staging milik aplikasi (issue #1682) — lihat
                     // writePlainFileStaged untuk alasannya.
                     inFlightStagingNames.add(staging.absolutePath)
-                    StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
+                    if (!StoragePrefs.noteExternalStagingClaim(
+                            appContext, staging.absolutePath
+                        )
+                    ) {
+                        // Issue #2682: finally membuang staging,
+                        // catch membuang klaim final, partial utuh.
+                        throw IOException("Staging claim note commit failed")
+                    }
                     try {
                         // Buka TANPA mengikuti symlink (#1892); sumber
                         // dibaca TANPA mengikuti symlink (#1947).
@@ -2878,7 +3005,12 @@ class FileSaver(context: Context) {
                 // Catat staging milik aplikasi (issue #1682) — lihat
                 // writePlainFileStaged untuk alasannya.
                 inFlightStagingNames.add(staging.absolutePath)
-                StoragePrefs.noteExternalStagingClaim(appContext, staging.absolutePath)
+                if (!StoragePrefs.noteExternalStagingClaim(
+                        appContext, staging.absolutePath
+                    )
+                ) {
+                    throw IOException("Staging claim note commit failed")
+                }
                 try {
                     // Buka TANPA mengikuti symlink (#1892); sumber
                     // dibaca TANPA mengikuti symlink (#1947).
@@ -3621,8 +3753,25 @@ class FileSaver(context: Context) {
                     // uniqueTargetFile: renameTo menimpa target yang ada tanpa
                     // peringatan — file item lain bisa hilang diam-diam.
                     val target = uniqueTargetFile(File(file.parentFile, clean))
-                    // Klaim nama final dicatat (issue #2288).
-                    StoragePrefs.noteFinalClaim(appContext, target.absolutePath, trustedParentCanon)
+                    // Klaim nama final dicatat (issue #2288). Tak
+                    // tercatat = rename batal (issue #2682), berkas
+                    // asal utuh dan klaim kosong dibuang.
+                    if (!StoragePrefs.noteFinalClaim(
+                            appContext, target.absolutePath, trustedParentCanon
+                        )
+                    ) {
+                        runCatching {
+                            if (target.isFile && target.length() == 0L) {
+                                target.delete()
+                            }
+                        }
+                        if (claimForgetAllowed(false, target.exists())) {
+                            StoragePrefs.forgetFinalClaim(
+                                appContext, target.absolutePath
+                            )
+                        }
+                        return null
+                    }
                     // Pasca-cek induk (issue #2167, pola mkdir #2110):
                     // tangkapan kanonikal di uniqueTargetFile bisa sudah
                     // tertukar sebelum ditangkap (jendela antara validasi
@@ -4396,8 +4545,26 @@ class FileSaver(context: Context) {
                         cleanupNewSubDir()
                         throw e
                     }
-                    // Klaim nama final dicatat (issue #2288).
-                    StoragePrefs.noteFinalClaim(appContext, target.absolutePath, subDir.absolutePath)
+                    // Klaim nama final dicatat (issue #2288). Tak
+                    // tercatat = organize batal (issue #2682),
+                    // berkas tetap di folder asal.
+                    if (!StoragePrefs.noteFinalClaim(
+                            appContext, target.absolutePath, subDir.absolutePath
+                        )
+                    ) {
+                        runCatching {
+                            if (target.isFile && target.length() == 0L) {
+                                target.delete()
+                            }
+                        }
+                        cleanupNewSubDir()
+                        if (claimForgetAllowed(false, target.exists())) {
+                            StoragePrefs.forgetFinalClaim(
+                                appContext, target.absolutePath
+                            )
+                        }
+                        return result
+                    }
                     // Pasca-cek induk sumber (issue #2200): I/O di atas
                     // memberi jendela milidetik tempat induk bisa ditukar
                     // — nilai terhadap tangkapan awal cabang, bukan

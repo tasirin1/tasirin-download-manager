@@ -283,6 +283,17 @@ class StagingNoFollowTest {
             "sukses hanya log realtime",
             chain.contains("App.logEvent(")
         )
+        // Issue #2683: redaksi di sumber -- buffer + log realtime
+        // menerima bentuk tersamar, baris sukses ikut diredaksi,
+        // dan pesan eksepsi mentah tak dicatat.
+        val note = bodyOf(
+            fileSaverStripped(), "fun noteSecondaryDiagnostic("
+        )
+        assertTrue(note.contains("val safe = redactDiagnosticText(message)"))
+        assertTrue(note.contains("secondaryDiagnostics += safe"))
+        assertTrue(!note.contains("secondaryDiagnostics += message"))
+        assertTrue(chain.contains("redactDiagnosticText("))
+        assertTrue(!chain.contains("e.message"))
     }
 
     @Test
@@ -325,6 +336,17 @@ class StagingNoFollowTest {
         val copy = bodyOf(fileSaverStripped(), "fun copyToStagingDoc(")
         assertTrue(copy.contains("r.doc.exists()"))
         assertTrue(copy.contains("forgetExternalStagingClaim("))
+        // Issue #2685: kunci klaim dibawa RenameFailed dari
+        // stageIntoDoc; kedua pemanggil tak membaca ulang
+        // doc.name tanpa penjaga untuk menurunkan kuncinya.
+        assertTrue(copy.contains("r.stagingKey"))
+        assertTrue(!copy.contains("r.doc.name"))
+        assertTrue(custom.contains("r.stagingKey"))
+        assertTrue(!custom.contains("val stagingName = r.doc.name"))
+        val stage = bodyOf(fileSaverStripped(), "fun stageIntoDoc(")
+        assertTrue(
+            stage.contains("RenameFailed(stagingDoc, stagingKey)")
+        )
     }
 
     @Test

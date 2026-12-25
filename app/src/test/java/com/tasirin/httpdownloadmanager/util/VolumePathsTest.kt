@@ -510,6 +510,24 @@ class VolumePathsTest {
                 "secondary write OK: /storage/ABCD-1234/Folder Pribadi/film.mp4"
             )
         )
+        // Issue #2683; ekspektasi port Python 1:1
+        // (audit-dm-20261225-4/port-2683.py): pesan diagnostik
+        // realtime tersamar di sumber, bentuknya idempoten.
+        assertEquals(
+            "secondary write all routes refused: /storage/6EC3…/…/…",
+            redactDiagnosticText(
+                "secondary write all routes refused: " +
+                    "/storage/6EC3-C749/Folder Pribadi/film.mp4"
+            )
+        )
+        assertEquals(
+            "runtime write probe /mnt/runtime/write/6EC3…/…: not writable",
+            redactDiagnosticText(
+                "runtime write probe " +
+                    "/mnt/runtime/write/6EC3-C749/Folder Pribadi: " +
+                    "not writable"
+            )
+        )
         assertEquals(
             "MediaStore DATA insert /storage/ABCD…/…/…: IOException",
             redactDiagnosticText(
@@ -539,6 +557,23 @@ class VolumePathsTest {
             "6EC3…:…/…", redactDiagnosticDocId("6EC3-C749:Movies/Pribadi")
         )
         assertEquals("6EC3…:", redactDiagnosticDocId("6EC3-C749:"))
+        // Issue #2687; ekspektasi port Python 1:1
+        // (audit-dm-20261225-4/port-2687.py): segmen tunggal dan
+        // segmen pertama path non-storage ikut disamarkan, akar
+        // sistem yang dikenal tetap terbaca.
+        assertEquals("/…", redactDiagnosticPath("/NamaFolderPribadi"))
+        assertEquals("/…/…", redactDiagnosticPath("/NamaPribadi/sub"))
+        assertEquals(
+            "/…/…/…", redactDiagnosticPath("/home/pribadi/film.mp4")
+        )
+        assertEquals(
+            "/data/…/…/…/…",
+            redactDiagnosticPath("/data/data/com.x/files/a")
+        )
+        assertEquals("/mnt/…/…", redactDiagnosticPath("/mnt/usb/Film"))
+        assertEquals(
+            "/sdcard/…/…", redactDiagnosticPath("/sdcard/Download/rahasia")
+        )
         assertEquals(
             "content://com.android.externalstorage.documents/…/ABCD…:…/…",
             redactDiagnosticUri(
@@ -626,6 +661,43 @@ class VolumePathsTest {
             grantStillNeeded(
                 "/storage/emulated/0/Movies",
                 listOf("/storage/emulated/0/movies"), false
+            )
+        )
+    }
+
+    @Test
+    fun `grantPathCovers searah sadar kapital FAT dan alias primer`() {
+        // Issue #2686; ekspektasi port Python 1:1
+        // (audit-dm-20261225-4/port-2686.py).
+        assertTrue(
+            VolumePaths.grantPathCovers(
+                "/storage/6EC3-C749", "/storage/6ec3-c749/Download"
+            )
+        )
+        assertTrue(
+            VolumePaths.grantPathCovers(
+                "/storage/emulated/0", "/sdcard/Download"
+            )
+        )
+        assertTrue(
+            VolumePaths.grantPathCovers(
+                "/sdcard", "/storage/emulated/0/Download"
+            )
+        )
+        assertFalse(
+            VolumePaths.grantPathCovers(
+                "/storage/6EC3-C749/Download", "/storage/6ec3-c749"
+            )
+        )
+        assertFalse(
+            VolumePaths.grantPathCovers(
+                "/storage/6EC3-C749/Down", "/storage/6ec3-c749/Download"
+            )
+        )
+        assertFalse(
+            VolumePaths.grantPathCovers(
+                "/storage/emulated/0/Movies",
+                "/storage/emulated/0/movies/Sub"
             )
         )
     }

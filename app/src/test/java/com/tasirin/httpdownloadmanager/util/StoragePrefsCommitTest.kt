@@ -490,6 +490,50 @@ class StoragePrefsCommitTest {
     }
 
     @Test
+    fun `gagal commit secret dan PIN memulihkan memori prefs ke nilai lama`() {
+        // Issue #2684: commit() yang gagal sudah menimpa memori
+        // prefs dengan nilai baru; fallback yang membaca ulang
+        // prefs mengembalikan nilai baru itu, dan PIN baru
+        // efektif dalam proses walau disk masih lama. Nilai lama
+        // wajib ditangkap sebelum editor dan dipulihkan ke memori
+        // sesudah commit gagal.
+        val src = stripNonCode(prefsSource())
+        val fallback = bodyOf(src, "fun fallbackSecretAfterFailedWrite(")
+        assertTrue(
+            "fallback tak boleh membaca ulang prefs sesudah commit gagal",
+            !fallback.contains("safeString")
+        )
+        for (anchor in listOf(
+            "fun setServerPin(",
+            "fun partialStreamSecret(",
+            "fun rotateServerSessionSecret(",
+            "fun rotatePartialStreamSecret(",
+            "fun rotateAllSessionSecrets("
+        )) {
+            val body = bodyOf(src, anchor)
+            val commitAt = body.indexOf(".commit()")
+            val captureAt = body.indexOf("val old")
+            assertTrue(
+                "$anchor harus menangkap nilai lama sebelum commit",
+                captureAt in 0 until commitAt
+            )
+            assertTrue(
+                "$anchor harus memulihkan memori sesudah commit gagal",
+                body.indexOf("restorePrefsValuesAfterFailedCommit(") >
+                    commitAt
+            )
+        }
+        val restore = bodyOf(
+            src, "fun restorePrefsValuesAfterFailedCommit("
+        )
+        assertTrue(
+            "pemulihan menulis ulang nilai lama ke memori prefs",
+            restore.contains("editor.putString(key, value)") &&
+                restore.contains("editor.apply()")
+        )
+    }
+
+    @Test
     fun `catatan klaim yatim ditulis commit sinkron`() {
         // Issue #2574: catatan klaim ada untuk menyapu yatim sesudah
         // proses mati di tengah tulis; apply() yang belum flush kalah
@@ -501,7 +545,10 @@ class StoragePrefsCommitTest {
         // berkas final yang sudah terbit. Issue #2627: hasil
         // commit ketiga note* + catatan hibah SAF wajib diperiksa
         // (commitClaimNote mengembalikan Boolean + jejak log),
-        // bukan dibuang pola edit(commit = true).
+        // bukan dibuang pola edit(commit = true). Issue #2682:
+        // ketiga forget* ikut lewat commitClaimNote yang sama,
+        // kunci yang commit-nya gagal ditandai kotor dan dicoba
+        // ulang, dan pemanggil kritis note* memeriksa Boolean-nya.
         val src = stripNonCode(prefsSource())
         for (anchor in listOf(
             "fun forgetPendingMediaStoreRow(",
@@ -510,12 +557,20 @@ class StoragePrefsCommitTest {
         )) {
             val body = bodyOf(src, anchor)
             assertEquals(
-                "$anchor harus tepat satu edit(commit = true)",
-                1, countOccurrences(body, "edit(commit = true)")
+                "$anchor harus tepat satu commitClaimNote yang diperiksa",
+                1, countOccurrences(body, "commitClaimNote(")
+            )
+            assertEquals(
+                "$anchor tak boleh membuang hasil commit",
+                0, countOccurrences(body, "edit(commit = true)")
             )
             assertEquals(
                 "$anchor tak boleh memakai apply() (.edit {)",
                 0, countOccurrences(body, ".edit {")
+            )
+            assertTrue(
+                "$anchor harus mencoba ulang kunci kotor lebih dulu",
+                body.contains("retryDirtyClaimCommitsLocked(context)")
             )
         }
         for (anchor in listOf(
@@ -541,7 +596,26 @@ class StoragePrefsCommitTest {
         val helper = bodyOf(src, "fun commitClaimNote(")
         assertTrue(
             "commitClaimNote wajib memeriksa hasil editor.commit()",
-            helper.contains("if (editor.commit()) return true")
+            helper.contains("if (editor.commit()) {")
+        )
+        assertTrue(
+            "commit gagal wajib menandai kunci kotor (issue #2682)",
+            helper.contains("dirtyClaimKeys.add(key)")
+        )
+        assertTrue(
+            "commit sukses wajib membersihkan kunci kotor",
+            helper.contains("dirtyClaimKeys.remove(key)")
+        )
+        // Pemanggil kritis memeriksa Boolean note* (issue #2682):
+        // tak ada lagi pernyataan telanjang di FileSaver.
+        val saver = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/FileSaver.kt"
+        )?.readText() ?: error("FileSaver.kt tidak ditemukan")
+        assertEquals(
+            "semua situs note* FileSaver wajib diperiksa pemanggilnya",
+            countOccurrences(saver, "StoragePrefs.note"),
+            countOccurrences(saver, "if (!StoragePrefs.note")
         )
         assertTrue(
             "kegagalan commit catatan klaim wajib berjejak log",
