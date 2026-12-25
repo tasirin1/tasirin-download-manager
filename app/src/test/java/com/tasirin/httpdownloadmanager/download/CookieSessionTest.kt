@@ -137,4 +137,51 @@ class CookieSessionTest {
         // Asal dinormalisasi seperti kunci (huruf besar / titik akhir).
         assertTrue(isStoredCookieOriginAcceptable(origin = "WWW.Example.COM.", domain = "example.com"))
     }
+
+    @Test
+    fun `plafon jar - ukuran nama plus nilai dibatasi 4096 (issue 2500)`() {
+        assertTrue(isCookieSizeAllowed("a", "x".repeat(4095)))
+        assertFalse(isCookieSizeAllowed("a", "x".repeat(4096)))
+        val headers = mapOf(
+            "Set-Cookie" to listOf("big=" + "x".repeat(5000) + "; Max-Age=3600; Path=/")
+        )
+        assertTrue(acceptedResponseCookies("example.com", headers, "https").isEmpty())
+    }
+
+    @Test
+    fun `plafon jar - kelebihan per domain dibuang, cookie lama dipertahankan (issue 2500)`() {
+        fun cookie(name: String, domain: String = "example.com"): HttpCookie =
+            HttpCookie(name, "v").apply { this.domain = domain; path = "/" }
+        // 51 tanaman baru satu domain: yang ke-51 dibuang.
+        val many = (0..50).map { cookie("c$it") }
+        assertEquals(listOf("c50"), cookiesToEvictForCaps(many, emptySet()).map { it.name })
+        // Cookie lama di ekor daftar menang atas tanaman baru di kepala.
+        val mixed = (0 until 50).map { cookie("n$it") } + cookie("old")
+        val evicted = cookiesToEvictForCaps(
+            mixed, setOf(cookieIdentityKey("old", "example.com", "/"))
+        )
+        assertEquals(listOf("n49"), evicted.map { it.name })
+        // Kegedean selalu dibuang; domain lain tak ikut kena.
+        val big = HttpCookie("big", "x".repeat(5000)).apply {
+            domain = "example.com"; path = "/"
+        }
+        assertEquals(
+            listOf("big"),
+            cookiesToEvictForCaps(listOf(big, cookie("ok", "other.com")), emptySet())
+                .map { it.name }
+        )
+    }
+
+    @Test
+    fun `plafon jar - header kirim dibatasi 16 KiB (issue 2500)`() {
+        val cookies = (0 until 5).map { i ->
+            HttpCookie("c$i", "x".repeat(4000)).apply {
+                domain = "example.com"; path = "/"; maxAge = 3600
+            }
+        }
+        val header = jarCookieHeaderFor(cookies, "example.com", "https", "/", emptyMap())
+        assertEquals(16_018, header.length)
+        assertTrue(header.contains("c3="))
+        assertFalse(header.contains("c4="))
+    }
 }

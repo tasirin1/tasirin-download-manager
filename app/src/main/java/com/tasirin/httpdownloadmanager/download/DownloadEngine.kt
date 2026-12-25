@@ -162,8 +162,18 @@ class DownloadEngine(appContext: Context) {
         override fun put(uri: URI?, responseHeaders: Map<String, List<String>>) {
             val host = uri?.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
             if (host.isEmpty() || isIpLiteral(host)) return
+            val beforeIdentities = runCatching {
+                cookieStore.cookies.map {
+                    cookieIdentityKey(it.name, it.domain.orEmpty(), it.path.orEmpty())
+                }.toSet()
+            }.getOrDefault(emptySet())
             recordCookieOrigins(host, responseHeaders, uri?.scheme)
             super.put(uri, responseHeaders)
+            // Plafon jar (issue #2500): super.put platform menyimpan
+            // tanpa batas jumlah/ukuran, jadi kelebihan dibuang di
+            // sini (cookie lama dipertahankan) dan peta metadata
+            // dipangkas ke cookie yang benar-benar hidup.
+            enforceCookieJarCaps(beforeIdentities)
             // Cookie ber-atribut Secure yang dipasang lewat http polos
             // ditolak (issue #2449, RFC 6265bis): origin tak-aman tak
             // boleh menanam/menimpa cookie Secure — recordCookieOrigins
@@ -184,6 +194,7 @@ class DownloadEngine(appContext: Context) {
                                 cookieOriginKey(it.name, it.domain.orEmpty()) in planted
                         }
                         .forEach { runCatching { cookieStore.remove(null, it) } }
+                    retainCookieMetadata()
                 }
             }
         }
@@ -6426,13 +6437,50 @@ class DownloadEngine(appContext: Context) {
         val host = uri.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.').orEmpty()
         if (host.isEmpty()) return
         if (isIpLiteral(host)) {
+            val beforeIdentities = runCatching {
+                cookieManager.cookieStore.cookies.map {
+                    cookieIdentityKey(it.name, it.domain.orEmpty(), it.path.orEmpty())
+                }.toSet()
+            }.getOrDefault(emptySet())
             val accepted = recordCookieOrigins(host, responseHeaders, uri.scheme)
             for (cookie in accepted) {
                 runCatching { cookieManager.cookieStore.add(uri, cookie) }
             }
+            enforceCookieJarCaps(beforeIdentities)
             return
         }
         runCatching { cookieManager.put(uri, responseHeaders) }
+    }
+
+    /** Tegakkan plafon jar cookie (issue #2500) sesudah put/panen:
+     *  cookie kegedean dan kelebihan per-domain/total dibuang dari
+     *  store (yang sudah ada sebelum respons ini dipertahankan
+     *  lebih dulu), lalu peta metadata dipangkas ke yang hidup
+     *  agar nama acak server jahat tak membengkakkan peta walau
+     *  cookie-nya sendiri ditolak plafon. Best-effort. */
+    private fun enforceCookieJarCaps(beforeIdentities: Set<String>) {
+        runCatching {
+            val evict = cookiesToEvictForCaps(
+                cookieManager.cookieStore.cookies, beforeIdentities
+            )
+            evict.forEach { runCatching { cookieManager.cookieStore.remove(null, it) } }
+        }
+        retainCookieMetadata()
+    }
+
+    /** Pangkas peta metadata cookie ke kunci cookie yang hidup di
+     *  store (issue #2500, pola retainAll persist #2281). */
+    private fun retainCookieMetadata() {
+        runCatching {
+            val liveKeys = cookieManager.cookieStore.cookies
+                .filter { !it.hasExpired() }
+                .map { cookieOriginKey(it.name, it.domain.orEmpty()) }
+                .toSet()
+            cookieOrigins.keys.retainAll(liveKeys)
+            cookieHostOnly.keys.retainAll(liveKeys)
+            cookieSetHttps.keys.retainAll(liveKeys)
+            cookieExpiresAt.keys.retainAll(liveKeys)
+        }
     }
 
     /** Nilai `Cookie` jar untuk URL asal [requestUrl] (issue #2028):
@@ -6477,6 +6525,10 @@ class DownloadEngine(appContext: Context) {
             val arr = JSONArray()
             val now = System.currentTimeMillis()
             val liveKeys = HashSet<String>()
+            // Plafon blob persist (issue #2500): pertahanan kedua
+            // bila store terisi lewat jalur asing di luar plafon jar.
+            var persistedTotal = 0
+            val persistedPerDomain = HashMap<String, Int>()
             cookieManager.cookieStore.cookies.forEach { c ->
                 if (c.hasExpired()) return@forEach
                 // Kunci hidup = SEMUA cookie belum kedaluwarsa di
@@ -6494,6 +6546,15 @@ class DownloadEngine(appContext: Context) {
                 // TTL-nya sendiri. Cookie sesi tetap hidup di memori
                 // (CookieStore) selama proses berjalan.
                 if (!shouldPersistCookie(c.maxAge)) return@forEach
+                if (!isCookieSizeAllowed(c.name, c.value.orEmpty())) return@forEach
+                val persistDomain = c.domain.orEmpty().trim().lowercase(Locale.ROOT)
+                    .trimStart('.').trimEnd('.')
+                if (persistedTotal >= MAX_COOKIES_TOTAL ||
+                    (persistedPerDomain[persistDomain] ?: 0) >= MAX_COOKIES_PER_DOMAIN
+                ) return@forEach
+                persistedTotal++
+                persistedPerDomain[persistDomain] =
+                    (persistedPerDomain[persistDomain] ?: 0) + 1
                 // expAt absolut yang tercatat saat pasang/muat (issue
                 // #2444), BUKAN sekarang + maxAge penuh: yang terakhir
                 // memperpanjang umur cookie tiap persist. Cookie yang
@@ -6579,6 +6640,10 @@ class DownloadEngine(appContext: Context) {
             }
             val arr = JSONArray(plain)
             val now = System.currentTimeMillis()
+            // Plafon muat blob (issue #2500): blob warisan/racun yang
+            // membengkak tak dihidupkan utuh ke jar.
+            var loadedTotal = 0
+            val loadedPerDomain = HashMap<String, Int>()
             for (i in 0 until arr.length()) {
                 runCatching {
                     val obj = arr.getJSONObject(i)
@@ -6607,6 +6672,15 @@ class DownloadEngine(appContext: Context) {
                     val domain = obj.getString("domain")
                     val origin = if (obj.has("origin")) obj.optString("origin", "") else ""
                     if (!isStoredCookieOriginAcceptable(origin.ifEmpty { null }, domain)) return@runCatching
+                    if (!isCookieSizeAllowed(
+                            obj.getString("name"), obj.getString("value")
+                        )
+                    ) return@runCatching
+                    val loadDomain = domain.trim().lowercase(Locale.ROOT)
+                        .trimStart('.').trimEnd('.')
+                    if (loadedTotal >= MAX_COOKIES_TOTAL ||
+                        (loadedPerDomain[loadDomain] ?: 0) >= MAX_COOKIES_PER_DOMAIN
+                    ) return@runCatching
                     val cookie = HttpCookie(obj.getString("name"), obj.getString("value"))
                     cookie.domain = domain
                     cookie.path = obj.getString("path")
@@ -6621,6 +6695,9 @@ class DownloadEngine(appContext: Context) {
                         cookie.maxAge = if (storedAge < 0) COOKIE_LEGACY_MAX_AGE_SEC else storedAge
                     }
                     if (cookie.hasExpired()) return@runCatching
+                    loadedTotal++
+                    loadedPerDomain[loadDomain] =
+                        (loadedPerDomain[loadDomain] ?: 0) + 1
                     cookieManager.cookieStore.add(null, cookie)
                     // Kedaluwarsa absolut ikut dicatat (issue #2444):
                     // persist berikutnya menulis expAt yang sama, bukan
@@ -7279,6 +7356,59 @@ internal fun restoredCookieHostOnly(
 internal fun isStoredSessionCookie(hasMaxAge: Boolean, storedMaxAge: Long): Boolean =
     hasMaxAge && storedMaxAge <= 0
 
+// Plafon jar cookie engine (issue #2500).
+internal const val MAX_COOKIE_NAME_VALUE_CHARS = 4096
+internal const val MAX_COOKIES_PER_DOMAIN = 50
+internal const val MAX_COOKIES_TOTAL = 500
+internal const val MAX_COOKIE_HEADER_CHARS = 16_384
+
+/** Ukuran satu cookie layak simpan (issue #2500): nama+nilai
+ *  dibatasi 4096 karakter (plafon per-cookie RFC 6265bis).
+ *  Murni agar bisa di-unit-test. */
+internal fun isCookieSizeAllowed(name: String, value: String): Boolean =
+    name.length + value.length <= MAX_COOKIE_NAME_VALUE_CHARS
+
+/** Identitas cookie nama+domain+path ternormalisasi (issue
+ *  #2500): path kosong berarti "/". Murni agar bisa di-unit-test. */
+internal fun cookieIdentityKey(name: String, domain: String, path: String): String =
+    cookieOriginKey(name, domain) + "\u0000" + path.ifEmpty { "/" }
+
+/** Cookie yang harus dibuang agar jar mematuhi plafon (issue
+ *  #2500): yang kegedean selalu dibuang; sisanya dipertahankan
+ *  sampai [MAX_COOKIES_PER_DOMAIN] per domain dan
+ *  [MAX_COOKIES_TOTAL] total, dengan cookie yang sudah ada
+ *  sebelum respons ini ([beforeIdentities]) dipertahankan lebih
+ *  dulu daripada tanaman baru — server jahat tak bisa menggeser
+ *  sesi sah yang sudah tersimpan. Murni agar bisa di-unit-test. */
+internal fun cookiesToEvictForCaps(
+    cookies: List<HttpCookie>,
+    beforeIdentities: Set<String>
+): List<HttpCookie> {
+    val kept = BooleanArray(cookies.size)
+    val keptPerDomain = HashMap<String, Int>()
+    var keptTotal = 0
+    for (pass in 0..1) {
+        for (i in cookies.indices) {
+            if (kept[i]) continue
+            val cookie = cookies[i]
+            if (!isCookieSizeAllowed(cookie.name, cookie.value.orEmpty())) continue
+            val identity = cookieIdentityKey(
+                cookie.name, cookie.domain.orEmpty(), cookie.path.orEmpty()
+            )
+            if ((pass == 0) != (identity in beforeIdentities)) continue
+            val domain = cookie.domain.orEmpty().trim().lowercase(Locale.ROOT)
+                .trimStart('.').trimEnd('.')
+            if (keptTotal >= MAX_COOKIES_TOTAL ||
+                (keptPerDomain[domain] ?: 0) >= MAX_COOKIES_PER_DOMAIN
+            ) continue
+            kept[i] = true
+            keptTotal++
+            keptPerDomain[domain] = (keptPerDomain[domain] ?: 0) + 1
+        }
+    }
+    return cookies.filterIndexed { i, _ -> !kept[i] }
+}
+
 /** Kunci peta asal cookie (issue #2026): nama + domain ternormalisasi
  *  (huruf kecil, tanpa titik di depan/belakang) — bentuk yang sama
  *  dipakai saat mencatat asal di put(), saat persist, dan saat muat
@@ -7321,6 +7451,8 @@ internal fun acceptedResponseCookies(
                 // tak-aman yang memasangnya adalah server salah
                 // konfigurasi atau MITM menanam fiksasi sesi.
                 if (cookie.secure && scheme.equals("http", ignoreCase = true)) return@forEach
+                // Plafon ukuran per-cookie (issue #2500).
+                if (!isCookieSizeAllowed(cookie.name, cookie.value.orEmpty())) return@forEach
                 cookie.domain = domain
                 if (cookie.path.isNullOrEmpty()) cookie.path = "/"
                 accepted += cookie
@@ -7370,6 +7502,7 @@ internal fun jarCookieHeaderFor(
     val path = targetPath.ifEmpty { "/" }
     val downgrade = targetScheme.equals("http", ignoreCase = true)
     val parts = ArrayList<String>()
+    var headerChars = 0
     for (cookie in cookies) {
         if (cookie.hasExpired()) continue
         val domain = cookie.domain?.trim().orEmpty().trimStart('.').trimEnd('.')
@@ -7399,7 +7532,14 @@ internal fun jarCookieHeaderFor(
         // sebelum penolakan #2449, atau blob lama) tetap tak boleh
         // terkirim plaintext lewat http.
         if (downgrade && cookie.secure) continue
-        parts += cookie.name + "=" + cookie.value
+        // Plafon header kirim (issue #2500): jar yang terisi penuh
+        // tak boleh menghasilkan header raksasa yang ditolak server
+        // (431) untuk semua unduhan berikutnya ke domain itu.
+        val part = cookie.name + "=" + cookie.value
+        val addedChars = part.length + if (parts.isEmpty()) 0 else 2
+        if (headerChars + addedChars > MAX_COOKIE_HEADER_CHARS) continue
+        headerChars += addedChars
+        parts += part
     }
     return parts.joinToString("; ")
 }
@@ -7433,6 +7573,7 @@ internal fun hostOnlyResponseCookieKeys(
                 // `Domain=` kosong ditolak kebijakan di bawah (bukan
                 // host-only yang sah) sehingga tak masuk kunci.
                 if (!cookie.domain.isNullOrBlank()) return@forEach
+                if (!isCookieSizeAllowed(cookie.name, cookie.value.orEmpty())) return@forEach
                 if (!SocialMediaExtractor.isDownloadCookieDomainAcceptable(origin, cookie.domain)) return@forEach
                 keys += cookieOriginKey(cookie.name, origin)
             }
