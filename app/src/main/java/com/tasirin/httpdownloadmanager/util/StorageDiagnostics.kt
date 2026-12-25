@@ -369,6 +369,12 @@ private val DIAGNOSTIC_KNOWN_ROOTS = setOf(
     "apex", "dev", "proc", "sys", "cache", "sdcard"
 )
 
+/** applicationId aplikasi ini (app/build.gradle.kts): satu-
+ *  satunya nama paket yang boleh tampil di redaksi diagnostik
+ *  (issue #2882). Bila applicationId berubah, paket sendiri
+ *  ikut tersamar -- arah aman. */
+private const val OWN_PACKAGE = "com.tasirin.httpdownloadmanager"
+
 internal fun redactDiagnosticPath(path: String): String {
     val normalized = VolumePaths.normalizeLexically(path.trim())
     if (!normalized.startsWith("/")) return "…"
@@ -420,7 +426,12 @@ internal fun redactDiagnosticPath(path: String): String {
     val appStructure = rest.size >= 4 && rest[0] == "Android" &&
         rest[1] == "data" && rest[3] == "files"
     val maskedRest = if (appStructure) {
-        rest.take(4) + rest.drop(4).map { "…" }
+        // Hanya paket aplikasi SENDIRI yang dipertahankan
+        // (issue #2882): nama paket aplikasi lain di struktur
+        // Android/data ikut terkirim ekspor log sebelumnya.
+        val pkg = if (rest[2] == OWN_PACKAGE) rest[2] else "…"
+        listOf(rest[0], rest[1], pkg, rest[3]) +
+            rest.drop(4).map { "…" }
     } else {
         rest.map { "…" }
     }

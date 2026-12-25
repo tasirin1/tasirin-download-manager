@@ -620,9 +620,19 @@ class VolumePathsTest {
             "/storage/emulated/0/…/…",
             redactDiagnosticPath("/storage/emulated/0/Download/rahasia")
         )
+        // Issue #2882 (port2882.py): paket aplikasi lain disamarkan,
+        // paket sendiri dipertahankan.
         assertEquals(
-            "/storage/ABCD…/Android/data/com.x/files/…",
+            "/storage/ABCD…/Android/data/…/files/…",
             redactDiagnosticPath("/storage/ABCD-1234/Android/data/com.x/files/a.part")
+        )
+        assertEquals(
+            "/storage/ABCD…/Android/data/" +
+                "com.tasirin.httpdownloadmanager/files/…",
+            redactDiagnosticPath(
+                "/storage/ABCD-1234/Android/data/" +
+                    "com.tasirin.httpdownloadmanager/files/a.part"
+            )
         )
         assertEquals(
             "/mnt/runtime/write/ABCD…/…",
