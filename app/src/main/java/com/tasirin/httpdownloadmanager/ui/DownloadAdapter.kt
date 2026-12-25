@@ -314,7 +314,10 @@ class DownloadAdapter(private val listener: Listener) :
             mime == "application/pdf" || mime.startsWith("text") -> R.drawable.bg_home_tile_doc
             mime == "application/zip" ||
                 mime == "application/x-rar-compressed" ||
-                mime == "application/x-7z-compressed" -> R.drawable.bg_home_tile_archive
+                mime == "application/x-7z-compressed" ||
+                mime == "application/x-tar" ||
+                mime == "application/gzip" ||
+                mime == "application/x-xz" -> R.drawable.bg_home_tile_archive
             else -> R.drawable.bg_home_tile_generic
         }
     }
@@ -329,7 +332,10 @@ class DownloadAdapter(private val listener: Listener) :
             mime == "application/pdf" || mime.startsWith("text") -> R.drawable.ic_file_doc
             mime == "application/zip" ||
                 mime == "application/x-rar-compressed" ||
-                mime == "application/x-7z-compressed" -> R.drawable.ic_file_archive
+                mime == "application/x-7z-compressed" ||
+                mime == "application/x-tar" ||
+                mime == "application/gzip" ||
+                mime == "application/x-xz" -> R.drawable.ic_file_archive
             else -> R.drawable.ic_file_generic
         }
     }

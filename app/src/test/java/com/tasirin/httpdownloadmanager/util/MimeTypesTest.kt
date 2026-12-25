@@ -45,4 +45,23 @@ class MimeTypesTest {
         assertNull(MimeTypes.extensionFor("application/x-tidak-dikenal"))
         assertNull(MimeTypes.extensionFor(null))
     }
+    @Test
+    fun `arsip non-zip dan extensionFor selaras forFile (issue 2713)`() {
+        assertEquals("application/zip", MimeTypes.forFile("a.zip"))
+        assertEquals("application/x-rar-compressed", MimeTypes.forFile("a.rar"))
+        assertEquals("application/x-7z-compressed", MimeTypes.forFile("a.7z"))
+        assertEquals("application/x-tar", MimeTypes.forFile("a.tar"))
+        assertEquals("application/gzip", MimeTypes.forFile("a.gz"))
+        assertEquals("application/x-xz", MimeTypes.forFile("a.xz"))
+        assertEquals(".tar", MimeTypes.extensionFor("application/x-tar"))
+        assertEquals(".gz", MimeTypes.extensionFor("application/gzip"))
+        assertEquals(".xz", MimeTypes.extensionFor("application/x-xz"))
+        assertEquals(".aac", MimeTypes.extensionFor("audio/aac"))
+        assertEquals(".wav", MimeTypes.extensionFor("audio/wav"))
+        assertEquals(".flac", MimeTypes.extensionFor("audio/flac"))
+        assertEquals(".mov", MimeTypes.extensionFor("video/quicktime"))
+        assertEquals(".avi", MimeTypes.extensionFor("video/x-msvideo"))
+        assertEquals(".3gp", MimeTypes.extensionFor("video/3gpp"))
+        assertEquals(".bmp", MimeTypes.extensionFor("image/bmp"))
+    }
 }
