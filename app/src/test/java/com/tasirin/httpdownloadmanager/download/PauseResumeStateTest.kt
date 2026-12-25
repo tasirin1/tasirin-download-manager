@@ -72,6 +72,47 @@ class PauseResumeStateTest {
     }
 
     @Test
+    fun `pause dan cancel berefek samping sesudah vonis segar (issue 2675)`() {
+        // Penjaga struktural urutan: vonis status segar (updateItem/
+        // updateTransformed) wajib mendahului jobs.cancel +
+        // disconnectActive, agar aksi yang kalah balapan melawan
+        // finalisasi tak memasang bendera cancelledConns bocor.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val body = src!!
+        val pauseAt = body.indexOf("fun pause(id: String): Boolean")
+        assertTrue(pauseAt >= 0)
+        val pauseVerdict = body.indexOf("val paused = updateItem(id)", pauseAt)
+        val pauseReject = body.indexOf(
+            "if (paused?.state != DownloadState.PAUSED) return false", pauseAt
+        )
+        val pauseDisconnect = body.indexOf("disconnectActive(id)", pauseAt)
+        assertTrue(pauseVerdict > pauseAt && pauseReject > pauseVerdict)
+        assertTrue("efek samping pause harus sesudah vonis", pauseDisconnect > pauseReject)
+
+        val cancelAt = body.indexOf("private fun cancelLocked(id: String): Boolean")
+        assertTrue(cancelAt >= 0)
+        val cancelVerdict = body.indexOf("var removedTarget", cancelAt)
+        val cancelReject = body.indexOf(
+            "if (removedTarget == null) return false", cancelAt
+        )
+        val cancelDisconnect = body.indexOf("disconnectActive(id)", cancelAt)
+        assertTrue(cancelVerdict > cancelAt && cancelReject > cancelVerdict)
+        assertTrue("efek samping cancel harus sesudah vonis", cancelDisconnect > cancelReject)
+
+        val pauseAllAt = body.indexOf("private fun doPauseAll(")
+        assertTrue(pauseAllAt >= 0)
+        val pauseAllVerdict = body.indexOf("val pausedItems", pauseAllAt)
+        val pauseAllDisconnect = body.indexOf("disconnectActive(item.id)", pauseAllAt)
+        assertTrue(pauseAllVerdict > pauseAllAt)
+        assertTrue(
+            "efek samping pauseAll harus sesudah vonis",
+            pauseAllDisconnect > pauseAllVerdict
+        )
+    }
+
+    @Test
     fun `runSingle melacak koneksi sebelum menyelaraskan partial (issue 2450)`() {
         // Penjaga struktural: trackOpenedConnection wajib mendahului
         // prepareResumeOffset di runSingle agar pause/cancel di jendela

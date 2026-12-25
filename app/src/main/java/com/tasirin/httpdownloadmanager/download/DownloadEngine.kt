@@ -991,16 +991,13 @@ class DownloadEngine(appContext: Context) {
         // Hanya antrean aktif yang bisa dijeda: tanpa guard, item COMPLETED/
         // FAILED yang ter-pause (mis. via /api/action) kehilangan statusnya.
         if (target.state != DownloadState.DOWNLOADING && target.state != DownloadState.PENDING) return false
-        retryAttempts.remove(id)
-        pendingRetryTokens.remove(id)
-        speedTracker.reset(id)
-        jobs.remove(id)?.cancel()
-        disconnectActive(id)
-        // Cek ulang status SEGAR di dalam transform (pola #220, issue
-        // #1616): finalisasi (COMPLETED) yang mendarat di antara find()
-        // di atas dan updateItem ini tidak boleh ditimpa copy PAUSED —
-        // updateItem membaca item segar di dalam kunci, jadi vonis di
-        // sini atomik terhadap finalisasi konkuren.
+        // Vonis status SEGAR dulu, efek samping sesudahnya (issue
+        // #2675): finalisasi (COMPLETED) yang mendarat di antara
+        // find() di atas dan updateItem ini tidak boleh ditimpa copy
+        // PAUSED (pola #220/#1616) — dan pause yang kalah balapan
+        // itu tak boleh sudah membatalkan job/memutus koneksi serta
+        // memasang bendera cancelledConns yang tak ada lagi yang
+        // mencabutnya (koneksi sudah ter-untrack sebelum finalisasi).
         val paused = updateItem(id) {
             if (isPausableState(it.state)) {
                 it.copy(state = DownloadState.PAUSED, autoResume = false, speedBps = 0, etaSeconds = 0, retryCount = 0)
@@ -1009,6 +1006,11 @@ class DownloadEngine(appContext: Context) {
             }
         }
         if (paused?.state != DownloadState.PAUSED) return false
+        retryAttempts.remove(id)
+        pendingRetryTokens.remove(id)
+        speedTracker.reset(id)
+        jobs.remove(id)?.cancel()
+        disconnectActive(id)
         App.logEvent("DOWNLOAD PAUSED: ${target.fileName}")
         clearSegProgress(id)
         // Persist segera (issue #1558): transisi yang dipacu pengguna tak
@@ -1131,6 +1133,24 @@ class DownloadEngine(appContext: Context) {
         // menyisakan status CANCELLED): tombol Cancel terasa instan walau
         // coroutine segmen masih menyelesaikan pembatalan di background.
         // State CANCELLED dipertahankan di enum untuk item lama yang tersimpan.
+        // Penghapusan berstatus SEGAR dulu, efek samping sesudahnya
+        // (issue #2675, pola pause): finalisasi yang mendarat di
+        // antara find() di atas dan penghapusan ini tak boleh membuat
+        // berkas yang baru saja selesai ikut terhapus oleh deleteFiles
+        // di bawah (pola #220/#1616) — dan cancel yang kalah balapan
+        // tak boleh sudah membuang retry/URL sosial serta memasang
+        // bendera cancelledConns yang bocor.
+        var removedTarget: DownloadItem? = null
+        updateTransformed { daftar ->
+            val fresh = daftar.find { it.id == id }
+            if (fresh == null || !isCancellableState(fresh.state)) {
+                daftar
+            } else {
+                removedTarget = fresh
+                daftar.filterNot { it.id == id }
+            }
+        }
+        if (removedTarget == null) return false
         retryAttempts.remove(id)
         pendingRetryTokens.remove(id)
         originalSocialUrls.remove(id)
@@ -1138,23 +1158,6 @@ class DownloadEngine(appContext: Context) {
         clearSegProgress(id)
         jobs.remove(id)?.cancel()
         disconnectActive(id)
-        // Hapus dari daftar HANYA bila status SEGAR masih bukan COMPLETED
-        // (pola #220, issue #1616): finalisasi yang mendarat di antara
-        // find() di atas dan penghapusan ini tak boleh membuat berkas yang
-        // baru saja selesai ikut terhapus oleh deleteFiles di bawah
-        // (snapshot `target` membawa filePath lama yang menunjuk path
-        // tujuan yang sama dengan berkas terbitan baru pada unduhan ulang).
-        var removed = false
-        updateTransformed { daftar ->
-            val fresh = daftar.find { it.id == id }
-            if (fresh == null || !isCancellableState(fresh.state)) {
-                daftar
-            } else {
-                removed = true
-                daftar.filterNot { it.id == id }
-            }
-        }
-        if (!removed) return false
         App.logEvent("DOWNLOAD CANCELLED: ${target.fileName}")
         if (activeConns[id] == null) cancelledConns.remove(id)
         // Temp adaptif SELALU dibuang saat batal (diagnosis bug-99 B1):
@@ -1833,16 +1836,12 @@ class DownloadEngine(appContext: Context) {
 
         // Batch: satu salinan list + satu emisi StateFlow + satu penyimpanan,
         // bukan N kali update/save saat pengguna menekan Pause All.
-        targets.forEach { item ->
-            App.logEvent("DOWNLOAD PAUSED: ${item.fileName}")
-            retryAttempts.remove(item.id)
-            pendingRetryTokens.remove(item.id)
-            speedTracker.reset(item.id)
-            jobs.remove(item.id)?.cancel()
-            disconnectActive(item.id)
-            clearSegProgress(item.id)
-        }
+        // Vonis segar dulu (issue #2675): efek samping hanya untuk
+        // item yang BENAR-BENAR ter-pause di transform — item yang
+        // selesai di antara filter dan transform tak boleh sudah
+        // dibatalkan job-nya/dipasangi bendera cancelledConns bocor.
         val ids = targets.map { it.id }.toSet()
+        val pausedItems = ArrayList<DownloadItem>()
         updateTransformed { daftar ->
             daftar.map { item ->
                 // Cek ulang status SEGAR (pola #220): item yang selesai
@@ -1852,6 +1851,7 @@ class DownloadEngine(appContext: Context) {
                     (item.state == DownloadState.DOWNLOADING ||
                         item.state == DownloadState.PENDING)
                 if (stillTarget) {
+                    pausedItems += item
                     item.copy(
                         state = DownloadState.PAUSED,
                         autoResume = keepAutoResume && item.autoResume,
@@ -1864,6 +1864,15 @@ class DownloadEngine(appContext: Context) {
                     item
                 }
             }
+        }
+        pausedItems.forEach { item ->
+            App.logEvent("DOWNLOAD PAUSED: ${item.fileName}")
+            retryAttempts.remove(item.id)
+            pendingRetryTokens.remove(item.id)
+            speedTracker.reset(item.id)
+            jobs.remove(item.id)?.cancel()
+            disconnectActive(item.id)
+            clearSegProgress(item.id)
         }
         // Persist segera (issue #1739, pola #1558): transisi massal yang
         // dipacu pengguna (termasuk jalur timeout keepAutoResume=true,
