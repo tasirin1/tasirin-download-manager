@@ -204,6 +204,35 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_namaTerenkodePemisahWhitespaceTerenkodeDisamarkan() {
+        // Issue #2610: whitespace terenkode di antara nama
+        // terenkode dan pemisah sebelumnya lolos karena kelas
+        // nama regex menelan %20 lalu vonis menolak nama
+        // ber-spasi tanpa mencoba nama yang lebih pendek.
+        val cases = mapOf(
+            "?p%69n%20=SECRET123" to "?p%69n%20=<redacted>",
+            "?p%69n%20=%20SECRET123" to "?p%69n%20=%20<redacted>",
+            "?tok%65n%20:SECRET123" to "?tok%65n%20:<redacted>",
+            "?token%20%3DSECRET123" to "?token%20%3D<redacted>",
+            "?token%09=SECRET123" to "?token%09=<redacted>",
+            "?token%20:%20SECRET123" to "?token%20:%20<redacted>",
+            "?a=1&token%09=SECRET123&b=2" to "?a=1&token%09=<redacted>&b=2"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        // Penjaga hitung dan nama jinak tetap tampil.
+        assertEquals(
+            "?token_count%20=3",
+            ServerSecurity.redactQueryForLog("?token_count%20=3")
+        )
+        assertEquals(
+            "?mytoken%20=SECRET123",
+            ServerSecurity.redactQueryForLog("?mytoken%20=SECRET123")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).

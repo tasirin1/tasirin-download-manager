@@ -511,17 +511,132 @@ object ServerSecurity {
             }
         }
 
+    /** Delimiter sebelum posisi [i] untuk pemindai tambahan:
+     *  awal teks, delimiter literal pola utama, atau bentuk
+     *  terenkode/ganda-terenkodenya yang berakhir tepat di [i]. */
+    private fun hasLogDelimiterBefore(text: String, i: Int): Boolean {
+        if (i == 0) return true
+        if (text[i - 1] in "?&;,|#") return true
+        val before = text.substring(0, i).lowercase()
+        return before.endsWith("%2526") || before.endsWith("%253f") ||
+            before.endsWith("%253b") || before.endsWith("%3f") ||
+            before.endsWith("%26") || before.endsWith("%3b")
+    }
+
+    private fun isLogNameChar(c: Char): Boolean =
+        c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' ||
+            c == '.' || c == '_' || c == '-' || c == '%'
+
+    /** Akhir pemisah nama/nilai yang mulai di [j], atau -1:
+     *  whitespace literal/terenkode (`%20`/`%09`/`+`) opsional,
+     *  inti `:`/`=`/`%3A`/`%3D`/`%253D`, whitespace opsional lagi. */
+    private fun logSeparatorEnd(text: String, j: Int): Int {
+        var k = j
+        while (true) {
+            when {
+                k < text.length && text[k] in " \t\r\n+" -> k++
+                text.substring(k, minOf(k + 3, text.length)).lowercase()
+                    .let { it == "%20" || it == "%09" } -> k += 3
+                else -> break
+            }
+        }
+        val rest = text.substring(k, minOf(k + 5, text.length)).lowercase()
+        when {
+            rest.startsWith("%253d") -> k += 5
+            rest.startsWith("%3d") || rest.startsWith("%3a") -> k += 3
+            k < text.length && text[k] in ":=" -> k++
+            else -> return -1
+        }
+        while (true) {
+            when {
+                k < text.length && text[k] in " \t\r\n+" -> k++
+                text.substring(k, minOf(k + 3, text.length)).lowercase()
+                    .let { it == "%20" || it == "%09" } -> k += 3
+                else -> break
+            }
+        }
+        return k
+    }
+
+    /** Pemindai tambahan nama rahasia (issue #2610): nama
+     *  terenkode + pemisah whitespace terenkode (`p%69n%20=…`,
+     *  `token%20%3D…`, `token%09=…`) lolos pola regex karena
+     *  kelas nama rakus menelan `%20` lalu vonis callback menolak
+     *  nama ber-spasi tanpa mencoba nama yang lebih pendek.
+     *  Pemindai manual ini mencoba tiap titik pisah nama/pemisah
+     *  (terpendek dulu, nama maks 128 karakter) dan memvonis nama
+     *  hasil decode dengan pola yang sama persis, jadi penjaga
+     *  hitung tetap berlaku. Hanya bentuk ber-`%`/`+` yang
+     *  disentuh; bentuk polos tetap urusan pola utama. Nilai
+     *  berhenti di `&` mentah, sama seperti LOG_SECRET_RE.
+     *  Nama yang tak rahasia tak menelan nilainya: pemindaian
+     *  lanjut satu karakter, jadi nama bersarang di dalam nilai
+     *  tetap terlihat tahap ini/tahap berikutnya. */
+    private fun redactSupplementalSecretNames(text: String): String {
+        val out = StringBuilder(text.length)
+        val verdictCache = HashMap<String, Boolean>()
+        var i = 0
+        while (i < text.length) {
+            var consumed = false
+            if (isLogNameChar(text[i]) && hasLogDelimiterBefore(text, i)) {
+                var runEnd = i
+                while (runEnd < text.length && isLogNameChar(text[runEnd])) runEnd++
+                var j = i + 1
+                val maxNameEnd = minOf(runEnd, i + 128)
+                while (j <= maxNameEnd && !consumed) {
+                    val sepEnd = logSeparatorEnd(text, j)
+                    if (sepEnd >= 0) {
+                        val rawName = text.substring(i, j)
+                        val sep = text.substring(j, sepEnd)
+                        if (rawName.contains('%') || sep.contains('%') ||
+                            sep.contains('+')
+                        ) {
+                            val decoded = percentDecodeNameForLog(rawName)
+                            if (decoded.isNotEmpty() && decoded.all {
+                                    it in 'A'..'Z' || it in 'a'..'z' ||
+                                        it in '0'..'9' || it == '_' ||
+                                        it == '.' || it == '-'
+                                } &&
+                                verdictCache.getOrPut(decoded) {
+                                    isSecretNameForLog(decoded)
+                                }
+                            ) {
+                                var valueEnd = text.indexOf('&', sepEnd)
+                                if (valueEnd < 0) valueEnd = text.length
+                                if (valueEnd > sepEnd) {
+                                    out.append(text, i, sepEnd)
+                                    out.append("<redacted>")
+                                    i = valueEnd
+                                    consumed = true
+                                }
+                            }
+                        }
+                    }
+                    j++
+                }
+            }
+            if (!consumed) {
+                out.append(text[i])
+                i++
+            }
+        }
+        return out.toString()
+    }
+
     /** Pindai nama rahasia `nama=nilai` pada satu potongan teks
      *  (query tanpa `?` awal, atau satu segmen path): nama
      *  terenkode-huruf dulu (#2566), lalu pola utama, lalu pola
-     *  camelCase case-sensitive (#1974). */
+     *  camelCase case-sensitive (#1974), terakhir pemindai
+     *  tambahan bentuk terenkode yang tak terjangkau regex
+     *  (#2610). */
     private fun redactSecretNames(text: String): String {
         val named = LOG_SECRET_RE.replace(redactEncodedSecretNames(text)) { m ->
             m.groupValues[1] + m.groupValues[2] + "<redacted>"
         }
-        return LOG_SECRET_CAMEL_RE.replace(named) { m ->
+        val camelRedacted = LOG_SECRET_CAMEL_RE.replace(named) { m ->
             m.groupValues[1] + m.groupValues[2] + "<redacted>"
         }
+        return redactSupplementalSecretNames(camelRedacted)
     }
 
     // Segmen URL sesudah pemisah skema di dalam nilai query, untuk
