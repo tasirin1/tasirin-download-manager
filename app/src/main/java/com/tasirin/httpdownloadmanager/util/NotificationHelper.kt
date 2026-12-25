@@ -104,47 +104,44 @@ object NotificationHelper {
     private fun pausePendingIntent(context: Context): PendingIntent {
         cachedPausePendingIntent?.let { return it }
         return synchronized(this) {
-            cachedPausePendingIntent ?: run {
-                val appContext = context.applicationContext
-                val intent = Intent(appContext, DownloadService::class.java)
-                    .setAction(ACTION_PAUSE_ALL)
-                    .setPackage(appContext.packageName)
-                PendingIntent.getService(
-                    appContext, 1, intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                ).also { cachedPausePendingIntent = it }
-            }
+            cachedPausePendingIntent
+                ?: servicePendingIntent(context, 1, ACTION_PAUSE_ALL)
+                    .also { cachedPausePendingIntent = it }
         }
     }
 
     private fun resumePendingIntent(context: Context): PendingIntent {
         cachedResumePendingIntent?.let { return it }
         return synchronized(this) {
-            cachedResumePendingIntent ?: run {
-                val appContext = context.applicationContext
-                val intent = Intent(appContext, DownloadService::class.java)
-                    .setAction(ACTION_RESUME_ALL)
-                    .setPackage(appContext.packageName)
-                // getForegroundService (issue #2479): notifikasi bisa
-                // masih tampil sesudah service berhenti sendiri, dan
-                // getService dari latar ditolak sistem pada targetSdk
-                // modern. onCreate service langsung startForeground,
-                // jadi kewajiban FGS terpenuhi. API < 26 belum punya
-                // bentuk ini dan startService latar masih sah.
-                if (Build.VERSION.SDK_INT >= 26) {
-                    PendingIntent.getForegroundService(
-                        appContext, 2, intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or
-                            PendingIntent.FLAG_IMMUTABLE
-                    )
-                } else {
-                    PendingIntent.getService(
-                        appContext, 2, intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or
-                            PendingIntent.FLAG_IMMUTABLE
-                    )
-                }.also { cachedResumePendingIntent = it }
-            }
+            cachedResumePendingIntent
+                ?: servicePendingIntent(context, 2, ACTION_RESUME_ALL)
+                    .also { cachedResumePendingIntent = it }
+        }
+    }
+
+    /** PendingIntent aksi service bersama Pause/Resume.
+     *  getForegroundService (issue #2479, diperluas ke Pause oleh
+     *  #2553): notifikasi bisa masih tampil sesudah service berhenti
+     *  sendiri, dan getService dari latar ditolak sistem pada
+     *  targetSdk modern sehingga aksi hilang senyap. onCreate
+     *  service langsung startForeground, jadi kewajiban FGS
+     *  terpenuhi dan penilaian berhenti di onStartCommand menutup
+     *  start yang tak membawa kerja. API < 26 belum punya bentuk
+     *  ini dan startService latar masih sah. */
+    private fun servicePendingIntent(
+        context: Context,
+        requestCode: Int,
+        action: String
+    ): PendingIntent {
+        val appContext = context.applicationContext
+        val intent = Intent(appContext, DownloadService::class.java)
+            .setAction(action)
+            .setPackage(appContext.packageName)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (Build.VERSION.SDK_INT >= 26) {
+            PendingIntent.getForegroundService(appContext, requestCode, intent, flags)
+        } else {
+            PendingIntent.getService(appContext, requestCode, intent, flags)
         }
     }
 
