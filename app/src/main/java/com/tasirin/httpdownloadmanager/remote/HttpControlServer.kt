@@ -5522,7 +5522,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     return moveMediaToFile(uri, dest.removePrefix(FS_PREFIX))
                 }
                 val relative = dest.removePrefix(MS_PREFIX)
-                if (!isMediaStorePathAllowed(relative)) return false
+                // Tujuan m: mendarat di volume ASAL berkas (update
+                // RELATIVE_PATH tak berpindah volume), jadi vonisnya
+                // sadar volume yang sama (issue #2507) — folder tujuan
+                // senama di primer tak meloloskan pindah di SD.
+                val destAllowed = if (Build.VERSION.SDK_INT >= 29) {
+                    ServerSecurity.isMediaStoreUriPathAllowedFast(
+                        relative, mediaUriVolumeName(uri), canonicalFsRoots(),
+                        Permissions.hasFullAccess(context)
+                    )
+                } else {
+                    isMediaStorePathAllowed(relative)
+                }
+                if (!destAllowed) return false
                 val rel = dest.removePrefix(MS_PREFIX).trim('/') + "/"
                     // Nama ikut diunikkkan di folder tujuan (issue #459):
                     // pindah dulu lolos tanpa cek apa pun, sehingga berkas
@@ -5860,8 +5872,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     /** Kolom MediaStore satu URI untuk gerbang folder galeri (#1644):
      *  DATA + RELATIVE_PATH + VOLUME_NAME — masukan yang sama dengan
-     *  saringan scan (inSelectedFoldersPrecomputed). Dipakai hanya untuk
-     *  URI koleksi video; URI lain cukup mediaStoreRelativePath. */
+     *  saringan scan (inSelectedFoldersPrecomputed). Sejak issue #2507
+     *  VOLUME_NAME-nya juga dipakai vonis baca/tulis koleksi non-video
+     *  lewat [mediaUriVolumeName]. */
     private data class MediaStoreRow(
         val dataPath: String?,
         val relativePath: String?,
@@ -5890,6 +5903,14 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             )
         }
     }.getOrNull()
+
+    /** Nama volume asal baris MediaStore satu URI (issue #2507):
+     *  HANYA dari kolom VOLUME_NAME baris itu sendiri, bukan segmen
+     *  volume URI tempaan klien — segmen bisa menyebut primer untuk
+     *  ID berkas volume sekunder. Baris/kolom tak terbaca = null =
+     *  vonis gagal tertutup di ServerSecurity. */
+    private fun mediaUriVolumeName(uri: Uri): String? =
+        mediaStoreRow(uri)?.volumeName
 
     // ---------- Keamanan FS: hanya izinkan path di dalam root yang sah ----------
 
@@ -6051,8 +6072,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // di dalam root yang sama seperti jalur tulis,
                         // atau tercakup izin baca persisten (berkas yang
                         // dipilih pengguna untuk dibagikan).
-                        ServerSecurity.isMediaStorePathAllowedFast(
-                            relative.trim('/'), canonicalFsRoots(),
+                        // Sadar volume (issue #2507): RELATIVE_PATH
+                        // relatif terhadap volume asal, bukan selalu
+                        // primer — berkas SD berfolder senama tak boleh
+                        // lolos lewat root primer.
+                        ServerSecurity.isMediaStoreUriPathAllowedFast(
+                            relative.trim('/'), mediaUriVolumeName(uri),
+                            canonicalFsRoots(),
                             Permissions.hasFullAccess(context)
                         ) ||
                             context.contentResolver.persistedUriPermissions.any {
@@ -6100,8 +6126,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     val fullAccess = Permissions.hasFullAccess(context)
                     if (Build.VERSION.SDK_INT >= 29) {
                         val relative = mediaStoreRelativePath(uri) ?: return@runCatching false
-                        ServerSecurity.isMediaStorePathAllowedFast(
-                            relative.trim('/'), canonicalFsRoots(), fullAccess
+                        // Sadar volume (issue #2507), pola yang sama
+                        // dengan vonis baca koleksi non-video.
+                        ServerSecurity.isMediaStoreUriPathAllowedFast(
+                            relative.trim('/'), mediaUriVolumeName(uri),
+                            canonicalFsRoots(), fullAccess
                         )
                     } else {
                         val data = mediaStoreData(uri) ?: return@runCatching false

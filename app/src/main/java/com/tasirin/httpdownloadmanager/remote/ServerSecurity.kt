@@ -1579,6 +1579,50 @@ object ServerSecurity {
         return isPathAllowedFast(virtualPath, canonicalRoots)
     }
 
+    /** Vonis baca/tulis satu URI MediaStore SADAR VOLUME (issue #2507):
+     *  RELATIVE_PATH relatif terhadap volume ASAL berkas, jadi memetakannya
+     *  selalu ke root primer ([isMediaStorePathAllowedFast]) meloloskan
+     *  berkas SD/USB berfolder senama (mis. `Download/` di kartu) seolah
+     *  berada di `/storage/emulated/0/Download` — token `u:` hanya Base64
+     *  polos dan `fs_action` menerima URI arbitrer, jadi klien bersesi
+     *  bisa menempa URI volume sekunder di luar root. Di sini volume
+     *  menentukan akar virtualnya: primer (`external_primary`, alias lama
+     *  `external`) ke [mediaRoot], volume lain yang bentuknya sah
+     *  (satu segmen `[A-Za-z0-9._-]`, mis. UUID `1234-ABCD`) ke
+     *  `[storageRoot]/<volume>` sehingga hanya lolos bila root terdaftar
+     *  memang mencakup volume itu. Volume tak dikenal/kosong/berbentuk
+     *  traversal gagal tertutup — termasuk saat akses penuh, karena
+     *  bentuknya sendiri tak bisa dibuktikan. Akses penuh tetap
+     *  meloloskan volume sah mana pun (izin semua berkas memang
+     *  menjangkau SD/USB). Murni agar bisa diuji; nilai harapan
+     *  dibuktikan port Python 1:1 (port2507.py). */
+    fun isMediaStoreUriPathAllowedFast(
+        relativePath: String,
+        volumeName: String?,
+        canonicalRoots: List<String>,
+        fullAccess: Boolean,
+        mediaRoot: String = "/storage/emulated/0",
+        storageRoot: String = "/storage"
+    ): Boolean {
+        val clean = relativePath.trim().trim('/')
+        if (clean.isNotEmpty() && (clean.contains('\\') || hasBadSegment(clean))) {
+            return false
+        }
+        val volume = volumeName?.trim()
+        val volumeRoot = when {
+            volume == "external_primary" || volume == "external" -> mediaRoot
+            !volume.isNullOrEmpty() && volume != "." && volume != ".." &&
+                volume.all {
+                    it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' ||
+                        it == '.' || it == '-' || it == '_'
+                } -> "$storageRoot/$volume"
+            else -> return false
+        }
+        if (clean.isEmpty()) return fullAccess
+        if (fullAccess) return true
+        return isPathAllowedFast("$volumeRoot/$clean", canonicalRoots)
+    }
+
     /** ZIP folder MediaStore berrelatif kosong (akar volume) wajib
      *  ditolak jujur (issue #2465): zipMedia membangun folder "/"
      *  sehingga seleksi RELATIVE_PATH LIKE '/%' tak pernah cocok dan

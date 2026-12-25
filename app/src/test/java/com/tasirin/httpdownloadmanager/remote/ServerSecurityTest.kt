@@ -3200,6 +3200,63 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun isMediaStoreUriPathAllowed_sadarVolume() {
+        // Issue #2507: ekspektasi dibuktikan port2507.py (port 1:1).
+        // RELATIVE_PATH relatif terhadap volume asal: berkas SD
+        // berfolder Download tak boleh lolos lewat root primer
+        // Download, dan hanya lolos bila root SD-nya terdaftar.
+        val primaryDl = tmp.newFolder("storage", "emulated", "0", "Download")
+        val mediaRoot = tmp.root.resolve("storage/emulated/0").absolutePath
+        val storageRoot = tmp.root.resolve("storage").absolutePath
+        val roots = ServerSecurity.canonicalRootPaths(listOf(primaryDl))
+        fun verdict(rel: String, vol: String?, full: Boolean = false) =
+            ServerSecurity.isMediaStoreUriPathAllowedFast(
+                rel, vol, roots, full, mediaRoot, storageRoot
+            )
+        assertTrue(verdict("Download", "external_primary"))
+        assertTrue(verdict("Download/sub", "external_primary"))
+        assertTrue(verdict("Download", "external"))
+        assertFalse(verdict("Movies", "external_primary"))
+        assertFalse(verdict("Download", "1234-ABCD"))
+        assertFalse(verdict("Download/sub", "1234-ABCD"))
+        assertTrue(verdict("Download", "1234-ABCD", full = true))
+        // Volume tak dikenal/kosong/traversal gagal tertutup.
+        assertFalse(verdict("Download", null))
+        assertFalse(verdict("Download", ""))
+        assertFalse(verdict("Download", "../emulated/0"))
+        assertFalse(verdict("Download", "1234/ABCD"))
+        assertFalse(verdict("Download", ".."))
+        assertFalse(verdict("", "external_primary"))
+        assertTrue(verdict("", "external_primary", full = true))
+        assertFalse(verdict("", null, full = true))
+        assertFalse(verdict("../Rahasia", "external_primary", full = true))
+        // Root SD terdaftar: berkas SD di folder itu lolos, sibling
+        // berawalan sama tetap tertolak (batas segmen).
+        val sdDl = tmp.newFolder("storage", "1234-ABCD", "Download")
+        val sdRoots = ServerSecurity.canonicalRootPaths(listOf(sdDl))
+        assertTrue(
+            ServerSecurity.isMediaStoreUriPathAllowedFast(
+                "Download", "1234-ABCD", sdRoots, false, mediaRoot, storageRoot
+            )
+        )
+        assertFalse(
+            ServerSecurity.isMediaStoreUriPathAllowedFast(
+                "DownloadEvil", "1234-ABCD", sdRoots, false, mediaRoot, storageRoot
+            )
+        )
+        // Wiring: vonis baca non-video, vonis tulis, dan tujuan move
+        // m: semuanya lewat gerbang sadar volume, dan volume diambil
+        // dari kolom baris (mediaStoreRow), bukan segmen URI klien.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(
+            src.split("ServerSecurity.isMediaStoreUriPathAllowedFast(").size - 1 >= 3
+        )
+        assertTrue(src.contains("mediaStoreRow(uri)?.volumeName"))
+    }
+
+    @Test
     fun isMediaZipRootRejected_akarKosongDitolak() {
         // Issue #2465: ekspektasi dibuktikan port2465.py (port 1:1).
         assertTrue(ServerSecurity.isMediaZipRootRejected(""))
