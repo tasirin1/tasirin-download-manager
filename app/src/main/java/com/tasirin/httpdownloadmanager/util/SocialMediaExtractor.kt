@@ -4176,11 +4176,23 @@ object SocialMediaExtractor {
                                     }, currentScheme
                                 )
                             ) return@forEach
-                            cookieJar.remove(key)
-                            secureJarKeys.remove(key)
-                            hostOnlyJarKeys.remove(key)
-                            jarPaths.remove(key)
-                            jarOrigins.remove(key)
+                            // Hapus semua Path untuk nama+domain
+                            // ini (issue #2772): Set-Cookie
+                            // penghapus tanpa Path / ber-Path
+                            // berbeda dulu tak menghapus entri
+                            // lama ber-Path lain.
+                            for (dead in extractJarDeleteKeys(
+                                cookieJar.keys + secureJarKeys +
+                                    hostOnlyJarKeys + jarPaths.keys +
+                                    jarOrigins.keys,
+                                key.first, key.second
+                            )) {
+                                cookieJar.remove(dead)
+                                secureJarKeys.remove(dead)
+                                hostOnlyJarKeys.remove(dead)
+                                jarPaths.remove(dead)
+                                jarOrigins.remove(dead)
+                            }
                             return@forEach
                         }
                         // Nilai raksasa (issue #2234) tak disimpan:
@@ -5081,6 +5093,19 @@ object SocialMediaExtractor {
     ): Triple<String, String, String> =
         Triple(name, effectiveDomain, path ?: "/")
 
+    /** Kunci jar yang wajib ikut terhapus oleh Set-Cookie
+     *  penghapus (issue #2772): semua Path untuk nama+domain
+     *  yang sama, selaras pemeriksaan secure-delete any-path.
+     *  Murni; ekspektasi dibuktikan port Python 1:1
+     *  (audit-dm-20261225-5/port-2772.py). */
+    internal fun extractJarDeleteKeys(
+        keys: Collection<Triple<String, String, String>>,
+        name: String,
+        effectiveDomain: String
+    ): List<Triple<String, String, String>> =
+        keys.filter { it.first == name && it.second == effectiveDomain }
+            .distinct()
+
     /** Visibilitas cookie untuk HASIL ekstraksi (issue #2711):
      *  path halaman final tak menyaring — cookie ber-Path
      *  media (mis. /download) yang dipasang halaman /watch
@@ -5294,11 +5319,23 @@ object SocialMediaExtractor {
                                     }, currentScheme
                                 )
                             ) return@forEach
-                            cookieJar.remove(key)
-                            secureJarKeys.remove(key)
-                            hostOnlyJarKeys.remove(key)
-                            jarPaths.remove(key)
-                            jarOrigins.remove(key)
+                            // Hapus semua Path untuk nama+domain
+                            // ini (issue #2772): Set-Cookie
+                            // penghapus tanpa Path / ber-Path
+                            // berbeda dulu tak menghapus entri
+                            // lama ber-Path lain.
+                            for (dead in extractJarDeleteKeys(
+                                cookieJar.keys + secureJarKeys +
+                                    hostOnlyJarKeys + jarPaths.keys +
+                                    jarOrigins.keys,
+                                key.first, key.second
+                            )) {
+                                cookieJar.remove(dead)
+                                secureJarKeys.remove(dead)
+                                hostOnlyJarKeys.remove(dead)
+                                jarPaths.remove(dead)
+                                jarOrigins.remove(dead)
+                            }
                             return@forEach
                         }
                         // Nilai raksasa (issue #2234) tak disimpan:

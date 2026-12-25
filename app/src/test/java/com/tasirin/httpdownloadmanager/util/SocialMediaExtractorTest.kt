@@ -3791,6 +3791,16 @@ class SocialMediaExtractorTest {
             true, "a.example", "a.example"))
         assertFalse(SocialMediaExtractor.isExtractJarEntryVisibleForResult(
             true, "a.example", "cdn.a.example"))
+        // Issue #2772: penghapusan tanpa Path membuang semua
+        // Path nama+domain sama, bukan nama/domain lain.
+        val other = SocialMediaExtractor.extractJarKey("other", "a.example", "/")
+        val foreign = SocialMediaExtractor.extractJarKey("session", "b.example", "/")
+        assertEquals(
+            listOf(dl, root),
+            SocialMediaExtractor.extractJarDeleteKeys(
+                listOf(dl, root, other, foreign), "session", "a.example"
+            )
+        )
     }
 
     @Test
