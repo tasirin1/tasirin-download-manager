@@ -397,6 +397,13 @@ object StoragePrefs {
         // secret lama, divergen tanpa jejak.
         val newSecret = newRandomSecret()
         val newPartialSecret = newRandomSecret()
+        // Tangkapan nilai lama SEBELUM editor (issue #2684) untuk
+        // pemulihan memori bila commit gagal.
+        val oldRawPin = prefs(context).safeString(KEY_SERVER_PIN, null)
+        val oldSessionSecret =
+            prefs(context).safeString(KEY_SERVER_SESSION_SECRET, null)
+        val oldPartialSecret =
+            prefs(context).safeString(KEY_PARTIAL_STREAM_SECRET, null)
         val editor = prefs(context).edit()
         editor.putString(KEY_SERVER_PIN, hash)
         editor.putString(KEY_SERVER_SESSION_SECRET, newSecret)
@@ -407,10 +414,18 @@ object StoragePrefs {
             return true
         }
         // Gagal tulis (issue #2017): PIN + secret baru tak satu pun
-        // mendarat — cache sengaja tak disentuh supaya nilai yang
-        // dipakai proses ini tetap sama dengan disk (PIN lama + secret
-        // lama), dan false memberitahu pemanggil agar tak mencatat
-        // "PIN SET"/"PIN REMOVED".
+        // mendarat di disk — cache sengaja tak disentuh, dan memori
+        // prefs dipulihkan ke nilai lama (issue #2684: commit yang
+        // gagal sudah menimpa memori dengan PIN/secret baru, jadi
+        // tanpa pemulihan PIN baru efektif dalam proses ini walau
+        // pemanggil menerima false). False memberitahu pemanggil
+        // agar tak mencatat "PIN SET"/"PIN REMOVED".
+        restorePrefsValuesAfterFailedCommit(
+            context,
+            KEY_SERVER_PIN to oldRawPin,
+            KEY_SERVER_SESSION_SECRET to oldSessionSecret,
+            KEY_PARTIAL_STREAM_SECRET to oldPartialSecret
+        )
         return false
     }
 
@@ -487,8 +502,10 @@ object StoragePrefs {
     @Synchronized
     fun partialStreamSecret(context: Context): String {
         partialSecretCache?.let { return it }
-        prefs(context).safeString(KEY_PARTIAL_STREAM_SECRET, null)
-            ?.takeIf { isStrongStoredSecret(it) }?.let {
+        // Tangkapan sebelum editor (issue #2684).
+        val oldStored =
+            prefs(context).safeString(KEY_PARTIAL_STREAM_SECRET, null)
+        oldStored?.takeIf { isStrongStoredSecret(it) }?.let {
             partialSecretCache = it
             return it
         }
@@ -524,28 +541,55 @@ object StoragePrefs {
         // lama yang masih sah; bila belum ada sama sekali, nilai baru
         // dipakai hanya di memori agar proses ini konsisten.
         val effective = fallbackSecretAfterFailedWrite(
-            partialSecretCache, KEY_PARTIAL_STREAM_SECRET, context, value
+            partialSecretCache, oldStored, value
         )
+        if (effective != value) {
+            restorePrefsValuesAfterFailedCommit(
+                context, KEY_PARTIAL_STREAM_SECRET to oldStored
+            )
+        }
         partialSecretCache = effective
         return effective
     }
 
+    /** Pulihkan nilai lama ke memori prefs sesudah commit gagal
+     *  (issue #2684): Editor.commit() memperbarui peta MEMORI lebih
+     *  dulu baru menulis disk, jadi hasil false meninggalkan nilai
+     *  BARU efektif dalam proses walau disk masih nilai lama --
+     *  rotasi/ganti PIN tampak berlaku lalu nilai lama hidup lagi
+     *  sesudah restart, dan commit tak terkait berikutnya bahkan
+     *  mempersist nilai baru itu diam-diam. Menulis ulang nilai
+     *  tangkapan sebelum editor dibuat menyamakan memori dengan
+     *  disk; apply() cukup karena yang dipulihkan adalah memori
+     *  (tulis disknya, bila berhasil, menulis nilai yang sama
+     *  dengan yang sudah di disk). */
+    private fun restorePrefsValuesAfterFailedCommit(
+        context: Context,
+        vararg values: Pair<String, String?>
+    ) {
+        val editor = prefs(context).edit()
+        for ((key, value) in values) editor.putString(key, value)
+        editor.apply()
+    }
+
     /** Cadangan saat tulis secret gagal (issue #2017): kembalikan secret
-     *  lama yang masih tersimpan (cache dulu, lalu disk) supaya nilai
-     *  yang dipakai pemanggil sama dengan yang dibaca sesudah restart.
-     *  Bila belum ada secret tersimpan sama sekali, nilai baru dipakai
-     *  hanya di memori — restart akan membangkitkan yang baru karena
-     *  disk tetap kosong, dan itu tak ada jalan lain: tak ada nilai
-     *  persisten yang bisa dipertahankan. */
+     *  lama yang masih tersimpan (cache dulu, lalu tangkapan nilai
+     *  lama) supaya nilai yang dipakai pemanggil sama dengan yang
+     *  dibaca sesudah restart. Nilai lama WAJIB ditangkap sebelum
+     *  editor dibuat (issue #2684): membaca ulang prefs sesudah
+     *  commit gagal mengembalikan nilai BARU dari memori yang sudah
+     *  tertimpa, bukan secret lama di disk. Bila belum ada secret
+     *  tersimpan sama sekali, nilai baru dipakai hanya di memori —
+     *  restart akan membangkitkan yang baru karena disk tetap
+     *  kosong, dan itu tak ada jalan lain: tak ada nilai persisten
+     *  yang bisa dipertahankan. */
     private fun fallbackSecretAfterFailedWrite(
         cache: String?,
-        key: String,
-        context: Context,
+        oldStored: String?,
         generated: String
     ): String {
         cache?.takeIf { isStrongStoredSecret(it) }?.let { return it }
-        prefs(context).safeString(key, null)
-            ?.takeIf { isStrongStoredSecret(it) }?.let { return it }
+        oldStored?.takeIf { isStrongStoredSecret(it) }?.let { return it }
         return generated
     }
 
@@ -584,6 +628,9 @@ object StoragePrefs {
     @Synchronized
     fun rotateServerSessionSecret(context: Context): String {
         val value = newRandomSecret()
+        // Tangkapan sebelum editor (issue #2684).
+        val oldStored =
+            prefs(context).safeString(KEY_SERVER_SESSION_SECRET, null)
         // Tulis sinkron (issue #1677): rotasi ini membatalkan semua sesi
         // remote (logout / ganti PIN) — apply() asinkron yang hilang
         // karena proses mati cepat membuat sesi lama tetap valid padahal
@@ -607,8 +654,13 @@ object StoragePrefs {
         // lama yang masih sah; bila belum ada sama sekali, nilai baru
         // dipakai hanya di memori agar proses ini konsisten.
         val effective = fallbackSecretAfterFailedWrite(
-            sessionSecretCache, KEY_SERVER_SESSION_SECRET, context, value
+            sessionSecretCache, oldStored, value
         )
+        if (effective != value) {
+            restorePrefsValuesAfterFailedCommit(
+                context, KEY_SERVER_SESSION_SECRET to oldStored
+            )
+        }
         sessionSecretCache = effective
         return effective
     }
@@ -623,6 +675,9 @@ object StoragePrefs {
     @Synchronized
     fun rotatePartialStreamSecret(context: Context): String {
         val value = newRandomSecret()
+        // Tangkapan sebelum editor (issue #2684).
+        val oldStored =
+            prefs(context).safeString(KEY_PARTIAL_STREAM_SECRET, null)
         // Editor eksplisit + `if (editor.commit())` (issue #1976,
         // pola #1762): cache hanya diperbarui bila commit() benar-benar berhasil.
         val editor = prefs(context).edit()
@@ -635,8 +690,13 @@ object StoragePrefs {
         // rotateServerSessionSecret — kembalikan secret lama yang masih
         // sah, bukan nilai baru yang gagal tersimpan.
         val effective = fallbackSecretAfterFailedWrite(
-            partialSecretCache, KEY_PARTIAL_STREAM_SECRET, context, value
+            partialSecretCache, oldStored, value
         )
+        if (effective != value) {
+            restorePrefsValuesAfterFailedCommit(
+                context, KEY_PARTIAL_STREAM_SECRET to oldStored
+            )
+        }
         partialSecretCache = effective
         return effective
     }
@@ -658,6 +718,11 @@ object StoragePrefs {
     fun rotateAllSessionSecrets(context: Context): Boolean {
         val newSecret = newRandomSecret()
         val newPartialSecret = newRandomSecret()
+        // Tangkapan sebelum editor (issue #2684).
+        val oldSessionSecret =
+            prefs(context).safeString(KEY_SERVER_SESSION_SECRET, null)
+        val oldPartialSecret =
+            prefs(context).safeString(KEY_PARTIAL_STREAM_SECRET, null)
         val editor = prefs(context).edit()
         editor.putString(KEY_SERVER_SESSION_SECRET, newSecret)
         editor.putString(KEY_PARTIAL_STREAM_SECRET, newPartialSecret)
@@ -666,6 +731,14 @@ object StoragePrefs {
             partialSecretCache = newPartialSecret
             return true
         }
+        // Memori prefs dipulihkan ke secret lama (issue #2684):
+        // tanpa ini sesi lama mati dalam proses ini tetapi hidup
+        // lagi sesudah restart, persis yang hendak dicegah logout.
+        restorePrefsValuesAfterFailedCommit(
+            context,
+            KEY_SERVER_SESSION_SECRET to oldSessionSecret,
+            KEY_PARTIAL_STREAM_SECRET to oldPartialSecret
+        )
         return false
     }
 

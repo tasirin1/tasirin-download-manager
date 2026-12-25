@@ -490,6 +490,50 @@ class StoragePrefsCommitTest {
     }
 
     @Test
+    fun `gagal commit secret dan PIN memulihkan memori prefs ke nilai lama`() {
+        // Issue #2684: commit() yang gagal sudah menimpa memori
+        // prefs dengan nilai baru; fallback yang membaca ulang
+        // prefs mengembalikan nilai baru itu, dan PIN baru
+        // efektif dalam proses walau disk masih lama. Nilai lama
+        // wajib ditangkap sebelum editor dan dipulihkan ke memori
+        // sesudah commit gagal.
+        val src = stripNonCode(prefsSource())
+        val fallback = bodyOf(src, "fun fallbackSecretAfterFailedWrite(")
+        assertTrue(
+            "fallback tak boleh membaca ulang prefs sesudah commit gagal",
+            !fallback.contains("safeString")
+        )
+        for (anchor in listOf(
+            "fun setServerPin(",
+            "fun partialStreamSecret(",
+            "fun rotateServerSessionSecret(",
+            "fun rotatePartialStreamSecret(",
+            "fun rotateAllSessionSecrets("
+        )) {
+            val body = bodyOf(src, anchor)
+            val commitAt = body.indexOf(".commit()")
+            val captureAt = body.indexOf("val old")
+            assertTrue(
+                "$anchor harus menangkap nilai lama sebelum commit",
+                captureAt in 0 until commitAt
+            )
+            assertTrue(
+                "$anchor harus memulihkan memori sesudah commit gagal",
+                body.indexOf("restorePrefsValuesAfterFailedCommit(") >
+                    commitAt
+            )
+        }
+        val restore = bodyOf(
+            src, "fun restorePrefsValuesAfterFailedCommit("
+        )
+        assertTrue(
+            "pemulihan menulis ulang nilai lama ke memori prefs",
+            restore.contains("editor.putString(key, value)") &&
+                restore.contains("editor.apply()")
+        )
+    }
+
+    @Test
     fun `catatan klaim yatim ditulis commit sinkron`() {
         // Issue #2574: catatan klaim ada untuk menyapu yatim sesudah
         // proses mati di tengah tulis; apply() yang belum flush kalah
