@@ -119,6 +119,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private var stopGeneration = 0L
     private val itemsCacheLock = Any()
     @Volatile private var galleryCache: Triple<Long, List<String>, MediaLibrary.MediaScanResult>? = null
+    // Generasi cache galeri (issue #2679): naik setiap invalidasi.
+    // Scan berjalan lambat di luar kunci, jadi hasilnya hanya boleh
+    // dipasang bila generasi belum berubah sejak scan dimulai —
+    // kalau tidak, daftar pra-upload/hapus hidup lagi dan menimpa
+    // cache segar sampai TTL habis. Pola yang sama dengan cache
+    // durasi video. Keduanya hanya disentuh di bawah kunci ini
+    // (baca cache tetap @Volatile tanpa kunci).
+    private val galleryCacheLock = Any()
+    private var galleryCacheGeneration = 0L
     // Throttle log "galeri kosong karena filter folder" (maks 1x / 5 menit per
     // sesi server) supaya LogActivity tidak kebanjiran saat pengguna menatap
     // galeri kosong.
@@ -3934,7 +3943,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  internal (issue #558): penyelesaian unduhan di engine ikut
      *  membuang snapshot ini lewat App.invalidateServerDownloadCaches. */
     internal fun invalidateGalleryCache() {
-        galleryCache = null
+        synchronized(galleryCacheLock) {
+            galleryCacheGeneration++
+            galleryCache = null
+        }
     }
 
     /** Bagian invalidasi cache dari invalidateAfterPublish (issue #660):
@@ -4046,7 +4058,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         fsFileListingCache = null
         fsMediaCache.clear()
-        galleryCache = null
+        invalidateGalleryCache()
         synchronized(zipEvictionLock) {
             // Per entri dengan CAS seperti invalidateZipCache (#676):
             // zipCached memasang entri di bawah kunci strip per-key, bukan
@@ -4100,8 +4112,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 cached.third.items.size, cached.third.total, maxEntries
             )
         ) return cached.third
+        val generation = synchronized(galleryCacheLock) { galleryCacheGeneration }
         val result = MediaLibrary.scan(context, maxEntries = maxEntries, selectedFolders = folders)
-        galleryCache = Triple(now, folders, result)
+        // Pasang hanya bila tak ada invalidasi selama scan berjalan
+        // (issue #2679); hasil tetap dikembalikan ke pemanggil ini.
+        synchronized(galleryCacheLock) {
+            if (generation == galleryCacheGeneration) {
+                galleryCache = Triple(now, folders, result)
+            }
+        }
         // Diagnostik galeri kosong (throttle 5 menit): bedakan "filter tidak
         // cocok" (folder salah/mismatch path) vs "storage kosong/tanpa izin"
         // (permission Android 5-9) supaya penyebabnya langsung terlihat.
