@@ -100,4 +100,33 @@ class AddDownloadDialogTest {
         assertTrue(src.contains("val password = passwordInput.text?.toString().orEmpty()"))
         assertTrue(!src.contains("passwordInput.text?.toString()?.trim()"))
     }
+
+    @Test
+    fun `kolom dialog dan pencarian log berplafon tempel manual`() {
+        // Issue #2827: plafon teks masuk dulu hanya di jalur
+        // setText programatik; tempel menu konteks EditText
+        // memasukkan teks raksasa utuh ke layout. maxLength
+        // layout sejajar plafon admission/pindai yang ada.
+        val dialog = SourceLocator.findSource(
+            "src/main/res/layout/dialog_add_download.xml"
+        )?.readText()
+        assertTrue("dialog_add_download.xml tidak ditemukan", dialog != null)
+        for (cap in listOf(
+            "android:maxLength=\"262144\"",
+            "android:maxLength=\"8192\"",
+            "android:maxLength=\"32768\""
+        )) {
+            assertTrue(dialog!!.contains(cap))
+        }
+        assertTrue(
+            dialog!!.split("android:maxLength=\"512\"").size - 1 >= 2
+        )
+        val log = SourceLocator.findSource(
+            "src/main/res/layout/activity_log.xml"
+        )?.readText()
+        assertTrue(log!!.contains("android:maxLength=\"512\""))
+        assertTrue(
+            mainSource().contains("InputFilter.LengthFilter(512)")
+        )
+    }
 }

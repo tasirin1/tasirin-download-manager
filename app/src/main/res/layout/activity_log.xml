@@ -49,6 +49,7 @@
 
         <EditText
             android:id="@+id/log_search"
+            android:maxLength="512"
             style="@style/AppInput"
             android:layout_width="0dp"
             android:layout_height="wrap_content"

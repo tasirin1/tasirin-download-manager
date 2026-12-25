@@ -2016,6 +2016,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         input.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
         input.setHintTextColor(ContextCompat.getColor(this, R.color.text_hint))
         input.isSingleLine = true
+        // Plafon tempel manual (issue #2827): nama berkas sah
+        // jauh di bawah 512 char (plafon nama codec).
+        input.filters = arrayOf(
+            android.text.InputFilter.LengthFilter(512)
+        )
         input.isFocusable = true
         input.isFocusableInTouchMode = true
         input.setText(item.fileName)
