@@ -6,8 +6,9 @@ import kotlin.math.pow
 
 /**
  * Kontras ikon putih di petak tipe berkas (issue #2486): ambang
- * non-teks 3:1. Petak APK dikecualikan — tint ikonnya dimatikan di
- * DownloadAdapter karena vektornya membawa warna sendiri.
+ * non-teks 3:1. Petak APK ikut dinilai (issue #2514): tint ikonnya
+ * memang dimatikan di DownloadAdapter, tetapi badan robot vektornya
+ * tetap putih sehingga ambang yang sama berlaku.
  */
 class DownloadTileContrastTest {
 
@@ -28,7 +29,8 @@ class DownloadTileContrastTest {
         assertTrue("colors.xml tidak ditemukan", found != null)
         val xml = found!!.readText()
         val tiles = listOf(
-            "tile_video_start", "tile_audio_start", "tile_image_start",
+            "tile_apk_start", "tile_video_start", "tile_audio_start",
+            "tile_image_start",
             "tile_archive_start", "tile_doc_start", "tile_generic_start"
         )
         for (name in tiles) {

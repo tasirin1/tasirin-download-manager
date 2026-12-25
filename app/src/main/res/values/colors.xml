@@ -69,8 +69,10 @@
          hijau/merah hanya untuk status selesai/perhatian. Petak
          berkas wajib >=3:1 terhadap ikon putih di atasnya (ambang
          non-teks, issue #2486): doc/generic/image digelapkan dari
-         #64B5F6/#90A4AE/#00ACC1 yang hanya 2,21/2,59/2,74:1. -->
-    <color name="tile_apk_start">#42A5F5</color>
+         #64B5F6/#90A4AE/#00ACC1 yang hanya 2,21/2,59/2,74:1.
+         Petak APK ikut digelapkan (issue #2514): robotnya putih
+         walau tanpa tint, #42A5F5 hanya 2,65:1; #1976D2 = 4,60:1. -->
+    <color name="tile_apk_start">#1976D2</color>
     <color name="tile_video_start">#1E88E5</color>
     <color name="tile_audio_start">#039BE5</color>
     <color name="tile_image_start">#0097A7</color>
