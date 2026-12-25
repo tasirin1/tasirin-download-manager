@@ -3741,9 +3741,14 @@ class SocialMediaExtractorTest {
         // Host sama persis: Cookie + Referer boleh dikirim.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
             "https://watch.example.com/v.mp4", "https://watch.example.com/watch/1"))
-        // Skema/port beda tak masalah: yang dibandingkan hanya host.
+        // Port standar eksplisit tetap sah.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
-            "http://watch.example.com:8080/v.mp4", "https://watch.example.com/watch/1"))
+            "https://watch.example.com:443/v.mp4", "https://watch.example.com/watch/1"))
+        // Http polos / port non-standar sehost: ditolak (issue #2700).
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "http://watch.example.com/v.mp4", "https://watch.example.com/watch/1"))
+        assertFalse(SocialMediaExtractor.watchCredentialsAllowed(
+            "https://watch.example.com:8443/v.mp4", "https://watch.example.com/watch/1"))
         // Host tak peka huruf besar-kecil.
         assertTrue(SocialMediaExtractor.watchCredentialsAllowed(
             "https://WATCH.example.com/v.mp4", "https://watch.example.com/"))

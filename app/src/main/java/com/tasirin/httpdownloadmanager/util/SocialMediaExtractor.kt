@@ -5030,7 +5030,10 @@ object SocialMediaExtractor {
      *  pemilik yang memutuskan daftar host yang diizinkan, bukan
      *  perbaikan ini. Murni agar bisa di-unit-test. */
     internal fun watchCredentialsAllowed(videoUrl: String, watchUrl: String): Boolean {
-        return isExtractSameHost(videoUrl, watchUrl)
+        // Skema/port video dinilai juga (issue #2700): host sama
+        // saja tak cukup — cookie tak boleh menempel ke URL http
+        // polos atau layanan port non-standar sehost.
+        return isExtractSameHost(videoUrl, watchUrl) && isStandardHttpsUrl(videoUrl)
     }
 
     /** Nama header yang berbau kredensial (issue #1564): tiga nama pasti
