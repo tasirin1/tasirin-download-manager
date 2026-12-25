@@ -239,7 +239,7 @@ object UpdateFlow {
         when (effective) {
             is UpdateDownload.Result.Ok -> {
                 target.phase = SessionPhase.READY
-                target.file = result.file
+                target.file = effective.file
                 App.logEvent("UPDATE downloaded ${info.versionName}")
                 statusOf(target)?.let { status ->
                     liveActivity(target)?.let { activity ->
@@ -269,13 +269,13 @@ object UpdateFlow {
             }
             is UpdateDownload.Result.Failed -> {
                 target.phase = SessionPhase.FAILED
-                target.reason = result.reason
-                App.logEvent("UPDATE download failed: ${result.reason}")
+                target.reason = effective.reason
+                App.logEvent("UPDATE download failed: ${effective.reason}")
                 statusOf(target)?.let { status ->
                     liveActivity(target)?.let { activity ->
                         status(
                             activity.getString(
-                                R.string.update_download_failed, result.reason
+                                R.string.update_download_failed, effective.reason
                             )
                         )
                     }
