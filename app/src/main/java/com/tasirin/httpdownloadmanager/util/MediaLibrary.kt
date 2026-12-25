@@ -1212,10 +1212,19 @@ object MediaLibrary {
                     val readdir = osClass.getMethod("readdir", dirClass)
                     while (true) {
                         val entry = readdir.invoke(null, handle) ?: break
-                        val name = entry.javaClass.getField("d_name")
-                            .get(entry) as? String ?: continue
-                        if (name == "." || name == "..") continue
+                        // Anggaran ditagih sebelum nama dinilai
+                        // (issue #2703): entri yang dilewati
+                        // karena tipe d_name menyimpang tak boleh
+                        // melewati anggaran kunjungan.
                         if (scanVisitBudgetExhausted(++visitedNodes)) break
+                        val name = entry.javaClass.getField("d_name")
+                            .get(entry) as? String
+                            // Tipe menyimpang = kegagalan refleksi
+                            // ROM (issue #2703): jatuh ke fallback
+                            // listFiles di catch, bukan continue
+                            // senyap yang mengosongkan folder.
+                            ?: throw NoSuchFieldException("d_name bukan String")
+                        if (name == "." || name == "..") continue
                         if (videoOnly && !isGalleryVideo(name)) continue
                         delivered++
                         if (!action(File(dir, name))) break
