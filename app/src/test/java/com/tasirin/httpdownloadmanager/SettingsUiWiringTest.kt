@@ -45,6 +45,28 @@ class SettingsUiWiringTest {
     }
 
     @Test
+    fun `teks dan ikon Save pill teredam saat nonaktif`() {
+        // Issue #2516: Save pill adalah LinearLayout, bukan Button,
+        // jadi selector teks AppButton tak menjangkaunya; teks putih
+        // tetap di atas latar nonaktif line hanya 1,22:1. Anak pill
+        // wajib memakai selector btn_text_filled (nonaktif =
+        // text_hint, 5,08:1) + duplicateParentState.
+        val found = SourceLocator.findSource(
+            "src/main/res/layout/activity_settings.xml"
+        )
+        assertTrue("activity_settings.xml tidak ditemukan", found != null)
+        val xml = found!!.readText()
+        val save = xml.indexOf("@+id/btn_save")
+        assertTrue(save >= 0)
+        val block = xml.substring(save)
+        assertTrue(block.contains("android:textColor=\"@color/btn_text_filled\""))
+        assertTrue(block.contains("app:tint=\"@color/btn_text_filled\""))
+        assertTrue(
+            block.split("android:duplicateParentState=\"true\"").size >= 3
+        )
+    }
+
+    @Test
     fun `ikon ujung toggle ber-bounds dan padding dalam dp`() {
         // Issue #2488: kontrak setCompoundDrawables* mewajibkan
         // bounds dipasang pemanggil; padding piksel mentah menyusut
