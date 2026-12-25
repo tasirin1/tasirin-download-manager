@@ -56,4 +56,18 @@ class RepositoryProgressEpochTest {
         // Versi lama 2 vs progres baru 3: blob tak boleh dihapus.
         assertFalse(shouldClearProgressBlob(3, 2, invalidationPending = false))
     }
+
+    @Test
+    fun `utang penghapusan lunas hanya bila blob dan penanda persisten terhapus`() {
+        // Issue #2894: penanda dicatat di disk sebelum blob dihapus;
+        // salah satu gagal = pending bertahan lintas restart.
+        assertTrue(progressInvalidationSettled(clearOk = true, flagCleared = true))
+        assertFalse(progressInvalidationSettled(clearOk = true, flagCleared = false))
+        assertFalse(progressInvalidationSettled(clearOk = false, flagCleared = true))
+        assertFalse(progressInvalidationSettled(clearOk = false, flagCleared = false))
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/data/DownloadRepository.kt"
+        val src = SourceLocator.findSource(rel)!!.readText()
+        assertTrue(src.contains("KEY_PROGRESS_INVALIDATED"))
+        assertTrue(src.contains("putBoolean(KEY_PROGRESS_INVALIDATED, true)"))
+    }
 }
