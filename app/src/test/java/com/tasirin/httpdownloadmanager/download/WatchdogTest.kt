@@ -292,6 +292,44 @@ class WatchdogTest {
         }
     }
 
+    @Test fun tetesanSatuBytePer29Detik_divonis() {
+        // Issue #2733: 1 byte/29 detik mereset vonis macet dan
+        // lambat selamanya. Jendela laju mentah memvonis pada
+        // check t=116000 (gain 3 byte dalam 87 detik jendela).
+        val w = DownloadHealthWatchdog(0)
+        var verdictAt = -1L
+        var now = 0L
+        try {
+            for (i in 1..20) {
+                now = i * 29_000L
+                w.check(now, i.toLong(), 1_000_000L, 0L)
+            }
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
+            verdictAt = now
+        }
+        assertEquals(116_000L, verdictAt)
+        // Total tak diketahui pun divonis (chunked menetes).
+        val chunked = DownloadHealthWatchdog(0)
+        try {
+            for (i in 1..20) {
+                chunked.check(i * 29_000L, i.toLong(), 0L, 0L)
+            }
+            fail("tetesan chunked harus divonis")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
+        }
+        // Kontrol negatif: lambat berguna 150 B/s lolos 180 detik.
+        val berguna = DownloadHealthWatchdog(0)
+        try {
+            var t = 0L
+            repeat(180) {
+                t += 1000
+                berguna.check(t, 150L * t / 1000L, 1_000_000L, 150L)
+            }
+        } catch (e: IOException) {
+            fail("150 B/s stabil tak boleh divonis tetesan: ${e.message}")
+        }
+    }
+
     @Test fun totalNolMacetTotal_divonisStall() {
         val w = DownloadHealthWatchdog(0)
         w.check(1_000L, 5000L, 0L, 0L)

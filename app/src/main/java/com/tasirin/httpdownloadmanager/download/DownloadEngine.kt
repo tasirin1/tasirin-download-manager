@@ -10326,6 +10326,11 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
     private var lastBytes = 0L
     private var lastAt = monotonicNow()
     private var slowSince = 0L
+    // Jendela laju byte mentah (issue #2733): tetesan 1 byte per
+    // 29 detik mereset vonis macet (byte bergerak) dan vonis
+    // lambat (slowSince dibersihkan, speed terhitung 0) selamanya.
+    private var dripWindowStartAt = 0L
+    private var dripWindowStartBytes = 0L
 
     /** Vonis macet (issue #1898): byte beku selama STALL_TIMEOUT_MS.
      *  Dinilai dari GERAK BYTE (`lastAt` hanya maju saat byte baru
@@ -10353,6 +10358,30 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
         // diketahui (mode macet-saja di bawah): vonis macet hidup
         // lagi, vonis lambat tetap mati karena totalnya tak dipercaya.
         val totalEfektif = if (total > 0 && downloaded > total) 0L else total
+        // Vonis tetesan (issue #2733): nilai byte yang benar-benar
+        // tiba dalam satu jendela, bukan proksi speed pemanggil.
+        // Ambang jauh di bawah laju berguna 2G stabil (<2 KB/s
+        // yang dimaafkan di bawah): <4 KiB per 60 detik bukan laju
+        // berguna untuk berkas apa pun, tetapi menahan slot +
+        // wake lock tanpa batas. Limit pengguna rendah tetap
+        // dibebaskan seperti vonis lain; byte mundur (restart)
+        // hanya mereset jendela.
+        if (dripWindowStartAt == 0L) {
+            dripWindowStartAt = now
+            dripWindowStartBytes = downloaded
+        } else if (now - dripWindowStartAt >= DRIP_WINDOW_MS) {
+            val gain = downloaded - dripWindowStartBytes
+            if (gain in 0 until MIN_DRIP_WINDOW_BYTES &&
+                !isLimitedLow(limitSupplier())
+            ) {
+                throw IOException(
+                    "Connection stalled: only ${Formats.bytes(gain)} in " +
+                        "${(now - dripWindowStartAt) / 1000} seconds — retrying"
+                )
+            }
+            dripWindowStartAt = now
+            dripWindowStartBytes = downloaded
+        }
         if (downloaded != lastBytes) {
             lastBytes = downloaded
             lastAt = now
@@ -10393,6 +10422,8 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
         private const val MIN_GOOD_SPEED_BPS = 2L * 1024
         private const val LOW_SPEED_TIMEOUT_MS = 20_000L
         private const val STALL_TIMEOUT_MS = 30_000L
+        private const val DRIP_WINDOW_MS = 60_000L
+        private const val MIN_DRIP_WINDOW_BYTES = 4L * 1024
 
         /** Limit pengguna di bawah/sama ambang kecepatan minimum:
          *  kecepatan rendah sesudahnya adalah akibat limit yang sah,
