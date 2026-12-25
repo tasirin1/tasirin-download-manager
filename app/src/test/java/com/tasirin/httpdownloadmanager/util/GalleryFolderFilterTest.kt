@@ -161,6 +161,32 @@ class GalleryFolderFilterTest {
     }
 
     @Test
+    fun `ambang modified blok folder terpilih`() {
+        // Issue #2582; ekspektasi port Python 1:1
+        // (audit-dm-20261225-2/port-2582.py).
+        assertEquals(
+            Long.MIN_VALUE,
+            MediaLibrary.selectedScanCutoff(listOf(10L, 20L), cap = 3)
+        )
+        assertEquals(
+            10L, MediaLibrary.selectedScanCutoff(listOf(10L, 20L, 30L), cap = 3)
+        )
+        assertEquals(
+            20L,
+            MediaLibrary.selectedScanCutoff(listOf(30L, 10L, 20L, 40L), cap = 3)
+        )
+        val cutoff = MediaLibrary.selectedScanCutoff(listOf(10L, 20L, 30L), cap = 3)
+        assertFalse(MediaLibrary.selectedScanCandidateAllowed(10L, cutoff))
+        assertFalse(MediaLibrary.selectedScanCandidateAllowed(9L, cutoff))
+        assertTrue(MediaLibrary.selectedScanCandidateAllowed(11L, cutoff))
+        assertTrue(
+            MediaLibrary.selectedScanCandidateAllowed(
+                1L, MediaLibrary.selectedScanCutoff(listOf(100L, 200L), cap = 3)
+            )
+        )
+    }
+
+    @Test
     fun `pilih seluruh root - semua relative path cocok`() {
         assertTrue(tampil(null, "Anything/VID.mp4", root, listOf(root)))
         assertTrue(tampil("$root/Anything/VID.mp4", null, root, listOf(root)))

@@ -51,6 +51,28 @@ object MediaLibrary {
      *  membatasinya, bukan sisa global yang bisa nol. Murni. */
     internal fun galleryAddAllowed(size: Int, bypassGlobalCap: Boolean): Boolean =
         bypassGlobalCap || !isGalleryScanFull(size)
+
+    /** Ambang modified kandidat blok folder terpilih (issue #2582,
+     *  murni): daftar final berplafon [cap] dan tersortir modified
+     *  menurun stabil, jadi kandidat hanya bisa masuk bila daftar
+     *  distinct tersaring belum penuh (ambang Long.MIN_VALUE) atau
+     *  modified-nya melewati modified terkecil di antara [cap]
+     *  teratas yang sudah ada. Kandidat di bawah ambang tak pernah
+     *  tampil -- mematerialkannya (entri + token tersegel) hanya
+     *  menggandakan daftar sebelum dedupe+sort+take akhir. */
+    internal fun selectedScanCutoff(
+        modifieds: List<Long>,
+        cap: Int = GALLERY_MAX_ENTRIES
+    ): Long {
+        val limit = cap.coerceAtLeast(1)
+        if (modifieds.size < limit) return Long.MIN_VALUE
+        return modifieds.sortedDescending()[limit - 1]
+    }
+
+    internal fun selectedScanCandidateAllowed(
+        modified: Long,
+        cutoff: Long
+    ): Boolean = modified > cutoff
     /** Batas baris LUAR-folder yang dilewati per scan saat saringan
      *  folder aktif (issue #1503): baris luar-folder murah (pencocokan
      *  string saja, tanpa stat sejak #1479), jadi plafonnya jauh lebih
@@ -1618,6 +1640,32 @@ object MediaLibrary {
         //    janji blok ini gugur pada perpustakaan besar.
         if (folderFilterActive) {
             var addedByScan = 0
+            // Gerbang materialisasi blok ini (issue #2582): kandidat
+            // yang kuncinya sudah ada di daftar tersaring akan
+            // dibuang dedupe akhir (entri pertama menang, kandidat
+            // filesystem tak membawa durasi), dan kandidat yang
+            // modified-nya tak melewati ambang daftar penuh tak bisa
+            // masuk plafon final -- keduanya tak dimaterialkan.
+            // Kandidat tak-terindeks yang lebih baru tetap bersaing
+            // seperti janji blok ini; daftar belum penuh menerima
+            // semua kandidat.
+            fun existingKeyOf(entry: MediaEntry): String = kunciDedupeGaleri(
+                entry.filePath, entry.relativePath, entry.name,
+                entry.contentUri, entry.token, galleryRoot,
+                volumeName = entry.volumeName
+            )
+            val filteredExisting = list.filter { entry ->
+                inSelectedFoldersPrecomputed(
+                    entry.filePath, entry.relativePath,
+                    allowedFolders, entry.volumeName
+                )
+            }
+            val existingKeys = filteredExisting
+                .mapTo(mutableSetOf()) { existingKeyOf(it) }
+            val scanCutoff = selectedScanCutoff(
+                dedupeGaleri(filteredExisting) { existingKeyOf(it) }
+                    .map { it.modified }
+            )
             for (folder in allowedFolders) {
                 val dir = File(folder.raw)
                 if (!dir.isDirectory) continue
@@ -1651,7 +1699,20 @@ object MediaLibrary {
                             // Anggaran blok sendiri (issue #2535):
                             // lewati plafon global, hitung hanya
                             // penambahan yang benar-benar masuk.
-                            if (addFile(it, bypassGlobalCap = true)) {
+                            // Gerbang #2582 di atas: duplikat kunci
+                            // dan kandidat di bawah ambang modified
+                            // tak dimaterialkan sama sekali.
+                            val candidateKey = kunciDedupeGaleri(
+                                it.absolutePath, null, it.name, null, "",
+                                galleryRoot
+                            )
+                            if (candidateKey !in existingKeys &&
+                                selectedScanCandidateAllowed(
+                                    it.lastModified(), scanCutoff
+                                ) &&
+                                addFile(it, bypassGlobalCap = true)
+                            ) {
+                                existingKeys.add(candidateKey)
                                 addedByScan++
                             }
                         }
