@@ -458,9 +458,57 @@ object ServerSecurity {
         Regex("(^|[?&;,|#]|%3F|%26|%3B|%2526|%253F|%253B)([A-Za-z0-9._%-]+)(\\s*[:=]\\s*|%3D|%253D|%3A|%20=%20|\\+=)([^&]*)", RegexOption.IGNORE_CASE)
 
     /** Vonis satu nama parameter utuh memakai kedua pola nama:
-     *  probe sintetis `?nama=x` disamarkan = nama itu rahasia. */
+     *  probe sintetis `?nama=x` disamarkan = nama itu rahasia.
+     *  Pemisah di tepi nama dipangkas dulu (issue #2611):
+     *  `_token`/`__token`/`-token`/`token_` adalah nama CSRF/
+     *  sesi baku yang komponen katanya tetap token — pola utama
+     *  mewajibkan komponen alfanumerik sebelum pemisah pertama
+     *  sehingga bentuk berawalan pemisah tak pernah cocok. */
     private fun isSecretNameForLog(name: String): Boolean {
-        val probe = "?$name=x"
+        // Escape unicode JSON (issue #2614: `tok\u0065n` dibaca
+        // parser penerima sebagai `token`) di-decode dulu, dan
+        // spasi pada nama JSON (`api key`, `access token`)
+        // dibaca pemisah komponen.
+        val unescaped = StringBuilder(name.length)
+        var i = 0
+        while (i < name.length) {
+            if (name[i] == '\\' && i + 5 < name.length &&
+                name[i + 1] == 'u'
+            ) {
+                val code = name.substring(i + 2, i + 6).toIntOrNull(16)
+                if (code != null) {
+                    unescaped.append(code.toChar())
+                    i += 6
+                    continue
+                }
+            }
+            unescaped.append(name[i])
+            i++
+        }
+        // Kurung form bersarang (issue #2612: `user[token]`,
+        // `token[]`) dibaca pemisah komponen, sama seperti
+        // server PHP/Rails mem-parse parameter itu.
+        val trimmed = unescaped.toString()
+            .replace('[', '_').replace(']', '_')
+            .replace(' ', '_').replace('\t', '_')
+            .trim('_', '.', '-')
+        if (trimmed.isEmpty()) return false
+        // Nama CSRF baku Django (issue #2619) yang fused-nya
+        // tak dikenal pola utama.
+        if (trimmed.lowercase().replace('-', '_') in
+            setOf("csrfmiddlewaretoken", "x_csrftoken")
+        ) {
+            return true
+        }
+        // Komponen authorization di akhir nama (issue #2615:
+        // `proxy_authorization`) — kata itu hanya ada di daftar
+        // fused pola utama, jadi bentuk bersegmennya tak cocok.
+        if (trimmed.lowercase().replace('-', '_')
+                .endsWith("_authorization")
+        ) {
+            return true
+        }
+        val probe = "?$trimmed=x"
         val redacted = LOG_SECRET_CAMEL_RE.replace(
             LOG_SECRET_RE.replace(probe) { m ->
                 m.groupValues[1] + m.groupValues[2] + "<redacted>"
@@ -511,17 +559,187 @@ object ServerSecurity {
             }
         }
 
+    /** Delimiter sebelum posisi [i] untuk pemindai tambahan:
+     *  awal teks, delimiter literal pola utama, atau bentuk
+     *  terenkode/ganda-terenkodenya yang berakhir tepat di [i]. */
+    private fun hasLogDelimiterBefore(text: String, i: Int): Boolean {
+        if (i == 0) return true
+        if (text[i - 1] in "?&;,|# \t\r\n{[(\"'/\\=") return true
+        val before = text.substring(0, i).lowercase()
+        return before.endsWith("%2526") || before.endsWith("%253f") ||
+            before.endsWith("%253b") || before.endsWith("%252c") ||
+            before.endsWith("%257c") || before.endsWith("%2523") ||
+            before.endsWith("%252f") || before.endsWith("%255c") ||
+            before.endsWith("%3f") || before.endsWith("%26") ||
+            before.endsWith("%3b") || before.endsWith("%2f") ||
+            before.endsWith("%5c") || before.endsWith("\\u0026") ||
+            before.endsWith("&#38;") || before.endsWith("&#x26;")
+    }
+
+    /** Delimiter bersarang di dalam nilai query (issue #2616:
+     *  `next=/cb/token=…`, `next=token=…`, `a=1%2Ftoken=…`) —
+     *  nama polos sesudah delimiter ini adalah pemicu pemindai
+     *  tambahan, karena pola utama tak mengenal delimiter itu. */
+    private fun hasSupplementalLogDelimiterBefore(
+        text: String,
+        i: Int
+    ): Boolean {
+        if (i > 0 && text[i - 1] in "/\\=") return true
+        val before = text.substring(0, i).lowercase()
+        // Delimiter ganda-terenkode (issue #2617) sejajar bentuk
+        // tunggalnya di atas.
+        return before.endsWith("%2f") || before.endsWith("%5c") ||
+            before.endsWith("%252c") || before.endsWith("%257c") ||
+            before.endsWith("%2523") || before.endsWith("%252f") ||
+            before.endsWith("%255c") || before.endsWith("\\u0026") ||
+            before.endsWith("&#38;") || before.endsWith("&#x26;")
+    }
+
+    private fun isLogNameChar(c: Char): Boolean =
+        c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' ||
+            c == '.' || c == '_' || c == '-' || c == '%' ||
+            c == '[' || c == ']'
+
+    /** Akhir pemisah nama/nilai yang mulai di [j], atau -1:
+     *  whitespace literal/terenkode (`%20`/`%09`/`+`) opsional,
+     *  inti `:`/`=`/`%3A`/`%3D`/`%253D`, whitespace opsional lagi. */
+    private fun logSeparatorEnd(text: String, j: Int): Int {
+        var k = j
+        while (true) {
+            when {
+                k < text.length && text[k] in " \t\r\n+" -> k++
+                text.substring(k, minOf(k + 5, text.length)).lowercase()
+                    .let { it == "%2520" || it == "%2509" } -> k += 5
+                text.substring(k, minOf(k + 3, text.length)).lowercase()
+                    .let { it == "%20" || it == "%09" } -> k += 3
+                else -> break
+            }
+        }
+        val rest = text.substring(k, minOf(k + 8, text.length)).lowercase()
+        // Pemisah entitas HTML/JSON (issue #2618): `&#61;`,
+        // `&equals;`, `\u003d` dan padanan kolonnya.
+        val entity = listOf(
+            "&equals;", "&#61;", "&#x3d;", "&colon;", "&#58;",
+            "&#x3a;", "\\u003d", "\\u003a"
+        ).firstOrNull { rest.startsWith(it) }
+        when {
+            entity != null -> k += entity.length
+            rest.startsWith("%253d") || rest.startsWith("%253a") -> k += 5
+            rest.startsWith("%3d") || rest.startsWith("%3a") -> k += 3
+            rest.startsWith("=>") || rest.startsWith(":=") -> k += 2
+            k < text.length && text[k] in ":=" -> k++
+            else -> return -1
+        }
+        while (true) {
+            when {
+                k < text.length && text[k] in " \t\r\n+" -> k++
+                text.substring(k, minOf(k + 5, text.length)).lowercase()
+                    .let { it == "%2520" || it == "%2509" } -> k += 5
+                text.substring(k, minOf(k + 3, text.length)).lowercase()
+                    .let { it == "%20" || it == "%09" } -> k += 3
+                else -> break
+            }
+        }
+        return k
+    }
+
+    /** Pemindai tambahan nama rahasia (issue #2610): nama
+     *  terenkode + pemisah whitespace terenkode (`p%69n%20=…`,
+     *  `token%20%3D…`, `token%09=…`) lolos pola regex karena
+     *  kelas nama rakus menelan `%20` lalu vonis callback menolak
+     *  nama ber-spasi tanpa mencoba nama yang lebih pendek.
+     *  Pemindai manual ini mencoba tiap titik pisah nama/pemisah
+     *  (terpendek dulu, nama maks 128 karakter) dan memvonis nama
+     *  hasil decode dengan pola yang sama persis, jadi penjaga
+     *  hitung tetap berlaku. Hanya bentuk ber-`%`/`+` yang
+     *  disentuh; bentuk polos tetap urusan pola utama. Nilai
+     *  berhenti di `&` mentah, sama seperti LOG_SECRET_RE.
+     *  Nama yang tak rahasia tak menelan nilainya: pemindaian
+     *  lanjut satu karakter, jadi nama bersarang di dalam nilai
+     *  tetap terlihat tahap ini/tahap berikutnya. */
+    private fun redactSupplementalSecretNames(text: String): String {
+        val out = StringBuilder(text.length)
+        val verdictCache = HashMap<String, Boolean>()
+        var i = 0
+        while (i < text.length) {
+            var consumed = false
+            if (isLogNameChar(text[i]) && hasLogDelimiterBefore(text, i)) {
+                var runEnd = i
+                while (runEnd < text.length && isLogNameChar(text[runEnd])) runEnd++
+                var j = i + 1
+                val maxNameEnd = minOf(runEnd, i + 128)
+                while (j <= maxNameEnd && !consumed) {
+                    val sepEnd = logSeparatorEnd(text, j)
+                    if (sepEnd >= 0) {
+                        val rawName = text.substring(i, j)
+                        val sep = text.substring(j, sepEnd)
+                        if (rawName.contains('%') || sep.contains('%') ||
+                            sep.contains('+') || sep.contains('&') ||
+                            sep.contains('\\') || sep.contains('>') ||
+                            sep.contains(":=") ||
+                            rawName.lowercase().replace('-', '_') in
+                            setOf("csrfmiddlewaretoken", "x_csrftoken") ||
+                            rawName.first() in "_.-" ||
+                            rawName.last() in "_.-" ||
+                            rawName.contains('[') ||
+                            rawName.contains(']') ||
+                            rawName.lowercase().replace('-', '_')
+                                .endsWith("_authorization") ||
+                            hasSupplementalLogDelimiterBefore(text, i)
+                        ) {
+                            // Decode dua kali (issue #2617): nama
+                            // ganda-terenkode `p%2569n`/
+                            // `access%255Ftoken` baru terbaca
+                            // sesudah lapis kedua.
+                            val decoded = percentDecodeNameForLog(
+                                percentDecodeNameForLog(rawName)
+                            )
+                            if (decoded.isNotEmpty() && decoded.all {
+                                    it in 'A'..'Z' || it in 'a'..'z' ||
+                                        it in '0'..'9' || it == '_' ||
+                                        it == '.' || it == '-' ||
+                                        it == '[' || it == ']'
+                                } &&
+                                verdictCache.getOrPut(decoded) {
+                                    isSecretNameForLog(decoded)
+                                }
+                            ) {
+                                var valueEnd = text.indexOf('&', sepEnd)
+                                if (valueEnd < 0) valueEnd = text.length
+                                if (valueEnd > sepEnd) {
+                                    out.append(text, i, sepEnd)
+                                    out.append("<redacted>")
+                                    i = valueEnd
+                                    consumed = true
+                                }
+                            }
+                        }
+                    }
+                    j++
+                }
+            }
+            if (!consumed) {
+                out.append(text[i])
+                i++
+            }
+        }
+        return out.toString()
+    }
+
     /** Pindai nama rahasia `nama=nilai` pada satu potongan teks
      *  (query tanpa `?` awal, atau satu segmen path): nama
      *  terenkode-huruf dulu (#2566), lalu pola utama, lalu pola
-     *  camelCase case-sensitive (#1974). */
+     *  camelCase case-sensitive (#1974), terakhir pemindai
+     *  tambahan bentuk terenkode yang tak terjangkau regex
+     *  (#2610). */
     private fun redactSecretNames(text: String): String {
         val named = LOG_SECRET_RE.replace(redactEncodedSecretNames(text)) { m ->
             m.groupValues[1] + m.groupValues[2] + "<redacted>"
         }
-        return LOG_SECRET_CAMEL_RE.replace(named) { m ->
+        val camelRedacted = LOG_SECRET_CAMEL_RE.replace(named) { m ->
             m.groupValues[1] + m.groupValues[2] + "<redacted>"
         }
+        return redactSupplementalSecretNames(camelRedacted)
     }
 
     // Segmen URL sesudah pemisah skema di dalam nilai query, untuk
@@ -807,8 +1025,12 @@ object ServerSecurity {
      *  (termasuk 404 tanpa sesi) sebelumnya masuk log mentah karena
      *  hanya dua rute token itu yang dikenal. Nilai berhenti di
      *  segmennya sendiri supaya segmen sesudahnya tetap tampil. */
+    // Bentuk terenkode rute yang sama (issue #2620): tiap huruf
+    // nama boleh %XX dan pemisah sesudahnya boleh %2F, supaya
+    // URL share yang di-encode sekali di teks bebas tak lolos
+    // ekspor sebagai tautan sah yang tinggal di-decode.
     private val LOG_PATH_TOKEN_RE =
-        Regex("(^|/)(share|stream_part)/[^/?#\\s]+", RegexOption.IGNORE_CASE)
+        Regex("(^|/|%2[Ff]|%252[Ff])((?:s|%73|%53)(?:h|%68|%48)(?:a|%61|%41)(?:r|%72|%52)(?:e|%65|%45)|(?:s|%73|%53)(?:t|%74|%54)(?:r|%72|%52)(?:e|%65|%45)(?:a|%61|%41)(?:m|%6d|%4D)(?:_|%5[Ff])(?:p|%70|%50)(?:a|%61|%41)(?:r|%72|%52)(?:t|%74|%54))(?:/|%2[Ff]|%252[Ff])[^/?#\\s]+", RegexOption.IGNORE_CASE)
 
     fun redactUriForLog(uri: String): String {
         if (uri.isEmpty()) return uri
@@ -880,10 +1102,20 @@ object ServerSecurity {
             }
         }
         val namedRedacted = LOG_NAME_VALUE_RE.replace(jsonRedacted) { m ->
-            if (!isSecretNameForLog(m.groupValues[1])) {
+            if (!isSecretNameForLog(m.groupValues[2])) {
                 m.value
             } else {
-                m.groupValues[1] + m.groupValues[2] + "<redacted>"
+                // Nilai berkutip (issue #2613) kutipnya dipertahankan,
+                // sejajar tahap JSON di atas.
+                val rawValue = m.groupValues[4]
+                val masked = if (rawValue.firstOrNull() == '"' ||
+                    rawValue.firstOrNull() == '\''
+                ) {
+                    rawValue.first() + "<redacted>" + rawValue.first()
+                } else {
+                    "<redacted>"
+                }
+                m.groupValues[1] + m.groupValues[2] + m.groupValues[3] + masked
             }
         }
         return redactTokenValues(redactUriForLog(namedRedacted))
@@ -891,17 +1123,23 @@ object ServerSecurity {
 
     /** Header kredensial di teks bebas (issue #2568): nilai
      *  sampai akhir baris — `Authorization: Bearer …` dua token
-     *  dan `Cookie: a=b; c=d` ber-`;` tak boleh tersisa sebagian. */
+     *  dan `Cookie: a=b; c=d` ber-`;` tak boleh tersisa sebagian.
+     *  Bentuk env/underscore dan pemisah `=` ikut dikenal
+     *  (issue #2615: `Authorization=Bearer …`,
+     *  `proxy_authorization: …`, `x-auth: …`, `set_cookie: …`)
+     *  supaya ekor sesudah kata skema tak tersisa. */
     private val LOG_HEADER_RE =
-        Regex("\\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api-key)(\\s*:\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+        Regex("\\b(authorization|proxy[-_]authorization|cookie|set[-_]cookie|x[-_]api[-_]key|x[-_]auth(?:[-_]token)?|x[-_]csrf[-_]?token|api[-_]key)(\\s*[:=]\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
 
     /** Pasangan JSON `"nama":"nilai"` / `'nama':123` di teks bebas
      *  (issue #2568); nama divonis [isSecretNameForLog]. Nilai
      *  string ditangkap per potongan kelas karakter (perbaikan
      *  CI #2568): grup alternasi per karakter berekursi di mesin
-     *  regex Java pada nilai JSON raksasa. */
+     *  regex Java pada nilai JSON raksasa. Nama boleh ber-spasi
+     *  dan ber-escape unicode, nilai boleh array/objek bersarang
+     *  dan angka negatif (issue #2614). */
     private val LOG_JSON_VALUE_RE =
-        Regex("([\"'])([A-Za-z][A-Za-z0-9_.-]*)\\1(\\s*:\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[0-9]+)", RegexOption.IGNORE_CASE)
+        Regex("([\"'])((?:[A-Za-z_.-]|\\\\u[0-9A-Fa-f]{4})(?:[A-Za-z0-9_.\\- ]|\\\\u[0-9A-Fa-f]{4})*)\\1(\\s*(?:=>|:=|:)\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|\\[(?:[^\\[\\]]|\\[[^\\]]*\\])*\\]|\\{(?:[^{}]|\\{[^{}]*\\})*\\}|-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)", RegexOption.IGNORE_CASE)
 
     /** `nama: nilai` / `nama=nilai` telanjang di teks bebas
      *  (issue #2568); nilai berhenti di whitespace/pemisah supaya
@@ -909,9 +1147,17 @@ object ServerSecurity {
      *  `<` (perbaikan CI #2568): penanda hasil tahap sebelumnya
      *  tak boleh disamarkan ulang sampai menelan sisa path
      *  matrix param (nama berkas sesudahnya wajib tetap tampil);
-     *  nilai rahasia berawalan `<` tetap tertutup tahap segmen URI. */
+     *  nilai rahasia berawalan `<` tetap tertutup tahap segmen URI.
+     *  Nama boleh berawalan pemisah (issue #2611: `_token=…`,
+     *  `-token: …`) — awalan ditangkap grup terpisah karena `\b`
+     *  tak ada di depan `-`/`.`; vonis memangkas tepi pemisah.
+     *  Nilai berkutip diterima (issue #2613: `token: '…'`,
+     *  `{token: "…"}` dump objek JS/Python) dengan kutip
+     *  dipertahankan callback; nilai telanjang tak boleh memuat
+     *  `{[(` supaya nama bersarang di `headers={token: '…'}`
+     *  tak tertelan match nama luar yang jinak. */
     private val LOG_NAME_VALUE_RE =
-        Regex("\\b([A-Za-z][A-Za-z0-9_.-]*)(\\s*[:=]\\s*)([^\\s,;\\]}\"'<][^\\s,;\\]}\"']*)", RegexOption.IGNORE_CASE)
+        Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*(?:=>|:=|[:=])\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[^\\s,;\\]}\"'<{\\[(][^\\s,;\\]}\"'{\\[(]*)", RegexOption.IGNORE_CASE)
 
     /** URL di dalam teks bebas (issue #2568: skema apa pun +
      *  protocol-relative, bukan hanya http — userinfo

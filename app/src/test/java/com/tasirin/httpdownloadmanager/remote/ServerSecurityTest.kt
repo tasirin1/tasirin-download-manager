@@ -204,6 +204,373 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_namaTerenkodePemisahWhitespaceTerenkodeDisamarkan() {
+        // Issue #2610: whitespace terenkode di antara nama
+        // terenkode dan pemisah sebelumnya lolos karena kelas
+        // nama regex menelan %20 lalu vonis menolak nama
+        // ber-spasi tanpa mencoba nama yang lebih pendek.
+        val cases = mapOf(
+            "?p%69n%20=SECRET123" to "?p%69n%20=<redacted>",
+            "?p%69n%20=%20SECRET123" to "?p%69n%20=%20<redacted>",
+            "?tok%65n%20:SECRET123" to "?tok%65n%20:<redacted>",
+            "?token%20%3DSECRET123" to "?token%20%3D<redacted>",
+            "?token%09=SECRET123" to "?token%09=<redacted>",
+            "?token%20:%20SECRET123" to "?token%20:%20<redacted>",
+            "?a=1&token%09=SECRET123&b=2" to "?a=1&token%09=<redacted>&b=2"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        // Penjaga hitung dan nama jinak tetap tampil.
+        assertEquals(
+            "?token_count%20=3",
+            ServerSecurity.redactQueryForLog("?token_count%20=3")
+        )
+        assertEquals(
+            "?mytoken%20=SECRET123",
+            ServerSecurity.redactQueryForLog("?mytoken%20=SECRET123")
+        )
+    }
+
+    @Test
+    fun redact_namaBerawalanBerakhiranPemisahDisamarkan() {
+        // Issue #2611: _token adalah nama CSRF baku Laravel/
+        // Rails/Django; bentuk berawalan/berakhiran pemisah
+        // sebelumnya tak dikenali pola nama mana pun.
+        for (name in listOf(
+            "_token", "__token", "_pin", "_csrf", "_session",
+            "-token", ".token", "token_", "token-", "session_"
+        )) {
+            assertEquals(
+                "?$name=<redacted>",
+                ServerSecurity.redactQueryForLog("?$name=SECRET123")
+            )
+        }
+        assertEquals(
+            "/_token=<redacted>",
+            ServerSecurity.redactUriForLog("/_token=SECRET123")
+        )
+        assertEquals(
+            "/app;_token=<redacted>/f",
+            ServerSecurity.redactUriForLog("/app;_token=SECRET123/f")
+        )
+        assertEquals(
+            "12:00 _token=<redacted>",
+            ServerSecurity.redactLogTextForExport("12:00 _token=SECRET123")
+        )
+        assertEquals(
+            "{\"_token\":\"<redacted>\"}",
+            ServerSecurity.redactLogTextForExport("{\"_token\":\"SECRET123\"}")
+        )
+        // Penjaga hitung dan nama jinak berawalan pemisah tampil.
+        assertEquals(
+            "?_token_count=3",
+            ServerSecurity.redactQueryForLog("?_token_count=3")
+        )
+        assertEquals(
+            "?_name=hello",
+            ServerSecurity.redactQueryForLog("?_name=hello")
+        )
+    }
+
+    @Test
+    fun redact_namaFormBerkurungDisamarkan() {
+        // Issue #2612: parameter bersarang PHP/Rails
+        // (user[password], auth[token]) sebelumnya lolos
+        // query, path, dan ekspor.
+        val cases = mapOf(
+            "?user[token]=SECRET123" to "?user[token]=<redacted>",
+            "?token[]=SECRET123" to "?token[]=<redacted>",
+            "?token[0]=SECRET123" to "?token[0]=<redacted>",
+            "?[token]=SECRET123" to "?[token]=<redacted>",
+            "?user[password]=SECRET123" to "?user[password]=<redacted>",
+            "?auth[token]=SECRET123&x=1" to "?auth[token]=<redacted>&x=1",
+            "?user%5Btoken%5D=SECRET123" to "?user%5Btoken%5D=<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        assertEquals(
+            "/user[token]=<redacted>",
+            ServerSecurity.redactUriForLog("/user[token]=SECRET123")
+        )
+        assertEquals(
+            "/token[]=<redacted>",
+            ServerSecurity.redactUriForLog("/token[]=SECRET123")
+        )
+        assertEquals(
+            "12:00 user[token]=<redacted>",
+            ServerSecurity.redactLogTextForExport("12:00 user[token]=SECRET123")
+        )
+        // Nama jinak dan penjaga hitung berkurung tetap tampil.
+        assertEquals(
+            "?user[name]=hello",
+            ServerSecurity.redactQueryForLog("?user[name]=hello")
+        )
+        assertEquals(
+            "?items[token_count]=3",
+            ServerSecurity.redactQueryForLog("?items[token_count]=3")
+        )
+    }
+
+    @Test
+    fun redactLogText_namaTelanjangNilaiBerkutipDisamarkan() {
+        // Issue #2613: campuran nama telanjang + nilai berkutip
+        // (dump objek JS/Python) sebelumnya lolos ekspor.
+        val cases = mapOf(
+            "12:00 token: 'SECRET123'" to "12:00 token: '<redacted>'",
+            "12:00 token: \"SECRET123\"" to "12:00 token: \"<redacted>\"",
+            "12:00 token='SECRET123'" to "12:00 token='<redacted>'",
+            "12:00 password = \"SECRET123\""
+                to "12:00 password = \"<redacted>\"",
+            "12:00 {token: 'SECRET123'}" to "12:00 {token: '<redacted>'}",
+            "headers={token: 'SECRET123', name: 'bob'}"
+                to "headers={token: '<redacted>', name: 'bob'}"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Nama hitung dan nama jinak bernilai berkutip tetap tampil.
+        assertEquals(
+            "token_count: '3'",
+            ServerSecurity.redactLogTextForExport("token_count: '3'")
+        )
+        assertEquals(
+            "name: 'hello'",
+            ServerSecurity.redactLogTextForExport("name: 'hello'")
+        )
+    }
+
+    @Test
+    fun redactLogText_varianJsonDisamarkan() {
+        // Issue #2614: nama JSON ber-spasi/escape-unicode,
+        // nilai array/objek bersarang, dan PIN negatif
+        // sebelumnya lolos ekspor.
+        val cases = mapOf(
+            "{\"api key\":\"SECRET123\"}" to "{\"api key\":\"<redacted>\"}",
+            "{\"access token\":\"SECRET123\"}"
+                to "{\"access token\":\"<redacted>\"}",
+            "{\"tok\\u0065n\":\"SECRET123\"}"
+                to "{\"tok\\u0065n\":\"<redacted>\"}",
+            "{\"token\":[\"SECRET123\"]}" to "{\"token\":<redacted>}",
+            "{\"credentials\":{\"value\":\"SECRET123\"}}"
+                to "{\"credentials\":<redacted>}",
+            "{\"pin\":-987654}" to "{\"pin\":<redacted>}"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Nama jinak ber-spasi dan array jinak tetap tampil.
+        assertEquals(
+            "{\"hello world\":\"SECRET123\"}",
+            ServerSecurity.redactLogTextForExport("{\"hello world\":\"SECRET123\"}")
+        )
+        assertEquals(
+            "{\"items\":[1,2,3]}",
+            ServerSecurity.redactLogTextForExport("{\"items\":[1,2,3]}")
+        )
+    }
+
+    @Test
+    fun redactLogText_headerBentukEnvUnderscoreDisamarkan() {
+        // Issue #2615: header bentuk =/underscore/skema
+        // dua-token sebelumnya menyisakan ekor rahasia.
+        val cases = mapOf(
+            "12:00 Authorization=Bearer SECRET123"
+                to "12:00 Authorization=<redacted>",
+            "12:00 proxy_authorization: Basic SECRET123"
+                to "12:00 proxy_authorization: <redacted>",
+            "12:00 x-auth: Bearer SECRET123"
+                to "12:00 x-auth: <redacted>",
+            "12:00 set_cookie: a=b; c=SECRET123"
+                to "12:00 set_cookie: <redacted>",
+            "x_api_key=SECRET123" to "x_api_key=<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Bentuk query proxy_authorization ikut tersamar;
+        // header jinak tetap tampil.
+        assertEquals(
+            "?proxy_authorization=<redacted>",
+            ServerSecurity.redactQueryForLog("?proxy_authorization=SECRET123")
+        )
+        assertEquals(
+            "Content-Type: text/html",
+            ServerSecurity.redactLogTextForExport("Content-Type: text/html")
+        )
+    }
+
+    @Test
+    fun redactQuery_delimiterBersarangDiNilaiDisamarkan() {
+        // Issue #2616: parameter redirect/next yang membawa
+        // path matrix-param pihak ketiga di dalam nilainya.
+        val cases = mapOf(
+            "?next=/cb/token=SECRET123&x=1"
+                to "?next=/cb/token=<redacted>&x=1",
+            "?next=token=SECRET123" to "?next=token=<redacted>",
+            "?a=1%2Ftoken=SECRET123" to "?a=1%2Ftoken=<redacted>",
+            "?a=1/token=SECRET123" to "?a=1/token=<redacted>",
+            "?a=1\\token=SECRET123" to "?a=1\\token=<redacted>",
+            "?a=1%5Ctoken=SECRET123" to "?a=1%5Ctoken=<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        // Nama jinak dan penjaga hitung bersarang tetap tampil.
+        assertEquals(
+            "?next=/cb/name=hello",
+            ServerSecurity.redactQueryForLog("?next=/cb/name=hello")
+        )
+        assertEquals(
+            "?next=/cb/token_count=3",
+            ServerSecurity.redactQueryForLog("?next=/cb/token_count=3")
+        )
+        assertEquals(
+            "?name=mytoken=x",
+            ServerSecurity.redactQueryForLog("?name=mytoken=x")
+        )
+    }
+
+    @Test
+    fun redactQuery_keluargaGandaTerenkodeDisamarkan() {
+        // Issue #2617: kolon ganda-terenkode, nama
+        // ganda-terenkode, dan delimiter ,|# ganda-terenkode
+        // sebelumnya belum sejajar bentuk tunggalnya.
+        val cases = mapOf(
+            "?a=1%2526token%253ASECRET123"
+                to "?a=1%2526token%253A<redacted>",
+            "?a=1%2526p%2569n%253DSECRET123"
+                to "?a=1%2526p%2569n%253D<redacted>",
+            "?access%255Ftoken=SECRET123"
+                to "?access%255Ftoken=<redacted>",
+            "?a=1%252Ctoken=SECRET123" to "?a=1%252Ctoken=<redacted>",
+            "?a=1%257Ctoken=SECRET123" to "?a=1%257Ctoken=<redacted>",
+            "?a=1%2523token=SECRET123" to "?a=1%2523token=<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        // Penjaga hitung dan nama jinak ganda-terenkode tampil.
+        assertEquals(
+            "?p%2569n_count=3",
+            ServerSecurity.redactQueryForLog("?p%2569n_count=3")
+        )
+        assertEquals(
+            "?n%2561me=hello",
+            ServerSecurity.redactQueryForLog("?n%2561me=hello")
+        )
+    }
+
+    @Test
+    fun redact_pemisahEntitasHtmlJsonDisamarkan() {
+        // Issue #2618: URL di dalam JSON/HTML yang dikutip
+        // pesan error memakai entitas/escape sebagai pemisah.
+        assertEquals(
+            "12:00 token&#61;<redacted>",
+            ServerSecurity.redactLogTextForExport("12:00 token&#61;SECRET123")
+        )
+        assertEquals(
+            "12:00 token&equals;<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "12:00 token&equals;SECRET123"
+            )
+        )
+        assertEquals(
+            "url https://h/?a=1\\u0026token=<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "url https://h/?a=1\\u0026token=SECRET123"
+            )
+        )
+        // Nama jinak dan penjaga hitung berentitas tetap tampil.
+        assertEquals(
+            "name&#61;hello",
+            ServerSecurity.redactLogTextForExport("name&#61;hello")
+        )
+        assertEquals(
+            "token_count&#61;3",
+            ServerSecurity.redactLogTextForExport("token_count&#61;3")
+        )
+    }
+
+    @Test
+    fun redact_pemisahPanahDanNamaCsrfDjangoDisamarkan() {
+        // Issue #2619: dump hash PHP/Ruby (=>, :=) dan nama
+        // CSRF baku Django sebelumnya lolos.
+        assertEquals(
+            "12:00 token => <redacted>",
+            ServerSecurity.redactLogTextForExport("12:00 token => SECRET123")
+        )
+        assertEquals(
+            "12:00 token := <redacted>",
+            ServerSecurity.redactLogTextForExport("12:00 token := SECRET123")
+        )
+        assertEquals(
+            "\"token\" => \"<redacted>\"",
+            ServerSecurity.redactLogTextForExport(
+                "\"token\" => \"SECRET123\""
+            )
+        )
+        assertEquals(
+            "?csrfmiddlewaretoken=<redacted>",
+            ServerSecurity.redactQueryForLog(
+                "?csrfmiddlewaretoken=SECRET123"
+            )
+        )
+        assertEquals(
+            "X-CSRFToken: <redacted>",
+            ServerSecurity.redactLogTextForExport("X-CSRFToken: SECRET123")
+        )
+        // Penjaga hitung dan nama jinak berpanah tetap tampil.
+        assertEquals(
+            "?csrfmiddlewaretoken_count=3",
+            ServerSecurity.redactQueryForLog("?csrfmiddlewaretoken_count=3")
+        )
+        assertEquals(
+            "name => hello",
+            ServerSecurity.redactLogTextForExport("name => hello")
+        )
+    }
+
+    @Test
+    fun redact_ruteTokenPathTerenkodeDisamarkan() {
+        // Issue #2620: URL share yang di-encode sekali di teks
+        // bebas sebelumnya lolos ekspor sebagai tautan sah
+        // yang tinggal di-decode penerima.
+        assertEquals(
+            "https://h/share/<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "https://h/share%2FSECRET123"
+            )
+        )
+        assertEquals(
+            "https://h/%73hare/<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "https://h/%73hare/SECRET123"
+            )
+        )
+        assertEquals(
+            "12:00 GET /share/<redacted> 200",
+            ServerSecurity.redactLogTextForExport(
+                "12:00 GET /share%2FSECRET123 200"
+            )
+        )
+        assertEquals(
+            "/stream%5Fpart/<redacted>",
+            ServerSecurity.redactUriForLog("/stream%5Fpart%2FSECRET123")
+        )
+        // Rute jinak tetap tampil.
+        assertEquals(
+            "/shared/SECRET123",
+            ServerSecurity.redactUriForLog("/shared/SECRET123")
+        )
+        assertEquals(
+            "/file/abc123",
+            ServerSecurity.redactUriForLog("/file/abc123")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).
