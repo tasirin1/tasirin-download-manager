@@ -372,6 +372,36 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_headerBentukEnvUnderscoreDisamarkan() {
+        // Issue #2615: header bentuk =/underscore/skema
+        // dua-token sebelumnya menyisakan ekor rahasia.
+        val cases = mapOf(
+            "12:00 Authorization=Bearer SECRET123"
+                to "12:00 Authorization=<redacted>",
+            "12:00 proxy_authorization: Basic SECRET123"
+                to "12:00 proxy_authorization: <redacted>",
+            "12:00 x-auth: Bearer SECRET123"
+                to "12:00 x-auth: <redacted>",
+            "12:00 set_cookie: a=b; c=SECRET123"
+                to "12:00 set_cookie: <redacted>",
+            "x_api_key=SECRET123" to "x_api_key=<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Bentuk query proxy_authorization ikut tersamar;
+        // header jinak tetap tampil.
+        assertEquals(
+            "?proxy_authorization=<redacted>",
+            ServerSecurity.redactQueryForLog("?proxy_authorization=SECRET123")
+        )
+        assertEquals(
+            "Content-Type: text/html",
+            ServerSecurity.redactLogTextForExport("Content-Type: text/html")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).

@@ -493,6 +493,14 @@ object ServerSecurity {
             .replace(' ', '_').replace('\t', '_')
             .trim('_', '.', '-')
         if (trimmed.isEmpty()) return false
+        // Komponen authorization di akhir nama (issue #2615:
+        // `proxy_authorization`) — kata itu hanya ada di daftar
+        // fused pola utama, jadi bentuk bersegmennya tak cocok.
+        if (trimmed.lowercase().replace('-', '_')
+                .endsWith("_authorization")
+        ) {
+            return true
+        }
         val probe = "?$trimmed=x"
         val redacted = LOG_SECRET_CAMEL_RE.replace(
             LOG_SECRET_RE.replace(probe) { m ->
@@ -627,7 +635,9 @@ object ServerSecurity {
                             rawName.first() in "_.-" ||
                             rawName.last() in "_.-" ||
                             rawName.contains('[') ||
-                            rawName.contains(']')
+                            rawName.contains(']') ||
+                            rawName.lowercase().replace('-', '_')
+                                .endsWith("_authorization")
                         ) {
                             val decoded = percentDecodeNameForLog(rawName)
                             if (decoded.isNotEmpty() && decoded.all {
@@ -1055,9 +1065,13 @@ object ServerSecurity {
 
     /** Header kredensial di teks bebas (issue #2568): nilai
      *  sampai akhir baris — `Authorization: Bearer …` dua token
-     *  dan `Cookie: a=b; c=d` ber-`;` tak boleh tersisa sebagian. */
+     *  dan `Cookie: a=b; c=d` ber-`;` tak boleh tersisa sebagian.
+     *  Bentuk env/underscore dan pemisah `=` ikut dikenal
+     *  (issue #2615: `Authorization=Bearer …`,
+     *  `proxy_authorization: …`, `x-auth: …`, `set_cookie: …`)
+     *  supaya ekor sesudah kata skema tak tersisa. */
     private val LOG_HEADER_RE =
-        Regex("\\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|api-key)(\\s*:\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+        Regex("\\b(authorization|proxy[-_]authorization|cookie|set[-_]cookie|x[-_]api[-_]key|x[-_]auth(?:[-_]token)?|api[-_]key)(\\s*[:=]\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
 
     /** Pasangan JSON `"nama":"nilai"` / `'nama':123` di teks bebas
      *  (issue #2568); nama divonis [isSecretNameForLog]. Nilai
