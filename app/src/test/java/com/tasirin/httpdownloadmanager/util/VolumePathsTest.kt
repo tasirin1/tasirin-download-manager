@@ -627,6 +627,19 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `ensureDirSegments membuat subfolder baru segmen demi segmen`() {
+        // Issue #2534; ekspektasi port Python 1:1 (/tmp/port_2534.py).
+        val root = temp.newFolder("volume")
+        assertTrue(ensureDirSegments(root, listOf("Movies", "Baru")))
+        assertTrue(File(root, "Movies/Baru").isDirectory)
+        assertTrue(ensureDirSegments(root, listOf("Movies", "Baru")))
+        File(root, "Berkas").writeText("x")
+        assertFalse(ensureDirSegments(root, listOf("Berkas", "Sub")))
+        assertFalse(ensureDirSegments(File(root, "tidak-ada"), listOf("Sub")))
+        assertFalse(ensureDirSegments(root, listOf("..", "x")))
+    }
+
+    @Test
     fun `anggaran kunjungan scan galeri terbatas`() {
         // Issue #2440.
         assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))

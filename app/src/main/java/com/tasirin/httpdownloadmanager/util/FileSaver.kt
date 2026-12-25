@@ -1617,11 +1617,22 @@ class FileSaver(context: Context) {
         writer: (OutputStream) -> Unit
     ): PublishResult? {
         if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
-        val segments = folderPath.trim('/').split('/').filter { it.isNotEmpty() }
+        val segments = VolumePaths.normalizeLexically(folderPath.trim())
+            .trim('/').split('/').filter { it.isNotEmpty() }
         if (segments.size < 2 || segments[0] != "storage") return null
         val mediaRwDir = File(
             "/mnt/media_rw/" + segments.drop(1).joinToString("/")
         )
+        // Subfolder baru dibuat segmen demi segmen (issue #2534).
+        if (!ensureDirSegments(
+                File("/mnt/media_rw/" + segments[1]), segments.drop(2)
+            )
+        ) {
+            noteSecondaryDiagnostic(
+                "media_rw cannot create ${mediaRwDir.absolutePath}"
+            )
+            return null
+        }
         val probeOk = probeWritableDirectory(mediaRwDir)
         if (!probeOk) {
             noteSecondaryDiagnostic(
@@ -1650,12 +1661,24 @@ class FileSaver(context: Context) {
         writer: (OutputStream) -> Unit
     ): PublishResult? {
         if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
-        val segments = folderPath.trim('/').split('/').filter { it.isNotEmpty() }
+        val segments = VolumePaths.normalizeLexically(folderPath.trim())
+            .trim('/').split('/').filter { it.isNotEmpty() }
         if (segments.size < 2 || segments[0] != "storage") return null
         for (view in listOf("write", "default", "read")) {
             val dir = File(
                 "/mnt/runtime/$view/" + segments.drop(1).joinToString("/")
             )
+            // Subfolder baru dibuat segmen demi segmen (issue #2534).
+            if (!ensureDirSegments(
+                    File("/mnt/runtime/$view/" + segments[1]),
+                    segments.drop(2)
+                )
+            ) {
+                noteSecondaryDiagnostic(
+                    "runtime/$view cannot create ${dir.absolutePath}"
+                )
+                continue
+            }
             val probeOk = probeWritableDirectory(dir)
             if (!probeOk) {
                 noteSecondaryDiagnostic(
@@ -4965,6 +4988,26 @@ internal fun dataClaimForgetAllowed(
     rowGone: Boolean,
     fileExists: Boolean
 ): Boolean = (deletedRows > 0 || rowGone) && !fileExists
+
+/** Buat segmen direktori yang belum ada di bawah [root] satu per
+ *  satu (issue #2534): rute runtime/media_rw dulu hanya mem-probe
+ *  folder tujuan apa adanya sehingga subfolder baru selalu gagal.
+ *  Segmen yang sudah ada sebagai berkas/symlink ditolak; root yang
+ *  tak ada tak dibuatkan (volume belum ter-mount bukan urusan rute
+ *  ini). */
+internal fun ensureDirSegments(root: File, segments: List<String>): Boolean {
+    var current = root
+    if (!current.isDirectory) return false
+    for (segment in segments) {
+        if (segment.isEmpty() || segment == "." || segment == "..") return false
+        current = File(current, segment)
+        if (current.isDirectory && !isPlantedSymlink(current)) continue
+        if (current.exists() || isPlantedSymlink(current)) return false
+        if (!runCatching { current.mkdir() }.getOrDefault(false)) return false
+        if (!current.isDirectory || isPlantedSymlink(current)) return false
+    }
+    return true
+}
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
     read == null -> current
