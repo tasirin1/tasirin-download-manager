@@ -307,4 +307,18 @@ class PublishNoFollowTest {
             )
         )
     }
+
+    @Test
+    fun `partialFiles menilai klaim sadar kapital FAT`() {
+        // Issue #2873.
+        val body = bodyOf(saverStripped(), "fun partialFiles(")
+        assertTrue(
+            "partialFiles harus memakai isPathClaimed",
+            body.contains("isPathClaimed(f.absolutePath, claims)")
+        )
+        assertEquals(
+            "partialFiles tak boleh mencocokkan klaim secara persis",
+            0, countOccurrences(body, "f.absolutePath in claims")
+        )
+    }
 }

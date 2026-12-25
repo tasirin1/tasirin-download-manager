@@ -395,7 +395,11 @@ class FileSaver(context: Context) {
             // (pola #1682) -- .part asing senama tak pernah tercatat.
             names.forEach { name ->
                 val f = File(dir, name)
-                if (f.absolutePath in claims && f !in files) files.add(f)
+                // Issue #2873: klaim dinilai sadar-kapital-FAT --
+                // ejaan klaim bisa beda kapital dari nama item kini.
+                if (isPathClaimed(f.absolutePath, claims) && f !in files) {
+                    files.add(f)
+                }
             }
         }
         return files
