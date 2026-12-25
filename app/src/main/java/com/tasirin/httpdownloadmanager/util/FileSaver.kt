@@ -1282,6 +1282,7 @@ class FileSaver(context: Context) {
                     // dibuang, bukan yatim permanen; berisi/tak
                     // terbaca bisa dokumen asing, ditinggalkan.
                     if (rejectedDocDeletable(
+                            existingSize,
                             runCatching { created.length() }.getOrNull()
                         )
                     ) {
@@ -1416,6 +1417,7 @@ class FileSaver(context: Context) {
                     // kosong baru yang ditolak dibuang sesudah cek
                     // ulang ukuran terbukti 0 byte.
                     if (rejectedDocDeletable(
+                            size,
                             runCatching { created.length() }.getOrNull()
                         )
                     ) {
@@ -5885,12 +5887,15 @@ internal fun grantStillNeeded(
  *  #2581, sejajar actualNameOrFallback) -- nama hasil klaim kosong
  *  tak boleh menjadi nama terbitan. */
 /** Dokumen SAF yang ditolak klaim boleh dibuang (issue #2819,
- *  murni): hanya bila cek ulang ukuran terbukti 0 byte --
- *  dokumen kosong baru buatan createFile panggilan ini.
- *  Berisi atau tak terbaca bisa dokumen asing milik pihak
- *  lain dan wajib ditinggalkan. */
-internal fun rejectedDocDeletable(recheckedSize: Long?): Boolean =
-    recheckedSize == 0L
+ *  murni): hanya bila ukuran PERTAMA dan cek ulang sama-sama
+ *  terbukti 0 byte (issue #2875) -- penolakan karena length()
+ *  pertama melempar atau dokumen berisi yang kemudian
+ *  dikosongkan pihak lain tak membuktikan dokumen ini buatan
+ *  panggilan ini, jadi wajib ditinggalkan. */
+internal fun rejectedDocDeletable(
+    firstSize: Long?,
+    recheckedSize: Long?
+): Boolean = firstSize == 0L && recheckedSize == 0L
 
 internal fun claimedDocName(
     actual: String?,

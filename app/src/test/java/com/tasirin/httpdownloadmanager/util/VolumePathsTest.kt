@@ -770,9 +770,12 @@ class VolumePathsTest {
         assertEquals("film.mp4", claimedDocName("   ", "film.mp4", 0L))
         // Issue #2819: dokumen ditolak hanya dibuang bila cek
         // ulang terbukti kosong.
-        assertTrue(rejectedDocDeletable(0L))
-        assertFalse(rejectedDocDeletable(5L))
-        assertFalse(rejectedDocDeletable(null))
+        // Issue #2875: kedua bacaan wajib 0 (port2875.py).
+        assertTrue(rejectedDocDeletable(0L, 0L))
+        assertFalse(rejectedDocDeletable(null, 0L))
+        assertFalse(rejectedDocDeletable(5L, 0L))
+        assertFalse(rejectedDocDeletable(0L, 5L))
+        assertFalse(rejectedDocDeletable(0L, null))
     }
 
     @Test
