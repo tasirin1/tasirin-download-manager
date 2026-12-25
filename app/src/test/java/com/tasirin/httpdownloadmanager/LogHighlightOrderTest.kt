@@ -46,6 +46,23 @@ class LogHighlightOrderTest {
             listOf(0), logHighlightPositions("abcabc", "abc", 1)
         )
         assertEquals(emptyList<Int>(), logHighlightPositions("abc", "x"))
+        // Penanda terpangkas (issue #2766, port-2766.py).
+        val many = "e".repeat(600)
+        assertTrue(
+            logHighlightHasMore(many, "e", logHighlightPositions(many, "e"))
+        )
+        val exact = "e".repeat(500)
+        assertTrue(
+            !logHighlightHasMore(
+                exact, "e", logHighlightPositions(exact, "e")
+            )
+        )
+        assertTrue(
+            logHighlightHasMore(
+                "abcabc", "abc", logHighlightPositions("abcabc", "abc", 1), 1
+            )
+        )
+        assertTrue(!logHighlightHasMore("abc", "x", emptyList()))
     }
 
     @Test

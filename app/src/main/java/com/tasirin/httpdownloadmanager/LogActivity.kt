@@ -456,7 +456,8 @@ class LogActivity : AppCompatActivity() {
             val fg = ContextCompat.getColor(
                 this@LogActivity, R.color.text_primary
             )
-            for (idx in logHighlightPositions(text, q)) {
+            val positions = logHighlightPositions(text, q)
+            for (idx in positions) {
                 // Latar kuning pucat wajib berpasangan teks gelap
                 // (issue #712), warna dari token resource (#1497).
                 sb.setSpan(
@@ -469,6 +470,13 @@ class LogActivity : AppCompatActivity() {
                     idx, idx + q.length,
                     SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE
                 )
+            }
+            // Penanda sorotan terpangkas (issue #2766): tanpa
+            // ini kecocokan sesudah plafon tampil polos dan
+            // pengguna bisa menyimpulkan kata itu tak ada lagi.
+            if (logHighlightHasMore(text, q, positions)) {
+                sb.append("\n")
+                    .append(getString(R.string.log_search_truncated))
             }
         }
         return sb
@@ -521,4 +529,19 @@ internal fun logHighlightPositions(
         from = idx + q.length
     }
     return out
+}
+
+/** Masih ada kecocokan sesudah plafon sorotan (issue
+ *  #2766): posisi mencapai plafon dan satu kecocokan lagi
+ *  ada sesudah posisi terakhir. Murni agar bisa di-unit-test. */
+internal fun logHighlightHasMore(
+    text: String,
+    query: String,
+    positions: List<Int>,
+    cap: Int = 500
+): Boolean {
+    val q = query.trim()
+    if (q.isEmpty() || cap <= 0 || positions.size < cap) return false
+    val from = positions.last() + q.length
+    return text.indexOf(q, from, ignoreCase = true) >= 0
 }

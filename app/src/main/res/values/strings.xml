@@ -385,6 +385,7 @@
     <string name="remote_log_empty">(No activity yet — open remote and upload)</string>
     <string name="remote_log_copied">Log copied to clipboard</string>
     <string name="remote_log_search_hint">Search in log…</string>
+    <string name="log_search_truncated">[Search highlighting truncated — more matches below]</string>
     <plurals name="remote_log_lines">
         <item quantity="one">%1$d line</item>
         <item quantity="other">%1$d lines</item>
