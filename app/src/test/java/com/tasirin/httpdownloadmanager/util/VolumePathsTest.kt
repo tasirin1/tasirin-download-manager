@@ -582,6 +582,18 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `claimedDocName menolak dokumen lama berisi dan length gagal`() {
+        // Issue #2530; ekspektasi port Python 1:1 (/tmp/port_2530.py).
+        assertEquals("film.mp4", claimedDocName("film.mp4", "film.mp4", 0L))
+        assertEquals(
+            "film (1).mp4", claimedDocName("film (1).mp4", "film.mp4", 0L)
+        )
+        assertEquals(null, claimedDocName("film (1).mp4", "film.mp4", 5L))
+        assertEquals(null, claimedDocName("film.mp4", "film.mp4", null))
+        assertEquals("film.mp4", claimedDocName(null, "film.mp4", 0L))
+    }
+
+    @Test
     fun `anggaran kunjungan scan galeri terbatas`() {
         // Issue #2440.
         assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))

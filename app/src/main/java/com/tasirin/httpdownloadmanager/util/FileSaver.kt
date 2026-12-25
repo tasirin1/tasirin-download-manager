@@ -1046,12 +1046,16 @@ class FileSaver(context: Context) {
                 // provider mengunikkkan dokumen baru -- terima nama
                 // aktualnya.
                 val actual = runCatching { created.name }.getOrNull()
-                val existingSize = runCatching { created.length() }.getOrDefault(0L)
-                if ((actual == null || actual == unique) && existingSize > 0L) {
+                // Issue #2530: length() melempar = gagal-tertutup dan
+                // nama aktual berbeda tak lagi meloloskan dokumen lama
+                // berisi; dokumen asing tak dihapus/ditruncate.
+                val existingSize = runCatching { created.length() }.getOrNull()
+                val accepted = claimedDocName(actual, unique, existingSize)
+                if (accepted == null) {
                     rejected += unique
                     continue
                 }
-                result = Triple(created, actual ?: unique, true)
+                result = Triple(created, accepted, true)
             }
             result
         }
@@ -1116,18 +1120,46 @@ class FileSaver(context: Context) {
     ): StageResult {
         var unique = ""
         val stagingDoc = synchronized(mergeLockFor(FileNames.safe(fileName))) {
-            unique = uniqueDocumentName(tree, fileName, avoidStaging = true)
-            // Provider SAF tertentu MELEMPAR dari createFile alih-alih
-            // mengembalikan null (issue #1462): samakan dengan jalur
-            // null (Unavailable) dan sapu dokumen yang mungkin sempat
-            // tercipta sebelum lemparan — masih di dalam kunci nama,
-            // jadi nama unik ini belum bisa diklaim ulang pemanggil lain.
-            try {
-                tree.createFile(MimeTypes.forFile(unique), "$unique.part")
-            } catch (e: Exception) {
-                runCatching { tree.findFile("$unique.part")?.delete() }
-                null
+            // Issue #2530: staging yang dikembalikan provider bisa
+            // dokumen .part LAMA berisi milik pihak lain (findFile
+            // tak melihatnya / muncul di celah sesudah cek). Periksa
+            // isinya sebelum dibuka "wt": berisi atau length()
+            // melempar = tolak nama ini dan coba kandidat berikut,
+            // tanpa menghapus/men-truncate dokumen asing itu.
+            val rejected = mutableSetOf<String>()
+            var claimed: DocumentFile? = null
+            var attempts = 0
+            while (claimed == null && attempts < 16) {
+                attempts++
+                unique = uniqueDocumentName(
+                    tree, fileName, avoidStaging = true, avoidNames = rejected
+                )
+                // Provider SAF tertentu MELEMPAR dari createFile
+                // alih-alih mengembalikan null (issue #1462): samakan
+                // dengan jalur null (Unavailable) dan sapu dokumen
+                // kosong yang mungkin sempat tercipta sebelum
+                // lemparan — yang berisi bukan milik kita (#2530).
+                val created = try {
+                    tree.createFile(MimeTypes.forFile(unique), "$unique.part")
+                } catch (e: Exception) {
+                    runCatching {
+                        tree.findFile("$unique.part")?.let { doc ->
+                            if (runCatching { doc.length() }.getOrNull() == 0L) {
+                                doc.delete()
+                            }
+                        }
+                    }
+                    null
+                } ?: break
+                val actual = runCatching { created.name }.getOrNull()
+                val size = runCatching { created.length() }.getOrNull()
+                if (claimedDocName(actual, "$unique.part", size) == null) {
+                    rejected += unique
+                    continue
+                }
+                claimed = created
             }
+            claimed
         } ?: return StageResult.Unavailable
         var stagingDipertahankan = false
         // Nama staging AKTUAL dari provider (issue #2441): provider
@@ -4793,6 +4825,17 @@ internal fun grantStillNeeded(
         path.isNotEmpty() && VolumePaths.grantPathsOverlap(path, grant)
     }
 }
+
+/** Nama dokumen hasil createFile yang aman ditruncate (issue #2530,
+ *  murni): dokumen baru selalu kosong, jadi ukuran >0 berarti provider
+ *  mengembalikan dokumen lama milik pihak lain — apa pun nama
+ *  aktualnya. length() yang melempar (null) gagal-tertutup, bukan
+ *  dianggap kosong. null = tolak, jangan truncate/hapus. */
+internal fun claimedDocName(
+    actual: String?,
+    requested: String,
+    size: Long?
+): String? = if (size == null || size > 0L) null else actual ?: requested
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
     read == null -> current

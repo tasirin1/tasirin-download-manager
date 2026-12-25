@@ -260,9 +260,11 @@ class StagingNoFollowTest {
         // Issue #2441.
         val claim = bodyOf(fileSaverStripped(), "fun claimCustomDoc(")
         assertTrue(claim.contains("avoidNames = rejected"))
-        assertTrue(claim.contains("existingSize > 0L"))
+        // Issue #2530: vonis bersama gagal-tertutup, staging ikut.
+        assertTrue(claim.contains("claimedDocName(actual, unique, existingSize)"))
         val stage = bodyOf(fileSaverStripped(), "fun stageIntoDoc(")
         assertTrue(stage.contains("stagingDoc.name"))
+        assertTrue(stage.contains("claimedDocName(actual, \"\", size)"))
         val unique = bodyOf(fileSaverStripped(), "fun uniqueMediaStoreName(")
         assertTrue(unique.contains("getOrElse"))
     }
