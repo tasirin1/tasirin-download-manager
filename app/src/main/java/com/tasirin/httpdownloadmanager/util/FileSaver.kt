@@ -2138,10 +2138,12 @@ class FileSaver(context: Context) {
             runCatching { StatFs(publicDownloadDirPath()).availableBytes }
                 .getOrNull()?.let { free = minFreeBytes(free, it) }
         }
-        val textFolder = StoragePrefs.getTextFolder(appContext)
-        if (textFolder != null) {
-            val dir = File(textFolder)
-            if (dir.isDirectory) {
+        // Folder teks yang belum ada dinilai dari leluhur yang ada
+        // (issue #2543, pola statFsDirForFolderPath): publish akan
+        // membuatnya, jadi volume penuhnya wajib ikut memicu
+        // sapuan low-storage.
+        StoragePrefs.getTextFolder(appContext)?.let { textFolder ->
+            statFsDirForFolderPath(textFolder)?.let { dir ->
                 runCatching { StatFs(dir.absolutePath).availableBytes }
                     .getOrNull()?.let { free = minFreeBytes(free, it) }
             }

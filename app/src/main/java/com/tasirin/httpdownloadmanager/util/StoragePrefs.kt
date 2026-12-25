@@ -708,7 +708,10 @@ object StoragePrefs {
         prefs(context).safeBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
 
     fun setFullAccessPending(context: Context, pending: Boolean) {
-        prefs(context).edit {
+        // Commit sinkron (issue #2543, pola saklar keamanan #2374):
+        // niat ditulis sebelum halaman izin sistem dibuka; apply()
+        // asinkron bisa hilang bila proses mati di halaman itu.
+        prefs(context).edit(commit = true) {
             putBoolean(KEY_FS_FULL_ACCESS_PENDING, pending)
             // Stempel waktu niat (issue #2442) agar pending bisa
             // kedaluwarsa; tanpa stempel pending warisan dianggap
@@ -723,10 +726,19 @@ object StoragePrefs {
 
     /** Umur pending full-access (ms), atau null bila tak ada
      *  stempel (pending warisan versi lama). */
-    fun fullAccessPendingAgeMs(context: Context): Long? {
-        val at = prefs(context).safeLong(KEY_FS_FULL_ACCESS_PENDING_AT, 0L)
-        if (at <= 0L) return null
-        return (System.currentTimeMillis() - at).coerceAtLeast(0L)
+    fun fullAccessPendingAgeMs(context: Context): Long? =
+        pendingAgeMs(
+            prefs(context).safeLong(KEY_FS_FULL_ACCESS_PENDING_AT, 0L),
+            System.currentTimeMillis()
+        )
+
+    /** Umur pending dari stempelnya (issue #2543, murni): stempel
+     *  masa depan (jam dinding dimundurkan) dianggap kedaluwarsa,
+     *  bukan umur 0 yang tak pernah habis TTL-nya. */
+    internal fun pendingAgeMs(at: Long, nowMs: Long): Long? = when {
+        at <= 0L -> null
+        at > nowMs -> Long.MAX_VALUE
+        else -> nowMs - at
     }
 
     /** Server remote read-only: upload, ubah file, dan hapus media ditolak. */
