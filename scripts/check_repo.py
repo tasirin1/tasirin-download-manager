@@ -1183,6 +1183,15 @@ def _secret_signing(teks: str) -> str | None:
         if nama.upper() == "GITHUB_TOKEN":
             continue
         return nama
+    # Object filter secrets.* (issue #2723): bentuk itu mengakses
+    # seluruh konteks secret sekaligus, sama dinamisnya dengan
+    # toJSON(secrets) — pola nama dan pola dinamis lama sama-sama
+    # melewatkannya karena sesudah titik bukan nama.
+    if _re_sec.search(
+            r"(?<![A-Za-z0-9_.])secrets\s*(?:\.\s*\*"
+            r"|\[\s*['\"]\*['\"]\s*\])",
+            bersih, _re_sec.IGNORECASE):
+        return "(akses dinamis secrets.*)"
     if _re_sec.search(r"(?<![A-Za-z0-9_.])secrets\s*\[(?!\s*['\"])",
                       bersih, _re_sec.IGNORECASE):
         return "(akses dinamis secrets[...])"
@@ -1364,6 +1373,9 @@ def _uji_gerbang_workflow() -> list:
         harap(f"nama {nama_secret}", bool(wf("pull_request", {
             "name": "s", "run": "echo ${{ secrets." + nama_secret + " }}"})), True)
     for run in ("echo ${{ toJSON(secrets) }}",
+                "echo ${{ secrets.* }}",
+                "echo ${{ secrets. * }}",
+                "echo ${{ Secrets.* }}",
                 "echo ${{ secrets[format('KEYSTORE_{0}', 'BASE64')] }}"):
         harap(f"dinamis {run}", bool(wf(
             "pull_request", {"name": "s", "run": run})), True)
