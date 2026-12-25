@@ -15,13 +15,17 @@ object FileNames {
         // (issue #2480): nama 253 byte yang bertabrakan dulu
         // menghasilkan kandidat 257+ byte -> ENAMETOOLONG.
         fun candidate(suffix: String): String {
-            val budget = 255 - suffix.toByteArray(Charsets.UTF_8).size -
-                ext.toByteArray(Charsets.UTF_8).size
-            var cut = base.length
-            while (cut > 0 &&
-                base.substring(0, cut).toByteArray(Charsets.UTF_8).size > budget
-            ) cut--
-            return base.substring(0, safeCut(base, cut)) + suffix + ext
+            val suffixBytes = suffix.toByteArray(Charsets.UTF_8).size
+            val extBytes = ext.toByteArray(Charsets.UTF_8).size
+            // Ekstensi yang sendirinya nyaris memenuhi batas byte
+            // (issue #2550): budget basis negatif dan kandidat lama
+            // " (1)" + ekstensi tetap >255 byte. Ekstensi raksasa
+            // diperlakukan sebagai bagian nama biasa (sejajar safe()):
+            // nama utuh dipangkas per byte lalu sufiks di ekor.
+            if (extBytes + suffixBytes >= 255) {
+                return truncateToBytes(fileName, 255 - suffixBytes) + suffix
+            }
+            return truncateToBytes(base, 255 - suffixBytes - extBytes) + suffix + ext
         }
         var i = 1
         while (i <= UNIQUE_MAX_SUFFIX && taken(candidate(" ($i)"))) i++
@@ -46,6 +50,30 @@ object FileNames {
             if (!taken(c)) return c
             counter++
         }
+    }
+
+    /** Potong [text] ke paling banyak [budget] byte UTF-8 dalam
+     *  satu lintasan, tanpa membelah pasangan surrogate (issue
+     *  #2550; loop lama meng-encode ulang substring tiap decrement
+     *  sehingga O(n^2) untuk basis sangat panjang). */
+    private fun truncateToBytes(text: String, budget: Int): String {
+        if (budget <= 0) return ""
+        var used = 0
+        var cut = 0
+        while (cut < text.length) {
+            val c = text[cut]
+            val w = if (Character.isHighSurrogate(c) && cut + 1 < text.length &&
+                Character.isLowSurrogate(text[cut + 1])) 4
+            else when {
+                c <= '\u007F' -> 1
+                c <= '\u07FF' -> 2
+                else -> 3
+            }
+            if (used + w > budget) break
+            used += w
+            cut += if (w == 4) 2 else 1
+        }
+        return text.substring(0, cut)
     }
 
     // Sanitasi nama file: buang separator, karakter kontrol, karakter
