@@ -1348,8 +1348,33 @@ def cek_aturan_repo(gagal, berubah):
                 gagal.append("Berkas >1 MB di app/src (APK wajib kecil): " + path)
 
 
+# Berkas yang memang menyebut nama terlarang sebagai catatan
+# historis/daftar larangan itu sendiri (issue #2657).
+_LARANGAN_KECUALI = ("CHANGELOG.md", "CHANGELOG.archive.md",
+                     "AGENTS.md", "tools/verifikasi-path.py",
+                     "tools/bekas-hapusan.txt")
+_LARANGAN_EXT = (".kt", ".java", ".html", ".js", ".ts", ".css",
+                 ".xml", ".py", ".sh", ".yml", ".yaml", ".json",
+                 ".kts", ".gradle", ".properties", ".md")
+
+
+def tambah_berkas_larangan(diff):
+    """Baris tambah di berkas kode/dokumen mana pun (issue
+    #2657): nama fungsi remote dan endpoint HTTP terlarang bisa
+    hidup lagi di remote.src.html atau skrip, bukan hanya
+    .kt/.java seperti cek lama."""
+    path = ""
+    for baris in diff.splitlines():
+        if baris.startswith("diff --git "):
+            path = path_dari_header_diff(baris)
+        elif baris.startswith("+") and not baris.startswith("+++"):
+            if path.endswith(_LARANGAN_EXT) \
+                    and path not in _LARANGAN_KECUALI:
+                yield path, baris[1:]
+
+
 def cek_larangan_hidup_lagi(gagal, diff):
-    for path, isi in tambah_kt(diff):
+    for path, isi in tambah_berkas_larangan(diff):
         for kunci, alasan in TERLARANG_KEMBALI:
             if kunci in isi:
                 gagal.append("Larangan historis dilanggar di %s (%s): %s — %s"
@@ -1765,6 +1790,21 @@ def _self_test_pengingat():
         if bool(w) != mau or g:
             gagal.append("%r -> peringatan=%r gagal=%r (harap %r)"
                          % (berubah, w, g, mau))
+    # Larangan historis di berkas non-Kotlin (issue #2657).
+    for path, baris, mau in (
+            ("remote.src.html", "<!-- renderSpeedTotal -->", True),
+            ("scripts/x.py", "# /api/qr", True),
+            ("app/src/main/java/App.kt", "val x = refreshStatus",
+             True),
+            ("CHANGELOG.md", "- hapus renderSpeedTotal", False),
+            ("remote.src.html", "<!-- status biasa -->", False)):
+        diff = ("diff --git a/%s b/%s\n+++ b/%s\n+%s\n"
+                % (path, path, path, baris))
+        g = []
+        cek_larangan_hidup_lagi(g, diff)
+        if bool(g) != mau:
+            gagal.append("larangan %s %r -> %r (harap %r)"
+                         % (path, baris, g, mau))
     return gagal
 
 

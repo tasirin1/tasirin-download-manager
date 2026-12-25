@@ -292,8 +292,15 @@ def _kondisi_mati(kondisi) -> bool:
             ("release", "refs/tags/v1"),
         )
     ]
+    diperluas = []
+    for konteks in skenario:
+        if konteks["github.event_name"] in (
+                "pull_request", "pull_request_target"):
+            diperluas += _varian_pr(konteks)
+        else:
+            diperluas.append(konteks)
     return all(_nilai_kondisi(kondisi, konteks) is False
-               for konteks in skenario)
+               for konteks in diperluas)
 
 
 def _coe_menetralkan(nilai) -> bool:
@@ -302,9 +309,10 @@ def _coe_menetralkan(nilai) -> bool:
     menggagalkan apa pun, jadi ia bukan bukti gerbang hidup."""
     if nilai is None or nilai is False:
         return False
-    if isinstance(nilai, str) and nilai.strip().lower() in (
-            "false", "0", ""):
-        return False
+    # String mentah "false"/"0" bukan boolean false di GitHub
+    # (perlu fromJSON untuk itu) — ia menetralkan (issue #2651).
+    if isinstance(nilai, str) and nilai.strip() == "":
+        return True
     if isinstance(nilai, (int, float)) and nilai == 0:
         return False
     return True
@@ -402,7 +410,8 @@ def _segmen_bersih(teks: str) -> str:
     while berubah:
         berubah = False
         for pola in (r"^(?:then|do|else)\s+", r"^[{(]\s*",
-                     r"^[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\"|\S*)\s+"):
+                     r"^[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\""
+                     r"|[^\s'\"]*)\s+(?=\S)"):
             baru = _re_seg.sub(pola, "", s)
             if baru != s:
                 s, berubah = baru, True
@@ -468,6 +477,28 @@ def _bukti_rantai(segmen: list, terakhir: bool,
                 continue  # hanya ekor pipa yang menentukan status
             s = _segmen_bersih(teks)
             if not s or s.startswith("! "):
+                continue
+            # Penugasan murni tak mengeksekusi apa pun — needle di
+            # dalam string-nya bukan bukti (issue #2652). Builtin
+            # deklarasi menutupi status command substitution-nya.
+            if _re_rantai.fullmatch(
+                    r"(?:[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\""
+                    r"|[^\s'\"]*)\s*)+", s):
+                continue
+            if _re_rantai.match(
+                    r"(?:local|declare|typeset|export|readonly)\b", s):
+                continue
+            # Penelan kegagalan di dalam string shell bersarang
+            # (bash -c/eval) tak terlihat pemecah segmen luar.
+            if _re_rantai.match(
+                    r"(?:eval\s+|(?:\S*/)?(?:bash|sh|dash|zsh|ash|ksh)"
+                    r"\s+(?:-\w+\s+)*-c\s+)", s) and (
+                    _re_rantai.search(
+                        r"\|\|\s*(?!(?:exit|return)\s+[1-9]\d*\b"
+                        r"|false\b)", s)
+                    or _re_rantai.search(
+                        r";\s*(?:true|:|exit\s+0)\b", s)
+                    or "set +e" in s):
                 continue
             if s in ("true", ":", "false") or s.startswith(
                     ("echo ", "echo\t", "printf ", "printf\t")):
@@ -704,8 +735,12 @@ def _run_nyata(data: dict) -> str:
                     j += 1
                 continue
             if _re_run.match(r"trap(?:\s|$)", bersih):
-                if _re_run.search(r"\bERR\s*$", bersih):
-                    if _re_run.match(r"trap\s+(?:-|'')\s+ERR\s*$", bersih):
+                # ERR boleh di posisi mana pun dalam daftar sinyal:
+                # trap 'exit 0' ERR EXIT sama menelannya (issue
+                # #2652), bukan hanya ERR di ujung baris.
+                if _re_run.search(r"\bERR\b", bersih):
+                    if _re_run.match(
+                            r"trap\s+(?:-|''|\"\")(?:\s|$)", bersih):
                         trap_mati = False
                     elif _re_run.search(
                             r"(?:exit|return)\s+0\b", bersih):
@@ -772,12 +807,9 @@ def _kebenaran(nilai):
     if isinstance(nilai, (int, float)):
         return nilai != 0
     if isinstance(nilai, str):
-        rendah = nilai.strip().lower()
-        if rendah in ("true",):
-            return True
-        if rendah in ("false", ""):
-            return False
-        return True
+        # Falsy GitHub hanya false/0/-0/""/''/null sebagai nilai;
+        # string 'false'/'0' non-kosong adalah truthy (issue #2651).
+        return nilai != ""
     return None
 
 
@@ -811,9 +843,17 @@ def _nilai_kondisi(kondisi, konteks: dict):
         return kondisi != 0
     if not isinstance(kondisi, str):
         return None
+    import re as _re
     teks = kondisi.strip()
     if teks.startswith("${{") and teks.endswith("}}"):
         teks = teks[3:-2].strip()
+    elif teks.lower() in ("false", "true", "null") or _re.fullmatch(
+            r"-?\d+(?:\.\d+)?", teks):
+        # `if: "false"` ter-quote di YAML sampai sebagai string
+        # non-kosong yang truthy, beda dari boolean false tak
+        # ter-quote (sudah ditangani di atas) dan dari ekspresi
+        # ${{ false }} (issue #2651).
+        return True
     token = _token_ekspresi(teks)
     if token is None:
         return None
@@ -977,10 +1017,23 @@ def _pemicu_nama(data: dict) -> set:
     return set()
 
 
+def _varian_pr(konteks: dict) -> list:
+    """Varian head/base PR (issue #2650): keduanya nama branch
+    yang dikendalikan pembuat PR — PR bisa datang dari branch
+    bernama main dan bisa menarget branch selain main, jadi satu
+    sampel tunggal tak membuktikan kondisi mati di semua PR."""
+    return [{**konteks, "github.head_ref": head,
+             "github.base_ref": base}
+            for head in ("cabang-fitur", "main")
+            for base in ("main", "cabang-lain")]
+
+
 def _terbukti_mati_di_pr(kondisi, skenario: list) -> bool:
-    """True bila kondisi terbukti False di SEMUA skenario PR."""
-    return all(_nilai_kondisi(kondisi, konteks) is False
-               for konteks in skenario)
+    """True bila kondisi terbukti False di SEMUA skenario PR,
+    termasuk varian head/base yang dikendalikan pembuat PR."""
+    return all(_nilai_kondisi(kondisi, varian) is False
+               for konteks in skenario
+               for varian in _varian_pr(konteks))
 
 
 def _secret_signing(teks: str) -> str | None:
@@ -999,20 +1052,27 @@ def _secret_signing(teks: str) -> str | None:
     pengecualian eksplisit sesudah ditinjau, bukan lolos karena
     namanya tak cocok pola."""
     import re as _re_sec
+    # Nama konteks/fungsi ekspresi GitHub tak peka huruf, nama
+    # secret pun begitu: Secrets/SECRETS/toJSON(SECRETS) adalah
+    # akses yang sama sahnya (issue #2649).
     bersih = _re_sec.sub(
-        r"secrets\s*(?:\.\s*[A-Za-z0-9_]+"
+        r"(?<![A-Za-z0-9_.])secrets\s*(?:\.\s*[A-Za-z0-9_]+"
         r"|\[\s*['\"][A-Za-z0-9_]+['\"]\s*\])"
-        r"\s*(?:!=|==)\s*(?:''|\"\")", " ", teks)
+        r"\s*(?:!=|==)\s*(?:''|\"\")", " ", teks,
+        flags=_re_sec.IGNORECASE)
     for cocok in _re_sec.finditer(
-            r"secrets\s*(?:\.\s*([A-Za-z0-9_]+)"
-            r"|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])", bersih):
+            r"(?<![A-Za-z0-9_.])secrets\s*(?:\.\s*([A-Za-z0-9_]+)"
+            r"|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])", bersih,
+            _re_sec.IGNORECASE):
         nama = cocok.group(1) or cocok.group(2)
-        if nama == "GITHUB_TOKEN":
+        if nama.upper() == "GITHUB_TOKEN":
             continue
         return nama
-    if _re_sec.search(r"secrets\s*\[(?!\s*['\"])", bersih):
+    if _re_sec.search(r"(?<![A-Za-z0-9_.])secrets\s*\[(?!\s*['\"])",
+                      bersih, _re_sec.IGNORECASE):
         return "(akses dinamis secrets[...])"
-    if _re_sec.search(r"\bsecrets\b(?!\s*(?:\.|\[))", bersih):
+    if _re_sec.search(r"(?<![A-Za-z0-9_.])secrets\b(?!\s*(?:\.|\[))",
+                      bersih, _re_sec.IGNORECASE):
         return "(akses dinamis secrets)"
     return None
 
@@ -1096,7 +1156,13 @@ def _masalah_gerbang_publish(job_publish: dict,
                 (nama_pemicu, _SKENARIO_PR[nama_pemicu], False))
     masalah = []
     for nama, konteks, mau in skenario:
-        dapat = _nilai_kondisi(kondisi, konteks)
+        varian = (_varian_pr(konteks) if mau is False and konteks[
+            "github.event_name"] in (
+            "pull_request", "pull_request_target") else [konteks])
+        dapat = (False if all(
+            _nilai_kondisi(kondisi, v) is False for v in varian)
+            else _nilai_kondisi(kondisi, konteks)
+            if mau else True)
         if dapat is not mau:
             masalah.append(
                 f"build.yml: job publish pada skenario {nama} bernilai "
@@ -1127,7 +1193,8 @@ def _uji_gerbang_workflow() -> list:
             ("always() && github.event_name != 'pull_request'", False),
             ("!contains(github.ref, 'pull')", False),
             ("github['event_name'] != 'pull_request'", False),
-            (None, True), (False, False), ("false", False)):
+            (None, True), (False, False), ("false", True),
+            ("${{ false }}", False), ("'false'", True)):
         harap(f"kondisi {kondisi!r}", _nilai_kondisi(kondisi, pr), mau)
 
     def wf(pemicu, langkah, job_extra=None, wf_extra=None):
@@ -1160,6 +1227,17 @@ def _uji_gerbang_workflow() -> list:
                 "echo ${{ secrets[format('KEYSTORE_{0}', 'BASE64')] }}"):
         harap(f"dinamis {run}", bool(wf(
             "pull_request", {"name": "s", "run": run})), True)
+    for run in ("echo ${{ Secrets.KEYSTORE_BASE64 }}",
+                "echo ${{ SECRETS.KEYSTORE_BASE64 }}",
+                "echo ${{ toJSON(SECRETS) }}",
+                "echo ${{ Secrets['KEYSTORE_BASE64'] }}"):
+        harap(f"huruf konteks {run}", bool(wf(
+            "pull_request", {"name": "s", "run": run})), True)
+    harap("token huruf campur", bool(wf("pull_request", {
+        "name": "s", "env": {"T": "${{ Secrets.GITHUB_TOKEN }}"}})), False)
+    harap("boolean huruf campur", bool(wf("pull_request", {
+        "name": "s",
+        "env": {"HAS": "${{ Secrets.KEYSTORE_BASE64 != '' }}"}})), False)
     harap("boolean murni", bool(wf("pull_request", {
         "name": "s", "env": {"HAS": "${{ secrets.KEYSTORE_BASE64 != '' }}"}})), False)
     harap("boolean + nilai", bool(wf("pull_request", {
@@ -1182,6 +1260,15 @@ def _uji_gerbang_workflow() -> list:
         job_extra={"if": "github.event_name == 'push'"})), False)
     harap("akses kurung siku", bool(wf("pull_request", {
         "name": "s", "run": "echo ${{ secrets['KEYSTORE_BASE64'] }}"})), True)
+    for kondisi in ("github.head_ref == 'main'",
+                    "github.base_ref != 'main'",
+                    "github.head_ref == 'main' && "
+                    "github.base_ref == 'main'"):
+        harap(f"gerbang branch PR {kondisi}", bool(wf(
+            "pull_request", {**langkah_secret, "if": kondisi})), True)
+    harap("gerbang branch PR-target", bool(wf(
+        "pull_request_target",
+        {**langkah_secret, "if": "github.head_ref == 'main'"})), True)
     harap("gerbang target di PR", bool(wf("pull_request", {
         **langkah_secret,
         "if": "github.event_name != 'pull_request_target'"})), True)
@@ -1293,7 +1380,28 @@ def _uji_gerbang_workflow() -> list:
             ("pipa tanpa pipefail",
              "set +o pipefail\n" + perintah + " | tee log", False),
             ("case", "case x in\ny) " + perintah + ";;\nesac", False),
-            ("exit sebaris sebelum", "exit 0; " + perintah, False)):
+            ("exit sebaris sebelum", "exit 0; " + perintah, False),
+            # Varian tetangga bukti palsu (issue #2652).
+            ("bash -c penelan", "bash -c '" + perintah + " || true'",
+             False),
+            ("bash -c polos", "bash -c '" + perintah + "'", True),
+            ("eval penelan", 'eval "' + perintah + ' || true"', False),
+            ("eval polos", 'eval "' + perintah + '"', True),
+            ("local substitution", "local x=$(" + perintah + ")", False),
+            ("declare substitution",
+             "declare x=$(" + perintah + ")", False),
+            ("export substitution", "export x=$(" + perintah + ")",
+             False),
+            ("readonly substitution",
+             "readonly x=$(" + perintah + ")", False),
+            ("trap ERR EXIT", "trap 'exit 0' ERR EXIT\n" + perintah,
+             False),
+            ("trap EXIT saja", "trap 'rm -f x' EXIT\n" + perintah,
+             True),
+            ("assignment needle",
+             'x="python3 scripts/check_verification_keys.py"', False),
+            ("assignment lalu perintah",
+             'x="1" ' + perintah, True)):
         harap("run " + nama, run_nyata(run), hidup)
     harap("coe langkah", run_nyata(
         perintah, {"continue-on-error": True}), False)
@@ -1303,8 +1411,16 @@ def _uji_gerbang_workflow() -> list:
         perintah, job_extra={"continue-on-error": True}), False)
     harap("coe ekspresi", run_nyata(
         perintah, {"continue-on-error": "${{ true }}"}), False)
+    for coe in ("false", "0", ""):
+        harap(f"coe string {coe!r}", run_nyata(
+            perintah, {"continue-on-error": coe}), False)
+    harap("if string false secret", bool(wf(
+        "pull_request", {**langkah_secret, "if": "false"})), True)
+    harap("if boolean false secret", bool(wf(
+        "pull_request", {**langkah_secret, "if": False})), False)
     for kondisi, mati in (
-            ("false", True), ("${{ false || false }}", True),
+            ("false", False), (False, True),
+            ("${{ false || false }}", True),
             ("${{ !true || false }}", True), ("1 == 2", True),
             ("github.event_name == 'never'", True),
             ("success() && false", True),

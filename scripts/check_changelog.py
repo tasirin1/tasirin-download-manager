@@ -76,35 +76,42 @@ def _butuh_changelog(path: str) -> bool:
 
 def _baris_terlihat(lines):
     """(nomor, baris) yang ter-render Markdown (issue #2525,
-    diperluas #2606): pagar kode tingkat-blok, komentar HTML di
-    mana pun ia membuka (awal baris, tengah baris, indentasi 4),
-    dan isi <details>...</details> dilewati — bullet di dalamnya
+    diperluas #2606 dan #2655): pagar kode tingkat-blok, komentar
+    HTML di mana pun ia membuka, dan isi wadah tersembunyi
+    (<details>, <template>, tag ber-atribut hidden, atau gaya
+    display:none/visibility:hidden) dilewati — bullet di dalamnya
     tak ter-render sebagai entri terbuka, jadi tak boleh
-    terhitung. Penanda di dalam rentang kode inline (`<!--`)
-    adalah teks, bukan pembuka komentar. Pagar penutup wajib
-    sejenis dan sepanjang pembukanya."""
-    pagar = None  # (karakter, panjang) pagar yang sedang terbuka
-    dalam_komentar = False
-    dalam_details = 0
-    pola_tag = re.compile(
-        r"<!--|-->|</?details\b[^>]*>", re.IGNORECASE)
-    pola_kode = re.compile(r"(`+)(?:(?!\1).)*?\1")
+    terhitung. Tag pembuka yang terpecah baris (<details lalu
+    open> di baris berikut) digabung dulu. Penanda di dalam
+    rentang kode inline adalah teks, bukan pembuka. Pagar penutup
+    wajib sejenis dan sepanjang pembukanya."""
+    # Gabung tag yang terpecah baris agar pola tag mengenalinya.
+    gabung = []
     for nomor, line in enumerate(lines, 1):
+        if gabung and re.search(
+                r"<[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*)?$", gabung[-1][1]) \
+                and ">" not in gabung[-1][1].rsplit("<", 1)[-1]:
+            gabung[-1] = (gabung[-1][0], gabung[-1][1] + " " + line)
+        else:
+            gabung.append((nomor, line))
+    pagar = None
+    dalam_komentar = False
+    tumpukan_sembunyi = []
+    pola_tag = re.compile(
+        r"<!--|-->|</?([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>")
+    pola_kode = re.compile(r"(`+)(?:(?!\1).)*?\1")
+    for nomor, line in gabung:
         if pagar is not None:
             cocok = re.match(r" {0,3}(`{3,}|~{3,})\s*$", line)
             if cocok and cocok.group(1)[0] == pagar[0] \
                     and len(cocok.group(1)) >= pagar[1]:
                 pagar = None
             continue
-        if not dalam_komentar and not dalam_details:
+        if not dalam_komentar and not tumpukan_sembunyi:
             cocok = re.match(r" {0,3}(`{3,}|~{3,})", line)
             if cocok:
                 pagar = (cocok.group(1)[0], len(cocok.group(1)))
                 continue
-        # Pindai segmen demi segmen: rentang kode inline opak,
-        # sisanya dinilai penanda komentar/details. Teks yang
-        # terlihat dipertahankan apa adanya (termasuk kode inline)
-        # agar judul/sisa bullet tak berubah.
         terlihat = []
         posisi = 0
         segmen = []
@@ -117,32 +124,41 @@ def _baris_terlihat(lines):
             segmen.append((line[posisi:], False))
         for teks, kode in segmen:
             if kode:
-                if not dalam_komentar and not dalam_details:
+                if not dalam_komentar and not tumpukan_sembunyi:
                     terlihat.append(teks)
                 continue
             sisa = teks
             while sisa:
                 cocok = pola_tag.search(sisa)
                 if not cocok:
-                    if not dalam_komentar and not dalam_details:
+                    if not dalam_komentar and not tumpukan_sembunyi:
                         terlihat.append(sisa)
                     break
-                tag = cocok.group(0).lower()
+                tag = cocok.group(0)
+                rendah = tag.lower()
                 sebelum = sisa[:cocok.start()]
-                if not dalam_komentar and not dalam_details:
+                if not dalam_komentar and not tumpukan_sembunyi:
                     terlihat.append(sebelum)
                 if dalam_komentar:
                     if tag == "-->":
                         dalam_komentar = False
-                    # Penanda lain di dalam komentar tak berpengaruh.
                 elif tag == "<!--":
                     dalam_komentar = True
-                elif tag.startswith("</details"):
-                    if dalam_details:
-                        dalam_details -= 1
-                elif tag.startswith("<details"):
-                    dalam_details += 1
-                # --> yatim di luar komentar adalah teks biasa.
+                elif tag != "-->":
+                    nama = cocok.group(1).lower()
+                    if rendah.startswith("</"):
+                        if nama in tumpukan_sembunyi:
+                            while tumpukan_sembunyi:
+                                if tumpukan_sembunyi.pop() == nama:
+                                    break
+                    elif not rendah.endswith("/>") and (
+                            nama in ("details", "template")
+                            or re.search(r"\bhidden\b", rendah)
+                            or re.search(
+                                r"display\s*:\s*none"
+                                r"|visibility\s*:\s*hidden",
+                                rendah)):
+                        tumpukan_sembunyi.append(nama)
                 sisa = sisa[cocok.end():]
         hasil = "".join(terlihat)
         if hasil.strip():
@@ -226,7 +242,12 @@ def _ada_bullet_baru(lama, baru) -> bool:
     # #2525): sisa isi yang sama persis dengan bullet lama berarti
     # hanya judulnya yang diganti, tanpa entri yang menjelaskan
     # perubahan kode yang menyertainya.
-    sisa_lama = {_sisa_bullet(baris) for baris in bullet_lama.values()}
+    # Sisa dibandingkan ke SEMUA bullet lama, bukan hanya
+    # [Unreleased]: menyalin bullet rilis lama lalu mengganti
+    # judulnya juga bukan entri baru (issue #2655).
+    sisa_lama = {_sisa_bullet(baris)
+                 for _n, baris in _baris_terlihat(lama)
+                 if re.match(r"[-*+]\s+\S", baris)}
     for judul, baris in _bullet_unreleased(baru).items():
         if judul not in bullet_lama and baris not in baris_lama \
                 and "**" in baris \
@@ -646,6 +667,26 @@ def _self_test() -> int:
             ("sunting isi judul sama",
              ["- **fix(a): lama** -- isi diubah total."], False)):
         harap(nama, _ada_bullet_baru(lama, lama + tambahan), mau)
+    for nama, tambahan in (
+            ("bullet div hidden",
+             ["<div hidden>", "- **fix(b): sembunyi** -- isi baru.",
+              "</div>"]),
+            ("bullet template",
+             ["<template>", "- **fix(b): sembunyi** -- isi baru.",
+              "</template>"]),
+            ("bullet display none",
+             ['<div style="display:none">',
+              "- **fix(b): sembunyi** -- isi baru.", "</div>"]),
+            ("bullet details terpecah",
+             ["<details", "open>",
+              "- **fix(b): sembunyi** -- isi baru.", "</details>"])):
+        harap(nama, _ada_bullet_baru(lama, lama + tambahan), False)
+    lama_rilis = lama + ["## [v1]",
+                         "- **fix(r): rilis** -- isi rilis lama."]
+    harap("retitle bullet rilis lama", _ada_bullet_baru(
+        lama_rilis,
+        ["## [Unreleased]",
+         "- **fix(b): judul baru** -- isi rilis lama."]), False)
     if gagal:
         print("SELF TEST GAGAL: " + "; ".join(gagal))
         return 1

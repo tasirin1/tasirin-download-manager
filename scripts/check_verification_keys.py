@@ -52,24 +52,41 @@ ATRIBUT_SCOPE = ("group", "name", "version", "regex")
 # Pola group regex yang menaungi segalanya = kepercayaan global.
 GROUP_UNIVERSAL = {".*", ".+", "^.*$", "^.+$", "^.*", ".*$", "*",
                    "^.+$", "[\\s\\S]*", "[\\s\\S]+"}
-# Sampel nama grup/artefak/versi beragam untuk uji semantik pola
-# universal (issue #2608): daftar harfiah di atas tak mengenal
-# varian (.+), [\d\D]*, (.|\n)*, .{0,}, (?s).* dan sejenisnya.
-SAMPEL_UNIVERSAL = ("a", "org.contoh", "com.evil", "io.x-y_z1",
-                    "Com.Example-1_x", "net.a.b.c", "0abc")
+# Sampel realistis per atribut untuk uji semantik pola universal
+# (issue #2608, diperluas #2656): tujuh sampel lama bisa dihindari
+# pola nyaris-global ([a-z]+(\.[a-z]+)* gagal hanya pada sampel
+# berhuruf besar/tanda hubung), lookahead yang mengecualikan persis
+# sampelnya, dan pola version ([0-9].*) yang gagal pada sampel
+# berbentuk nama grup. Kini tiap atribut dinilai atas kolam sampel
+# realistisnya sendiri dan pola yang cocok dengan mayoritas kolam
+# dinilai nyaris-global — peringatan kepercayaan global wajib
+# berbunyi walau polanya tak harfiah menaungi segalanya.
+SAMPEL_UNIVERSAL = {
+    "group": ("org.contoh", "com.evil", "io.x-y_z1", "net.a.b.c",
+              "androidx.core", "com.google", "org.apache.commons",
+              "jakarta.activation", "org.jetbrains.kotlin",
+              "com.squareup", "io.netty", "dev.example.app"),
+    "name": ("contoh", "evil-lib", "core_1", "a", "x-y",
+             "annotations", "kotlin-stdlib", "b_c", "javapoet",
+             "checker-qual", "tink", "oss-parent"),
+    "version": ("1.0", "2.3.4", "1.2-SNAPSHOT", "2026.12", "0.9",
+                "23.0.0", "1.0-alpha01", "4", "1.5.1", "2.0",
+                "3.1.0-rc1", "0.18.3"),
+}
 
 
-def _pola_universal(pola: str) -> bool | None:
-    """True bila regex cocok penuh dengan SEMUA sampel beragam
-    (kepercayaan global), False bila ada sampel yang tak cocok,
-    None bila pola tak terurai Python (sintaks khusus Java) —
-    pemanggil gagal-tertutup. Murni."""
+def _pola_universal(pola: str, kunci: str = "group") -> bool | None:
+    """True bila regex cocok penuh dengan mayoritas sampel
+    realistis atribut [kunci] (kepercayaan nyaris-global), False
+    bila hanya minoritas, None bila pola tak terurai Python
+    (sintaks khusus Java) — pemanggil gagal-tertutup. Murni."""
     try:
         terkompilasi = re.compile(pola.replace(r"\z", r"\Z"))
     except re.error:
         return None
-    return all(terkompilasi.fullmatch(sampel)
-               for sampel in SAMPEL_UNIVERSAL)
+    sampel = SAMPEL_UNIVERSAL.get(kunci, SAMPEL_UNIVERSAL["group"])
+    cocok = sum(1 for s in sampel if terkompilasi.fullmatch(s))
+    return cocok * 2 > len(sampel)
 
 
 def _kanonik_scope(sidik: str, atribut: dict) -> str:
@@ -272,11 +289,11 @@ def baca_kunci_metadata(path: Path) -> tuple[list[str], list[str], list[str], li
                 universal = [
                     kunci for kunci in ATRIBUT_SCOPE[:3]
                     if kunci in atribut
-                    and _pola_universal(atribut[kunci].strip())]
+                    and _pola_universal(atribut[kunci].strip(), kunci)]
                 tak_terurai = [
                     kunci for kunci in ATRIBUT_SCOPE[:3]
                     if kunci in atribut
-                    and _pola_universal(atribut[kunci].strip()) is None]
+                    and _pola_universal(atribut[kunci].strip(), kunci) is None]
                 if universal:
                     masalah.append(
                         f"{path.name}: scope {sidik} {universal} "
@@ -346,7 +363,14 @@ def _self_test() -> int:
          f'<trusted-key id="{fp}" group="org.contoh" name="(.+)" '
          'regex="true"/>', 1),
         ("regex sempit sah",
-         f'<trusted-key id="{fp}" group="[a-z.]+" regex="true"/>', 0),
+         f'<trusted-key id="{fp}" group="org\\.[a-z.]+" regex="true"/>', 0),
+        # Nyaris-global penghindar sampel (issue #2656).
+        ("nyaris-global group",
+         f'<trusted-key id="{fp}" group="[a-z]+([.][a-z]+)*" '
+         'regex="true"/>', 1),
+        ("nyaris-global version",
+         f'<trusted-key id="{fp}" group="org.contoh" '
+         'version="[0-9].*" regex="true"/>', 1),
     ]
     gagal = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -361,7 +385,9 @@ def _self_test() -> int:
             f"{fp} group=.{{0,}} regex=true",
             f"{fp} group=(?s).* regex=true",
             f"{fp} group=org.contoh name=(.+) regex=true",
-            f"{fp} group=[a-z.]+ regex=true",
+            f"{fp} group=org\\.[a-z.]+ regex=true",
+            f"{fp} group=[a-z]+([.][a-z]+)* regex=true",
+            f"{fp} group=org.contoh version=[0-9].* regex=true",
         ]
         (akar_tmp / "scopes.txt").write_text(
             "\n".join(sorted(baris_scope)) + "\n")
