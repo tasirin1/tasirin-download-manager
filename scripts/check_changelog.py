@@ -71,8 +71,16 @@ CODE_SUFFIXES = (".kts", ".gradle")
 
 
 def _butuh_changelog(path: str) -> bool:
+    # Modul/source-set baru (issue #2727): awalan tetap hanya
+    # menaungi app/src/{main,test,androidTest}, jadi modul baru
+    # (lib/src/main/...) dan source set lain (app/src/debug/,
+    # app/src/release/) lolos tanpa entri. Segmen src/ di mana pun
+    # adalah kode, begitu pula buildSrc/ dan fastlane/ yang
+    # mengubah build/rilis.
     return (path.startswith(CODE_PREFIXES) or path in CODE_EXACT
-            or path.endswith(CODE_SUFFIXES))
+            or path.endswith(CODE_SUFFIXES)
+            or "/src/" in path or path.startswith("src/")
+            or path.startswith(("buildSrc/", "fastlane/")))
 
 
 def _baris_terlihat(lines):
@@ -650,7 +658,13 @@ def _self_test() -> int:
             gagal.append(f"{nama}: dapat {dapat!r}, harap {mau!r}")
 
     for path, mau in (("gradlew", True), ("gradlew.bat", True),
-                      ("foo.kts", True), ("README.md", False)):
+                      ("foo.kts", True), ("README.md", False),
+                      ("lib/src/main/java/X.kt", True),
+                      ("app/src/debug/java/X.kt", True),
+                      ("app/src/release/res/values/x.xml", True),
+                      ("buildSrc/src/main/kotlin/X.kt", True),
+                      ("fastlane/Fastfile", True),
+                      ("docs/src-catatan.md", True)):
         harap(f"cakupan {path}", _butuh_changelog(path), mau)
     lama = ["## [Unreleased]",
             "- **fix(a): lama** -- isi lama yang menjelaskan."]
