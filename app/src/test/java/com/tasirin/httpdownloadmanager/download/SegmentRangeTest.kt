@@ -144,4 +144,18 @@ class SegmentRangeTest {
         assertEquals(null, singleStreamRangeBudget(206, null, 400))
         assertEquals(null, singleStreamRangeBudget(206, 0, 400))
     }
+
+    @Test
+    fun `total Content-Range segmen wajib cocok rencana (issue 2863)`() {
+        assertEquals(1000L, parseContentRangeTotal("bytes 0-99/1000"))
+        assertEquals(null, parseContentRangeTotal("bytes 0-99/*"))
+        assertEquals(null, parseContentRangeTotal("bytes 0-99"))
+        assertTrue(isSegmentRangeTotalAllowed(1000, 1000))
+        // Resource berganti sesudah probe: total beda = tolak.
+        assertFalse(isSegmentRangeTotalAllowed(2000, 1000))
+        assertFalse(isSegmentRangeTotalAllowed(500, 1000))
+        // Tak dinyatakan / rencana tak dikenal: toleransi lama.
+        assertTrue(isSegmentRangeTotalAllowed(null, 1000))
+        assertTrue(isSegmentRangeTotalAllowed(1000, 0))
+    }
 }

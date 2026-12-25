@@ -5888,7 +5888,7 @@ class DownloadEngine(appContext: Context) {
                     launch {
                         downloadSegment(
                             item.id, fileName, seg, saver, throttle,
-                            item.url, capturedAttemptUrl
+                            item.url, capturedAttemptUrl, total
                         )
                     }
                 }
@@ -6147,7 +6147,8 @@ class DownloadEngine(appContext: Context) {
         saver: FileSaver,
         throttle: SpeedThrottle,
         attemptOriginUrl: String,
-        capturedAttemptUrl: String?
+        capturedAttemptUrl: String?,
+        plannedTotal: Long
     ) {
         val item = _items.value.find { it.id == id } ?: return
         val partial = saver.partialFile(item, fileName)
@@ -6238,6 +6239,17 @@ class DownloadEngine(appContext: Context) {
                 ?.trim()?.toLongOrNull()
             if (!isSegmentEndAllowed(segEnd, segment.end)) {
                 throw IOException("Segment ${segment.index} returned range ending at $segEnd, not ${segment.end}")
+            }
+            // Total resource pada Content-Range wajib cocok rencana
+            // attempt (issue #2863): awal+ujung yang cocok saja tak
+            // membuktikan byte berasal dari resource yang sama
+            // dengan yang diprobe.
+            val segRangeTotal = parseContentRangeTotal(segCr)
+            if (!isSegmentRangeTotalAllowed(segRangeTotal, plannedTotal)) {
+                throw IOException(
+                    "Segment ${segment.index} returned total $segRangeTotal, " +
+                        "not planned $plannedTotal"
+                )
             }
 
             val input = conn.inputStream
@@ -7555,6 +7567,29 @@ sealed class AddDownloadResult {
  *  melebihi ujung yang diminta. Murni agar bisa di-unit-test. */
 internal fun isSegmentEndAllowed(returnedEnd: Long?, requestedEnd: Long): Boolean =
     returnedEnd == null || returnedEnd <= requestedEnd
+
+/** Total resource dari Content-Range (`bytes a-b/<total>`); null
+ *  bila tak dinyatakan (`*`), tak ada garis miring, atau rusak.
+ *  Murni agar bisa di-unit-test. */
+internal fun parseContentRangeTotal(contentRange: String): Long? {
+    if (!contentRange.contains('/')) return null
+    return contentRange.substringAfter('/')
+        .substringBefore(';')
+        .trim()
+        .toLongOrNull()
+        ?.takeIf { it > 0 }
+}
+
+/** Total Content-Range respons segmen cocok dengan total rencana
+ *  attempt (issue #2863)? Total yang dinyatakan wajib sama persis:
+ *  resource yang berganti sesudah probe ETag/total (atau varian
+ *  lain dari server) mengisi wilayah segmen dari berkas berbeda
+ *  dan tetap lolos verifySize karena panjang gabungan cocok
+ *  rencana lama. Total tak dinyatakan (`*`) dan rencana tak
+ *  dikenal ditoleransi seperti sebelumnya. Murni agar bisa
+ *  di-unit-test. */
+internal fun isSegmentRangeTotalAllowed(returnedTotal: Long?, plannedTotal: Long): Boolean =
+    returnedTotal == null || plannedTotal <= 0 || returnedTotal == plannedTotal
 
 /** Pesan error yang layak disimpan ke kolom error / prefs / log
  *  (issue #1675): sensor dulu (#1658), lalu pangkas ke plafon codec —
