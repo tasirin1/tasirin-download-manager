@@ -458,9 +458,16 @@ object ServerSecurity {
         Regex("(^|[?&;,|#]|%3F|%26|%3B|%2526|%253F|%253B)([A-Za-z0-9._%-]+)(\\s*[:=]\\s*|%3D|%253D|%3A|%20=%20|\\+=)([^&]*)", RegexOption.IGNORE_CASE)
 
     /** Vonis satu nama parameter utuh memakai kedua pola nama:
-     *  probe sintetis `?nama=x` disamarkan = nama itu rahasia. */
+     *  probe sintetis `?nama=x` disamarkan = nama itu rahasia.
+     *  Pemisah di tepi nama dipangkas dulu (issue #2611):
+     *  `_token`/`__token`/`-token`/`token_` adalah nama CSRF/
+     *  sesi baku yang komponen katanya tetap token — pola utama
+     *  mewajibkan komponen alfanumerik sebelum pemisah pertama
+     *  sehingga bentuk berawalan pemisah tak pernah cocok. */
     private fun isSecretNameForLog(name: String): Boolean {
-        val probe = "?$name=x"
+        val trimmed = name.trim('_', '.', '-')
+        if (trimmed.isEmpty()) return false
+        val probe = "?$trimmed=x"
         val redacted = LOG_SECRET_CAMEL_RE.replace(
             LOG_SECRET_RE.replace(probe) { m ->
                 m.groupValues[1] + m.groupValues[2] + "<redacted>"
@@ -516,7 +523,7 @@ object ServerSecurity {
      *  terenkode/ganda-terenkodenya yang berakhir tepat di [i]. */
     private fun hasLogDelimiterBefore(text: String, i: Int): Boolean {
         if (i == 0) return true
-        if (text[i - 1] in "?&;,|#") return true
+        if (text[i - 1] in "?&;,|# \t\r\n{[(\"'") return true
         val before = text.substring(0, i).lowercase()
         return before.endsWith("%2526") || before.endsWith("%253f") ||
             before.endsWith("%253b") || before.endsWith("%3f") ||
@@ -589,7 +596,9 @@ object ServerSecurity {
                         val rawName = text.substring(i, j)
                         val sep = text.substring(j, sepEnd)
                         if (rawName.contains('%') || sep.contains('%') ||
-                            sep.contains('+')
+                            sep.contains('+') ||
+                            rawName.first() in "_.-" ||
+                            rawName.last() in "_.-"
                         ) {
                             val decoded = percentDecodeNameForLog(rawName)
                             if (decoded.isNotEmpty() && decoded.all {
@@ -995,10 +1004,11 @@ object ServerSecurity {
             }
         }
         val namedRedacted = LOG_NAME_VALUE_RE.replace(jsonRedacted) { m ->
-            if (!isSecretNameForLog(m.groupValues[1])) {
+            if (!isSecretNameForLog(m.groupValues[2])) {
                 m.value
             } else {
-                m.groupValues[1] + m.groupValues[2] + "<redacted>"
+                m.groupValues[1] + m.groupValues[2] + m.groupValues[3] +
+                    "<redacted>"
             }
         }
         return redactTokenValues(redactUriForLog(namedRedacted))
@@ -1016,7 +1026,7 @@ object ServerSecurity {
      *  CI #2568): grup alternasi per karakter berekursi di mesin
      *  regex Java pada nilai JSON raksasa. */
     private val LOG_JSON_VALUE_RE =
-        Regex("([\"'])([A-Za-z][A-Za-z0-9_.-]*)\\1(\\s*:\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[0-9]+)", RegexOption.IGNORE_CASE)
+        Regex("([\"'])([A-Za-z_.-][A-Za-z0-9_.-]*)\\1(\\s*:\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[0-9]+)", RegexOption.IGNORE_CASE)
 
     /** `nama: nilai` / `nama=nilai` telanjang di teks bebas
      *  (issue #2568); nilai berhenti di whitespace/pemisah supaya
@@ -1024,9 +1034,12 @@ object ServerSecurity {
      *  `<` (perbaikan CI #2568): penanda hasil tahap sebelumnya
      *  tak boleh disamarkan ulang sampai menelan sisa path
      *  matrix param (nama berkas sesudahnya wajib tetap tampil);
-     *  nilai rahasia berawalan `<` tetap tertutup tahap segmen URI. */
+     *  nilai rahasia berawalan `<` tetap tertutup tahap segmen URI.
+     *  Nama boleh berawalan pemisah (issue #2611: `_token=…`,
+     *  `-token: …`) — awalan ditangkap grup terpisah karena `\b`
+     *  tak ada di depan `-`/`.`; vonis memangkas tepi pemisah. */
     private val LOG_NAME_VALUE_RE =
-        Regex("\\b([A-Za-z][A-Za-z0-9_.-]*)(\\s*[:=]\\s*)([^\\s,;\\]}\"'<][^\\s,;\\]}\"']*)", RegexOption.IGNORE_CASE)
+        Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*[:=]\\s*)([^\\s,;\\]}\"'<][^\\s,;\\]}\"']*)", RegexOption.IGNORE_CASE)
 
     /** URL di dalam teks bebas (issue #2568: skema apa pun +
      *  protocol-relative, bukan hanya http — userinfo

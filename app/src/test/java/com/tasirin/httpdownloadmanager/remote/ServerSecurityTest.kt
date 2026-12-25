@@ -233,6 +233,47 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redact_namaBerawalanBerakhiranPemisahDisamarkan() {
+        // Issue #2611: _token adalah nama CSRF baku Laravel/
+        // Rails/Django; bentuk berawalan/berakhiran pemisah
+        // sebelumnya tak dikenali pola nama mana pun.
+        for (name in listOf(
+            "_token", "__token", "_pin", "_csrf", "_session",
+            "-token", ".token", "token_", "token-", "session_"
+        )) {
+            assertEquals(
+                "?$name=<redacted>",
+                ServerSecurity.redactQueryForLog("?$name=SECRET123")
+            )
+        }
+        assertEquals(
+            "/_token=<redacted>",
+            ServerSecurity.redactUriForLog("/_token=SECRET123")
+        )
+        assertEquals(
+            "/app;_token=<redacted>/f",
+            ServerSecurity.redactUriForLog("/app;_token=SECRET123/f")
+        )
+        assertEquals(
+            "12:00 _token=<redacted>",
+            ServerSecurity.redactLogTextForExport("12:00 _token=SECRET123")
+        )
+        assertEquals(
+            "{\"_token\":\"<redacted>\"}",
+            ServerSecurity.redactLogTextForExport("{\"_token\":\"SECRET123\"}")
+        )
+        // Penjaga hitung dan nama jinak berawalan pemisah tampil.
+        assertEquals(
+            "?_token_count=3",
+            ServerSecurity.redactQueryForLog("?_token_count=3")
+        )
+        assertEquals(
+            "?_name=hello",
+            ServerSecurity.redactQueryForLog("?_name=hello")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).
