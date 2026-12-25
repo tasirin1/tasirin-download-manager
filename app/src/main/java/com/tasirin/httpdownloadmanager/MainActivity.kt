@@ -47,6 +47,7 @@ import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -403,91 +404,100 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         }
         ItemTouchHelper(swipeCallback).attachToRecyclerView(binding.recycler)
 
+        // Kolektor daftar hanya saat STARTED (issue #2767):
+        // di latar tak ada progressSig/submitRows/toolbar untuk
+        // UI tak terlihat. StateFlow meng-emit nilai terakhir
+        // saat kembali STARTED, jadi tangkapan transisi
+        // auto-open saat kembali ke depan tetap bekerja
+        // (lastItemStates tak diperbarui selama STOPPED).
         lifecycleScope.launch {
-            App.engine.items.collect { items ->
-                val sizeChanged = items.size != lastItems.size
-                lastItems = items
-                // Auto-open file yang baru selesai (video → player; APK → installer).
-                // Hanya saat activity di depan (STARTED): collector ini jalan
-                // di lifecycleScope polos sehingga tetap aktif saat STOPPED,
-                // dan startActivity dari latar ditahan sistem di API 29+ /
-                // menyela aplikasi lain di API lama. Transisi selesai tetap
-                // terdeteksi saat activity kembali ke depan karena
-                // lastItemStates tidak diperbarui selama di latar.
-                if (StoragePrefs.isAutoOpenComplete(this@MainActivity) &&
-                    lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                ) {
-                    runCatching { autoOpenCompleted(items) }
-                } else if (!StoragePrefs.isAutoOpenComplete(this@MainActivity)) {
-                    // Konsumsi transisi saat pref MATI (issue #1001):
-                    // samakan peta state tanpa membuka apa pun, agar
-                    // penyelesaian yang terjadi selama pengguna
-                    // memilih tidak-auto-open tidak membuka sendiri
-                    // sesudah pref dinyalakan lagi. Jalur STOPPED
-                    // dengan pref menyala tidak masuk sini — tangkapan
-                    // #149 saat kembali ke depan memang disengaja.
-                    for (item in items) {
-                        if (lastItemStates[item.id] != item.state) {
-                            lastItemStates[item.id] = item.state
-                        }
-                    }
-                }
-                // Pangkas peta state di semua cabang (issue #1394),
-                // bukan hanya jalur autoOpenCompleted.
-                pruneLastItemStates(items)
-                runCatching {
-                    // Rebuild daftar dibatasi 400ms sekali kecuali jumlah item berubah;
-                    // lewati bila tak ada field tampil yang berubah.
-                    val now = android.os.SystemClock.uptimeMillis()
-                    val sig = progressSig(items)
-                    if (sizeChanged || (sig != lastProgressSig && now - lastUiSubmitMs >= 400L)) {
-                        lastUiSubmitMs = now
-                        lastProgressSig = sig
-                        submitRows(items)
-                    } else if (sig != lastProgressSig &&
-                        trailingSubmitJob?.isActive != true
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val collectScope = this
+                App.engine.items.collect { items ->
+                    val sizeChanged = items.size != lastItems.size
+                    lastItems = items
+                    // Auto-open file yang baru selesai (video → player; APK → installer).
+                    // Hanya saat activity di depan (STARTED, kolektor
+                    // repeatOnLifecycle #2767): startActivity dari
+                    // latar ditahan sistem di API 29+ /
+                    // menyela aplikasi lain di API lama. Transisi selesai tetap
+                    // terdeteksi saat activity kembali ke depan karena
+                    // lastItemStates tidak diperbarui selama di latar.
+                    if (StoragePrefs.isAutoOpenComplete(this@MainActivity) &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
                     ) {
-                        // Tertahan jendela throttle: jadwalkan trailing edge
-                        // dari snapshot terbaru (lastItems). Tanpa ini status
-                        // terakhir (mis. Completed) tidak pernah tampil bila
-                        // emisi engine berhenti sesudah perubahan itu (#244).
-                        trailingSubmitJob = lifecycleScope.launch {
-                            delay(400L)
-                            val latest = lastItems
-                            val latestSig = progressSig(latest)
-                            if (latestSig != lastProgressSig) {
-                                lastUiSubmitMs =
-                                    android.os.SystemClock.uptimeMillis()
-                                lastProgressSig = latestSig
-                                submitRows(latest)
+                        runCatching { autoOpenCompleted(items) }
+                    } else if (!StoragePrefs.isAutoOpenComplete(this@MainActivity)) {
+                        // Konsumsi transisi saat pref MATI (issue #1001):
+                        // samakan peta state tanpa membuka apa pun, agar
+                        // penyelesaian yang terjadi selama pengguna
+                        // memilih tidak-auto-open tidak membuka sendiri
+                        // sesudah pref dinyalakan lagi. Jalur STOPPED
+                        // dengan pref menyala tidak masuk sini — tangkapan
+                        // #149 saat kembali ke depan memang disengaja.
+                        for (item in items) {
+                            if (lastItemStates[item.id] != item.state) {
+                                lastItemStates[item.id] = item.state
                             }
                         }
                     }
-                    // Kosong hanya dinilai sesudah muatan awal selesai
-                    // (issue #978): emisi pertama selalu daftar kosong
-                    // selama parse+dekripsi antrean berjalan, dan tanpa
-                    // gerbang ini emptyView berkedip palsu tiap start
-                    // dingin — gerbang yang sama dengan DownloadService.
-                    val showEmpty = items.isEmpty() && App.engine.isInitialLoadComplete()
-                    binding.emptyView.visibility =
-                        if (showEmpty) View.VISIBLE else View.GONE
-                    // Empty state statis tanpa animasi pulse (penyederhanaan
-                    // tampilan, permintaan owner 2026-11-08).
-                    if (items.isEmpty() && !App.engine.isInitialLoadComplete() &&
-                        emptyGateJob?.isActive != true
-                    ) {
-                        // Antrean sungguh kosong tidak memicu emisi baru
-                        // saat muatan selesai (StateFlow menahan nilai
-                        // yang sama), jadi penilaian ulang emptyView
-                        // digantung eksplisit pada gerbang muat (#978).
-                        emptyGateJob = lifecycleScope.launch {
-                            App.engine.awaitInitialLoad()
-                            if (lastItems.isEmpty()) {
-                                binding.emptyView.visibility = View.VISIBLE
+                    // Pangkas peta state di semua cabang (issue #1394),
+                    // bukan hanya jalur autoOpenCompleted.
+                    pruneLastItemStates(items)
+                    runCatching {
+                        // Rebuild daftar dibatasi 400ms sekali kecuali jumlah item berubah;
+                        // lewati bila tak ada field tampil yang berubah.
+                        val now = android.os.SystemClock.uptimeMillis()
+                        val sig = progressSig(items)
+                        if (sizeChanged || (sig != lastProgressSig && now - lastUiSubmitMs >= 400L)) {
+                            lastUiSubmitMs = now
+                            lastProgressSig = sig
+                            submitRows(items)
+                        } else if (sig != lastProgressSig &&
+                            trailingSubmitJob?.isActive != true
+                        ) {
+                            // Tertahan jendela throttle: jadwalkan trailing edge
+                            // dari snapshot terbaru (lastItems). Tanpa ini status
+                            // terakhir (mis. Completed) tidak pernah tampil bila
+                            // emisi engine berhenti sesudah perubahan itu (#244).
+                            trailingSubmitJob = collectScope.launch {
+                                delay(400L)
+                                val latest = lastItems
+                                val latestSig = progressSig(latest)
+                                if (latestSig != lastProgressSig) {
+                                    lastUiSubmitMs =
+                                        android.os.SystemClock.uptimeMillis()
+                                    lastProgressSig = latestSig
+                                    submitRows(latest)
+                                }
                             }
                         }
+                        // Kosong hanya dinilai sesudah muatan awal selesai
+                        // (issue #978): emisi pertama selalu daftar kosong
+                        // selama parse+dekripsi antrean berjalan, dan tanpa
+                        // gerbang ini emptyView berkedip palsu tiap start
+                        // dingin — gerbang yang sama dengan DownloadService.
+                        val showEmpty = items.isEmpty() && App.engine.isInitialLoadComplete()
+                        binding.emptyView.visibility =
+                            if (showEmpty) View.VISIBLE else View.GONE
+                        // Empty state statis tanpa animasi pulse (penyederhanaan
+                        // tampilan, permintaan owner 2026-11-08).
+                        if (items.isEmpty() && !App.engine.isInitialLoadComplete() &&
+                            emptyGateJob?.isActive != true
+                        ) {
+                            // Antrean sungguh kosong tidak memicu emisi baru
+                            // saat muatan selesai (StateFlow menahan nilai
+                            // yang sama), jadi penilaian ulang emptyView
+                            // digantung eksplisit pada gerbang muat (#978).
+                            emptyGateJob = collectScope.launch {
+                                App.engine.awaitInitialLoad()
+                                if (lastItems.isEmpty()) {
+                                    binding.emptyView.visibility = View.VISIBLE
+                                }
+                            }
+                        }
+                        updateToolbar(items)
                     }
-                    updateToolbar(items)
                 }
             }
         }
