@@ -716,7 +716,8 @@ object MediaLibrary {
     /** Folder izin dengan bentuk turunan yang dihitung SEKALI per scan:
      *  loop per-entry (ribuan baris MediaStore) sebelumnya mengalokasi
      *  `lowercase()` untuk tiap folder di tiap baris — boros GC di HP kentang.
-     *  Perbandingan case-insensitive memakai regionMatches agar tanpa alokasi. */
+     *  Perbandingan case-insensitive (volume sekunder saja, issue
+     *  #2833) memakai regionMatches agar tanpa alokasi. */
     internal class AllowedFolder(val raw: String, root: String) {
         val cleanRoot: String = root.trim().trimEnd('/')
         val prefix: String = "$raw/"
@@ -727,13 +728,13 @@ object MediaLibrary {
             canonicalPrimaryFolder(raw).trimEnd('/')
         // Batas segmen (issue #2436): sibling berawalan sama
         // (/storage/emulated/0evil) bukan di bawah root.
-        val relLc: String? = when {
+        val relExact: String? = when {
             canonRaw == cleanRoot -> ""
             canonRaw.startsWith("$cleanRoot/") ->
                 canonRaw.substring(cleanRoot.length + 1)
-                    .lowercase(java.util.Locale.ROOT)
             else -> null
         }
+        val relLc: String? = relExact?.lowercase(java.util.Locale.ROOT)
         val isWholeRoot: Boolean = canonRaw == cleanRoot
         // Volume + rel folder ini (issue #2436): saringan final
         // baris DATA-null menilai RELATIVE_PATH terhadap volume
@@ -741,8 +742,17 @@ object MediaLibrary {
         private val volumeRelative: Pair<String, String>? =
             folderVolumeRelative(canonRaw, cleanRoot)
         val volumeName: String? = volumeRelative?.first
+        val volumeRelExact: String? = volumeRelative?.second
         val volumeRelLc: String? = volumeRelative?.second
             ?.lowercase(java.util.Locale.ROOT)
+        // Volume primer (ext4/f2fs) case-SENSITIVE (issue #2833):
+        // folder Movies dan movies adalah folder berbeda, jadi
+        // pencocokan longgar mengekspos sibling yang tak dipilih.
+        // Hanya volume sekunder (FAT/exFAT, memang tak membedakan
+        // kapital) yang tetap longgar; folder tak dikenal dinilai
+        // sensitif (fail-closed untuk batas privasi pilihan folder).
+        val caseSensitive: Boolean = volumeName == null ||
+            volumeName == "external_primary"
         val isWholeVolumeRoot: Boolean = volumeRelative?.second?.isEmpty() == true
     }
 
@@ -897,10 +907,16 @@ object MediaLibrary {
         return allowed.any { folder ->
             if (folder.volumeName != rowVolume) return@any false
             if (folder.isWholeVolumeRoot) return@any true
-            val relFolderLc = folder.volumeRelLc ?: return@any false
-            relFolderLc.isEmpty() || rel.equals(relFolderLc, ignoreCase = true) ||
-                rel.regionMatches(0, relFolderLc, 0, relFolderLc.length, ignoreCase = true) &&
-                rel.length > relFolderLc.length && rel[relFolderLc.length] == '/'
+            if (folder.caseSensitive) {
+                val relFolder = folder.volumeRelExact ?: return@any false
+                relFolder.isEmpty() || rel == relFolder ||
+                    rel.startsWith("$relFolder/")
+            } else {
+                val relFolderLc = folder.volumeRelLc ?: return@any false
+                relFolderLc.isEmpty() || rel.equals(relFolderLc, ignoreCase = true) ||
+                    rel.regionMatches(0, relFolderLc, 0, relFolderLc.length, ignoreCase = true) &&
+                    rel.length > relFolderLc.length && rel[relFolderLc.length] == '/'
+            }
         }
         return false
     }
@@ -928,8 +944,9 @@ object MediaLibrary {
 
     /** Cocokkan path absolut file dengan folder galeri. Tiga strategi:
      *  1) awalan langsung (kasus standar);
-     *  2) case-insensitive — konsisten dengan SQLite LIKE NOCASE di API < 29
-     *     dan filesystem FAT/SD;
+     *  2) case-insensitive HANYA volume sekunder FAT/SD — volume
+     *     primer case-sensitive, sibling beda kapital adalah folder
+     *     lain yang tak dipilih pemilik (issue #2833);
      *  3) bila path memakai alias root primer (/sdcard, /mnt/sdcard, ...),
      *     bandingkan bagian relatifnya terhadap folder — menutup DATA Android
      *     5-6 yang memakai symlink lama.
@@ -939,12 +956,14 @@ object MediaLibrary {
      *  dengan cabang relativePath yang menolak volume non-primer. */
     private fun pathMatchesFolder(fp: String, folder: AllowedFolder): Boolean {
         if (fp == folder.raw || fp.startsWith(folder.prefix)) return true
-        // Awalan case-insensitive tanpa alokasi lowercase (panas: per baris scan).
-        if (fp.length >= folder.raw.length &&
+        // Awalan case-insensitive tanpa alokasi lowercase (panas: per baris scan),
+        // hanya untuk volume sekunder FAT (issue #2833).
+        if (!folder.caseSensitive && fp.length >= folder.raw.length &&
             fp.regionMatches(0, folder.raw, 0, folder.raw.length, ignoreCase = true) &&
             (fp.length == folder.raw.length || fp[folder.raw.length] == '/')
         ) return true
         val relLc = folder.relLc ?: return false
+        val relExact = folder.relExact ?: return false
         if (folder.isWholeRoot) {
             // Seluruh root dipilih (issue #2070): awalan root sudah
             // diperiksa di atas (tepat + case-insensitive), jadi yang
@@ -968,6 +987,11 @@ object MediaLibrary {
                 fp[alias.length] == '/'
             ) {
                 val rel = fp.substring(alias.length + 1)
+                // Awalan alias sistem boleh beda kapital, tetapi bagian
+                // folder primer sesudahnya wajib eksak (issue #2833).
+                if (folder.caseSensitive) {
+                    return rel == relExact || rel.startsWith("$relExact/")
+                }
                 if (rel.length < relLc.length) return false
                 return rel.regionMatches(0, relLc, 0, relLc.length, ignoreCase = true) &&
                     (rel.length == relLc.length || rel[relLc.length] == '/')
