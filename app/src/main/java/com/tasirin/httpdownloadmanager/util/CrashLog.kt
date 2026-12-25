@@ -1,7 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
 import android.content.Context
-import android.util.Log
 import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import java.io.BufferedWriter
 import java.io.File
@@ -82,9 +81,91 @@ object CrashLog {
     internal fun capCrashText(text: String, maxChars: Int = MAX_BYTES): String {
         if (text.length <= maxChars) return text
         val half = maxChars / 2
-        return text.substring(0, half) +
+        return text.substring(0, safeHeadCut(text, half)) +
             "\n... [crash log truncated] ...\n" +
-            text.substring(text.length - half)
+            text.substring(safeTailStart(text, text.length - half))
+    }
+
+    /** Batas potong kepala yang tak membelah pasangan
+     *  surrogate (issue #2920, murni): high surrogate di
+     *  posisi terakhir potongan dibuang. */
+    internal fun safeHeadCut(text: String, limit: Int): Int {
+        val cut = limit.coerceIn(0, text.length)
+        return if (cut > 0 && Character.isHighSurrogate(text[cut - 1])) {
+            cut - 1
+        } else {
+            cut
+        }
+    }
+
+    /** Batas mulai ekor yang tak membelah pasangan
+     *  surrogate (issue #2920, murni): low surrogate di
+     *  posisi mulai dilewati. */
+    internal fun safeTailStart(text: String, start: Int): Int {
+        val from = start.coerceIn(0, text.length)
+        return if (from < text.length &&
+            Character.isLowSurrogate(text[from])
+        ) {
+            from + 1
+        } else {
+            from
+        }
+    }
+
+    /** Tag header crash dibersihkan (issue #2920, murni):
+     *  newline/kontrol dalam tag atau nama thread dulu bisa
+     *  memalsukan baris header entri crash berikutnya di
+     *  ekspor log. */
+    internal fun sanitizeCrashTag(tag: String): String =
+        tag.map { if (it.isISOControl()) '_' else it }
+            .joinToString("")
+            .trim()
+            .take(80)
+            .ifEmpty { "crash" }
+
+    /** Stack trace berplafon saat dibangun (issue #2920):
+     *  throwable/suppressed raksasa dulu dibangun utuh oleh
+     *  Log.getStackTraceString sebelum cap membayar memori
+     *  penuh. Rantai cause dan suppressed dibatasi jumlah
+     *  dan total char; pemotongan tak membelah surrogate. */
+    internal fun boundedStackTrace(
+        t: Throwable,
+        maxChars: Int = MAX_BYTES
+    ): String {
+        val sb = StringBuilder()
+        var current: Throwable? = t
+        var depth = 0
+        while (current != null && depth < 8) {
+            if (depth > 0) sb.append("Caused by: ")
+            sb.append(current.javaClass.name)
+            current.message?.let { sb.append(": ").append(it) }
+            sb.append('\n')
+            for (frame in current.stackTrace) {
+                if (sb.length >= maxChars) break
+                sb.append("\tat ").append(frame.toString()).append('\n')
+            }
+            val suppressed = current.suppressed
+            if (suppressed.isNotEmpty() && sb.length < maxChars) {
+                sb.append("\tSuppressed: ").append(suppressed.size)
+                    .append(" exception(s)\n")
+                for (sup in suppressed.take(4)) {
+                    if (sb.length >= maxChars) break
+                    sb.append("\t\t").append(sup.javaClass.name)
+                    sup.message?.let { sb.append(": ").append(it) }
+                    sb.append('\n')
+                }
+            }
+            if (sb.length >= maxChars) break
+            current = current.cause?.takeIf { it !== current }
+            depth++
+        }
+        val text = sb.toString()
+        return if (text.length <= maxChars) {
+            text
+        } else {
+            text.substring(0, safeHeadCut(text, maxChars)) +
+                "\n... [stack truncated] ...\n"
+        }
     }
 
     /** Pangkas + redaksi tanpa membelah rahasia di batas potong
@@ -104,11 +185,11 @@ object CrashLog {
         if (text.length <= maxChars) return redact(text)
         val half = maxChars / 2
         val head = trimPartialTokenHead(
-            redact(text.substring(0, minOf(text.length, half + margin))),
+            redact(text.substring(0, safeHeadCut(text, minOf(text.length, half + margin)))),
             half
         )
         val tail = trimPartialTokenTail(
-            redact(text.substring(maxOf(0, text.length - half - margin))),
+            redact(text.substring(safeTailStart(text, maxOf(0, text.length - half - margin)))),
             half
         )
         return head + "\n... [crash log truncated] ...\n" + tail
@@ -134,7 +215,7 @@ object CrashLog {
      *  ekor kepala dibuang sampai whitespace terakhir. Murni;
      *  ekspektasi dibuktikan port Python 1:1. */
     internal fun trimPartialTokenHead(redacted: String, limit: Int): String {
-        val cut = redacted.take(limit)
+        val cut = redacted.substring(0, safeHeadCut(redacted, limit))
         if (redacted.length <= limit || cut.isEmpty()) return cut
         if (cut.last().isWhitespace() || redacted[limit].isWhitespace()) {
             return cut
@@ -147,7 +228,9 @@ object CrashLog {
      *  fragmen token di awal ekor dibuang sampai whitespace
      *  pertama. Murni. */
     internal fun trimPartialTokenTail(redacted: String, limit: Int): String {
-        val cut = redacted.takeLast(limit)
+        val cut = redacted.substring(
+            safeTailStart(redacted, redacted.length - limit)
+        )
         val start = redacted.length - limit
         if (start <= 0 || cut.isEmpty()) return cut
         if (cut.first().isWhitespace() || redacted[start - 1].isWhitespace()) {
@@ -256,8 +339,8 @@ object CrashLog {
                 // (pola sama seperti DEFAULT_NAME_FORMAT jilid 3).
                 val stamp = stampFormat.get().format(Date())
                 val text = buildString {
-                    appendLine("=== $stamp [$tag] ===")
-                    appendLine(Log.getStackTraceString(t))
+                    appendLine("=== $stamp [${sanitizeCrashTag(tag)}] ===")
+                    appendLine(boundedStackTrace(t))
                     appendLine()
                 }
                 // Sensor sebelum tulis (issue #1661): pesan exception

@@ -173,4 +173,26 @@ class CrashLogTrimTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `tag crash ber-newline tak memalsukan header`() {
+        assertEquals(
+            "serve__=== palsu ===",
+            CrashLog.sanitizeCrashTag("serve\r\n=== palsu ===")
+        )
+        assertEquals("crash", CrashLog.sanitizeCrashTag(" \n "))
+    }
+
+    @Test
+    fun `stack trace berplafon dan cap tak membelah surrogate`() {
+        val e = RuntimeException("boom", IllegalStateException("sebab"))
+        val trace = CrashLog.boundedStackTrace(e, 200)
+        assertTrue(trace.length <= 240)
+        assertTrue(trace.contains("boom"))
+        val emoji = "\uD83D\uDE00".repeat(50)
+        val capped = CrashLog.capCrashText(emoji, 51)
+        assertFalse(capped.any { Character.isHighSurrogate(it) } &&
+            capped.count { Character.isHighSurrogate(it) } !=
+            capped.count { Character.isLowSurrogate(it) })
+    }
 }

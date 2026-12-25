@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(util): log crash tak bisa dipalsukan tag dan stack-nya berplafon** -- header entri tak lagi bisa disuntik baris palsu, throwable raksasa tak dibangun utuh, dan pemangkasan tak membelah karakter (issue #2920).
 - **fix(util): kredensial rusak atau tak terdekripsi memunculkan peringatan** -- payload terenkripsi yang rusak tak lagi senyap di balik kegagalan autentikasi generik (issue #2919).
 - **fix(util): respons update non-redirect dilaporkan apa adanya** -- kode tanpa target Location tak lagi dilaporkan sebagai redirect rusak, dan vonis timeout watchdog tak hilang dalam balapan exception (issue #2918).
 - **fix(util): kursor cleanup thumbnail tahan gagal sesaat** -- direktori yang sesaat tak terbaca tak lagi membuang satu siklus sapuan, kursor tersimpan sinkron, dan nilai warisan menyimpang dinormalkan (issue #2917).
