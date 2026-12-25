@@ -2543,8 +2543,16 @@ object ServerSecurity {
         ) {
             return false
         }
-        return documentId == treeDocumentId ||
-            documentId.startsWith("$treeDocumentId/")
+        // Volume FAT/exFAT tak peka kapital (issue #2816): docId
+        // "6EC3-C749:download/film.mp4" di bawah hibah
+        // "6EC3-C749:Download" adalah dokumen sah yang sama;
+        // pencocokan persis dulu menolak hapus/rename-nya.
+        // Primer "primary:" tetap peka kapital.
+        val volume = documentId.substringBefore(':', "")
+        val fold = volume.matches(Regex("^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$"))
+        val doc = if (fold) documentId.lowercase() else documentId
+        val tree = if (fold) treeDocumentId.lowercase() else treeDocumentId
+        return doc == tree || doc.startsWith("$tree/")
     }
 
     /** Vonis murni gerbang hapus filePath (issue #1912): inti
@@ -2634,10 +2642,19 @@ object ServerSecurity {
         targetAuthority: String?,
         grantedUris: Collection<Pair<String, String?>>,
         documentId: String,
-        grantedTrees: Collection<Pair<String, String?>>
+        grantedTrees: Collection<Pair<String, String?>>,
+        grantedDocumentIds: Collection<Pair<String, String?>> = emptyList()
     ): Boolean =
         grantedUris.any { (uri, authority) ->
             uri == targetUri && authority == targetAuthority
+        } || grantedDocumentIds.any { (grantedId, authority) ->
+            // Hibah dokumen tunggal (issue #2816): bentuk
+            // pengkodean URI lain dari dokumen yang sama
+            // (tree/.../document/... vs document/..., %3A vs :)
+            // cocok lewat docId-nya, bukan string URI persis.
+            authority == targetAuthority &&
+                isDocumentIdUnderTree(documentId, grantedId) &&
+                isDocumentIdUnderTree(grantedId, documentId)
         } || grantedTrees.any { (treeId, authority) ->
             authority == targetAuthority &&
                 isDocumentIdUnderTree(documentId, treeId)

@@ -4519,6 +4519,20 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), doc, listOf(tree to "com.other.provider")))
         assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, esp, emptyList(), "primary:Download/../DCIM/korban.jpg", listOf(tree to esp)))
         assertFalse(ServerSecurity.isUriUnderPersistedGrant(uri, null, listOf(uri to esp), doc, listOf(tree to esp)))
+        // Issue #2816: docId FAT beda kapital di bawah hibahnya
+        // sah; primer tetap peka kapital; hibah dokumen tunggal
+        // cocok lewat docId walau bentuk URI-nya beda pengkodean.
+        assertTrue(ServerSecurity.isDocumentIdUnderTree(
+            "6EC3-C749:download/film.mp4", "6EC3-C749:Download"))
+        assertFalse(ServerSecurity.isDocumentIdUnderTree(
+            "primary:download/film.mp4", "primary:Download"))
+        assertTrue(ServerSecurity.isUriUnderPersistedGrant(
+            "content://com.android.externalstorage.documents/tree/primary%3ADownload/document/primary%3ADownload%2Ffilm.mp4",
+            esp, emptyList(), doc, emptyList(),
+            listOf(doc to esp)))
+        assertFalse(ServerSecurity.isUriUnderPersistedGrant(
+            uri, esp, emptyList(), "primary:Download/lain.mp4",
+            emptyList(), listOf(doc to esp)))
     }
 
     @Test

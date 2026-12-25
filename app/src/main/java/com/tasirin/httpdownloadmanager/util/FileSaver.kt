@@ -3712,6 +3712,15 @@ class FileSaver(context: Context) {
             writePerms.mapNotNull { perm ->
                 runCatching { DocumentsContract.getTreeDocumentId(perm.uri) }
                     .getOrNull()?.let { it to perm.uri.authority }
+            },
+            // Hibah dokumen tunggal (bukan pohon): docId-nya agar
+            // bentuk pengkodean URI lain tetap cocok (issue #2816).
+            writePerms.filterNot {
+                runCatching { DocumentsContract.isTreeUri(it.uri) }
+                    .getOrDefault(false)
+            }.mapNotNull { perm ->
+                runCatching { DocumentsContract.getDocumentId(perm.uri) }
+                    .getOrNull()?.let { it to perm.uri.authority }
             }
         )
     }
@@ -5656,10 +5665,20 @@ internal fun isEspDocPathOwned(
 ): Boolean {
     val parent = docPath.trim().trimEnd('/').substringBeforeLast('/', "")
     if (parent.isEmpty()) return false
-    if (parent in knownDirs) return true
+    if (isPathClaimed(parent, knownDirs)) return true
+    // Induk/root beda kapital di volume FAT adalah folder yang
+    // sama (issue #2816, sejajar grantPathCovers).
+    val fat = StoragePrefs.isFatVolumePath(parent)
     return roots.any { root ->
         val r = root.trim().trimEnd('/')
-        r.isNotEmpty() && (parent == r || parent.startsWith("$r/"))
+        if (r.isEmpty()) return@any false
+        if (fat && StoragePrefs.isFatVolumePath(r)) {
+            val p = parent.lowercase(java.util.Locale.ROOT)
+            val rr = r.lowercase(java.util.Locale.ROOT)
+            p == rr || p.startsWith("$rr/")
+        } else {
+            parent == r || parent.startsWith("$r/")
+        }
     }
 }
 
