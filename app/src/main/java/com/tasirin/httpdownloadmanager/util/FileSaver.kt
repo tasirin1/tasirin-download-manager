@@ -367,7 +367,15 @@ class FileSaver(context: Context) {
 
         @Synchronized
         fun noteSecondaryDiagnostic(message: String) {
-            secondaryDiagnostics += message
+            // Redaksi di SUMBER (issue #2683): pesan mentah memuat
+            // path + nama berkas + UUID volume, dan buffer ini
+            // mengalir ke log realtime DAN ekspor log (yang memang
+            // dirancang dikirim ke pihak lain) -- redaksi hanya
+            // saat laporan disusun membiarkan jalur realtime dan
+            // log HttpControlServer bocor apa adanya. Bentuk
+            // tersamar idempoten terhadap redaksi laporan.
+            val safe = redactDiagnosticText(message)
+            secondaryDiagnostics += safe
             if (secondaryDiagnostics.size > 8) {
                 secondaryDiagnostics.removeAt(0)
             }
@@ -375,7 +383,7 @@ class FileSaver(context: Context) {
             // Realtime juga (issue #2424): percobaan tulis SSD
             // terlihat di log server saat itu juga, bukan hanya
             // ringkasan sesudah finalisasi gagal.
-            com.tasirin.httpdownloadmanager.App.logEvent("STORAGE $message")
+            com.tasirin.httpdownloadmanager.App.logEvent("STORAGE $safe")
         }
 
         /** Nama staging SAF yang SEDANG ditulis (issue #1249):
@@ -1514,7 +1522,8 @@ class FileSaver(context: Context) {
                 // tanpa catatan (issue #2430).
                 inFlightStagingNames.remove(target.absolutePath)
                 noteSecondaryDiagnostic(
-                    "MediaStore DATA cleanup failed for ${target.absolutePath}; claim kept for sweep"
+                    "MediaStore DATA cleanup failed, claim kept for sweep: " +
+                        target.absolutePath
                 )
             }
         }
@@ -1530,7 +1539,7 @@ class FileSaver(context: Context) {
             noteSecondaryDiagnostic(
                 "MediaStore DATA insert ${target.absolutePath}: " +
                     (insertResult.exceptionOrNull()?.let {
-                        "${it.javaClass.simpleName}: ${it.message}"
+                        it.javaClass.simpleName
                     } ?: "returned null")
             )
             // Insert gagal bisa tetap membuat berkas 0 byte di
@@ -1546,7 +1555,7 @@ class FileSaver(context: Context) {
             noteSecondaryDiagnostic(
                 "MediaStore DATA open ${target.absolutePath}: " +
                     (openResult.exceptionOrNull()?.let {
-                        "${it.javaClass.simpleName}: ${it.message}"
+                        it.javaClass.simpleName
                     } ?: "returned null")
             )
             deleteRowAndForget(uri)
@@ -1680,7 +1689,7 @@ class FileSaver(context: Context) {
         if (result == null) {
             noteSecondaryDiagnostic(
                 "ExternalStorageProvider tree " +
-                    "$safeDocId: create/write refused"
+                    "create/write refused: $safeDocId"
             )
         }
         // Baca balik nama AKTUAL dokumen (issue #2443) sebelum
@@ -1764,14 +1773,14 @@ class FileSaver(context: Context) {
                 )
             ) {
                 noteSecondaryDiagnostic(
-                    "runtime/$view cannot create ${dir.absolutePath}"
+                    "runtime $view cannot create ${dir.absolutePath}"
                 )
                 continue
             }
             val probeOk = probeWritableDirectory(dir)
             if (!probeOk) {
                 noteSecondaryDiagnostic(
-                    "runtime/$view probe ${dir.absolutePath}: not writable"
+                    "runtime $view probe ${dir.absolutePath}: not writable"
                 )
                 continue
             }
@@ -1784,8 +1793,8 @@ class FileSaver(context: Context) {
                 // terkonsumsi sebab asli wajib naik apa adanya.
                 if (writerConsumed(writer)) throw e
                 noteSecondaryDiagnostic(
-                    "runtime/$view write ${dir.absolutePath}: " +
-                        "${e.javaClass.simpleName}: ${e.message}"
+                    "runtime $view write ${dir.absolutePath}: " +
+                        e.javaClass.simpleName
                 )
                 continue
             }
@@ -1871,13 +1880,13 @@ class FileSaver(context: Context) {
                 if (writerConsumed(writer)) {
                     noteSecondaryDiagnostic(
                         "secondary write $routeName failed mid-write: " +
-                            "${e.javaClass.simpleName}: ${e.message}"
+                            e.javaClass.simpleName
                     )
                     throw e
                 }
                 noteSecondaryDiagnostic(
                     "secondary write $routeName refused: " +
-                        "${e.javaClass.simpleName}: ${e.message}"
+                        e.javaClass.simpleName
                 )
                 null
             }
@@ -1891,8 +1900,14 @@ class FileSaver(context: Context) {
         // penolakan/kegagalan rute, bukan terdesak keluar oleh
         // baris sukses publish biasa.
         if (result != null) {
+            // Baris sukses tak masuk buffer attempts, jadi
+            // redaksinya di sini (issue #2683) -- path + nama
+            // berkas mentah tak boleh ke ekspor log realtime.
             App.logEvent(
-                "STORAGE secondary write OK: ${result.filePath ?: folder}/$fileName"
+                "STORAGE " + redactDiagnosticText(
+                    "secondary write OK: " +
+                        "${result.filePath ?: folder}/$fileName"
+                )
             )
         } else {
             noteSecondaryDiagnostic(

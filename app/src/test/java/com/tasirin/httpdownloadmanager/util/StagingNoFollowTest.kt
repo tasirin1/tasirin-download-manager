@@ -283,6 +283,17 @@ class StagingNoFollowTest {
             "sukses hanya log realtime",
             chain.contains("App.logEvent(")
         )
+        // Issue #2683: redaksi di sumber -- buffer + log realtime
+        // menerima bentuk tersamar, baris sukses ikut diredaksi,
+        // dan pesan eksepsi mentah tak dicatat.
+        val note = bodyOf(
+            fileSaverStripped(), "fun noteSecondaryDiagnostic("
+        )
+        assertTrue(note.contains("val safe = redactDiagnosticText(message)"))
+        assertTrue(note.contains("secondaryDiagnostics += safe"))
+        assertTrue(!note.contains("secondaryDiagnostics += message"))
+        assertTrue(chain.contains("redactDiagnosticText("))
+        assertTrue(!chain.contains("e.message"))
     }
 
     @Test

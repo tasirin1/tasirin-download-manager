@@ -510,6 +510,24 @@ class VolumePathsTest {
                 "secondary write OK: /storage/ABCD-1234/Folder Pribadi/film.mp4"
             )
         )
+        // Issue #2683; ekspektasi port Python 1:1
+        // (audit-dm-20261225-4/port-2683.py): pesan diagnostik
+        // realtime tersamar di sumber, bentuknya idempoten.
+        assertEquals(
+            "secondary write all routes refused: /storage/6EC3…/…/…",
+            redactDiagnosticText(
+                "secondary write all routes refused: " +
+                    "/storage/6EC3-C749/Folder Pribadi/film.mp4"
+            )
+        )
+        assertEquals(
+            "runtime write probe /mnt/runtime/write/6EC3…/…: not writable",
+            redactDiagnosticText(
+                "runtime write probe " +
+                    "/mnt/runtime/write/6EC3-C749/Folder Pribadi: " +
+                    "not writable"
+            )
+        )
         assertEquals(
             "MediaStore DATA insert /storage/ABCD…/…/…: IOException",
             redactDiagnosticText(
