@@ -2765,13 +2765,18 @@ object ServerSecurity {
     /** Token share kedaluwarsa (expiresAt == now masih dianggap valid). */
     fun isShareExpired(expiresAt: Long, now: Long): Boolean = expiresAt < now
 
-    /** Cap isi untuk tautan share (issue #1588): "inode:ukuran:mtime" —
-     *  inode berubah saat ganti via rename, mtime saat timpa di tempat,
-     *  ukuran saat isi berubah panjang. Sama kekuatannya dengan identitas
-     *  isi cache thumbnail (#399/#897) yang sudah dipercaya repo ini.
-     *  Murni; stat berkas dilakukan pemanggil. */
-    fun shareContentStamp(inode: Long?, size: Long, mtime: Long): String =
-        "${inode ?: -1}:$size:$mtime"
+    /** Cap isi untuk tautan share (issue #1588, diperkuat #2870):
+     *  "inode:ukuran:mtime:ctime" — inode berubah saat ganti via
+     *  rename, mtime saat timpa di tempat, ukuran saat isi berubah
+     *  panjang, dan ctime pada SETIAP penimpaan/metadata berubah.
+     *  ctime adalah penutup celah pemulihan mtime: penimpaan
+     *  in-place berukuran sama dengan mtime di-touch kembali ke
+     *  nilai semula mempertahankan tiga komponen pertama, tetapi
+     *  ctime tak bisa diatur dari userspace — usaha memulihkan
+     *  mtime itu sendiri menggeser ctime ke saat itu. Murni; stat
+     *  berkas dilakukan pemanggil. */
+    fun shareContentStamp(inode: Long?, size: Long, mtime: Long, ctime: Long?): String =
+        "${inode ?: -1}:$size:$mtime:${ctime ?: -1}"
 
     /** Cap isi item contentUri (issue #2352): URI + ukuran + mtime +
      *  nama tampil. Tanpa ini tautan share item MediaStore/SAF tak
@@ -2782,9 +2787,20 @@ object ServerSecurity {
 
     /** true bila cap isi saat ini masih sama dengan cap saat token dibuat
      *  (issue #1588). Cap kosong = token lama sebelum cap contentUri
-     *  (#2352): lolos seperti perilaku lama. Murni. */
-    fun isShareStampMatch(stored: String, current: String): Boolean =
-        stored.isEmpty() || stored == current
+     *  (#2352): lolos seperti perilaku lama. Cap berkas hasil stat
+     *  gagal (inode/ctime -1) tak pernah cocok bahkan dengan
+     *  dirinya sendiri (issue #2870): tanpa identitas stat, cap
+     *  melemah jadi ukuran+mtime yang bisa dipertahankan penimpa
+     *  in-place, jadi gagal-tertutup — pemilik membuat tautan
+     *  baru saat stat kembali sehat. Murni; nilai harapan
+     *  dibuktikan port Python 1:1. */
+    fun isShareStampMatch(stored: String, current: String): Boolean {
+        if (stored.isEmpty()) return true
+        if (stored != current) return false
+        val parts = stored.split(':')
+        if (parts.size == 4 && (parts[0] == "-1" || parts[3] == "-1")) return false
+        return true
+    }
 
     /** ID pendek publik untuk satu token share (issue #259): 12 hex
      *  pertama SHA-256(token). Token adalah rahasia pembawa — daftar

@@ -6859,12 +6859,24 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     // ---------- Berbagi file via tautan sementara ----------
 
-    /** Cap isi berkas untuk tautan share (issue #1588): inode:ukuran:mtime
-     *  via ServerSecurity.shareContentStamp. Stat gagal -> inode -1
-     *  (cap tetap deterministik untuk keadaan itu). */
+    /** Cap isi berkas untuk tautan share (issue #1588, diperkuat
+     *  #2870): inode:ukuran:mtime:ctime via
+     *  ServerSecurity.shareContentStamp. ctime diambil beresolusi
+     *  nanodetik di API 27+ (st_ctim), detik di bawahnya; stat
+     *  gagal -> inode/ctime null dan cap gagal-tertutup di
+     *  isShareStampMatch. */
     private fun shareStampFor(file: File): String {
-        val inode = runCatching { android.system.Os.stat(file.absolutePath).st_ino }.getOrNull()
-        return ServerSecurity.shareContentStamp(inode, file.length(), file.lastModified())
+        val stat = runCatching { android.system.Os.stat(file.absolutePath) }.getOrNull()
+        val ctime = stat?.let { st ->
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                st.st_ctim.tv_sec * 1_000_000_000L + st.st_ctim.tv_nsec
+            } else {
+                st.st_ctime * 1_000_000_000L
+            }
+        }
+        return ServerSecurity.shareContentStamp(
+            stat?.st_ino, file.length(), file.lastModified(), ctime
+        )
     }
 
     /** Cap isi item contentUri (issue #2352): query SIZE/DISPLAY_NAME/
@@ -6913,9 +6925,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         synchronized(shareLock) { pruneShares() }
         val token = UUID.randomUUID().toString().replace("-", "")
         val expiresAt = System.currentTimeMillis() + SHARE_TTL_MS
-        // Ikat tautan ke ISI saat dibuat (issue #1588): cap inode:ukuran:
-        // mtime dari berkas saat ini; item contentUri diikat cap URI
-        // (issue #2352), bukan cap kosong.
+        // Ikat tautan ke ISI saat dibuat (issue #1588): cap
+        // inode:ukuran:mtime:ctime dari berkas saat ini; item
+        // contentUri diikat cap URI (issue #2352), bukan cap kosong.
         val stamp = when {
             !item.filePath.isNullOrEmpty() -> shareStampFor(File(item.filePath))
             !item.contentUri.isNullOrEmpty() -> shareStampForUri(item.contentUri)
