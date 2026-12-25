@@ -1323,6 +1323,11 @@ class SocialMediaExtractorTest {
         // Luas dibandingkan, bukan sisi saja: 320x240 > 150x150.
         assertEquals(s320, SocialMediaExtractor.pickIgVariant(s150, s320))
         assertEquals(s320, SocialMediaExtractor.pickIgVariant(s320, s150))
+        // Penanda dimensi absurd dinilai nol (issue #2782).
+        val absurd = "$base?stp=dst-jpg_s99999999999999999999x100"
+        assertEquals(0L, SocialMediaExtractor.igVariantArea(absurd))
+        assertEquals(s640, SocialMediaExtractor.pickIgVariant(s640, absurd))
+        assertEquals(s640, SocialMediaExtractor.pickIgVariant(absurd, s640))
     }
 
     @Test

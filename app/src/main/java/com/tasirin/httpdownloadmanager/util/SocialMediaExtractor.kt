@@ -2162,8 +2162,11 @@ object SocialMediaExtractor {
      *  dijepit agar perkalian tak meluap pada penanda absurd. */
     internal fun igVariantArea(url: String): Long {
         val m = IG_SIZE_MARKER_RE.find(url) ?: return Long.MAX_VALUE
-        val w = m.groupValues[1].toLongOrNull() ?: return Long.MAX_VALUE
-        val h = m.groupValues[2].toLongOrNull() ?: return Long.MAX_VALUE
+        // Penanda absurd yang gagal parse dinilai nol, bukan
+        // resolusi penuh (issue #2782): URL-nya kemungkinan
+        // mati dan tak boleh memenangkan dedupe varian.
+        val w = m.groupValues[1].toLongOrNull() ?: return 0L
+        val h = m.groupValues[2].toLongOrNull() ?: return 0L
         return w.coerceAtMost(1_000_000L) * h.coerceAtMost(1_000_000L)
     }
 
