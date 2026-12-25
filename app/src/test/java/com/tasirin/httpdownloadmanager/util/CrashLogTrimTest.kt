@@ -67,6 +67,18 @@ class CrashLogTrimTest {
     }
 
     @Test
+    fun `ekspor jatuh ke bak bila crash log berupa direktori`() {
+        val dir = Files.createTempDirectory("crashlog").toFile()
+        try {
+            File(dir, "crash.log").mkdirs()
+            File(dir, "crash.log.bak").writeText("log sungguhan\n")
+            assertEquals("log sungguhan", CrashLog.readExportText(dir))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `ambang trim 150 ribu byte`() {
         // MAX_BYTES 100_000 x 1,5: tepat di ambang belum di-trim.
         assertFalse(CrashLog.shouldTrimCrashLog(0L))
@@ -160,5 +172,27 @@ class CrashLogTrimTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `tag crash ber-newline tak memalsukan header`() {
+        assertEquals(
+            "serve__=== palsu ===",
+            CrashLog.sanitizeCrashTag("serve\r\n=== palsu ===")
+        )
+        assertEquals("crash", CrashLog.sanitizeCrashTag(" \n "))
+    }
+
+    @Test
+    fun `stack trace berplafon dan cap tak membelah surrogate`() {
+        val e = RuntimeException("boom", IllegalStateException("sebab"))
+        val trace = CrashLog.boundedStackTrace(e, 200)
+        assertTrue(trace.length <= 240)
+        assertTrue(trace.contains("boom"))
+        val emoji = "\uD83D\uDE00".repeat(50)
+        val capped = CrashLog.capCrashText(emoji, 51)
+        assertFalse(capped.any { Character.isHighSurrogate(it) } &&
+            capped.count { Character.isHighSurrogate(it) } !=
+            capped.count { Character.isLowSurrogate(it) })
     }
 }

@@ -219,6 +219,14 @@ object UpdateDownload {
         }
     }
 
+    /** Kode redirect bertarget Location (issue #2918,
+     *  murni): 304/305/306 bukan redirect bertarget dan
+     *  wajib dilaporkan sebagai HTTP code-nya, bukan
+     *  "redirect without location". */
+    internal fun isTargetRedirectCode(code: Int): Boolean =
+        code == 301 || code == 302 || code == 303 ||
+            code == 307 || code == 308
+
     /** Persen progres 0..100, total tak diketahui = 0. Murni. */
     internal fun percentOf(done: Long, total: Long): Int {
         if (total <= 0L) return 0
@@ -345,13 +353,22 @@ object UpdateDownload {
                     var watchdogWon = false
                     val code = try {
                         conn.responseCode
-                    } finally {
-                        watchdogWon = stopWatchdog()
+                    } catch (e: Exception) {
+                        // Watchdog bisa memenangkan CAS tetapi
+                        // onFire belum terpasang saat
+                        // responseCode melempar (issue #2918):
+                        // vonis stop adalah sumber kebenaran,
+                        // tandai timeout sebelum melempar ulang
+                        // agar catch luar tak melaporkan pesan
+                        // socket mentah.
+                        if (stopWatchdog()) headerWatchdogFired.set(true)
+                        throw e
                     }
+                    watchdogWon = stopWatchdog()
                     if (watchdogWon || headerWatchdogFired.get()) {
                         return failed(partial, "download timed out")
                     }
-                    if (code in 301..308) {
+                    if (isTargetRedirectCode(code)) {
                         val location = conn.getHeaderField("Location")
                             ?: return failed(partial, "redirect without location")
                         val next = runCatching {

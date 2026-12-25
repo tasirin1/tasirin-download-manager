@@ -142,27 +142,43 @@ class BootResumeJobService : JobService() {
         }
 
         fun schedule(context: Context) {
-            // Boot baru = anggaran percobaan baru (issue #2549).
-            resetAttempts(context)
-            val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as android.app.job.JobScheduler
-            val builder = JobInfo.Builder(
-                JOB_ID,
-                ComponentName(context, BootResumeJobService::class.java)
-            )
-                .setPersisted(true) // bertahan lintas reboot
-                .setMinimumLatency(15_000L) // biarkan sistem settle setelah boot
-                .setOverrideDeadline(30_000L)
-                // Backoff eksplisit untuk reschedule kegagalan
-                // (issue #2549), bukan bawaan sistem yang tak jelas.
-                .setBackoffCriteria(30_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-            val result = scheduler.schedule(builder.build())
-            if (result <= 0) {
-                android.util.Log.w("BootResume", "JobScheduler.schedule failed (result=$result)")
-                // Ikut tercatat di log peristiwa aplikasi (issue #1137):
-                // kegagalan start di onStartJob sudah berjejak sejak
-                // #592, tetapi kegagalan schedule membuat autostart mati
-                // total tanpa satu pun jejak yang bisa dilihat pengguna.
-                App.logEvent("BOOT/JOB: schedule FAILED (result=$result)")
+            // Seluruh penjadwalan terisolasi (issue #2914):
+            // cast dan schedule() yang melempar dulu keluar
+            // dari onReceive dan bisa meng-crash proses tepat
+            // saat boot; kegagalan sistem kini hanya
+            // menggagalkan autostart dengan jejak log.
+            runCatching {
+                // Boot baru = anggaran percobaan baru (issue #2549).
+                resetAttempts(context)
+                val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? android.app.job.JobScheduler
+                    ?: throw IllegalStateException("JobScheduler unavailable")
+                val builder = JobInfo.Builder(
+                    JOB_ID,
+                    ComponentName(context, BootResumeJobService::class.java)
+                )
+                    .setPersisted(true) // bertahan lintas reboot
+                    .setMinimumLatency(15_000L) // biarkan sistem settle setelah boot
+                    .setOverrideDeadline(30_000L)
+                    // Backoff eksplisit untuk reschedule kegagalan
+                    // (issue #2549), bukan bawaan sistem yang tak jelas.
+                    .setBackoffCriteria(30_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                val result = scheduler.schedule(builder.build())
+                if (result <= 0) {
+                    android.util.Log.w("BootResume", "JobScheduler.schedule failed (result=$result)")
+                    // Ikut tercatat di log peristiwa aplikasi (issue #1137):
+                    // kegagalan start di onStartJob sudah berjejak sejak
+                    // #592, tetapi kegagalan schedule membuat autostart mati
+                    // total tanpa satu pun jejak yang bisa dilihat pengguna.
+                    App.logEvent("BOOT/JOB: schedule FAILED (result=$result)")
+                }
+            }.onFailure {
+                android.util.Log.w(
+                    "BootResume",
+                    "JobScheduler.schedule threw ${it.javaClass.simpleName}"
+                )
+                App.logEvent(
+                    "BOOT/JOB: schedule FAILED (${it.javaClass.simpleName})"
+                )
             }
         }
     }

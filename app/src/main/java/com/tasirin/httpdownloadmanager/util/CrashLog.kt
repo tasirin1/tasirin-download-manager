@@ -1,7 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
 import android.content.Context
-import android.util.Log
 import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import java.io.BufferedWriter
 import java.io.File
@@ -82,9 +81,91 @@ object CrashLog {
     internal fun capCrashText(text: String, maxChars: Int = MAX_BYTES): String {
         if (text.length <= maxChars) return text
         val half = maxChars / 2
-        return text.substring(0, half) +
+        return text.substring(0, safeHeadCut(text, half)) +
             "\n... [crash log truncated] ...\n" +
-            text.substring(text.length - half)
+            text.substring(safeTailStart(text, text.length - half))
+    }
+
+    /** Batas potong kepala yang tak membelah pasangan
+     *  surrogate (issue #2920, murni): high surrogate di
+     *  posisi terakhir potongan dibuang. */
+    internal fun safeHeadCut(text: String, limit: Int): Int {
+        val cut = limit.coerceIn(0, text.length)
+        return if (cut > 0 && Character.isHighSurrogate(text[cut - 1])) {
+            cut - 1
+        } else {
+            cut
+        }
+    }
+
+    /** Batas mulai ekor yang tak membelah pasangan
+     *  surrogate (issue #2920, murni): low surrogate di
+     *  posisi mulai dilewati. */
+    internal fun safeTailStart(text: String, start: Int): Int {
+        val from = start.coerceIn(0, text.length)
+        return if (from < text.length &&
+            Character.isLowSurrogate(text[from])
+        ) {
+            from + 1
+        } else {
+            from
+        }
+    }
+
+    /** Tag header crash dibersihkan (issue #2920, murni):
+     *  newline/kontrol dalam tag atau nama thread dulu bisa
+     *  memalsukan baris header entri crash berikutnya di
+     *  ekspor log. */
+    internal fun sanitizeCrashTag(tag: String): String =
+        tag.map { if (it.isISOControl()) '_' else it }
+            .joinToString("")
+            .trim()
+            .take(80)
+            .ifEmpty { "crash" }
+
+    /** Stack trace berplafon saat dibangun (issue #2920):
+     *  throwable/suppressed raksasa dulu dibangun utuh oleh
+     *  Log.getStackTraceString sebelum cap membayar memori
+     *  penuh. Rantai cause dan suppressed dibatasi jumlah
+     *  dan total char; pemotongan tak membelah surrogate. */
+    internal fun boundedStackTrace(
+        t: Throwable,
+        maxChars: Int = MAX_BYTES
+    ): String {
+        val sb = StringBuilder()
+        var current: Throwable? = t
+        var depth = 0
+        while (current != null && depth < 8) {
+            if (depth > 0) sb.append("Caused by: ")
+            sb.append(current.javaClass.name)
+            current.message?.let { sb.append(": ").append(it) }
+            sb.append('\n')
+            for (frame in current.stackTrace) {
+                if (sb.length >= maxChars) break
+                sb.append("\tat ").append(frame.toString()).append('\n')
+            }
+            val suppressed = current.suppressed
+            if (suppressed.isNotEmpty() && sb.length < maxChars) {
+                sb.append("\tSuppressed: ").append(suppressed.size)
+                    .append(" exception(s)\n")
+                for (sup in suppressed.take(4)) {
+                    if (sb.length >= maxChars) break
+                    sb.append("\t\t").append(sup.javaClass.name)
+                    sup.message?.let { sb.append(": ").append(it) }
+                    sb.append('\n')
+                }
+            }
+            if (sb.length >= maxChars) break
+            current = current.cause?.takeIf { it !== current }
+            depth++
+        }
+        val text = sb.toString()
+        return if (text.length <= maxChars) {
+            text
+        } else {
+            text.substring(0, safeHeadCut(text, maxChars)) +
+                "\n... [stack truncated] ...\n"
+        }
     }
 
     /** Pangkas + redaksi tanpa membelah rahasia di batas potong
@@ -104,11 +185,11 @@ object CrashLog {
         if (text.length <= maxChars) return redact(text)
         val half = maxChars / 2
         val head = trimPartialTokenHead(
-            redact(text.substring(0, minOf(text.length, half + margin))),
+            redact(text.substring(0, safeHeadCut(text, minOf(text.length, half + margin)))),
             half
         )
         val tail = trimPartialTokenTail(
-            redact(text.substring(maxOf(0, text.length - half - margin))),
+            redact(text.substring(safeTailStart(text, maxOf(0, text.length - half - margin)))),
             half
         )
         return head + "\n... [crash log truncated] ...\n" + tail
@@ -134,7 +215,7 @@ object CrashLog {
      *  ekor kepala dibuang sampai whitespace terakhir. Murni;
      *  ekspektasi dibuktikan port Python 1:1. */
     internal fun trimPartialTokenHead(redacted: String, limit: Int): String {
-        val cut = redacted.take(limit)
+        val cut = redacted.substring(0, safeHeadCut(redacted, limit))
         if (redacted.length <= limit || cut.isEmpty()) return cut
         if (cut.last().isWhitespace() || redacted[limit].isWhitespace()) {
             return cut
@@ -147,7 +228,9 @@ object CrashLog {
      *  fragmen token di awal ekor dibuang sampai whitespace
      *  pertama. Murni. */
     internal fun trimPartialTokenTail(redacted: String, limit: Int): String {
-        val cut = redacted.takeLast(limit)
+        val cut = redacted.substring(
+            safeTailStart(redacted, redacted.length - limit)
+        )
         val start = redacted.length - limit
         if (start <= 0 || cut.isEmpty()) return cut
         if (cut.first().isWhitespace() || redacted[start - 1].isWhitespace()) {
@@ -183,30 +266,41 @@ object CrashLog {
      *  trim (jangan diduplikat), tetapi .bak yatim tanpa
      *  crash.log adalah log sungguhan sesudah restore gagal
      *  permanen — entri terbaru menempel di sana dan wajib
-     *  terlihat ekspor. Ekspektasi dibuktikan port Python. */
+     *  terlihat ekspor. Dinilai dari keterbacaan (berkas
+     *  reguler), bukan exists() (issue #2907): crash.log
+     *  yang diganti direktori/rusak tak boleh menutupi .bak
+     *  yang memuat log sungguhan. */
     internal fun crashLogExportSource(
-        fileExists: Boolean,
-        bakExists: Boolean
+        fileReadable: Boolean,
+        bakReadable: Boolean
     ): String = when {
-        fileExists -> "file"
-        bakExists -> "bak"
+        fileReadable -> "file"
+        bakReadable -> "bak"
         else -> "none"
     }
 
     /** Teks crash untuk ekspor log dari [dir] (issue #2837):
      *  membaca sumber menurut [crashLogExportSource]; kedua
      *  berkas dibatasi trim append sehingga bacaan terbatas. */
-    fun readExportText(dir: File): String {
+    fun readExportText(dir: File): String = synchronized(trimLock) {
+        // Seirama append/trim (issue #2908): ekspor tak
+        // membaca berkas di tengah penggantian trim.
         val file = File(dir, FILE_NAME)
         val bak = File(dir, "$FILE_NAME.bak")
-        val source = when (crashLogExportSource(file.exists(), bak.exists())) {
+        val source = when (crashLogExportSource(file.isFile, bak.isFile)) {
             "file" -> file
             "bak" -> bak
             else -> return ""
         }
         // Ekor berplafon (issue #2830): berkas eksternal bisa
         // diganti raksasa, plafon penulis tak menjamin ukuran.
-        return readCrashLogTail(source).trim()
+        val text = readCrashLogTail(source).trim()
+        // crash.log ada tetapi tak terbaca/kosong (issue
+        // #2907): .bak masih bisa memuat log sungguhan.
+        if (text.isEmpty() && source == file && bak.isFile) {
+            return readCrashLogTail(bak).trim()
+        }
+        text
     }
 
     fun append(context: Context, tag: String, t: Throwable) {
@@ -245,8 +339,8 @@ object CrashLog {
                 // (pola sama seperti DEFAULT_NAME_FORMAT jilid 3).
                 val stamp = stampFormat.get().format(Date())
                 val text = buildString {
-                    appendLine("=== $stamp [$tag] ===")
-                    appendLine(Log.getStackTraceString(t))
+                    appendLine("=== $stamp [${sanitizeCrashTag(tag)}] ===")
+                    appendLine(boundedStackTrace(t))
                     appendLine()
                 }
                 // Sensor sebelum tulis (issue #1661): pesan exception
@@ -279,17 +373,32 @@ object CrashLog {
                     val tmp = File(dir, "$FILE_NAME.tmp")
                     FileOutputStream(tmp).use {
                         it.write(buf, start, buf.size - start)
+                        // fsync sebelum rename (issue #2908):
+                        // power-loss sesudah rename tak boleh
+                        // menyisakan berkas kosong/parsial.
+                        it.fd.sync()
                     }
                     if (target == bak && !tmp.renameTo(bak)) {
-                        // Rename menimpa .bak gagal: tulis jendela
-                        // langsung ke .bak agar tetap berplafon
-                        // (cadangan trim tak bisa memakai dirinya).
-                        runCatching {
-                            FileOutputStream(bak).use {
-                                it.write(buf, start, buf.size - start)
+                        // Rename menimpa .bak gagal (issue
+                        // #2908): JANGAN overwrite .bak langsung
+                        // (proses mati di tengah = riwayat
+                        // hilang). Geser .bak ke nama swap, pasang
+                        // tmp, pulihkan swap bila pemasangan
+                        // gagal; bila geser pun gagal, .bak utuh
+                        // dibiarkan melewati plafon dan trim
+                        // dicoba lagi pada append berikutnya.
+                        val swap = File(dir, "$FILE_NAME.swap")
+                        swap.delete()
+                        if (bak.renameTo(swap)) {
+                            if (tmp.renameTo(bak)) {
+                                swap.delete()
+                            } else {
+                                swap.renameTo(bak)
+                                tmp.delete()
                             }
+                        } else {
+                            tmp.delete()
                         }
-                        tmp.delete()
                     } else if (target == file && !tmp.renameTo(file)) {
                         // Fallback tanpa jendela kehilangan log
                         // (issue #2648): geser asli ke cadangan,

@@ -53,4 +53,11 @@ class StorageCleanupTest {
             )
         )
     }
+
+    @Test
+    fun `throttle cek StatFs 30 detik`() {
+        assertTrue(StorageCleanup.isCheckThrottleOpen(0L, -30_000L))
+        assertFalse(StorageCleanup.isCheckThrottleOpen(29_999L, 0L))
+        assertTrue(StorageCleanup.isCheckThrottleOpen(30_000L, 0L))
+    }
 }

@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
+import com.tasirin.httpdownloadmanager.thumbCleanupDue
 import com.tasirin.httpdownloadmanager.SourceLocator
 import java.io.File
 import java.nio.file.Files
@@ -607,6 +608,7 @@ class VolumePathsTest {
             "/storage/X/link/../Download",
             diagnosticFolderPath("/storage/X/link/../Download", null)
         )
+        assertEquals("LIMIT 20001", diagnosticMediaSortOrderFallback(20_000))
     }
 
     @Test
@@ -1034,9 +1036,15 @@ class VolumePathsTest {
         assertFalse(MediaLibrary.thumbWrapCompleted(10, 50, false))
         // Issue #2836: kegagalan enumerasi memajukan kursor
         // melewati titik gagal, bukan memacetkannya.
-        assertEquals(11, MediaLibrary.thumbCleanupCursorAfterError(10))
-        assertEquals(151, MediaLibrary.thumbCleanupCursorAfterError(150))
-        assertEquals(1, MediaLibrary.thumbCleanupCursorAfterError(0))
+        assertEquals(11, MediaLibrary.thumbCleanupCursorAfterError(10, 5, 0))
+        assertEquals(151, MediaLibrary.thumbCleanupCursorAfterError(150, 5, 0))
+        // Gagal tanpa progres (direktori tak terbaca): kursor
+        // tetap di titik mulai (issue #2917).
+        assertEquals(500, MediaLibrary.thumbCleanupCursorAfterError(0, 0, 500))
+        assertTrue(thumbCleanupDue(1000L, 0L, 100L))
+        assertTrue(thumbCleanupDue(1000L, 2000L, 100L))
+        assertFalse(thumbCleanupDue(1000L, 950L, 100L))
+        assertTrue(thumbCleanupDue(1000L, 900L, 100L))
     }
 
     @Test

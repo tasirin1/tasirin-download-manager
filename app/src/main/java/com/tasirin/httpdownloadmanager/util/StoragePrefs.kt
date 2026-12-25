@@ -117,6 +117,7 @@ object StoragePrefs {
     private const val KEY_COLLAPSED_SECTIONS = "collapsed_sections"
     private const val KEY_THUMB_CLEANUP_LAST = "thumb_cleanup_last"
     private const val KEY_THUMB_CLEANUP_CURSOR = "thumb_cleanup_cursor"
+    private const val MAX_THUMB_CLEANUP_CURSOR = 1_000_000
     private const val KEY_PARTIAL_STREAM_SECRET = "partial_stream_secret"
     private const val KEY_SERVER_SESSION_SECRET = "server_session_secret"
     private const val KEY_USER_AGENT = "user_agent"
@@ -1163,22 +1164,47 @@ object StoragePrefs {
      *  enumerasi berikutnya agar cleanup satu lintasan tanpa
      *  lintasan hitung seluruh folder. */
     fun thumbCleanupCursor(context: Context): Int =
-        prefs(context).safeInt(KEY_THUMB_CLEANUP_CURSOR, 0).coerceAtLeast(0)
+        // Kursor raksasa warisan dibatasi (issue #2917):
+        // lintasan pertama tak melewati semua entri hanya
+        // untuk membungkus di siklus yang sama.
+        prefs(context).safeInt(KEY_THUMB_CLEANUP_CURSOR, 0)
+            .coerceIn(0, MAX_THUMB_CLEANUP_CURSOR)
 
     fun setThumbCleanupCursor(context: Context, cursor: Int) {
-        prefs(context)
-            .edit { putInt(KEY_THUMB_CLEANUP_CURSOR, cursor.coerceAtLeast(0)) }
+        // commit(), bukan apply() (issue #2917): kematian
+        // proses sesudah cleanup tak boleh mengulang jendela
+        // yang sama karena kursor belum tertulis ke disk.
+        prefs(context).edit()
+            .putInt(
+                KEY_THUMB_CLEANUP_CURSOR,
+                cursor.coerceIn(0, MAX_THUMB_CLEANUP_CURSOR)
+            )
+            .commit()
     }
 
-    fun getUserAgent(context: Context): String =
-        prefs(context).safeString(KEY_USER_AGENT, "").orEmpty()
-            // Nilai warisan yang tersimpan sebelum cap (issue #1973)
-            // ikut dipangkas saat dibaca, supaya engine tak pernah
-            // memakai header lebih dari batas walau belum disimpan ulang.
+    /** Bersihkan User-Agent kustom (issue #2913, murni):
+     *  karakter kontrol termasuk CR/LF dibuang — tempelan
+     *  multi-baris dulu membuat setRequestProperty melempar
+     *  pada semua unduhan atau menyuntikkan header tambahan.
+     *  Plafon panjang diterapkan sesudah pembersihan. */
+    internal fun sanitizeUserAgent(value: String): String =
+        value.filterNot { it.isISOControl() }
+            .trim()
             .take(MAX_USER_AGENT_LENGTH)
 
+    fun getUserAgent(context: Context): String =
+        // Nilai warisan yang tersimpan sebelum cap (issue
+        // #1973) dan pembersihan CRLF ikut dibersihkan saat
+        // dibaca, supaya engine tak pernah memakai header
+        // berbahaya walau belum disimpan ulang.
+        sanitizeUserAgent(
+            prefs(context).safeString(KEY_USER_AGENT, "").orEmpty()
+        )
+
     fun setUserAgent(context: Context, value: String) {
-        prefs(context).edit { putString(KEY_USER_AGENT, value.take(MAX_USER_AGENT_LENGTH)) }
+        prefs(context).edit {
+            putString(KEY_USER_AGENT, sanitizeUserAgent(value))
+        }
     }
 
     /** Folder yang disertakan di galeri (path absolut, e.g. "/storage/emulated/0/DCIM/Camera").

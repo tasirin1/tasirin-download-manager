@@ -266,4 +266,18 @@ class FileNamesTest {
         assertTrue(second.toByteArray(Charsets.UTF_8).size <= 255)
         assertTrue(second.endsWith(" (2)"))
     }
+
+    @Test
+    fun `capNameBytes membersihkan ekor ekstensi dan basis reserved`() {
+        // Issue #2910, ekspektasi port Python 1:1.
+        assertEquals("vi.mp4", FileNames.capNameBytes("video.mp4 ", 6))
+        assertEquals("abc", FileNames.capNameBytes("abc.", 3))
+        assertEquals("", FileNames.capNameBytes("x".repeat(300), 0))
+        assertEquals("_CON.mp4", FileNames.capNameBytes("CON.mp4", 240))
+        val reserved = FileNames.capNameBytes(
+            "CON" + "x".repeat(300) + "." + "e".repeat(251), 255
+        )
+        assertEquals("_CO." + "e".repeat(251), reserved)
+        assertTrue(reserved.toByteArray(Charsets.UTF_8).size <= 255)
+    }
 }

@@ -252,36 +252,40 @@ object StorageDiagnostics {
             // bisa mematerialisasi seluruh tabel Files di provider
             // sebelum break plafon sisi aplikasi -- persis beban
             // STB yang hendak dicegah plafon pindai. Provider yang
-            // menolak LIMIT jatuh ke kueri polos berplafon aplikasi.
+            // menolak LIMIT jatuh ke bentuk LIMIT kedua.
             val mediaUri = android.provider.MediaStore.Files
                 .getContentUri("external")
             val mediaProj = arrayOf(
                 android.provider.MediaStore.Files.FileColumns.DATA
             )
-            val limited = runCatching {
-                context.contentResolver.query( // audit-ignore: sql_injection_sink (sortOrder hanya menginterpolasi konstanta Int LIMIT internal, tanpa masukan pengguna)
-                    mediaUri, mediaProj, null, null,
-                    diagnosticMediaSortOrder(MEDIA_ROW_SCAN_LIMIT)
-                )
-            }.getOrNull()
-            (limited ?: context.contentResolver.query(
-                mediaUri, mediaProj, null, null, null
-            ))?.use { cursor ->
-                // Kueri berbatas (issue #2433): pustaka besar tak
-                // boleh membuat ekspor log memindai seluruh tabel
-                // MediaStore di STB; hitungan di atas batas
-                // ditandai terpotong, bukan disajikan pasti.
-                val counts = mutableMapOf<String, Int>()
-                var scanned = 0
-                var truncated = false
-                while (cursor.moveToNext()) {
-                    if (++scanned > MEDIA_ROW_SCAN_LIMIT) {
-                        truncated = true
-                        break
-                    }
-                    val data = cursor.getString(0) ?: continue
-                    val root = data.split('/').take(3).joinToString("/")
-                    counts[root] = (counts[root] ?: 0) + 1
+            // Seluruh tahap (kueri + gerak kursor) satu
+            // percobaan (issue #2909): provider yang baru
+            // throw saat moveToNext dulu tak pernah jatuh ke
+            // fallback, dan fallback lama berupa kueri polos
+            // tanpa LIMIT yang bisa mematerialisasi tabel
+            // besar. Fallback kini bentuk LIMIT kedua yang
+            // tetap berplafon; keduanya gagal = laporan
+            // failed, bukan kueri tak berbatas.
+            fun scanMedia(sortOrder: String): List<String> {
+                val cursor = context.contentResolver.query( // audit-ignore: sql_injection_sink (sortOrder hanya menginterpolasi konstanta Int LIMIT internal, tanpa masukan pengguna)
+                    mediaUri, mediaProj, null, null, sortOrder
+                ) ?: throw IllegalStateException("null cursor")
+                return cursor.use { cursor ->
+                    // Kueri berbatas (issue #2433): pustaka besar tak
+                    // boleh membuat ekspor log memindai seluruh tabel
+                    // MediaStore di STB; hitungan di atas batas
+                    // ditandai terpotong, bukan disajikan pasti.
+                    val counts = mutableMapOf<String, Int>()
+                    var scanned = 0
+                    var truncated = false
+                    while (cursor.moveToNext()) {
+                        if (++scanned > MEDIA_ROW_SCAN_LIMIT) {
+                            truncated = true
+                            break
+                        }
+                        val data = cursor.getString(0) ?: continue
+                        val root = data.split('/').take(3).joinToString("/")
+                        counts[root] = (counts[root] ?: 0) + 1
                 }
                 // Jumlah akar yang dicetak berplafon (issue #2755):
                 // pindaian memang dibatasi, tetapi DATA korup
@@ -304,7 +308,13 @@ object StorageDiagnostics {
                         null
                     }
                 )
-            } ?: emptyList()
+                }
+            }
+            runCatching {
+                scanMedia(diagnosticMediaSortOrder(MEDIA_ROW_SCAN_LIMIT))
+            }.recoverCatching {
+                scanMedia(diagnosticMediaSortOrderFallback(MEDIA_ROW_SCAN_LIMIT))
+            }.getOrThrow()
         }.getOrElse { listOf("failed: ${it.javaClass.simpleName}") }
         lines += "MediaStore file rows by root (${mediaRows.size}):"
         mediaRows.forEach { lines += "  $it" }
@@ -506,3 +516,9 @@ internal fun capDiagnosticRootCounts(
  *  terpotong sisi aplikasi tetap bisa menyala. */
 internal fun diagnosticMediaSortOrder(scanLimit: Int): String =
     "_id ASC LIMIT " + (scanLimit + 1)
+
+/** Bentuk LIMIT kedua untuk provider yang menolak sortOrder
+ *  gabungan (issue #2909, murni): tetap berplafon satu baris
+ *  di atas batas pindai, tak pernah kueri polos tak berbatas. */
+internal fun diagnosticMediaSortOrderFallback(scanLimit: Int): String =
+    "LIMIT " + (scanLimit + 1)

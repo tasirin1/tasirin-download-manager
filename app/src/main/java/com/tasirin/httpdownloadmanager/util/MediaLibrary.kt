@@ -143,7 +143,17 @@ object MediaLibrary {
      *  sudah terlihat di lintasan yang gagal; entri yang
      *  terlewati dinilai lagi pada siklus bungkus berikut.
      *  Ekspektasi dibuktikan port Python 1:1. */
-    internal fun thumbCleanupCursorAfterError(seen: Int): Int = seen + 1
+    internal fun thumbCleanupCursorAfterError(
+        seen: Int,
+        examined: Int,
+        fallback: Int
+    ): Int =
+        // Gagal tanpa satu pun entri terperiksa (issue
+        // #2917) adalah direktori tak terbaca sesaat, bukan
+        // entri rusak deterministik: kursor tetap di titik
+        // mulai agar jendela yang sama dicoba lagi, bukan
+        // maju melewatinya dan membuang satu siklus bungkus.
+        if (examined == 0) fallback else seen + 1
 
     /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
      *  plafon entri diterima saja tak membatasi traversal -- pohon
@@ -196,11 +206,13 @@ object MediaLibrary {
     // bisa dikumpulkan GC sehingga onChange berhenti dipanggil diam-diam dan
     // cache galeri basi sampai TTL habis (pola sama seperti NetworkCallback di App).
     @Volatile private var mediaObserver: ContentObserver? = null
-    /** Tree URI SAF yang sudah didaftarkan ke [mediaObserver] (issue
-     *  #1648) — bila pemilik memilih folder lain, URI baru didaftarkan
-     *  (aditif; URI lama yang tertinggal hanya tak pernah berbunyi lagi,
-     *  karena unregisterContentObserver melepas SEMUA uri sekaligus). */
+    /** Tree URI SAF yang sudah didaftarkan ke [mediaObserver]
+     *  (issue #1648). Berganti folder mendaftarkan ulang observer
+     *  secara penuh (issue #2916) agar URI lama terlepas, bukan
+     *  menumpuk registrasi aditif seumur proses. */
     @Volatile private var observedSafUri: Uri? = null
+    @Volatile private var safRegisterAttemptUri: Uri? = null
+    @Volatile private var safRegisterAttemptElapsed = 0L
 
     /** Hasil scan galeri: [items] = daftar lengkap hingga GALLERY_MAX_ENTRIES
      *  (cache; pemotongan per halaman dilakukan di scanCached/scan),
@@ -1217,85 +1229,150 @@ object MediaLibrary {
         }
     }
 
+    /** Sisa jendela debounce observer (issue #2916, murni):
+     *  0 = invalidasi sekarang, positif = jadwalkan invalidasi
+     *  ekor sesudah sisa ini agar perubahan di dalam jendela
+     *  tak dibuang tanpa invalidasi susulan. */
+    internal fun observerDebounceDelayMs(
+        nowElapsed: Long,
+        lastInvalidate: Long,
+        windowMs: Long = 10_000L
+    ): Long {
+        val elapsed = nowElapsed - lastInvalidate
+        return if (elapsed > windowMs) 0L else windowMs - elapsed + 1
+    }
+
     /** Invalidasi cache saat ada foto/video/file baru atau terhapus. */
     private fun ensureObserver(context: Context) {
         synchronized(this) {
+            val appContext = context.applicationContext
+            val safUri = runCatching {
+                StoragePrefs.getFolderUri(appContext)
+            }.getOrNull()
             if (!observerRegistered) {
                 // Flag HANYA setelah sukses + pembersihan parsial
-                // (#1777): gagal di tengah (mis. registrasi kedua
-                // melempar) membatalkan registrasi pertama lebih dulu,
-                // baru retry boleh mendaftar bersih — tanpa keduanya
-                // observer ganda menumpuk selamanya (invalidate
-                // duplikat tiap perubahan media).
-                var ok = false
-                runCatching {
-                    val appContext = context.applicationContext
-                    val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-                        private var lastInvalidate = 0L
-                        override fun onChange(selfChange: Boolean) {
-                            val now = android.os.SystemClock.elapsedRealtime()
-                            if (now - lastInvalidate > 10_000L) {
-                                lastInvalidate = now
-                                scanLock.withLock { scanCache = null; scanCacheGeneration++ }
+                // (#1777): gagal di tengah membatalkan registrasi
+                // parsial lebih dulu, baru retry boleh mendaftar
+                // bersih — tanpa keduanya observer ganda menumpuk.
+                val handler = Handler(Looper.getMainLooper())
+                val observer = object : ContentObserver(handler) {
+                    private var lastInvalidate = 0L
+                    private var pending: Runnable? = null
+                    override fun onChange(selfChange: Boolean) {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        val delay = observerDebounceDelayMs(now, lastInvalidate)
+                        if (delay == 0L) {
+                            pending?.let { handler.removeCallbacks(it) }
+                            pending = null
+                            lastInvalidate = now
+                            scanLock.withLock {
+                                scanCache = null; scanCacheGeneration++
                             }
+                        } else if (pending == null) {
+                            // Invalidasi ekor (issue #2916):
+                            // perubahan di dalam jendela debounce
+                            // dulu dibuang, dan scan sesudah
+                            // invalidasi pertama bisa menerbitkan
+                            // cache basi sampai TTL habis.
+                            val task = Runnable {
+                                pending = null
+                                lastInvalidate =
+                                    android.os.SystemClock.elapsedRealtime()
+                                scanLock.withLock {
+                                    scanCache = null; scanCacheGeneration++
+                                }
+                            }
+                            pending = task
+                            handler.postDelayed(task, delay)
                         }
                     }
-                    val resolver = appContext.contentResolver
-                    // Registrasi parsial wajib dibersihkan (issue #1777):
-                    // registrasi pertama berhasil lalu kedua melempar
-                    // meninggalkan observer terdaftar yang tak terjangkau
-                    // mediaObserver — retry berikutnya mendaftar observer
-                    // BARU sementara yang lama menumpuk selamanya.
-                    // unregister melepas observer dari semua URI, jadi
-                    // satu panggilan membersihkan keduanya.
-                    var registeredAny = false
-                    try {
-                        resolver.registerContentObserver(
-                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer
-                        )
-                        registeredAny = true
-                        if (Build.VERSION.SDK_INT >= 29) {
-                            resolver.registerContentObserver(
-                                MediaStore.Downloads.EXTERNAL_CONTENT_URI, true, observer
-                            )
-                        }
-                    } catch (e: Exception) {
-                        if (registeredAny) {
-                            runCatching { resolver.unregisterContentObserver(observer) }
-                        }
-                        throw e
-                    }
+                }
+                var ok = runCatching {
+                    registerObserverUris(appContext, observer, safUri)
+                }.isSuccess
+                if (ok) {
                     mediaObserver = observer
-                }.onSuccess {
-                    ok = true
-                }.onFailure {
-                    ok = false
+                    observedSafUri = safUri
+                } else if (safUri != null) {
+                    // URI SAF rusak tak boleh mematikan observer
+                    // MediaStore: pasang tanpa folder, percobaan
+                    // folder berikutnya dibatasi throttle di
+                    // jalur pergantian folder.
+                    ok = runCatching {
+                        registerObserverUris(appContext, observer, null)
+                    }.isSuccess
+                    if (ok) {
+                        mediaObserver = observer
+                        observedSafUri = null
+                        safRegisterAttemptUri = safUri
+                        safRegisterAttemptElapsed =
+                            android.os.SystemClock.elapsedRealtime()
+                    }
                 }
                 observerRegistered = ok
+                return
             }
-            // Folder kustom SAF (issue #1648): tree URI ikut diawasi
-            // (notifyForDescendants=true) oleh observer YANG SAMA, supaya
-            // video yang ditambah/dihapus aplikasi lain di folder SAF
-            // menginvalidasi cache seperti halnya baris MediaStore —
-            // sebelumnya hanya MediaStore yang diawasi, jadi perubahan SAF
-            // hanya hilang sesudah TTL habis. Pendaftaran bersifat aditif:
-            // bila pemilik memilih folder lain, URI baru didaftarkan dan URI
-            // lama yang tertinggal hanya tak pernah berbunyi lagi (unregister
-            // akan melepas SEMUA uri sekaligus, jadi tak dipakai di sini).
-            // Gagal daftar (mis. izin tree dicabut) tak mengganggu observer
-            // MediaStore: observedSafUri tak maju, dicoba lagi saat scan
-            // berikut; provider yang memang tak mengirim notifikasi tetap
-            // dibatasi TTL 30 detik (lihat scanTtlMs). Folder teks + folder
-            // terpilih adalah path polos (bukan content URI) sehingga tak
-            // bisa diawasi ContentObserver — TTL 30 detik yang membatasi.
-            val safUri = runCatching { StoragePrefs.getFolderUri(context.applicationContext) }.getOrNull()
-            val observer = mediaObserver
-            if (safUri != null && observer != null && safUri != observedSafUri) {
-                runCatching {
-                    context.applicationContext.contentResolver
-                        .registerContentObserver(safUri, true, observer)
-                }.onSuccess { observedSafUri = safUri }
+            // Folder kustom SAF berganti (issue #1648/#2916):
+            // daftarkan ulang observer secara penuh — unregister
+            // melepas SEMUA URI termasuk yang lama, lalu URI
+            // MediaStore + folder baru dipasang lagi. Registrasi
+            // aditif lama menumpuk URI basi seumur proses.
+            val observer = mediaObserver ?: return
+            if (safUri == observedSafUri) return
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (safUri == safRegisterAttemptUri &&
+                now - safRegisterAttemptElapsed < 60_000L
+            ) return
+            safRegisterAttemptUri = safUri
+            safRegisterAttemptElapsed = now
+            runCatching {
+                appContext.contentResolver.unregisterContentObserver(observer)
             }
+            val ok = runCatching {
+                registerObserverUris(appContext, observer, safUri)
+            }.isSuccess
+            if (ok) {
+                observedSafUri = safUri
+            } else {
+                // Pulihkan pengawasan MediaStore saja agar
+                // kegagalan folder baru tak mematikan invalidasi
+                // seluruhnya; percobaan folder dibatasi di atas.
+                observerRegistered = runCatching {
+                    registerObserverUris(appContext, observer, null)
+                }.isSuccess
+                if (observerRegistered) observedSafUri = null
+            }
+        }
+    }
+
+    /** Daftarkan [observer] ke URI MediaStore + tree SAF
+     *  [safUri] bila ada; kegagalan parsial dibersihkan
+     *  (issue #1777) lalu dilempar ke pemanggil. */
+    private fun registerObserverUris(
+        appContext: Context,
+        observer: ContentObserver,
+        safUri: Uri?
+    ) {
+        val resolver = appContext.contentResolver
+        var registeredAny = false
+        try {
+            resolver.registerContentObserver(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer
+            )
+            registeredAny = true
+            if (Build.VERSION.SDK_INT >= 29) {
+                resolver.registerContentObserver(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, true, observer
+                )
+            }
+            if (safUri != null) {
+                resolver.registerContentObserver(safUri, true, observer)
+            }
+        } catch (e: Exception) {
+            if (registeredAny) {
+                runCatching { resolver.unregisterContentObserver(observer) }
+            }
+            throw e
         }
     }
 
@@ -2183,8 +2260,12 @@ object MediaLibrary {
             StoragePrefs.setThumbCleanupCursor(
                 context,
                 when {
-                    firstFailed -> thumbCleanupCursorAfterError(index)
-                    wrapFailed -> thumbCleanupCursorAfterError(wrapSeen)
+                    firstFailed -> thumbCleanupCursorAfterError(
+                        index, examinedFirst, start
+                    )
+                    wrapFailed -> thumbCleanupCursorAfterError(
+                        wrapSeen, wrapExamined, wrapSeen
+                    )
                     else -> nextThumbCleanupCursor(
                         start, examinedFirst, firstCompleted,
                         wrapExamined, wrapCompleted

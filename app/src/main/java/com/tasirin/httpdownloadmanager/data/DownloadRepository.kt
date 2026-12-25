@@ -67,7 +67,12 @@ class DownloadRepository(context: Context) {
      *  (issue #1873): dipakai load() dan tiap preparePersist, supaya
      *  flag mengikuti nilai tersimpan terbaru, bukan hanya hasil load. */
     private fun recomputeWeakStorage() {
-        weakStorageFound = storedCreds.values.any { isWeakCredentialQuad(it) }
+        // Kegagalan decrypt v1: ikut menandai lemah (issue
+        // #2919): blob rusak/kunci invalid yang dipertahankan
+        // verbatim wajib memunculkan peringatan, bukan 401
+        // generik tanpa petunjuk.
+        weakStorageFound = storedCreds.values.any { isWeakCredentialQuad(it) } ||
+            Crypto.decryptFailureFound
     }
 
     /** Apakah prefs menyimpan blob antrean (bedakan fresh install vs corrupt). */

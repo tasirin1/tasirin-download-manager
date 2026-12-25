@@ -1340,11 +1340,9 @@ class SettingsActivity : AppCompatActivity() {
      *  Android 6) = pref `fs_full_access` (saklar "Full access to
      *  main storage"). */
     private fun hasFullStorageAccess(): Boolean =
-        Permissions.hasFullAccessForSdk(
-            Build.VERSION.SDK_INT,
-            Permissions.needsAllFilesAccess(this),
-            StoragePrefs.isFsFullAccessEnabled(this)
-        )
+        // Vonis live yang sama dengan server (issue #2915):
+        // API <30 ikut menilai izin WRITE yang berlaku.
+        Permissions.hasFullAccess(this)
 
     /** Apakah path mentah menunjuk volume sekunder (/storage/<uuid>/...):
      *  volume inilah yang tak terlihat java.io.File tanpa "All files

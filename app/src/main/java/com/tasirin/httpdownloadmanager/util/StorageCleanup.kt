@@ -14,6 +14,9 @@ object StorageCleanup {
     /** Jarak antar pembersihan minimum (menghindari I/O boros). */
     private const val MIN_INTERVAL_MS = 5 * 60 * 1000L
 
+    /** Jarak antar cek StatFs minimum (issue #2912). */
+    internal const val CHECK_INTERVAL_MS = 30_000L
+
     /** Umur maksimal sisa upload chunk (up_*.tmp) di cache. */
     private const val UPLOAD_TMP_MAX_AGE_MS = 24L * 60 * 60 * 1000
 
@@ -25,10 +28,18 @@ object StorageCleanup {
     // sehingga 5 menit pertama setelah reboot pembersihan selalu ter-throttle
     // padahal belum pernah jalan — tepat saat autostart-boot paling butuh.
     @Volatile private var lastRunElapsed = -MIN_INTERVAL_MS
+    // Throttle cek StatFs terpisah (issue #2912): runIfLow
+    // dipanggil tiap item mulai/selesai, dan dulu StatFs semua
+    // folder tujuan dibayar sebelum throttle cleanup dinilai.
+    @Volatile private var lastCheckElapsed = -CHECK_INTERVAL_MS
 
     /** Murni agar bisa diuji unit: true bila jarak sejak run terakhir cukup. */
     internal fun isThrottleOpen(nowElapsed: Long, lastRun: Long): Boolean =
         nowElapsed - lastRun >= MIN_INTERVAL_MS
+
+    /** Murni: true bila cek StatFs boleh dibayar lagi. */
+    internal fun isCheckThrottleOpen(nowElapsed: Long, lastCheck: Long): Boolean =
+        nowElapsed - lastCheck >= CHECK_INTERVAL_MS
 
     /** Murni agar bisa diuji unit: true bila sapuan low-storage boleh
      *  jalan (issue #1683). Ruang bebas harus TERBACA dan di bawah
@@ -40,6 +51,14 @@ object StorageCleanup {
 
     /** Jalankan bila free space di bawah ambang; kembalikan byte yang dibebaskan. */
     fun runIfLow(context: Context, items: List<DownloadItem>): Long {
+        // Klaim slot cek sebelum StatFs mana pun (issue
+        // #2912): antrean besar tak lagi membayar StatFs tiap
+        // folder pada tiap penyelesaian item.
+        synchronized(throttleLock) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (!isCheckThrottleOpen(now, lastCheckElapsed)) return 0L
+            lastCheckElapsed = now
+        }
         val saver = FileSaver(context)
         // Ruang tak terbaca = JANGAN sapu (issue #1683): dulu
         // destinationFreeBytes() gagal-tertutup ke 0 bila StatFs
@@ -60,15 +79,31 @@ object StorageCleanup {
         // Di sini free pasti non-null (helper memastikan); penegas
         // untuk compiler agar baris log di bawah tak perlu `?: 0L`.
         val freeKnown = free ?: return 0L
+        val previousRun: Long
         synchronized(throttleLock) {
             val now = android.os.SystemClock.elapsedRealtime()
             if (!isThrottleOpen(now, lastRunElapsed)) return 0L
+            previousRun = lastRunElapsed
             lastRunElapsed = now
         }
+        // Tiap sub-cleanup terisolasi (issue #2912):
+        // exception satu bagian dulu berpropagasi ke engine
+        // dan mengonsumsi jendela throttle 5 menit. Kini
+        // bagian lain tetap jalan, dan kegagalan mana pun
+        // mengembalikan throttle agar percobaan berikutnya
+        // (sesudah throttle cek) mengulang sapuan.
         var freed = 0L
-        freed += saver.cleanupOrphanPartials(items)
-        freed += MediaLibrary.cleanupOldThumbs(context)
-        freed += cleanupUploadTemps(context)
+        var failed = false
+        listOf<() -> Long>(
+            { saver.cleanupOrphanPartials(items) },
+            { MediaLibrary.cleanupOldThumbs(context) },
+            { cleanupUploadTemps(context) }
+        ).forEach { part ->
+            runCatching { freed += part() }.onFailure { failed = true }
+        }
+        if (failed) {
+            synchronized(throttleLock) { lastRunElapsed = previousRun }
+        }
         if (freed > 0) {
             App.logEvent(
                 "STORAGE LOW (${Formats.bytes(freeKnown)} free) — freed ${Formats.bytes(freed)}"

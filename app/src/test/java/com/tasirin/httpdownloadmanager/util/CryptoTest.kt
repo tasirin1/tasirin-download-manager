@@ -17,7 +17,12 @@ class CryptoTest {
     fun `isWeakStorage menandai plaintext dan legacy`() {
         assertTrue(Crypto.isWeakStorage("plain:secret"))
         assertTrue(Crypto.isWeakStorage("legacy-token"))
-        assertTrue(!Crypto.isWeakStorage("v1:abc:def"))
+        assertTrue(!Crypto.isWeakStorage("v1:AAAAAAAAAAAAAAAA:AAAA"))
+        // v1: rusak struktural ikut lemah (issue #2919).
+        assertTrue(Crypto.isWeakStorage("v1:abc:def"))
+        assertTrue(Crypto.isWeakStorage("v1:tanpapemisah"))
+        assertTrue(Crypto.isWeakStorage("v1::AAAA"))
+        assertTrue(Crypto.isWeakStorage("v1:AAAAAAAAAAAAAAAA:"))
         assertTrue(!Crypto.isWeakStorage(""))
         assertTrue(!Crypto.isWeakStorage(null))
     }
@@ -83,5 +88,13 @@ class CryptoTest {
     fun `invalidasi decrypt basi tak membuang kunci generasi baru (issue 2698)`() {
         assertTrue(Crypto.shouldInvalidateAfterDecrypt(3L, 3L))
         assertTrue(!Crypto.shouldInvalidateAfterDecrypt(3L, 4L))
+    }
+
+    @Test
+    fun `decrypt v1 rusak menandai kegagalan decrypt`() {
+        Crypto.resetDecryptFailureForTest()
+        assertEquals("", Crypto.decrypt("v1:tanpapemisah"))
+        assertTrue(Crypto.decryptFailureFound)
+        Crypto.resetDecryptFailureForTest()
     }
 }

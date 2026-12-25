@@ -174,11 +174,51 @@ object Crypto {
         }
     }
 
-    /** True bila payload tersimpan lemah (plaintext eksplisit atau legacy tanpa prefix). */
+    // Kegagalan decrypt payload v1: pada proses ini (issue
+    // #2919): blob rusak/kunci invalid dulu kembali "" tanpa
+    // menandai penyimpanan lemah, jadi tak ada peringatan dan
+    // pengguna hanya melihat 401 generik berulang. Menetap
+    // seumur proses; start berikutnya menilai ulang dari blob
+    // yang masih tersimpan.
+    @Volatile var decryptFailureFound: Boolean = false
+        private set
+
+    internal fun resetDecryptFailureForTest() {
+        decryptFailureFound = false
+    }
+
+    /** True bila payload v1: rusak struktural (issue #2919,
+     *  murni): pemisah IV hilang, bagian kosong, atau bukan
+     *  Base64 berpadding sah — payload semacam itu tak akan
+     *  pernah terdekripsi. */
+    internal fun isMalformedEncrypted(payload: String?): Boolean {
+        if (payload == null || !payload.startsWith(PREFIX)) return false
+        val body = payload.removePrefix(PREFIX)
+        val idx = body.indexOf(':')
+        if (idx <= 0 || idx == body.length - 1) return true
+        val iv = body.substring(0, idx)
+        val ct = body.substring(idx + 1)
+        return !isBase64Shaped(iv) || !isBase64Shaped(ct)
+    }
+
+    private fun isBase64Shaped(value: String): Boolean {
+        if (value.isEmpty() || value.length % 4 != 0) return false
+        val padding = value.takeLastWhile { it == '=' }.length
+        if (padding > 2) return false
+        return value.dropLast(padding).all {
+            it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' ||
+                it == '+' || it == '/'
+        }
+    }
+
+    /** True bila payload tersimpan lemah: plaintext eksplisit,
+     *  legacy tanpa prefix, atau v1: rusak yang tak akan
+     *  pernah terdekripsi (issue #2919). */
     fun isWeakStorage(payload: String?): Boolean {
         if (payload.isNullOrEmpty()) return false
         if (payload.startsWith(PLAIN_PREFIX)) return true
-        return !payload.startsWith(PREFIX)
+        if (!payload.startsWith(PREFIX)) return true
+        return isMalformedEncrypted(payload)
     }
 
     /** True bila payload berformat terenkripsi v1: (bukan plaintext/plain:). */
@@ -206,6 +246,7 @@ object Crypto {
                 // dibedakan dari 'memang tak ada kredensial' (issue
                 // #1077). Payload TIDAK ikut dicatat (kredensial).
                 android.util.Log.w("Crypto", "decrypt: malformed v1 payload (missing IV separator)")
+                decryptFailureFound = true
                 return@runCatching ""
             }
             val iv = Base64.decode(body.substring(0, idx), Base64.NO_WRAP)
@@ -237,6 +278,7 @@ object Crypto {
             // pernah terdekripsi lagi, dan repository mempertahankan
             // blob tersimpan untuk field yang gagal.
             if (isKeyInvalidated(e)) invalidateKeyIfGeneration(failedGeneration)
+            decryptFailureFound = true
             ""
         }
     }

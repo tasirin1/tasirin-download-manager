@@ -94,19 +94,32 @@ object FileNames {
      *  antrean dan hasil ekstraksi agar cermin perbaikan tak
      *  tertinggal di satu jalur. Ekspektasi port Python 1:1. */
     internal fun capNameBytes(name: String, maxBytes: Int): String {
-        if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name
+        if (maxBytes <= 0) return ""
         val dot = name.lastIndexOf('.')
         var base = if (dot > 0) name.substring(0, dot) else name
         var ext = if (dot > 0) name.substring(dot) else ""
+        // Ekstensi ikut dibersihkan ekor titik/spasinya
+        // (issue #2910): dulu hanya basis yang di-trim
+        // sehingga hasil bisa berakhir titik/spasi.
+        ext = ext.trimEnd('.', ' ')
+        if (ext == ".") ext = ""
         if (ext.toByteArray(Charsets.UTF_8).size >= maxBytes) {
             base = name
             ext = ""
         }
         val budget = maxBytes - ext.toByteArray(Charsets.UTF_8).size
-        val stem = truncateToBytes(base, budget).trimEnd('.', ' ')
-        return (if (stem.isEmpty()) "_" else stem) + ext
+        var stem = truncateToBytes(base, budget).trimEnd('.', ' ')
+        if (stem.isEmpty()) stem = "_"
+        // Truncasi bisa menyisakan basis reserved Windows
+        // persis (issue #2910); awalan '_' dengan stem
+        // dipangkas satu byte agar plafon tetap dihormati.
+        val first = stem.substringBefore('.').trimEnd('.', ' ')
+            .uppercase(Locale.ROOT)
+        if (first in RESERVED_NAMES) {
+            stem = "_" + truncateToBytes(stem, budget - 1).trimEnd('.', ' ')
+        }
+        return (stem + ext).trimEnd('.', ' ')
     }
-
     // Sanitasi nama file: buang separator, karakter kontrol, karakter
     // terlarang Windows (: * ? " < > |) dan nama reserved "." / ".." /
     // CON/PRN/AUX/NUL/COM1-9/LPT1-9; pangkas titik/spasi akhir dan batasi
