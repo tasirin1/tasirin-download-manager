@@ -70,7 +70,7 @@ class MainToolbarLogoTest {
     @Test
     fun `kolektor daftar hanya bekerja saat started`() {
         // Issue #2767: kolektor items di lifecycleScope polos
-        // tetap membayar progressSig/submitRows/toolbar saat
+        // tetap membayar perbandingan tampil/submitRows/toolbar saat
         // activity STOPPED; wajib repeatOnLifecycle STARTED,
         // dan job trailing/empty-gate ikut scope kolektor agar
         // ikut batal saat berhenti.

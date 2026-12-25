@@ -52,6 +52,7 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tasirin.httpdownloadmanager.data.DownloadItem
+import com.tasirin.httpdownloadmanager.data.displayFieldsChanged
 import com.tasirin.httpdownloadmanager.util.CrashLog
 import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.SocialMediaExtractor
@@ -123,9 +124,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
     private var lastShownPaused = -1
     private var lastShownDone = -1
     private var lastShownFailed = -1
-    // Signature progres terlihat: emisi tanpa perubahan tampil (tick stagnan)
-    // tak perlu submitList + DiffUtil sama sekali.
-    private var lastProgressSig = 0
+    // Snapshot daftar terakhir yang benar-benar diserahkan ke
+    // adapter: emisi tanpa perubahan tampil (tick stagnan) tak
+    // perlu submitList + DiffUtil sama sekali. Dibandingkan per
+    // komponen field tampil, bukan hash gabungan yang bisa
+    // bertabrakan (issue #2885). Salinan dangkal agar mutasi
+    // daftar emisi berikutnya tak ikut mengubah snapshot.
+    private var lastSubmittedItems: List<DownloadItem>? = null
     /** Job trailing edge throttle daftar (#244): perubahan yang tertahan
      *  jendela 400ms dijadwalkan ulang agar tetap tampil walau emisi
      *  engine berhenti sesudahnya. */
@@ -406,7 +411,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         ItemTouchHelper(swipeCallback).attachToRecyclerView(binding.recycler)
 
         // Kolektor daftar hanya saat STARTED (issue #2767):
-        // di latar tak ada progressSig/submitRows/toolbar untuk
+        // di latar tak ada perbandingan tampil/submitRows/toolbar untuk
         // UI tak terlihat. StateFlow meng-emit nilai terakhir
         // saat kembali STARTED, jadi tangkapan transisi
         // auto-open saat kembali ke depan tetap bekerja
@@ -449,12 +454,16 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                         // Rebuild daftar dibatasi 400ms sekali kecuali jumlah item berubah;
                         // lewati bila tak ada field tampil yang berubah.
                         val now = android.os.SystemClock.uptimeMillis()
-                        val sig = progressSig(items)
-                        if (sizeChanged || (sig != lastProgressSig && now - lastUiSubmitMs >= 400L)) {
+                        val submitted = lastSubmittedItems
+                        val displayChanged = submitted == null ||
+                            displayFieldsChanged(submitted, items)
+                        if (sizeChanged ||
+                            (displayChanged && now - lastUiSubmitMs >= 400L)
+                        ) {
                             lastUiSubmitMs = now
-                            lastProgressSig = sig
+                            lastSubmittedItems = items.toList()
                             submitRows(items)
-                        } else if (sig != lastProgressSig &&
+                        } else if (displayChanged &&
                             trailingSubmitJob?.isActive != true
                         ) {
                             // Tertahan jendela throttle: jadwalkan trailing edge
@@ -464,11 +473,15 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                             trailingSubmitJob = collectScope.launch {
                                 delay(400L)
                                 val latest = lastItems
-                                val latestSig = progressSig(latest)
-                                if (latestSig != lastProgressSig) {
+                                val lastSubmitted = lastSubmittedItems
+                                if (lastSubmitted == null ||
+                                    displayFieldsChanged(
+                                        lastSubmitted, latest
+                                    )
+                                ) {
                                     lastUiSubmitMs =
                                         android.os.SystemClock.uptimeMillis()
-                                    lastProgressSig = latestSig
+                                    lastSubmittedItems = latest.toList()
                                     submitRows(latest)
                                 }
                             }
@@ -2189,56 +2202,6 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             submittedIds = items.mapTo(HashSet()) { it.id }
         }
         lastSubmittedHeadId = head?.id
-    }
-
-    /** Hash murah field yang tampil di daftar. */
-    private fun progressSig(items: List<com.tasirin.httpdownloadmanager.data.DownloadItem>): Int {
-        var h = items.size * 31
-        for (it in items) {
-            h = h * 31 + it.id.hashCode()
-            h = h * 31 + it.state.hashCode()
-            h = h * 31 + it.progressPercent
-            h = h * 31 + (it.speedBps % Int.MAX_VALUE).toInt()
-            h = h * 31 + it.etaSeconds.toInt()
-            h = h * 31 + (it.bytesDownloaded % Int.MAX_VALUE).toInt()
-            h = h * 31 + (it.totalBytes % Int.MAX_VALUE).toInt()
-            h = h * 31 + it.fileName.hashCode()
-            h = h * 31 + (it.error?.hashCode() ?: 0)
-            h = h * 31 + (it.finishedAt % Int.MAX_VALUE).toInt()
-            // Field yang dibaca bind/tindakan baris wajib ikut (#316):
-            // tanpa ini Move yang mengganti filePath/contentUri pada
-            // state COMPLETED yang sama tidak mengubah sig, submitList
-            // tertahan gerbang throttle, dan daftar menampilkan lokasi
-            // lama (Open menembak berkas yang sudah dipindah).
-            h = h * 31 + (it.contentUri?.hashCode() ?: 0)
-            // Override persen ikut ditandatangani (issue #1282): flip
-            // -1 ke 0 pada unduhan 0-byte mengganti format label progres di
-            // bind adapter, tetapi tanpa baris ini sig tak berubah dan
-            // format baru tertahan tanpa kiriman trailing.
-            h = h * 31 + it.progressPercentOverride
-            h = h * 31 + (it.filePath?.hashCode() ?: 0)
-            h = h * 31 + (if (it.checksumVerified) 1 else 0)
-            h = h * 31 + (if (it.monitor) 1 else 0)
-            h = h * 31 + (if (it.totalBytesEstimated) 1 else 0)
-            // Limit & prioritas ikut (#977): dialog Limit & Priority
-            // membaca dua field ini dari salinan adapter dan menulis
-            // balik — tanpa ikut sig, perubahan dari remote pada item
-            // diam tak pernah sampai ke adapter dan Save menimpa
-            // nilai baru dengan nilai lama secara diam-diam.
-            h = h * 31 + it.speedLimitKbps
-            h = h * 31 + it.priority
-            // Penanda lokasi-lain/pindah-tak-sempurna yang dibaca
-            // bindStatic wajib ikut sig (issue #2489, prinsip yang
-            // sama dengan komentar field tampil di atas): emisi yang
-            // hanya membalik penanda itu — mis. pindah ke folder
-            // tujuannya sendiri dan penghapusan sumber gagal —
-            // tanpa baris ini tak mengubah sig, submitList tertahan,
-            // dan sufiks baris lokasi tak pernah muncul.
-            h = h * 31 + (if (it.publishedToFallback) 1 else 0)
-            h = h * 31 + (if (it.movedSourceLeft) 1 else 0)
-            h = h * 31 + (if (it.movedSidecarFailed) 1 else 0)
-        }
-        return h
     }
 
     /** Ringkasan ringkas: "3 active · 5 done · 1 failed", dihitung dalam SATU

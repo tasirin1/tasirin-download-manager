@@ -95,6 +95,54 @@ data class DownloadItem(
         }
 }
 
+/** True bila ada field tampil/aksi baris yang berbeda antara
+ *  daftar terakhir yang diserahkan ke adapter dan daftar baru
+ *  (issue #2885). Perbandingan per komponen, BUKAN hash gabungan:
+ *  signature hash 31-bit lama bertabrakan (rename "Aa" -> "BB",
+ *  hashCode sama-sama 2112) sehingga emisi dinilai tak berubah,
+ *  submitList tak jalan, trailing pun tak dijadwalkan, dan baris
+ *  item diam basi tanpa batas waktu — kelas yang sama dengan
+ *  kartu summary. Daftar field = persis yang dulu
+ *  ditandatangani progressSig, termasuk penanda lokasi,
+ *  limit/prioritas, dan override persen. Murni agar bisa
+ *  di-unit-test. */
+internal fun displayFieldsChanged(
+    old: List<DownloadItem>,
+    new: List<DownloadItem>
+): Boolean {
+    if (old.size != new.size) return true
+    for (i in old.indices) {
+        val a = old[i]
+        val b = new[i]
+        if (a === b) continue
+        if (a.id != b.id ||
+            a.state != b.state ||
+            a.progressPercent != b.progressPercent ||
+            a.speedBps != b.speedBps ||
+            a.etaSeconds != b.etaSeconds ||
+            a.bytesDownloaded != b.bytesDownloaded ||
+            a.totalBytes != b.totalBytes ||
+            a.fileName != b.fileName ||
+            a.error != b.error ||
+            a.finishedAt != b.finishedAt ||
+            a.contentUri != b.contentUri ||
+            a.progressPercentOverride != b.progressPercentOverride ||
+            a.filePath != b.filePath ||
+            a.checksumVerified != b.checksumVerified ||
+            a.monitor != b.monitor ||
+            a.totalBytesEstimated != b.totalBytesEstimated ||
+            a.speedLimitKbps != b.speedLimitKbps ||
+            a.priority != b.priority ||
+            a.publishedToFallback != b.publishedToFallback ||
+            a.movedSourceLeft != b.movedSourceLeft ||
+            a.movedSidecarFailed != b.movedSidecarFailed
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
 /** Progres gabungan notifikasi: hanya item yang totalnya diketahui yang
  *  dihitung; null = semua tak diketahui sehingga tampil indeterminate.
  *  Byte per item dijepit ke totalnya agar over-report satu CDN tak
