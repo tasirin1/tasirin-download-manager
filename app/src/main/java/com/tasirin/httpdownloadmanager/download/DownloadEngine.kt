@@ -10552,6 +10552,11 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
     // lambat (slowSince dibersihkan, speed terhitung 0) selamanya.
     private var dripWindowStartAt = 0L
     private var dripWindowStartBytes = 0L
+    // Limit rendah pernah terpasang SELAMA jendela tetesan berjalan
+    // (issue #2801): vonis menilai riwayat jendela, bukan limit
+    // saat check penutup — menaikkan/menghapus limit di akhir
+    // jendela tak boleh memvonis byte yang ditahan throttle sah.
+    private var dripWindowLimitedLow = false
 
     /** Vonis macet (issue #1898): byte beku selama STALL_TIMEOUT_MS.
      *  Dinilai dari GERAK BYTE (`lastAt` hanya maju saat byte baru
@@ -10590,9 +10595,11 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
         if (dripWindowStartAt == 0L) {
             dripWindowStartAt = now
             dripWindowStartBytes = downloaded
+            dripWindowLimitedLow = isLimitedLow(limitSupplier())
         } else if (now - dripWindowStartAt >= DRIP_WINDOW_MS) {
             val gain = downloaded - dripWindowStartBytes
             if (gain in 0 until MIN_DRIP_WINDOW_BYTES &&
+                !dripWindowLimitedLow &&
                 !isLimitedLow(limitSupplier())
             ) {
                 throw IOException(
@@ -10602,6 +10609,9 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
             }
             dripWindowStartAt = now
             dripWindowStartBytes = downloaded
+            dripWindowLimitedLow = isLimitedLow(limitSupplier())
+        } else if (isLimitedLow(limitSupplier())) {
+            dripWindowLimitedLow = true
         }
         if (downloaded != lastBytes) {
             lastBytes = downloaded

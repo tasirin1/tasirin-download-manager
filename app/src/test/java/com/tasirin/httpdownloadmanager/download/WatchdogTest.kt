@@ -330,6 +330,33 @@ class WatchdogTest {
         }
     }
 
+    @Test fun limitDinaikkanDiAkhirJendela_takDivonisTetesan() {
+        // Issue #2801: jendela 60 detik yang gain-nya kecil karena
+        // limit pengguna 1 KB/s tak boleh divonis tetesan hanya
+        // karena limit dinaikkan/dihapus di akhir jendela. Nilai
+        // harapan dibuktikan port Python 1:1
+        // (audit-dm-20261225-6/port-2801.py).
+        var limit = 1
+        val w = DownloadHealthWatchdog { limit }
+        try {
+            w.check(1_000L, 0L, 1_000_000L, 0L)
+            for (t in 2_000L..60_000L step 1_000L) {
+                w.check(t, t / 1000L, 1_000_000L, 0L)
+            }
+            limit = 0
+            w.check(61_000L, 60L, 1_000_000L, 0L)
+        } catch (e: IOException) {
+            fail("jendela tertahan limit sah tak boleh divonis: ${e.message}")
+        }
+        // Jendela berikutnya tanpa limit dan tetap menetes: vonis.
+        w.check(62_000L, 61L, 1_000_000L, 0L)
+        try {
+            w.check(121_000L, 120L, 1_000_000L, 0L)
+            fail("tetesan tanpa limit di jendela berikut harus divonis")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
+        }
+    }
+
     @Test fun totalNolMacetTotal_divonisStall() {
         val w = DownloadHealthWatchdog(0)
         w.check(1_000L, 5000L, 0L, 0L)
