@@ -72,7 +72,18 @@ class DownloadRepository(context: Context) {
     // kredensial pulihan-decrypt tertimpa/nol permanen.
     @Synchronized
     fun load(): List<DownloadItem> {
-        val raw = prefs.getString(KEY_ITEMS, null) ?: return emptyList()
+        val raw = prefs.getString(KEY_ITEMS, null)
+        if (raw == null) {
+            // Blob absen (issue #2557): state load sebelumnya dalam
+            // proses yang sama wajib ikut reset — tanpa ini flag
+            // degradasi memblokir semua save selamanya dan
+            // storedCreds basi bisa menyuntikkan kredensial lama ke
+            // item baru yang kebetulan ber-id sama.
+            degradedLoad = false
+            storedCreds.clear()
+            recomputeWeakStorage()
+            return emptyList()
+        }
         // Satu parse untuk tiga kebutuhan (daftar + panjang degradasi +
         // kredensial tersimpan): blob antrean besar sebelumnya di-parse 3x
         // tiap load (length + decode + readStoredCreds).

@@ -79,4 +79,20 @@ class RepositoryDegradedLoadTest {
         assertTrue(shouldApplyPreparedState(blocking = false, commitOk = false, stale = false))
         assertFalse(shouldApplyPreparedState(blocking = false, commitOk = true, stale = true))
     }
+
+    @Test
+    fun `load blob absen mereset state degradasi dan kredensial (issue 2557)`() {
+        // load() butuh Context: wiring reset di cabang blob-absen
+        // dikunci struktural.
+        val rel =
+            "src/main/java/com/tasirin/httpdownloadmanager/data/DownloadRepository.kt"
+        val found = com.tasirin.httpdownloadmanager.SourceLocator.findSource(rel)
+        assertTrue("DownloadRepository.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val loadStart = src.indexOf("fun load()")
+        val absentBranch = src.substring(loadStart, src.indexOf("val arr =", loadStart))
+        assertTrue(absentBranch.contains("degradedLoad = false"))
+        assertTrue(absentBranch.contains("storedCreds.clear()"))
+        assertTrue(absentBranch.contains("recomputeWeakStorage()"))
+    }
 }
