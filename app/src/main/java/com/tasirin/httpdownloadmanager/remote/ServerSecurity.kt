@@ -1081,11 +1081,28 @@ object ServerSecurity {
         val headerRedacted = LOG_HEADER_RE.replace(text) { m ->
             m.groupValues[1] + m.groupValues[2] + "<redacted>"
         }
+        // Skema dua token pada nama nonstandar / tanpa kolon
+        // (issue #2678): `Auth: Bearer …` dan `Token: Bearer …`
+        // sebelumnya hanya menyamarkan kata skemanya dan menyisakan
+        // kredensialnya, `Authorization Bearer …` lolos utuh.
+        val schemeHeaderRedacted = LOG_AUTH_SCHEME_HEADER_RE
+            .replace(headerRedacted) { m ->
+                m.groupValues[1] + m.groupValues[2] + "<redacted>"
+            }
+        val schemeRedacted = LOG_AUTH_SCHEME_BARE_RE
+            .replace(schemeHeaderRedacted) { m ->
+                if (!isCredentialLikeForLog(m.groupValues[5])) {
+                    m.value
+                } else {
+                    m.groupValues[1] + m.groupValues[2] +
+                        m.groupValues[3] + m.groupValues[4] + "<redacted>"
+                }
+            }
         // URUTAN PENTING: URL dulu, baru token path. redactUriForLog
         // menyisipkan "<redacted>" — kurung sudut itu memutus run URL
         // (LOG_URL_IN_TEXT_RE berhenti di < >), sehingga query token
         // sesudah token path yang sudah disensor lolos tak tersensor.
-        val urlRedacted = LOG_URL_IN_TEXT_RE.replace(headerRedacted) { m ->
+        val urlRedacted = LOG_URL_IN_TEXT_RE.replace(schemeRedacted) { m ->
             redactUrlForLog(m.value)
         }
         // JSON `"nama":"nilai"` lalu `nama: nilai`/`nama=nilai`
@@ -1136,6 +1153,36 @@ object ServerSecurity {
      *  supaya ekor sesudah kata skema tak tersisa. */
     private val LOG_HEADER_RE =
         Regex("\\b(authorization|proxy[-_]authorization|cookie|set[-_]cookie|x[-_]api[-_]key|x[-_]auth(?:[-_]token)?|x[-_]csrf[-_]?token|api[-_]key)(\\s*[:=]\\s*)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+
+    /** Nama header nonstandar `auth`/`token` yang nilainya diawali
+     *  skema autentikasi (issue #2678): diperlakukan sebagai header
+     *  sampai akhir baris, sama seperti [LOG_HEADER_RE]. Tanpa ini
+     *  tahap nama:nilai berhenti di whitespace sesudah kata skema
+     *  dan kredensialnya tersisa. Nama hitung (`token_count:`)
+     *  tak cocok karena pemisah wajib tepat sesudah nama. */
+    private val LOG_AUTH_SCHEME_HEADER_RE =
+        Regex("\\b(auth|token)(\\s*[:=]\\s*)(?:bearer|basic|token)\\b[^\\r\\n]*", RegexOption.IGNORE_CASE)
+
+    /** Dump header tanpa kolon (issue #2678):
+     *  `Authorization Bearer …` — nama, skema, dan kredensial hanya
+     *  dipisah whitespace. Kredensialnya divonis
+     *  [isCredentialLikeForLog] supaya prosa biasa ("authorization
+     *  bearer of the note") tak tersensor. */
+    private val LOG_AUTH_SCHEME_BARE_RE =
+        Regex("\\b(authorization|proxy[-_]authorization|auth|token)([ \\t]+)(bearer|basic|token)([ \\t]+)([^\\s,;\\]}\"'<>]+)", RegexOption.IGNORE_CASE)
+
+    /** Nilai sesudah skema autentikasi tampak seperti kredensial
+     *  (issue #2678): cukup panjang dan memuat digit/simbol token
+     *  atau campuran huruf besar-kecil; kata prosa huruf kecil
+     *  biasa ("expired", "credentials") bukan kredensial. Nilai
+     *  sangat panjang selalu dianggap kredensial (fail-closed). */
+    private fun isCredentialLikeForLog(value: String): Boolean {
+        if (value.length < 6) return false
+        if (value.length >= 16) return true
+        return value.any { it.isDigit() } ||
+            value.any { it in "-._~+/=" } ||
+            (value.any { it.isUpperCase() } && value.any { it.isLowerCase() })
+    }
 
     /** Pasangan JSON `"nama":"nilai"` / `'nama':123` di teks bebas
      *  (issue #2568); nama divonis [isSecretNameForLog]. Nilai

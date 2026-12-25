@@ -179,6 +179,35 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_skemaAuthNamaNonstandarDisamarkan() {
+        // Issue #2678: skema dua token pada nama auth/token dan
+        // dump Authorization tanpa kolon tak boleh menyisakan
+        // kredensial sesudah kata skema.
+        val cases = mapOf(
+            "Auth: Bearer SECRET123" to "Auth: <redacted>",
+            "Token: Bearer SECRET123" to "Token: <redacted>",
+            "auth=Basic SECRET123" to "auth=<redacted>",
+            "Authorization Bearer SECRET123"
+                to "Authorization Bearer <redacted>",
+            "proxy-authorization Bearer SECRET123"
+                to "proxy-authorization Bearer <redacted>",
+            "Authorization Basic dXNlcjpwYXNz"
+                to "Authorization Basic <redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Prosa biasa tanpa kredensial tak tersensor berlebihan.
+        for (jinak in listOf(
+            "authorization bearer of the note was checked",
+            "token bearer expired, retry login",
+            "Authorization Bearer credentials were rejected"
+        )) {
+            assertEquals(jinak, ServerSecurity.redactLogTextForExport(jinak))
+        }
+    }
+
+    @Test
     fun redactLogText_segmenPanjangTanpaGarisMiringTetapDisamarkan() {
         // Issue #2676: pemeriksaan delimiter hanya menilai ekor
         // pendek, jadi segmen puluhan ribu karakter tanpa garis
