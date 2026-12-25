@@ -1164,7 +1164,13 @@ object ServerSecurity {
                 m.groupValues[1] + m.groupValues[2] + m.groupValues[3] + masked
             }
         }
-        return redactTokenValues(redactUriForLog(namedRedacted))
+        // Tahap URI per baris: pola nama rahasia nilainya berjalan
+        // sampai & berikut/akhir string, jadi diterapkan ke teks
+        // multi-baris ia menelan baris sesudah header yang sudah
+        // tersamar (mis. "Cookie: <redacted>" + baris log berikut).
+        val uriRedacted = namedRedacted.split('\n')
+            .joinToString("\n") { redactUriForLog(it) }
+        return redactTokenValues(uriRedacted)
     }
 
     /** Header kredensial di teks bebas (issue #2568): nilai

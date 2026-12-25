@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(remote): tahap URI redaksi log per baris** -- pola nama rahasia yang nilainya berjalan sampai akhir string menelan baris log sesudah header tersamar; tahap URI kini diterapkan per baris sehingga baris berikut utuh.
 - **fix(test): pisah uji redaksi Digest per kasus** -- satu uji gabungan gagal di CI tanpa menunjuk kasusnya; lima kasus kini uji sendiri-sendiri agar kegagalan berikutnya teridentifikasi persis.
 - **fix(test): selaraskan lima uji antar-area maraton putaran 6** -- penjaga UA programatik, Cache-Control thumbnail berpenanda placeholder, ekspektasi folder ber-.. bersama entri lain, hitungan kanonikalisasi sapuan bertambah protectedVariants, dan tahap eksplisit nama parameter Digest pada redaksi log.
 - **fix(storage): bentuk URI pohon dinilai tanpa API 24** -- lint NewApi menolak DocumentsContract.isTreeUri (API 24) pada minSdk 23; hibah dokumen tunggal kini dibedakan lewat predikat bentuk pohon murni yang sama dengan penjaga folder kustom.
