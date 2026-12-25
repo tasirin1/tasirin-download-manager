@@ -85,6 +85,46 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_namaKredensialUmumDisamarkan() {
+        // Issue #2567: cookie/csrf/jwt/code dan kawan-kawannya,
+        // termasuk bentuk bersegmen keluarga kode yang fused-nya
+        // sudah ditutup #2206.
+        val names = listOf(
+            "cookie", "cookies", "set-cookie", "sessioncookie", "authcookie",
+            "cookie_value", "cookie_hash", "csrf", "xsrf", "csrf_hash", "jwt",
+            "code", "refresh", "access", "oauth", "ticket", "remember_me",
+            "security_code", "securitycode", "access_code", "recovery_code",
+            "backup_code", "sms_code", "email_code", "login_code", "one_time_code"
+        )
+        for (name in names) {
+            assertEquals(
+                "?$name=<redacted>",
+                ServerSecurity.redactQueryForLog("?$name=SECRET123")
+            )
+        }
+        // Bentuk camelCase ikut tertutup.
+        assertEquals(
+            "?userCookie=<redacted>",
+            ServerSecurity.redactQueryForLog("?userCookie=SECRET123")
+        )
+        assertEquals(
+            "?cookieValue=<redacted>",
+            ServerSecurity.redactQueryForLog("?cookieValue=SECRET123")
+        )
+        assertEquals(
+            "?accessCode=<redacted>",
+            ServerSecurity.redactQueryForLog("?accessCode=SECRET123")
+        )
+        // Penjaga hitung dan keputusan tampil lama tetap berlaku.
+        for (name in listOf("cookie_count", "code_count", "access_count", "mytoken", "client_id")) {
+            assertEquals(
+                "?$name=SECRET123",
+                ServerSecurity.redactQueryForLog("?$name=SECRET123")
+            )
+        }
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).
