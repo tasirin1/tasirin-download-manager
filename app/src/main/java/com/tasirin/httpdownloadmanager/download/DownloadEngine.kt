@@ -1361,7 +1361,17 @@ class DownloadEngine(appContext: Context) {
     // rename/move yang sedang berjalan membuang entri COMPLETED di
     // tengah operasi berkasnya, sehingga operasi itu lapor sukses
     // atas item yang sudah tak tercatat.
-    fun clearCompleted() = synchronized(fileOpsLock) { clearCompletedLocked() }
+    fun clearCompleted() {
+        // Aksi massal wajib menunggu muatan awal (issue #2737,
+        // pola #264): menilai daftar yang belum termuat membuat
+        // ketukan di jendela muat hilang diam-diam dan daftar
+        // lama muncul utuh sesudah merge.
+        if (!loadGate.isCompleted) {
+            deferUntilLoaded("clearCompleted") { clearCompleted() }
+            return
+        }
+        synchronized(fileOpsLock) { clearCompletedLocked() }
+    }
 
     private fun clearCompletedLocked() {
         // Pendahulu terparkir dilewati (issue #2564): membuang
@@ -1414,6 +1424,11 @@ class DownloadEngine(appContext: Context) {
     }
 
     fun clearFailed() {
+        // Gerbang muatan awal yang sama (issue #2737).
+        if (!loadGate.isCompleted) {
+            deferUntilLoaded("clearFailed") { clearFailed() }
+            return
+        }
         // Hanya membersihkan daftar item gagal; file parsial ikut dibersihkan.
         // CANCELLED ikut (issue #556): sejajar grup seksi "Failed".
         // Efek samping (cancel job, disconnect, hapus partial) HANYA untuk
