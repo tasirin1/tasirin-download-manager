@@ -937,6 +937,16 @@ class SocialMediaExtractorTest {
         assertFalse(SocialMediaExtractor.redirectDropsPostPayload(308, false, false))
         assertTrue(SocialMediaExtractor.redirectDropsPostPayload(301, false, false))
         assertFalse(SocialMediaExtractor.redirectDropsPostPayload(200, false, true))
+        // Pindah port efektif (issue #2638): ekspektasi port
+        // Python 1:1 (audit-dm-20261225-3/port-2638.py).
+        assertTrue(SocialMediaExtractor.extractPortChanged(
+            "https://h.example/x", "https://h.example:8443/x"))
+        assertFalse(SocialMediaExtractor.extractPortChanged(
+            "https://h.example/x", "https://h.example:443/x"))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(307, false, false, true))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(308, false, false, true))
+        assertFalse(SocialMediaExtractor.redirectDropsPostPayload(307, false, false, false))
+        assertFalse(SocialMediaExtractor.redirectDropsPostPayload(200, false, false, true))
     }
 
     @Test

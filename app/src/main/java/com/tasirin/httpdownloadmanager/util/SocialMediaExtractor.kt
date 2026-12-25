@@ -4724,12 +4724,31 @@ object SocialMediaExtractor {
      *  server redirect. Redirect 307/308 ke host yang SAMA tetap POST
      *  (pengalihan internal sah, mis. di dalam youtube.com). Issue #1924:
      *  307/308 juga membuang payload bila skema turun https -> http walau
-     *  host sama — body itu akan terkirim plaintext. Murni agar bisa
-     *  di-unit-test. */
-    internal fun redirectDropsPostPayload(code: Int, crossHost: Boolean, schemeDowngrade: Boolean = false): Boolean {
+     *  host sama — body itu akan terkirim plaintext. Issue #2638:
+     *  pindah port efektif juga membuang payload, selaras header
+     *  kredensial — layanan port lain belum tentu operator sama,
+     *  dan body memuat visitorData/URL yang sama sensitifnya.
+     *  Murni agar bisa di-unit-test. */
+    internal fun redirectDropsPostPayload(
+        code: Int,
+        crossHost: Boolean,
+        schemeDowngrade: Boolean = false,
+        portChanged: Boolean = false
+    ): Boolean {
         return code == 301 || code == 302 || code == 303 ||
-            ((crossHost || schemeDowngrade) && (code == 307 || code == 308))
+            ((crossHost || schemeDowngrade || portChanged) &&
+                (code == 307 || code == 308))
     }
+
+    /** Port efektif berubah antar-hop (issue #2638)? Tak
+     *  ter-parse = berubah (fail-closed). Murni. */
+    internal fun extractPortChanged(from: String, to: String): Boolean =
+        runCatching {
+            val a = URL(from)
+            val b = URL(to)
+            extractEffectivePort(a.protocol, a.port) !=
+                extractEffectivePort(b.protocol, b.port)
+        }.getOrDefault(true)
 
     /** Entri jar boleh dikirim ke hop berskema [targetScheme] (issue #1924):
      *  cookie yang dipasang lewat https tak boleh turun ke http polos —
@@ -5276,11 +5295,16 @@ object SocialMediaExtractor {
                     if (!isExtractRedirectAllowed(next)) return null
                     val crossHost = !isExtractSameHost(current, next)
                     val downgrade = isExtractSchemeDowngrade(current, next)
+                    val portChanged = extractPortChanged(current, next)
                     if (redirectDropsExtractCredentials(current, next)) {
                         activeHeaders = stripExtractCredentials(activeHeaders)
                     }
                     current = next
-                    if (redirectDropsPostPayload(code, crossHost, downgrade)) {
+                    if (redirectDropsPostPayload(
+                            code, crossHost, downgrade,
+                            portChanged
+                        )
+                    ) {
                         method = "GET"
                         payload = null
                     }
