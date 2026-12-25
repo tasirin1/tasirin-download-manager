@@ -2442,7 +2442,12 @@ class SettingsActivity : AppCompatActivity() {
         // Pola debounce yang sama seperti pencarian Log (issue #803),
         // jeda 450 ms sejajar debounce probe MainActivity.
         val applyCustomUA = Runnable {
-            if (uaCustomSelected) {
+            // Hanya ketikan kotor yang boleh menulis (issue #2583):
+            // flush onPause/Simpan tanpa ketikan tertunda sebelumnya
+            // menulis ulang teks basi di kolom, menimpa perubahan UA
+            // dari remote yang refresh-nya dilewati karena fokus/form
+            // kotor. Bendera kotor dipasang watcher + pemulihan bundle.
+            if (uaCustomSelected && customUaEdited) {
                 val newUA = customUAInput.text?.toString().orEmpty()
                 // Penjaga nilai-sama sekelas #1100 (issue #1117):
                 // ketik lalu hapus kembali ke nilai asal tidak perlu
