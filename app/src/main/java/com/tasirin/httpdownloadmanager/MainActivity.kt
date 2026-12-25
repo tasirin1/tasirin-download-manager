@@ -1079,17 +1079,32 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         var duplicateRejected = 0
         var queueFullRejected = 0
         var checksumRejected = 0
+        var invalidUrlRejected = 0
+        var blockedHostRejected = 0
+        var valueTooLongRejected = 0
+        var addedCount = 0
 
         /** Catat hasil addDownloadDetailed: sukses mengembalikan id,
          *  penolakan dihitung menurut alasannya. */
         fun noteResult(result: AddDownloadResult): String = when (result) {
-            is AddDownloadResult.Added -> result.id
+            is AddDownloadResult.Added -> {
+                addedCount++
+                result.id
+            }
             is AddDownloadResult.Rejected -> {
+                // Semua alasan dihitung (issue #2512): INVALID_URL,
+                // BLOCKED_HOST, dan VALUE_TOO_LONG sebelumnya jatuh
+                // ke else senyap sehingga dialog tertutup, isian
+                // hilang, dan pengguna tak tahu unduhannya tidak
+                // masuk antrean. When tanpa else agar alasan baru
+                // di enum memaksa cabang toast-nya sekalian.
                 when (result.reason) {
                     AddRejection.DUPLICATE -> duplicateRejected++
                     AddRejection.QUEUE_FULL -> queueFullRejected++
                     AddRejection.INVALID_CHECKSUM -> checksumRejected++
-                    else -> Unit
+                    AddRejection.INVALID_URL -> invalidUrlRejected++
+                    AddRejection.BLOCKED_HOST -> blockedHostRejected++
+                    AddRejection.VALUE_TOO_LONG -> valueTooLongRejected++
                 }
                 ""
             }
@@ -1352,6 +1367,16 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 Toast.makeText(this, R.string.invalid_url, Toast.LENGTH_SHORT).show()
                 return
             }
+            // Penghitung per-submit (issue #2512): dialog bisa tetap
+            // terbuka sesudah penolakan total, jadi sisa hitungan
+            // submit sebelumnya tak boleh ikut dilaporkan lagi.
+            duplicateRejected = 0
+            queueFullRejected = 0
+            checksumRejected = 0
+            invalidUrlRejected = 0
+            blockedHostRejected = 0
+            valueTooLongRejected = 0
+            addedCount = 0
             // Media sosial: pakai opsi yang dipilih dari spinner, HANYA
             // bila opsi itu milik URL yang tertulis saat ini (issue
             // #502). Tanpa gerbang pemilik ini, opsi basi URL sebelumnya
@@ -1478,15 +1503,28 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             } else {
                 addAll(urls, name, username, password, ::headersUntuk, perSpeed, priority, checksum, parseMirrors())
             }
-            // Penolakan admission diberitahukan sebelum dialog tertutup
-            // (issue #1960): antrean penuh mengalahkan duplikat bila
-            // keduanya terjadi dalam satu submit batch.
-            if (queueFullRejected > 0) {
-                Toast.makeText(this, R.string.add_queue_full, Toast.LENGTH_LONG).show()
-            } else if (checksumRejected > 0) {
-                Toast.makeText(this, R.string.add_invalid_checksum, Toast.LENGTH_LONG).show()
-            } else if (duplicateRejected > 0) {
-                Toast.makeText(this, R.string.add_duplicate, Toast.LENGTH_LONG).show()
+            // Semua penolakan admission diberitahukan (issue #1960,
+            // #2512): batch campuran bisa ditolak karena beberapa
+            // alasan sekaligus, jadi pesannya digabung, bukan hanya
+            // alasan berprioritas tertinggi yang tampil.
+            val rejectionMessages = buildList {
+                if (queueFullRejected > 0) add(getString(R.string.add_queue_full))
+                if (valueTooLongRejected > 0) add(getString(R.string.add_value_too_long))
+                if (blockedHostRejected > 0) add(getString(R.string.add_blocked_host))
+                if (invalidUrlRejected > 0) add(getString(R.string.add_invalid_url))
+                if (checksumRejected > 0) add(getString(R.string.add_invalid_checksum))
+                if (duplicateRejected > 0) add(getString(R.string.add_duplicate))
+            }
+            if (rejectionMessages.isNotEmpty()) {
+                Toast.makeText(
+                    this, rejectionMessages.joinToString("\n"), Toast.LENGTH_LONG
+                ).show()
+                // Tak ada satu pun yang masuk antrean: dialog tetap
+                // terbuka agar isian (URL/header/kredensial) tidak
+                // hilang dan bisa diperbaiki (issue #2512). Bila
+                // sebagian masuk, dialog ditutup seperti biasa agar
+                // submit ulang tidak menggandakan yang sudah antre.
+                if (addedCount == 0) return
             }
             dialog.dismiss()
         }

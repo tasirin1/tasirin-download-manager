@@ -76,6 +76,23 @@ class AddDownloadDialogTest {
     }
 
     @Test
+    fun `semua alasan penolakan admission dihitung dan di-toast`() {
+        // Issue #2512: INVALID_URL/BLOCKED_HOST/VALUE_TOO_LONG
+        // sebelumnya jatuh ke else senyap; dialog tertutup dan
+        // isian hilang tanpa toast. Ketiganya wajib punya
+        // penghitung + string toast, dan penolakan total
+        // (addedCount == 0) menahan dialog tetap terbuka.
+        val src = mainSource()
+        assertTrue(src.contains("AddRejection.INVALID_URL -> invalidUrlRejected++"))
+        assertTrue(src.contains("AddRejection.BLOCKED_HOST -> blockedHostRejected++"))
+        assertTrue(src.contains("AddRejection.VALUE_TOO_LONG -> valueTooLongRejected++"))
+        assertTrue(src.contains("R.string.add_invalid_url"))
+        assertTrue(src.contains("R.string.add_blocked_host"))
+        assertTrue(src.contains("R.string.add_value_too_long"))
+        assertTrue(src.contains("if (addedCount == 0) return"))
+    }
+
+    @Test
     fun `password unduhan tidak di-trim`() {
         // Issue #2485: spasi ujung password bisa sah; username
         // tetap di-trim, password dibaca persis seperti diketik.
