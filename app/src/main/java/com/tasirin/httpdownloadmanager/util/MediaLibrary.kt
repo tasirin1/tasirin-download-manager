@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
@@ -67,6 +68,12 @@ object MediaLibrary {
     internal const val MAX_SCAN_VISITED_NODES = 20_000
     internal fun scanVisitBudgetExhausted(visited: Int): Boolean =
         visited >= MAX_SCAN_VISITED_NODES
+
+    /** Berapa anak satu direktori boleh diambil dari sisa anggaran
+     *  kunjungan (issue #2539, murni): direktori raksasa tak boleh
+     *  dimaterialkan/diproses melewati anggaran bersama. */
+    internal fun scanVisitTake(visited: Int, childCount: Int): Int =
+        minOf(childCount, (MAX_SCAN_VISITED_NODES - visited).coerceAtLeast(0))
     private const val THUMB_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
     // TTL disimpan per-cache: cache fallback (600 dtk) yang masih valid
@@ -1101,6 +1108,42 @@ object MediaLibrary {
             )
         }
 
+        // Iterasi anak datar beranggaran (issue #2539): API 26+
+        // memakai DirectoryStream yang mengalir (tanpa array
+        // raksasa listFiles), API <26 jatuh ke listFiles tetapi
+        // iterasinya tetap berhenti di anggaran kunjungan bersama.
+        // action mengembalikan false untuk berhenti (daftar penuh).
+        fun forEachFlatChild(
+            dir: File,
+            videoOnly: Boolean,
+            action: (File) -> Boolean
+        ) {
+            if (Build.VERSION.SDK_INT >= 26) {
+                runCatching {
+                    java.nio.file.Files.newDirectoryStream(dir.toPath()).use { stream ->
+                        for (path in stream) {
+                            if (scanVisitBudgetExhausted(++visitedNodes)) break
+                            val child = path.toFile()
+                            if (videoOnly && !isGalleryVideo(child.name)) continue
+                            if (!action(child)) break
+                        }
+                    }
+                }
+            } else {
+                val children = if (videoOnly) {
+                    dir.listFiles(java.io.FilenameFilter { _, name ->
+                        isGalleryVideo(name)
+                    }).orEmpty()
+                } else {
+                    dir.listFiles().orEmpty()
+                }
+                for (child in children) {
+                    if (scanVisitBudgetExhausted(++visitedNodes)) break
+                    if (!action(child)) break
+                }
+            }
+        }
+
         // 1) Folder teks (Android 6-7 / folder kustom lewat path)
         // Validasi ulang saat dipakai (issue #2037, residu #1995):
         // folder teks dinilai ulang lewat serveTextFolder terhadap
@@ -1119,7 +1162,6 @@ object MediaLibrary {
             StoragePrefs.getTextFolder(context),
             Permissions.hasFullAccess(context)
         )?.let { f ->
-            val videoFilter = java.io.FilenameFilter { _, name -> isGalleryVideo(name) }
             // (issue #1950): listFiles datar wajib memakai penjaga yang
             // sama dengan walk blok 4b/6 — symlink video di folder ini
             // yang menunjuk ke luar folder ditolak addFile.
@@ -1128,9 +1170,9 @@ object MediaLibrary {
             // leluhur ber-.nomedia) disembunyikan Android — jangan pindai.
             if (!hasNomediaAncestor(f, rootCanon)) {
                 runCatching {
-                    for (child in f.listFiles(videoFilter).orEmpty()) {
-                        if (isGalleryScanFull(list.size)) break
-                        addFile(child, rootCanon = rootCanon)
+                    forEachFlatChild(f, videoOnly = true) { child ->
+                        if (isGalleryScanFull(list.size)) false
+                        else { addFile(child, rootCanon = rootCanon); true }
                     }
                 }
             }
@@ -1139,23 +1181,67 @@ object MediaLibrary {
         // 2) Folder kustom (SAF tree)
         StoragePrefs.getFolderUri(context)?.let { uri ->
             runCatching {
-                val tree = DocumentFile.fromTreeUri(context, uri) ?: return@runCatching
-                fun addDocTree(doc: DocumentFile, depth: Int) {
+                // Anak dibaca lewat kursor DocumentsContract dan
+                // berhenti di sisa anggaran kunjungan (issue #2539):
+                // DocumentFile.listFiles mematerialkan seluruh anak
+                // direktori raksasa lewat IPC sebelum anggaran sempat
+                // dihitung.
+                fun addDocTree(docId: String, depth: Int) {
                     if (list.size >= GALLERY_MAX_ENTRIES || depth > 16) return
                     if (scanVisitBudgetExhausted(visitedNodes)) return
-                    val children = runCatching { doc.listFiles() }.getOrNull() ?: return
-                    visitedNodes += children.size
+                    val childrenUri =
+                        DocumentsContract.buildChildDocumentsUriUsingTree(
+                            uri, docId
+                        )
+                    val children = mutableListOf<Triple<String, String?, Boolean>>()
+                    val cursor = runCatching {
+                        context.contentResolver.query(
+                            childrenUri,
+                            arrayOf(
+                                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                                DocumentsContract.Document.COLUMN_MIME_TYPE
+                            ),
+                            null, null, null
+                        )
+                    }.getOrNull() ?: return
+                    var examined = 0
+                    cursor.use { c ->
+                        val limit = scanVisitTake(visitedNodes, Int.MAX_VALUE)
+                        while (examined < limit && c.moveToNext()) {
+                            examined++
+                            children.add(
+                                Triple(
+                                    c.getString(0) ?: continue,
+                                    c.getString(1),
+                                    c.getString(2) ==
+                                        DocumentsContract.Document.MIME_TYPE_DIR
+                                )
+                            )
+                        }
+                    }
+                    visitedNodes += examined
                     // (issue #2237): folder berisi .nomedia disembunyikan
-                    // Android — jangan turun ke subtree-nya. Cek dari
-                    // daftar anak yang sudah dibaca (tanpa query tambahan).
-                    if (children.any { it.isFile && it.name == ".nomedia" }) return
-                    for (child in children) {
+                    // Android — jangan turun ke subtree-nya.
+                    if (children.any { !it.third && it.second == ".nomedia" }) {
+                        return
+                    }
+                    for ((childId, _, isDir) in children) {
                         if (list.size >= GALLERY_MAX_ENTRIES) return
-                        if (child.isDirectory) addDocTree(child, depth + 1)
-                        else addDoc(child)
+                        if (isDir) {
+                            addDocTree(childId, depth + 1)
+                        } else {
+                            val childUri = DocumentsContract
+                                .buildDocumentUriUsingTree(uri, childId)
+                            DocumentFile.fromSingleUri(context, childUri)
+                                ?.let { addDoc(it) }
+                        }
                     }
                 }
-                addDocTree(tree, 0)
+                val rootDocId = runCatching {
+                    DocumentsContract.getTreeDocumentId(uri)
+                }.getOrNull() ?: return@runCatching
+                addDocTree(rootDocId, 0)
             }
         }
 
@@ -1163,12 +1249,16 @@ object MediaLibrary {
         //    Selalu disertakan (bukan MediaStore) — partial download harus terlihat.
         runCatching {
             val dir = File(context.filesDir, "downloads")
-            for (f in dir.listFiles().orEmpty()) {
-                if (isGalleryScanFull(list.size)) break
-                if (f.isFile && f.name.endsWith(".part")) {
-                    addFile(f, isPartial = true)
+            forEachFlatChild(dir, videoOnly = false) { f ->
+                if (isGalleryScanFull(list.size)) {
+                    false
                 } else {
-                    addFile(f)
+                    if (f.isFile && f.name.endsWith(".part")) {
+                        addFile(f, isPartial = true)
+                    } else {
+                        addFile(f)
+                    }
+                    true
                 }
             }
         }
@@ -1184,10 +1274,14 @@ object MediaLibrary {
             val appDirs = context.getExternalFilesDirs(null).filterNotNull()
             for (dir in appDirs) {
                 if (isGalleryScanFull(list.size)) break
-                for (f in dir.listFiles().orEmpty()) {
-                    if (isGalleryScanFull(list.size)) break
-                    if (f.isFile && f.name.endsWith(".part")) {
-                        addFile(f, isPartial = true)
+                forEachFlatChild(dir, videoOnly = false) { f ->
+                    if (isGalleryScanFull(list.size)) {
+                        false
+                    } else {
+                        if (f.isFile && f.name.endsWith(".part")) {
+                            addFile(f, isPartial = true)
+                        }
+                        true
                     }
                 }
             }
@@ -1438,9 +1532,9 @@ object MediaLibrary {
                     // (issue #2237, pola yang sama dengan blok 1):
                     // folder Download berisi .nomedia disembunyikan.
                     if (!hasNomediaAncestor(dir, rootCanon)) {
-                        for (child in dir.listFiles().orEmpty()) {
-                            if (isGalleryScanFull(list.size)) break
-                            addFile(child, rootCanon = rootCanon)
+                        forEachFlatChild(dir, videoOnly = false) { child ->
+                            if (isGalleryScanFull(list.size)) false
+                            else { addFile(child, rootCanon = rootCanon); true }
                         }
                     }
                 }

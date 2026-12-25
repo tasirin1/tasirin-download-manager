@@ -670,6 +670,12 @@ class VolumePathsTest {
                 MediaLibrary.MAX_SCAN_VISITED_NODES
             )
         )
+        // Issue #2539 (port Python 1:1 /tmp/port_2539.py).
+        assertEquals(20_000, MediaLibrary.scanVisitTake(0, 50_000))
+        assertEquals(1, MediaLibrary.scanVisitTake(19_999, 50_000))
+        assertEquals(0, MediaLibrary.scanVisitTake(20_000, 5))
+        assertEquals(0, MediaLibrary.scanVisitTake(25_000, 5))
+        assertEquals(50, MediaLibrary.scanVisitTake(100, 50))
     }
 
     @Test
