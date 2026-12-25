@@ -192,19 +192,29 @@ class ServerSecurityTest {
             "proxy-authorization Bearer SECRET123"
                 to "proxy-authorization Bearer <redacted>",
             "Authorization Basic dXNlcjpwYXNz"
-                to "Authorization Basic <redacted>"
+                to "Authorization Basic <redacted>",
+            "Authorization Digest username=alice, response=0123456789abcdef"
+                to "Authorization Digest <redacted>",
+            "Auth: Digest response=0123456789abcdef" to "Auth: <redacted>",
+            "Authorization Negotiate TlRMTVNTUAABAAAAB4IIog=="
+                to "Authorization Negotiate <redacted>",
+            "Authorization Bearer abcdefghij" to "Authorization Bearer <redacted>",
+            "Authorization Bearer abc12" to "Authorization Bearer <redacted>",
+            "Authorization\nBearer abcdefghij"
+                to "Authorization\nBearer <redacted>"
         )
         for ((input, expected) in cases) {
             assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
         }
-        // Prosa biasa tanpa kredensial tak tersensor berlebihan.
-        for (jinak in listOf(
-            "authorization bearer of the note was checked",
-            "token bearer expired, retry login",
-            "Authorization Bearer credentials were rejected"
-        )) {
-            assertEquals(jinak, ServerSecurity.redactLogTextForExport(jinak))
-        }
+        // Fail-closed (issue #2740): token sesudah nama+skema
+        // eksplisit selalu disamarkan, termasuk kata yang tampak
+        // prosa — token huruf-kecil/pendek tak terbedakan darinya.
+        assertEquals(
+            "authorization bearer <redacted> the note was checked",
+            ServerSecurity.redactLogTextForExport(
+                "authorization bearer expired the note was checked"
+            )
+        )
     }
 
     @Test

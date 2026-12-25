@@ -1089,14 +1089,22 @@ object ServerSecurity {
             .replace(headerRedacted) { m ->
                 m.groupValues[1] + m.groupValues[2] + "<redacted>"
             }
-        val schemeRedacted = LOG_AUTH_SCHEME_BARE_RE
+        // Digest bare (issue #2740): parameternya daftar
+        // nama=nilai sampai akhir baris (response=<hash> tak
+        // boleh tersisa), jadi disamarkan sebelum pola satu
+        // token di bawah.
+        val digestRedacted = LOG_AUTH_DIGEST_BARE_RE
             .replace(schemeHeaderRedacted) { m ->
-                if (!isCredentialLikeForLog(m.groupValues[5])) {
-                    m.value
-                } else {
-                    m.groupValues[1] + m.groupValues[2] +
-                        m.groupValues[3] + m.groupValues[4] + "<redacted>"
-                }
+                m.groupValues[1] + m.groupValues[2] +
+                    m.groupValues[3] + m.groupValues[4] + "<redacted>"
+            }
+        // Fail-closed (issue #2740): nama + skema eksplisit berarti
+        // token berikutnya kredensial apa pun bentuknya — heuristik
+        // lama membocorkan token huruf-kecil/pendek sebagai prosa.
+        val schemeRedacted = LOG_AUTH_SCHEME_BARE_RE
+            .replace(digestRedacted) { m ->
+                m.groupValues[1] + m.groupValues[2] +
+                    m.groupValues[3] + m.groupValues[4] + "<redacted>"
             }
         // URUTAN PENTING: URL dulu, baru token path. redactUriForLog
         // menyisipkan "<redacted>" — kurung sudut itu memutus run URL
@@ -1161,28 +1169,24 @@ object ServerSecurity {
      *  dan kredensialnya tersisa. Nama hitung (`token_count:`)
      *  tak cocok karena pemisah wajib tepat sesudah nama. */
     private val LOG_AUTH_SCHEME_HEADER_RE =
-        Regex("\\b(auth|token)(\\s*[:=]\\s*)(?:bearer|basic|token)\\b[^\\r\\n]*", RegexOption.IGNORE_CASE)
+        Regex("\\b(auth|token)(\\s*[:=]\\s*)(?:bearer|basic|token|digest|negotiate)\\b[^\\r\\n]*", RegexOption.IGNORE_CASE)
 
-    /** Dump header tanpa kolon (issue #2678):
+    /** Dump header Digest tanpa kolon (issue #2740):
+     *  `Authorization Digest username=… response=<hash>` —
+     *  seluruh daftar parameter sampai akhir baris disamarkan,
+     *  bukan hanya token pertama. Pemisah whitespace umum
+     *  termasuk newline header terlipat. */
+    private val LOG_AUTH_DIGEST_BARE_RE =
+        Regex("\\b(authorization|proxy[-_]authorization|auth|token)(\\s+)(digest)(\\s+)[^\\r\\n]*", RegexOption.IGNORE_CASE)
+
+    /** Dump header tanpa kolon (issue #2678, diperluas #2740):
      *  `Authorization Bearer …` — nama, skema, dan kredensial hanya
-     *  dipisah whitespace. Kredensialnya divonis
-     *  [isCredentialLikeForLog] supaya prosa biasa ("authorization
-     *  bearer of the note") tak tersensor. */
+     *  dipisah whitespace (termasuk header terlipat ber-newline).
+     *  Skema Negotiate ikut dikenal dan token sesudah skema selalu
+     *  disamarkan (fail-closed): token huruf-kecil/pendek tak bisa
+     *  dibedakan dari kata prosa. */
     private val LOG_AUTH_SCHEME_BARE_RE =
-        Regex("\\b(authorization|proxy[-_]authorization|auth|token)([ \\t]+)(bearer|basic|token)([ \\t]+)([^\\s,;\\]}\"'<>]+)", RegexOption.IGNORE_CASE)
-
-    /** Nilai sesudah skema autentikasi tampak seperti kredensial
-     *  (issue #2678): cukup panjang dan memuat digit/simbol token
-     *  atau campuran huruf besar-kecil; kata prosa huruf kecil
-     *  biasa ("expired", "credentials") bukan kredensial. Nilai
-     *  sangat panjang selalu dianggap kredensial (fail-closed). */
-    private fun isCredentialLikeForLog(value: String): Boolean {
-        if (value.length < 6) return false
-        if (value.length >= 16) return true
-        return value.any { it.isDigit() } ||
-            value.any { it in "-._~+/=" } ||
-            (value.any { it.isUpperCase() } && value.any { it.isLowerCase() })
-    }
+        Regex("\\b(authorization|proxy[-_]authorization|auth|token)(\\s+)(bearer|basic|token|negotiate)(\\s+)([^\\s,;\\]}\"'<>]+)", RegexOption.IGNORE_CASE)
 
     /** Pasangan JSON `"nama":"nilai"` / `'nama':123` di teks bebas
      *  (issue #2568); nama divonis [isSecretNameForLog]. Nilai
