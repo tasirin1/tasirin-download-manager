@@ -313,7 +313,6 @@ object StoragePrefs {
     internal fun cleanFolderList(folders: List<String>): List<String> =
         folders.map { it.trim() }
             .filter { it.isNotEmpty() }
-            .filter { it.length <= MAX_FOLDER_PATH_CHARS }
             .filterNot { it.contains('\n') || it.contains('\r') }
             // Entri relatif warisan dibuang (issue #2817):
             // File("Download") relatif terhadap direktori kerja
@@ -336,8 +335,50 @@ object StoragePrefs {
                     VolumePaths.canonicalGrantPath(it)
                 }
             }
-            .distinctBy { if (isFatVolumePath(it)) it.lowercase(Locale.ROOT) else it }
-            .take(MAX_FOLDER_ROWS)
+            // Plafon panjang dinilai SESUDAH kanonikalisasi
+            // (issue #2899): path mentah >4096 yang bentuk
+            // kanoniknya pendek tak lagi dibuang.
+            .filter { it.length <= MAX_FOLDER_PATH_CHARS }
+            // Akar filesystem bukan folder pengguna (issue
+            // #2899): "/" dan bentuk yang hanya berisi segmen
+            // ".." dibuang agar konsumen non-serve tak menerima
+            // akar utuh dari nilai warisan.
+            .filter { entry ->
+                entry.split('/').any { it.isNotEmpty() && it != ".." }
+            }
+            .distinctBy { folderDedupeKey(it) }
+    // Tanpa take(MAX_FOLDER_ROWS) (issue #2899): plafon baris
+    // adalah batas TAMBAH di UI Settings, bukan izin membuang
+    // daftar warisan >64 diam-diam saat dibaca lalu terpersist
+    // pada Simpan berikutnya.
+
+    /** Kunci dedupe daftar folder (issue #2899): alias primer
+     *  dinormalkan TANPA menyelesaikan ".." leksikal, jadi
+     *  /sdcard/link/../Movies dan
+     *  /storage/emulated/0/link/../Movies ter-dedupe, sedangkan
+     *  bentuk ber-.. tak pernah menyatu dengan bentuk leksikal
+     *  tanpa .. (target symlink bisa berbeda). Segmen kosong
+     *  dan "." dilipat; volume FAT tak peka kapital. Murni. */
+    internal fun folderDedupeKey(path: String): String {
+        var p = path
+        for (alias in listOf(
+            "/storage/self/primary", "/storage/emulated/legacy",
+            "/mnt/sdcard", "/sdcard"
+        )) {
+            if (p == alias) {
+                p = "/storage/emulated/0"
+                break
+            }
+            if (p.startsWith("$alias/")) {
+                p = "/storage/emulated/0" + p.substring(alias.length)
+                break
+            }
+        }
+        val key = "/" + p.split('/')
+            .filter { it.isNotEmpty() && it != "." }
+            .joinToString("/")
+        return if (isFatVolumePath(key)) key.lowercase(Locale.ROOT) else key
+    }
 
     fun setExtraFolders(context: Context, folders: List<String>) {
         prefs(context).edit {
