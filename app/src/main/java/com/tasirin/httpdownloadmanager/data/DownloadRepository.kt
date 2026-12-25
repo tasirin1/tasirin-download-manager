@@ -2,7 +2,6 @@ package com.tasirin.httpdownloadmanager.data
 
 import android.content.Context
 import android.util.Log
-import androidx.core.content.edit
 import com.tasirin.httpdownloadmanager.util.Crypto
 import java.util.Collections
 
@@ -72,7 +71,27 @@ class DownloadRepository(context: Context) {
     // kredensial pulihan-decrypt tertimpa/nol permanen.
     @Synchronized
     fun load(): List<DownloadItem> {
-        val raw = prefs.getString(KEY_ITEMS, null)
+        // Tipe nilai salah (issue #2592): getString melempar
+        // ClassCastException bila blob tersimpan bukan String
+        // (restore rusak/edit tangan/korupsi berkas prefs).
+        // Pengecualian itu dulu keluar sebelum degradedLoad diset,
+        // pemanggil menelannya sebagai daftar kosong, dan save
+        // rutin pertama menimpa blob mentah permanen — persis
+        // kehilangan yang dicegah degradasi blob JSON korup.
+        // Kini diperlakukan sama: degradasi, save diblokir.
+        val (raw, itemsTypeCorrupt) = readPrefsString {
+            prefs.getString(KEY_ITEMS, null)
+        }
+        if (itemsTypeCorrupt) {
+            Log.w(
+                "DownloadRepository",
+                "Queue blob has non-String type; saves blocked until explicit clear"
+            )
+            degradedLoad = true
+            storedCreds.clear()
+            recomputeWeakStorage()
+            return emptyList()
+        }
         if (raw == null) {
             // Blob absen (issue #2557): state load sebelumnya dalam
             // proses yang sama wajib ikut reset — tanpa ini flag
@@ -122,7 +141,7 @@ class DownloadRepository(context: Context) {
             // Blob progres pra-pembatalan belum terhapus dari disk
             // (issue #2547): coba hapus lagi, dan jangan overlay
             // nilainya ke snapshot yang sudah dibatalkan.
-            if (progressPrefs.edit().remove(KEY_PROGRESS).commit()) {
+            if (clearProgressBlobs(blocking = true)) {
                 progressInvalidationPending = false
             } else {
                 Log.w("DownloadRepository", "Progress invalidation retry failed at load")
@@ -139,8 +158,28 @@ class DownloadRepository(context: Context) {
      *  agar resume sesudah upgrade tak kehilangan progres terakhir.
      *  Hanya dipanggil dari load yang @Synchronized. */
     private fun readProgressRaw(): String? {
-        val newRaw = progressPrefs.getString(KEY_PROGRESS, null)
-        val legacyRaw = if (newRaw == null) prefs.getString(KEY_PROGRESS, null) else null
+        // Tipe nilai salah di berkas progres (issue #2592) tak
+        // boleh melempar sesudah item berhasil di-decode — dulu
+        // hasilnya daftar kosong + save menimpa antrean sehat.
+        // Progres bertipe salah diabaikan (snapshot antrean tetap
+        // membawa byte terakhirnya); salinan legacy yang lebih tua
+        // tidak dibangkitkan menggantikan berkas baru yang korup.
+        val (newRaw, newTypeCorrupt) = readPrefsString {
+            progressPrefs.getString(KEY_PROGRESS, null)
+        }
+        if (newTypeCorrupt) {
+            Log.w("DownloadRepository", "Progress blob has non-String type; ignored")
+            return null
+        }
+        val (legacyRaw, legacyTypeCorrupt) = if (newRaw == null) {
+            readPrefsString { prefs.getString(KEY_PROGRESS, null) }
+        } else {
+            null to false
+        }
+        if (legacyTypeCorrupt) {
+            Log.w("DownloadRepository", "Legacy progress has non-String type; ignored")
+            return null
+        }
         return when (progressSource(newRaw != null, legacyRaw != null)) {
             ProgressSource.NEW_FILE -> newRaw
             ProgressSource.LEGACY_MIGRATE -> {
@@ -149,7 +188,19 @@ class DownloadRepository(context: Context) {
                 // (issue #2300): commit gagal + hapus jalan = progres
                 // hilang permanen.
                 if (progressPrefs.edit().putString(KEY_PROGRESS, value).commit()) {
-                    prefs.edit(commit = true) { remove(KEY_PROGRESS) }
+                    // Hasil hapus legacy dinilai (issue #2593):
+                    // gagal = salinan basi tertutup salinan baru
+                    // untuk sementara, tetapi setiap jalur
+                    // penghapusan progres kini ikut menghapus
+                    // legacy dan kegagalannya menjadi pending —
+                    // jadi ia tak bisa membangkitkan progres yang
+                    // sudah dibatalkan sesudah berkas baru terhapus.
+                    if (!prefs.edit().remove(KEY_PROGRESS).commit()) {
+                        Log.w(
+                            "DownloadRepository",
+                            "Legacy progress removal failed; cleared with next progress clear"
+                        )
+                    }
                 } else {
                     Log.w("DownloadRepository", "Progress migration commit failed; legacy kept")
                 }
@@ -163,7 +214,12 @@ class DownloadRepository(context: Context) {
      *  sudah terparse oleh load (tanpa parse ulang blob mentah). */
     private fun readStoredCreds(arr: org.json.JSONArray): Map<String, Quad> {
         val out = HashMap<String, Quad>()
-        for (i in 0 until arr.length()) {
+        // Jendela sapu yang sama dengan decode (issue #2594):
+        // kredensial entri di luar jendela decode tak pernah
+        // dipakai item mana pun. Tanpa plafon hasil di sini —
+        // entri korup ber-id di awal jendela tak boleh mengusir
+        // kredensial item sah yang ter-decode sesudahnya.
+        for (i in 0 until minOf(arr.length(), DownloadItemCodec.MAX_SCANNED_ITEMS)) {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.optString("id")
             if (id.isBlank()) continue
@@ -243,7 +299,7 @@ class DownloadRepository(context: Context) {
     fun invalidateProgress() {
         progressEpoch++
         progressVersion++
-        if (progressPrefs.edit().remove(KEY_PROGRESS).commit()) {
+        if (clearProgressBlobs(blocking = true)) {
             progressInvalidationPending = false
         } else {
             // Jangan diam: blob pra-pembatalan masih di disk dan
@@ -382,12 +438,7 @@ class DownloadRepository(context: Context) {
                 progressVersion, prepared.progressVersion, progressInvalidationPending
             )
         ) {
-            val clearOk = if (blocking) {
-                progressPrefs.edit().remove(KEY_PROGRESS).commit()
-            } else {
-                progressPrefs.edit().remove(KEY_PROGRESS).apply()
-                true
-            }
+            val clearOk = clearProgressBlobs(blocking)
             if (clearOk) {
                 progressInvalidationPending = false
             } else {
@@ -402,6 +453,32 @@ class DownloadRepository(context: Context) {
         writtenPersistSeq = prepared.seq
     }
 
+    /** Hapus blob progres dari berkas baru DAN salinan legacy di
+     *  berkas antrean lama (issue #2593): salinan legacy yang
+     *  tertinggal sesudah migrasi yang commit hapusnya gagal
+     *  tertutup selama berkas baru ada, tetapi begitu berkas baru
+     *  terhapus (invalidate/snapshot) load berikutnya memigrasi
+     *  dan meng-overlay nilai basi itu lagi, membangkitkan byte
+     *  yang sudah dibatalkan. True hanya bila keduanya terbukti
+     *  terhapus (apply non-blocking selalu mendarat di memori
+     *  prefs); pemanggil menjadikan kegagalan utang pending.
+     *  Hanya dipanggil di dalam monitor kelas ini. */
+    private fun clearProgressBlobs(blocking: Boolean): Boolean {
+        val newOk = if (blocking) {
+            progressPrefs.edit().remove(KEY_PROGRESS).commit()
+        } else {
+            progressPrefs.edit().remove(KEY_PROGRESS).apply()
+            true
+        }
+        val legacyOk = if (blocking) {
+            prefs.edit().remove(KEY_PROGRESS).commit()
+        } else {
+            prefs.edit().remove(KEY_PROGRESS).apply()
+            true
+        }
+        return progressClearSucceeded(newOk, legacyOk)
+    }
+
     private fun encryptedCreds(item: DownloadItem): Quad {
         // headers/postBody bisa memuat token Authorization dan secret POST,
         // jadi ikut dienkripsi. Kunci cache adalah hash SHA-256 agar plaintext
@@ -411,11 +488,29 @@ class DownloadRepository(context: Context) {
         // #2301): ciphertext lama tak akan pernah bisa didekripsi
         // lagi — buang seluruh cache sebelum menilai, bukan
         // menyajikannya selamanya untuk kredensial yang sama.
-        if (shouldClearCredCache(credCacheKeyGeneration, Crypto.keyGeneration)) {
+        // Generasi dinilai ULANG sesudah lookup (issue #2595):
+        // invalidasi dari thread lain (jalur encrypt cookie di
+        // engine berjalan di luar monitor repository) yang
+        // mendarat di antara cek dan return membuat cache-hit
+        // kunci lama yatim tetap dikembalikan dan tersimpan
+        // permanen, padahal plaintext-nya masih di memori untuk
+        // dienkripsi ulang. Berplafon seperti loop enkripsi di
+        // bawah; tak stabil di plafon = jatuh ke enkripsi ulang.
+        var lookupAttempt = 0
+        while (lookupAttempt < 4) {
+            lookupAttempt++
+            val generationAtLookup = Crypto.keyGeneration
+            if (shouldClearCredCache(credCacheKeyGeneration, generationAtLookup)) {
+                synchronized(credCache) { credCache.clear() }
+                credCacheKeyGeneration = generationAtLookup
+            }
+            val cached = credCache[cacheKey] ?: break
+            if (shouldReturnCachedCreds(generationAtLookup, Crypto.keyGeneration)) {
+                return cached
+            }
             synchronized(credCache) { credCache.clear() }
             credCacheKeyGeneration = Crypto.keyGeneration
         }
-        credCache[cacheKey]?.let { return it }
         // Invalidasi di tengah Quad: field awal bisa terenkripsi
         // kunci lama — enkripsi ulang utuh sampai generasi stabil
         // selama percobaan (issue #2545; dulu hanya sekali, jadi
@@ -593,3 +688,34 @@ internal fun shouldClearProgressBlob(
  *  invalidate masih pending (issue #2547). Murni. */
 internal fun shouldOverlayStoredProgress(invalidationPending: Boolean): Boolean =
     !invalidationPending
+
+/** Baca String prefs tahan tipe salah (issue #2592):
+ *  SharedPreferences.getString melempar ClassCastException bila
+ *  nilai tersimpan bukan String. Hasil (nilai, tipeKorup) —
+ *  nilai absen (null, false) beda dari tipe salah (null, true):
+ *  yang pertama antrean kosong sah, yang kedua blob korup yang
+ *  wajib memblokir save. Murni; ekspektasi dibuktikan port
+ *  Python 1:1. */
+internal fun readPrefsString(read: () -> String?): Pair<String?, Boolean> =
+    try {
+        read() to false
+    } catch (e: ClassCastException) {
+        null to true
+    }
+
+/** Penghapusan progres lunas hanya bila berkas baru DAN salinan
+ *  legacy sama-sama terhapus (issue #2593); satu gagal = pending,
+ *  overlay load dilewati dan penghapusan dicoba lagi. Murni;
+ *  ekspektasi dibuktikan port Python 1:1. */
+internal fun progressClearSucceeded(newOk: Boolean, legacyOk: Boolean): Boolean =
+    newOk && legacyOk
+
+/** Cache-hit kredensial hanya boleh dikembalikan bila generasi
+ *  kunci tak berubah selama lookup (issue #2595); berubah =
+ *  ciphertext kunci lama yatim, wajib buang cache dan enkripsi
+ *  ulang dari plaintext yang masih di memori. Murni;
+ *  ekspektasi dibuktikan port Python 1:1. */
+internal fun shouldReturnCachedCreds(
+    generationAtLookup: Long,
+    currentGeneration: Long
+): Boolean = generationAtLookup == currentGeneration

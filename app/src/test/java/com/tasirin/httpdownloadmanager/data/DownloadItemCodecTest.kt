@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.data
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -11,7 +12,7 @@ class DownloadItemCodecTest {
         id = "abc-123",
         url = "https://example.com/video.mp4",
         fileName = "video.mp4",
-        state = DownloadState.PAUSED,
+        state = DownloadState.COMPLETED,
         bytesDownloaded = 1_024,
         totalBytes = 10_000,
         error = "jaringan putus",
@@ -28,7 +29,7 @@ class DownloadItemCodecTest {
         folderPath = "/sdcard/Musik",
         speedLimitKbps = 250,
         priority = 1,
-        checksum = "md5:deadbeef",
+        checksum = "sha256:" + "a".repeat(64),
         checksumVerified = true,
         mirrors = listOf("https://mirror1/file", "https://mirror2/file"),
         monitor = true,
@@ -334,6 +335,35 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `decode - jumlah item dan sapuan berplafon, pemangkasan bukan degradasi (issue 2594)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-2/port_2594_decode_cap.py).
+        fun entry(id: Int) =
+            """{"id":"$id","url":"https://a/$id","fileName":"f$id","state":"PAUSED"}"""
+        val big = org.json.JSONArray(
+            (0 until 5000).joinToString(",", "[", "]") { entry(it) }
+        )
+        assertEquals(
+            DownloadItemCodec.MAX_DECODED_ITEMS,
+            DownloadItemCodec.decode(big).size
+        )
+        // Di atas plafon = pemangkasan sengaja, bukan dropped:
+        // degradasi akan memblokir save yang menyusutkan blob.
+        assertEquals(0, DownloadItemCodec.countDropped(big))
+        // Sapu berhenti di MAX_SCANNED_ITEMS entri korup.
+        val wall = org.json.JSONArray(
+            (0 until DownloadItemCodec.MAX_SCANNED_ITEMS)
+                .joinToString(",", "[", ",") { """{"id":"$it","state":"PAUSED"}""" } +
+                entry(99999) + "]"
+        )
+        assertTrue(DownloadItemCodec.decode(wall).isEmpty())
+        assertEquals(
+            DownloadItemCodec.MAX_SCANNED_ITEMS,
+            DownloadItemCodec.countDropped(wall)
+        )
+    }
+
+    @Test
     fun `decode - rencana segmen partisi persis dipertahankan dan diurutkan`() {
         // Urutan blob terbalik pun diterima: validasi menilai himpunan,
         // hasil dikembalikan terurut menurut indeks.
@@ -565,6 +595,52 @@ class DownloadItemCodecTest {
             """[{"id":"1","url":"https://a/x","fileName":"x","state":"COMPLETED","filePath":"$longPath"}]"""
         )[0]
         assertEquals(longPath, kept.filePath)
+    }
+
+    @Test
+    fun `decode - nama bidi kontrol dinetralkan dan lencana palsu dibuang (issue 2597)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-2/port_2597_decode_name_verified.py).
+        assertEquals("video.mp4", DownloadItemCodec.decodedFileName("video.mp4"))
+        assertEquals(
+            "film.mp4_apk",
+            DownloadItemCodec.decodedFileName("film.mp4\u202Eapk")
+        )
+        assertEquals(
+            "baris_baru.mp4",
+            DownloadItemCodec.decodedFileName("baris\nbaru.mp4")
+        )
+        assertEquals("unknown", DownloadItemCodec.decodedFileName(".."))
+        assertEquals("_CON.mp4", DownloadItemCodec.decodedFileName("CON.mp4"))
+        // Nama sah panjang sesudah sufiks unik tidak dipangkas 200.
+        val longName = "x".repeat(300) + ".mp4"
+        assertEquals(longName, DownloadItemCodec.decodedFileName(longName))
+        val hash = "a".repeat(64)
+        assertTrue(
+            DownloadItemCodec.decodedChecksumVerified(
+                true, DownloadState.COMPLETED, "sha256: $hash"
+            )
+        )
+        assertFalse(
+            DownloadItemCodec.decodedChecksumVerified(
+                true, DownloadState.COMPLETED, ""
+            )
+        )
+        assertFalse(
+            DownloadItemCodec.decodedChecksumVerified(
+                true, DownloadState.COMPLETED, "md5:" + "b".repeat(32)
+            )
+        )
+        assertFalse(
+            DownloadItemCodec.decodedChecksumVerified(
+                true, DownloadState.PAUSED, hash
+            )
+        )
+        // Lewat decode utuh: flag palsu di blob tak jadi lencana.
+        val item = DownloadItemCodec.decode(
+            """[{"id":"1","url":"https://a/x","fileName":"x","state":"COMPLETED","checksumVerified":true}]"""
+        )[0]
+        assertFalse(item.checksumVerified)
     }
 
     @Test

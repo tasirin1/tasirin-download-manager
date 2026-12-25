@@ -75,4 +75,27 @@ class RepositoryCredsTest {
         assertTrue(shouldClearCredCache(1L, 2L))
         assertFalse(shouldClearCredCache(2L, 2L))
     }
+
+    @Test
+    fun `cache-hit hanya dikembalikan bila generasi stabil selama lookup (issue 2595)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-2/port_2595_cred_cache_hit.py).
+        assertTrue(shouldReturnCachedCreds(7L, 7L))
+        assertFalse(shouldReturnCachedCreds(7L, 8L))
+        assertTrue(shouldReturnCachedCreds(0L, 0L))
+        assertFalse(shouldReturnCachedCreds(8L, 7L))
+        // Wiring: encryptedCreds menilai ulang generasi sesudah
+        // lookup, bukan mengembalikan cache-hit tanpa cek kedua.
+        val rel =
+            "src/main/java/com/tasirin/httpdownloadmanager/data/DownloadRepository.kt"
+        val found = com.tasirin.httpdownloadmanager.SourceLocator.findSource(rel)
+        assertTrue("DownloadRepository.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        assertTrue(
+            src.contains(
+                "shouldReturnCachedCreds(generationAtLookup, Crypto.keyGeneration)"
+            )
+        )
+        assertFalse(src.contains("credCache[cacheKey]?.let { return it }"))
+    }
 }

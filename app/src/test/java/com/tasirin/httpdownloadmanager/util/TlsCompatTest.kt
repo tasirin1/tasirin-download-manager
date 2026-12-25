@@ -63,6 +63,29 @@ class TlsCompatTest {
         assertTrue(tlsBuildComplete(100, 100, 2, 2))
         assertFalse(tlsBuildComplete(99, 100, 2, 2))
         assertFalse(tlsBuildComplete(100, 100, 1, 2))
+        // Anchor sistem kosong bukan lengkap (issue #2598).
+        assertFalse(tlsBuildComplete(0, 0, 2, 2))
+    }
+
+    @Test
+    fun `anchor sistem parsial atau kosong tak layak pakai (issue 2598)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-2/port_2598_tls_partial.py).
+        assertTrue(tlsSystemAnchorsUsable(100, 100))
+        assertFalse(tlsSystemAnchorsUsable(99, 100))
+        assertFalse(tlsSystemAnchorsUsable(0, 100))
+        assertFalse(tlsSystemAnchorsUsable(0, 0))
+        // Wiring: build menolak konteks parsial sisi sistem
+        // sehingga apply() jatuh ke factory sistem ber-floor.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/TlsCompat.kt"
+        val found = com.tasirin.httpdownloadmanager.SourceLocator.findSource(rel)
+        assertTrue("TlsCompat.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        assertTrue(
+            src.contains(
+                "if (!tlsSystemAnchorsUsable(systemLoaded, systemIssuers.size))"
+            )
+        )
     }
 
     @Test

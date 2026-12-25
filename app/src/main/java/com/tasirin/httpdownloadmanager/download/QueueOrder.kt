@@ -134,13 +134,43 @@ internal fun normalizeUrlForDedup(url: String): String {
         // Persen-enkode karakter unreserved disamakan ke literalnya
         // (%7E == ~, issue #2474); persen lain dinormalkan huruf
         // heksanya saja, tak di-decode (mis. %2F bukan pemisah path).
-        val path = normalizePercentUnreserved(parsed.path)
+        // Segmen dot diruntuhkan sesudahnya (issue #2599) sehingga
+        // /a/../b, /a/./b, dan /%2e%2e/b dinilai resource yang sama
+        // dengan /b — server menyajikannya identik.
+        val path = removeDotSegmentsForDedup(normalizePercentUnreserved(parsed.path))
             .let { if (it.length > 1) it.trimEnd('/') else "" }
         // Query kosong (".../p?") sama dengan tanpa query (issue #2474).
         val queryPart = parsed.query?.takeIf { it.isNotEmpty() }
             ?.let { "?" + normalizePercentUnreserved(it) } ?: ""
         "$scheme://$userPart$hostPart$portPart$path$queryPart"
     }.getOrDefault(clean)
+}
+
+/** Runtuhkan segmen dot path untuk dedup (issue #2599, semantik
+ *  RFC 3986 remove_dot_segments): "." dibuang, ".." memakan
+ *  segmen sebelumnya dan tak naik di atas akar, segmen kosong
+ *  dipertahankan. Garis miring akhir dipertahankan bila path
+ *  berakhir '/', '/.', atau '/..' — pemanggil memangkasnya
+ *  seperti sebelumnya. Murni; ekspektasi dibuktikan port
+ *  Python 1:1. */
+internal fun removeDotSegmentsForDedup(path: String): String {
+    if (path.isEmpty()) return path
+    val trailing = path.endsWith("/") || path.endsWith("/.") ||
+        path.endsWith("/..")
+    val out = ArrayDeque<String>()
+    for (seg in path.split('/')) {
+        when (seg) {
+            "." -> Unit
+            ".." -> if (out.isNotEmpty() && !(out.size == 1 && out.first().isEmpty())) {
+                out.removeLast()
+            }
+            else -> out.addLast(seg)
+        }
+    }
+    var result = out.joinToString("/")
+    if (path.startsWith("/") && !result.startsWith("/")) result = "/$result"
+    if (trailing && !result.endsWith("/")) result += "/"
+    return result
 }
 
 /** Dotted-quad dari host IPv4 numerik bentuk inet_aton (issue

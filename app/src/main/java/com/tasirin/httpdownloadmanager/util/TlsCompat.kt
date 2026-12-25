@@ -158,6 +158,16 @@ object TlsCompat {
             runCatching { ks.setCertificateEntry("sys-$i", cert) }
                 .onSuccess { systemLoaded++ }
         }
+        // Anchor sistem parsial/kosong: build ditolak (issue
+        // #2598) agar apply() jatuh ke factory sistem ber-floor
+        // yang sehat. Konteks gabungan yang kehilangan root
+        // sistem membuat HTTPS ke host berantai root itu gagal
+        // selama jeda coba ulang, padahal factory polos berhasil;
+        // acceptedIssuers kosong juga bukan "lengkap" — konteks
+        // ber-dua-root-bundle saja tak boleh di-cache 24 jam.
+        if (!tlsSystemAnchorsUsable(systemLoaded, systemIssuers.size)) {
+            return@runCatching null
+        }
         var loaded = 0
         for (resId in EXTRA_ROOTS) {
             runCatching {
@@ -325,13 +335,21 @@ internal fun applySniByReflection(socket: SSLSocket, host: String): Boolean = ru
  *  manual melewati penolakan CA pengguna di NSC. Murni. */
 internal fun tlsCompatNeedsManualTrustStore(sdkInt: Int): Boolean = sdkInt < 24
 
+/** Anchor sistem hasil gabungan hanya layak dipakai bila
+ *  SELURUHNYA termuat dan memang ada (issue #2598); parsial atau
+ *  kosong wajib jatuh ke factory sistem. Murni; ekspektasi
+ *  dibuktikan port Python 1:1. */
+internal fun tlsSystemAnchorsUsable(loaded: Int, total: Int): Boolean =
+    total > 0 && loaded == total
+
 /** Build konteks TLS lengkap hanya bila SELURUH anchor sistem dan
- *  root ekstra termuat (issue #2560); build parsial hanya segar
- *  selama jeda coba ulang. Murni; ekspektasi dibuktikan port
- *  Python 1:1. */
+ *  root ekstra termuat (issue #2560); build parsial sisi ekstra
+ *  hanya segar selama jeda coba ulang, parsial sisi sistem
+ *  ditolak sama sekali (issue #2598). Murni. */
 internal fun tlsBuildComplete(
     systemLoaded: Int,
     systemTotal: Int,
     extraLoaded: Int,
     extraTotal: Int
-): Boolean = systemLoaded == systemTotal && extraLoaded == extraTotal
+): Boolean = tlsSystemAnchorsUsable(systemLoaded, systemTotal) &&
+    extraTotal > 0 && extraLoaded == extraTotal
