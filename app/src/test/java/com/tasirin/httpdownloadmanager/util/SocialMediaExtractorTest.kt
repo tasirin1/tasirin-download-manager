@@ -370,6 +370,20 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `parseXVideosPage - manifes m3u8 high low dibuang (issue 2781)`() {
+        val html = "<html><head><title>Cool video - XVIDEOS.COM</title></head><body>" +
+            "<script>html5player.setVideoUrlHigh('https://cdn.example.com/hls.m3u8');" +
+            "html5player.setVideoUrlLow('https://cdn.example.com/low.mp4');</script></body></html>"
+        val opts = SocialMediaExtractor.parseXVideosPage(html)
+        assertEquals(1, opts.size)
+        assertEquals("SD", opts[0].quality)
+        val onlyManifest = "<html><head><title>Cool video - XVIDEOS.COM</title></head><body>" +
+            "<script>html5player.setVideoUrlHigh('https://cdn.example.com/hls.M3U8?token=1');" +
+            "</script></body></html>"
+        assertTrue(SocialMediaExtractor.parseXVideosPage(onlyManifest).isEmpty())
+    }
+
+    @Test
     fun `parseXVideosPage - fallback og video`() {
         // Host CDN asli diganti cdn.example.com (alasan sama seperti tes
         // XNXX di atas); tes ini menguji jalur fallback og:video, bukan host.

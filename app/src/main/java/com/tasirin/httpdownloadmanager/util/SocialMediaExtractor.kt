@@ -3504,12 +3504,19 @@ object SocialMediaExtractor {
         if (title.isBlank()) title = defaultTitle
         val safeName = sanitizeFileName(title)
         val options = mutableListOf<Result>()
+        // Manifes m3u8 dibuang di semua jalur (issue #2781):
+        // jalur high/low dulu menawarkannya berlabel MP4
+        // progresif sehingga unduhan menyimpan teks playlist.
         val high = HP_URL_HIGH_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
-        if (!high.isNullOrEmpty() && isExtractRedirectAllowed(high)) {
+        if (!high.isNullOrEmpty() && isExtractRedirectAllowed(high) &&
+            !high.contains(".m3u8", ignoreCase = true)
+        ) {
             options.add(Result(high, "${namePrefix}_${safeName}_HD.mp4", title, "HD", MIME_MP4))
         }
         val low = HP_URL_LOW_RE.find(html)?.groupValues?.get(1)?.let(::unescapePlayer)
-        if (!low.isNullOrEmpty() && isExtractRedirectAllowed(low) && low != high) {
+        if (!low.isNullOrEmpty() && isExtractRedirectAllowed(low) && low != high &&
+            !low.contains(".m3u8", ignoreCase = true)
+        ) {
             options.add(Result(low, "${namePrefix}_${safeName}_SD.mp4", title, "SD", MIME_MP4))
         }
         if (options.isEmpty()) {
