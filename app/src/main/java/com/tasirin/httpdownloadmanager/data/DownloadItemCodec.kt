@@ -477,7 +477,11 @@ object DownloadItemCodec {
         if (raw.isEmpty()) return null
         val sb = StringBuilder(minOf(raw.length, MAX_ERROR_CHARS))
         var i = 0
-        while (i < raw.length) {
+        // Berhenti begitu keluaran mencapai plafon (issue
+        // #2769): hasil akhir hanya take(MAX) lalu trim, jadi
+        // menyapu sisa string raksasa tak mengubah hasil —
+        // dulu error MB-an disanitasi penuh dua kali per load.
+        while (i < raw.length && sb.length < MAX_ERROR_CHARS) {
             val cp = Character.codePointAt(raw, i)
             val bad = cp < 0x20 || cp in 0x7F..0x9F ||
                 cp == 0x061C || cp == 0xFEFF || cp == 0x2060 ||
