@@ -146,7 +146,7 @@ Catatan: `widget/SpeedChartView.kt` tidak ada lagi. Kecepatan ditampilkan sebaga
   `pin_enforced`, `fs_full_access`, `server_read_only`, `max_concurrent`, `segments`,
   `speed_limit_kbps`, `max_retries`, `connect_timeout_sec`, `read_timeout_sec`,
   `small_first`, `delete_partial_on_cancel`,
-  `auto_sort`, `battery_exempt`, `collapsed_sections`, `thumb_cleanup_last`, `partial_stream_secret`,
+  `auto_sort`, `battery_exempt`, `collapsed_sections`, `thumb_cleanup_last`, `thumb_cleanup_cursor`, `partial_stream_secret`,
   `server_session_secret`, `fs_full_access_pending`,
   `auto_open_on_complete`, `user_agent`, `gallery_folders`,
   `recent_saf_grants` (catatan hibah SAF baru, issue #2531).

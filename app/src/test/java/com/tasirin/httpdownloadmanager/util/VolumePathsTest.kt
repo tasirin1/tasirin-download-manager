@@ -852,6 +852,17 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `kursor cleanup thumbs satu lintasan maju dan membungkus (issue 2770)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-5/port-2770.py).
+        assertEquals(4096, MediaLibrary.nextThumbCleanupCursor(0, 4096, false, 0, false))
+        assertEquals(8192, MediaLibrary.nextThumbCleanupCursor(4096, 4096, false, 0, false))
+        assertEquals(4096, MediaLibrary.nextThumbCleanupCursor(8192, 0, true, 4096, false))
+        assertEquals(0, MediaLibrary.nextThumbCleanupCursor(4096, 100, true, 4096, true))
+        assertEquals(0, MediaLibrary.nextThumbCleanupCursor(0, 100, true, 0, false))
+    }
+
+    @Test
     fun `isValidTreeUriString menolak folder_uri warisan rusak`() {
         // Issue #2437.
         assertTrue(
