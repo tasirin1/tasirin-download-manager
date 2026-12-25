@@ -6299,8 +6299,11 @@ class DownloadEngine(appContext: Context) {
      *  melihatnya sebagai terpakai. Dipakai runSingle + runSegmented. */
     @Synchronized
     private fun claimUniqueFileName(itemId: String, candidate: String): String {
+        // Pendahulu penerus monitor dikecualikan dari tabrakan
+        // (issue #2662, pola admission #199): penerus mengambil
+        // alih nama pendahulunya, bukan terbit bersufiks " (1)".
         val resolved = FileNames.unique(candidate) { n ->
-            _items.value.any { it.id != itemId && it.fileName == n }
+            isClaimedNameTaken(_items.value, itemId, n)
         }
         updateItem(itemId) { it.copy(fileName = resolved) }
         return resolved

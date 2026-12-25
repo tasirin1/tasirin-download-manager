@@ -98,4 +98,41 @@ class DownloadQueueTest {
             isMonitorTargetStillValid(predecessor.copy(state = DownloadState.FAILED))
         )
     }
+
+    @Test
+    fun `klaim nama penerus mengecualikan pendahulu (issue 2662)`() {
+        val predecessor = item("pred").copy(
+            fileName = "file.mp4", state = DownloadState.COMPLETED
+        )
+        val successor = item("succ").copy(
+            fileName = "file.mp4", replacesItemId = "pred"
+        )
+        // Penerus mengambil alih nama pendahulu: bebas.
+        assertFalse(
+            isClaimedNameTaken(listOf(predecessor, successor), "succ", "file.mp4")
+        )
+        // Item ketiga bernama sama tetap membuat nama terpakai.
+        val other = item("lain").copy(fileName = "file.mp4")
+        assertTrue(
+            isClaimedNameTaken(
+                listOf(predecessor, successor, other), "succ", "file.mp4"
+            )
+        )
+        // Penerus kedua pendahulu yang sama terhalang penerus pertama.
+        val successor2 = item("succ2").copy(
+            fileName = "file.mp4", replacesItemId = "pred"
+        )
+        assertTrue(
+            isClaimedNameTaken(
+                listOf(predecessor, successor, successor2), "succ2", "file.mp4"
+            )
+        )
+        // Item biasa tanpa pendahulu: nama sama tetap terpakai.
+        assertTrue(isClaimedNameTaken(listOf(other, item("a")), "a", "file.mp4"))
+        // Nama berbeda bebas; pengklaim tak terdaftar tak dikecualikan.
+        assertFalse(
+            isClaimedNameTaken(listOf(predecessor, successor), "succ", "lain.mp4")
+        )
+        assertTrue(isClaimedNameTaken(listOf(predecessor), "x", "file.mp4"))
+    }
 }

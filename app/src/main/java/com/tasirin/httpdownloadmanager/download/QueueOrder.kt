@@ -104,6 +104,26 @@ internal fun hasActiveMonitorSuccessor(
 internal fun isMonitorTargetStillValid(fresh: DownloadItem?): Boolean =
     fresh != null && fresh.monitor && fresh.state == DownloadState.COMPLETED
 
+/** Nama [name] sudah terpakai item lain bagi pengklaim [itemId]
+ *  (issue #2662)? Pendahulu yang digantikan pengklaim
+ *  (replacesItemId) dikecualikan: penerus monitor mengambil alih
+ *  nama pendahulunya (issue #199, pola admission addDownload) —
+ *  tanpa pengecualian ini klaim nama saat unduhan mulai selalu
+ *  menilai nama pendahulu terpakai sehingga penerus terbit
+ *  bersufiks " (1)" dan sufiksnya menumpuk antargenerasi. Item
+ *  ketiga bernama sama (termasuk penerus lain pendahulu yang
+ *  sama) tetap membuat nama terpakai. Murni agar bisa diuji. */
+internal fun isClaimedNameTaken(
+    items: List<DownloadItem>,
+    itemId: String,
+    name: String
+): Boolean {
+    val replacesId = items.find { it.id == itemId }?.replacesItemId.orEmpty()
+    return items.any {
+        it.id != itemId && it.id != replacesId && it.fileName == name
+    }
+}
+
 /** Normalisasi URL untuk dedup (issue #2010): skema dan host dilipat
  *  ke huruf kecil, port default (:80 http / :443 https) dibuang,
  *  fragmen dibuang, garis miring akhir path dibuang (`/a/` == `/a`,
