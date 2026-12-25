@@ -127,5 +127,12 @@ class WebExtractGrabGateTest {
             ) == "a=" + "x".repeat(100)
         )
         assertTrue(capGrabCookies("a=1; ".repeat(10_000)).length <= 16_384)
+        // Pasangan pertama raksasa tak lagi membuang pasangan
+        // sesi kecil sesudahnya (issue #2765, port-2765.py).
+        assertTrue(
+            capGrabCookies(
+                "big=" + "x".repeat(20_000) + "; sess=abc; theme=dark"
+            ) == "sess=abc; theme=dark"
+        )
     }
 }
