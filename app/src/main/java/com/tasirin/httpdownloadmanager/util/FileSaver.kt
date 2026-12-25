@@ -1168,13 +1168,15 @@ class FileSaver(context: Context) {
                 // sapuan klaim bisa membuangnya, sedangkan hapus
                 // yang terbukti berhasil tak meninggalkan entri
                 // klaim yatim di prefs berjam-jam.
-                val stagingName = r.doc.name
+                // Kunci klaim dibawa dari stageIntoDoc (issue
+                // #2685), bukan diturunkan ulang dari doc.name:
+                // nama null/kosong membuat kunci tak cocok dengan
+                // fallback yang tercatat, dan kueri nama provider
+                // yang melempar lolos sebelum delete() sempat jalan.
                 runCatching { r.doc.delete() }
-                if (stagingName != null &&
-                    !runCatching { r.doc.exists() }.getOrDefault(true)
-                ) {
+                if (!runCatching { r.doc.exists() }.getOrDefault(true)) {
                     StoragePrefs.forgetExternalStagingClaim(
-                        appContext, tree.uri.toString() + "|" + stagingName
+                        appContext, r.stagingKey
                     )
                 }
                 null
@@ -1193,7 +1195,13 @@ class FileSaver(context: Context) {
         // Rename ditolak SESUDAH writer terkonsumsi penuh (issue
         // #2267): staging berisi data utuh dipertahankan, bukan
         // dihapus lalu writer dipanggil ulang.
-        class RenameFailed(val doc: DocumentFile) : StageResult()
+        // stagingKey = kunci klaim persis yang dicatat
+        // stageIntoDoc (issue #2685): satu sumber kebenaran,
+        // pemanggil tak menurunkan ulang dari doc.name.
+        class RenameFailed(
+            val doc: DocumentFile,
+            val stagingKey: String
+        ) : StageResult()
     }
 
     /** Tarian staging SAF bersama (issue #1301): klaim nama unik + buat
@@ -1304,7 +1312,7 @@ class FileSaver(context: Context) {
                 // (issue #2267) Writer sudah terkonsumsi: staging
                 // utuh dipertahankan untuk pemulihan manual.
                 stagingDipertahankan = true
-                return StageResult.RenameFailed(stagingDoc)
+                return StageResult.RenameFailed(stagingDoc, stagingKey)
             }
             renameSucceeded = true
             renamedDoc = runCatching {
@@ -1960,7 +1968,8 @@ class FileSaver(context: Context) {
                     // menjangkaunya lewat URI pohon klaimnya.
                     throw IOException(
                         "Provider refused to rename staging file " +
-                            "${r.doc.name} to $fileName; complete staging " +
+                            "${r.stagingKey.substringAfter('|')} to " +
+                            "$fileName; complete staging " +
                             "kept at ${r.doc.uri}"
                     )
                 }
@@ -1970,13 +1979,14 @@ class FileSaver(context: Context) {
                 // bila dokumen terbukti hilang (issue #2575): hapus
                 // yang gagal meninggalkan staging yang masih tercatat
                 // sehingga sapuan klaim bisa membuangnya.
-                val stagingName = r.doc.name
+                // Kunci klaim dari stageIntoDoc (issue #2685),
+                // bukan doc.name ulang: nama null/kosong tak
+                // cocok dengan fallback tercatat dan kueri nama
+                // yang melempar lolos sebelum delete() jalan.
                 runCatching { r.doc.delete() }
-                if (stagingName != null &&
-                    !runCatching { r.doc.exists() }.getOrDefault(true)
-                ) {
+                if (!runCatching { r.doc.exists() }.getOrDefault(true)) {
                     StoragePrefs.forgetExternalStagingClaim(
-                        appContext, tree.uri.toString() + "|" + stagingName
+                        appContext, r.stagingKey
                     )
                 }
                 return null

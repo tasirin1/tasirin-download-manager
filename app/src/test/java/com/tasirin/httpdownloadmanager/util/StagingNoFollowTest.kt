@@ -325,6 +325,17 @@ class StagingNoFollowTest {
         val copy = bodyOf(fileSaverStripped(), "fun copyToStagingDoc(")
         assertTrue(copy.contains("r.doc.exists()"))
         assertTrue(copy.contains("forgetExternalStagingClaim("))
+        // Issue #2685: kunci klaim dibawa RenameFailed dari
+        // stageIntoDoc; kedua pemanggil tak membaca ulang
+        // doc.name tanpa penjaga untuk menurunkan kuncinya.
+        assertTrue(copy.contains("r.stagingKey"))
+        assertTrue(!copy.contains("r.doc.name"))
+        assertTrue(custom.contains("r.stagingKey"))
+        assertTrue(!custom.contains("val stagingName = r.doc.name"))
+        val stage = bodyOf(fileSaverStripped(), "fun stageIntoDoc(")
+        assertTrue(
+            stage.contains("RenameFailed(stagingDoc, stagingKey)")
+        )
     }
 
     @Test
