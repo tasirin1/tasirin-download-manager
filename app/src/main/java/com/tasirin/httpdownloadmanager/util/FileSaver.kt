@@ -940,7 +940,8 @@ class FileSaver(context: Context) {
      *  senama yang hidup di sebelahnya. Berkas bernama final yang sudah
      *  berisi tak pernah dihapus — catatannya saja yang dilupakan. */
     private fun sweepStaleFinalClaims(
-        protectedFinalPaths: Set<String> = emptySet()
+        protectedFinalPaths: Set<String> = emptySet(),
+        protectedVariants: List<Pair<String, String>> = emptyList()
     ) {
         val now = System.currentTimeMillis()
         // Lupa-klaim dibatch satu commit di akhir sapuan (issue
@@ -978,7 +979,10 @@ class FileSaver(context: Context) {
             // terbit hanya dilupakan catatannya, berkasnya utuh --
             // termasuk terbitan 0 byte yang tak bisa dibedakan dari
             // klaim yatim 0 byte oleh ukuran saja.
-            if (path in protectedFinalPaths) {
+            if (isProtectedFinalPath(
+                    path, protectedFinalPaths, protectedVariants
+                )
+            ) {
                 forgetPaths.add(path)
                 return@forEach
             }
@@ -997,7 +1001,7 @@ class FileSaver(context: Context) {
                         .externalStagingClaimEntries(appContext)
                         .any { stagingClaimKey(it) == path }
                     if (stagingClaimed && dataRowProvesPublished(
-                            mediaStoreDataRowSize(path), f.length()
+                            mediaStoreDataRowSizes(path), f.length()
                         )
                     ) {
                         forgetPaths.add(path)
@@ -1749,25 +1753,53 @@ class FileSaver(context: Context) {
             deleteRowAndForget(uri)
             return null
         }
+        // Hitung byte yang benar-benar ditulis (issue #2812):
+        // target.length() di folder sekunder tak terbaca File
+        // mentah bisa 0 walau berkas berisi, dan SIZE 0 yang
+        // tertinggal membuat sapuan klaim menghapus terbitan sah.
+        var writtenBytes = 0L
+        val counting = object : FilterOutputStream(output) {
+            override fun write(b: Int) {
+                out.write(b); writtenBytes++
+            }
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                out.write(b, off, len); writtenBytes += len
+            }
+        }
         try {
-            output.use { writer(it) }
+            counting.use { writer(it) }
         } catch (e: Exception) {
             deleteRowAndForget(uri)
             throw e
         }
-        // Ukuran riil sesudah tulis supaya baris MediaStore tak
-        // mengaku 0 byte.
-        runCatching {
-            val size = target.length()
-            if (size > 0) {
+        // SIZE baris wajib terverifikasi baca-balik (issue #2812),
+        // termasuk terbitan 0 byte: hasil update yang diabaikan
+        // dulu meninggalkan SIZE basi sebagai satu-satunya bukti
+        // terbit bagi sapuan klaim yang bangkit lagi.
+        var sizeVerified = false
+        repeat(2) {
+            if (sizeVerified) return@repeat
+            runCatching {
                 resolver.update(
                     uri,
                     ContentValues().apply {
-                        put(MediaStore.Files.FileColumns.SIZE, size)
+                        put(MediaStore.Files.FileColumns.SIZE, writtenBytes)
                     },
                     null, null
                 )
+                sizeVerified = resolver.query(
+                    uri, arrayOf(MediaStore.Files.FileColumns.SIZE),
+                    null, null, null
+                )?.use { c ->
+                    c.moveToFirst() && !c.isNull(0) &&
+                        c.getLong(0) == writtenBytes
+                } ?: false
             }
+        }
+        if (!sizeVerified) {
+            noteSecondaryDiagnostic(
+                "MediaStore DATA SIZE unverified: " + target.absolutePath
+            )
         }
         // Baca balik nama/path AKTUAL provider (issue #2443):
         // provider bisa mengunikkkan/menormalisasi DISPLAY_NAME
@@ -2597,8 +2629,45 @@ class FileSaver(context: Context) {
                     }
             }
         }
+        // Varian terunikkkan + subfolder auto-sort (issue #2812):
+        // nama aktual terbitan bisa "film (1).mp4" di folder
+        // tujuan/subfolder Videos-nya, bukan nama diminta persis;
+        // target rename/organize yang item-nya belum terpersist
+        // dan terbitan upload yang item-nya baru dibuat sesudah
+        // saveStream sama-sama tertutup pola ini selama itemnya
+        // terdaftar saat sapuan berjalan.
+        val protectedVariants = buildList {
+            val commonDirs = buildSet {
+                add(downloadDir)
+                add(File(publicDownloadDirPath()))
+                StoragePrefs.getTextFolder(appContext)?.let { add(File(it)) }
+            }
+            items.forEach { item ->
+                val baseName = FileNames.safe(item.fileName)
+                val dirs = buildSet {
+                    addAll(commonDirs)
+                    item.folderPath?.takeIf { it.isNotBlank() }
+                        ?.let { dirForFolderPath(it) }?.let { add(it) }
+                    item.filePath?.takeIf { it.startsWith("/") }
+                        ?.let { File(it).parentFile }?.let { add(it) }
+                }
+                val sub = subfolderFor(item.fileName)
+                dirs.forEach { rawDir ->
+                    val dir = runCatching { rawDir.canonicalFile }
+                        .getOrNull() ?: rawDir
+                    add(dir.absolutePath to baseName)
+                    add(rawDir.absolutePath to baseName)
+                    if (sub != null) {
+                        add(File(dir, sub).absolutePath to baseName)
+                        add(File(rawDir, sub).absolutePath to baseName)
+                    }
+                }
+            }
+        }
         // Klaim nama final 0 byte yatim (issue #749), alur yang sama.
-        runCatching { sweepStaleFinalClaims(protectedFinalPaths) }
+        runCatching {
+            sweepStaleFinalClaims(protectedFinalPaths, protectedVariants)
+        }
         // Hibah SAF yatim dilepas (issue #2434): hibah persisten
         // tak pernah dilepas menumpuk sampai batas sistem, lalu
         // hibah yang masih dipakai bisa tercabut. Yang dipertahankan
@@ -2880,7 +2949,11 @@ class FileSaver(context: Context) {
                     // yatim (fitur .part folder tujuan) — lihat
                     // protectedPaths di atas (dikanonikkan saat dibangun,
                     // #2009, agar tetap cocok dengan path kanonikal di sini).
-                    if (f.absolutePath in protectedPaths) return@forEach
+                    if (isProtectedFinalPath(
+                            f.absolutePath, protectedPaths,
+                            protectedVariants
+                        )
+                    ) return@forEach
                     // Staging polos in-flight (issue #2289).
                     if (f.absolutePath in inFlightStagingNames) return@forEach
                     val age = System.currentTimeMillis() - f.lastModified()
@@ -2903,7 +2976,7 @@ class FileSaver(context: Context) {
                     // berkasnya berisi, jadi tetap tersapu di bawah.
                     if (!isSweepablePartial(f.name) &&
                         dataRowProvesPublished(
-                            mediaStoreDataRowSize(f.absolutePath), f.length()
+                            mediaStoreDataRowSizes(f.absolutePath), f.length()
                         )
                     ) {
                         sweptStagingKeys.add(f.absolutePath)
@@ -2986,15 +3059,26 @@ class FileSaver(context: Context) {
         }
     }
 
-    private fun mediaStoreDataRowSize(path: String): Long? = runCatching {
-        appContext.contentResolver.query(
-            MediaStore.Files.getContentUri("external"),
-            arrayOf(MediaStore.Files.FileColumns.SIZE),
-            MediaStore.Files.FileColumns.DATA + "=?",
-            arrayOf(path),
-            null
-        )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
-    }.getOrNull()
+    /** SIZE SEMUA baris DATA untuk [path] (issue #2812): baris
+     *  ganda ber-DATA sama dulu dinilai dari baris pertama saja,
+     *  dan SIZE null terbaca getLong 0 sehingga menyamar bukti
+     *  terbit 0 byte. Null dipertahankan sebagai null. */
+    private fun mediaStoreDataRowSizes(path: String): List<Long?> =
+        runCatching {
+            appContext.contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                arrayOf(MediaStore.Files.FileColumns.SIZE),
+                MediaStore.Files.FileColumns.DATA + "=?",
+                arrayOf(path),
+                null
+            )?.use { c ->
+                buildList {
+                    while (c.moveToNext()) {
+                        add(if (c.isNull(0)) null else c.getLong(0))
+                    }
+                }
+            } ?: emptyList()
+        }.getOrDefault(emptyList())
 
     private fun publishToMediaStore(partial: File, fileName: String): PublishResult {
         val result = runCatching {
@@ -5443,6 +5527,61 @@ internal fun shouldSweepExternalStaging(key: String, recordedClaims: Set<String>
  *  Murni agar bisa di-unit-test. */
 internal fun dataRowProvesPublished(rowSize: Long?, fileLength: Long): Boolean =
     rowSize != null && rowSize == fileLength
+
+/** Varian semua-baris (issue #2812): satu baris DATA yang SIZE-nya
+ *  persis panjang berkas membuktikan terbit, baris ganda/null tak
+ *  membatalkan bukti itu. Murni. */
+internal fun dataRowProvesPublished(
+    rowSizes: List<Long?>,
+    fileLength: Long
+): Boolean = rowSizes.any { dataRowProvesPublished(it, fileLength) }
+
+/** Nama [name] adalah nama diminta [baseName] atau varian
+ *  terunikkannya "stem (n).ext" (issue #2812): perlindungan
+ *  sapuan klaim dulu hanya memuat nama diminta persis, sehingga
+ *  terbitan sah bernama "film (1).mp4" tak terlindungi. Sufiks
+ *  acak fallback FileNames.unique ikut diterima -- melindungi
+ *  dari sapuan klaim sendiri selalu sisi aman. Murni. */
+internal fun isUniquifiedVariantOf(name: String, baseName: String): Boolean {
+    if (name == baseName) return true
+    val dot = baseName.lastIndexOf('.')
+    val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+    val ext = if (dot > 0) baseName.substring(dot) else ""
+    if (!name.endsWith(ext)) return false
+    val middle = name.removeSuffix(ext)
+    if (!middle.startsWith(stem) && stem.length > 32) {
+        // Basis terpotong batas byte saat diunikkkan: stem nama
+        // aktual adalah awalan stem diminta.
+        val cut = middle.removeSuffix(")").substringBeforeLast(" (", "")
+        if (cut.isEmpty() || !stem.startsWith(cut)) return false
+        val suffix = middle.removePrefix(cut)
+        return suffix.length >= 4 && suffix.startsWith(" (") &&
+            suffix.endsWith(")")
+    }
+    if (!middle.startsWith(stem)) return false
+    val suffix = middle.removePrefix(stem)
+    return suffix.length >= 4 && suffix.startsWith(" (") &&
+        suffix.endsWith(")") &&
+        suffix.substring(2, suffix.length - 1)
+            .all { it.isLetterOrDigit() }
+}
+
+/** Path [path] terlindungi sebagai terbitan item terdaftar
+ *  (issue #2812): persis di set, atau varian terunikkkan nama
+ *  item di direktori kandidat (termasuk subfolder auto-sort).
+ *  Murni. */
+internal fun isProtectedFinalPath(
+    path: String,
+    protectedPaths: Set<String>,
+    protectedVariants: List<Pair<String, String>>
+): Boolean {
+    if (path in protectedPaths) return true
+    val parent = path.substringBeforeLast('/', "")
+    val name = path.substringAfterLast('/')
+    return protectedVariants.any { (dir, baseName) ->
+        dir == parent && isUniquifiedVariantOf(name, baseName)
+    }
+}
 
 /** .part yang sudah ada boleh diadopsi item ini (issue #2749):
  *  hanya bila klaimnya tercatat sebagai milik aplikasi, atau ia

@@ -144,6 +144,34 @@ class FileSaverSweepTest {
         assertFalse(dataRowProvesPublished(50L, 100L))
         assertFalse(dataRowProvesPublished(null, 100L))
         assertFalse(dataRowProvesPublished(null, 0L))
+        // Issue #2812: semua baris DATA dinilai, SIZE null bukan 0.
+        assertTrue(dataRowProvesPublished(listOf(0L, 5000L), 5000L))
+        assertFalse(dataRowProvesPublished(listOf(null), 0L))
+        assertFalse(dataRowProvesPublished(listOf(0L), 5000L))
+        assertFalse(dataRowProvesPublished(emptyList(), 0L))
+    }
+
+    @Test
+    fun `varian terunikkkan dan subfolder auto-sort terlindungi sapuan klaim`() {
+        // Issue #2812, ekspektasi port-storage-maraton6.py.
+        assertTrue(isUniquifiedVariantOf("film.mp4", "film.mp4"))
+        assertTrue(isUniquifiedVariantOf("film (1).mp4", "film.mp4"))
+        assertTrue(isUniquifiedVariantOf("film (12).mp4", "film.mp4"))
+        assertFalse(isUniquifiedVariantOf("film2.mp4", "film.mp4"))
+        assertFalse(isUniquifiedVariantOf("film (1).mkv", "film.mp4"))
+        val variants = listOf(
+            "/storage/6EC3-C749/Download" to "film.mp4",
+            "/storage/6EC3-C749/Download/Videos" to "film.mp4"
+        )
+        assertTrue(isProtectedFinalPath(
+            "/storage/6EC3-C749/Download/film (1).mp4",
+            emptySet(), variants))
+        assertTrue(isProtectedFinalPath(
+            "/storage/6EC3-C749/Download/Videos/film (1).mp4",
+            emptySet(), variants))
+        assertFalse(isProtectedFinalPath(
+            "/storage/6EC3-C749/Lain/film (1).mp4",
+            emptySet(), variants))
     }
 
     @Test
