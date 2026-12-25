@@ -33,6 +33,7 @@
     <string name="update_later">Later</string>
     <string name="update_downloading">Downloading %1$s&#8230;</string>
     <string name="update_download_progress">Downloading %1$s — %2$s of %3$s (%4$d%%)</string>
+    <string name="update_download_progress_unknown">Downloading %1$s — %2$s</string>
     <string name="update_ready">%1$s downloaded and verified. Install it now?</string>
     <string name="update_install">Install</string>
     <string name="update_already_downloading">Update download already in progress</string>

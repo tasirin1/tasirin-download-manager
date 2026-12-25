@@ -435,6 +435,14 @@ object UpdateFlow {
         val info = target.info
         return if (target.done <= 0L) {
             activity.getString(R.string.update_downloading, info.versionName)
+        } else if (target.total <= 0L) {
+            // Total belum diketahui: jangan tampilkan denominator
+            // palsu "of 0 B" (issue #2633).
+            activity.getString(
+                R.string.update_download_progress_unknown,
+                info.versionName,
+                Formats.bytes(target.done)
+            )
         } else {
             activity.getString(
                 R.string.update_download_progress,

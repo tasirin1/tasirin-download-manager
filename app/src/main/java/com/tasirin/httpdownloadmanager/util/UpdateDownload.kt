@@ -77,11 +77,25 @@ object UpdateDownload {
         return parsed.host.lowercase(java.util.Locale.ROOT) in REDIRECT_HOSTS
     }
 
+    /** Ukuran yang wajib dicapai persis (issue #2633): apkSize
+     *  resmi utama, Content-Length respons cadangan, keduanya
+     *  tak diketahui = 0. Murni agar bisa di-unit-test. */
+    internal fun effectiveExpectedSize(
+        apkSize: Long,
+        contentLength: Long
+    ): Long = when {
+        apkSize > 0L -> apkSize
+        contentLength > 0L -> contentLength
+        else -> 0L
+    }
+
     /** Vonis ukuran hasil unduhan: tak kosong, di bawah plafon,
-     *  dan persis apkSize bila ukuran resmi diketahui. Murni. */
+     *  dan persis ukuran yang diharapkan. Ukuran tak diketahui
+     *  (expected 0) selalu gagal — gerbang ukuran persis tak
+     *  boleh mati diam-diam (issue #2633). Murni. */
     internal fun isDownloadSizeOk(downloaded: Long, expected: Long): Boolean {
         if (downloaded <= 0L || downloaded > MAX_APK_BYTES) return false
-        return expected <= 0L || downloaded == expected
+        return expected > 0L && downloaded == expected
     }
 
     /** Himpunan sidik sertifikat penandatangan wajib sama persis
@@ -154,7 +168,10 @@ object UpdateDownload {
             "update-${info.versionCode}.apk"
         )
         if (!target.isFile || target.length() <= 0L) return null
-        if (info.apkSize > 0L && target.length() != info.apkSize) {
+        // Tanpa apkSize resmi tak ada gerbang ukuran persis
+        // untuk berkas cache: unduh ulang agar Content-Length
+        // yang menilai (issue #2633).
+        if (info.apkSize <= 0L || target.length() != info.apkSize) {
             return null
         }
         return target.takeIf { verifyApk(context, it, info) == null }
@@ -179,7 +196,7 @@ object UpdateDownload {
         dir.listFiles()?.forEach { runCatching { it.delete() } }
         val partial = File(dir, "update-${info.versionCode}.apk.part")
         val target = File(dir, "update-${info.versionCode}.apk")
-        val total = if (info.apkSize > 0L) info.apkSize else 0L
+        var total = if (info.apkSize > 0L) info.apkSize else 0L
         try {
             var url = info.apkUrl
             var redirects = 0
@@ -217,6 +234,34 @@ object UpdateDownload {
                         continue
                     }
                     if (code != 200) return failed(partial, "HTTP $code")
+                    // Gerbang ukuran persis wajib punya angka
+                    // sebelum body dibaca (issue #2633): apkSize
+                    // resmi, atau Content-Length bila API/cache
+                    // tak memberi ukuran. Keduanya absen =
+                    // gagal-tertutup, bukan diterima diam-diam.
+                    val contentLength = conn
+                        .getHeaderField("Content-Length")
+                        ?.toLongOrNull() ?: -1L
+                    if (info.apkSize > 0L && contentLength > 0L &&
+                        contentLength != info.apkSize
+                    ) {
+                        return failed(
+                            partial,
+                            "size mismatch: header $contentLength, " +
+                                "expected ${info.apkSize}"
+                        )
+                    }
+                    total = effectiveExpectedSize(
+                        info.apkSize, contentLength
+                    )
+                    if (total <= 0L) {
+                        return failed(partial, "release size unknown")
+                    }
+                    if (total > MAX_APK_BYTES) {
+                        return failed(
+                            partial, "download larger than release size"
+                        )
+                    }
                     var done = 0L
                     conn.inputStream.use { input ->
                         partial.outputStream().use { output ->

@@ -55,15 +55,35 @@ class UpdateDownloadTest {
     }
 
     @Test
-    fun `ukuran unduhan wajib persis apkSize`() {
+    fun `ukuran unduhan wajib persis dan tak diketahui gagal`() {
+        // Ekspektasi port Python 1:1 port-2633.py (14 kasus OK).
+        assertEquals(
+            100L, UpdateDownload.effectiveExpectedSize(100, 100)
+        )
+        assertEquals(
+            100L, UpdateDownload.effectiveExpectedSize(100, 90)
+        )
+        assertEquals(90L, UpdateDownload.effectiveExpectedSize(0, 90))
+        assertEquals(90L, UpdateDownload.effectiveExpectedSize(-1, 90))
+        assertEquals(0L, UpdateDownload.effectiveExpectedSize(0, 0))
+        assertEquals(0L, UpdateDownload.effectiveExpectedSize(0, -1))
         assertTrue(UpdateDownload.isDownloadSizeOk(100, 100))
         assertFalse(UpdateDownload.isDownloadSizeOk(99, 100))
         assertFalse(UpdateDownload.isDownloadSizeOk(101, 100))
-        assertTrue(UpdateDownload.isDownloadSizeOk(100, 0))
+        // Ukuran tak diketahui tak lagi meloloskan apa pun.
+        assertFalse(UpdateDownload.isDownloadSizeOk(100, 0))
         assertFalse(UpdateDownload.isDownloadSizeOk(0, 0))
+        assertFalse(UpdateDownload.isDownloadSizeOk(0, 100))
+        assertTrue(
+            UpdateDownload.isDownloadSizeOk(
+                UpdateDownload.MAX_APK_BYTES,
+                UpdateDownload.MAX_APK_BYTES
+            )
+        )
         assertFalse(
             UpdateDownload.isDownloadSizeOk(
-                UpdateDownload.MAX_APK_BYTES + 1, 0
+                UpdateDownload.MAX_APK_BYTES + 1,
+                UpdateDownload.MAX_APK_BYTES + 1
             )
         )
     }
