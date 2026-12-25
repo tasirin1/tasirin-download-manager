@@ -137,9 +137,21 @@ class PauseResumeStateTest {
         // Token retry handleFailure hanya bila transisi mendarat.
         val failureAt = body.indexOf("private fun handleFailureInner")
         val tokenGuard = body.indexOf("retried?.state != DownloadState.PENDING", failureAt)
-        val tokenRegister = body.indexOf("pendingRetryTokens[id] = token", failureAt)
+        val tokenRegister = body.indexOf("pendingRetryTokens[id] = token", tokenGuard)
         assertTrue(failureAt >= 0 && tokenGuard > failureAt)
         assertTrue("registrasi token harus sesudah vonis", tokenRegister > tokenGuard)
+        // Token jeda mirror juga di dalam monitor transisinya
+        // (issue #2802): vonis switched mendahului registrasi dan
+        // tak ada registrasi telanjang sesudah keluar monitor.
+        val mirrorAt = body.indexOf("val mirrorToken = synchronized(this)", failureAt)
+        val mirrorGuard = body.indexOf("switched?.state != DownloadState.PENDING", failureAt)
+        val mirrorRegister = body.indexOf("pendingRetryTokens[id] = token", mirrorAt)
+        assertTrue(mirrorAt > failureAt && mirrorGuard > mirrorAt)
+        assertTrue("registrasi token mirror harus sesudah vonis", mirrorRegister > mirrorGuard)
+        assertTrue(
+            "registrasi token mirror di luar monitor harus hilang",
+            !body.contains("pendingRetryTokens[id] = mirrorToken")
+        )
     }
 
     @Test
@@ -179,12 +191,12 @@ class PauseResumeStateTest {
         val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
         val src = SourceLocator.findSource(rel)?.readText()
         assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
-        val lock = src!!.indexOf("val mirrorSwitched = synchronized(this) {")
+        val lock = src!!.indexOf("val mirrorToken = synchronized(this) {")
         assertTrue("blok atomik mirror hilang", lock >= 0)
         val delete = src.indexOf("fileSaver.partialFiles(item)", lock)
-        val token = src.indexOf("val mirrorToken", lock)
+        val token = src.indexOf("pendingRetryTokens[id] = token", lock)
         assertTrue("hapus partial harus di dalam blok atomik", delete > lock)
-        assertTrue("token hanya sesudah blok atomik", token > delete)
-        assertTrue(src.contains("if (!mirrorSwitched) return"))
+        assertTrue("token didaftarkan di dalam blok atomik", token > delete)
+        assertTrue(src.contains("if (mirrorToken == null) return"))
     }
 }

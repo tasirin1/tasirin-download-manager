@@ -3521,12 +3521,18 @@ class DownloadEngine(appContext: Context) {
             // penghapusan dulu membuat partial terhapus sedangkan
             // pindah mirror ditolak penjaga status — item PAUSED
             // ber-URL lama dengan progres nol.
-            val mirrorSwitched = synchronized(this) {
+            // Token jeda mirror didaftarkan DI DALAM monitor yang
+            // sama dengan transisinya (issue #2802, pola token retry
+            // #2735): registrasi di luar monitor membuat resume
+            // manual yang menyela membersihkan token yang belum ada
+            // lalu token yatim menahan startQueued, atau pause
+            // meninggalkan token atas item PAUSED.
+            val mirrorToken = synchronized(this) {
                 val freshForMirror = _items.value.find { it.id == id }
                 if (freshForMirror == null ||
                     !isFailureOverwritableState(freshForMirror.state)
                 ) {
-                    false
+                    null
                 } else {
                     fileSaver.partialFiles(item).forEach { runCatching { it.delete() } }
                     clearSegProgress(id)
@@ -3541,7 +3547,7 @@ class DownloadEngine(appContext: Context) {
                     // Penjaga status segar (issue #1769): pause/cancel yang menang
                     // balapan tak boleh ditimpa PENDING mirror — token peluncuran
                     // di bawah memeriksa PENDING segar sebelum attemptStart.
-                    updateItem(id) {
+                    val switched = updateItem(id) {
                         if (isFailureOverwritableState(it.state)) {
                             it.copy(
                                 url = next,
@@ -3580,12 +3586,22 @@ class DownloadEngine(appContext: Context) {
                             it
                         }
                     }
-                    true
+                    // Token hanya bila transisi PENDING mirror
+                    // benar-benar mendarat (pola #2735).
+                    if (switched?.state != DownloadState.PENDING ||
+                        switched.url != next
+                    ) {
+                        null
+                    } else {
+                        retryTokenSeq.incrementAndGet().also { token ->
+                            pendingRetryTokens[id] = token
+                        }
+                    }
                 }
             }
-            // Pause/cancel menang: partial utuh, tak ada token/retry
-            // yang didaftarkan untuk pindah mirror yang batal.
-            if (!mirrorSwitched) return
+            // Pause/cancel menang: tak ada token/retry yang
+            // didaftarkan untuk pindah mirror yang batal.
+            if (mirrorToken == null) return
             // Jeda 1,5 dtk WAJIB didaftarkan sebagai token retry (issue
             // #1372): cabang ini berjalan di dalam job attempt yang gagal,
             // dan begitu handleFailure kembali, invokeOnCompletion langsung
@@ -3593,8 +3609,6 @@ class DownloadEngine(appContext: Context) {
             // seketika dan launch tertunda menjadi no-op. Pola generasi
             // sama dengan retry biasa (#865): token hanya dicabut oleh
             // jadwal yang mendaftarkannya.
-            val mirrorToken = retryTokenSeq.incrementAndGet()
-            pendingRetryTokens[id] = mirrorToken
             scope.launch {
                 delay(1_500)
                 if (pendingRetryTokens.remove(id, mirrorToken) &&
