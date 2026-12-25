@@ -115,6 +115,23 @@ object UpdateDownload {
         else -> null
     }
 
+    /** Deadline total unduhan update (issue #2688): readTimeout
+     *  hanya batas per-read, jadi drip 1 byte per <30 detik tak
+     *  pernah timeout dan mengunci single-flight + wake lock.
+     *  Rata-rata minimum 16 KiB/detik, dikurung 5..25 menit
+     *  (di bawah wake lock 30 menit). Murni. */
+    internal fun downloadDeadlineMs(totalBytes: Long): Long =
+        (totalBytes * 1000L / 16_384L).coerceIn(300_000L, 1_500_000L)
+
+    /** Stall (issue #2688): dalam jendela 90 detik byte yang
+     *  bergerak di bawah 16 KiB = drip/menggantung, bukan
+     *  unduhan lambat yang sah. Murni. */
+    internal fun isDownloadStalled(
+        elapsedWindowMs: Long,
+        gainedBytes: Long
+    ): Boolean =
+        elapsedWindowMs >= 90_000L && gainedBytes < 16L * 1024L
+
     /** Persen progres 0..100, total tak diketahui = 0. Murni. */
     internal fun percentOf(done: Long, total: Long): Int {
         if (total <= 0L) return 0
@@ -197,11 +214,20 @@ object UpdateDownload {
         val partial = File(dir, "update-${info.versionCode}.apk.part")
         val target = File(dir, "update-${info.versionCode}.apk")
         var total = if (info.apkSize > 0L) info.apkSize else 0L
+        // Deadline total sejak mulai (issue #2688); dinilai di
+        // tiap putaran redirect dan tiap read (readTimeout 30
+        // detik membatasi granularitas pemeriksaannya).
+        val startMs = System.nanoTime() / 1_000_000L
+        fun elapsedMs(): Long =
+            System.nanoTime() / 1_000_000L - startMs
         try {
             var url = info.apkUrl
             var redirects = 0
             while (true) {
                 if (isCancelled()) return cancelled(partial)
+                if (elapsedMs() > downloadDeadlineMs(total)) {
+                    return failed(partial, "download timed out")
+                }
                 val conn = openPinnedConnection(url) { c ->
                     if (c is HttpsURLConnection) TlsCompat.apply(c, context)
                 }
@@ -263,6 +289,8 @@ object UpdateDownload {
                         )
                     }
                     var done = 0L
+                    var windowStartMs = elapsedMs()
+                    var windowStartBytes = 0L
                     conn.inputStream.use { input ->
                         partial.outputStream().use { output ->
                             val buf = ByteArray(64 * 1024)
@@ -271,6 +299,28 @@ object UpdateDownload {
                                 val n = input.read(buf)
                                 if (n < 0) break
                                 done += n
+                                // Deadline total + stall (issue
+                                // #2688): drip yang tak pernah
+                                // memicu readTimeout tetap mati.
+                                val nowMs = elapsedMs()
+                                if (nowMs > downloadDeadlineMs(total)) {
+                                    return failed(
+                                        partial, "download timed out"
+                                    )
+                                }
+                                val gained = done - windowStartBytes
+                                if (isDownloadStalled(
+                                        nowMs - windowStartMs, gained
+                                    )
+                                ) {
+                                    return failed(
+                                        partial, "download stalled"
+                                    )
+                                }
+                                if (gained >= 16L * 1024L) {
+                                    windowStartMs = nowMs
+                                    windowStartBytes = done
+                                }
                                 // Lewat ukuran resmi/plafon = berhenti
                                 // sekarang, jangan penuhi cache.
                                 if (done > MAX_APK_BYTES ||

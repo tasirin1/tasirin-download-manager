@@ -143,6 +143,36 @@ class UpdateDownloadTest {
     }
 
     @Test
+    fun `deadline total dan stall memutus drip`() {
+        // Ekspektasi port Python 1:1 port-2688.py (11 kasus OK).
+        assertEquals(300_000L, UpdateDownload.downloadDeadlineMs(0))
+        assertEquals(
+            300_000L, UpdateDownload.downloadDeadlineMs(1024L * 1024)
+        )
+        assertEquals(
+            1_024_000L,
+            UpdateDownload.downloadDeadlineMs(16L * 1024 * 1024)
+        )
+        assertEquals(
+            1_500_000L,
+            UpdateDownload.downloadDeadlineMs(200L * 1024 * 1024)
+        )
+        assertEquals(300_000L, UpdateDownload.downloadDeadlineMs(-5))
+        assertFalse(UpdateDownload.isDownloadStalled(89_999, 0))
+        assertTrue(UpdateDownload.isDownloadStalled(90_000, 0))
+        assertTrue(UpdateDownload.isDownloadStalled(90_000, 3))
+        assertTrue(
+            UpdateDownload.isDownloadStalled(90_000, 16L * 1024 - 1)
+        )
+        assertFalse(
+            UpdateDownload.isDownloadStalled(90_000, 16L * 1024)
+        )
+        assertFalse(
+            UpdateDownload.isDownloadStalled(600_000, 1024L * 1024)
+        )
+    }
+
+    @Test
     fun `persen progres terkurung nol sampai seratus`() {
         assertEquals(25, UpdateDownload.percentOf(50, 200))
         assertEquals(100, UpdateDownload.percentOf(300, 200))
