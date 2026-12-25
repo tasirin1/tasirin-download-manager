@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(crypto): urutan enkripsi saat kunci invalid kini atomik** -- Seluruh urutan gagal, invalidasi kunci, dan coba lagi kini dipegang satu monitor yang sama sehingga thread lain tak bisa membuang kunci baru dan menyatimkan ciphertext; Quad kredensial repository dienkripsi ulang sampai generasi kunci stabil berplafon dan pair tak stabil tak di-cache (issue #2545).
 - **chore(deps): regenerasi metadata verifikasi (PR #2423)** -- verification-metadata.xml dan keyring hasil workflow update-deps-verification sesudah bump Gradle/org.json; sembilan kunci PGP penerbit resmi dikenali.
 - **chore(deps): bump org.json 20260814 ke 20261213 (PR #2423)** -- dependensi JSON unit test diperbarui Dependabot; metadata verifikasi diregenerasi.
 - **chore(deps): tolak core-ktx 1.20.0, tahan di Dependabot (PR #2422)** -- androidx.core 1.20.0 menuntut minSdk 24 sedangkan minSdk proyek terkunci 23; PR ditutup dan versi >=1.20.0 di-ignore Dependabot.

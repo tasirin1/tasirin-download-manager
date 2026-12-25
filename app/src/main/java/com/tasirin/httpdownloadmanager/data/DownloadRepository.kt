@@ -363,26 +363,31 @@ class DownloadRepository(context: Context) {
             credCacheKeyGeneration = Crypto.keyGeneration
         }
         credCache[cacheKey]?.let { return it }
-        val generationAtStart = Crypto.keyGeneration
-        var pair = Quad(
-            Crypto.encrypt(item.username),
-            Crypto.encrypt(item.password),
-            Crypto.encrypt(item.headers),
-            Crypto.encrypt(item.postBody)
-        )
-        if (shouldClearCredCache(generationAtStart, Crypto.keyGeneration)) {
-            // Invalidasi terjadi di tengah Quad: field awal bisa
-            // terenkripsi kunci lama — enkripsi ulang utuh sekali
-            // dengan kunci baru dan buang cache lama.
-            synchronized(credCache) { credCache.clear() }
-            credCacheKeyGeneration = Crypto.keyGeneration
+        // Invalidasi di tengah Quad: field awal bisa terenkripsi
+        // kunci lama — enkripsi ulang utuh sampai generasi stabil
+        // selama percobaan (issue #2545; dulu hanya sekali, jadi
+        // invalidasi kedua di tengah ulangan menghasilkan pair basi
+        // yang tetap dikembalikan dan di-cache). Plafon percobaan
+        // mencegah loop tak berujung; pair tak stabil di plafon
+        // tidak di-cache (lihat di bawah).
+        var attempt = 0
+        var generationAtStart: Long
+        var pair: Quad
+        do {
+            attempt++
+            generationAtStart = Crypto.keyGeneration
             pair = Quad(
                 Crypto.encrypt(item.username),
                 Crypto.encrypt(item.password),
                 Crypto.encrypt(item.headers),
                 Crypto.encrypt(item.postBody)
             )
-        }
+            if (shouldClearCredCache(generationAtStart, Crypto.keyGeneration)) {
+                synchronized(credCache) { credCache.clear() }
+                credCacheKeyGeneration = Crypto.keyGeneration
+            }
+        } while (shouldRetryCredEncryption(attempt, generationAtStart, Crypto.keyGeneration))
+        val generationUnstable = shouldClearCredCache(generationAtStart, Crypto.keyGeneration)
         // Hasil fallback plaintext TIDAK ikut ter-cache, issue #353:
         // satu glitch Keystore sesaat tidak boleh membuat Quad plain:
         // dipakai ulang seluruh sesi proses; tanpa cache, save
@@ -390,7 +395,7 @@ class DownloadRepository(context: Context) {
         // Keystore sehat.
         val hasPlainFallback = listOf(pair.first, pair.second, pair.third, pair.fourth)
             .any { it.startsWith(Crypto.PLAIN_PREFIX) }
-        if (hasPlainFallback) return pair
+        if (hasPlainFallback || generationUnstable) return pair
         // Cache dibatasi: sesi panjang dengan banyak kredensial unik tidak
         // boleh menumpuk (entries lama yang tidak terpakai dibuang).
         // synchronized(credCache): eviction (size + iterator + remove) harus atomic
@@ -504,3 +509,12 @@ internal fun shouldApplyPreparedState(
  *  berubah (issue #2301). Murni. */
 internal fun shouldClearCredCache(seenGeneration: Long, currentGeneration: Long): Boolean =
     seenGeneration != currentGeneration
+
+/** Quad kredensial wajib dienkripsi ulang bila generasi kunci berubah
+ *  di tengah percobaan, sampai plafon percobaan (issue #2545). Murni;
+ *  ekspektasi dibuktikan port Python 1:1. */
+internal fun shouldRetryCredEncryption(
+    attempt: Int,
+    generationAtStart: Long,
+    currentGeneration: Long
+): Boolean = generationAtStart != currentGeneration && attempt < 4

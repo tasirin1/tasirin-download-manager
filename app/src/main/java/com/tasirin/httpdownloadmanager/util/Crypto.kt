@@ -57,18 +57,27 @@ object Crypto {
      *  fallbackPlain). */
     fun encrypt(plain: String): String {
         if (plain.isEmpty()) return ""
-        encryptOnce(plain).onSuccess { return it }
-            .onFailure { e ->
-                // Hanya kunci invalid yang boleh dibuang: gagal sesaat dengan
-                // kunci sehat (Cipher hiccup/OOM) lalu kunci dibuang justru
-                // menyatimkan SEMUA kredensial tersimpan (kunci baru tak bisa
-                // membuka blob lama) — lebih parah dari satu fallback.
-                if (!isKeyInvalidated(e)) return fallbackPlain(plain)
-            }
-        // Kunci invalid (ganti/hapus lockscreen): buang entri rusak,
-        // bangkitkan kunci baru, coba sekali lagi sebelum menyerah.
-        if (invalidateKey()) encryptOnce(plain).getOrNull()?.let { return it }
-        return fallbackPlain(plain)
+        // Seluruh urutan gagal -> invalidasi -> coba lagi wajib atomik
+        // di KEY_LOCK (issue #2545): tanpa itu, thread kedua yang
+        // kegagalan pertamanya mendahului invalidasi thread pertama
+        // bisa membuang kunci BARU hasil invalidasi pertama, dan
+        // ciphertext yang baru dibuat dengannya yatim permanen.
+        // Monitor reentrant: encryptOnce/invalidateKey/key di dalam
+        // mengunci objek yang sama.
+        synchronized(KEY_LOCK) {
+            encryptOnce(plain).onSuccess { return it }
+                .onFailure { e ->
+                    // Hanya kunci invalid yang boleh dibuang: gagal sesaat dengan
+                    // kunci sehat (Cipher hiccup/OOM) lalu kunci dibuang justru
+                    // menyatimkan SEMUA kredensial tersimpan (kunci baru tak bisa
+                    // membuka blob lama) — lebih parah dari satu fallback.
+                    if (!isKeyInvalidated(e)) return fallbackPlain(plain)
+                }
+            // Kunci invalid (ganti/hapus lockscreen): buang entri rusak,
+            // bangkitkan kunci baru, coba sekali lagi sebelum menyerah.
+            if (invalidateKey()) encryptOnce(plain).getOrNull()?.let { return it }
+            return fallbackPlain(plain)
+        }
     }
 
     private fun fallbackPlain(plain: String): String {

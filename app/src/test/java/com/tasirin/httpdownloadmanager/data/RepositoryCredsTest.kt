@@ -60,6 +60,16 @@ class RepositoryCredsTest {
     }
 
     @Test
+    fun `quad dienkripsi ulang sampai generasi stabil berplafon`() {
+        // Issue #2545: invalidasi kedua di tengah ulangan tak boleh
+        // menghasilkan pair basi; plafon mencegah loop tak berujung.
+        assertTrue(shouldRetryCredEncryption(1, 1L, 2L))
+        assertTrue(shouldRetryCredEncryption(3, 2L, 3L))
+        assertFalse(shouldRetryCredEncryption(4, 3L, 4L))
+        assertFalse(shouldRetryCredEncryption(1, 2L, 2L))
+    }
+
+    @Test
     fun `cache kredensial dibuang saat generasi kunci berubah`() {
         // Issue #2301.
         assertTrue(shouldClearCredCache(1L, 2L))
