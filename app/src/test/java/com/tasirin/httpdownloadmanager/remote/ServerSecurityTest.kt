@@ -218,6 +218,42 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_parameterDigestBarisLanjutanDisamarkan() {
+        // Issue #2809: ekspektasi dibuktikan port-maraton6-remote.py.
+        // Header terlipat: parameter di baris kelanjutan berindentasi
+        // ikut ditelan pola header/digest.
+        assertEquals(
+            "Authorization Digest <redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "Authorization Digest username=x\n response=abc123hash"
+            )
+        )
+        assertEquals(
+            "Authorization: <redacted>\nnext line",
+            ServerSecurity.redactLogTextForExport(
+                "Authorization: Digest username=x\n response=abc123hash\nnext line"
+            )
+        )
+        // Baris lanjutan tak berindentasi ditutup vonis nama
+        // parameter Digest.
+        assertEquals(
+            "Authorization Digest <redacted>\nresponse=<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "Authorization Digest username=x\nresponse=abc123hash"
+            )
+        )
+        assertEquals(
+            "cnonce=<redacted> opaque=<redacted>",
+            ServerSecurity.redactLogTextForExport("cnonce=deadbeef opaque=xyz")
+        )
+        // Baris berikut tak berindentasi bukan kelanjutan header.
+        assertEquals(
+            "Cookie: <redacted>\nLOGIN OK",
+            ServerSecurity.redactLogTextForExport("Cookie: a=b\nLOGIN OK")
+        )
+    }
+
+    @Test
     fun redactLogText_segmenPanjangTanpaGarisMiringTetapDisamarkan() {
         // Issue #2676: pemeriksaan delimiter hanya menilai ekor
         // pendek, jadi segmen puluhan ribu karakter tanpa garis
