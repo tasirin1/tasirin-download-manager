@@ -129,19 +129,37 @@ def _gaya_menyembunyikan(tag: str) -> bool:
 
     gaya = re.sub(r"\\(?:([0-9a-f]{1,6})\s?|(.))", dekode_escape,
                   gaya, flags=re.S)
+    # Cascade !important (issue #2853): deklarasi penting
+    # mengalahkan deklarasi normal sesudahnya, jadi
+    # display:none!important;display:block tetap tersembunyi —
+    # dict penimpa-duplikat lama menyimpan block terakhir dan
+    # bullet di dalamnya terhitung entri terlihat.
     deklarasi = {}
     for bagian in gaya.split(";"):
-        prop, sep, nilai = bagian.partition(":")
-        if sep:
-            deklarasi[prop.strip()] = re.sub(
-                r"\s*!important\s*$", "", nilai.strip())
-    nilai = deklarasi.get
+        prop, sep, isi = bagian.partition(":")
+        if not sep:
+            continue
+        prop = prop.strip()
+        penting = bool(re.search(r"!\s*important\s*$", isi.strip()))
+        isi = re.sub(r"\s*!\s*important\s*$", "", isi.strip())
+        lama = deklarasi.get(prop)
+        if lama is None or penting or not lama[1]:
+            deklarasi[prop] = (isi, penting)
+
+    def nilai(prop):
+        entri = deklarasi.get(prop)
+        return entri[0] if entri else None
 
     def nol(teks):
-        return bool(teks) and bool(re.fullmatch(
+        # Bentuk nol persis ber-calc (issue #2853):
+        # opacity:calc(0) sama tersembunyinya dengan opacity:0.
+        rapat = (teks or "").replace(" ", "")
+        while rapat.startswith("calc(") and rapat.endswith(")"):
+            rapat = rapat[5:-1]
+        return bool(rapat) and bool(re.fullmatch(
             r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:e[+-]?\d+)?"
             r"(?:%|px|em|rem|pt|pc|in|cm|mm|vh|vw|vmin|vmax|"
-            r"ch|ex|lh)?", teks.replace(" ", "")))
+            r"ch|ex|lh)?", rapat))
 
     def jauh_negatif(teks):
         m = re.fullmatch(
@@ -875,14 +893,22 @@ def _self_test() -> int:
                  "transform:scale(0)", "clip-path:inset(100%)",
                  "clip:rect(0,0,0,0)",
                  "position:absolute;left:-9999px",
-                 "text-indent:-9999px"):
+                 "text-indent:-9999px",
+                 # Cascade !important + nol ber-calc (#2853).
+                 "display:none!important;display:block",
+                 "opacity:0!important;opacity:1",
+                 "opacity:calc(0)", "opacity:calc(0%)",
+                 "font-size:calc(0px)"):
         harap(f"bullet gaya {gaya}", _ada_bullet_baru(
             lama, lama + [f'<div style="{gaya}">',
                           "- **fix(b): sembunyi** -- isi baru.",
                           "</div>"]), False)
     for gaya in ("opacity:.5", "font-size:12px", "color:red",
                  "transform:scale(1)", "position:absolute;left:0",
-                 "height:0", "display:block"):
+                 "height:0", "display:block",
+                 "display:block!important;display:none",
+                 "display:none;display:block",
+                 "opacity:calc(.5)"):
         harap(f"bullet gaya terlihat {gaya}", _ada_bullet_baru(
             lama, lama + [f'<div style="{gaya}">',
                           "- **fix(b): baru** -- isi baru yang "
