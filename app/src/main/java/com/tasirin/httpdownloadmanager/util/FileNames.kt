@@ -64,7 +64,7 @@ object FileNames {
      *  satu lintasan, tanpa membelah pasangan surrogate (issue
      *  #2550; loop lama meng-encode ulang substring tiap decrement
      *  sehingga O(n^2) untuk basis sangat panjang). */
-    private fun truncateToBytes(text: String, budget: Int): String {
+    internal fun truncateToBytes(text: String, budget: Int): String {
         if (budget <= 0) return ""
         var used = 0
         var cut = 0

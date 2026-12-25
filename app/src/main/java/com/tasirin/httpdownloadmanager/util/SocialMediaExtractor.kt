@@ -353,15 +353,49 @@ object SocialMediaExtractor {
     internal fun instagramShortcode(url: String): String? =
         IG_SHORTCODE_RE.find(url)?.groupValues?.get(1)
 
+    /** Label kualitas hasil diplafon 64 (issue #2641): label
+     *  API pihak ketiga bisa ratusan KB dan diteruskan ke
+     *  dialog/JSON remote per opsi. Murni. */
+    internal fun capExtractQuality(quality: String): String =
+        FileNames.take(quality.trim(), 64)
+
+    /** Mime hasil diplafon 128 (issue #2641). Murni. */
+    internal fun capExtractMime(mime: String): String =
+        FileNames.take(mime.trim(), 128)
+
+    /** Nama berkas hasil diplafon 240 byte UTF-8, ekstensi
+     *  dipertahankan (issue #2641): tag/host raksasa dari API
+     *  tak menjadi nama berkas raksasa sebelum admission hilir.
+     *  Murni; ekspektasi dibuktikan port Python 1:1. */
+    internal fun capExtractFileName(name: String?): String? {
+        if (name == null) return null
+        if (name.toByteArray(Charsets.UTF_8).size <= 240) return name
+        val dot = name.lastIndexOf('.')
+        var base = if (dot > 0) name.substring(0, dot) else name
+        var ext = if (dot > 0) name.substring(dot) else ""
+        if (ext.toByteArray(Charsets.UTF_8).size >= 240) {
+            base = name
+            ext = ""
+        }
+        val budget = 240 - ext.toByteArray(Charsets.UTF_8).size
+        return FileNames.truncateToBytes(base, budget) + ext
+    }
+
     /** Pangkas daftar opsi ke plafon bersama (issue #2470) dan
-     *  plafon judul tiap opsi (issue #2604) di pintu keluar. */
+     *  plafon judul tiap opsi (issue #2604) di pintu keluar;
+     *  quality/mime/fileName ikut diplafon (issue #2641). */
     internal fun capExtractResults(results: List<Result>): List<Result> =
         results.take(MAX_EXTRACT_RESULTS).map { r ->
-            if ((r.title?.length ?: 0) > 120) {
-                r.copy(title = capExtractTitle(r.title))
-            } else {
-                r
-            }
+            r.copy(
+                title = if ((r.title?.length ?: 0) > 120) {
+                    capExtractTitle(r.title)
+                } else {
+                    r.title
+                },
+                quality = capExtractQuality(r.quality),
+                mimeType = capExtractMime(r.mimeType),
+                fileName = capExtractFileName(r.fileName)
+            )
         }
 
     /** Plafon konstruksi kandidat tercapai (issue #2546): loop parser
@@ -2490,7 +2524,10 @@ object SocialMediaExtractor {
         val tag = qualityLabel.filter {
             it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9'
         }
-        return if (tag.isEmpty() || tag.equals("Unknown", ignoreCase = true)) "" else tag
+        // Tag diplafon 32 (issue #2641): label raksasa tak
+        // menjadi nama berkas raksasa.
+        val capped = FileNames.take(tag, 32)
+        return if (capped.isEmpty() || capped.equals("Unknown", ignoreCase = true)) "" else capped
     }
 
     /** Nama berkas opsi YouTube (issue #1511): "<judul>[_<tag>].<ext>"
@@ -3670,7 +3707,8 @@ object SocialMediaExtractor {
         HH_RES_TAG_RE.find(url)?.let { return it.groupValues[1] + "p" }
         HH_DIM_TAG_RE.find(url)?.let { return it.groupValues[2] + "p" }
         val host = HH_HOST_TAG_RE.find(url)?.groupValues?.get(1) ?: "cdn"
-        return host.replace(':', '_')
+        // Host diplafon 64 (issue #2641).
+        return FileNames.take(host.replace(':', '_'), 64)
     }
 
     /** Bersihkan URL media HH: unescape JS/HTML + pangkas buntut sintaks. */

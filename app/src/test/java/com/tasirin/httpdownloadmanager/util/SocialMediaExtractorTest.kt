@@ -221,6 +221,28 @@ class SocialMediaExtractorTest {
             )
         ))
         assertEquals(120, capped[0].title!!.length)
+        // Quality/mime/fileName raksasa diplafon (issue #2641);
+        // ekspektasi nama dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2641.py).
+        val bloated = SocialMediaExtractor.capExtractResults(listOf(
+            SocialMediaExtractor.Result(
+                "https://cdn.example.com/v.mp4",
+                "a".repeat(300) + ".mp4", "Judul",
+                quality = "q".repeat(500),
+                mimeType = "m".repeat(500)
+            )
+        ))[0]
+        assertEquals(64, bloated.quality.length)
+        assertEquals(128, bloated.mimeType.length)
+        assertEquals("a".repeat(236) + ".mp4", bloated.fileName)
+        assertEquals(
+            "pendek.mp4", SocialMediaExtractor.capExtractFileName("pendek.mp4")
+        )
+        assertTrue(
+            SocialMediaExtractor.capExtractFileName(
+                "\u6f22".repeat(200) + ".mp4"
+            )!!.toByteArray(Charsets.UTF_8).size <= 240
+        )
     }
 
     @Test
@@ -611,6 +633,7 @@ class SocialMediaExtractorTest {
         assertEquals("", SocialMediaExtractor.qualityFileTag("unknown"))
         assertEquals("", SocialMediaExtractor.qualityFileTag(""))
         assertEquals("", SocialMediaExtractor.qualityFileTag("???"))
+        assertEquals(32, SocialMediaExtractor.qualityFileTag("9".repeat(500)).length)
     }
 
     @Test
