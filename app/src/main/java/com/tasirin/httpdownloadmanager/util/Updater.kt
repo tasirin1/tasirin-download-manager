@@ -28,7 +28,12 @@ object Updater {
     // v1.0.<n> dengan n>999 tetap terbaca benar lewat rumus yang sama.
     // Format lama tasirin-download-manager-v1.0.<n>-<code>.apk tetap
     // diterima sebagai fallback (kode dari nama file).
-    private val LEGACY_APK_CODE_RE = Regex("-(\\d+)\\.apk$")
+    // Nama asset resmi persis (issue #2596): dulu syaratnya hanya
+    // berakhiran .apk dan pola legacy -<digit>.apk memberi code
+    // raksasa ke asset apa pun (mis. lain-2000000000.apk) di rilis
+    // repo ini sehingga APK asing/uji menang atas APK resmi.
+    private val ASSET_NAME_RE =
+        Regex("^tasirin-download-manager-v(\\d+)\\.(\\d+)\\.(\\d+)(?:-(\\d+))?\\.apk$")
     private val TAG_RUN_RE = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$")
     private const val LATEST_API =
         "https://api.github.com/repos/tasirin1/tasirin-download-manager/releases/latest"
@@ -218,23 +223,47 @@ object Updater {
         return best
     }
 
-    /** Kode versi dari nama asset lawas atau tag rilis.
-     *  Murni (tanpa Android) agar bisa di-unit-test; pemanggil wajib
-     *  memfilter asset `.apk` dulu (mapping.txt tidak boleh lolos). */
+    /** Kode versi dari tag rilis yang terikat ke nama asset resmi
+     *  (issue #2596): nama wajib pola asset aplikasi ini, versi di
+     *  nama wajib sama dengan tag, dan kode legacy di nama (bila
+     *  ada) wajib sama dengan kode turunan tag — asset asing,
+     *  asset versi lain, atau kode nama raksasa ditolak, bukan
+     *  menang atas APK resmi. Murni (tanpa Android) agar bisa
+     *  di-unit-test. */
     internal fun codeFromRelease(tag: String, assetName: String): Int? {
-        // Nama lawas yang cocok pola tapi kodenya overflow Int (digit raksasa)
-        // wajib ditolak, bukan jatuh ke kode tag (asset salah versi terpilih).
-        LEGACY_APK_CODE_RE.find(assetName)?.let { match ->
-            return match.groupValues.get(1).toIntOrNull() ?: return null
+        val tagTriple = parseTagTriple(tag) ?: return null
+        val assetMatch = ASSET_NAME_RE.find(assetName) ?: return null
+        val assetTriple = Triple(
+            assetMatch.groupValues[1].toLongOrNull() ?: return null,
+            assetMatch.groupValues[2].toLongOrNull() ?: return null,
+            assetMatch.groupValues[3].toLongOrNull() ?: return null
+        )
+        if (assetTriple != tagTriple) return null
+        val code = codeFromTagTriple(tagTriple)
+        val legacyCode = assetMatch.groupValues[4]
+        if (legacyCode.isNotEmpty() && legacyCode.toLongOrNull() != code.toLong()) {
+            return null
         }
+        return code
+    }
+
+    /** Triple versi tag yang sah bentuk + rentangnya, atau null.
+     *  Tag dipakai apa adanya sebagai versionName tampilan/cache,
+     *  jadi bentuknya wajib ketat di semua jalur (issue #2596). */
+    private fun parseTagTriple(tag: String): Triple<Long, Long, Long>? {
         val match = TAG_RUN_RE.find(tag.trim()) ?: return null
         val major = match.groupValues[1].toLongOrNull() ?: return null
         val minor = match.groupValues[2].toLongOrNull() ?: return null
         val patch = match.groupValues[3].toLongOrNull() ?: return null
         // Batas sebelum perkalian agar digit raksasa tak meluber Long.
         if (major !in 1..20 || minor !in 0..20_000 || patch !in 0..20_000_000) return null
+        if (minor * 1000 + patch !in 0..20_000_000) return null
+        return Triple(major, minor, patch)
+    }
+
+    private fun codeFromTagTriple(triple: Triple<Long, Long, Long>): Int {
+        val (major, minor, patch) = triple
         val run = minor * 1000 + patch
-        if (run !in 0..20_000_000) return null
         // Mayor 1 mempertahankan pemetaan warisan persis (100000+lari,
         // kode maksimum 20100000). Mayor >= 2 mendapat pita sendiri di
         // major*100jt+lari — selalu di atas seluruh kode 1.x yang
@@ -247,6 +276,15 @@ object Updater {
         } else {
             (major * 100_000_000L + run).toInt()
         }
+    }
+
+    /** Cache update sah hanya bila nama versi adalah tag yang sah
+     *  dan kodenya persis kode turunan tag itu (issue #2596):
+     *  cache lama/asing ber-code raksasa atau nama bebas tak boleh
+     *  ditawarkan sebagai update saat jaringan gagal. Murni. */
+    internal fun isValidCachedUpdate(code: Int, versionName: String): Boolean {
+        val triple = parseTagTriple(versionName) ?: return false
+        return codeFromTagTriple(triple) == code
     }
 
     private fun get(context: Context, url: String): String? = runCatching {
@@ -335,10 +373,13 @@ object Updater {
         if (at <= 0L || age < 0L || age > CACHE_MAX_AGE_MS) return null
         val code = p.getInt("code", 0)
         val url = p.getString("url", "").orEmpty()
-        if (code <= 0 || !isOfficialReleaseDownloadUrl(url)) return null
+        val name = p.getString("name", "").orEmpty()
+        if (!isValidCachedUpdate(code, name) ||
+            !isOfficialReleaseDownloadUrl(url)
+        ) return null
         UpdateInfo(
             code,
-            p.getString("name", "").orEmpty(),
+            name,
             url,
             p.getLong("size", 0L),
             // Cache lama (sebelum validasi #1685) bisa menyimpan halaman

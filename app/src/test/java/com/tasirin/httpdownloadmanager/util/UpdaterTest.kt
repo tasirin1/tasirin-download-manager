@@ -1,7 +1,9 @@
 package com.tasirin.httpdownloadmanager.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdaterTest {
@@ -86,24 +88,34 @@ class UpdaterTest {
     }
 
     @Test
-    fun `nama lawas menang atas tag yang beda`() {
-        assertEquals(
-            101191,
+    fun `nama lawas yang kodenya beda dari tag ditolak (issue 2596)`() {
+        // Dulu kode di nama menang atas tag: asset salah unggah
+        // ber-code besar mengalahkan APK resmi. Kini kode legacy
+        // wajib persis kode turunan tag.
+        assertNull(
             Updater.codeFromRelease(
                 "v1.0.5",
                 "tasirin-download-manager-v1.0.5-101191.apk"
             )
         )
+        assertNull(
+            Updater.codeFromRelease(
+                "v1.0.5",
+                "tasirin-download-manager-v1.0.9.apk"
+            )
+        )
     }
 
     @Test
-    fun `nama apk generik ikut kode tag yang valid`() {
-        // Nama asset hanya dipakai untuk format lawas; pemanggil memfilter
-        // `.apk` dulu sehingga asset generik sah memakai kode dari tag.
-        assertEquals(
-            101191,
-            Updater.codeFromRelease("v1.0.1191", "aplikasi.apk")
-        )
+    fun `nama apk generik dan asset asing ditolak (issue 2596)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-2/port_2596_updater_asset.py).
+        assertNull(Updater.codeFromRelease("v1.0.1191", "aplikasi.apk"))
+        assertNull(Updater.codeFromRelease("v1.0.9", "lain-2000000000.apk"))
+        // Cache update terikat tag yang sama.
+        assertTrue(Updater.isValidCachedUpdate(101191, "v1.0.1191"))
+        assertFalse(Updater.isValidCachedUpdate(2000000000, "v1.0.9"))
+        assertFalse(Updater.isValidCachedUpdate(101191, "rilis-apa-saja"))
     }
 
     @Test
