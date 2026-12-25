@@ -3467,6 +3467,15 @@ class ServerSecurityTest {
             "Download/Sub Folder",
             ServerSecurity.normalizeMediaRelativePath("Download/Sub Folder")
         )
+        // Issue #2572: idempoten untuk ejaan whitespace/slash
+        // bergantian — fsZip (normalisasi dulu) dan fsList (nilai
+        // mentah) kini memvonis ejaan yang sama sama.
+        for (raw in listOf("/ /Download", "Download/ /", " / ", "/Download/")) {
+            val once = ServerSecurity.normalizeMediaRelativePath(raw)
+            assertEquals(once, ServerSecurity.normalizeMediaRelativePath(once))
+        }
+        assertEquals("Download", ServerSecurity.normalizeMediaRelativePath("/ /Download"))
+        assertEquals("Download", ServerSecurity.normalizeMediaRelativePath("Download/ /"))
         // Wiring: fsZip menolak akar sebelum kreasi ZIP, dan relatif
         // m: dinormalkan sekali untuk izin/kunci/kreasi.
         val src = SourceLocator.findSource(

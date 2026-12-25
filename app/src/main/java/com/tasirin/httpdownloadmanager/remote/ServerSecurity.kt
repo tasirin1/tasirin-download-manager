@@ -1704,7 +1704,7 @@ object ServerSecurity {
         val clean = path.trim()
         if (clean.isEmpty()) return true
         if (clean.startsWith("m:")) {
-            val relative = clean.removePrefix("m:").trim().trim('/')
+            val relative = normalizeMediaRelativePath(clean.removePrefix("m:"))
             if (relative.isEmpty()) return true
             if (relative.contains('\\')) return false
             if (hasBadSegment(relative)) return false
@@ -1730,9 +1730,20 @@ object ServerSecurity {
      *  diizinkan lalu tersaji ZIP kosong sukses, dan `m:Download%20`
      *  dinilai izin sebagai `Download` tetapi dicari kreasi sebagai
      *  folder ber-whitespace. Murni agar bisa diuji; nilai harapan
-     *  dibuktikan port Python 1:1 (port2508.py). */
-    fun normalizeMediaRelativePath(relativePath: String): String =
-        relativePath.trim().trim('/').trim()
+     *  dibuktikan port Python 1:1 (port2508.py).
+     *  Idempoten (issue #2572): trim sekali tak cukup untuk ejaan
+     *  whitespace/slash bergantian (`/ /Download` -> `/Download`
+     *  -> `Download`), sehingga pemanggil yang menormalisasi dulu
+     *  (fsZip) dan yang menilai mentah (fsList) memvonis ejaan yang
+     *  sama berbeda; ulangi sampai stabil. */
+    fun normalizeMediaRelativePath(relativePath: String): String {
+        var clean = relativePath
+        while (true) {
+            val next = clean.trim().trim('/').trim()
+            if (next == clean) return clean
+            clean = next
+        }
+    }
 
     fun isMediaStorePathAllowedFast(
         relativePath: String,
