@@ -4674,13 +4674,19 @@ class DownloadEngine(appContext: Context) {
         // item, base64 4/3×) tanpa guna. Pengecualian: item termonitor
         // MEMPERTAHANKAN postBody — suksesor monitor mewarisinya
         // untuk POST ulang versi baru; checksum tak diwarisi suksesor
-        // (#512), jadi selalu dibuang. Lencana checksumVerified tetap
-        // (bukti verifikasi, bukan nilainya).
+        // (#512), jadi dibuang — KECUALI checksum SHA-256 yang
+        // sudah terbukti cocok (issue #2660): nilainya adalah
+        // bukti yang dituntut decode untuk mempercayai lencana
+        // checksumVerified sesudah restart (issue #2597), jadi
+        // membuangnya membuat lencana sah selalu hilang. Ukurannya
+        // tetap 64 hex, bukan muatan mati tak berbatas.
         val finished = updateItem(item.id, transform = { current ->
             val completed = buildCompleted(current)
             completed.copy(
                 postBody = if (completed.monitor) completed.postBody else "",
-                checksum = ""
+                checksum = retainedChecksumOnComplete(
+                    completed.checksum, completed.checksumVerified
+                )
             )
         })
         // Item dihapus sesudah ensurePublishedKept tetapi sebelum
@@ -6194,7 +6200,20 @@ class DownloadEngine(appContext: Context) {
         // integritas — ketidakcocokan di atas tetap menggagalkan unduhan,
         // tetapi lencana "Checksum verified" hanya untuk SHA-256.
         if (isStrongChecksumAlgo(algo)) {
-            updateItem(itemId) { it.copy(checksumVerified = true) }
+            // Hex yang terbukti cocok ikut disimpan kanonis bersama
+            // lencana (issue #2660): decode blob hanya mempercayai
+            // lencana item COMPLETED ber-checksum SHA-256 sah
+            // (issue #2597), sedangkan jalur sidecar tak pernah
+            // mengisi item.checksum dan corong selesai dulu
+            // mengosongkannya — lencana sah selalu hilang sesudah
+            // restart. Nilai ini bukti verifikasi, bukan ekspektasi
+            // unduhan berikut (penerus monitor tak mewarisinya, #512).
+            updateItem(itemId) {
+                it.copy(
+                    checksumVerified = true,
+                    checksum = hex.lowercase(Locale.ROOT)
+                )
+            }
             flushSave()
         }
         return null
@@ -9876,6 +9895,18 @@ private class SpeedThrottle(
  *  di-unit-test. */
 internal fun isStrongChecksumAlgo(algo: String): Boolean =
     algo.equals("SHA-256", ignoreCase = true)
+
+/** Checksum yang dipertahankan item COMPLETED (issue #2660):
+ *  hanya yang sudah terbukti cocok dan berlencana
+ *  checksumVerified — nilainya bukti yang dituntut
+ *  decodedChecksumVerified (issue #2597) agar lencana sah tak
+ *  hilang sesudah restart. Checksum lain (belum terverifikasi,
+ *  MD5/SHA-1 tanpa lencana) tetap dibuang sebagai muatan mati
+ *  (issue #2204). Murni agar bisa di-unit-test. */
+internal fun retainedChecksumOnComplete(
+    checksum: String,
+    checksumVerified: Boolean
+): String = if (checksumVerified) checksum else ""
 
 /** Mirror yang boleh dipakai saat attempt gagal (issue #1602): HANYA mirror
  *  manual yang dipilih pengguna (item.mirrors), dikurangi URL yang sudah
