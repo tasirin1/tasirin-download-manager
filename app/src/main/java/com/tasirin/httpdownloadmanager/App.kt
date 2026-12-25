@@ -15,6 +15,7 @@ import com.tasirin.httpdownloadmanager.download.DownloadEngine
 import com.tasirin.httpdownloadmanager.download.DownloadService
 import com.tasirin.httpdownloadmanager.download.invalidateNat64DiscoveryCache
 import com.tasirin.httpdownloadmanager.remote.HttpControlServer
+import com.tasirin.httpdownloadmanager.remote.ServerSecurity
 import com.tasirin.httpdownloadmanager.remote.ShareEntry
 import com.tasirin.httpdownloadmanager.util.CrashLog
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
@@ -186,7 +187,14 @@ class App : Application() {
                 cm.registerNetworkCallback(request, callback)
             }
         }.onFailure {
-            logEvent("NETWORK CALLBACK REGISTRATION FAILED: ${it.message?.take(80)}")
+            // Redaksi sebelum potong (issue #2642): take(80) dulu
+            // membelah token di batas sampai lolos pola redaksi.
+            logEvent(
+                "NETWORK CALLBACK REGISTRATION FAILED: " +
+                    CrashLog.capRedactedLogMessage(it.message.orEmpty(), 80) { msg ->
+                        ServerSecurity.redactLogTextForExport(msg)
+                    }
+            )
         }
     }
 
@@ -476,7 +484,14 @@ class App : Application() {
             CrashLog.append(context, tag, t)
             // Ringkasan satu baris masuk log server realtime + ekspor TXT,
             // supaya crash juga terlihat dari remote web tanpa buka file.
-            logEvent("CRASH [$tag]: ${t.javaClass.simpleName}: ${t.message?.take(160)}")
+            // Redaksi sebelum potong (issue #2642), pola margin
+            // yang sama seperti ringkasan callback jaringan.
+            logEvent(
+                "CRASH [$tag]: ${t.javaClass.simpleName}: " +
+                    CrashLog.capRedactedLogMessage(t.message.orEmpty(), 160) { msg ->
+                        ServerSecurity.redactLogTextForExport(msg)
+                    }
+            )
         }
     }
 }

@@ -66,6 +66,42 @@ class StreamsTest {
     }
 
     @Test
+    fun `readBoundedFlagged - deadline total menghentikan slow-drip (issue 2637)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2637.py): drip 1 byte per
+        // 9ms, deadline 25ms -> 3 byte lalu terpotong.
+        var nowMs = 0L
+        val drip = object : java.io.InputStream() {
+            override fun read(): Int = 'x'.code
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                nowMs += 9
+                b[off] = 'x'.code.toByte()
+                return 1
+            }
+        }
+        val cut = readBoundedFlagged(
+            drip, 100, deadlineNanos = 25_000_000L,
+            nowNanos = { nowMs * 1_000_000L }
+        )
+        assertEquals("xxx", cut.text)
+        assertEquals(true, cut.truncated)
+        // Deadline sudah lewat sebelum byte pertama: tak membaca.
+        val expired = readBoundedFlagged(
+            ByteArrayInputStream("abc".toByteArray()), 100,
+            deadlineNanos = 0L, nowNanos = { 0L }
+        )
+        assertEquals("", expired.text)
+        assertEquals(true, expired.truncated)
+        // Di dalam deadline: utuh, tak terpotong.
+        val whole = readBoundedFlagged(
+            ByteArrayInputStream("abc".toByteArray()), 100,
+            deadlineNanos = Long.MAX_VALUE, nowNanos = { 0L }
+        )
+        assertEquals("abc", whole.text)
+        assertEquals(false, whole.truncated)
+    }
+
+    @Test
     fun `decodePercentEncoded - plus literal dan charset dihormati`() {
         // Issue #1242: '+' BUKAN spasi di RFC 5987 (URLDecoder salah).
         assertEquals("a+b c.txt", decodePercentEncoded("a+b%20c.txt", "UTF-8"))

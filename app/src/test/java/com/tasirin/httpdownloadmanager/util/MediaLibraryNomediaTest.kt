@@ -190,4 +190,14 @@ class MediaLibraryNomediaTest {
         )
         return found!!.readText()
     }
+
+    @Test
+    fun `plafon skipped menagih baris nama null (issue 2645)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2645.py): plafon longgar
+        // 3000*4*8 = 96000 baris dilewati.
+        assertFalse(MediaLibrary.scanSkippedCapReached(96_000))
+        assertTrue(MediaLibrary.scanSkippedCapReached(96_001))
+        assertFalse(MediaLibrary.scanSkippedCapReached(0))
+    }
 }

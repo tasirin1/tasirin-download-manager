@@ -27,6 +27,11 @@ object Crypto {
     // entri lamanya tak lagi bisa didekripsi dan membuangnya.
     @Volatile var keyGeneration: Long = 0L
         private set
+    // Penghapusan entri kunci invalid gagal (issue #2647):
+    // alias lama tak boleh dimuat lagi sebagai kunci sehat;
+    // key() mencoba menghapusnya lagi tiap pemanggilan sampai
+    // berhasil, baru membangkitkan kunci baru.
+    @Volatile private var keyDeletePending: Boolean = false
 
     /** True bila enkripsi terakhir jatuh ke plaintext. Pemanggil bisa
      *  memutar ulang enkripsi setelah kunci pulih agar kredensial tak
@@ -114,18 +119,41 @@ object Crypto {
         return false
     }
 
+    /** Hasil invalidasi kunci (issue #2647, murni): generasi
+     *  SELALU naik — cache ciphertext kunci lama yatim walau
+     *  penghapusan entri gagal — dan kegagalan hapus menjadi
+     *  utang pending, bukan kunci invalid yang dimuat ulang
+     *  sebagai sehat. Ekspektasi dibuktikan port Python 1:1. */
+    internal data class InvalidateOutcome(
+        val generationBump: Boolean,
+        val deletePending: Boolean,
+        val retryWorthwhile: Boolean
+    )
+
+    internal fun invalidateOutcome(deleteOk: Boolean): InvalidateOutcome =
+        InvalidateOutcome(
+            generationBump = true,
+            deletePending = !deleteOk,
+            retryWorthwhile = deleteOk
+        )
+
     /** Buang entri kunci rusak + cache agar `key()` membangkitkan yang baru.
      *  True bila reset jalan (percobaan ulang layak), false bila reset
-     *  sendiri gagal. */
-    private fun invalidateKey(): Boolean = runCatching {
+     *  sendiri gagal — generasi tetap naik dan penghapusan menjadi
+     *  pending (issue #2647). */
+    private fun invalidateKey(): Boolean {
         synchronized(KEY_LOCK) {
             cachedKey = null
-            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS)
-            keyGeneration++
+            val deleteOk = runCatching {
+                val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS)
+            }.isSuccess
+            val outcome = invalidateOutcome(deleteOk)
+            if (outcome.generationBump) keyGeneration++
+            keyDeletePending = outcome.deletePending
+            return outcome.retryWorthwhile
         }
-        true
-    }.getOrDefault(false)
+    }
 
     /** True bila payload tersimpan lemah (plaintext eksplisit atau legacy tanpa prefix). */
     fun isWeakStorage(payload: String?): Boolean {
@@ -180,6 +208,12 @@ object Crypto {
                 "Crypto",
                 "decrypt failed (" + e.javaClass.simpleName + "), treating as empty"
             )
+            // Kunci invalid permanen: invalidasi sekarang juga
+            // (issue #2647), jangan menunggu encrypt berikutnya
+            // untuk penyembuhan — ciphertext ini memang tak akan
+            // pernah terdekripsi lagi, dan repository mempertahankan
+            // blob tersimpan untuk field yang gagal.
+            if (isKeyInvalidated(e)) invalidateKey()
             ""
         }
     }
@@ -191,6 +225,12 @@ object Crypto {
         synchronized(KEY_LOCK) {
             cachedKey?.let { return it }
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (keyDeletePending) {
+                // Coba lagi penghapusan yang gagal (issue #2647);
+                // masih gagal = jangan muat kunci invalid lama.
+                if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS)
+                keyDeletePending = false
+            }
             val existing = (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
             val k = existing ?: run {
                 val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")

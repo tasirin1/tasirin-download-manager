@@ -2576,6 +2576,8 @@ object ServerSecurity {
         !name.endsWith(" ") && !name.endsWith(".") &&
         name.none { c ->
             c.isISOControl() || c in '\u200E'..'\u200F' || c in '\u202A'..'\u202E' ||
+                c == '\u061C' || c in '\u200B'..'\u200D' ||
+                c == '\uFEFF' || c in '\u2028'..'\u2029' ||
                 c in '\u2066'..'\u2069'
         }
 

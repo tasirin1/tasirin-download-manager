@@ -221,6 +221,28 @@ class SocialMediaExtractorTest {
             )
         ))
         assertEquals(120, capped[0].title!!.length)
+        // Quality/mime/fileName raksasa diplafon (issue #2641);
+        // ekspektasi nama dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2641.py).
+        val bloated = SocialMediaExtractor.capExtractResults(listOf(
+            SocialMediaExtractor.Result(
+                "https://cdn.example.com/v.mp4",
+                "a".repeat(300) + ".mp4", "Judul",
+                quality = "q".repeat(500),
+                mimeType = "m".repeat(500)
+            )
+        ))[0]
+        assertEquals(64, bloated.quality.length)
+        assertEquals(128, bloated.mimeType.length)
+        assertEquals("a".repeat(236) + ".mp4", bloated.fileName)
+        assertEquals(
+            "pendek.mp4", SocialMediaExtractor.capExtractFileName("pendek.mp4")
+        )
+        assertTrue(
+            SocialMediaExtractor.capExtractFileName(
+                "\u6f22".repeat(200) + ".mp4"
+            )!!.toByteArray(Charsets.UTF_8).size <= 240
+        )
     }
 
     @Test
@@ -611,6 +633,7 @@ class SocialMediaExtractorTest {
         assertEquals("", SocialMediaExtractor.qualityFileTag("unknown"))
         assertEquals("", SocialMediaExtractor.qualityFileTag(""))
         assertEquals("", SocialMediaExtractor.qualityFileTag("???"))
+        assertEquals(32, SocialMediaExtractor.qualityFileTag("9".repeat(500)).length)
     }
 
     @Test
@@ -703,6 +726,21 @@ class SocialMediaExtractorTest {
             "{\"url\":\"https://$hhDomain/watch/ep-$it/\",\"title\":\"Ep $it\"}"
         }
         assertEquals(50, SocialMediaExtractor.parseEpisodeLinks(big).size)
+        // Plafon periksa (issue #2640): entri invalid ikut
+        // menagih, jadi valid sesudah 200 invalid tak dipindai.
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2640.py).
+        val invalidFirst = (1..250).joinToString(",", "[", "]") {
+            "{\"url\":\"https://$hhDomain/bukan-watch/$it\",\"title\":\"X\"}"
+        }.dropLast(1) +
+            ",{\"url\":\"https://$hhDomain/watch/ep-akhir/\",\"title\":\"Akhir\"}]"
+        assertTrue(SocialMediaExtractor.parseEpisodeLinks(invalidFirst).isEmpty())
+        val images = (1..250).joinToString(",") { "\"relatif$it.jpg\"" } +
+            ",\"https://a/akhir.jpg\""
+        val data = org.json.JSONObject("{\"images\":[$images]}")
+        assertTrue(
+            SocialMediaExtractor.tikTokImageResults(data, "TikTok_9", "T").isEmpty()
+        )
     }
 
     @Test
@@ -911,6 +949,17 @@ class SocialMediaExtractorTest {
             mapOf("Referer" to "https://a.com:8443/watch")
         )
         assertEquals("https://a.com:8443/", ref["Referer"])
+        // Ejaan nonstandar (issue #2639): ekspektasi port Python
+        // 1:1 (audit-dm-20261225-3/port-2639.py).
+        val nonstandard = SocialMediaExtractor.stripExtractCredentials(
+            mapOf(
+                "Cookie2" to "a", "Cookies" to "b", "X-Cookie" to "c",
+                "Set-Cookie" to "d", "Bearer" to "e",
+                "X-Credential" to "f", "X-Signature" to "g",
+                "Content-Type" to "application/json"
+            )
+        )
+        assertEquals(mapOf("Content-Type" to "application/json"), nonstandard)
     }
 
     @Test
@@ -937,6 +986,16 @@ class SocialMediaExtractorTest {
         assertFalse(SocialMediaExtractor.redirectDropsPostPayload(308, false, false))
         assertTrue(SocialMediaExtractor.redirectDropsPostPayload(301, false, false))
         assertFalse(SocialMediaExtractor.redirectDropsPostPayload(200, false, true))
+        // Pindah port efektif (issue #2638): ekspektasi port
+        // Python 1:1 (audit-dm-20261225-3/port-2638.py).
+        assertTrue(SocialMediaExtractor.extractPortChanged(
+            "https://h.example/x", "https://h.example:8443/x"))
+        assertFalse(SocialMediaExtractor.extractPortChanged(
+            "https://h.example/x", "https://h.example:443/x"))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(307, false, false, true))
+        assertTrue(SocialMediaExtractor.redirectDropsPostPayload(308, false, false, true))
+        assertFalse(SocialMediaExtractor.redirectDropsPostPayload(307, false, false, false))
+        assertFalse(SocialMediaExtractor.redirectDropsPostPayload(200, false, false, true))
     }
 
     @Test
@@ -1028,6 +1087,23 @@ class SocialMediaExtractorTest {
         assertTrue(SocialMediaExtractor.isJarEntrySendable(false, "http"))
         assertTrue(SocialMediaExtractor.isJarEntrySendable(false, "https"))
         assertFalse(SocialMediaExtractor.isJarEntrySendable(true, "HTTP"))
+        // Port asal jar (issue #2636): ekspektasi port Python 1:1
+        // (audit-dm-20261225-3/port-2636.py).
+        assertFalse(SocialMediaExtractor.isJarEntryPortSendable("https", -1, "https", 8443))
+        assertTrue(SocialMediaExtractor.isJarEntryPortSendable("https", -1, "https", -1))
+        assertTrue(SocialMediaExtractor.isJarEntryPortSendable("https", 8443, "https", 8443))
+        assertFalse(SocialMediaExtractor.isJarEntryPortSendable("https", 8443, "https", -1))
+        assertTrue(SocialMediaExtractor.isJarEntryPortSendable("http", -1, "https", -1))
+        assertFalse(SocialMediaExtractor.isJarEntryPortSendable("http", 8080, "http", -1))
+        assertTrue(SocialMediaExtractor.isJarEntryPortSendable("https", 443, "https", -1))
+        assertFalse(SocialMediaExtractor.isJarEntryPortSendable("ftp", -1, "https", -1))
+        // Cookie Result/probe hanya https port standar.
+        assertEquals("", SocialMediaExtractor.scopedResultCookies(
+            "www.youtube.com", "https://www.youtube.com:8443/watch?v=x", "SID=abc"))
+        assertEquals("", SocialMediaExtractor.scopedResultCookies(
+            "www.youtube.com", "http://www.youtube.com/watch?v=x", "SID=abc"))
+        assertEquals("", SocialMediaExtractor.probeCookiesForUrl(
+            "https://www.youtube.com:8443/x", "s=1"))
     }
 
     @Test
@@ -1104,6 +1180,13 @@ class SocialMediaExtractorTest {
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("ftp://cdn.example.com/v.mp4"))
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("file:///etc/passwd"))
         assertFalse(SocialMediaExtractor.isExtractRedirectAllowed("bukan url"))
+        // Userinfo pihak ketiga ditolak (issue #2646);
+        // ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2646.py).
+        assertFalse(SocialMediaExtractor.isExtractRedirectAllowed(
+            "https://user:pass@cdn.example.com/v.mp4"))
+        assertFalse(SocialMediaExtractor.isExtractRedirectAllowed(
+            "https://user@cdn.example.com/v.mp4"))
     }
 
     @Test

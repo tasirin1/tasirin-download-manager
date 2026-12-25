@@ -64,7 +64,7 @@ object FileNames {
      *  satu lintasan, tanpa membelah pasangan surrogate (issue
      *  #2550; loop lama meng-encode ulang substring tiap decrement
      *  sehingga O(n^2) untuk basis sangat panjang). */
-    private fun truncateToBytes(text: String, budget: Int): String {
+    internal fun truncateToBytes(text: String, budget: Int): String {
         if (budget <= 0) return ""
         var used = 0
         var cut = 0
@@ -101,7 +101,9 @@ object FileNames {
             // menamai unduhan "film.mp4<U+202E>apk" agar tampil seolah
             // video padahal APK).
             if (c.isISOControl() || c in '\u200E'..'\u200F' ||
-                c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069' ||
+                c in '\u202A'..'\u202E' || c == '\u061C' || c in '\u200B'..'\u200D' ||
+                c == '\uFEFF' || c in '\u2028'..'\u2029' ||
+                c in '\u2066'..'\u2069' ||
                 c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|'
             ) sb.append('_')
             else sb.append(c)

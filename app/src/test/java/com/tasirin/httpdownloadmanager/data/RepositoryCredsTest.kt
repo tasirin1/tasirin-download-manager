@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.data
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -67,6 +68,37 @@ class RepositoryCredsTest {
         assertTrue(shouldRetryCredEncryption(3, 2L, 3L))
         assertFalse(shouldRetryCredEncryption(4, 3L, 4L))
         assertFalse(shouldRetryCredEncryption(1, 2L, 2L))
+    }
+
+    @Test
+    fun `snapshot disiapkan sebelum invalidasi wajib encode ulang (issue 2635)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2635.py).
+        assertTrue(shouldRepreparePreparedSave(1L, 2L))
+        assertFalse(shouldRepreparePreparedSave(2L, 2L))
+        assertTrue(shouldRepreparePreparedSave(2L, 1L))
+    }
+
+    @Test
+    fun `kredensial tersimpan berasal dari item decode (issue 2644)`() {
+        // Blob: entri invalid ber-id x lebih dulu, lalu entri
+        // valid ber-id sama — decode mengambil yang valid, dan
+        // peta kredensial wajib dari entri yang sama, bukan
+        // entri pertama ber-id itu. Ekspektasi dibuktikan port
+        // Python 1:1 (audit-dm-20261225-3/port-2644.py).
+        val blob = org.json.JSONArray(
+            "[" +
+                "{\"id\":\"x\",\"url\":\"https://a/1\",\"state\":\"RUSAK\"," +
+                "\"username\":\"lama\"}," +
+                "{\"id\":\"x\",\"url\":\"https://a/2\",\"state\":\"PAUSED\"," +
+                "\"username\":\"sah\",\"headers\":\"h\"}" +
+                "]"
+        )
+        val decoded = DownloadItemCodec.decode(blob)
+        assertEquals(1, decoded.size)
+        val creds = storedCredsOf(decoded)
+        assertEquals("sah", creds["x"]?.first)
+        assertEquals("h", creds["x"]?.third)
     }
 
     @Test

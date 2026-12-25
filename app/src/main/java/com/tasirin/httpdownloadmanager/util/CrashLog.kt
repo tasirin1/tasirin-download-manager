@@ -74,13 +74,58 @@ object CrashLog {
     ): String {
         if (text.length <= maxChars) return redact(text)
         val half = maxChars / 2
-        val head = redact(
-            text.substring(0, minOf(text.length, half + margin))
-        ).take(half)
-        val tail = redact(
-            text.substring(maxOf(0, text.length - half - margin))
-        ).takeLast(half)
+        val head = trimPartialTokenHead(
+            redact(text.substring(0, minOf(text.length, half + margin))),
+            half
+        )
+        val tail = trimPartialTokenTail(
+            redact(text.substring(maxOf(0, text.length - half - margin))),
+            half
+        )
         return head + "\n... [crash log truncated] ...\n" + tail
+    }
+
+    /** Ringkasan pesan log berplafon tanpa membelah rahasia di
+     *  batas potong (issue #2642): redaksi berjalan atas jendela
+     *  [limit] + [margin] char, baru hasilnya dipangkas ke
+     *  [limit] — memotong dulu menyisakan potongan parsial token
+     *  yang tak dikenali pola redaksi. Murni dengan redactor
+     *  disuntikkan agar bisa di-unit-test. */
+    internal fun capRedactedLogMessage(
+        text: String,
+        limit: Int,
+        margin: Int = 8192,
+        redact: (String) -> String
+    ): String = trimPartialTokenHead(redact(text.take(limit + margin)), limit)
+
+    /** Kepala teredaksi dipangkas ke [limit] tanpa menyisakan
+     *  fragmen token yang melintasi batas (issue #2648):
+     *  rahasia yang lebih panjang dari margin redaksi tak
+     *  terlihat utuh oleh pola, jadi potongan parsialnya di
+     *  ekor kepala dibuang sampai whitespace terakhir. Murni;
+     *  ekspektasi dibuktikan port Python 1:1. */
+    internal fun trimPartialTokenHead(redacted: String, limit: Int): String {
+        val cut = redacted.take(limit)
+        if (redacted.length <= limit || cut.isEmpty()) return cut
+        if (cut.last().isWhitespace() || redacted[limit].isWhitespace()) {
+            return cut
+        }
+        val boundary = cut.indexOfLast { it.isWhitespace() }
+        return if (boundary >= 0) cut.substring(0, boundary) else ""
+    }
+
+    /** Cermin ekor [trimPartialTokenHead] (issue #2648):
+     *  fragmen token di awal ekor dibuang sampai whitespace
+     *  pertama. Murni. */
+    internal fun trimPartialTokenTail(redacted: String, limit: Int): String {
+        val cut = redacted.takeLast(limit)
+        val start = redacted.length - limit
+        if (start <= 0 || cut.isEmpty()) return cut
+        if (cut.first().isWhitespace() || redacted[start - 1].isWhitespace()) {
+            return cut
+        }
+        val boundary = cut.indexOfFirst { it.isWhitespace() }
+        return if (boundary >= 0) cut.substring(boundary + 1) else ""
     }
 
     fun append(context: Context, tag: String, t: Throwable) {
@@ -127,8 +172,23 @@ object CrashLog {
                         it.write(buf, start, buf.size - start)
                     }
                     if (!tmp.renameTo(file)) {
-                        file.delete()
-                        tmp.renameTo(file)
+                        // Fallback tanpa jendela kehilangan log
+                        // (issue #2648): geser asli ke cadangan,
+                        // pasang tmp, pulihkan cadangan bila
+                        // pemasangan gagal — bukan hapus dulu
+                        // lalu rename yang bisa gagal.
+                        val backup = File(dir, "$FILE_NAME.bak")
+                        backup.delete()
+                        if (file.renameTo(backup)) {
+                            if (tmp.renameTo(file)) {
+                                backup.delete()
+                            } else {
+                                backup.renameTo(file)
+                                tmp.delete()
+                            }
+                        } else {
+                            tmp.delete()
+                        }
                     }
                 }
             }

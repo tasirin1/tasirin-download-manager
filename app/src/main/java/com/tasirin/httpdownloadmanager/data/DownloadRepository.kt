@@ -107,7 +107,17 @@ class DownloadRepository(context: Context) {
         // kredensial tersimpan): blob antrean besar sebelumnya di-parse 3x
         // tiap load (length + decode + readStoredCreds).
         val arr = runCatching { org.json.JSONArray(raw) }.getOrNull()
-        val items = if (arr != null) DownloadItemCodec.decode(arr).map { item ->
+        // Kredensial tersimpan diambil dari item hasil decode
+        // itu sendiri (issue #2644): entri valid pertama per id,
+        // plafon hasil, dan plafon panjang field yang sama
+        // persis dengan decode — bukan sapuan terpisah yang bisa
+        // mengambil entri invalid/duplikat/di luar plafon.
+        val decodedItems = if (arr != null) {
+            DownloadItemCodec.decode(arr)
+        } else {
+            emptyList()
+        }
+        val items = decodedItems.map { item ->
             // Kredensial dan secret header/body disimpan terenkripsi (API 23+);
             // data era Android 5.0-5.1 tersimpan plaintext (Keystore AES belum tersedia)
             // dan nilai lama tanpa prefix lolos apa adanya lewat decrypt.
@@ -117,7 +127,7 @@ class DownloadRepository(context: Context) {
                 headers = Crypto.decrypt(item.headers),
                 postBody = Crypto.decrypt(item.postBody)
             )
-        } else emptyList()
+        }
         // Degradasi SEBAGIAN ikut memblokir save (issue #1673): dulu
         // hanya kehilangan TOTAL yang terdeteksi (items kosong tapi blob
         // tak kosong), sehingga satu entri korup hilang diam-diam dan
@@ -135,7 +145,7 @@ class DownloadRepository(context: Context) {
         }
         degradedLoad = isDegradedLoad(dropped, items.size, arr?.length())
         storedCreds.clear()
-        if (arr != null) storedCreds.putAll(readStoredCreds(arr))
+        storedCreds.putAll(storedCredsOf(decodedItems))
         recomputeWeakStorage()
         if (!shouldOverlayStoredProgress(progressInvalidationPending)) {
             // Blob progres pra-pembatalan belum terhapus dari disk
@@ -208,36 +218,6 @@ class DownloadRepository(context: Context) {
             }
             ProgressSource.NONE -> null
         }
-    }
-
-    /** Baca kredensial tersimpan (masih terenkripsi) per id dari array yang
-     *  sudah terparse oleh load (tanpa parse ulang blob mentah). */
-    private fun readStoredCreds(arr: org.json.JSONArray): Map<String, Quad> {
-        val out = HashMap<String, Quad>()
-        // Jendela sapu yang sama dengan decode (issue #2594):
-        // kredensial entri di luar jendela decode tak pernah
-        // dipakai item mana pun. Tanpa plafon hasil di sini —
-        // entri korup ber-id di awal jendela tak boleh mengusir
-        // kredensial item sah yang ter-decode sesudahnya.
-        for (i in 0 until minOf(arr.length(), DownloadItemCodec.MAX_SCANNED_ITEMS)) {
-            val o = arr.optJSONObject(i) ?: continue
-            val id = o.optString("id")
-            if (id.isBlank()) continue
-            // Duplikat id: pertahankan entri PERTAMA (issue #1059),
-            // sejajar dedupe codec #942. Menimpa tanpa syarat membuat
-            // peta kredensial berisi entri terakhir — preparePersist
-            // bisa menyuntikkan kredensial entri kedua ke item pertama
-            // yang bertahan (yang kredensialnya gagal decrypt), dan
-            // kredensial salah itu tersimpan permanen pada save berikut.
-            if (out.containsKey(id)) continue
-            out[id] = Quad(
-                o.optString("username", ""),
-                o.optString("password", ""),
-                o.optString("headers", ""),
-                o.optString("postBody", "")
-            )
-        }
-        return out
     }
 
     /** Simpan progres kompak (id -> bytes/total + downloaded per segmen pada
@@ -328,10 +308,17 @@ class DownloadRepository(context: Context) {
      *  urut di writePrepared — snapshot basi tidak menimpa yang baru. */
     class PreparedSave internal constructor(
         internal val seq: Long,
-        internal val encoded: String,
-        internal val progressVersion: Long,
-        internal val newStoredCreds: Map<String, Quad>,
-        internal val clearDegraded: Boolean
+        internal var encoded: String,
+        internal var progressVersion: Long,
+        internal var newStoredCreds: Map<String, Quad>,
+        internal val clearDegraded: Boolean,
+        // Generasi kunci saat encode + sumber plaintext untuk
+        // encode ulang bila kunci terinvalidasi sebelum commit
+        // (issue #2635); var agar snapshot yang sama (pola
+        // apply lalu commit) diperbarui di tempat, seq tetap.
+        internal var keyGeneration: Long,
+        internal val sourceItems: List<DownloadItem>,
+        internal val userCleared: Boolean
     )
 
     fun prepareSave(items: List<DownloadItem>): PreparedSave? =
@@ -364,30 +351,38 @@ class DownloadRepository(context: Context) {
         // Blob mentah dipertahankan untuk forensik + pemulihan sampai
         // penghapusan eksplisit pengguna (niat jelas, via clearAll).
         if (shouldBlockDegradedSave(degradedLoad, userCleared)) return null
-        val encItems = items.map { item ->
-            val stored = storedCreds[item.id]
-            if (stored != null && (shouldRestoreStored(item.username, stored.first) ||
-                        shouldRestoreStored(item.password, stored.second) ||
-                        shouldRestoreStored(item.headers, stored.third) ||
-                        shouldRestoreStored(item.postBody, stored.fourth))
-            ) {
-                // Sebagian field gagal di-decrypt: enkripsi ulang per field
-                // yang sehat, pertahankan blob asli untuk yang gagal.
-                item.copy(
-                    username = if (shouldRestoreStored(item.username, stored.first)) stored.first
-                    else Crypto.encrypt(item.username),
-                    password = if (shouldRestoreStored(item.password, stored.second)) stored.second
-                    else Crypto.encrypt(item.password),
-                    headers = if (shouldRestoreStored(item.headers, stored.third)) stored.third
-                    else Crypto.encrypt(item.headers),
-                    postBody = if (shouldRestoreStored(item.postBody, stored.fourth)) stored.fourth
-                    else Crypto.encrypt(item.postBody)
-                )
-            } else {
-                val (encUser, encPass, encHeaders, encBody) = encryptedCreds(item)
-                item.copy(username = encUser, password = encPass, headers = encHeaders, postBody = encBody)
+        // Seluruh snapshot wajib satu generasi kunci (issue
+        // #2635): invalidasi di tengah map membuat item awal
+        // terenkripsi kunci lama yang dibuang. Ulangi encode
+        // utuh sampai generasi stabil, berplafon seperti Quad.
+        var attempt = 0
+        var generationAtStart: Long
+        var encItems: List<DownloadItem>
+        do {
+            attempt++
+            generationAtStart = Crypto.keyGeneration
+            encItems = items.map { item ->
+                val stored = storedCreds[item.id]
+                if (stored != null && (shouldRestoreStored(item.username, stored.first) ||
+                            shouldRestoreStored(item.password, stored.second) ||
+                            shouldRestoreStored(item.headers, stored.third) ||
+                            shouldRestoreStored(item.postBody, stored.fourth))
+                ) {
+                    // Sebagian field gagal di-decrypt: enkripsi ulang
+                    // per field yang sehat dengan stabilitas generasi
+                    // yang sama seperti jalur normal (issue #2635),
+                    // pertahankan blob asli untuk yang gagal.
+                    val quad = restoredCreds(item, stored)
+                    item.copy(
+                        username = quad.first, password = quad.second,
+                        headers = quad.third, postBody = quad.fourth
+                    )
+                } else {
+                    val (encUser, encPass, encHeaders, encBody) = encryptedCreds(item)
+                    item.copy(username = encUser, password = encPass, headers = encHeaders, postBody = encBody)
+                }
             }
-        }
+        } while (shouldRetryCredEncryption(attempt, generationAtStart, Crypto.keyGeneration))
         // State TIDAK dimutasi di prepare (issue #2300): snapshot
         // bisa basi (dibuang writePrepared) atau commit-nya gagal —
         // storedCreds/degradedLoad/weakStorage hanya diterapkan di
@@ -398,7 +393,8 @@ class DownloadRepository(context: Context) {
         }
         return PreparedSave(
             ++persistSeq, DownloadItemCodec.encode(encItems), progressVersion,
-            newStoredCreds, items.isNotEmpty() || userCleared
+            newStoredCreds, items.isNotEmpty() || userCleared,
+            generationAtStart, items, userCleared
         )
     }
 
@@ -407,6 +403,18 @@ class DownloadRepository(context: Context) {
         // Snapshot basi (nomor urut lebih kecil dari yang sudah tertulis)
         // tidak boleh menimpa snapshot yang lebih baru.
         if (prepared.seq < writtenPersistSeq) return
+        // Snapshot disiapkan sebelum invalidasi kunci (issue
+        // #2635): ciphertext-nya kunci lama yang dibuang —
+        // encode ulang dari plaintext sumber sebelum menulis,
+        // di tempat agar seq/pola apply-lalu-commit utuh.
+        if (shouldRepreparePreparedSave(prepared.keyGeneration, Crypto.keyGeneration)) {
+            val fresh = preparePersist(prepared.sourceItems, prepared.userCleared)
+                ?: return
+            prepared.encoded = fresh.encoded
+            prepared.progressVersion = fresh.progressVersion
+            prepared.newStoredCreds = fresh.newStoredCreds
+            prepared.keyGeneration = fresh.keyGeneration
+        }
         // androidx edit{} mengembalikan Unit; hasil commit hanya
         // terbaca dari Editor.commit() eksplisit.
         val commitOk = if (blocking) {
@@ -477,6 +485,31 @@ class DownloadRepository(context: Context) {
             true
         }
         return progressClearSucceeded(newOk, legacyOk)
+    }
+
+    /** Quad cabang restore (issue #2635): field gagal decrypt
+     *  mempertahankan blob tersimpan, field sehat dienkripsi
+     *  ulang utuh sampai generasi kunci stabil selama percobaan
+     *  — sama seperti encryptedCreds, bukan per-field tanpa cek. */
+    private fun restoredCreds(item: DownloadItem, stored: Quad): Quad {
+        var attempt = 0
+        var generationAtStart: Long
+        var quad: Quad
+        do {
+            attempt++
+            generationAtStart = Crypto.keyGeneration
+            quad = Quad(
+                if (shouldRestoreStored(item.username, stored.first)) stored.first
+                else Crypto.encrypt(item.username),
+                if (shouldRestoreStored(item.password, stored.second)) stored.second
+                else Crypto.encrypt(item.password),
+                if (shouldRestoreStored(item.headers, stored.third)) stored.third
+                else Crypto.encrypt(item.headers),
+                if (shouldRestoreStored(item.postBody, stored.fourth)) stored.fourth
+                else Crypto.encrypt(item.postBody)
+            )
+        } while (shouldRetryCredEncryption(attempt, generationAtStart, Crypto.keyGeneration))
+        return quad
     }
 
     private fun encryptedCreds(item: DownloadItem): Quad {
@@ -719,3 +752,25 @@ internal fun shouldReturnCachedCreds(
     generationAtLookup: Long,
     currentGeneration: Long
 ): Boolean = generationAtLookup == currentGeneration
+
+/** Snapshot PreparedSave wajib di-encode ulang bila generasi
+ *  kunci berubah sesudah prepare (issue #2635): ciphertext
+ *  snapshot itu terikat kunci lama yang sudah dibuang.
+ *  Murni; ekspektasi dibuktikan port Python 1:1. */
+internal fun shouldRepreparePreparedSave(
+    preparedGeneration: Long,
+    currentGeneration: Long
+): Boolean = preparedGeneration != currentGeneration
+
+/** Peta kredensial tersimpan dari item hasil decode (issue
+ *  #2644): field item di titik ini masih nilai tersimpan
+ *  (belum di-decrypt), sudah lolos validitas entri, dedupe
+ *  id, plafon hasil, dan plafon panjang decode. Murni;
+ *  ekspektasi dibuktikan port Python 1:1. */
+internal fun storedCredsOf(
+    decodedItems: List<DownloadItem>
+): Map<String, DownloadRepository.Quad> = decodedItems.associate {
+    it.id to DownloadRepository.Quad(
+        it.username, it.password, it.headers, it.postBody
+    )
+}

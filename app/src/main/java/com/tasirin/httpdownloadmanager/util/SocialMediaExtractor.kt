@@ -13,7 +13,6 @@ import android.content.Context
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.TimeZone
 import java.util.Locale
@@ -181,7 +180,7 @@ object SocialMediaExtractor {
     private val IG_FILE_ID_RE = Regex("/(\\d+_\\d+_\\d+)_[a-z0-9]+\\.(?:jpg|jpeg|png|webp)")
     private val IG_SIZE_MARKER_RE = Regex("""s(\d+)x(\d+)""")
     private val IG_VIDEO_URL_RE = Regex("\"url\"\\s{0,64}:\\s{0,64}\"(https?://[^\"]{1,2048}?\\.mp4[^\"]{0,2048})\"")
-    private val IG_CONTEXT_OR_TOKEN_RE = Regex("contextJSON\\s*=\\s*\"|\"token\"\\s*:\\s*\"")
+    private val IG_CONTEXT_OR_TOKEN_RE = Regex("contextJSON\\s{0,64}=\\s{0,64}\"|\"token\"\\s{0,64}:\\s{0,64}\"")
     private val YT_PLAYER_RESP_RE =
         Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});\s*(?:var\s|</script)""")
     private val YT_PLAYER_RESP_LAX_RE = Regex("""ytInitialPlayerResponse\s*=\s*(\{.*?\});""")
@@ -354,20 +353,57 @@ object SocialMediaExtractor {
     internal fun instagramShortcode(url: String): String? =
         IG_SHORTCODE_RE.find(url)?.groupValues?.get(1)
 
+    /** Label kualitas hasil diplafon 64 (issue #2641): label
+     *  API pihak ketiga bisa ratusan KB dan diteruskan ke
+     *  dialog/JSON remote per opsi. Murni. */
+    internal fun capExtractQuality(quality: String): String =
+        FileNames.take(quality.trim(), 64)
+
+    /** Mime hasil diplafon 128 (issue #2641). Murni. */
+    internal fun capExtractMime(mime: String): String =
+        FileNames.take(mime.trim(), 128)
+
+    /** Nama berkas hasil diplafon 240 byte UTF-8, ekstensi
+     *  dipertahankan (issue #2641): tag/host raksasa dari API
+     *  tak menjadi nama berkas raksasa sebelum admission hilir.
+     *  Murni; ekspektasi dibuktikan port Python 1:1. */
+    internal fun capExtractFileName(name: String?): String? {
+        if (name == null) return null
+        if (name.toByteArray(Charsets.UTF_8).size <= 240) return name
+        val dot = name.lastIndexOf('.')
+        var base = if (dot > 0) name.substring(0, dot) else name
+        var ext = if (dot > 0) name.substring(dot) else ""
+        if (ext.toByteArray(Charsets.UTF_8).size >= 240) {
+            base = name
+            ext = ""
+        }
+        val budget = 240 - ext.toByteArray(Charsets.UTF_8).size
+        return FileNames.truncateToBytes(base, budget) + ext
+    }
+
     /** Pangkas daftar opsi ke plafon bersama (issue #2470) dan
-     *  plafon judul tiap opsi (issue #2604) di pintu keluar. */
+     *  plafon judul tiap opsi (issue #2604) di pintu keluar;
+     *  quality/mime/fileName ikut diplafon (issue #2641). */
     internal fun capExtractResults(results: List<Result>): List<Result> =
         results.take(MAX_EXTRACT_RESULTS).map { r ->
-            if ((r.title?.length ?: 0) > 120) {
-                r.copy(title = capExtractTitle(r.title))
-            } else {
-                r
-            }
+            r.copy(
+                title = if ((r.title?.length ?: 0) > 120) {
+                    capExtractTitle(r.title)
+                } else {
+                    r.title
+                },
+                quality = capExtractQuality(r.quality),
+                mimeType = capExtractMime(r.mimeType),
+                fileName = capExtractFileName(r.fileName)
+            )
         }
 
     /** Plafon konstruksi kandidat tercapai (issue #2546): loop parser
      *  berhenti SEBELUM membangun Result + cookie per entri, bukan
-     *  hanya memangkas di pintu keluar. Murni. */
+     *  hanya memangkas di pintu keluar. Sejak issue #2640 plafon
+     *  yang sama juga membatasi entri yang DIPERIKSA (valid maupun
+     *  invalid) agar array raksasa berisi entri invalid tak
+     *  dipindai seluruhnya. Murni. */
     internal fun extractCandidateCapReached(size: Int): Boolean =
         size >= MAX_EXTRACT_CANDIDATES
 
@@ -574,6 +610,9 @@ object SocialMediaExtractor {
         cookieDomains: Map<String, String> = emptyMap()
     ): String {
         if (cookies.isEmpty()) return ""
+        // Skema/port hasil dinilai juga (issue #2636): cookie
+        // halaman tak menempel ke hasil http/port non-standar.
+        if (!isStandardHttpsUrl(resultUrl)) return ""
         val resultHost = runCatching { URL(resultUrl).host }.getOrNull().orEmpty()
         if (!cookieJarVisible(pageHost, resultHost)) return ""
         val page = pageHost.trim().lowercase(Locale.ROOT).trimEnd('.')
@@ -1828,7 +1867,7 @@ object SocialMediaExtractor {
     ): List<Result> {
         val images = data.optJSONArray("images") ?: return emptyList()
         val out = mutableListOf<Result>()
-        for (i in 0 until images.length()) {
+        for (i in 0 until minOf(images.length(), MAX_EXTRACT_CANDIDATES)) {
             if (out.size >= MAX_EXTRACT_RESULTS) break
             val img = images.optString(i, "")
             if (!isExtractRedirectAllowed(img)) continue
@@ -2154,7 +2193,13 @@ object SocialMediaExtractor {
         // berjalan sekali. SEMUA kecocokan per format tetap dicoba
         // (issue #652).
         val tokenCandidates = mutableListOf<MatchResult>()
+        // Plafon kecocokan yang diperiksa (issue #2640): token
+        // ke-65 dst tak lagi membuat findAll berjalan sampai
+        // akhir dokumen; konteks sah jauh di bawah plafon ini.
+        var matchesExamined = 0
         for (match in IG_CONTEXT_OR_TOKEN_RE.findAll(html)) {
+            if (++matchesExamined > MAX_EXTRACT_CANDIDATES * 2) break
+            if (candidatesLeft <= 0 && tokenCandidates.size >= 64) break
             if (match.value.startsWith("contextJSON")) {
                 if (candidatesLeft <= 0 || scanBudget <= 0) break
                 candidatesLeft--
@@ -2221,7 +2266,7 @@ object SocialMediaExtractor {
         val sidecar = media.optJSONObject("edge_sidecar_to_children")
         val edges = sidecar?.optJSONArray("edges")
         if (edges != null && edges.length() > 0) {
-            for (i in 0 until edges.length()) {
+            for (i in 0 until minOf(edges.length(), MAX_EXTRACT_CANDIDATES)) {
                 if (extractCandidateCapReached(results.size)) break
                 val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
                 if (node.optBoolean("is_video", false)) {
@@ -2373,7 +2418,7 @@ object SocialMediaExtractor {
             val adaptiveFormats = streamingData.optJSONArray("adaptiveFormats")
             val allFormats = mutableListOf<JSONObject>()
             muxedFormats?.let {
-                for (i in 0 until it.length()) {
+                for (i in 0 until minOf(it.length(), MAX_EXTRACT_CANDIDATES)) {
                     if (extractCandidateCapReached(allFormats.size)) break
                     it.optJSONObject(i)?.let { f -> allFormats.add(f) }
                 }
@@ -2407,7 +2452,7 @@ object SocialMediaExtractor {
             // jebakan untuk pengguna.
             if (adaptiveFormats != null) {
                 val audioAd = bestAdaptivePair(streamingData).second
-                for (i in 0 until adaptiveFormats.length()) {
+                for (i in 0 until minOf(adaptiveFormats.length(), MAX_EXTRACT_CANDIDATES)) {
                     if (extractCandidateCapReached(options.size)) break
                     val fmt = adaptiveFormats.optJSONObject(i) ?: continue
                     val videoUrl = fmt.optString("url", "")
@@ -2479,7 +2524,10 @@ object SocialMediaExtractor {
         val tag = qualityLabel.filter {
             it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9'
         }
-        return if (tag.isEmpty() || tag.equals("Unknown", ignoreCase = true)) "" else tag
+        // Tag diplafon 32 (issue #2641): label raksasa tak
+        // menjadi nama berkas raksasa.
+        val capped = FileNames.take(tag, 32)
+        return if (capped.isEmpty() || capped.equals("Unknown", ignoreCase = true)) "" else capped
     }
 
     /** Nama berkas opsi YouTube (issue #1511): "<judul>[_<tag>].<ext>"
@@ -2816,7 +2864,8 @@ object SocialMediaExtractor {
      *  https — URL hasil berskema http tak boleh menerima cookie sesi
      *  plaintext. Murni agar bisa di-unit-test. */
     internal fun probeCookiesForUrl(url: String, cookies: String): String =
-        if (url.startsWith("https://", ignoreCase = true)) cookies else ""
+        // Port non-standar juga ditolak (issue #2636).
+        if (isStandardHttpsUrl(url)) cookies else ""
 
     private fun isUrlForbidden(url: String, cookies: String): Boolean {
         return runCatching {
@@ -3043,7 +3092,7 @@ object SocialMediaExtractor {
                 val audioPair = bestPipedAudioUrl(obj.optJSONArray("audioStreams"))
                 val options = mutableListOf<Result>()
                 val safeName = sanitizeFileName(title)
-                for (i in 0 until streams.length()) {
+                for (i in 0 until minOf(streams.length(), MAX_EXTRACT_CANDIDATES)) {
                     if (extractCandidateCapReached(options.size)) break
                     val s = streams.optJSONObject(i) ?: continue
                     val u = s.optString("url", "")
@@ -3448,10 +3497,14 @@ object SocialMediaExtractor {
         // tanpa '}' sesudahnya memindai sisa dokumen (kuadratik).
         var braceCache = -2
         var nextVideoCache = -2
+        var phExamined = 0
         for (match in PH_MEDIA_VIDEO_URL_RE.findAll(html)) {
             // Berhenti memindai sesudah plafon kandidat (issue
             // #2603): addCandidate saja tak menghentikan findAll.
+            // Kandidat tanpa quality ikut menagih plafon periksa
+            // (issue #2640), bukan hanya yang valid.
             if (found.size >= MAX_EXTRACT_CANDIDATES) break
+            if (++phExamined > MAX_EXTRACT_CANDIDATES) break
             val afterUrl = match.range.last + 1
             if (braceCache != -1 && braceCache < afterUrl) {
                 braceCache = html.indexOf('}', afterUrl)
@@ -3468,8 +3521,11 @@ object SocialMediaExtractor {
             // Jendela penerimaan tak berubah (dulu disaring takeIf
             // range.first < segmentEnd); kini jendela yang sama menjadi
             // batas pindai itu sendiri.
+            // Jendela salinan segmen diplafon (issue #2640):
+            // segmen tanpa kurung tutup tak menyalin sisa dokumen
+            // per kandidat; quality objek yang sama dekat URL-nya.
             val qualityMatch = PH_MEDIA_QUALITY_RE.find(
-                html.substring(afterUrl, segmentEnd)
+                html.substring(afterUrl, minOf(segmentEnd, afterUrl + 8192))
             )
             if (qualityMatch != null) {
                 addCandidate(
@@ -3478,8 +3534,10 @@ object SocialMediaExtractor {
                 )
             }
         }
+        var flashExamined = 0
         for (m in PH_FLASHVARS_Q_RE.findAll(html)) {
             if (found.size >= MAX_EXTRACT_CANDIDATES) break
+            if (++flashExamined > MAX_EXTRACT_CANDIDATES) break
             addCandidate(m.groupValues.getOrNull(2), m.groupValues.getOrNull(1)?.toIntOrNull() ?: 0)
         }
         if (found.isEmpty()) {
@@ -3497,8 +3555,10 @@ object SocialMediaExtractor {
         // TIDAK membawa cookie sesi.
         var fromGenericFallback = false
         if (found.isEmpty()) {
+            var genericExamined = 0
             for (m in HH_GENERIC_MEDIA_RE.findAll(html)) {
                 if (found.size >= MAX_EXTRACT_CANDIDATES) break
+                if (++genericExamined > MAX_EXTRACT_CANDIDATES) break
                 addCandidate(m.value, 0)
             }
             fromGenericFallback = found.isNotEmpty()
@@ -3586,8 +3646,10 @@ object SocialMediaExtractor {
         // (issue #2603), bukan hanya berhenti menambah.
         for (regex in listOf(HH_VIDEO_TAG_RE, HH_SOURCE_TAG_RE,
                              HH_DATA_SRC_RE, HH_JWPLAYER_RE)) {
+            var hhExamined = 0
             for (m in regex.findAll(html)) {
                 if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                if (++hhExamined > MAX_EXTRACT_CANDIDATES) break
                 addCandidate(m.groupValues.getOrNull(1))
             }
             if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
@@ -3599,14 +3661,18 @@ object SocialMediaExtractor {
             addCandidate(HH_TWITTER_STREAM_RE.find(html)?.groupValues?.getOrNull(1))
         }
         if (candidates.isEmpty()) {
+            var preloadExamined = 0
             for (m in HH_PRELOAD_RE.findAll(html)) {
                 if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                if (++preloadExamined > MAX_EXTRACT_CANDIDATES) break
                 addCandidate(m.groupValues.getOrNull(1))
             }
         }
         if (candidates.isEmpty()) {
+            var hhGenericExamined = 0
             for (m in HH_GENERIC_MEDIA_RE.findAll(html)) {
                 if (candidates.size >= MAX_EXTRACT_CANDIDATES) break
+                if (++hhGenericExamined > MAX_EXTRACT_CANDIDATES) break
                 addCandidate(m.value)
             }
         }
@@ -3641,7 +3707,8 @@ object SocialMediaExtractor {
         HH_RES_TAG_RE.find(url)?.let { return it.groupValues[1] + "p" }
         HH_DIM_TAG_RE.find(url)?.let { return it.groupValues[2] + "p" }
         val host = HH_HOST_TAG_RE.find(url)?.groupValues?.get(1) ?: "cdn"
-        return host.replace(':', '_')
+        // Host diplafon 64 (issue #2641).
+        return FileNames.take(host.replace(':', '_'), 64)
     }
 
     /** Bersihkan URL media HH: unescape JS/HTML + pangkas buntut sintaks. */
@@ -3672,7 +3739,7 @@ object SocialMediaExtractor {
             .getOrDefault("").lowercase(Locale.ROOT)
         val seen = LinkedHashSet<String>()
         val out = mutableListOf<EpisodeLink>()
-        for (i in 0 until arr.length()) {
+        for (i in 0 until minOf(arr.length(), HH_MAX_EPISODES * 4)) {
             if (out.size >= HH_MAX_EPISODES) break
             val obj = arr.optJSONObject(i) ?: continue
             var url = obj.optString("url").trim()
@@ -3731,7 +3798,7 @@ object SocialMediaExtractor {
         // sebelumnya semua video/foto satu tweet bernama persis sama dan
         // tak bisa dibedakan di daftar pilihan (Instagram sudah memberi
         // indeks). Media tunggal mempertahankan nama lama tanpa nomor.
-        for (i in 0 until media.length()) {
+        for (i in 0 until minOf(media.length(), MAX_EXTRACT_CANDIDATES)) {
             if (extractCandidateCapReached(options.size)) break
             val item = media.optJSONObject(i) ?: continue
             val suffix = if (media.length() > 1) "_${i + 1}" else ""
@@ -3974,6 +4041,9 @@ object SocialMediaExtractor {
         // Path tiap entri jar (issue #2239): tanpa atribut Path
         // berarti "/" (pola acceptedResponseCookies engine).
         val jarPaths = mutableMapOf<Pair<String, String>, String>()
+        // Asal (skema, port eksplisit) tiap entri jar (issue
+        // #2636): cookie tak menyeberang ke port efektif lain.
+        val jarOrigins = mutableMapOf<Pair<String, String>, Pair<String, Int>>()
         // Deadline total rantai hop (#246): 6 hop x 20 dtk bisa 120 dtk,
         // melampaui anggaran ekstraksi 60 dtk dan membuat tahap ini
         // ditinggal withTimeoutOrNull tanpa hasil. Hop berhenti di 45 dtk
@@ -3994,6 +4064,8 @@ object SocialMediaExtractor {
                     .getOrNull().orEmpty()
                 val currentPath = runCatching { java.net.URI(current).path }
                     .getOrNull().orEmpty().ifEmpty { "/" }
+                val currentPort = runCatching { java.net.URI(current).port }
+                    .getOrNull() ?: -1
                 // Pisahkan Cookie user (kunci huruf apa pun): cek
                 // containsKey("Cookie") yang peka huruf dulu membuat jar
                 // menimpa cookie: huruf kecil milik user.
@@ -4011,7 +4083,12 @@ object SocialMediaExtractor {
                     .filter { isExtractJarEntryVisible(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
                         currentHost, jarPaths[it.key] ?: "/", currentPath
-                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) &&
+                        jarOrigins[it.key]?.let { origin ->
+                            isJarEntryPortSendable(
+                                origin.first, origin.second, currentScheme, currentPort
+                            )
+                        } == true }
                     .map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
                 )
@@ -4060,6 +4137,7 @@ object SocialMediaExtractor {
                             secureJarKeys.remove(key)
                             hostOnlyJarKeys.remove(key)
                             jarPaths.remove(key)
+                            jarOrigins.remove(key)
                             return@forEach
                         }
                         // Nilai raksasa (issue #2234) tak disimpan:
@@ -4091,6 +4169,7 @@ object SocialMediaExtractor {
                             hostOnlyJarKeys.remove(key)
                         }
                         jarPaths[key] = parsed.path ?: "/"
+                        jarOrigins[key] = currentScheme to currentPort
                         if (currentScheme.equals("https", ignoreCase = true) ||
                             parsed.secure
                         ) {
@@ -4123,7 +4202,12 @@ object SocialMediaExtractor {
                     .filter { isExtractJarEntryVisible(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
                         currentHost, jarPaths[it.key] ?: "/", currentPath
-                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) &&
+                        jarOrigins[it.key]?.let { origin ->
+                            isJarEntryPortSendable(
+                                origin.first, origin.second, currentScheme, currentPort
+                            )
+                        } == true }
                 val cookiesStr = joinCookiePairsCapped(
                     finalVisible.map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
@@ -4139,7 +4223,7 @@ object SocialMediaExtractor {
                     .filter { !hostOnlyJarKeys.contains(it.key) }
                     .associate { it.key.first to it.value.second }
                 val html = if (type.contains("text/html", ignoreCase = true)) {
-                    readBodyLimited(conn.inputStream)
+                    readBodyLimited(conn, deadline)
                 } else {
                     null
                 }
@@ -4608,9 +4692,23 @@ object SocialMediaExtractor {
     /** Batas max body response (16 MB) supaya redirect ke HTML raksasa tidak OOM. */
     private const val MAX_RESPONSE_BYTES = 16L * 1024 * 1024
 
-    /** Baca body response secara terbatas — delegasi ke readBounded bersama. */
-    private fun readBodyLimited(input: InputStream): String {
-        return readBounded(input, MAX_RESPONSE_BYTES.toInt())
+    /** Baca body response terbatas ukuran DAN deadline total
+     *  rantai (issue #2637): readTimeout disusutkan ke sisa
+     *  anggaran agar satu read memblokir pun tak melewatinya,
+     *  dan readBounded menilai deadline sebelum tiap read
+     *  agar slow-drip berhenti di anggaran. */
+    private fun readBodyLimited(
+        conn: HttpURLConnection,
+        deadlineElapsedMs: Long
+    ): String {
+        val remainingMs = deadlineElapsedMs -
+            android.os.SystemClock.elapsedRealtime()
+        if (remainingMs <= 0L) return ""
+        conn.readTimeout = remainingMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        return readBounded(
+            conn.inputStream, MAX_RESPONSE_BYTES.toInt(),
+            System.nanoTime() + remainingMs * 1_000_000L
+        )
     }
 
     /** Redirect manual ekstraktor: HttpURLConnection mengirim ulang header Cookie/
@@ -4630,6 +4728,11 @@ object SocialMediaExtractor {
             val u = URL(target)
             val scheme = u.protocol.lowercase(Locale.ROOT)
             if (scheme != "http" && scheme != "https") return false
+            // Userinfo ditolak (issue #2646): URL hasil/redirect
+            // pihak ketiga ber-userinfo akan tersimpan sebagai
+            // item.url tak terenkripsi, tampil di UI/log, dan
+            // dikirim sebagai Basic auth oleh stack HTTP.
+            if (u.userInfo != null) return false
             !com.tasirin.httpdownloadmanager.download.isBlockedRedirectHost(u.host.orEmpty())
         } catch (_: Exception) { false }
     }
@@ -4690,12 +4793,31 @@ object SocialMediaExtractor {
      *  server redirect. Redirect 307/308 ke host yang SAMA tetap POST
      *  (pengalihan internal sah, mis. di dalam youtube.com). Issue #1924:
      *  307/308 juga membuang payload bila skema turun https -> http walau
-     *  host sama — body itu akan terkirim plaintext. Murni agar bisa
-     *  di-unit-test. */
-    internal fun redirectDropsPostPayload(code: Int, crossHost: Boolean, schemeDowngrade: Boolean = false): Boolean {
+     *  host sama — body itu akan terkirim plaintext. Issue #2638:
+     *  pindah port efektif juga membuang payload, selaras header
+     *  kredensial — layanan port lain belum tentu operator sama,
+     *  dan body memuat visitorData/URL yang sama sensitifnya.
+     *  Murni agar bisa di-unit-test. */
+    internal fun redirectDropsPostPayload(
+        code: Int,
+        crossHost: Boolean,
+        schemeDowngrade: Boolean = false,
+        portChanged: Boolean = false
+    ): Boolean {
         return code == 301 || code == 302 || code == 303 ||
-            ((crossHost || schemeDowngrade) && (code == 307 || code == 308))
+            ((crossHost || schemeDowngrade || portChanged) &&
+                (code == 307 || code == 308))
     }
+
+    /** Port efektif berubah antar-hop (issue #2638)? Tak
+     *  ter-parse = berubah (fail-closed). Murni. */
+    internal fun extractPortChanged(from: String, to: String): Boolean =
+        runCatching {
+            val a = URL(from)
+            val b = URL(to)
+            extractEffectivePort(a.protocol, a.port) !=
+                extractEffectivePort(b.protocol, b.port)
+        }.getOrDefault(true)
 
     /** Entri jar boleh dikirim ke hop berskema [targetScheme] (issue #1924):
      *  cookie yang dipasang lewat https tak boleh turun ke http polos —
@@ -4704,6 +4826,44 @@ object SocialMediaExtractor {
     internal fun isJarEntrySendable(secure: Boolean, targetScheme: String): Boolean {
         return !secure || !targetScheme.equals("http", ignoreCase = true)
     }
+
+    /** Port efektif hop (issue #2636): port eksplisit, atau
+     *  bawaan skema; -1 bila skema tak dikenal. Murni. */
+    internal fun extractEffectivePort(scheme: String, explicitPort: Int): Int =
+        if (explicitPort > 0) explicitPort else when {
+            scheme.equals("https", ignoreCase = true) -> 443
+            scheme.equals("http", ignoreCase = true) -> 80
+            else -> -1
+        }
+
+    /** Entri jar hanya ke port efektif yang sama dengan hop
+     *  pemasangnya (issue #2636, model ancaman port lain =
+     *  operator lain): pengecualian hanya pasangan port bawaan
+     *  kedua skema (upgrade http:80 -> https:443 tetap sah,
+     *  downgrade tetap ditolak isJarEntrySendable). Murni;
+     *  ekspektasi dibuktikan port Python 1:1. */
+    internal fun isJarEntryPortSendable(
+        originScheme: String,
+        originPort: Int,
+        targetScheme: String,
+        targetPort: Int
+    ): Boolean {
+        val origin = extractEffectivePort(originScheme, originPort)
+        val target = extractEffectivePort(targetScheme, targetPort)
+        if (origin <= 0 || target <= 0) return false
+        if (origin == target) return true
+        return origin == extractEffectivePort(originScheme, -1) &&
+            target == extractEffectivePort(targetScheme, -1)
+    }
+
+    /** URL https berport standar (issue #2636): cookie halaman
+     *  hanya menempel ke Result/probe seperti ini — http dan
+     *  port non-standar belum tentu operator yang sama. Murni. */
+    internal fun isStandardHttpsUrl(url: String): Boolean = runCatching {
+        val u = URL(url)
+        u.protocol.equals("https", ignoreCase = true) &&
+            extractEffectivePort(u.protocol, u.port) == 443
+    }.getOrDefault(false)
 
     /** Penghapusan cookie jar (Max-Age=0 / nilai kosong) wajib lolos
      *  gerbang yang sama dengan penanaman (issue #2292): Domain harus
@@ -4888,8 +5048,12 @@ object SocialMediaExtractor {
     private val EXTRACT_HEADER_KEEP = setOf(
         "user-agent", "accept", "accept-language", "accept-encoding", "range", "referer"
     )
+    // cookie/credential/signature/bearer menutup ejaan nonstandar
+    // Cookie2/Cookies/X-Cookie/Set-Cookie/Bearer/X-Credential/
+    // X-Signature yang lolos daftar lama (issue #2639).
     private val EXTRACT_CREDENTIAL_HEADER_PARTS = listOf(
-        "key", "token", "auth", "secret", "session", "password", "visitor"
+        "key", "token", "auth", "secret", "session", "password", "visitor",
+        "cookie", "credential", "signature", "bearer"
     )
 
     // internal agar bisa di-unit-test (issue #1564).
@@ -4940,6 +5104,9 @@ object SocialMediaExtractor {
         // Path tiap entri jar (issue #2239): tanpa atribut Path
         // berarti "/" (pola acceptedResponseCookies engine).
         val jarPaths = mutableMapOf<Pair<String, String>, String>()
+        // Asal (skema, port eksplisit) tiap entri jar (issue
+        // #2636): cookie tak menyeberang ke port efektif lain.
+        val jarOrigins = mutableMapOf<Pair<String, String>, Pair<String, Int>>()
         // Deadline total rantai (#307, pola fetchDrive #246): timeout
         // per hop yang dipasang ulang PENUH membuat satu rantai 6 hop
         // bisa 90-120 dtk — jauh melampaui cap tahap pemanggil — dan
@@ -4971,6 +5138,8 @@ object SocialMediaExtractor {
                     .getOrNull().orEmpty()
                 val currentPath = runCatching { java.net.URI(current).path }
                     .getOrNull().orEmpty().ifEmpty { "/" }
+                val currentPort = runCatching { java.net.URI(current).port }
+                    .getOrNull() ?: -1
                 // Cookie jar WAJIB ikut dikirim ke hop berikutnya
                 // (pola fetchDrive): versi lama hanya MENGUMPULKAN
                 // Set-Cookie tiap hop untuk hasil akhir, tetapi tidak
@@ -4993,7 +5162,12 @@ object SocialMediaExtractor {
                     .filter { isExtractJarEntryVisible(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
                         currentHost, jarPaths[it.key] ?: "/", currentPath
-                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) &&
+                        jarOrigins[it.key]?.let { origin ->
+                            isJarEntryPortSendable(
+                                origin.first, origin.second, currentScheme, currentPort
+                            )
+                        } == true }
                     .map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
                 )
@@ -5043,6 +5217,7 @@ object SocialMediaExtractor {
                             secureJarKeys.remove(key)
                             hostOnlyJarKeys.remove(key)
                             jarPaths.remove(key)
+                            jarOrigins.remove(key)
                             return@forEach
                         }
                         // Nilai raksasa (issue #2234) tak disimpan:
@@ -5074,6 +5249,7 @@ object SocialMediaExtractor {
                             hostOnlyJarKeys.remove(key)
                         }
                         jarPaths[key] = parsed.path ?: "/"
+                        jarOrigins[key] = currentScheme to currentPort
                         if (currentScheme.equals("https", ignoreCase = true) ||
                             parsed.secure
                         ) {
@@ -5104,7 +5280,12 @@ object SocialMediaExtractor {
                     .filter { isExtractJarEntryVisible(
                         hostOnlyJarKeys.contains(it.key), it.value.second,
                         currentHost, jarPaths[it.key] ?: "/", currentPath
-                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) }
+                    ) && isJarEntrySendable(secureJarKeys.contains(it.key), currentScheme) &&
+                        jarOrigins[it.key]?.let { origin ->
+                            isJarEntryPortSendable(
+                                origin.first, origin.second, currentScheme, currentPort
+                            )
+                        } == true }
                 val cookies = joinCookiePairsCapped(
                     finalVisible.map { "${it.key.first}=${it.value.first}" },
                     DownloadItemCodec.MAX_ADD_HEADERS_CHARS
@@ -5119,7 +5300,7 @@ object SocialMediaExtractor {
                     .filter { !hostOnlyJarKeys.contains(it.key) }
                     .associate { it.key.first to it.value.second }
                 // Baca terbatas: hindari OOM dari body redirect/HTML raksasa.
-                val body = readBodyLimited(conn.inputStream)
+                val body = readBodyLimited(conn, chainDeadline)
                 return HttpResult(body, cookies, hostOnlyNames, cookieDomains)
             } catch (_: Exception) { return null } finally {
                 race?.unregister(conn)
@@ -5187,18 +5368,23 @@ object SocialMediaExtractor {
                     if (!isExtractRedirectAllowed(next)) return null
                     val crossHost = !isExtractSameHost(current, next)
                     val downgrade = isExtractSchemeDowngrade(current, next)
+                    val portChanged = extractPortChanged(current, next)
                     if (redirectDropsExtractCredentials(current, next)) {
                         activeHeaders = stripExtractCredentials(activeHeaders)
                     }
                     current = next
-                    if (redirectDropsPostPayload(code, crossHost, downgrade)) {
+                    if (redirectDropsPostPayload(
+                            code, crossHost, downgrade,
+                            portChanged
+                        )
+                    ) {
                         method = "GET"
                         payload = null
                     }
                     return@repeat
                 }
                 if (code !in 200..299) return null
-                return readBodyLimited(conn.inputStream)
+                return readBodyLimited(conn, chainDeadline)
             } catch (_: Exception) { return null } finally {
                 race?.unregister(conn)
                 conn.disconnect()
