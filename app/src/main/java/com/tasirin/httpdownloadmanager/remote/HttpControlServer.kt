@@ -284,13 +284,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Pool pekerja HTTP global (issue #1563): thread tetap + antrean
      *  terbatas. Tak pernah di-shutdown (preseden ProbePool) agar
      *  stop/start pada instance yang sama tetap aman — closeAll pada
-     *  runner hanya menutup handler yang sedang berjalan. */
+     *  runner hanya menutup handler yang sedang berjalan. Thread
+     *  inti boleh kedaluwarsa saat menganggur (issue #2807):
+     *  instance yang diganti saat ganti port tak lagi meninggalkan
+     *  sampai 32 thread yatim seumur proses, sedangkan pool yang
+     *  sama tetap menerima tugas sesudah stop/start karena ia
+     *  tidak di-shutdown, hanya thread menganggurnya yang mati
+     *  dan dibuat lagi saat tugas berikutnya datang. */
     private val httpWorkerPool = ThreadPoolExecutor(
         HTTP_WORKER_THREADS, HTTP_WORKER_THREADS,
-        0L, TimeUnit.MILLISECONDS,
+        HTTP_WORKER_KEEP_ALIVE_MS, TimeUnit.MILLISECONDS,
         java.util.concurrent.ArrayBlockingQueue(HTTP_WORKER_QUEUE_MAX),
         { r -> Thread(r, "http-worker").apply { isDaemon = true } }
-    )
+    ).apply { allowCoreThreadTimeOut(true) }
 
     /** AsyncRunner NanoHTTPD berbatas koneksi (issue #1563): runner
      *  bawaan membuat thread baru per koneksi tanpa batas, jadi banjir
@@ -7247,6 +7253,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
          *  jumlah thread/koneksi yang bisa ditahan satu server. */
         private const val HTTP_WORKER_THREADS = 32
         private const val HTTP_WORKER_QUEUE_MAX = 32
+        /** Umur menganggur thread inti pool HTTP sebelum mati
+         *  (issue #2807): cukup panjang agar burst request tak
+         *  membuat ulang thread terus-menerus, cukup pendek agar
+         *  pool instance lama tak bocor seumur proses. */
+        private const val HTTP_WORKER_KEEP_ALIVE_MS = 60_000L
         private const val FS_PREFIX = "f:"
         private const val MS_PREFIX = "m:"
         private const val MAX_UPLOAD_BYTES = 2L * 1024 * 1024 * 1024
