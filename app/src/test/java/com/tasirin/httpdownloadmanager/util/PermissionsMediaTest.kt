@@ -80,6 +80,11 @@ class PermissionsMediaTest {
                 30, true, false, Permissions.FULL_ACCESS_PENDING_TTL_MS
             )
         )
+        // Stempel masa depan (jam mundur) kedaluwarsa (issue #2543,
+        // port Python 1:1 /tmp/port_2543.py).
+        assertEquals(null, StoragePrefs.pendingAgeMs(0L, 1000L))
+        assertEquals(500L, StoragePrefs.pendingAgeMs(500L, 1000L))
+        assertEquals(Long.MAX_VALUE, StoragePrefs.pendingAgeMs(2000L, 1000L))
         assertTrue(Permissions.hasFullAccessForSdk(30, needsAccess = false, fsFullAccessPref = false))
         assertTrue(Permissions.hasFullAccessForSdk(33, needsAccess = false, fsFullAccessPref = false))
         assertTrue(Permissions.hasFullAccessForSdk(36, needsAccess = false, fsFullAccessPref = true))

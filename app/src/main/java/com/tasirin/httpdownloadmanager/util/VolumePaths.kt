@@ -359,20 +359,64 @@ object VolumePaths {
      * segmen ".." tak menyelinap keluar hibah. Murni agar bisa
      * di-unit-test JVM.
      */
+    private val FAT_VOLUME_ID_RE = Regex("^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$")
+
+    /** Path kanonik leksikal untuk pencocokan hibah (issue #2529):
+     *  alias primer (/sdcard, /storage/self/primary, /mnt/sdcard)
+     *  dipetakan ke /storage/emulated/0, lalu segmen ./..// diselesaikan. */
+    fun canonicalGrantPath(path: String): String {
+        var p = path.trim()
+        for (alias in listOf("/sdcard", "/storage/self/primary", "/mnt/sdcard")) {
+            if (p == alias) { p = "/storage/emulated/0"; break }
+            if (p.startsWith("$alias/")) {
+                p = "/storage/emulated/0" + p.substring(alias.length); break
+            }
+        }
+        return normalizeLexically(p)
+    }
+
+    private fun isFatGrantPath(path: String): Boolean {
+        val seg = canonicalGrantPath(path).split('/')
+        return seg.size > 2 && seg[1] == "storage" &&
+            FAT_VOLUME_ID_RE.matches(seg[2])
+    }
+
+    /** Kunci banding dua path: dilipat kapital hanya bila salah satu
+     *  di volume FAT/exFAT (tak peka kapital); primer tetap peka. */
+    private fun grantCompareKey(path: String, foldCase: Boolean): String {
+        val canon = canonicalGrantPath(path)
+        return if (foldCase) canon.lowercase(java.util.Locale.ROOT) else canon
+    }
+
+    /** Apakah dua path saling menaungi/persis (batas segmen), dengan
+     *  semantik kapital FAT + alias primer (issue #2529). Murni. */
+    fun grantPathsOverlap(a: String, b: String): Boolean {
+        val fold = isFatGrantPath(a) || isFatGrantPath(b)
+        val ka = grantCompareKey(a, fold)
+        val kb = grantCompareKey(b, fold)
+        return ka.isNotEmpty() && kb.isNotEmpty() &&
+            (ka == kb || ka.startsWith("$kb/") || kb.startsWith("$ka/"))
+    }
+
     fun safGrantForPath(
         targetPath: String,
         grantTreeDocIds: List<String>
     ): Pair<String, List<String>>? {
-        val target = normalizeLexically(targetPath.trim())
+        val target = canonicalGrantPath(targetPath)
         var bestDocId: String? = null
         var bestGrantPath: String? = null
         var bestRelative: List<String> = emptyList()
         for (docId in grantTreeDocIds) {
-            val grantPath = treeDocumentIdToPath(docId) ?: continue
+            val grantPath = canonicalGrantPath(
+                treeDocumentIdToPath(docId) ?: continue
+            )
+            val fold = isFatGrantPath(target) || isFatGrantPath(grantPath)
+            val kt = grantCompareKey(target, fold)
+            val kg = grantCompareKey(grantPath, fold)
             val relative = when {
-                target == grantPath -> emptyList()
-                target.startsWith("$grantPath/") ->
-                    target.substring(grantPath.length + 1).split('/')
+                kt == kg -> emptyList()
+                kt.startsWith("$kg/") ->
+                    target.split('/').drop(grantPath.split('/').size)
                 else -> continue
             }
             if (bestGrantPath == null || grantPath.length > bestGrantPath.length) {

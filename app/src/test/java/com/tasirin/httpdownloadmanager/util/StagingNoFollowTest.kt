@@ -223,6 +223,11 @@ class StagingNoFollowTest {
             "saveStream harus membungkus writer dengan pelacak sekali-pakai",
             save.contains("TrackedWriter(writerMentah)")
         )
+        // Issue #2536: folder teks/publik gagal sebelum writer
+        // terkonsumsi jatuh ke kaskade berikut.
+        assertTrue(save.contains("if (writerConsumed(writer)) throw e"))
+        val pub = bodyOf(fileSaverStripped(), "fun writePublicDir(")
+        assertTrue(pub.contains("if (writerConsumed(writer)) throw e"))
     }
 
     @Test
@@ -260,9 +265,11 @@ class StagingNoFollowTest {
         // Issue #2441.
         val claim = bodyOf(fileSaverStripped(), "fun claimCustomDoc(")
         assertTrue(claim.contains("avoidNames = rejected"))
-        assertTrue(claim.contains("existingSize > 0L"))
+        // Issue #2530: vonis bersama gagal-tertutup, staging ikut.
+        assertTrue(claim.contains("claimedDocName(actual, unique, existingSize)"))
         val stage = bodyOf(fileSaverStripped(), "fun stageIntoDoc(")
         assertTrue(stage.contains("stagingDoc.name"))
+        assertTrue(stage.contains("claimedDocName(actual, \"\", size)"))
         val unique = bodyOf(fileSaverStripped(), "fun uniqueMediaStoreName(")
         assertTrue(unique.contains("getOrElse"))
     }
@@ -275,6 +282,17 @@ class StagingNoFollowTest {
         val data = bodyOf(fileSaverStripped(), "fun writeViaMediaStoreData(")
         assertTrue(data.contains("DISPLAY_NAME"))
         assertTrue(data.contains("actualData"))
+        // Issue #2532: rute MediaStore biasa + rename/organize +
+        // staging SAF membaca nama aktual, bukan nama diminta.
+        val save = bodyOf(fileSaverStripped(), "fun saveToMediaStore(")
+        assertTrue(save.contains("mediaStoreActualName(uri, unique)"))
+        val rename = bodyOf(fileSaverStripped(), "fun rename(item:")
+        assertTrue(rename.contains("mediaStoreActualName(uri, finalName)"))
+        val organize = bodyOf(fileSaverStripped(), "fun organizeByType(")
+        assertTrue(organize.contains("mediaStoreActualName(uri, unique)"))
+        val stage = bodyOf(fileSaverStripped(), "fun stageIntoDoc(")
+        assertTrue(stage.contains("DocumentsContract.renameDocument("))
+        assertTrue(!stage.contains("tree.findFile(unique)"))
     }
 
     @Test

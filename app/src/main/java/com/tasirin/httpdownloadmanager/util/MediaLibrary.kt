@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
@@ -44,6 +45,12 @@ object MediaLibrary {
      *  plafon — semua video dimaterialkan + token disegel per
      *  berkas sebelum take akhir. Murni. */
     internal fun isGalleryScanFull(size: Int): Boolean = size >= GALLERY_MAX_ENTRIES
+
+    /** Penambahan blok folder terpilih boleh melewati plafon global
+     *  (issue #2535): anggaran blok itu sendiri (issue #446) yang
+     *  membatasinya, bukan sisa global yang bisa nol. Murni. */
+    internal fun galleryAddAllowed(size: Int, bypassGlobalCap: Boolean): Boolean =
+        bypassGlobalCap || !isGalleryScanFull(size)
     /** Batas baris LUAR-folder yang dilewati per scan saat saringan
      *  folder aktif (issue #1503): baris luar-folder murah (pencocokan
      *  string saja, tanpa stat sejak #1479), jadi plafonnya jauh lebih
@@ -61,6 +68,12 @@ object MediaLibrary {
     internal const val MAX_SCAN_VISITED_NODES = 20_000
     internal fun scanVisitBudgetExhausted(visited: Int): Boolean =
         visited >= MAX_SCAN_VISITED_NODES
+
+    /** Berapa anak satu direktori boleh diambil dari sisa anggaran
+     *  kunjungan (issue #2539, murni): direktori raksasa tak boleh
+     *  dimaterialkan/diproses melewati anggaran bersama. */
+    internal fun scanVisitTake(visited: Int, childCount: Int): Int =
+        minOf(childCount, (MAX_SCAN_VISITED_NODES - visited).coerceAtLeast(0))
     private const val THUMB_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
     // TTL disimpan per-cache: cache fallback (600 dtk) yang masih valid
@@ -351,11 +364,25 @@ object MediaLibrary {
      *  pernah cocok dengan RELATIVE_PATH baris SSD "Movies/").
      *  Batas segmen ditegakkan: sibling berawalan sama
      *  (/storage/emulated/0evil) bukan di bawah root. */
+    /** Folder alias primer (/sdcard, /storage/self/primary,
+     *  /mnt/sdcard, /storage/emulated/legacy) ke bentuk kanonik
+     *  /storage/emulated/0 (issue #2542, murni). */
+    internal fun canonicalPrimaryFolder(folder: String): String {
+        val clean = VolumePaths.canonicalGrantPath(folder.trim())
+        val legacy = "/storage/emulated/legacy"
+        return when {
+            clean == legacy -> "/storage/emulated/0"
+            clean.startsWith("$legacy/") ->
+                "/storage/emulated/0" + clean.substring(legacy.length)
+            else -> clean
+        }
+    }
+
     internal fun folderVolumeRelative(
         folder: String,
         galleryRoot: String
     ): Pair<String, String>? {
-        val clean = folder.trim().trimEnd('/')
+        val clean = canonicalPrimaryFolder(folder).trimEnd('/')
         val root = galleryRoot.trim().trimEnd('/')
         if (clean.isEmpty()) return null
         if (clean == root) return "external_primary" to ""
@@ -618,21 +645,26 @@ object MediaLibrary {
     internal class AllowedFolder(val raw: String, root: String) {
         val cleanRoot: String = root.trim().trimEnd('/')
         val prefix: String = "$raw/"
+        // Folder alias primer dinilai dari bentuk kanoniknya
+        // (issue #2542): /sdcard/Movies adalah folder primer yang
+        // sama dengan /storage/emulated/0/Movies.
+        private val canonRaw: String =
+            canonicalPrimaryFolder(raw).trimEnd('/')
         // Batas segmen (issue #2436): sibling berawalan sama
         // (/storage/emulated/0evil) bukan di bawah root.
         val relLc: String? = when {
-            raw == cleanRoot -> ""
-            raw.startsWith("$cleanRoot/") ->
-                raw.substring(cleanRoot.length + 1)
+            canonRaw == cleanRoot -> ""
+            canonRaw.startsWith("$cleanRoot/") ->
+                canonRaw.substring(cleanRoot.length + 1)
                     .lowercase(java.util.Locale.ROOT)
             else -> null
         }
-        val isWholeRoot: Boolean = raw == cleanRoot
+        val isWholeRoot: Boolean = canonRaw == cleanRoot
         // Volume + rel folder ini (issue #2436): saringan final
         // baris DATA-null menilai RELATIVE_PATH terhadap volume
         // folder terpilih, bukan selalu root primer.
         private val volumeRelative: Pair<String, String>? =
-            folderVolumeRelative(raw, cleanRoot)
+            folderVolumeRelative(canonRaw, cleanRoot)
         val volumeName: String? = volumeRelative?.first
         val volumeRelLc: String? = volumeRelative?.second
             ?.lowercase(java.util.Locale.ROOT)
@@ -721,9 +753,8 @@ object MediaLibrary {
     // me-rescan (umum di Android 6 saat berkas dicolok via USB/PC).
     // Kasus DATA absolut: folder induk berkas, root pindai = root
     // volume path itu (primer atau volume lain). Kasus DATA null
-    // (Android 11+): folder = root primer + RELATIVE_PATH — hanya
-    // bila volumenya primer; baris volume non-primer tanpa DATA tak
-    // bisa dipetakan ke path filesystem, jadi tak divonis (residu).
+    // (Android 11+): folder = akar volume baris itu +
+    // RELATIVE_PATH (primer maupun sekunder, issue #2542).
     // Murni kecuali stat filesystem lewat `hasNomediaAncestor`.
     internal fun isMediaStoreRowNomediaHidden(
         filePath: String?,
@@ -738,9 +769,20 @@ object MediaLibrary {
                 dir, scanRootCanonFor(filePath, galleryRoot, galleryRootCanon)
             )
         }
-        if (volumeName != null && volumeName != "external_primary") return false
         val rel = relativePath?.trim('/')?.trimEnd('/').orEmpty()
-        return hasNomediaAncestor(File(galleryRoot, rel), galleryRootCanon)
+        // Issue #2542: baris volume sekunder DATA-null terpetakan
+        // langsung ke /storage/<volume>/<rel> (volume FAT), jadi
+        // .nomedia di sana wajib dihormati seperti primer. Nama
+        // volume tak sah (memuat pemisah/traversal) tak divonis.
+        val vol = volumeName?.trim().orEmpty()
+        if (vol.isEmpty() || vol == "external" ||
+            vol == "external_primary"
+        ) {
+            return hasNomediaAncestor(File(galleryRoot, rel), galleryRootCanon)
+        }
+        if (vol.contains('/') || vol == "." || vol == "..") return false
+        val volumeRoot = "/storage/$vol"
+        return hasNomediaAncestor(File(volumeRoot, rel), volumeRoot)
     }
 
     // internal (bukan private) agar uji galeri menyusun jalur produksi
@@ -1037,17 +1079,22 @@ object MediaLibrary {
         // sehingga token lama mati (memo ikut dibuang di cachedToken).
         val secret = StoragePrefs.serverSessionSecret(context)
 
-        fun addFile(f: File, isPartial: Boolean = false, rootCanon: String? = null) {
-            if (isGalleryScanFull(list.size)) return
-            if (!f.isFile) return
+        fun addFile(
+            f: File,
+            isPartial: Boolean = false,
+            rootCanon: String? = null,
+            bypassGlobalCap: Boolean = false
+        ): Boolean {
+            if (!galleryAddAllowed(list.size, bypassGlobalCap)) return false
+            if (!f.isFile) return false
             // (issue #1950): bila root kanonikal folder pindai diberikan
             // (blok 1 dan 5), tolak berkas yang kanoniknya keluar dari
             // root — symlink video ke luar folder tak boleh terindeks.
             // Tanpa root (blok 3 internal, walk 4b/6 yang sudah memfilter
             // sendiri) perilaku lama dipertahankan.
-            if (rootCanon != null && !staysInScanRoot(f, rootCanon)) return
+            if (rootCanon != null && !staysInScanRoot(f, rootCanon)) return false
             val name = if (isPartial) f.name.removeSuffix(".part") else f.name
-            if (!isGalleryVideo(name)) return
+            if (!isGalleryVideo(name)) return false
             list.add(
                 MediaEntry(
                     name = name,
@@ -1060,6 +1107,7 @@ object MediaLibrary {
                     progressPercent = -1
                 )
             )
+            return true
         }
 
         fun addDoc(df: DocumentFile) {
@@ -1089,6 +1137,42 @@ object MediaLibrary {
             )
         }
 
+        // Iterasi anak datar beranggaran (issue #2539): API 26+
+        // memakai DirectoryStream yang mengalir (tanpa array
+        // raksasa listFiles), API <26 jatuh ke listFiles tetapi
+        // iterasinya tetap berhenti di anggaran kunjungan bersama.
+        // action mengembalikan false untuk berhenti (daftar penuh).
+        fun forEachFlatChild(
+            dir: File,
+            videoOnly: Boolean,
+            action: (File) -> Boolean
+        ) {
+            if (Build.VERSION.SDK_INT >= 26) {
+                runCatching {
+                    java.nio.file.Files.newDirectoryStream(dir.toPath()).use { stream ->
+                        for (path in stream) {
+                            if (scanVisitBudgetExhausted(++visitedNodes)) break
+                            val child = path.toFile()
+                            if (videoOnly && !isGalleryVideo(child.name)) continue
+                            if (!action(child)) break
+                        }
+                    }
+                }
+            } else {
+                val children = if (videoOnly) {
+                    dir.listFiles(java.io.FilenameFilter { _, name ->
+                        isGalleryVideo(name)
+                    }).orEmpty()
+                } else {
+                    dir.listFiles().orEmpty()
+                }
+                for (child in children) {
+                    if (scanVisitBudgetExhausted(++visitedNodes)) break
+                    if (!action(child)) break
+                }
+            }
+        }
+
         // 1) Folder teks (Android 6-7 / folder kustom lewat path)
         // Validasi ulang saat dipakai (issue #2037, residu #1995):
         // folder teks dinilai ulang lewat serveTextFolder terhadap
@@ -1107,7 +1191,6 @@ object MediaLibrary {
             StoragePrefs.getTextFolder(context),
             Permissions.hasFullAccess(context)
         )?.let { f ->
-            val videoFilter = java.io.FilenameFilter { _, name -> isGalleryVideo(name) }
             // (issue #1950): listFiles datar wajib memakai penjaga yang
             // sama dengan walk blok 4b/6 — symlink video di folder ini
             // yang menunjuk ke luar folder ditolak addFile.
@@ -1116,9 +1199,9 @@ object MediaLibrary {
             // leluhur ber-.nomedia) disembunyikan Android — jangan pindai.
             if (!hasNomediaAncestor(f, rootCanon)) {
                 runCatching {
-                    for (child in f.listFiles(videoFilter).orEmpty()) {
-                        if (isGalleryScanFull(list.size)) break
-                        addFile(child, rootCanon = rootCanon)
+                    forEachFlatChild(f, videoOnly = true) { child ->
+                        if (isGalleryScanFull(list.size)) false
+                        else { addFile(child, rootCanon = rootCanon); true }
                     }
                 }
             }
@@ -1127,23 +1210,67 @@ object MediaLibrary {
         // 2) Folder kustom (SAF tree)
         StoragePrefs.getFolderUri(context)?.let { uri ->
             runCatching {
-                val tree = DocumentFile.fromTreeUri(context, uri) ?: return@runCatching
-                fun addDocTree(doc: DocumentFile, depth: Int) {
+                // Anak dibaca lewat kursor DocumentsContract dan
+                // berhenti di sisa anggaran kunjungan (issue #2539):
+                // DocumentFile.listFiles mematerialkan seluruh anak
+                // direktori raksasa lewat IPC sebelum anggaran sempat
+                // dihitung.
+                fun addDocTree(docId: String, depth: Int) {
                     if (list.size >= GALLERY_MAX_ENTRIES || depth > 16) return
                     if (scanVisitBudgetExhausted(visitedNodes)) return
-                    val children = runCatching { doc.listFiles() }.getOrNull() ?: return
-                    visitedNodes += children.size
+                    val childrenUri =
+                        DocumentsContract.buildChildDocumentsUriUsingTree(
+                            uri, docId
+                        )
+                    val children = mutableListOf<Triple<String, String?, Boolean>>()
+                    val cursor = runCatching {
+                        context.contentResolver.query(
+                            childrenUri,
+                            arrayOf(
+                                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                                DocumentsContract.Document.COLUMN_MIME_TYPE
+                            ),
+                            null, null, null
+                        )
+                    }.getOrNull() ?: return
+                    var examined = 0
+                    cursor.use { c ->
+                        val limit = scanVisitTake(visitedNodes, Int.MAX_VALUE)
+                        while (examined < limit && c.moveToNext()) {
+                            examined++
+                            children.add(
+                                Triple(
+                                    c.getString(0) ?: continue,
+                                    c.getString(1),
+                                    c.getString(2) ==
+                                        DocumentsContract.Document.MIME_TYPE_DIR
+                                )
+                            )
+                        }
+                    }
+                    visitedNodes += examined
                     // (issue #2237): folder berisi .nomedia disembunyikan
-                    // Android — jangan turun ke subtree-nya. Cek dari
-                    // daftar anak yang sudah dibaca (tanpa query tambahan).
-                    if (children.any { it.isFile && it.name == ".nomedia" }) return
-                    for (child in children) {
+                    // Android — jangan turun ke subtree-nya.
+                    if (children.any { !it.third && it.second == ".nomedia" }) {
+                        return
+                    }
+                    for ((childId, _, isDir) in children) {
                         if (list.size >= GALLERY_MAX_ENTRIES) return
-                        if (child.isDirectory) addDocTree(child, depth + 1)
-                        else addDoc(child)
+                        if (isDir) {
+                            addDocTree(childId, depth + 1)
+                        } else {
+                            val childUri = DocumentsContract
+                                .buildDocumentUriUsingTree(uri, childId)
+                            DocumentFile.fromSingleUri(context, childUri)
+                                ?.let { addDoc(it) }
+                        }
                     }
                 }
-                addDocTree(tree, 0)
+                val rootDocId = runCatching {
+                    DocumentsContract.getTreeDocumentId(uri)
+                }.getOrNull() ?: return@runCatching
+                addDocTree(rootDocId, 0)
             }
         }
 
@@ -1151,12 +1278,16 @@ object MediaLibrary {
         //    Selalu disertakan (bukan MediaStore) — partial download harus terlihat.
         runCatching {
             val dir = File(context.filesDir, "downloads")
-            for (f in dir.listFiles().orEmpty()) {
-                if (isGalleryScanFull(list.size)) break
-                if (f.isFile && f.name.endsWith(".part")) {
-                    addFile(f, isPartial = true)
+            forEachFlatChild(dir, videoOnly = false) { f ->
+                if (isGalleryScanFull(list.size)) {
+                    false
                 } else {
-                    addFile(f)
+                    if (f.isFile && f.name.endsWith(".part")) {
+                        addFile(f, isPartial = true)
+                    } else {
+                        addFile(f)
+                    }
+                    true
                 }
             }
         }
@@ -1172,10 +1303,14 @@ object MediaLibrary {
             val appDirs = context.getExternalFilesDirs(null).filterNotNull()
             for (dir in appDirs) {
                 if (isGalleryScanFull(list.size)) break
-                for (f in dir.listFiles().orEmpty()) {
-                    if (isGalleryScanFull(list.size)) break
-                    if (f.isFile && f.name.endsWith(".part")) {
-                        addFile(f, isPartial = true)
+                forEachFlatChild(dir, videoOnly = false) { f ->
+                    if (isGalleryScanFull(list.size)) {
+                        false
+                    } else {
+                        if (f.isFile && f.name.endsWith(".part")) {
+                            addFile(f, isPartial = true)
+                        }
+                        true
                     }
                 }
             }
@@ -1426,9 +1561,9 @@ object MediaLibrary {
                     // (issue #2237, pola yang sama dengan blok 1):
                     // folder Download berisi .nomedia disembunyikan.
                     if (!hasNomediaAncestor(dir, rootCanon)) {
-                        for (child in dir.listFiles().orEmpty()) {
-                            if (isGalleryScanFull(list.size)) break
-                            addFile(child, rootCanon = rootCanon)
+                        forEachFlatChild(dir, videoOnly = false) { child ->
+                            if (isGalleryScanFull(list.size)) false
+                            else { addFile(child, rootCanon = rootCanon); true }
                         }
                     }
                 }
@@ -1481,7 +1616,14 @@ object MediaLibrary {
                                     ?.let { canon -> isInsideRoot(canon, rootCanon) } == true
                         }
                         .take((GALLERY_MAX_ENTRIES - addedByScan).coerceAtLeast(0))
-                        .forEach { addFile(it); addedByScan++ }
+                        .forEach {
+                            // Anggaran blok sendiri (issue #2535):
+                            // lewati plafon global, hitung hanya
+                            // penambahan yang benar-benar masuk.
+                            if (addFile(it, bypassGlobalCap = true)) {
+                                addedByScan++
+                            }
+                        }
                 }
             }
         }

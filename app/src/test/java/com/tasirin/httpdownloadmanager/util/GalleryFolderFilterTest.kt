@@ -57,6 +57,34 @@ class GalleryFolderFilterTest {
     }
 
     @Test
+    fun `folder galeri alias primer cocok untuk baris DATA null`() {
+        // Issue #2542 (port Python 1:1 /tmp/port_2542.py).
+        assertEquals(
+            "external_primary" to "Movies",
+            MediaLibrary.folderVolumeRelative("/sdcard/Movies", root)
+        )
+        assertEquals(
+            "external_primary" to "Movies",
+            MediaLibrary.folderVolumeRelative(
+                "/storage/self/primary/Movies", root
+            )
+        )
+        assertEquals(
+            "external_primary" to "",
+            MediaLibrary.folderVolumeRelative("/storage/emulated/legacy", root)
+        )
+        assertTrue(
+            tampil(
+                null, "Movies/", root, listOf("/sdcard/Movies"),
+                volumeName = "external_primary"
+            )
+        )
+        assertTrue(
+            tampil("$root/Movies/VID.mp4", null, root, listOf("/sdcard/Movies"))
+        )
+    }
+
+    @Test
     fun `path absolut - file di folder atau subfolder cocok`() {
         assertTrue(tampil("$folder/VID.mp4", null, root, listOf(folder)))
         assertTrue(tampil("$folder/sub/VID.mp4", null, root, listOf(folder)))
@@ -124,6 +152,12 @@ class GalleryFolderFilterTest {
         assertFalse(MediaLibrary.isGalleryScanFull(2999))
         assertTrue(MediaLibrary.isGalleryScanFull(3000))
         assertTrue(MediaLibrary.isGalleryScanFull(3001))
+        // Issue #2535 (port Python 1:1 /tmp/port_2535.py): blok
+        // folder terpilih beranggaran sendiri melewati plafon global.
+        assertTrue(MediaLibrary.galleryAddAllowed(2999, bypassGlobalCap = false))
+        assertFalse(MediaLibrary.galleryAddAllowed(3000, bypassGlobalCap = false))
+        assertTrue(MediaLibrary.galleryAddAllowed(3000, bypassGlobalCap = true))
+        assertTrue(MediaLibrary.galleryAddAllowed(6000, bypassGlobalCap = true))
     }
 
     @Test

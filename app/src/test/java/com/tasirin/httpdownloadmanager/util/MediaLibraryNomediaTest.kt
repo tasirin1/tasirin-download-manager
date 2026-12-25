@@ -88,7 +88,7 @@ class MediaLibraryNomediaTest {
         assertTrue(src.contains("if (!hasNomediaAncestor(f, rootCanon))"))
         assertTrue(src.contains("if (!hasNomediaAncestor(dir, rootCanon))"))
         // Blok 2 (SAF tree): pangkas dari daftar anak yang dibaca.
-        assertTrue(src.contains("it.name == \".nomedia\""))
+        assertTrue(src.contains("it.second == \".nomedia\""))
     }
 
     @Test
@@ -135,8 +135,9 @@ class MediaLibraryNomediaTest {
                 null, "visible/", "external_primary", root.absolutePath, rootCanon(root)
             )
         )
-        // Volume non-primer tanpa DATA tak bisa dipetakan ke path
-        // filesystem, jadi tak divonis (residu yang didokumentasikan).
+        // Volume sekunder tanpa DATA kini dipetakan ke
+        // /storage/<volume>/<rel> (issue #2542); volume itu tak ada
+        // di mesin uji sehingga tak ada .nomedia yang ditemukan.
         assertFalse(
             MediaLibrary.isMediaStoreRowNomediaHidden(
                 null, "hidden/", "6EC3-C749", root.absolutePath, rootCanon(root)

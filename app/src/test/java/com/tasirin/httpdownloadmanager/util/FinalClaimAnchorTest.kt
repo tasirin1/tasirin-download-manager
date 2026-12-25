@@ -20,6 +20,22 @@ class FinalClaimAnchorTest {
     }
 
     @Test
+    fun `entri ter-encode utuh walau path dan induk ber-newline`() {
+        // Issue #2540; ekspektasi port Python 1:1 (/tmp/port_2540.py).
+        val entry = StoragePrefs.makeFinalClaimEntry(
+            "/a/b\nc/film.mp4", "/a/b\nc", 99L
+        )
+        assertEquals(false, entry.contains('\n'))
+        assertEquals("/a/b\nc/film.mp4", StoragePrefs.finalClaimPathOf(entry))
+        assertEquals("/a/b\nc", StoragePrefs.finalClaimParentCanonOf(entry))
+        val space = StoragePrefs.makeFinalClaimEntry(
+            "/a/ spasi/f.mp4", "/a/ spasi", 99L
+        )
+        assertEquals("/a/ spasi/f.mp4", StoragePrefs.finalClaimPathOf(space))
+        assertEquals("/a/ spasi", StoragePrefs.finalClaimParentCanonOf(space))
+    }
+
+    @Test
     fun `entri warisan tanpa jangkar terurai path saja`() {
         assertEquals("/a/f|b.mp4", StoragePrefs.finalClaimPathOf("/a/f|b.mp4|99"))
         assertNull(StoragePrefs.finalClaimParentCanonOf("/a/f|b.mp4|99"))

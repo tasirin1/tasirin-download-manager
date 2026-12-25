@@ -517,6 +517,20 @@ class VolumePathsTest {
                     "IOException: ditolak"
             )
         )
+        // Issue #2541 (port Python 1:1 /tmp/port_2541.py): sufiks
+        // polos berisi nama berkas tak ikut terkirim.
+        assertEquals(
+            "probe /storage/ABCD…/…/…",
+            redactDiagnosticText(
+                "probe /storage/ABCD-1234/Film/rahasia.mp4: Permission denied"
+            )
+        )
+        assertEquals(
+            "probe /storage/ABCD…/…/…: IOException",
+            redactDiagnosticText(
+                "probe /storage/ABCD-1234/Film/f.mp4: IOException: rahasia.mp4"
+            )
+        )
         assertEquals(
             "content://com.android.externalstorage.documents/…/ABCD…:…/…",
             redactDiagnosticUri(
@@ -568,6 +582,139 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `hibah SAF cocok beda kapital FAT dan alias primer`() {
+        // Issue #2529; ekspektasi port Python 1:1 (/tmp/port_2529.py).
+        assertEquals(
+            "6EC3-C749:Movies" to listOf("APK"),
+            VolumePaths.safGrantForPath(
+                "/storage/6ec3-c749/movies/APK", listOf("6EC3-C749:Movies")
+            )
+        )
+        assertEquals(
+            "primary:Download" to listOf("APK"),
+            VolumePaths.safGrantForPath(
+                "/sdcard/./Download//APK", listOf("primary:Download")
+            )
+        )
+        // Primer peka kapital: folder beda kapital adalah folder lain.
+        assertEquals(
+            null,
+            VolumePaths.safGrantForPath(
+                "/storage/emulated/0/download", listOf("primary:Download")
+            )
+        )
+        assertTrue(
+            grantStillNeeded(
+                "/storage/6EC3-C749/Movies",
+                listOf("/storage/6ec3-c749/movies/Sub"), false
+            )
+        )
+        assertTrue(
+            grantStillNeeded(
+                "/storage/emulated/0/Movies", listOf("/sdcard/Movies/Sub"), false
+            )
+        )
+        assertFalse(
+            grantStillNeeded(
+                "/storage/emulated/0/Movies",
+                listOf("/storage/emulated/0/movies"), false
+            )
+        )
+    }
+
+    @Test
+    fun `claimedDocName menolak dokumen lama berisi dan length gagal`() {
+        // Issue #2530; ekspektasi port Python 1:1 (/tmp/port_2530.py).
+        assertEquals("film.mp4", claimedDocName("film.mp4", "film.mp4", 0L))
+        assertEquals(
+            "film (1).mp4", claimedDocName("film (1).mp4", "film.mp4", 0L)
+        )
+        assertEquals(null, claimedDocName("film (1).mp4", "film.mp4", 5L))
+        assertEquals(null, claimedDocName("film.mp4", "film.mp4", null))
+        assertEquals("film.mp4", claimedDocName(null, "film.mp4", 0L))
+    }
+
+    @Test
+    fun `grantPruneDeferred menunda hibah baru 24 jam`() {
+        // Issue #2531; ekspektasi port Python 1:1 (/tmp/port_2531.py).
+        val grace = 24L * 60 * 60 * 1000
+        assertTrue(grantPruneDeferred(1000L, 1000L))
+        assertTrue(grantPruneDeferred(1000L, 1000L + grace - 1))
+        assertFalse(grantPruneDeferred(1000L, 1000L + grace))
+        assertTrue(grantPruneDeferred(2000L, 1000L))
+        assertFalse(grantPruneDeferred(null, 1000L))
+    }
+
+    @Test
+    fun `actualNameOrFallback memakai nama aktual provider`() {
+        // Issue #2532; ekspektasi port Python 1:1 (/tmp/port_2532.py).
+        assertEquals(
+            "film (1).mp4", actualNameOrFallback("film (1).mp4", "film.mp4")
+        )
+        assertEquals("film.mp4", actualNameOrFallback(null, "film.mp4"))
+        assertEquals("film.mp4", actualNameOrFallback("  ", "film.mp4"))
+    }
+
+    @Test
+    fun `klaim hanya dilupakan sesudah penghapusan terbukti`() {
+        // Issue #2533; ekspektasi port Python 1:1 (/tmp/port_2533.py).
+        assertTrue(claimForgetAllowed(completed = true, existsAfter = true))
+        assertTrue(claimForgetAllowed(completed = false, existsAfter = false))
+        assertFalse(claimForgetAllowed(completed = false, existsAfter = true))
+        assertTrue(dataClaimForgetAllowed(1, rowGone = false, fileExists = false))
+        assertFalse(dataClaimForgetAllowed(1, rowGone = false, fileExists = true))
+        assertFalse(dataClaimForgetAllowed(0, rowGone = false, fileExists = false))
+        assertTrue(dataClaimForgetAllowed(0, rowGone = true, fileExists = false))
+    }
+
+    @Test
+    fun `ensureDirSegments membuat subfolder baru segmen demi segmen`() {
+        // Issue #2534; ekspektasi port Python 1:1 (/tmp/port_2534.py).
+        val root = temp.newFolder("volume")
+        assertTrue(ensureDirSegments(root, listOf("Movies", "Baru")))
+        assertTrue(File(root, "Movies/Baru").isDirectory)
+        assertTrue(ensureDirSegments(root, listOf("Movies", "Baru")))
+        File(root, "Berkas").writeText("x")
+        assertFalse(ensureDirSegments(root, listOf("Berkas", "Sub")))
+        assertFalse(ensureDirSegments(File(root, "tidak-ada"), listOf("Sub")))
+        assertFalse(ensureDirSegments(root, listOf("..", "x")))
+    }
+
+    @Test
+    fun `mediaStoreNameSelection akar volume dan nocase`() {
+        // Issue #2538; ekspektasi port Python 1:1 (/tmp/port_2538.py).
+        assertEquals(
+            "_display_name=? COLLATE NOCASE" to emptyList<String>(),
+            mediaStoreNameSelection(null)
+        )
+        val root = mediaStoreNameSelection("")
+        assertTrue(root.first.contains("relative_path IS NULL"))
+        assertEquals(emptyList<String>(), root.second)
+        assertEquals(
+            "_display_name=? COLLATE NOCASE AND " +
+                "relative_path=? COLLATE NOCASE" to listOf("Movies/"),
+            mediaStoreNameSelection("/Movies/")
+        )
+    }
+
+    @Test
+    fun `secondaryAppDirPath menormalisasi segmen volume`() {
+        // Issue #2544; ekspektasi port Python 1:1 (/tmp/port_2544.py).
+        assertEquals(
+            "/storage/6EC3-C749/Android/data/com.x/files",
+            secondaryAppDirPath("/storage/6EC3-C749/Movies", "com.x")
+        )
+        assertEquals(
+            "/storage/6EC3-C749/Android/data/com.x/files",
+            secondaryAppDirPath("/storage/../storage/6EC3-C749/Movies", "com.x")
+        )
+        assertEquals(
+            null, secondaryAppDirPath("/storage/emulated/0/Movies", "com.x")
+        )
+        assertEquals(null, secondaryAppDirPath("/sdcard/Movies", "com.x"))
+    }
+
+    @Test
     fun `anggaran kunjungan scan galeri terbatas`() {
         // Issue #2440.
         assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))
@@ -581,6 +728,12 @@ class VolumePathsTest {
                 MediaLibrary.MAX_SCAN_VISITED_NODES
             )
         )
+        // Issue #2539 (port Python 1:1 /tmp/port_2539.py).
+        assertEquals(20_000, MediaLibrary.scanVisitTake(0, 50_000))
+        assertEquals(1, MediaLibrary.scanVisitTake(19_999, 50_000))
+        assertEquals(0, MediaLibrary.scanVisitTake(20_000, 5))
+        assertEquals(0, MediaLibrary.scanVisitTake(25_000, 5))
+        assertEquals(50, MediaLibrary.scanVisitTake(100, 50))
     }
 
     @Test

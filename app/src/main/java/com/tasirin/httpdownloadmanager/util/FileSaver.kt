@@ -223,16 +223,34 @@ class FileSaver(context: Context) {
      * bisa dipakai tulis.
      */
     private fun secondaryAppPartialDir(destPath: String, create: Boolean): File? {
-        if (!VolumePaths.isSecondaryVolumePath(destPath)) return null
-        val segments = destPath.trim('/').split('/').filter { it.isNotEmpty() }
-        if (segments.size < 2 || segments[0] != "storage") return null
-        val dir = File(
-            "/storage/${segments[1]}/Android/data/" +
-                "${appContext.packageName}/files"
+        // Segmen volume dari path ternormalisasi (issue #2544):
+        // bentuk mentah ber-.. tak boleh menghasilkan folder
+        // aplikasi di luar volume tujuan.
+        val dirPath = secondaryAppDirPath(destPath, appContext.packageName)
+            ?: return null
+        val dir = File(dirPath)
+        val volumeRoot = File(dirPath).parentFile?.parentFile
+            ?.parentFile?.parentFile ?: return null
+        val segments = listOf(
+            "Android", "data", appContext.packageName, "files"
         )
         if (create) {
-            runCatching { dir.mkdirs() }
+            // Buat segmen demi segmen; komponen symlink yang
+            // ditanam di volume ext4 adopsi ditolak, bukan diikuti
+            // ke folder korban (issue #2544).
+            if (!ensureDirSegments(volumeRoot, segments)) return null
             if (!dir.isDirectory || !dir.canWrite()) return null
+        } else {
+            // Varian baca-saja: hanya direktori yang benar-benar ada
+            // dan bebas symlink komponen yang dikembalikan.
+            if (!dir.isDirectory) return null
+            var current = volumeRoot
+            for (segment in segments) {
+                current = File(current, segment)
+                if (!current.isDirectory || isPlantedSymlink(current)) {
+                    return null
+                }
+            }
         }
         return dir
     }
@@ -622,8 +640,16 @@ class FileSaver(context: Context) {
             if (dir != null) {
                 // Nama unik seperti cabang lain: impor upload jangan menimpa
                 // file senama yang sudah ada di folder teks.
-                return writePlainFileStaged(dir, fileName, writer)
-                    .copy(fellBack = publishCascadeFellBack(customFailed, false, false))
+                // Issue #2536: gagal SEBELUM writer terkonsumsi
+                // (klaim nama ditolak, folder penuh/izin dicabut)
+                // jatuh ke langkah kaskade berikut; sesudah
+                // terkonsumsi sebab asli naik apa adanya.
+                try {
+                    return writePlainFileStaged(dir, fileName, writer)
+                        .copy(fellBack = publishCascadeFellBack(customFailed, false, false))
+                } catch (e: Exception) {
+                    if (writerConsumed(writer)) throw e
+                }
             }
             textFailed = true
         }
@@ -693,6 +719,7 @@ class FileSaver(context: Context) {
         // "<final>.part" sudah ada, jadi rekonstruksi
         // "target.name + .part" di finally akan salah.
         var stagingPath: String? = null
+        var published = false
         try {
             // Klaim nama staging juga (pola publishFileIntoDir): "<final>.part"
             // adalah namespace partial unduhan, jadi nama polos + delete() buta
@@ -793,16 +820,24 @@ class FileSaver(context: Context) {
                     throw e
                 }
             }
+            published = true
             return PublishResult(filePath = target.absolutePath, fileName = target.name, parentCanon = trustedDir)
         } finally {
-            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            // Issue #2533: klaim hanya dilupakan bila terbit atau
+            // terbukti hilang; hapus gagal = catatan dipertahankan
+            // agar sapuan bisa membuang yatimnya.
+            if (claimForgetAllowed(published, target.exists())) {
+                StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            }
             // Staging di titik ini sudah tak ada (rename sukses / dibuang di
             // cabang gagal) — lupakan klaimnya (issue #1682); bila proses
             // mati sebelum finally ini, klaim menetap dan sapuan folder
             // luar membuang staging yatimnya berdasar catatan ini.
             stagingPath?.let {
                 inFlightStagingNames.remove(it)
-                StoragePrefs.forgetExternalStagingClaim(appContext, it)
+                if (!File(it).exists()) {
+                    StoragePrefs.forgetExternalStagingClaim(appContext, it)
+                }
             }
         }
     }
@@ -881,7 +916,14 @@ class FileSaver(context: Context) {
         // jatuh ke internal seperti bila folder tak bisa dibuat.
         val dir = preparedWriteDir(publicDir) ?: return null
         if (!dir.isDirectory || !dir.canWrite()) return null
-        return writePlainFileStaged(dir, fileName, writer)
+        // Issue #2536: gagal sebelum writer terkonsumsi = null agar
+        // pemanggil jatuh ke internal; sesudah terkonsumsi lempar.
+        return try {
+            writePlainFileStaged(dir, fileName, writer)
+        } catch (e: Exception) {
+            if (writerConsumed(writer)) throw e
+            null
+        }
     }
 
     private fun saveToMediaStore(
@@ -961,10 +1003,19 @@ class FileSaver(context: Context) {
             // hasil ber-filePath null), melengkapi kait per-pintu
             // #548 yang tetap dipertahankan.
             MediaLibrary.invalidateScanCache()
-            return PublishResult(contentUri = uri.toString(), fileName = unique)
+            // Nama aktual provider (issue #2532), bukan tebakan.
+            return PublishResult(
+                contentUri = uri.toString(),
+                fileName = mediaStoreActualName(uri, unique)
+            )
         } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
-            StoragePrefs.forgetPendingMediaStoreRow(appContext, uri.toString())
+            // Issue #2533: baris pending yang gagal dihapus tetap
+            // tercatat agar sapuan yatim bisa membuangnya.
+            val deleted = runCatching { resolver.delete(uri, null, null) }
+                .getOrDefault(0)
+            if (deleted > 0) {
+                StoragePrefs.forgetPendingMediaStoreRow(appContext, uri.toString())
+            }
             throw e
         }
     }
@@ -988,20 +1039,28 @@ class FileSaver(context: Context) {
             runCatching {
                 val uri = Uri.parse(uriStr)
                 var stillPending = false
+                var proven = false
                 resolver.query(
                     uri, arrayOf(MediaStore.Downloads.IS_PENDING), null, null, null
                 )?.use { c ->
+                    proven = true
                     if (c.moveToFirst()) stillPending = c.getInt(0) == 1
                 }
+                var swept = proven && !stillPending
                 if (stillPending) {
                     // Hapus bersyarat dalam satu panggilan: baris yang
                     // diterbitkan (IS_PENDING=0) tepat di celah antara
                     // query di atas dan delete ini tidak ikut terhapus
                     // (issue #745).
-                    resolver.delete(uri, MediaStore.Downloads.IS_PENDING + "=1", null)
+                    swept = resolver.delete(
+                        uri, MediaStore.Downloads.IS_PENDING + "=1", null
+                    ) > 0
                 }
-                // Terbit, tersapu, atau memang sudah hilang: catatan selesai.
-                StoragePrefs.forgetPendingMediaStoreRow(appContext, uriStr)
+                // Issue #2533: hapus gagal = catatan dipertahankan
+                // untuk sapuan berikutnya, bukan dilupakan.
+                if (swept) {
+                    StoragePrefs.forgetPendingMediaStoreRow(appContext, uriStr)
+                }
             }
         }
     }
@@ -1046,12 +1105,16 @@ class FileSaver(context: Context) {
                 // provider mengunikkkan dokumen baru -- terima nama
                 // aktualnya.
                 val actual = runCatching { created.name }.getOrNull()
-                val existingSize = runCatching { created.length() }.getOrDefault(0L)
-                if ((actual == null || actual == unique) && existingSize > 0L) {
+                // Issue #2530: length() melempar = gagal-tertutup dan
+                // nama aktual berbeda tak lagi meloloskan dokumen lama
+                // berisi; dokumen asing tak dihapus/ditruncate.
+                val existingSize = runCatching { created.length() }.getOrNull()
+                val accepted = claimedDocName(actual, unique, existingSize)
+                if (accepted == null) {
                     rejected += unique
                     continue
                 }
-                result = Triple(created, actual ?: unique, true)
+                result = Triple(created, accepted, true)
             }
             result
         }
@@ -1116,20 +1179,51 @@ class FileSaver(context: Context) {
     ): StageResult {
         var unique = ""
         val stagingDoc = synchronized(mergeLockFor(FileNames.safe(fileName))) {
-            unique = uniqueDocumentName(tree, fileName, avoidStaging = true)
-            // Provider SAF tertentu MELEMPAR dari createFile alih-alih
-            // mengembalikan null (issue #1462): samakan dengan jalur
-            // null (Unavailable) dan sapu dokumen yang mungkin sempat
-            // tercipta sebelum lemparan — masih di dalam kunci nama,
-            // jadi nama unik ini belum bisa diklaim ulang pemanggil lain.
-            try {
-                tree.createFile(MimeTypes.forFile(unique), "$unique.part")
-            } catch (e: Exception) {
-                runCatching { tree.findFile("$unique.part")?.delete() }
-                null
+            // Issue #2530: staging yang dikembalikan provider bisa
+            // dokumen .part LAMA berisi milik pihak lain (findFile
+            // tak melihatnya / muncul di celah sesudah cek). Periksa
+            // isinya sebelum dibuka "wt": berisi atau length()
+            // melempar = tolak nama ini dan coba kandidat berikut,
+            // tanpa menghapus/men-truncate dokumen asing itu.
+            val rejected = mutableSetOf<String>()
+            var claimed: DocumentFile? = null
+            var attempts = 0
+            while (claimed == null && attempts < 16) {
+                attempts++
+                unique = uniqueDocumentName(
+                    tree, fileName, avoidStaging = true, avoidNames = rejected
+                )
+                // Provider SAF tertentu MELEMPAR dari createFile
+                // alih-alih mengembalikan null (issue #1462): samakan
+                // dengan jalur null (Unavailable) dan sapu dokumen
+                // kosong yang mungkin sempat tercipta sebelum
+                // lemparan — yang berisi bukan milik kita (#2530).
+                val created = try {
+                    tree.createFile(MimeTypes.forFile(unique), "$unique.part")
+                } catch (e: Exception) {
+                    runCatching {
+                        tree.findFile("$unique.part")?.let { doc ->
+                            if (runCatching { doc.length() }.getOrNull() == 0L) {
+                                doc.delete()
+                            }
+                        }
+                    }
+                    null
+                } ?: break
+                val actual = runCatching { created.name }.getOrNull()
+                val size = runCatching { created.length() }.getOrNull()
+                if (claimedDocName(actual, "$unique.part", size) == null) {
+                    rejected += unique
+                    continue
+                }
+                claimed = created
             }
+            claimed
         } ?: return StageResult.Unavailable
         var stagingDipertahankan = false
+        var renamedDoc: DocumentFile = stagingDoc
+        var renameSucceeded = false
+        var renamedName = unique
         // Nama staging AKTUAL dari provider (issue #2441): provider
         // yang menormalisasi/mengunikkkan nama membuat kunci
         // in-flight/klaim berbasis nama diminta tak cocok dengan
@@ -1163,25 +1257,45 @@ class FileSaver(context: Context) {
                 runCatching { stagingDoc.delete() }
                 throw e
             }
-            if (!runCatching { stagingDoc.renameTo(unique) }.getOrDefault(false)) {
+            // Issue #2532: rename lewat DocumentsContract agar URI
+            // hasil otoritatif milik dokumen staging ini sendiri —
+            // findFile(unique) sesudah rename bisa mengembalikan
+            // dokumen asing senama yang muncul selama salinan, dan
+            // nama aktual provider (unikkkan/normalisasi) wajib
+            // dilaporkan, bukan nama yang diminta.
+            val renamedUri = runCatching {
+                DocumentsContract.renameDocument(
+                    appContext.contentResolver, stagingDoc.uri, unique
+                )
+            }.getOrNull()
+            if (renamedUri == null) {
                 // (issue #2267) Writer sudah terkonsumsi: staging
                 // utuh dipertahankan untuk pemulihan manual.
                 stagingDipertahankan = true
                 return StageResult.RenameFailed(stagingDoc)
             }
+            renameSucceeded = true
+            renamedDoc = runCatching {
+                DocumentFile.fromSingleUri(appContext, renamedUri)
+            }.getOrNull() ?: stagingDoc
+            renamedName = actualNameOrFallback(
+                runCatching { renamedDoc.name }.getOrNull(), unique
+            )
         } finally {
             inFlightStagingNames.remove(stagingKey)
             // Staging di titik ini sudah tak ada (rename sukses / dibuang
             // di cabang gagal) — lupakan klaimnya (issue #1682); bila
             // proses mati sebelum finally ini, klaim menetap dan sapuan
             // folder luar membuang staging yatimnya berdasar catatan ini.
-            if (!stagingDipertahankan) {
+            // Issue #2533: staging yang gagal dihapus tetap
+            // tercatat; rename sukses membuat kunci .part usang.
+            if (!stagingDipertahankan && (renameSucceeded ||
+                    !runCatching { stagingDoc.exists() }.getOrDefault(true))
+            ) {
                 StoragePrefs.forgetExternalStagingClaim(appContext, stagingKey)
             }
         }
-        // URI otoritatif dari pohon: objek hasil rename bisa menyimpan
-        // URI lama di sebagian provider.
-        return StageResult.Ok(tree.findFile(unique) ?: stagingDoc, unique)
+        return StageResult.Ok(renamedDoc, renamedName)
     }
 
     /**
@@ -1339,7 +1453,13 @@ class FileSaver(context: Context) {
         fun deleteRowAndForget(uri: android.net.Uri) {
             val deleted = runCatching { resolver.delete(uri, null, null) }
                 .getOrDefault(0)
-            if (deleted > 0 || !target.exists()) {
+            // Issue #2533: baris DAN berkas wajib sama-sama terbukti
+            // hilang; salah satu tertinggal = klaim dipertahankan.
+            val rowGone = deleted > 0 || runCatching {
+                resolver.query(uri, arrayOf("_id"), null, null, null)
+                    ?.use { c -> !c.moveToFirst() } ?: false
+            }.getOrDefault(false)
+            if (dataClaimForgetAllowed(deleted, rowGone, target.exists())) {
                 forgetClaims()
             } else {
                 // Baris/berkas tertinggal: klaim dipertahankan agar
@@ -1530,11 +1650,22 @@ class FileSaver(context: Context) {
         writer: (OutputStream) -> Unit
     ): PublishResult? {
         if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
-        val segments = folderPath.trim('/').split('/').filter { it.isNotEmpty() }
+        val segments = VolumePaths.normalizeLexically(folderPath.trim())
+            .trim('/').split('/').filter { it.isNotEmpty() }
         if (segments.size < 2 || segments[0] != "storage") return null
         val mediaRwDir = File(
             "/mnt/media_rw/" + segments.drop(1).joinToString("/")
         )
+        // Subfolder baru dibuat segmen demi segmen (issue #2534).
+        if (!ensureDirSegments(
+                File("/mnt/media_rw/" + segments[1]), segments.drop(2)
+            )
+        ) {
+            noteSecondaryDiagnostic(
+                "media_rw cannot create ${mediaRwDir.absolutePath}"
+            )
+            return null
+        }
         val probeOk = probeWritableDirectory(mediaRwDir)
         if (!probeOk) {
             noteSecondaryDiagnostic(
@@ -1563,12 +1694,24 @@ class FileSaver(context: Context) {
         writer: (OutputStream) -> Unit
     ): PublishResult? {
         if (!VolumePaths.isSecondaryVolumePath(folderPath)) return null
-        val segments = folderPath.trim('/').split('/').filter { it.isNotEmpty() }
+        val segments = VolumePaths.normalizeLexically(folderPath.trim())
+            .trim('/').split('/').filter { it.isNotEmpty() }
         if (segments.size < 2 || segments[0] != "storage") return null
         for (view in listOf("write", "default", "read")) {
             val dir = File(
                 "/mnt/runtime/$view/" + segments.drop(1).joinToString("/")
             )
+            // Subfolder baru dibuat segmen demi segmen (issue #2534).
+            if (!ensureDirSegments(
+                    File("/mnt/runtime/$view/" + segments[1]),
+                    segments.drop(2)
+                )
+            ) {
+                noteSecondaryDiagnostic(
+                    "runtime/$view cannot create ${dir.absolutePath}"
+                )
+                continue
+            }
             val probeOk = probeWritableDirectory(dir)
             if (!probeOk) {
                 noteSecondaryDiagnostic(
@@ -2013,10 +2156,12 @@ class FileSaver(context: Context) {
             runCatching { StatFs(publicDownloadDirPath()).availableBytes }
                 .getOrNull()?.let { free = minFreeBytes(free, it) }
         }
-        val textFolder = StoragePrefs.getTextFolder(appContext)
-        if (textFolder != null) {
-            val dir = File(textFolder)
-            if (dir.isDirectory) {
+        // Folder teks yang belum ada dinilai dari leluhur yang ada
+        // (issue #2543, pola statFsDirForFolderPath): publish akan
+        // membuatnya, jadi volume penuhnya wajib ikut memicu
+        // sapuan low-storage.
+        StoragePrefs.getTextFolder(appContext)?.let { textFolder ->
+            statFsDirForFolderPath(textFolder)?.let { dir ->
                 runCatching { StatFs(dir.absolutePath).availableBytes }
                     .getOrNull()?.let { free = minFreeBytes(free, it) }
             }
@@ -2097,7 +2242,15 @@ class FileSaver(context: Context) {
                 val grantPath = runCatching {
                     DocumentsContract.getTreeDocumentId(perm.uri)
                 }.getOrNull()?.let { VolumePaths.treeDocumentIdToPath(it) }
-                val needed = grantStillNeeded(
+                // Issue #2531: hibah baru diambil tetapi foldernya
+                // belum tersimpan tak boleh dilepas sapuan yang
+                // balapan (low-storage/startup).
+                val needed = grantPruneDeferred(
+                    StoragePrefs.recentSafGrantNotedAt(
+                        appContext, perm.uri.toString()
+                    ),
+                    System.currentTimeMillis()
+                ) || grantStillNeeded(
                     grantPath = grantPath,
                     configuredPaths = configured,
                     isCustomFolderUri = perm.uri.toString() == customUri
@@ -2660,7 +2813,9 @@ class FileSaver(context: Context) {
                     } finally {
                         runCatching { staging.delete() }
                         inFlightStagingNames.remove(staging.absolutePath)
-                        StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
+                        if (!staging.exists()) {
+                            StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
+                        }
                     }
                     partial.delete()
                 }
@@ -2725,7 +2880,9 @@ class FileSaver(context: Context) {
                     // sesudah salinan fallback staging dibuang di sini.
                     runCatching { staging.delete() }
                     inFlightStagingNames.remove(staging.absolutePath)
-                    StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
+                    if (!staging.exists()) {
+                        StoragePrefs.forgetExternalStagingClaim(appContext, staging.absolutePath)
+                    }
                 }
                 partial.delete()
             }
@@ -2737,7 +2894,14 @@ class FileSaver(context: Context) {
             // atau bukaan O_EXCL jalan terakhir gagal berarti nama itu
             // mungkin milik operasi lain.
             if (!completed && !targetCleanupUnsafe) runCatching { target.delete() }
-            StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            // Issue #2533: klaim dipertahankan bila target gagal
+            // dihapus (kecuali nama sudah jadi klaim asing).
+            if (claimForgetAllowed(
+                    completed || targetCleanupUnsafe, target.exists()
+                )
+            ) {
+                StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
+            }
             throw e
         }
         StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
@@ -2786,6 +2950,28 @@ class FileSaver(context: Context) {
                     App.logEvent("RENAME SKIPPED: renamed sidecar is a symlink, moved back=$movedBack: ${src.absolutePath}")
                 }
             }
+        }
+    }
+
+    /** Sidecar mengikuti locator filePath pasangan sesudah rename/
+     *  organize SAF/MediaStore (issue #2537): berkas utama berpindah
+     *  lewat provider, sidecar di sebelah path lama wajib ikut ke
+     *  sebelah path baru. Induk sumber diverifikasi terhadap
+     *  jangkar publish / vonis kepemilikan sebelum menyentuh path. */
+    private fun followSidecars(
+        oldPath: String?,
+        newPath: String?,
+        anchorCanon: String?,
+        knownDirs: Set<String>
+    ) {
+        if (oldPath.isNullOrEmpty() || newPath.isNullOrEmpty()) return
+        if (oldPath == newPath) return
+        val old = File(oldPath)
+        val parent = old.parentFile ?: return
+        val trusted = anchorCanon
+            ?: isPublishedFileAllowed(old, knownDirs) ?: return
+        if (dirStillCanonical(parent, trusted)) {
+            renameSidecars(old, File(newPath))
         }
     }
 
@@ -3287,15 +3473,22 @@ class FileSaver(context: Context) {
                                 put(MediaStore.Downloads.DISPLAY_NAME, finalName)
                             }
                             val ok = appContext.contentResolver.update(uri, values, null, null) > 0
-                            if (ok) PublishResult(
-                                contentUri = item.contentUri,
-                                // Locator filePath pasangan (rute
-                                // ESP/MediaStore DATA, issue #2426)
-                                // ikut berganti nama -- meninggalkannya
-                                // membuat item menunjuk nama lama.
-                                filePath = renamedSiblingPath(item.filePath, finalName),
-                                fileName = finalName
-                            ) else null
+                            if (ok) {
+                                // Nama aktual provider (issue #2532):
+                                // kedua locator diturunkan darinya.
+                                val actual = mediaStoreActualName(uri, finalName)
+                                followSidecars(
+                                    item.filePath,
+                                    renamedSiblingPath(item.filePath, actual),
+                                    null,
+                                    knownPublishDirs(listOf(item))
+                                )
+                                PublishResult(
+                                    contentUri = item.contentUri,
+                                    filePath = renamedSiblingPath(item.filePath, actual),
+                                    fileName = actual
+                                )
+                            } else null
                         }
                     } else {
                         // #2367: unikkkan nama terhadap saudara kandung
@@ -3326,6 +3519,12 @@ class FileSaver(context: Context) {
                             // tertutup untuk rename). Cabang MediaStore
                             // tertolong ContentObserver; cabang SAF tidak.
                             MediaLibrary.invalidateScanCache()
+                            followSidecars(
+                                item.filePath,
+                                renamedSiblingPath(item.filePath, actual),
+                                null,
+                                knownPublishDirs(listOf(item))
+                            )
                             PublishResult(
                                 contentUri = newUri.toString(),
                                 filePath = renamedSiblingPath(item.filePath, actual),
@@ -3450,67 +3649,79 @@ class FileSaver(context: Context) {
             // bernama final di folder tujuan. Nama unik dipilih di
             // dalam kunci nama TANPA membuat dokumen final lebih dulu
             // agar rename bisa mendarat.
-            val staged = copyToStagingDoc(tree, item.fileName) { out ->
-                val input = when {
-                    !srcContentUri.isNullOrEmpty() ->
-                        appContext.contentResolver.openInputStream(srcContentUri.toUri())
-                    !srcFilePath.isNullOrEmpty() ->
-                        // Verifikasi ulang induk segera sebelum bukaan
-                        // (issue #2165): staging SAF + IPC di atas
-                        // memberi jendela lebar untuk menukar induk.
-                        if (srcParentStillCanonical()) {
-                            runCatching { openNoFollowInput(File(srcFilePath)) }.getOrNull()
-                        } else {
-                            null
-                        }
-                    else -> null
-                } ?: throw java.io.IOException("Failed to open move source")
-                input.use { src -> src.copyTo(out, IO_BUF) }
-            }
-            val claimResult: Pair<DocumentFile, String> = staged ?: run {
-                // Jalan terakhir: tulis langsung ke dokumen final
-                // (perilaku lama). Klaim berkunci seperti publish folder
-                // kustom (issue #410): pola cek-lalu-buat tanpa kunci di
-                // sini bisa memilih nama yang sama dengan publish paralel
-                // bernama sama.
-                val (t, u, createdDoc) = claimCustomDoc(tree, item.fileName) ?: return null
-                try {
-                    // Sumber dibaca di dalam try: bila tak bisa dibuka (URI basi /
-                    // file hilang / null), target kosong yang terlanjur dibuat
-                    // wajib dibuang agar tak jadi yatim di folder tujuan.
-                    val input = when {
-                        !srcContentUri.isNullOrEmpty() ->
-                            appContext.contentResolver.openInputStream(srcContentUri.toUri())
-                        !srcFilePath.isNullOrEmpty() ->
-                            // (issue #1953): tanpa-follow-symlink seperti
-                            // situs staging di atas — symlink yang ditanam
-                            // sesudah validasi membuat open gagal (ELOOP).
-                            // (issue #2165): verifikasi ulang induk segera
-                            // sebelum bukaan, seperti situs staging.
-                            if (srcParentStillCanonical()) {
-                                runCatching { openNoFollowInput(File(srcFilePath)) }.getOrNull()
-                            } else {
-                                null
-                            }
-                        else -> null
-                    } ?: throw java.io.IOException("Failed to open move source")
-                    input.use { src ->
-                        val out = appContext.contentResolver.openOutputStream(t.uri, "wt")
-                            ?: throw java.io.IOException("Failed to open move destination")
-                        out.use { dst -> src.copyTo(dst, IO_BUF) }
+            // Issue #2537: pasangan locator contentUri+filePath --
+            // contentUri basi (gagal buka/baca) jatuh ke filePath
+            // yang masih sah, bukan langsung gagal total. Percobaan
+            // kedua memaksa sumber filePath; staging/klaim percobaan
+            // pertama sudah dibuang jalur gagalnya masing-masing.
+            fun openMoveSource(preferFile: Boolean): java.io.InputStream? {
+                if (!preferFile && !srcContentUri.isNullOrEmpty()) {
+                    return appContext.contentResolver
+                        .openInputStream(srcContentUri.toUri())
+                }
+                if (!srcFilePath.isNullOrEmpty()) {
+                    // Tanpa-follow-symlink + verifikasi ulang induk
+                    // segera sebelum bukaan (issue #1953/#2165).
+                    return if (srcParentStillCanonical()) {
+                        runCatching { openNoFollowInput(File(srcFilePath)) }
+                            .getOrNull()
+                    } else {
+                        null
                     }
-                } catch (e: Exception) {
-                    // Hanya dokumen yang BARU dibuat panggilan ini yang boleh
-                    // dibuang (issue #447): claimCustomDoc bisa mengembalikan
-                    // dokumen yang sudah ada (lomba eksternal), dan kegagalan
-                    // sebelum openOutputStream (mis. sumber tak bisa dibuka)
-                    // tidak menyentuhnya — menghapusnya menghancurkan berkas
-                    // lama milik pengguna.
-                    if (createdDoc) runCatching { t.delete() }
+                }
+                return null
+            }
+            fun attemptMoveCopy(
+                preferFile: Boolean
+            ): Pair<DocumentFile, String>? {
+                val staged = copyToStagingDoc(tree, item.fileName) { out ->
+                    val input = openMoveSource(preferFile)
+                        ?: throw java.io.IOException("Failed to open move source")
+                    input.use { src -> src.copyTo(out, IO_BUF) }
+                }
+                val claimResult: Pair<DocumentFile, String> = staged ?: run {
+                    // Jalan terakhir: tulis langsung ke dokumen final
+                    // (perilaku lama). Klaim berkunci seperti publish folder
+                    // kustom (issue #410): pola cek-lalu-buat tanpa kunci di
+                    // sini bisa memilih nama yang sama dengan publish paralel
+                    // bernama sama.
+                    val (t, u, createdDoc) = claimCustomDoc(tree, item.fileName) ?: return null
+                    try {
+                        // Sumber dibaca di dalam try: bila tak bisa dibuka (URI basi /
+                        // file hilang / null), target kosong yang terlanjur dibuat
+                        // wajib dibuang agar tak jadi yatim di folder tujuan.
+                        val input = openMoveSource(preferFile)
+                            ?: throw java.io.IOException("Failed to open move source")
+                        input.use { src ->
+                            val out = appContext.contentResolver.openOutputStream(t.uri, "wt")
+                                ?: throw java.io.IOException("Failed to open move destination")
+                            out.use { dst -> src.copyTo(dst, IO_BUF) }
+                        }
+                    } catch (e: Exception) {
+                        // Hanya dokumen yang BARU dibuat panggilan ini yang boleh
+                        // dibuang (issue #447): claimCustomDoc bisa mengembalikan
+                        // dokumen yang sudah ada (lomba eksternal), dan kegagalan
+                        // sebelum openOutputStream (mis. sumber tak bisa dibuka)
+                        // tidak menyentuhnya — menghapusnya menghancurkan berkas
+                        // lama milik pengguna.
+                        if (createdDoc) runCatching { t.delete() }
+                        throw e
+                    }
+                    t to u
+                }
+                return claimResult
+            }
+            val claimResult: Pair<DocumentFile, String> = try {
+                attemptMoveCopy(preferFile = false)
+            } catch (e: Exception) {
+                if (!srcContentUri.isNullOrEmpty() &&
+                    !srcFilePath.isNullOrEmpty()
+                ) {
+                    attemptMoveCopy(preferFile = true)
+                } else {
                     throw e
                 }
-                t to u
-            }
+            } ?: return null
             val target = claimResult.first
             val unique = claimResult.second
             // Sidecar checksum ikut pindah (issue #1248): tanpa ini
@@ -3787,6 +3998,23 @@ class FileSaver(context: Context) {
         }
     }
 
+    /** Nama aktual baris MediaStore sesudah insert/update (issue
+     *  #2532): provider bisa mengunikkkan DISPLAY_NAME di luar
+     *  jangkauan kueri keunikan; gagal baca = nama diminta. */
+    private fun mediaStoreActualName(uri: Uri, fallback: String): String =
+        actualNameOrFallback(
+            runCatching {
+                appContext.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                    null, null, null
+                )?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull(),
+            fallback
+        )
+
     private fun mediaRelativePath(uri: Uri): String? = runCatching {
         appContext.contentResolver.query(
             uri,
@@ -3814,19 +4042,18 @@ class FileSaver(context: Context) {
             // memeriksa kandidat FileNames.unique yang biasanya langsung
             // bebas di kandidat pertama.
             fun nameExists(name: String): Boolean {
-                val selection = StringBuilder("${MediaStore.Downloads.DISPLAY_NAME}=?")
-                val args = mutableListOf(name)
-                if (relativePath != null) {
-                    selection.append(" AND ${MediaStore.Downloads.RELATIVE_PATH}=?")
-                    args.add(relativePath.trim('/') + "/")
-                }
-                return resolver.query(
+                // Issue #2538: akar volume, beda kapital FAT, dan
+                // kursor null (gagal-tertutup lewat getOrElse).
+                val (selection, relArgs) =
+                    mediaStoreNameSelection(relativePath)
+                val cursor = resolver.query(
                     col,
                     arrayOf(MediaStore.Downloads.DISPLAY_NAME),
-                    selection.toString(),
-                    args.toTypedArray(),
+                    selection,
+                    (listOf(name) + relArgs).toTypedArray(),
                     null
-                )?.use { c -> c.moveToFirst() } ?: false
+                ) ?: throw IOException("MediaStore uniqueness query returned no cursor")
+                return cursor.use { c -> c.moveToFirst() }
             }
             FileNames.unique(fileName) { nameExists(it) }
         }.getOrElse {
@@ -3839,6 +4066,9 @@ class FileSaver(context: Context) {
 
     fun organizeByType(result: PublishResult, fileName: String): PublishResult {
         if (result.contentUri == null && result.filePath == null) return result
+        // Jangkar publish ditangkap sekali (issue #2537): dipakai
+        // sidecar pasangan dan pasca-cek induk sumber.
+        val publishAnchor = result.parentCanon
         val sub = subfolderFor(fileName) ?: return result
         return runCatching {
             when {
@@ -3884,8 +4114,24 @@ class FileSaver(context: Context) {
                             // rename yang memeriksa update() > 0.
                             val moved = appContext.contentResolver.update(uri, values, null, null) > 0
                             if (!moved) result
-                            else if (unique != fileName) result.copy(fileName = unique, moved = true)
-                            else result.copy(moved = true)
+                            else {
+                                // Nama aktual provider (issue #2532)
+                                // + locator pasangan ikut subfolder.
+                                val actual = mediaStoreActualName(uri, unique)
+                                followSidecars(
+                                    result.filePath,
+                                    organizedSiblingPath(result.filePath, sub, actual),
+                                    publishAnchor,
+                                    knownPublishDirs(emptyList())
+                                )
+                                result.copy(
+                                    fileName = actual,
+                                    filePath = organizedSiblingPath(
+                                        result.filePath, sub, actual
+                                    ) ?: result.filePath,
+                                    moved = true
+                                )
+                            }
                         }
                     } else {
                         val doc = DocumentFile.fromSingleUri(appContext, uri) ?: return result
@@ -3932,6 +4178,12 @@ class FileSaver(context: Context) {
                             }
                             // Nama hasil staging ikut dikembalikan
                             // (issue #457/#468), sama seperti jalur klaim.
+                            followSidecars(
+                                result.filePath,
+                                organizedSiblingPath(result.filePath, sub, stagedUnique),
+                                publishAnchor,
+                                knownPublishDirs(emptyList())
+                            )
                             return PublishResult(
                                 contentUri = stagedDoc.uri.toString(),
                                 // filePath pasangan (rute ESP, issue
@@ -3996,6 +4248,12 @@ class FileSaver(context: Context) {
                         // (issue #468), bukan target.name yang nullable
                         // dari query DISPLAY_NAME provider.
                         // Sama seperti writeCustomFolder (issue #569).
+                        followSidecars(
+                            result.filePath,
+                            organizedSiblingPath(result.filePath, sub, unique),
+                            publishAnchor,
+                            knownPublishDirs(emptyList())
+                        )
                         PublishResult(
                             contentUri = target.uri.toString(),
                             filePath = organizedSiblingPath(result.filePath, sub, unique),
@@ -4026,7 +4284,7 @@ class FileSaver(context: Context) {
                     // ditukar SEBELUM cabang dimasuki (residu #2200(1)).
                     // Tangkapan segar hanya fallback hasil warisan tanpa
                     // jangkar (parentCanon null).
-                    val trustedSourceCanon = result.parentCanon
+                    val trustedSourceCanon = publishAnchor
                         ?: runCatching { parent.canonicalFile.absolutePath }.getOrNull()
                     // Validasi kanonik tujuan (issue #1893, lolos dari
                     // #1639): subfolder jenis (Videos/...) di-kanonikkan
@@ -4821,10 +5079,102 @@ internal fun grantStillNeeded(
     if (grant.isEmpty()) return false
     return configuredPaths.any { raw ->
         val path = raw.trim().trimEnd('/')
-        path.isNotEmpty() &&
-            (path == grant || path.startsWith("$grant/") ||
-                grant.startsWith("$path/"))
+        // Issue #2529: kapital FAT + alias primer + segmen ./ //
+        // tak boleh membuat hibah sah terlihat yatim lalu dilepas.
+        path.isNotEmpty() && VolumePaths.grantPathsOverlap(path, grant)
     }
+}
+
+/** Nama dokumen hasil createFile yang aman ditruncate (issue #2530,
+ *  murni): dokumen baru selalu kosong, jadi ukuran >0 berarti provider
+ *  mengembalikan dokumen lama milik pihak lain — apa pun nama
+ *  aktualnya. length() yang melempar (null) gagal-tertutup, bukan
+ *  dianggap kosong. null = tolak, jangan truncate/hapus. */
+internal fun claimedDocName(
+    actual: String?,
+    requested: String,
+    size: Long?
+): String? = if (size == null || size > 0L) null else actual ?: requested
+
+/** Masa tenggang prune hibah SAF baru (issue #2531, murni): hibah
+ *  yang dicatat <24 jam lalu tak dilepas walau foldernya belum
+ *  tersimpan. Stempel masa depan (jam mundur) ikut ditunda —
+ *  melepas hibah sah jauh lebih mahal daripada menunda prune. */
+internal fun grantPruneDeferred(notedAt: Long?, nowMs: Long): Boolean =
+    notedAt != null && nowMs - notedAt < 24L * 60 * 60 * 1000
+
+/** Nama aktual provider atau fallback nama diminta (issue #2532,
+ *  murni): nama kosong/blank dari baca-balik tak boleh menggantikan
+ *  nama yang diminta. */
+internal fun actualNameOrFallback(actual: String?, fallback: String): String =
+    actual?.takeIf { it.isNotBlank() } ?: fallback
+
+/** Klaim boleh dilupakan hanya bila terbit atau terbukti hilang
+ *  (issue #2533, murni): hapus yang gagal meninggalkan yatim yang
+ *  masih tercatat sehingga sapuan berikutnya bisa membuangnya. */
+internal fun claimForgetAllowed(completed: Boolean, existsAfter: Boolean): Boolean =
+    completed || !existsAfter
+
+/** Klaim rute MediaStore DATA boleh dilupakan hanya bila baris DAN
+ *  berkas fisik sama-sama terbukti hilang (issue #2533, murni). */
+internal fun dataClaimForgetAllowed(
+    deletedRows: Int,
+    rowGone: Boolean,
+    fileExists: Boolean
+): Boolean = (deletedRows > 0 || rowGone) && !fileExists
+
+/** Buat segmen direktori yang belum ada di bawah [root] satu per
+ *  satu (issue #2534): rute runtime/media_rw dulu hanya mem-probe
+ *  folder tujuan apa adanya sehingga subfolder baru selalu gagal.
+ *  Segmen yang sudah ada sebagai berkas/symlink ditolak; root yang
+ *  tak ada tak dibuatkan (volume belum ter-mount bukan urusan rute
+ *  ini). */
+internal fun ensureDirSegments(root: File, segments: List<String>): Boolean {
+    var current = root
+    if (!current.isDirectory) return false
+    for (segment in segments) {
+        if (segment.isEmpty() || segment == "." || segment == "..") return false
+        current = File(current, segment)
+        if (current.isDirectory && !isPlantedSymlink(current)) continue
+        if (current.exists() || isPlantedSymlink(current)) return false
+        if (!runCatching { current.mkdir() }.getOrDefault(false)) return false
+        if (!current.isDirectory || isPlantedSymlink(current)) return false
+    }
+    return true
+}
+
+/** Seleksi kueri keunikan MediaStore (issue #2538, murni): nama dan
+ *  folder dibandingkan COLLATE NOCASE (volume FAT tak peka kapital),
+ *  akar volume (relativePath kosong) cocok dengan RELATIVE_PATH
+ *  kosong/null/'/' — bukan '/' saja yang tak pernah cocok. Argumen
+ *  folder dikembalikan terpisah; null = seluruh koleksi. */
+internal fun mediaStoreNameSelection(
+    relativePath: String?
+): Pair<String, List<String>> {
+    val base = "_display_name=? COLLATE NOCASE"
+    if (relativePath == null) return base to emptyList()
+    val rel = relativePath.trim('/')
+    if (rel.isEmpty()) {
+        return base +
+            " AND (relative_path='' OR relative_path IS NULL" +
+            " OR relative_path='/')" to emptyList()
+    }
+    return base + " AND relative_path=? COLLATE NOCASE" to listOf("$rel/")
+}
+
+/** Path folder aplikasi volume sekunder dari folder tujuan
+ *  (issue #2544, murni): tujuan dinormalisasi leksikal dulu dan
+ *  segmen volumenya divalidasi, bukan diteruskan mentah. */
+internal fun secondaryAppDirPath(destPath: String, packageName: String): String? {
+    val normalized = VolumePaths.normalizeLexically(destPath.trim())
+    if (!VolumePaths.isSecondaryVolumePath(normalized)) return null
+    val segments = normalized.trim('/').split('/').filter { it.isNotEmpty() }
+    if (segments.size < 2 || segments[0] != "storage") return null
+    val volume = segments[1]
+    if (volume == "emulated" || volume == "self" ||
+        volume == "." || volume == ".."
+    ) return null
+    return "/storage/$volume/Android/data/$packageName/files"
 }
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {

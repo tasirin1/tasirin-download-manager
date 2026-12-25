@@ -2916,6 +2916,8 @@ class SettingsActivity : AppCompatActivity() {
             (lexicalPath != null &&
                 ServerSecurity.isUserFolderPathAllowed(lexicalPath, fullAccess))
         ) {
+            // Catat sebelum mengambil hibah (issue #2531).
+            StoragePrefs.noteRecentSafGrant(this, uri.toString())
             runCatching {
                 contentResolver.takePersistableUriPermission(
                     uri,

@@ -72,6 +72,7 @@ object StoragePrefs {
     private const val KEY_PENDING_MEDIASTORE_ROWS = "pending_mediastore_rows"
     private const val KEY_PENDING_FINAL_CLAIMS = "pending_final_claims"
     private const val KEY_EXTERNAL_STAGING_CLAIMS = "external_staging_claims"
+    private const val KEY_RECENT_SAF_GRANTS = "recent_saf_grants"
     /** Batas catatan klaim staging eksternal (issue #1682): klaim
      *  dilupakan di semua jalan normal (rename sukses / dibuang /
      *  tersapu), jadi yang menetap hanyalah yatim akibat proses mati —
@@ -707,7 +708,10 @@ object StoragePrefs {
         prefs(context).safeBoolean(KEY_FS_FULL_ACCESS_PENDING, false)
 
     fun setFullAccessPending(context: Context, pending: Boolean) {
-        prefs(context).edit {
+        // Commit sinkron (issue #2543, pola saklar keamanan #2374):
+        // niat ditulis sebelum halaman izin sistem dibuka; apply()
+        // asinkron bisa hilang bila proses mati di halaman itu.
+        prefs(context).edit(commit = true) {
             putBoolean(KEY_FS_FULL_ACCESS_PENDING, pending)
             // Stempel waktu niat (issue #2442) agar pending bisa
             // kedaluwarsa; tanpa stempel pending warisan dianggap
@@ -722,10 +726,19 @@ object StoragePrefs {
 
     /** Umur pending full-access (ms), atau null bila tak ada
      *  stempel (pending warisan versi lama). */
-    fun fullAccessPendingAgeMs(context: Context): Long? {
-        val at = prefs(context).safeLong(KEY_FS_FULL_ACCESS_PENDING_AT, 0L)
-        if (at <= 0L) return null
-        return (System.currentTimeMillis() - at).coerceAtLeast(0L)
+    fun fullAccessPendingAgeMs(context: Context): Long? =
+        pendingAgeMs(
+            prefs(context).safeLong(KEY_FS_FULL_ACCESS_PENDING_AT, 0L),
+            System.currentTimeMillis()
+        )
+
+    /** Umur pending dari stempelnya (issue #2543, murni): stempel
+     *  masa depan (jam dinding dimundurkan) dianggap kedaluwarsa,
+     *  bukan umur 0 yang tak pernah habis TTL-nya. */
+    internal fun pendingAgeMs(at: Long, nowMs: Long): Long? = when {
+        at <= 0L -> null
+        at > nowMs -> Long.MAX_VALUE
+        else -> nowMs - at
     }
 
     /** Server remote read-only: upload, ubah file, dan hapus media ditolak. */
@@ -957,40 +970,57 @@ object StoragePrefs {
             ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
             ?: emptyList()
 
-    /** Bentuk entri klaim final berjangkar (issue #2290):
-     *  "<len>:<indukKanonikal>|<path>|<epochMs>". Awalan panjang
-     *  membuat induk yang memuat '|' atau ':' tetap terurai persis,
-     *  dan path yang memuat '|' tetap utuh (pemisahan epoch pada
-     *  '|' terakhir, issue #1140). Entri warisan "path|epochMs"
-     *  (path absolut diawali '/') terurai dengan induk null. */
-    internal fun makeFinalClaimEntry(path: String, parentCanon: String, epochMs: Long): String =
-        parentCanon.length.toString() + ":" + parentCanon + "|" + path + "|" + epochMs
+    /** Bentuk entri klaim final berjangkar ter-encode (issue
+     *  #2540, pola staging #2439): "u:<len>:<indukTerencode>|
+     *  <pathTerencode>|<epochMs>". URL-encode membuat path/induk
+     *  ber-newline (folder ext4) tak memecah format per-baris
+     *  catatan; awalan panjang induk terencode tetap membuat
+     *  pemisahan persis. Entri warisan berjangkar mentah
+     *  ("<len>:<induk>|<path>|<epochMs>") dan tanpa jangkar
+     *  ("path|epochMs") tetap terurai di pembaca di bawah. */
+    internal fun makeFinalClaimEntry(path: String, parentCanon: String, epochMs: Long): String {
+        val encParent = java.net.URLEncoder.encode(parentCanon, "UTF-8")
+        val encPath = java.net.URLEncoder.encode(path, "UTF-8")
+        return "u:" + encParent.length + ":" + encParent + "|" +
+            encPath + "|" + epochMs
+    }
 
-    /** Path dari entri klaim final, bentuk baru maupun warisan. */
-    internal fun finalClaimPathOf(entry: String): String {
+    private fun decodeFinalClaimPart(raw: String): String =
+        runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }
+            .getOrDefault(raw)
+
+    /** Pasangan (path, jangkar induk) dari entri klaim final,
+     *  bentuk ter-encode maupun warisan. */
+    private fun parseFinalClaimEntry(entry: String): Pair<String, String?> {
         val rest = entry.substringBeforeLast('|')
-        val colon = rest.indexOf(':')
+        val encoded = rest.startsWith("u:")
+        val body = if (encoded) rest.substring(2) else rest
+        val colon = body.indexOf(':')
         if (colon > 0) {
-            val len = rest.substring(0, colon).toIntOrNull()
-            if (len != null && colon + 1 + len < rest.length &&
-                rest[colon + 1 + len] == '|'
+            val len = body.substring(0, colon).toIntOrNull()
+            if (len != null && colon + 1 + len < body.length &&
+                body[colon + 1 + len] == '|'
             ) {
-                return rest.substring(colon + 2 + len)
+                val parent = body.substring(colon + 1, colon + 1 + len)
+                val path = body.substring(colon + 2 + len)
+                return if (encoded) {
+                    decodeFinalClaimPart(path) to decodeFinalClaimPart(parent)
+                } else {
+                    path to parent
+                }
             }
         }
-        return rest
+        return rest to null
     }
+
+    /** Path dari entri klaim final, bentuk baru maupun warisan. */
+    internal fun finalClaimPathOf(entry: String): String =
+        parseFinalClaimEntry(entry).first
 
     /** Jangkar kanonikal induk dari entri klaim final; null untuk
      *  entri warisan tanpa jangkar (issue #2290). */
-    internal fun finalClaimParentCanonOf(entry: String): String? {
-        val rest = entry.substringBeforeLast('|')
-        val colon = rest.indexOf(':')
-        if (colon <= 0) return null
-        val len = rest.substring(0, colon).toIntOrNull() ?: return null
-        if (colon + 1 + len >= rest.length || rest[colon + 1 + len] != '|') return null
-        return rest.substring(colon + 1, colon + 1 + len)
-    }
+    internal fun finalClaimParentCanonOf(entry: String): String? =
+        parseFinalClaimEntry(entry).second
 
     fun noteFinalClaim(context: Context, path: String, parentCanon: String) {
         synchronized(prefsLock) {
@@ -1080,6 +1110,42 @@ object StoragePrefs {
             }
         }
     }
+
+    /** Catatan hibah SAF yang baru diambil, format "uri|epochMs"
+     *  (issue #2531): dicatat SEBELUM takePersistableUriPermission
+     *  agar sapuan prune yang balapan tak melepas hibah yang
+     *  foldernya belum tersimpan (picker Extra belum di-Simpan /
+     *  tujuan move belum diterapkan). Ditulis commit() sinkron —
+     *  apply() yang belum flush kalah balapan dengan prune di
+     *  thread lain/proses mati. Entri basi (>7 hari) dipangkas
+     *  saat mencatat. */
+    fun noteRecentSafGrant(context: Context, uri: String) {
+        synchronized(prefsLock) {
+            val now = System.currentTimeMillis()
+            val kept = recentSafGrantEntries(context).filter { entry ->
+                entry.substringBeforeLast('|') != uri &&
+                    now - (entry.substringAfterLast('|', "").toLongOrNull() ?: 0L) <
+                    7L * 24 * 60 * 60 * 1000
+            }
+            prefs(context).edit(commit = true) {
+                putString(
+                    KEY_RECENT_SAF_GRANTS,
+                    (kept + "$uri|$now").joinToString("\n")
+                )
+            }
+        }
+    }
+
+    fun recentSafGrantEntries(context: Context): List<String> =
+        prefs(context).safeString(KEY_RECENT_SAF_GRANTS, null)
+            ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?: emptyList()
+
+    /** Stempel catatan hibah [uri], atau null bila tak tercatat. */
+    fun recentSafGrantNotedAt(context: Context, uri: String): Long? =
+        recentSafGrantEntries(context)
+            .lastOrNull { it.substringBeforeLast('|') == uri }
+            ?.substringAfterLast('|', "")?.toLongOrNull()
 
     /** Bandingkan dua string tanpa short-circuit (constant-time). */
     internal fun constantEquals(a: String, b: String): Boolean =

@@ -142,7 +142,9 @@ class MoveRenameContentUriOwnershipTest {
     fun `move hanya membuka stream dari contentUri yang sudah lolos penjaga`() {
         val body = bodyOf(fileSaverStripped(), "fun move(")
         assertEquals("move tak boleh lagi membuka stream dari item.contentUri mentah", 0, countOccurrences(body, "openInputStream(item.contentUri"))
-        assertEquals("kedua situs baca move harus memakai URI yang sudah terjaga", 2, countOccurrences(body, "openInputStream(srcContentUri.toUri())"))
+        assertEquals("situs baca move harus memakai URI yang sudah terjaga", 1, countOccurrences(body, "openInputStream(srcContentUri.toUri())"))
+        // Issue #2537: contentUri basi jatuh ke filePath.
+        assertTrue(body.contains("attemptMoveCopy(preferFile = true)"))
         assertTrue("move harus memeriksa kepemilikan contentUri", body.contains("isOwnedContentUri(it.toUri(), knownDirs)"))
         val gate = body.indexOf("val srcContentUri")
         assertTrue("gerbang move harus sebelum situs baca pertama", gate >= 0 && gate < body.indexOf("openInputStream(srcContentUri.toUri())"))
@@ -186,6 +188,15 @@ class MoveRenameContentUriOwnershipTest {
         // (O_RDONLY|O_NOFOLLOW atomik, #1945) sehingga tautan yang
         // ditanam di jendela dalam-panggilan membuat open gagal (ELOOP).
         assertEquals("move tak boleh lagi membaca filePath lewat inputStream polos", 0, countOccurrences(body, "File(srcFilePath).inputStream()"))
-        assertEquals("move harus membuka stream filePath yang terjaga di kedua situs baca", 2, countOccurrences(body, "openNoFollowInput(File(srcFilePath))"))
+        assertEquals("move harus membuka stream filePath yang terjaga lewat helper bersama", 1, countOccurrences(body, "openNoFollowInput(File(srcFilePath))"))
+    }
+
+    @Test
+    fun `sidecar mengikuti rename dan organize SAF MediaStore`() {
+        // Issue #2537.
+        val rename = bodyOf(fileSaverStripped(), "fun rename(")
+        assertEquals(2, countOccurrences(rename, "followSidecars("))
+        val organize = bodyOf(fileSaverStripped(), "fun organizeByType(")
+        assertEquals(3, countOccurrences(organize, "followSidecars("))
     }
 }

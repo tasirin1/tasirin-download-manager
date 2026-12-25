@@ -1990,6 +1990,9 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
     }
 
     private fun takePersistablePermission(uri: Uri) {
+        // Catat sebelum mengambil hibah (issue #2531) agar prune
+        // yang balapan tak melepasnya sebelum folder tersimpan.
+        StoragePrefs.noteRecentSafGrant(this, uri.toString())
         runCatching {
             contentResolver.takePersistableUriPermission(
                 uri,
