@@ -102,6 +102,27 @@ class RepositoryCredsTest {
     }
 
     @Test
+    fun `auth di atas plafon decode dipertahankan blobnya (issue 2708)`() {
+        val bigUser = "v1:" + "x".repeat(2000)
+        val bigPass = "plain:" + "y".repeat(300)
+        val blob = org.json.JSONArray(
+            "[{\"id\":\"x\",\"url\":\"https://a/1\",\"state\":\"PAUSED\"," +
+                "\"username\":\"" + bigUser + "\",\"password\":\"" + bigPass + "\"}]"
+        )
+        val (decoded, overflow) =
+            DownloadItemCodec.decodeWithStoredAuthOverflow(blob)
+        assertEquals(1, decoded.size)
+        assertEquals("", decoded[0].username)
+        assertEquals("", decoded[0].password)
+        val creds = storedCredsOf(decoded, overflow)
+        assertEquals(bigUser, creds["x"]?.first)
+        assertEquals(bigPass, creds["x"]?.second)
+        assertTrue(shouldRestoreStored("", bigUser, DownloadItemCodec.MAX_ADD_AUTH_CHARS))
+        assertTrue(shouldRestoreStored("", bigPass, DownloadItemCodec.MAX_ADD_AUTH_CHARS))
+        assertFalse(shouldRestoreStored("", "plain:secret", DownloadItemCodec.MAX_ADD_AUTH_CHARS))
+    }
+
+    @Test
     fun `cache kredensial dibuang saat generasi kunci berubah`() {
         // Issue #2301.
         assertTrue(shouldClearCredCache(1L, 2L))

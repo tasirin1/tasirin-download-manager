@@ -228,12 +228,26 @@ object DownloadItemCodec {
     /** Varian array: pemanggil yang sudah memegang JSONArray terparse (mis.
      *  DownloadRepository.load yang butuh panjang + kredensial dari blob yang
      *  sama) tak perlu parse ulang blob besar yang sama berkali-kali. */
-    fun decode(arr: JSONArray, coerceActiveToPaused: Boolean = true): List<DownloadItem> {
+    fun decode(arr: JSONArray, coerceActiveToPaused: Boolean = true): List<DownloadItem> =
+        decodeWithStoredAuthOverflow(arr, coerceActiveToPaused).first
+
+    /** Decode + auth tersimpan yang melewati plafon decode
+     *  (issue #2708): username/password raksasa dibuang dari
+     *  item, tetapi blob tersimpannya wajib dipertahankan
+     *  repository agar save pertama tak menghapusnya permanen.
+     *  Hanya dari entri valid pertama per id yang sama dengan
+     *  hasil decode (validitas/dedupe/plafon selaras #2644). */
+    internal fun decodeWithStoredAuthOverflow(
+        arr: JSONArray,
+        coerceActiveToPaused: Boolean = true
+    ): Pair<List<DownloadItem>, Map<String, Pair<String, String>>> {
         val items = mutableListOf<DownloadItem>()
+        val overflow = mutableMapOf<String, Pair<String, String>>()
         val seenIds = HashSet<String>()
         for (i in 0 until minOf(arr.length(), MAX_SCANNED_ITEMS)) {
             if (items.size >= MAX_DECODED_ITEMS) break
-            val item = parseItem(arr.optJSONObject(i), coerceActiveToPaused) ?: continue
+            val obj = arr.optJSONObject(i)
+            val item = parseItem(obj, coerceActiveToPaused) ?: continue
             // Id duplikat dari blob korup/asing (issue #942): engine
             // menilai per-id dengan first-match, jadi duplikat kedua
             // akan membeku permanen dan remove(id) menghapus daftarnya
@@ -242,8 +256,17 @@ object DownloadItemCodec {
             // sejajar postur defensif codec (#733/#748).
             if (!seenIds.add(item.id)) continue
             items.add(item)
+            val rawUser = obj?.optString("username").orEmpty()
+            val rawPass = obj?.optString("password").orEmpty()
+            val userOver = !storedFieldWithinCap(rawUser, MAX_ADD_AUTH_CHARS)
+            val passOver = !storedFieldWithinCap(rawPass, MAX_ADD_AUTH_CHARS)
+            if (userOver || passOver) {
+                overflow[item.id] =
+                    (if (userOver) rawUser else "") to
+                        (if (passOver) rawPass else "")
+            }
         }
-        return items
+        return items to overflow
     }
 
     /** Jumlah entri blob yang hilang saat decode: gagal parse ATAU id
