@@ -297,6 +297,16 @@ class UpdateDownloadTest {
     }
 
     @Test
+    fun `hanya redirect bertarget yang menuntut Location`() {
+        for (code in listOf(301, 302, 303, 307, 308)) {
+            assertTrue(UpdateDownload.isTargetRedirectCode(code))
+        }
+        for (code in listOf(200, 300, 304, 305, 306, 404)) {
+            assertFalse(UpdateDownload.isTargetRedirectCode(code))
+        }
+    }
+
+    @Test
     fun `persen progres terkurung nol sampai seratus`() {
         assertEquals(25, UpdateDownload.percentOf(50, 200))
         assertEquals(100, UpdateDownload.percentOf(300, 200))

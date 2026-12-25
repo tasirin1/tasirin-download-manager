@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(util): respons update non-redirect dilaporkan apa adanya** -- kode tanpa target Location tak lagi dilaporkan sebagai redirect rusak, dan vonis timeout watchdog tak hilang dalam balapan exception (issue #2918).
 - **fix(util): kursor cleanup thumbnail tahan gagal sesaat** -- direktori yang sesaat tak terbaca tak lagi membuang satu siklus sapuan, kursor tersimpan sinkron, dan nilai warisan menyimpang dinormalkan (issue #2917).
 - **fix(util): observer galeri berinvalidasi ekor dan melepas folder lama** -- unduhan beruntun dalam jendela debounce tak lagi menyembunyikan berkas terakhir sampai TTL habis, dan registrasi folder kustom tak menumpuk (issue #2916).
 - **fix(util): akses penuh API lama menilai izin storage yang berlaku** -- pencabutan izin di Settings sistem tak lagi menyisakan klaim akses penuh dan root yang gagal diakses (issue #2915).
