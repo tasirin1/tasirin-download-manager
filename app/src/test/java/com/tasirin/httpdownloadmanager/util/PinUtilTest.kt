@@ -119,15 +119,24 @@ class PinUtilTest {
 
     @Test
     fun pinHash_menolakSaltBukan16Byte() {
-        // Issue #1799: hash() selalu menulis salt 16 byte — nilai
-        // tersimpan bersalt lain bukan terbitan aplikasi dan wajib
-        // ditolak parse, walau digest-nya konsisten untuk salt itu.
-        val pendek = PinHash.hash("1234", ByteArray(8) { it.toByte() }, 10_000)
+        // Issue #1799: nilai tersimpan bersalt lain bukan terbitan
+        // aplikasi dan wajib ditolak parse. Issue #2552: hash()
+        // internal sendiri kini menolak membuat hash semacam itu
+        // (dulu bisa dibuat tetapi tak pernah terverifikasi).
+        for (size in listOf(0, 8, 32)) {
+            var rejected = false
+            try {
+                PinHash.hash("1234", ByteArray(size) { it.toByte() }, 10_000)
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            assertTrue("salt $size byte wajib ditolak hash()", rejected)
+        }
+        // Nilai tersimpan rakitan tangan bersalt pendek tetap
+        // ditolak parse/verify.
+        val pendek = "\$pbkdf2-sha1-v2\$10000\$" + "00".repeat(8) + "\$" + "0".repeat(64)
         assertFalse(PinHash.isModern(pendek))
         assertFalse(PinHash.verify("1234", pendek))
-        val panjang = PinHash.hash("1234", ByteArray(32) { it.toByte() }, 10_000)
-        assertFalse(PinHash.isModern(panjang))
-        assertFalse(PinHash.verify("1234", panjang))
         // Kontrol: salt 16 byte pada iterasi lama tetap diterima
         // (jalur rehash naik-kelas pinMatches bergantung padanya).
         val sah = PinHash.hash("1234", ByteArray(16) { it.toByte() }, 10_000)
