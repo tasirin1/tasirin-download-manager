@@ -732,6 +732,13 @@ class SocialMediaExtractorTest {
         assertNull(SocialMediaExtractor.twitterApiPath("/%2e%2e/admin"))
         assertNull(SocialMediaExtractor.twitterApiPath("/user/./status/1"))
         assertNull(SocialMediaExtractor.twitterApiPath("user/status/1"))
+        // Issue #2840: encoded-slash, double-encoding, dan
+        // parameter titik koma ikut ditolak. Port Python 1:1.
+        assertNull(SocialMediaExtractor.twitterApiPath("/%2e%2e%2fadmin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/..%2fadmin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/%252e%252e/admin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/..;param/admin"))
+        assertNull(SocialMediaExtractor.twitterApiPath("/user/%5c..%5cadmin"))
     }
 
     @Test

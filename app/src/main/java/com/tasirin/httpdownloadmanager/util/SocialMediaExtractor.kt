@@ -3953,17 +3953,51 @@ object SocialMediaExtractor {
      *  vxtwitter (issue #2783, murni): segmen titik (termasuk
      *  bentuk ter-encode) ditolak agar normalisasi server
      *  tak bisa menggeser permintaan keluar /twitter/...
-     *  Ekspektasi dibuktikan port Python 1:1
-     *  (audit-dm-20261225-5/port-2783.py). */
+     *  Decode persen diulang per segmen (issue #2840):
+     *  encoded-slash, double-encoding, dan parameter titik
+     *  koma sesudah segmen titik ikut ditolak, bukan hanya
+     *  bentuk titik persis. Ekspektasi port Python 1:1. */
     internal fun twitterApiPath(path: String): String? {
         if (!path.startsWith("/") || path.contains('\\')) return null
         for (segment in path.split('/')) {
-            val lower = segment.lowercase(Locale.ROOT)
-            if (lower == "." || lower == ".." || lower == "%2e" ||
-                lower == "%2e%2e" || lower == ".%2e" || lower == "%2e."
-            ) return null
+            var decoded = segment
+            repeat(4) {
+                val next = percentDecodeSegment(decoded)
+                if (next == decoded) return@repeat
+                decoded = next
+            }
+            if (decoded.any { it == '/' || it == '\\' || it == '?' || it == '#' }) {
+                return null
+            }
+            val bare = decoded.substringBefore(';')
+            if (bare == "." || bare == "..") return null
         }
         return path
+    }
+
+    /** Decode %XX satu lintasan; % tak valid dibiarkan
+     *  harfiah (issue #2840, murni). */
+    private fun percentDecodeSegment(segment: String): String {
+        if (!segment.contains('%')) return segment
+        val sb = StringBuilder(segment.length)
+        var i = 0
+        while (i < segment.length) {
+            val c = segment[i]
+            val hi = if (c == '%' && i + 2 < segment.length) {
+                Character.digit(segment[i + 1], 16)
+            } else {
+                -1
+            }
+            val lo = if (hi >= 0) Character.digit(segment[i + 2], 16) else -1
+            if (hi >= 0 && lo >= 0) {
+                sb.append((hi * 16 + lo).toChar())
+                i += 3
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
     }
 
     private fun extractAllTwitter(url: String): List<Result> {
