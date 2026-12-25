@@ -402,7 +402,11 @@ kuat dan tanpa diskusi:
   `tasirin-download-manager-v<versi>.apk` (`versi = 1.<run/1000>.<run%1000>`,
   `code = 100000 + run_number`; rilis lama dipertahankan sebagai riwayat).
 - **Dependabot** → update dikelompokkan (`androidx`, `kotlinx`,
-  `jvm-libs`, `gradle-tools`, `actions`). Sejak issue #1772 langkah
+  `jvm-libs`, `gradle-tools`, `actions`) dan ber-cooldown eksplisit
+  per ekosistem (issue #2928: gradle default 7 hari, major 14,
+  patch 3; github-actions 7 hari — rilis upstream baru tak langsung
+  menjadi PR pada hari rilisnya, update keamanan tak ditunda).
+  Sejak issue #1772 langkah
   merge di `auto-merge.yml` PRAKTIS TAK TERJANGKAU: dependabot.yml
   hanya mengenal ekosistem gradle (PR-nya selalu kena flag
   GRADLE_DEPS) dan github-actions (PR-nya selalu menyentuh
