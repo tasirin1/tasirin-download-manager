@@ -179,6 +179,31 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_pemisahTakLazimDisamarkan() {
+        // Issue #2570: pemisah ganda-terenkode dan tak lazim di
+        // query bersarang tak lagi meloloskan rahasia pihak ketiga.
+        val cases = mapOf(
+            "?a=1%26token%253DSECRET123" to "?a=1%26token%253D<redacted>",
+            "?a=1,token=SECRET123" to "?a=1,token=<redacted>",
+            "?a=1|token=SECRET123" to "?a=1|token=<redacted>",
+            "?a=1#token=SECRET123" to "?a=1#token=<redacted>",
+            "?token:SECRET123" to "?token:<redacted>",
+            "?token%3ASECRET123" to "?token%3A<redacted>",
+            "?token%20=%20SECRET123" to "?token%20=%20<redacted>",
+            "?token+=SECRET123" to "?token+=<redacted>",
+            "?a=1%2526token%253DSECRET123" to "?a=1%2526token%253D<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        // Penjaga hitung berlaku juga untuk bentuk kolon.
+        assertEquals(
+            "?token_count:3",
+            ServerSecurity.redactQueryForLog("?token_count:3")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).
