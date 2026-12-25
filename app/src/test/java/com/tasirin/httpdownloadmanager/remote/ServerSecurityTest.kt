@@ -3820,6 +3820,17 @@ class ServerSecurityTest {
         assertTrue(ServerSecurity.isUploadSessionBindingExpired(0L, ttl + 1, ttl))
         assertFalse(ServerSecurity.isUploadSessionBindingExpired(ttl, ttl, ttl))
         assertFalse(ServerSecurity.isUploadSessionBindingExpired(2 * ttl, ttl, ttl))
+        // Issue #2810: chunk yang sedang ditulis tak pernah
+        // kedaluwarsa walau stempelnya jauh melewati TTL.
+        assertFalse(
+            ServerSecurity.isUploadSessionBindingExpired(0L, ttl + 1, ttl, activeChunks = 1)
+        )
+        assertFalse(
+            ServerSecurity.isUploadSessionBindingExpired(0L, 10 * ttl, ttl, activeChunks = 2)
+        )
+        assertTrue(
+            ServerSecurity.isUploadSessionBindingExpired(0L, 10 * ttl, ttl, activeChunks = 0)
+        )
         // Wiring: stempel disegarkan pada chunk yang cocok, retry
         // cabang cepat, dan finalisasi selesai; prune berkala memakai
         // predikat yang sama terhadap stempel aktivitas terakhir.
@@ -3834,6 +3845,14 @@ class ServerSecurityTest {
         assertTrue(
             src.contains("uploadSessionBindings[id] = it to System.currentTimeMillis()")
         )
+        // Wiring #2810: cleanup menilai penanda aktif lock dan
+        // stempel disegarkan lagi sesudah chunk selesai ditulis.
+        assertTrue(src.contains("uploadLocks[it.key]?.active?.get() ?: 0"))
+        val write = src.indexOf("val chunkResponse = writeUploadChunk(")
+        val refresh = src.indexOf(
+            "uploadSessionBindings[id] = it to System.currentTimeMillis()", write
+        )
+        assertTrue(write >= 0 && refresh > write)
     }
 
     @Test

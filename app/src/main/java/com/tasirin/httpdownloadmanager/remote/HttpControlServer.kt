@@ -718,7 +718,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // upload panjang yang masih aktif.
         if (uploadSessionBindings.size > 8) {
             uploadSessionBindings.entries.removeIf {
-                ServerSecurity.isUploadSessionBindingExpired(it.value.second, now, 3_600_000L)
+                // Chunk yang sedang ditulis melindungi ikatannya
+                // (issue #2810, penanda aktif yang sama dengan
+                // perlindungan lock upload).
+                ServerSecurity.isUploadSessionBindingExpired(
+                    it.value.second, now, 3_600_000L,
+                    uploadLocks[it.key]?.active?.get() ?: 0
+                )
             }
         }
         // completedUploads: entry > 1 jam
@@ -2260,10 +2266,19 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             lock.binding?.let {
                 uploadSessionBindings[id] = it to System.currentTimeMillis()
             }
-            return writeUploadChunk(
+            val chunkResponse = writeUploadChunk(
                 session, id, name, storage, folderPath,
                 chunkIdx, chunks, length, offset, lock.chunkTracker
             )
+            // Selesai menulis chunk = aktivitas terakhir pengirim
+            // sah (issue #2810): segarkan (atau hidupkan lagi)
+            // stempel ikatan sesudah chunk yang sangat lambat,
+            // supaya jendela completed/finalizing tak mewarisi
+            // stempel awal chunk yang sudah melewati TTL.
+            lock.binding?.let {
+                uploadSessionBindings[id] = it to System.currentTimeMillis()
+            }
+            return chunkResponse
         }
         } finally {
             lock.active.decrementAndGet()

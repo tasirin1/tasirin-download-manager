@@ -2298,10 +2298,20 @@ object ServerSecurity {
      *  gerbang, dan saat finalisasi selesai — upload >1 jam di LAN
      *  lambat tak lagi kehilangan ikatannya di tengah jalan lalu
      *  retry sahnya ditolak "session mismatch". Batas tegas `>`:
-     *  tepat di TTL belum kedaluwarsa. Murni agar bisa diuji; nilai
-     *  harapan dibuktikan port Python 1:1 (port2510.py). */
-    fun isUploadSessionBindingExpired(lastActivityMs: Long, nowMs: Long, ttlMs: Long): Boolean =
-        nowMs - lastActivityMs > ttlMs
+     *  tepat di TTL belum kedaluwarsa. Chunk yang SEDANG ditulis
+     *  tak pernah kedaluwarsa (issue #2810): stempel hanya
+     *  disegarkan di awal chunk, jadi satu chunk terakhir yang
+     *  ditulis lebih dari TTL kehilangan ikatannya di tengah
+     *  penulisan dan retry sah sesudah finalisasi ditolak.
+     *  Murni agar bisa diuji; nilai harapan dibuktikan port
+     *  Python 1:1 (port2510.py + port-maraton6-remote.py). */
+    fun isUploadSessionBindingExpired(
+        lastActivityMs: Long,
+        nowMs: Long,
+        ttlMs: Long,
+        activeChunks: Int = 0
+    ): Boolean =
+        activeChunks == 0 && nowMs - lastActivityMs > ttlMs
 
     /** Lock upload boleh dibuang cleanup (issue #2744): hanya bila
      *  diam melewati retensi DAN tak ada chunk yang sedang
