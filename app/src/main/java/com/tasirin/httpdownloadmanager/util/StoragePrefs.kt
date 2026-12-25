@@ -928,12 +928,30 @@ object StoragePrefs {
             ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
             ?: emptyList()
 
-    fun notePendingMediaStoreRow(context: Context, uri: String) {
+    /** Commit catatan klaim/hibah dengan hasil diperiksa (issue
+     *  #2627): pola edit(commit = true) membuang Boolean hasil
+     *  commit, sehingga kegagalan tulis (disk penuh -- persis
+     *  keadaan pemicu sapuan low-storage) tak terdeteksi pemanggil
+     *  dan yatim hasil kematian proses tak pernah tersapu karena
+     *  tak tercatat. Gagal = jejak diagnostik di log server +
+     *  false ke pemanggil, sejajar pola secret di berkas ini. */
+    private fun commitClaimNote(
+        editor: SharedPreferences.Editor,
+        label: String
+    ): Boolean {
+        if (editor.commit()) return true
+        com.tasirin.httpdownloadmanager.App.logEvent(
+            "STORAGE claim note commit failed: $label"
+        )
+        return false
+    }
+
+    fun notePendingMediaStoreRow(context: Context, uri: String): Boolean {
         // Seluruh baca-ubah-tulis di dalam prefsLock (issue #751, pola
         // setSectionCollapsed #690): dua terbitan MediaStore paralel bisa
         // saling menimpa hasil suntingan — catatan baris pending hilang
         // (yatim tak tersapu) atau yang sudah dilupakan bangkit lagi.
-        synchronized(prefsLock) {
+        return synchronized(prefsLock) {
             // Entri yang sudah ada DITIMPA cap waktunya, bukan dipertahankan
             // (issue #745): umur sapuan harus mengukur aktivitas tulis
             // terakhir, bukan insert pertama — penulis yang masih aktif
@@ -945,9 +963,11 @@ object StoragePrefs {
             // untuk menyapu yatim sesudah proses mati di tengah
             // tulis -- apply() yang belum flush kalah oleh kematian
             // proses yang justru ingin ditangani catatan ini.
-            prefs(context).edit(commit = true) {
-                putString(KEY_PENDING_MEDIASTORE_ROWS, (kept + entry).joinToString("\n"))
-            }
+            val editor = prefs(context).edit()
+            editor.putString(
+                KEY_PENDING_MEDIASTORE_ROWS, (kept + entry).joinToString("\n")
+            )
+            commitClaimNote(editor, "pending MediaStore row")
         }
     }
 
@@ -1032,8 +1052,8 @@ object StoragePrefs {
     internal fun finalClaimParentCanonOf(entry: String): String? =
         parseFinalClaimEntry(entry).second
 
-    fun noteFinalClaim(context: Context, path: String, parentCanon: String) {
-        synchronized(prefsLock) {
+    fun noteFinalClaim(context: Context, path: String, parentCanon: String): Boolean {
+        return synchronized(prefsLock) {
             val kept = finalClaimEntries(context)
                 .filterNot { finalClaimPathOf(it) == path }
             val entry = makeFinalClaimEntry(path, parentCanon, System.currentTimeMillis())
@@ -1041,9 +1061,11 @@ object StoragePrefs {
             // untuk menyapu yatim sesudah proses mati di tengah
             // tulis -- apply() yang belum flush kalah oleh kematian
             // proses yang justru ingin ditangani catatan ini.
-            prefs(context).edit(commit = true) {
-                putString(KEY_PENDING_FINAL_CLAIMS, (kept + entry).joinToString("\n"))
-            }
+            val editor = prefs(context).edit()
+            editor.putString(
+                KEY_PENDING_FINAL_CLAIMS, (kept + entry).joinToString("\n")
+            )
+            commitClaimNote(editor, "final claim")
         }
     }
 
@@ -1080,8 +1102,8 @@ object StoragePrefs {
             ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
             ?: emptyList()
 
-    fun noteExternalStagingClaim(context: Context, key: String) {
-        synchronized(prefsLock) {
+    fun noteExternalStagingClaim(context: Context, key: String): Boolean {
+        return synchronized(prefsLock) {
             val existing = externalStagingClaimEntries(context)
             // Klaim sama yang masih segar tak ditulis ulang (issue
             // #2439): partialFile() memanggil ini per segmen/attempt
@@ -1095,7 +1117,8 @@ object StoragePrefs {
                     nowMs - (entry.substringAfterLast('|', "").toLongOrNull() ?: 0L) <
                     EXTERNAL_STAGING_MIN_AGE_MS / 2
             }
-            if (fresh) return
+            // Klaim segar yang sudah tercatat = sukses tanpa tulis.
+            if (fresh) return@synchronized true
             var kept = existing.filterNot { stagingClaimKey(it) == key }
             if (kept.size >= MAX_EXTERNAL_STAGING_CLAIMS) {
                 // Pangkas HANYA entri basi (issue #1778): takeLast lama
@@ -1118,9 +1141,11 @@ object StoragePrefs {
             // untuk menyapu yatim sesudah proses mati di tengah
             // tulis -- apply() yang belum flush kalah oleh kematian
             // proses yang justru ingin ditangani catatan ini.
-            prefs(context).edit(commit = true) {
-                putString(KEY_EXTERNAL_STAGING_CLAIMS, (kept + entry).joinToString("\n"))
-            }
+            val editor = prefs(context).edit()
+            editor.putString(
+                KEY_EXTERNAL_STAGING_CLAIMS, (kept + entry).joinToString("\n")
+            )
+            commitClaimNote(editor, "external staging claim")
         }
     }
 
@@ -1149,20 +1174,20 @@ object StoragePrefs {
      *  apply() yang belum flush kalah balapan dengan prune di
      *  thread lain/proses mati. Entri basi (>7 hari) dipangkas
      *  saat mencatat. */
-    fun noteRecentSafGrant(context: Context, uri: String) {
-        synchronized(prefsLock) {
+    fun noteRecentSafGrant(context: Context, uri: String): Boolean {
+        return synchronized(prefsLock) {
             val now = System.currentTimeMillis()
             val kept = recentSafGrantEntries(context).filter { entry ->
                 entry.substringBeforeLast('|') != uri &&
                     now - (entry.substringAfterLast('|', "").toLongOrNull() ?: 0L) <
                     7L * 24 * 60 * 60 * 1000
             }
-            prefs(context).edit(commit = true) {
-                putString(
-                    KEY_RECENT_SAF_GRANTS,
-                    (kept + "$uri|$now").joinToString("\n")
-                )
-            }
+            val editor = prefs(context).edit()
+            editor.putString(
+                KEY_RECENT_SAF_GRANTS,
+                (kept + "$uri|$now").joinToString("\n")
+            )
+            commitClaimNote(editor, "recent SAF grant")
         }
     }
 

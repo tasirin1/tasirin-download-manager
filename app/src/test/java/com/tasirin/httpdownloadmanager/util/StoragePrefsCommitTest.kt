@@ -498,12 +498,12 @@ class StoragePrefsCommitTest {
         // #2621: ketiga forget* pasangannya wajib sinkron juga --
         // klaim yang dijamin mendarat tetapi lupa yang asinkron
         // bangkit lagi sesudah proses mati dan sapuan menghapus
-        // berkas final yang sudah terbit.
+        // berkas final yang sudah terbit. Issue #2627: hasil
+        // commit ketiga note* + catatan hibah SAF wajib diperiksa
+        // (commitClaimNote mengembalikan Boolean + jejak log),
+        // bukan dibuang pola edit(commit = true).
         val src = stripNonCode(prefsSource())
         for (anchor in listOf(
-            "fun notePendingMediaStoreRow(",
-            "fun noteFinalClaim(",
-            "fun noteExternalStagingClaim(",
             "fun forgetPendingMediaStoreRow(",
             "fun forgetFinalClaim(",
             "fun forgetExternalStagingClaim("
@@ -518,5 +518,34 @@ class StoragePrefsCommitTest {
                 0, countOccurrences(body, ".edit {")
             )
         }
+        for (anchor in listOf(
+            "fun notePendingMediaStoreRow(",
+            "fun noteFinalClaim(",
+            "fun noteExternalStagingClaim(",
+            "fun noteRecentSafGrant("
+        )) {
+            val body = bodyOf(src, anchor)
+            assertEquals(
+                "$anchor harus tepat satu commitClaimNote yang diperiksa",
+                1, countOccurrences(body, "commitClaimNote(editor,")
+            )
+            assertEquals(
+                "$anchor tak boleh membuang hasil commit",
+                0, countOccurrences(body, "edit(commit = true)")
+            )
+            assertEquals(
+                "$anchor tak boleh memakai apply() (.edit {)",
+                0, countOccurrences(body, ".edit {")
+            )
+        }
+        val helper = bodyOf(src, "fun commitClaimNote(")
+        assertTrue(
+            "commitClaimNote wajib memeriksa hasil editor.commit()",
+            helper.contains("if (editor.commit()) return true")
+        )
+        assertTrue(
+            "kegagalan commit catatan klaim wajib berjejak log",
+            prefsSource().contains("claim note commit failed")
+        )
     }
 }
