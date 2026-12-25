@@ -640,6 +640,23 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `mediaStoreNameSelection akar volume dan nocase`() {
+        // Issue #2538; ekspektasi port Python 1:1 (/tmp/port_2538.py).
+        assertEquals(
+            "_display_name=? COLLATE NOCASE" to emptyList<String>(),
+            mediaStoreNameSelection(null)
+        )
+        val root = mediaStoreNameSelection("")
+        assertTrue(root.first.contains("relative_path IS NULL"))
+        assertEquals(emptyList<String>(), root.second)
+        assertEquals(
+            "_display_name=? COLLATE NOCASE AND " +
+                "relative_path=? COLLATE NOCASE" to listOf("Movies/"),
+            mediaStoreNameSelection("/Movies/")
+        )
+    }
+
+    @Test
     fun `anggaran kunjungan scan galeri terbatas`() {
         // Issue #2440.
         assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))

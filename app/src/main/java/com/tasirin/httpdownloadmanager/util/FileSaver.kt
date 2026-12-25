@@ -4039,19 +4039,18 @@ class FileSaver(context: Context) {
             // memeriksa kandidat FileNames.unique yang biasanya langsung
             // bebas di kandidat pertama.
             fun nameExists(name: String): Boolean {
-                val selection = StringBuilder("${MediaStore.Downloads.DISPLAY_NAME}=?")
-                val args = mutableListOf(name)
-                if (relativePath != null) {
-                    selection.append(" AND ${MediaStore.Downloads.RELATIVE_PATH}=?")
-                    args.add(relativePath.trim('/') + "/")
-                }
-                return resolver.query(
+                // Issue #2538: akar volume, beda kapital FAT, dan
+                // kursor null (gagal-tertutup lewat getOrElse).
+                val (selection, relArgs) =
+                    mediaStoreNameSelection(relativePath)
+                val cursor = resolver.query(
                     col,
                     arrayOf(MediaStore.Downloads.DISPLAY_NAME),
-                    selection.toString(),
-                    args.toTypedArray(),
+                    selection,
+                    (listOf(name) + relArgs).toTypedArray(),
                     null
-                )?.use { c -> c.moveToFirst() } ?: false
+                ) ?: throw IOException("MediaStore uniqueness query returned no cursor")
+                return cursor.use { c -> c.moveToFirst() }
             }
             FileNames.unique(fileName) { nameExists(it) }
         }.getOrElse {
@@ -5089,6 +5088,25 @@ internal fun ensureDirSegments(root: File, segments: List<String>): Boolean {
         if (!current.isDirectory || isPlantedSymlink(current)) return false
     }
     return true
+}
+
+/** Seleksi kueri keunikan MediaStore (issue #2538, murni): nama dan
+ *  folder dibandingkan COLLATE NOCASE (volume FAT tak peka kapital),
+ *  akar volume (relativePath kosong) cocok dengan RELATIVE_PATH
+ *  kosong/null/'/' — bukan '/' saja yang tak pernah cocok. Argumen
+ *  folder dikembalikan terpisah; null = seluruh koleksi. */
+internal fun mediaStoreNameSelection(
+    relativePath: String?
+): Pair<String, List<String>> {
+    val base = "_display_name=? COLLATE NOCASE"
+    if (relativePath == null) return base to emptyList()
+    val rel = relativePath.trim('/')
+    if (rel.isEmpty()) {
+        return base +
+            " AND (relative_path='' OR relative_path IS NULL" +
+            " OR relative_path='/')" to emptyList()
+    }
+    return base + " AND relative_path=? COLLATE NOCASE" to listOf("$rel/")
 }
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
