@@ -85,6 +85,21 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         setAsyncRunner(BoundedHttpRunner())
     }
 
+    /** Bungkus stream soket klien dengan penjaga tenggat baca body
+     *  (issue #2868): loop baca body mendaftarkan anggarannya di
+     *  thread worker, pembungkus memasang soTimeout sebesar sisa
+     *  anggaran sebelum tiap bacaan soket sehingga klien yang
+     *  mengirim 1 byte lalu diam gugur di tenggat form 15 detik,
+     *  bukan di timeout soket bawaan 60 detik. */
+    override fun createClientHandler(
+        acceptSocket: java.net.Socket,
+        inputStream: InputStream
+    ): NanoHTTPD.ClientHandler =
+        super.createClientHandler(
+            acceptSocket,
+            DeadlineSocketInputStream(inputStream, acceptSocket)
+        )
+
     @Volatile
     var lastError: String? = null
         private set
@@ -541,7 +556,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val query = ServerSecurity.redactQueryForLog(session.queryParameterString?.take(160))
         // Path ikut disensor: /share/<token> setara password dan tak boleh
         // masuk buffer log / ekspor TXT (query token= sudah disensor).
-        val safeUri = ServerSecurity.redactUriForLog(session.uri)
+        // URI dipotong sebelum redaksi (issue #2866): buffer log
+        // hanya menyimpan 400 char, URI raksasa tak perlu diproses
+        // utuh; token rute /share/ berada di awal path.
+        val safeUri = ServerSecurity.redactUriForLog(session.uri.take(512))
         appendLog(
             "${session.method.name} $safeUri$query -> HTTP ${response.status.requestStatus} " +
                 "(${elapsedMs}ms) $remote"
@@ -6841,12 +6859,24 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     // ---------- Berbagi file via tautan sementara ----------
 
-    /** Cap isi berkas untuk tautan share (issue #1588): inode:ukuran:mtime
-     *  via ServerSecurity.shareContentStamp. Stat gagal -> inode -1
-     *  (cap tetap deterministik untuk keadaan itu). */
+    /** Cap isi berkas untuk tautan share (issue #1588, diperkuat
+     *  #2870): inode:ukuran:mtime:ctime via
+     *  ServerSecurity.shareContentStamp. ctime diambil beresolusi
+     *  nanodetik di API 27+ (st_ctim), detik di bawahnya; stat
+     *  gagal -> inode/ctime null dan cap gagal-tertutup di
+     *  isShareStampMatch. */
     private fun shareStampFor(file: File): String {
-        val inode = runCatching { android.system.Os.stat(file.absolutePath).st_ino }.getOrNull()
-        return ServerSecurity.shareContentStamp(inode, file.length(), file.lastModified())
+        val stat = runCatching { android.system.Os.stat(file.absolutePath) }.getOrNull()
+        val ctime = stat?.let { st ->
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                st.st_ctim.tv_sec * 1_000_000_000L + st.st_ctim.tv_nsec
+            } else {
+                st.st_ctime * 1_000_000_000L
+            }
+        }
+        return ServerSecurity.shareContentStamp(
+            stat?.st_ino, file.length(), file.lastModified(), ctime
+        )
     }
 
     /** Cap isi item contentUri (issue #2352): query SIZE/DISPLAY_NAME/
@@ -6895,9 +6925,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         synchronized(shareLock) { pruneShares() }
         val token = UUID.randomUUID().toString().replace("-", "")
         val expiresAt = System.currentTimeMillis() + SHARE_TTL_MS
-        // Ikat tautan ke ISI saat dibuat (issue #1588): cap inode:ukuran:
-        // mtime dari berkas saat ini; item contentUri diikat cap URI
-        // (issue #2352), bukan cap kosong.
+        // Ikat tautan ke ISI saat dibuat (issue #1588): cap
+        // inode:ukuran:mtime:ctime dari berkas saat ini; item
+        // contentUri diikat cap URI (issue #2352), bukan cap kosong.
         val stamp = when {
             !item.filePath.isNullOrEmpty() -> shareStampFor(File(item.filePath))
             !item.contentUri.isNullOrEmpty() -> shareStampForUri(item.contentUri)
@@ -7114,7 +7144,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // sekaligus, termasuk jalur yang akan datang. Idempotent atas
         // baris yang sudah teredaksi di appendRequestLog; buffer log
         // adalah sumber ekspor TXT yang sama (dipakai juga #1657).
-        ServerSecurity.redactLogTextForExport(message).replace(LOG_SANITIZE_RE, " ")
+        ServerSecurity.redactLogMessageForAppend(message).replace(LOG_SANITIZE_RE, " ")
     )
 
     fun logVersion(): Long = serverLog.version()
@@ -7132,11 +7162,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     fun clearLog() = serverLog.clear()
 
     private fun logError(e: Throwable) {
-        // Redaksi baris log server (issue #1689): pesan exception bisa
-        // memuat URL bertanda tangan / token — CrashLog.append sudah
-        // menyensor isinya sendiri (#1661), tetapi baris "ERROR ..."
-        // di log server (LogActivity + ekspor) masih mentah.
-        appendLog(ServerSecurity.redactLogTextForExport("ERROR ${e.message}"))
+        // Redaksi baris log server: pesan exception bisa memuat URL
+        // bertanda tangan / token — appendLog meredaksi (dan memotong
+        // sebelum redaksi, issue #2866) semua baris yang masuk buffer,
+        // jadi tak perlu redaksi terpisah atas pesan utuh di sini.
+        appendLog("ERROR ${e.message}")
         // Throttle crash.log per tanda tangan (issue #1689): exception
         // serve yang berulang (mis. endpoint rusak dihantam loop)
         // menulis stack trace lengkap tiap kali dan mengusir bukti
@@ -7261,7 +7291,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         /** Regex sanitasi log — dihoist agar tidak dikompilasi ulang per panggilan log. */
         private const val SERVER_IO_BUF = 64 * 1024
         private val LOG_SANITIZE_RE = Regex("[\r\n\t]+")
-        private const val SERVER_SOCKET_TIMEOUT_MS = 60_000
+        private const val SERVER_SOCKET_TIMEOUT_MS = DEFAULT_SOCKET_TIMEOUT_MS
         /** Batas pekerja HTTP (issue #1563): 32 pekerja + antrean 32
          *  jauh di atas kebutuhan remote satu pengguna (browser ±6
          *  koneksi + SSE + streaming Range), dan menjadi plafon keras

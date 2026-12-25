@@ -276,6 +276,52 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_uriRaksasaTanpaSkemaTetapUtuhDanCepat() {
+        // Issue #2866: skema URL di teks bebas kini dibatasi
+        // 32 char; rentetan alfanumerik raksasa tanpa "://" tak
+        // lagi kuadratik dan vonis redaksinya tak berubah.
+        val panjang = "a".repeat(50_000)
+        assertEquals(
+            "GET /$panjang -> HTTP 401",
+            ServerSecurity.redactLogTextForExport("GET /$panjang -> HTTP 401")
+        )
+        // Skema tepat 32 char dan skema lebih panjang sama-sama
+        // tetap menyamarkan userinfo + query token.
+        val skema32 = "a".repeat(32)
+        assertEquals(
+            "$skema32://<redacted>@h/f?token=<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "$skema32://user:sandi123@h/f?token=" + "abc123hash"
+            )
+        )
+        val skema40 = "a".repeat(40)
+        assertEquals(
+            "$skema40://<redacted>@h/f?token=<redacted>",
+            ServerSecurity.redactLogTextForExport(
+                "$skema40://user:sandi123@h/f?token=" + "abc123hash"
+            )
+        )
+    }
+
+    @Test
+    fun redactLogMessageForAppend_potongSebelumRedaksi() {
+        // Issue #2866: pesan baris log dipotong 1.024 char
+        // sebelum pipa redaksi; rahasia di dalam jendela tetap
+        // tersamar, ekor raksasa tak diproses.
+        val hasil = ServerSecurity.redactLogMessageForAppend(
+            "FS DELETE: token=" + "abc123hash" + " /" + "p".repeat(5_000)
+        )
+        assertEquals(
+            "FS DELETE: token=" + "<redacted>" + " /" + "p".repeat(1024 - 29),
+            hasil
+        )
+        assertEquals(
+            "LOGIN OK",
+            ServerSecurity.redactLogMessageForAppend("LOGIN OK")
+        )
+    }
+
+    @Test
     fun redactQuery_pemisahTakLazimDisamarkan() {
         // Issue #2570: pemisah ganda-terenkode dan tak lazim di
         // query bersarang tak lagi meloloskan rahasia pihak ketiga.
@@ -3681,18 +3727,28 @@ class ServerSecurityTest {
         // Issue #1588: tautan dibuat untuk ISI saat itu — ganti isi di
         // path yang sama (rename, timpa di tempat, atau ubah ukuran)
         // harus membuat tautan lama tak berlaku lagi.
-        val stamp = ServerSecurity.shareContentStamp(100L, 1024L, 9_999L)
-        assertEquals("100:1024:9999", stamp)
+        val stamp = ServerSecurity.shareContentStamp(100L, 1024L, 9_999L, 555_000L)
+        assertEquals("100:1024:9999:555000", stamp)
         assertTrue(ServerSecurity.isShareStampMatch(stamp, stamp))
         // Inode ganti (ganti via rename), mtime ganti (timpa di tempat),
         // ukuran ganti — ketiganya membatalkan tautan lama.
-        assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(101L, 1024L, 9_999L)))
-        assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(100L, 1024L, 10_000L)))
-        assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(100L, 2048L, 9_999L)))
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(101L, 1024L, 9_999L, 555_000L)))
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(100L, 1024L, 10_000L, 555_000L)))
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(100L, 2048L, 9_999L, 555_000L)))
+        // Issue #2870: timpa in-place ukuran sama + mtime dipulihkan
+        // persis tetap membatalkan tautan karena ctime bergeser dan
+        // tak bisa dipulihkan dari userspace.
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(100L, 1024L, 9_999L, 777_000L)))
         // Cap kosong (contentUri, tanpa berkas): tak diikat, lolos
-        // seperti perilaku lama. Stat gagal -> inode -1.
+        // seperti perilaku lama.
         assertTrue(ServerSecurity.isShareStampMatch("", "apa pun"))
-        assertEquals("-1:0:0", ServerSecurity.shareContentStamp(null, 0L, 0L))
+        // Stat gagal (inode/ctime -1) gagal-tertutup: cap tak pernah
+        // cocok bahkan dengan dirinya sendiri (issue #2870).
+        val gagal = ServerSecurity.shareContentStamp(null, 1024L, 9_999L, null)
+        assertEquals("-1:1024:9999:-1", gagal)
+        assertFalse(ServerSecurity.isShareStampMatch(gagal, gagal))
+        val tanpaCtime = ServerSecurity.shareContentStamp(100L, 1024L, 9_999L, null)
+        assertFalse(ServerSecurity.isShareStampMatch(tanpaCtime, tanpaCtime))
         // #2352: cap contentUri berubah bila URI/ukuran/mtime/nama beda.
         val uriStamp = ServerSecurity.shareUriStamp("content://x/1", 10L, 5L, "a.mp4")
         assertTrue(ServerSecurity.isShareStampMatch(uriStamp, uriStamp))

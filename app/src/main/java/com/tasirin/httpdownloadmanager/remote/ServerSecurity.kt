@@ -1173,6 +1173,18 @@ object ServerSecurity {
         return redactTokenValues(uriRedacted)
     }
 
+    /** Redaksi satu baris log sebelum masuk buffer (issue #2866):
+     *  pesan dipotong 1.024 char SEBELUM pipa redaksi, bukan
+     *  sesudahnya. Buffer log sendiri hanya menyimpan 400 char
+     *  per baris, jadi memproses pesan utuh (URI ±100 KB dari
+     *  LAN, path form sampai 4 MiB) hanya membakar worker.
+     *  Potongan 1.024 > 400 yang disimpan memberi margin agar
+     *  rahasia yang mulai di dalam jendela simpan tetap utuh
+     *  bentuknya saat pola redaksi menilai. Ekspor teks utuh
+     *  tetap memakai [redactLogTextForExport] tanpa potongan. */
+    fun redactLogMessageForAppend(message: String): String =
+        redactLogTextForExport(message.take(1024))
+
     /** Header kredensial di teks bebas (issue #2568): nilai
      *  sampai akhir baris — `Authorization: Bearer …` dua token
      *  dan `Cookie: a=b; c=d` ber-`;` tak boleh tersisa sebagian.
@@ -1249,9 +1261,17 @@ object ServerSecurity {
     /** URL di dalam teks bebas (issue #2568: skema apa pun +
      *  protocol-relative, bukan hanya http — userinfo
      *  `ftp://user:sandi@host`/`//user:sandi@host` sama
-     *  rahasianya): berhenti di whitespace atau pembatas markup. */
+     *  rahasianya): berhenti di whitespace atau pembatas markup.
+     *  Panjang skema dibatasi 32 char (issue #2866): tanpa batas,
+     *  rentetan alfanumerik panjang tanpa `://` membuat pola ini
+     *  kuadratik (di tiap posisi kelas skema rakus sampai ujung
+     *  lalu mundur selangkah demi selangkah) sehingga satu URI
+     *  ±100 KB dari LAN membakar worker puluhan detik hanya untuk
+     *  redaksi log. Skema sah terpanjang jauh di bawah 32; skema
+     *  lebih panjang tetap tertangkap mulai ≤32 char sebelum
+     *  `://` sehingga userinfo/query-nya tetap tersamar. */
     private val LOG_URL_IN_TEXT_RE =
-        Regex("(?:[A-Za-z][A-Za-z0-9+.-]*://|//)[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+        Regex("(?:[A-Za-z][A-Za-z0-9+.-]{0,31}://|//)[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
 
     /** Redaksi URL lengkap untuk log (issue #1611): query disamarkan
      *  seperti redactQueryForLog (token/sig/signature/hmac/X-Amz-Signature
@@ -2745,13 +2765,18 @@ object ServerSecurity {
     /** Token share kedaluwarsa (expiresAt == now masih dianggap valid). */
     fun isShareExpired(expiresAt: Long, now: Long): Boolean = expiresAt < now
 
-    /** Cap isi untuk tautan share (issue #1588): "inode:ukuran:mtime" —
-     *  inode berubah saat ganti via rename, mtime saat timpa di tempat,
-     *  ukuran saat isi berubah panjang. Sama kekuatannya dengan identitas
-     *  isi cache thumbnail (#399/#897) yang sudah dipercaya repo ini.
-     *  Murni; stat berkas dilakukan pemanggil. */
-    fun shareContentStamp(inode: Long?, size: Long, mtime: Long): String =
-        "${inode ?: -1}:$size:$mtime"
+    /** Cap isi untuk tautan share (issue #1588, diperkuat #2870):
+     *  "inode:ukuran:mtime:ctime" — inode berubah saat ganti via
+     *  rename, mtime saat timpa di tempat, ukuran saat isi berubah
+     *  panjang, dan ctime pada SETIAP penimpaan/metadata berubah.
+     *  ctime adalah penutup celah pemulihan mtime: penimpaan
+     *  in-place berukuran sama dengan mtime di-touch kembali ke
+     *  nilai semula mempertahankan tiga komponen pertama, tetapi
+     *  ctime tak bisa diatur dari userspace — usaha memulihkan
+     *  mtime itu sendiri menggeser ctime ke saat itu. Murni; stat
+     *  berkas dilakukan pemanggil. */
+    fun shareContentStamp(inode: Long?, size: Long, mtime: Long, ctime: Long?): String =
+        "${inode ?: -1}:$size:$mtime:${ctime ?: -1}"
 
     /** Cap isi item contentUri (issue #2352): URI + ukuran + mtime +
      *  nama tampil. Tanpa ini tautan share item MediaStore/SAF tak
@@ -2762,9 +2787,20 @@ object ServerSecurity {
 
     /** true bila cap isi saat ini masih sama dengan cap saat token dibuat
      *  (issue #1588). Cap kosong = token lama sebelum cap contentUri
-     *  (#2352): lolos seperti perilaku lama. Murni. */
-    fun isShareStampMatch(stored: String, current: String): Boolean =
-        stored.isEmpty() || stored == current
+     *  (#2352): lolos seperti perilaku lama. Cap berkas hasil stat
+     *  gagal (inode/ctime -1) tak pernah cocok bahkan dengan
+     *  dirinya sendiri (issue #2870): tanpa identitas stat, cap
+     *  melemah jadi ukuran+mtime yang bisa dipertahankan penimpa
+     *  in-place, jadi gagal-tertutup — pemilik membuat tautan
+     *  baru saat stat kembali sehat. Murni; nilai harapan
+     *  dibuktikan port Python 1:1. */
+    fun isShareStampMatch(stored: String, current: String): Boolean {
+        if (stored.isEmpty()) return true
+        if (stored != current) return false
+        val parts = stored.split(':')
+        if (parts.size == 4 && (parts[0] == "-1" || parts[3] == "-1")) return false
+        return true
+    }
 
     /** ID pendek publik untuk satu token share (issue #259): 12 hex
      *  pertama SHA-256(token). Token adalah rahasia pembawa — daftar

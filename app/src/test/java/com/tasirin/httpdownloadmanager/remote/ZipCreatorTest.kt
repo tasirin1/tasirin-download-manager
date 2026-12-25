@@ -261,6 +261,50 @@ class ZipCreatorTest {
     }
 
     @Test
+    fun `zipFile menolak isi korban bila induk ditukar saat buka`() {
+        // Issue #2867: verifikasi induk dulu hanya SEBELUM buka,
+        // jadi penukaran folder induk menjadi symlink keluar root
+        // di antara cek dan buka meloloskan isi berkas senama
+        // berukuran sama. Pembuka suntikan meniru balapan itu:
+        // menukar induk tepat saat buka, lalu membuka path yang
+        // kini menunjuk korban. Kini induk dinilai ulang sesudah
+        // buka, stream ditutup, entri terlewat.
+        val root = temp.newFolder("swaproot")
+        val sub = java.io.File(root, "sub").apply { mkdirs() }
+        java.io.File(sub, "data.txt").writeText("isi-asli!!")
+        val victim = temp.newFolder("victim")
+        java.io.File(victim, "data.txt").writeText("isi-korban")
+        val allowedPath = root.absolutePath
+        var reported: Pair<Int, Int>? = null
+        val bytes = ByteArrayOutputStream().use { raw ->
+            ZipOutputStream(raw).use { zip ->
+                reported = ZipCreator.zipFile(zip, root, "", openInput = { f ->
+                    val parent = f.parentFile
+                    val aside = java.io.File(parent.parentFile, "sub-asli")
+                    Files.move(parent.toPath(), aside.toPath())
+                    Files.createSymbolicLink(parent.toPath(), victim.toPath())
+                    f.inputStream()
+                }) { path ->
+                    path == allowedPath || path.startsWith("$allowedPath/")
+                }
+            }
+            raw.toByteArray()
+        }
+        assertEquals(0 to 1, reported)
+        val names = mutableListOf<String>()
+        ByteArrayInputStream(bytes).use { input ->
+            ZipInputStream(input).use { zip ->
+                while (true) {
+                    val entry: ZipEntry = zip.nextEntry ?: break
+                    names.add(entry.name)
+                    zip.closeEntry()
+                }
+            }
+        }
+        assertEquals(emptyList<String>(), names)
+    }
+
+    @Test
     fun `zipFile menulis hardlink ke berkas sama sekali saja`() {
         // Issue #1894: 2 hardlink + berkas aslinya berbagi satu inode
         // tetapi canonical-nya berbeda, sehingga dedup kanonik #1598
