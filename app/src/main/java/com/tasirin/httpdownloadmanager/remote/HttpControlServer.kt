@@ -3802,14 +3802,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         runCatching { input.close() }
                         null
                     } else {
-                        input to total
+                        // Penanda placeholder dinilai dari berkas yang
+                        // benar-benar dibuka (issue #2805) agar header
+                        // cache di bawah tak menyamakan placeholder
+                        // dengan thumbnail asli.
+                        Triple(input, total, isThumbPlaceholderFile(thumb))
                     }
                 }
             }
             if (opened == null) {
                 notFound()
             } else {
-                val (input, total) = opened
+                val (input, total, isPlaceholder) = opened
                 newFixedLengthResponse(
                     Response.Status.OK,
                     "image/jpeg",
@@ -3824,7 +3828,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     // private, bukan public (issue #2747): endpoint
                     // ber-PIN, jadi cache bersama/proksi LAN tak boleh
                     // menyimpan salinannya melewati logout/rotasi.
-                    ).also { it.addHeader("Cache-Control", "private, max-age=300") }
+                    // Placeholder no-store (issue #2805) supaya
+                    // request berikut mengulang decode aslinya.
+                    ).also {
+                        it.addHeader("Cache-Control", thumbCacheControl(isPlaceholder))
+                    }
             }
         } ?: notFound()
     }

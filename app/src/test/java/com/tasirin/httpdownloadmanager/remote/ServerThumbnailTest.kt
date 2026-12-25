@@ -420,6 +420,21 @@ class ServerThumbnailTest {
     }
 
     @Test
+    fun `placeholder thumbnail tidak ikut ter-cache peramban`() {
+        // Issue #2805: placeholder wajib no-store agar request
+        // berikut mengulang decode; thumbnail asli tetap 300 detik.
+        assertEquals("no-store", thumbCacheControl(true))
+        assertEquals("private, max-age=300", thumbCacheControl(false))
+        // Wiring: serveThumb menilai placeholder dari berkas yang
+        // dibuka dan memasang header lewat helper ini.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(src.contains("isThumbPlaceholderFile(thumb)"))
+        assertTrue(src.contains("thumbCacheControl(isPlaceholder)"))
+    }
+
+    @Test
     fun `decode yang tak bisa disimpulkan menyajikan placeholder bukan null diam-diam`() {
         // Issue #2069: inti perbaikan — bila pool decode jenuh karena
         // batas generasi pensiun #1952 (atau antrean penuh/deadline

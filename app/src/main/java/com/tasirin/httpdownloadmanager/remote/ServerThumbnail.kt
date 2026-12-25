@@ -272,6 +272,16 @@ internal const val THUMB_PLACEHOLDER_HEIGHT = 270
 internal fun isThumbPlaceholderFile(file: File): Boolean =
     file.name == THUMB_PLACEHOLDER_NAME
 
+/** Cache-Control respons thumbnail (issue #2805): thumbnail asli
+ *  boleh di-cache privat peramban 300 detik, tetapi placeholder
+ *  generik wajib no-store — URL thumbnail stabil untuk media yang
+ *  sama, jadi placeholder yang ikut ter-cache menunda percobaan
+ *  decode ulang sampai 5 menit walau pool sudah pulih, persis
+ *  yang hendak dihindari desain placeholder. Murni agar bisa
+ *  di-unit-test. */
+internal fun thumbCacheControl(isPlaceholder: Boolean): String =
+    if (isPlaceholder) "no-store" else "private, max-age=300"
+
 /** Kunci pembuatan placeholder (issue #2069): berkasnya dipakai bersama
  *  semua video, jadi dua thread tak boleh menggambarnya bersamaan.
  *  Tak pernah dipegang bersama kunci per-thumbnail — pemanggilnya
