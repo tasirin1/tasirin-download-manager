@@ -1001,18 +1001,54 @@ object StoragePrefs {
             ?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() }
             ?: emptyList()
 
+    /** Kunci catatan klaim yang commit terakhirnya gagal (issue
+     *  #2682), dijaga prefsLock: memori prefs sudah memuat nilai
+     *  baru tetapi disk masih nilai lama, jadi catatan bisa
+     *  hilang (note) atau bangkit lagi (forget) sesudah proses
+     *  mati. Kunci kotor dicoba commit ulang pada operasi klaim
+     *  berikutnya dan pada sapuan berkala -- disk yang sempat
+     *  penuh kerap lega lagi sesudah bersih-bersih, dan commit
+     *  ulang nilai memori terkini mempersist keadaan terakhir
+     *  apa adanya. */
+    private val dirtyClaimKeys = mutableSetOf<String>()
+
+    /** Coba commit ulang kunci klaim kotor; pemanggil wajib
+     *  memegang prefsLock. Gagal lagi = tetap kotor, tanpa log
+     *  berulang (kegagalan pertama sudah berjejak). */
+    private fun retryDirtyClaimCommitsLocked(context: Context) {
+        if (dirtyClaimKeys.isEmpty()) return
+        for (key in dirtyClaimKeys.toList()) {
+            val editor = prefs(context).edit()
+            editor.putString(key, prefs(context).safeString(key, null))
+            if (editor.commit()) dirtyClaimKeys.remove(key)
+        }
+    }
+
+    /** Titik coba-ulang berkala untuk kunci klaim kotor (issue
+     *  #2682), dipanggil sapuan yatim FileSaver. */
+    fun retryPendingClaimCommits(context: Context) {
+        synchronized(prefsLock) { retryDirtyClaimCommitsLocked(context) }
+    }
+
     /** Commit catatan klaim/hibah dengan hasil diperiksa (issue
      *  #2627): pola edit(commit = true) membuang Boolean hasil
      *  commit, sehingga kegagalan tulis (disk penuh -- persis
      *  keadaan pemicu sapuan low-storage) tak terdeteksi pemanggil
      *  dan yatim hasil kematian proses tak pernah tersapu karena
      *  tak tercatat. Gagal = jejak diagnostik di log server +
-     *  false ke pemanggil, sejajar pola secret di berkas ini. */
+     *  false ke pemanggil + kunci ditandai kotor untuk coba ulang
+     *  (issue #2682), sejajar pola secret di berkas ini. Pemanggil
+     *  wajib memegang prefsLock. */
     private fun commitClaimNote(
         editor: SharedPreferences.Editor,
-        label: String
+        label: String,
+        key: String
     ): Boolean {
-        if (editor.commit()) return true
+        if (editor.commit()) {
+            dirtyClaimKeys.remove(key)
+            return true
+        }
+        dirtyClaimKeys.add(key)
         com.tasirin.httpdownloadmanager.App.logEvent(
             "STORAGE claim note commit failed: $label"
         )
@@ -1025,6 +1061,7 @@ object StoragePrefs {
         // saling menimpa hasil suntingan — catatan baris pending hilang
         // (yatim tak tersapu) atau yang sudah dilupakan bangkit lagi.
         return synchronized(prefsLock) {
+            retryDirtyClaimCommitsLocked(context)
             // Entri yang sudah ada DITIMPA cap waktunya, bukan dipertahankan
             // (issue #745): umur sapuan harus mengukur aktivitas tulis
             // terakhir, bukan insert pertama — penulis yang masih aktif
@@ -1040,24 +1077,36 @@ object StoragePrefs {
             editor.putString(
                 KEY_PENDING_MEDIASTORE_ROWS, (kept + entry).joinToString("\n")
             )
-            commitClaimNote(editor, "pending MediaStore row")
+            commitClaimNote(
+                editor, "pending MediaStore row", KEY_PENDING_MEDIASTORE_ROWS
+            )
         }
     }
 
-    fun forgetPendingMediaStoreRow(context: Context, uri: String) {
-        synchronized(prefsLock) {
+    fun forgetPendingMediaStoreRow(context: Context, uri: String): Boolean {
+        return synchronized(prefsLock) {
+            retryDirtyClaimCommitsLocked(context)
             val entries = pendingMediaStoreRowEntries(context)
             val kept = entries.filterNot { it.substringBeforeLast('|') == uri }
-            if (kept.size == entries.size) return
+            if (kept.size == entries.size) {
+                return@synchronized KEY_PENDING_MEDIASTORE_ROWS !in dirtyClaimKeys
+            }
             // Commit sinkron (issue #2621): catatan klaim kini
             // dijamin mendarat (#2574), jadi penghapusannya wajib
             // sama-sama sinkron -- apply() yang belum flush kalah
             // oleh kematian proses sesudah publish dan menghidupkan
             // kembali klaim atas berkas final yang sudah terbit,
             // yang lalu dihapus sapuan yatim sebagai staging basi.
-            prefs(context).edit(commit = true) {
-                putString(KEY_PENDING_MEDIASTORE_ROWS, kept.joinToString("\n"))
-            }
+            // Hasil commit diperiksa (issue #2682): gagal = kunci
+            // kotor dicoba ulang, bukan bangkit diam-diam.
+            val editor = prefs(context).edit()
+            editor.putString(
+                KEY_PENDING_MEDIASTORE_ROWS, kept.joinToString("\n")
+            )
+            commitClaimNote(
+                editor, "forget pending MediaStore row",
+                KEY_PENDING_MEDIASTORE_ROWS
+            )
         }
     }
 
@@ -1127,6 +1176,7 @@ object StoragePrefs {
 
     fun noteFinalClaim(context: Context, path: String, parentCanon: String): Boolean {
         return synchronized(prefsLock) {
+            retryDirtyClaimCommitsLocked(context)
             val kept = finalClaimEntries(context)
                 .filterNot { finalClaimPathOf(it) == path }
             val entry = makeFinalClaimEntry(path, parentCanon, System.currentTimeMillis())
@@ -1138,24 +1188,34 @@ object StoragePrefs {
             editor.putString(
                 KEY_PENDING_FINAL_CLAIMS, (kept + entry).joinToString("\n")
             )
-            commitClaimNote(editor, "final claim")
+            commitClaimNote(
+                editor, "final claim", KEY_PENDING_FINAL_CLAIMS
+            )
         }
     }
 
-    fun forgetFinalClaim(context: Context, path: String) {
-        synchronized(prefsLock) {
+    fun forgetFinalClaim(context: Context, path: String): Boolean {
+        return synchronized(prefsLock) {
+            retryDirtyClaimCommitsLocked(context)
             val entries = finalClaimEntries(context)
             val kept = entries.filterNot { finalClaimPathOf(it) == path }
-            if (kept.size == entries.size) return
+            if (kept.size == entries.size) {
+                return@synchronized KEY_PENDING_FINAL_CLAIMS !in dirtyClaimKeys
+            }
             // Commit sinkron (issue #2621): catatan klaim kini
             // dijamin mendarat (#2574), jadi penghapusannya wajib
             // sama-sama sinkron -- apply() yang belum flush kalah
             // oleh kematian proses sesudah publish dan menghidupkan
             // kembali klaim atas berkas final yang sudah terbit,
             // yang lalu dihapus sapuan yatim sebagai staging basi.
-            prefs(context).edit(commit = true) {
-                putString(KEY_PENDING_FINAL_CLAIMS, kept.joinToString("\n"))
-            }
+            val editor = prefs(context).edit()
+            editor.putString(
+                KEY_PENDING_FINAL_CLAIMS, kept.joinToString("\n")
+            )
+            commitClaimNote(
+                editor, "forget final claim",
+                KEY_PENDING_FINAL_CLAIMS
+            )
         }
     }
 
@@ -1177,6 +1237,7 @@ object StoragePrefs {
 
     fun noteExternalStagingClaim(context: Context, key: String): Boolean {
         return synchronized(prefsLock) {
+            retryDirtyClaimCommitsLocked(context)
             val existing = externalStagingClaimEntries(context)
             // Klaim sama yang masih segar tak ditulis ulang (issue
             // #2439): partialFile() memanggil ini per segmen/attempt
@@ -1190,8 +1251,12 @@ object StoragePrefs {
                     nowMs - (entry.substringAfterLast('|', "").toLongOrNull() ?: 0L) <
                     EXTERNAL_STAGING_MIN_AGE_MS / 2
             }
-            // Klaim segar yang sudah tercatat = sukses tanpa tulis.
-            if (fresh) return@synchronized true
+            // Klaim segar yang sudah tercatat = sukses tanpa tulis,
+            // kecuali kunci masih kotor (issue #2682): tercatat di
+            // memori saja bukan vonis sukses ke pemanggil kritis.
+            if (fresh) {
+                return@synchronized KEY_EXTERNAL_STAGING_CLAIMS !in dirtyClaimKeys
+            }
             var kept = existing.filterNot { stagingClaimKey(it) == key }
             if (kept.size >= MAX_EXTERNAL_STAGING_CLAIMS) {
                 // Pangkas HANYA entri basi (issue #1778): takeLast lama
@@ -1218,24 +1283,34 @@ object StoragePrefs {
             editor.putString(
                 KEY_EXTERNAL_STAGING_CLAIMS, (kept + entry).joinToString("\n")
             )
-            commitClaimNote(editor, "external staging claim")
+            commitClaimNote(
+                editor, "external staging claim", KEY_EXTERNAL_STAGING_CLAIMS
+            )
         }
     }
 
-    fun forgetExternalStagingClaim(context: Context, key: String) {
-        synchronized(prefsLock) {
+    fun forgetExternalStagingClaim(context: Context, key: String): Boolean {
+        return synchronized(prefsLock) {
+            retryDirtyClaimCommitsLocked(context)
             val entries = externalStagingClaimEntries(context)
             val kept = entries.filterNot { stagingClaimKey(it) == key }
-            if (kept.size == entries.size) return
+            if (kept.size == entries.size) {
+                return@synchronized KEY_EXTERNAL_STAGING_CLAIMS !in dirtyClaimKeys
+            }
             // Commit sinkron (issue #2621): catatan klaim kini
             // dijamin mendarat (#2574), jadi penghapusannya wajib
             // sama-sama sinkron -- apply() yang belum flush kalah
             // oleh kematian proses sesudah publish dan menghidupkan
             // kembali klaim atas berkas final yang sudah terbit,
             // yang lalu dihapus sapuan yatim sebagai staging basi.
-            prefs(context).edit(commit = true) {
-                putString(KEY_EXTERNAL_STAGING_CLAIMS, kept.joinToString("\n"))
-            }
+            val editor = prefs(context).edit()
+            editor.putString(
+                KEY_EXTERNAL_STAGING_CLAIMS, kept.joinToString("\n")
+            )
+            commitClaimNote(
+                editor, "forget external staging claim",
+                KEY_EXTERNAL_STAGING_CLAIMS
+            )
         }
     }
 
@@ -1249,6 +1324,7 @@ object StoragePrefs {
      *  saat mencatat. */
     fun noteRecentSafGrant(context: Context, uri: String): Boolean {
         return synchronized(prefsLock) {
+            retryDirtyClaimCommitsLocked(context)
             val now = System.currentTimeMillis()
             val kept = recentSafGrantEntries(context).filter { entry ->
                 entry.substringBeforeLast('|') != uri &&
@@ -1260,7 +1336,9 @@ object StoragePrefs {
                 KEY_RECENT_SAF_GRANTS,
                 (kept + "$uri|$now").joinToString("\n")
             )
-            commitClaimNote(editor, "recent SAF grant")
+            commitClaimNote(
+                editor, "recent SAF grant", KEY_RECENT_SAF_GRANTS
+            )
         }
     }
 

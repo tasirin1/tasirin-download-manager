@@ -238,9 +238,15 @@ class LogActivity : AppCompatActivity() {
                         // bersih-bersih berikutnya menghapusnya (> 2 jam).
                         var published = false
                         try {
-                            StoragePrefs.notePendingMediaStoreRow(
-                                this@LogActivity, uri.toString()
-                            )
+                            // Baris pending tak tercatat = ekspor
+                            // batal (issue #2682); finally di bawah
+                            // menghapus entri dan melupakan klaim.
+                            if (!StoragePrefs.notePendingMediaStoreRow(
+                                    this@LogActivity, uri.toString()
+                                )
+                            ) {
+                                return@runCatching false
+                            }
                             val stream = resolver.openOutputStream(uri)
                                 ?: return@runCatching false
                             val wrote = runCatching {

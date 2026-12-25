@@ -2002,7 +2002,14 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
     private fun takePersistablePermission(uri: Uri) {
         // Catat sebelum mengambil hibah (issue #2531) agar prune
         // yang balapan tak melepasnya sebelum folder tersimpan.
-        StoragePrefs.noteRecentSafGrant(this, uri.toString())
+        // Gagal catat tak membatalkan pengambilan hibah (issue
+        // #2682): membatalkannya menjamin tulis SSD gagal,
+        // sedangkan hibah yang menaungi folder terkonfigurasi
+        // tetap dipertahankan prune; vonisnya berjejak dan kunci
+        // kotor dicoba ulang pada operasi klaim berikutnya.
+        if (!StoragePrefs.noteRecentSafGrant(this, uri.toString())) {
+            App.logEvent("STORAGE recent SAF grant unrecorded; grant still taken")
+        }
         runCatching {
             contentResolver.takePersistableUriPermission(
                 uri,

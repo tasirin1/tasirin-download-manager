@@ -3003,8 +3003,14 @@ class SettingsActivity : AppCompatActivity() {
             (lexicalPath != null &&
                 ServerSecurity.isUserFolderPathAllowed(lexicalPath, fullAccess))
         ) {
-            // Catat sebelum mengambil hibah (issue #2531).
-            StoragePrefs.noteRecentSafGrant(this, uri.toString())
+            // Catat sebelum mengambil hibah (issue #2531). Gagal
+            // catat tak membatalkan hibah (issue #2682, alasan
+            // sama dengan MainActivity); vonisnya berjejak.
+            if (!StoragePrefs.noteRecentSafGrant(this, uri.toString())) {
+                App.logEvent(
+                    "STORAGE recent SAF grant unrecorded; grant still taken"
+                )
+            }
             runCatching {
                 contentResolver.takePersistableUriPermission(
                     uri,
