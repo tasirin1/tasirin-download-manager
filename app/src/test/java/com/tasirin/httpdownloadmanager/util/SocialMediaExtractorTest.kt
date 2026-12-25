@@ -232,6 +232,18 @@ class SocialMediaExtractorTest {
                 mimeType = "m".repeat(500)
             )
         ))[0]
+        // URL/cookies raksasa diplafon (issue #2701).
+        assertNull(SocialMediaExtractor.capExtractResult(
+            SocialMediaExtractor.Result("x".repeat(8193), "v.mp4", "Judul")))
+        val cappedUrls = SocialMediaExtractor.capExtractResult(
+            SocialMediaExtractor.Result(
+                "https://cdn.example.com/v.mp4", "v.mp4", "Judul",
+                cookies = "k=" + "y".repeat(9000),
+                audioUrl = "a".repeat(8193), videoUrl = "https://cdn.example.com/x.mp4"
+            ))!!
+        assertEquals("", cappedUrls.audioUrl)
+        assertEquals("https://cdn.example.com/x.mp4", cappedUrls.videoUrl)
+        assertEquals("", cappedUrls.cookies)
         assertEquals(64, bloated.quality.length)
         assertEquals(128, bloated.mimeType.length)
         assertEquals("a".repeat(236) + ".mp4", bloated.fileName)

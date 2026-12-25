@@ -381,22 +381,44 @@ object SocialMediaExtractor {
         return FileNames.truncateToBytes(base, budget) + ext
     }
 
+    /** Plafon URL hasil ekstraksi (issue #2701): URL tak boleh
+     *  dipangkas di tengah (jadi URL lain), jadi directUrl yang
+     *  melewati plafon menggugurkan hasil, sedangkan URL
+     *  audio/video opsional yang raksasa dibuang sendiri. */
+    internal const val MAX_EXTRACT_URL_CHARS = 8192
+
+    /** Plafon satu hasil di pintu keluar (issue #2701): judul/
+     *  quality/mime/fileName seperti sebelumnya, kini URL dan
+     *  cookies ikut — cookies dipangkas per pasangan utuh ke
+     *  plafon header bersama. Null bila directUrl raksasa. */
+    internal fun capExtractResult(r: Result): Result? {
+        if (r.directUrl.length > MAX_EXTRACT_URL_CHARS) return null
+        return r.copy(
+            title = if ((r.title?.length ?: 0) > 120) {
+                capExtractTitle(r.title)
+            } else {
+                r.title
+            },
+            quality = capExtractQuality(r.quality),
+            mimeType = capExtractMime(r.mimeType),
+            fileName = capExtractFileName(r.fileName),
+            cookies = joinCookiePairsCapped(
+                r.cookies.split("; ").filter { it.isNotEmpty() },
+                DownloadItemCodec.MAX_ADD_HEADERS_CHARS
+            ),
+            audioUrl = r.audioUrl.takeIf { it.length <= MAX_EXTRACT_URL_CHARS }
+                .orEmpty(),
+            videoUrl = r.videoUrl.takeIf { it.length <= MAX_EXTRACT_URL_CHARS }
+                .orEmpty()
+        )
+    }
+
     /** Pangkas daftar opsi ke plafon bersama (issue #2470) dan
      *  plafon judul tiap opsi (issue #2604) di pintu keluar;
-     *  quality/mime/fileName ikut diplafon (issue #2641). */
+     *  quality/mime/fileName ikut diplafon (issue #2641),
+     *  URL/cookies sejak issue #2701. */
     internal fun capExtractResults(results: List<Result>): List<Result> =
-        results.take(MAX_EXTRACT_RESULTS).map { r ->
-            r.copy(
-                title = if ((r.title?.length ?: 0) > 120) {
-                    capExtractTitle(r.title)
-                } else {
-                    r.title
-                },
-                quality = capExtractQuality(r.quality),
-                mimeType = capExtractMime(r.mimeType),
-                fileName = capExtractFileName(r.fileName)
-            )
-        }
+        results.take(MAX_EXTRACT_RESULTS).mapNotNull { capExtractResult(it) }
 
     /** Plafon konstruksi kandidat tercapai (issue #2546): loop parser
      *  berhenti SEBELUM membangun Result + cookie per entri, bukan
@@ -1658,7 +1680,10 @@ object SocialMediaExtractor {
             val lower = canonicalSocialUrl(url).lowercase(Locale.ROOT)
             val fetchUrl = socialFetchUrl(url)
             val user = userHeadersForFetch(fetchUrl, parseUserHeaders(headers))
-            when {
+            // Plafon pintu keluar yang sama dengan extractAll
+            // (issue #2701): jalur tunggal ini yang dipakai
+            // engine untuk unduh + refresh CDN.
+            capExtractResults(listOfNotNull(when {
                 TT_HOST_RE.containsMatchIn(lower) -> extractTikTok(fetchUrl)
                 IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractInstagram(fetchUrl, user)
                 TW_HOST_RE.containsMatchIn(lower) || X_URL_RE.containsMatchIn(lower) ->
@@ -1671,7 +1696,7 @@ object SocialMediaExtractor {
                 GD_HOST_RE.containsMatchIn(lower) -> extractGoogleDrive(fetchUrl, user)
                 FB_HOST_RE.containsMatchIn(lower) -> extractFacebook(fetchUrl, user)
                 else -> null
-            }
+            })).firstOrNull()
         } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; null }
         catch (_: StackOverflowError) { null }
         }
