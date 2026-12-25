@@ -117,14 +117,19 @@ class UrlCandidateTrimTest {
         assertEquals(262_144, capIncomingText("x".repeat(300_000)).length)
         assertEquals("abc", capIncomingText("abc"))
         assertEquals("abc", intentSigMaterial("abc"))
+        // Issue #2826: bahan sidik adalah teks utuh; dua share
+        // sama panjang yang hanya beda di tengah tak bertabrakan.
         val material = intentSigMaterial(
             "a".repeat(10_000) + "b".repeat(10_000)
         )
-        assertEquals(8192 + 1 + 5 + 1 + 8192, material.length)
+        assertEquals(20_000, material.length)
+        val shareA = "x".repeat(9000) + "https://a.example/" +
+            "y".repeat(9000)
+        val shareB = "x".repeat(9000) + "https://b.example/" +
+            "y".repeat(9000)
+        assertEquals(shareA.length, shareB.length)
         assertEquals(
-            true,
-            intentSigMaterial("a".repeat(20_000)) !=
-                intentSigMaterial("a".repeat(19_999) + "b")
+            true, intentSigMaterial(shareA) != intentSigMaterial(shareB)
         )
     }
 

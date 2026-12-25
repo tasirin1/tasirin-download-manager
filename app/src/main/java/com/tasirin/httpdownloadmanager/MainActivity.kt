@@ -2729,15 +2729,14 @@ internal fun shouldHandleIncomingIntent(
 internal fun capIncomingText(text: String): String =
     text.take(262_144)
 
-/** Bahan sidik intent berplafon (issue #2764): hash tak lagi
- *  menelan teks share utuh di main thread; awal + panjang +
- *  akhir cukup membedakan share yang berbeda. Murni. */
-internal fun intentSigMaterial(raw: String): String =
-    if (raw.length <= 16_384) {
-        raw
-    } else {
-        raw.take(8192) + ":" + raw.length + ":" + raw.takeLast(8192)
-    }
+/** Bahan sidik intent = teks utuh (issue #2826): bahan
+ *  awal+panjang+akhir lama bertabrakan untuk dua share
+ *  >16384 char yang awal, akhir, dan panjangnya sama tetapi
+ *  URL tengahnya berbeda, sehingga share baru dinilai
+ *  redeliver lama sesudah proses mati dan dialog tak pernah
+ *  dibuka. Ukuran EXTRA_TEXT intent dibatasi transaksi
+ *  binder, jadi hash teks utuh tetap terbatas. Murni. */
+internal fun intentSigMaterial(raw: String): String = raw
 
 /** Ekstraksi URL dari teks tempelan/share berplafon (issue
  *  #2695): pindai paling banyak 262144 char pertama dan
