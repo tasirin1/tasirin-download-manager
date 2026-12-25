@@ -128,34 +128,55 @@ def _pola_universal(pola: str, kunci: str = "group") -> bool | None:
             if any("[" in a or "\\" in a.replace(r"\.", "")
                    for a in alternatif):
                 return True
-    # Satu segmen TLD saja sebelum ekor luas (issue #2789):
-    # org\..* / com\.(.*) / org\.[a-z.]+ menaungi SELURUH grup di
-    # bawah TLD itu — tetangga persis alternasi (org|com) yang
-    # ditolak di atas, tetapi jangkar 3 hurufnya lolos minimum di
-    # bawah. com[a-z]*\..* dan org?.* sama luasnya (segmen
+    # Satu segmen saja sebelum ekor luas (issue #2789, dibalik
+    # bebannya #2850): org\..* / com\.(.*) / org\.[a-z.]+
+    # menaungi SELURUH grup di bawah segmen itu. Daftar TLD manual
+    # tak pernah lengkap (museum/software/business lolos) dan
+    # pemisah titik bentuk lain sama luasnya (org.* titik polos,
+    # org\x2e.* / org\u002e.* escape hex), jadi bentuknya yang
+    # dinilai: satu segmen literal + pemisah titik bentuk apa pun
+    # + ekor luas = nyaris-global, kecuali segmennya masuk daftar
+    # izin eksplisit segmen spesifik yang sudah ditinjau manusia
+    # (androidx). com[a-z]*\..* dan org?.* sama luasnya (segmen
     # pertamanya sendiri tak literal persis). Scope grup sah
-    # berjangkar dua segmen (com[.]google, org\.apache\..*) atau
-    # satu segmen panjang spesifik (androidx\..*).
+    # berjangkar dua segmen (com[.]google, org\.apache\..*).
     if kunci == "group":
-        jangkar_awal = re.match(
-            r"(?:[A-Za-z0-9_-]|\\\.|\[\.\])*", inti)
-        teks_awal = jangkar_awal.group(0).replace(
-            r"\.", ".").replace("[.]", ".")
-        sisa_awal = inti[jangkar_awal.end():]
-        segmen = teks_awal.split(".")
-        tld_panjang = {
-            "online", "store", "cloud", "digital", "network",
-            "company", "systems", "solutions", "technology",
-            "global", "world", "today", "email", "group",
-            "agency", "center", "centre", "support", "services"}
-        segmen_pertama_tld = segmen and (
-            len(segmen[0]) <= 4 or segmen[0].lower() in tld_panjang)
+        segmen_diizinkan = {"androidx"}
+        pemisah = re.compile(
+            r"(?:\\\.|\[\.\]|\\x2[eE]|\\u002[eE]|\.(?![+*?{]))")
+        segmen = []
+        posisi = 0
+        ada_pemisah_ekor = False
+        while True:
+            cocok_segmen = re.match(r"[A-Za-z0-9_-]+", inti[posisi:])
+            if not cocok_segmen:
+                break
+            segmen.append(cocok_segmen.group(0))
+            posisi += cocok_segmen.end()
+            cocok_pemisah = pemisah.match(inti, posisi)
+            if not cocok_pemisah:
+                break
+            posisi = cocok_pemisah.end()
+            ada_pemisah_ekor = True
+            if not re.match(r"[A-Za-z0-9_-]", inti[posisi:]):
+                # Pemisah beruntun (org..*) tetap pemisah ekor.
+                while True:
+                    cocok_lagi = pemisah.match(inti, posisi)
+                    if not cocok_lagi:
+                        break
+                    posisi = cocok_lagi.end()
+                break
+            ada_pemisah_ekor = False
+        sisa_awal = inti[posisi:]
         ekor_luas = bool(re.search(
             r"\.\*|\.\+|\[[^\]]+\][+*]|\\[wds][+*]|\(",
             sisa_awal))
-        if ekor_luas and segmen_pertama_tld and (
-                (len(segmen) >= 2 and segmen[1] == "")
-                or (len(segmen) == 1 and sisa_awal[:1] in "?+*[{")):
+        if segmen and len(segmen) == 1 \
+                and segmen[0].lower() not in segmen_diizinkan \
+                and ekor_luas and (
+                    ada_pemisah_ekor
+                    or sisa_awal[:1] in "?+*[{("
+                    or re.match(r"\.[+*{]", sisa_awal)):
             return True
     # Jangkar literal terlalu pendek sebelum wildcard/kelas:
     # a.* / ab.* menaungi semua nama berawalan itu. Versi cukup
@@ -471,6 +492,31 @@ def _self_test() -> int:
         ("regex satu segmen spesifik sah",
          f'<trusted-key id="{fp}" group="androidx\\..*" '
          'regex="true"/>', 0),
+        # Bentuk tetangga satu segmen (issue #2850): titik polos,
+        # escape hex titik, dan TLD panjang di luar daftar lama
+        # sama luasnya; kontrol androidx titik polos tetap sah.
+        ("nyaris-global titik polos",
+         f'<trusted-key id="{fp}" group="org.*" regex="true"/>', 1),
+        ("nyaris-global titik polos ganda",
+         f'<trusted-key id="{fp}" group="org..*" regex="true"/>', 1),
+        ("nyaris-global escape hex titik",
+         f'<trusted-key id="{fp}" group="org\\x2e.*" '
+         'regex="true"/>', 1),
+        ("nyaris-global escape unicode titik",
+         f'<trusted-key id="{fp}" group="org\\u002e.*" '
+         'regex="true"/>', 1),
+        ("nyaris-global TLD panjang museum",
+         f'<trusted-key id="{fp}" group="museum\\..*" '
+         'regex="true"/>', 1),
+        ("nyaris-global TLD panjang software",
+         f'<trusted-key id="{fp}" group="software\\..*" '
+         'regex="true"/>', 1),
+        ("regex androidx titik polos sah",
+         f'<trusted-key id="{fp}" group="androidx.*" '
+         'regex="true"/>', 0),
+        ("regex dua segmen titik polos sah",
+         f'<trusted-key id="{fp}" group="org.apache.*" '
+         'regex="true"/>', 0),
         ("regex dua segmen wildcard sah",
          f'<trusted-key id="{fp}" group="com\\.google\\..*" '
          'regex="true"/>', 0),
@@ -525,6 +571,14 @@ def _self_test() -> int:
             f"{fp} group=org\\.[a-z.]+ regex=true",
             f"{fp} group=io\\..* regex=true",
             f"{fp} group=androidx\\..* regex=true",
+            f"{fp} group=org.* regex=true",
+            f"{fp} group=org..* regex=true",
+            f"{fp} group=org\\x2e.* regex=true",
+            f"{fp} group=org\\u002e.* regex=true",
+            f"{fp} group=museum\\..* regex=true",
+            f"{fp} group=software\\..* regex=true",
+            f"{fp} group=androidx.* regex=true",
+            f"{fp} group=org.apache.* regex=true",
             f"{fp} group=com\\.google\\..* regex=true",
             f"{fp} group=[a-z]+([.][a-z]+)* regex=true",
             f"{fp} group=org.contoh version=[0-9].* regex=true",

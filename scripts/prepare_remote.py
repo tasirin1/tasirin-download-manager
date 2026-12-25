@@ -36,6 +36,16 @@ LAYOUT_DIR = RES_DIR / "layout"
 MENU_DIR = RES_DIR / "menu"
 JAVA_DIR = ROOT / "app" / "src" / "main" / "java"
 
+# Penutup elemen mentah HTML (issue #2849): nama tag boleh diikuti
+# whitespace dan/atau garis miring sebelum > (</script >,
+# </script/>, </script\n> semua menutup elemen di browser), jadi
+# pola yang menuntut penutup persis </script> membuat blok varian
+# itu tak diperisai minifier, tak di-node-check, dan tak dinilai
+# guard asumsi/content. Satu konstanta bersama agar semua pola
+# di berkas ini mengenal bentuk yang sama.
+_PENUTUP_SCRIPT = r"</script\s*/?>"
+_PENUTUP_STYLE = r"</style\s*/?>"
+
 
 class BerkasTakTerbaca(Exception):
     """Berkas sumber tak bisa dibaca sebagai UTF-8 (issue #715)."""
@@ -317,8 +327,9 @@ def check_minify_assumptions(src_text: str) -> list:
     baris berakhiran backslash (continuation), atau '<!--' di blok
     script (pola ketiga ditambah issue #1102)."""
     problems = []
-    for block in re.findall(r"<script[^>]*>(.*?)</script>", src_text,
-                       re.S | re.I):
+    for block in re.findall(
+            r"<script[^>]*>(.*?)" + _PENUTUP_SCRIPT, src_text,
+            re.S | re.I):
         if "`" in block:
             problems.append(
                 "blok <script> memuat backtick (template literal) — "
@@ -327,8 +338,9 @@ def check_minify_assumptions(src_text: str) -> list:
                 "perbarui minifier dulu (issue #1069)"
             )
             break
-    for block in re.findall(r"<script[^>]*>(.*?)</script>", src_text,
-                       re.S | re.I):
+    for block in re.findall(
+            r"<script[^>]*>(.*?)" + _PENUTUP_SCRIPT, src_text,
+            re.S | re.I):
         for line in block.split("\n"):
             if line.rstrip().endswith("\\"):
                 problems.append(
@@ -337,8 +349,9 @@ def check_minify_assumptions(src_text: str) -> list:
                     "isi string yang dilanjutkan; hindari continuation "
                     "di dalam string (issue #1069)"
                 )
-    for block in re.findall(r"<script[^>]*>(.*?)</script>", src_text,
-                       re.S | re.I):
+    for block in re.findall(
+            r"<script[^>]*>(.*?)" + _PENUTUP_SCRIPT, src_text,
+            re.S | re.I):
         if "<!--" in block:
             problems.append(
                 "blok <script> memuat '<!--' \u2014 minify_html kini melindungi "
@@ -398,7 +411,8 @@ def minify_html(html: str) -> str:
 
     def shield_script(match):
         block = match.group(0)
-        inner = re.match(r"(<script[^>]*>)(.*)(</script>)", block,
+        inner = re.match(
+            r"(<script[^>]*>)(.*)(" + _PENUTUP_SCRIPT + ")", block,
                          re.S | re.I)
         if inner:
             # Hanya script JS yang di-minify (issue #2322): blok
@@ -421,7 +435,7 @@ def minify_html(html: str) -> str:
     # kedua. (Komentar yang MEMUAT teks <script>...</script> tetap
     # hilang utuh bersama komentarnya — teks itu bukan script nyata,
     # dan placeholder perisainya ikut terbuang bersama komentar.)
-    html = re.sub(r"<script[^>]*>.*?</script>", shield_script, html,
+    html = re.sub(r"<script[^>]*>.*?" + _PENUTUP_SCRIPT, shield_script, html,
                   flags=re.S | re.I)
     # Blok <pre>/<textarea> ikut diperisai (issue #1784): isi keduanya
     # whitespace-signifikan (teks pra-format / nilai awal textarea),
@@ -434,7 +448,7 @@ def minify_html(html: str) -> str:
         scripts.append(match.group(0))
         return "\x01%d\x01" % (len(scripts) - 1)
 
-    html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1>", shield_verbatim,
+    html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1\s*/?>", shield_verbatim,
                   html, flags=re.S | re.I)
     # Blok <style> diperisai sebelum komentar dibuang (issue
     # #2322): string CSS yang memuat <!--...--> dulu ikut terbuang
@@ -445,7 +459,8 @@ def minify_html(html: str) -> str:
                        + match.group(3))
         return "\x01%d\x01" % (len(scripts) - 1)
 
-    html = re.sub(r"(<style[^>]*>)(.*?)(</style>)", shield_style,
+    html = re.sub(r"(<style[^>]*>)(.*?)(" + _PENUTUP_STYLE + ")",
+                  shield_style,
                   html, flags=re.S | re.I)
     # Komentar HTML dibuang (sumber readable tetap di remote.src.html).
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
@@ -820,7 +835,7 @@ def strip_comments(text: str) -> str:
     def bersihkan(match):
         return _buang_komentar_js_src(match.group(0))
 
-    return re.sub(r"<script[^>]*>.*?</script>", bersihkan, text,
+    return re.sub(r"<script[^>]*>.*?" + _PENUTUP_SCRIPT, bersihkan, text,
                   flags=re.S | re.I)
 
 
@@ -1074,6 +1089,20 @@ KASUS_SELF_TEST_MINIFY = (
     ("TextArea campuran utuh",
      "<TextArea>a\n  <!--x--></TextArea>",
      "<TextArea>a\n  <!--x--></TextArea>"),
+    # Penutup varian whitespace/garis miring tetap menutup elemen
+    # di browser (issue #2849): isinya wajib diperisai sama.
+    ("script penutup spasi utuh",
+     '<script>var s = "<!--x-->";</script >',
+     '<script>var s = "<!--x-->";</script >'),
+    ("style penutup garis miring utuh",
+     "<style>.a{content:'<!--x-->'}</style/>",
+     "<style>.a{content:'<!--x-->'}</style/>"),
+    ("pre penutup spasi utuh",
+     "<pre>a\n\n  b <!--x--> c</pre >",
+     "<pre>a\n\n  b <!--x--> c</pre >"),
+    ("textarea penutup baris baru utuh",
+     "<textarea>a\n  <!--x--></textarea\n>",
+     "<textarea>a\n  <!--x--></textarea\n>"),
     ("spasi antar blok dipadatkan satu",
      "<div>\n  <p>x</p>\n</div>",
      "<div> <p>x</p> </div>"),
@@ -1242,6 +1271,38 @@ def _self_test() -> int:
             print("GAGAL: scan_remote STYLE terpecah lolos %r"
                   % html_style)
             gagal += 1
+    # Penutup varian (issue #2849): guard asumsi, node-check,
+    # scan content, dan strip komentar JS mengenal bentuk yang
+    # sama dengan perisai minifier di atas.
+    for penutup in ("</script >", "</script/>", "</script\n>",
+                    "</script\t>"):
+        if not check_minify_assumptions(
+                "<script>var s = `a`;" + penutup):
+            print("GAGAL: asumsi penutup varian lolos %r" % penutup)
+            gagal += 1
+        if script_blocks("<script>var a = 1;" + penutup) != [
+                ("", "var a = 1;")]:
+            print("GAGAL: script_blocks penutup varian %r" % penutup)
+            gagal += 1
+    if check_minify_assumptions("<script>var a = 1;</script >"):
+        print("GAGAL: asumsi script penutup spasi sah ditolak")
+        gagal += 1
+    if not scan_remote(
+            '<style>.a{content:"hap" "us"}</style >'):
+        print("GAGAL: scan_remote style penutup spasi lolos")
+        gagal += 1
+    if banned_hits(strip_comments(
+            "<script>// hapus\nvar a = 1;</script >")):
+        print("GAGAL: komentar JS penutup spasi ikut terhitung")
+        gagal += 1
+    if not banned_hits(strip_comments(
+            '<script>var s = "hapus";</script >')):
+        print("GAGAL: string UI penutup spasi lolos")
+        gagal += 1
+    if _shutil.which("node") and not node_check(
+            "<script>var a =;</script >"):
+        print("GAGAL: node_check penutup spasi rusak lolos")
+        gagal += 1
     if "// komentar" in minify_html(
             '<script type="text/livescript">// komentar\n'
             "var a = 1;</script>"):
@@ -1330,10 +1391,11 @@ def scan_remote(html=None) -> list:
     # properti lain yang bukan teks UI — positif palsu.
     hits = []
     # Tag style boleh beratribut (issue #559).
-    for block in re.findall(r"<style[^>]*>(.*?)</style>", html,
+    for block in re.findall(
+            r"<style[^>]*>(.*?)" + _PENUTUP_STYLE, html,
                        flags=re.S | re.I):
         hits += _hits_content_css(block, html)
-    html = re.sub(r"<style[^>]*>.*?</style>", "", html,
+    html = re.sub(r"<style[^>]*>.*?" + _PENUTUP_STYLE, "", html,
                   flags=re.S | re.I)
     return hits + banned_hits(strip_comments(html))
 
@@ -1564,7 +1626,9 @@ def script_blocks(html: str) -> list:
     sah itu jadi positif palsu. Blok ber-src eksternal ber-isi
     kosong tak dinilai (isinya tak ada di berkas ini)."""
     blocks = []
-    for m in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.S | re.I):
+    for m in re.finditer(
+            r"<script\b([^>]*)>(.*?)" + _PENUTUP_SCRIPT, html,
+            re.S | re.I):
         attrs, body = m.group(1), m.group(2)
         tm = re.search(r"""type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""",
                        attrs, re.I)
