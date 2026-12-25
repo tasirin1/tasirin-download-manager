@@ -2744,6 +2744,30 @@ class DownloadEngine(appContext: Context) {
         }
     }
 
+    /** Watchdog satu aliran item [id] (issue #2859): limit dinilai
+     *  TERKINI tiap check (#1509, per-item segar menang atas global),
+     *  jumlah aliran berbagi limit itu dihitung dari koneksi aktif
+     *  (per-item: koneksi item ini; global: semua koneksi), dan byte
+     *  agregat item dari penghitung throttle bersama. */
+    private fun watchdogFor(id: String, fallbackPerItemKbps: Int): DownloadHealthWatchdog {
+        fun perItemNow(): Int =
+            _items.value.find { it.id == id }?.speedLimitKbps ?: fallbackPerItemKbps
+        return DownloadHealthWatchdog(
+            limitSupplier = {
+                val perItem = perItemNow()
+                if (perItem > 0) perItem else StoragePrefs.speedLimitKbps(context)
+            },
+            streamsSupplier = {
+                if (perItemNow() > 0) {
+                    activeConns[id]?.size ?: 1
+                } else {
+                    activeConns.values.sumOf { it.size }
+                }
+            },
+            aggregateSupplier = { throttleTotals[id]?.get() ?: -1L }
+        )
+    }
+
     private fun attemptStart(id: String) {
         val item = _items.value.find { it.id == id } ?: return
         if (item.state != DownloadState.PENDING) return
@@ -4579,14 +4603,7 @@ class DownloadEngine(appContext: Context) {
                     // di berkas adaptive (bisa ratusan MB untuk muxing)
                     // tak pernah divonis — hanya guard zero-read dan
                     // read-timeout per-baca yang membatasi.
-                    val health = DownloadHealthWatchdog {
-                        // Limit dinilai TERKINI tiap check (issue
-                        // #1509): limit per-item segar dari state engine
-                        // menang, else limit global prefs.
-                        val perItem = _items.value.find { it.id == item.id }?.speedLimitKbps
-                            ?: item.speedLimitKbps
-                        if (perItem > 0) perItem else StoragePrefs.speedLimitKbps(context)
-                    }
+                    val health = watchdogFor(item.id, item.speedLimitKbps)
                     var adaptiveIters = 0
                     var lastAdaptiveCheckBytes = bytes
                     var lastAdaptiveCheckAt = monotonicNow()
@@ -5252,13 +5269,7 @@ class DownloadEngine(appContext: Context) {
         trackOpenedConnection(item.id, conn)
         var fileName = item.fileName
         var partialFile = saver.partialFile(item, fileName)
-        val health = DownloadHealthWatchdog {
-            // Limit dinilai TERKINI tiap check (issue #1509): limit
-            // per-item segar dari state engine menang, else global.
-            val perItem = _items.value.find { it.id == item.id }?.speedLimitKbps
-                ?: item.speedLimitKbps
-            if (perItem > 0) perItem else StoragePrefs.speedLimitKbps(context)
-        }
+        val health = watchdogFor(item.id, item.speedLimitKbps)
         // Resume anti-korup: selaraskan file parsial dengan catatan bytes
         // (pangkas bila file lebih maju, buang bila data hilang). Idempoten:
         // pemanggil runDownload sudah memanggilnya dulu untuk preset Range.
@@ -6059,13 +6070,7 @@ class DownloadEngine(appContext: Context) {
     ) {
         val item = _items.value.find { it.id == id } ?: return
         val partial = saver.partialFile(item, fileName)
-        val health = DownloadHealthWatchdog {
-            // Limit dinilai TERKINI tiap check (issue #1509): limit
-            // per-item segar dari state engine menang, else global.
-            val perItem = _items.value.find { it.id == id }?.speedLimitKbps
-                ?: item.speedLimitKbps
-            if (perItem > 0) perItem else StoragePrefs.speedLimitKbps(context)
-        }
+        val health = watchdogFor(id, item.speedLimitKbps)
         var downloaded = segment.downloaded
         var lastSegBytes = downloaded
         var lastSegAt = monotonicNow()
@@ -10742,9 +10747,23 @@ internal fun failoverMirrors(manualMirrors: List<String>, isFailed: (String) -> 
  *  yang memegang limit lama bisa memvonis "Speed too low" palsu
  *  sesudah pengguna menurunkan limit ke <=2 KB/s (atau sebaliknya,
  *  melewatkan vonis sesudah limit dihapus). */
-internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
+internal class DownloadHealthWatchdog(
+    private val limitSupplier: () -> Int,
+    // Jumlah aliran yang BERBAGI limit itu (issue #2859): watchdog
+    // menilai byte per-aliran (segmen/sisi adaptif), sedangkan limit
+    // per-item/global adalah limit gabungan — pembebasan limit
+    // rendah harus menilai jatah per aliran, bukan limit utuh.
+    private val streamsSupplier: () -> Int = { 1 },
+    // Byte agregat item (semua aliran) untuk vonis tetesan (issue
+    // #2859): segmen tersepi tak divonis macet selagi agregat item
+    // masih bergerak berguna; -1 = tak diketahui.
+    private val aggregateSupplier: () -> Long = { -1L }
+) {
     /** Limit tetap (pola lama): pemasok konstan. */
     constructor(limitKbps: Int) : this({ limitKbps })
+
+    private fun limitedLowNow(): Boolean =
+        isLimitedLow(limitSupplier(), streamsSupplier())
 
     private var lastBytes = 0L
     private var lastAt = monotonicNow()
@@ -10759,6 +10778,7 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
     // saat check penutup — menaikkan/menghapus limit di akhir
     // jendela tak boleh memvonis byte yang ditahan throttle sah.
     private var dripWindowLimitedLow = false
+    private var dripWindowStartAggregate = -1L
 
     /** Vonis macet (issue #1898): byte beku selama STALL_TIMEOUT_MS.
      *  Dinilai dari GERAK BYTE (`lastAt` hanya maju saat byte baru
@@ -10773,7 +10793,7 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
      *  limitTurunKeRendahDiTengah_membebaskanVonisLambat). */
     private fun isStalled(now: Long, speed: Long): Boolean =
         now - lastAt >= STALL_TIMEOUT_MS &&
-            (speed == 0L || !isLimitedLow(limitSupplier()))
+            (speed == 0L || !limitedLowNow())
 
     fun check(now: Long, downloaded: Long, total: Long, speed: Long) {
         if (total > 0 && downloaded == total) return
@@ -10797,12 +10817,24 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
         if (dripWindowStartAt == 0L) {
             dripWindowStartAt = now
             dripWindowStartBytes = downloaded
-            dripWindowLimitedLow = isLimitedLow(limitSupplier())
+            dripWindowStartAggregate = aggregateSupplier()
+            dripWindowLimitedLow = limitedLowNow()
         } else if (now - dripWindowStartAt >= DRIP_WINDOW_MS) {
             val gain = downloaded - dripWindowStartBytes
+            // Agregat item masih bergerak berguna (issue #2859):
+            // aliran ini hanya yang tersepi pembagian byte (limit
+            // gabungan / server per-koneksi), bukan koneksi mati —
+            // vonis menunggu jendela agregat ikut diam.
+            val aggregateNow = aggregateSupplier()
+            val aggregateGain = if (aggregateNow >= 0 && dripWindowStartAggregate >= 0) {
+                aggregateNow - dripWindowStartAggregate
+            } else {
+                -1L
+            }
             if (gain in 0 until MIN_DRIP_WINDOW_BYTES &&
+                aggregateGain < MIN_DRIP_WINDOW_BYTES &&
                 !dripWindowLimitedLow &&
-                !isLimitedLow(limitSupplier())
+                !limitedLowNow()
             ) {
                 throw IOException(
                     "Connection stalled: only ${Formats.bytes(gain)} in " +
@@ -10811,8 +10843,9 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
             }
             dripWindowStartAt = now
             dripWindowStartBytes = downloaded
-            dripWindowLimitedLow = isLimitedLow(limitSupplier())
-        } else if (isLimitedLow(limitSupplier())) {
+            dripWindowStartAggregate = aggregateNow
+            dripWindowLimitedLow = limitedLowNow()
+        } else if (limitedLowNow()) {
             dripWindowLimitedLow = true
         }
         if (downloaded != lastBytes) {
@@ -10835,7 +10868,7 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
             }
             return
         }
-        if (speed > 0 && !isLimitedLow(limitSupplier()) && speed < MIN_GOOD_SPEED_BPS) {
+        if (speed > 0 && !limitedLowNow() && speed < MIN_GOOD_SPEED_BPS) {
             if (slowSince == 0L) slowSince = now
             if (now - slowSince >= LOW_SPEED_TIMEOUT_MS) {
                 throw IOException(
@@ -10862,7 +10895,16 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
          *  kecepatan rendah sesudahnya adalah akibat limit yang sah,
          *  bukan koneksi sakit. Murni agar teruji langsung. */
         internal fun isLimitedLow(limitKbps: Int): Boolean =
-            limitKbps > 0 && limitKbps * 1024L <= MIN_GOOD_SPEED_BPS
+            isLimitedLow(limitKbps, streams = 1)
+
+        /** Varian per-aliran (issue #2859): limit gabungan yang
+         *  terbagi ke [streams] aliran membebaskan vonis bila jatah
+         *  per aliran di bawah/sama ambang — limit global 3 KB/s
+         *  atas puluhan segmen sah membuat tiap aliran menetes di
+         *  bawah ambang tetesan. Murni agar teruji langsung. */
+        internal fun isLimitedLow(limitKbps: Int, streams: Int): Boolean =
+            limitKbps > 0 &&
+                limitKbps * 1024L <= MIN_GOOD_SPEED_BPS * streams.coerceAtLeast(1)
     }
 }
 

@@ -357,6 +357,54 @@ class WatchdogTest {
         }
     }
 
+    @Test fun limitGabunganTerbagiBanyakAliran_bebasVonisTetesan() {
+        // Issue #2859: limit global 3 KB/s terbagi ke 40 aliran —
+        // jatah per aliran jauh di bawah ambang, tetesan sah tak
+        // boleh divonis macet. Nilai harapan port Python 1:1.
+        assertTrue(DownloadHealthWatchdog.isLimitedLow(3, streams = 2))
+        assertTrue(DownloadHealthWatchdog.isLimitedLow(80, streams = 40))
+        assertTrue(!DownloadHealthWatchdog.isLimitedLow(100, streams = 40))
+        assertTrue(!DownloadHealthWatchdog.isLimitedLow(0, streams = 40))
+        val w = DownloadHealthWatchdog({ 3 }, streamsSupplier = { 40 })
+        try {
+            w.check(1_000L, 0L, 1_000_000L, 0L)
+            for (t in 2_000L..61_000L step 1_000L) {
+                w.check(t, t / 1000L, 1_000_000L, 0L)
+            }
+        } catch (e: IOException) {
+            fail("tetesan akibat limit gabungan sah tak boleh divonis: ${e.message}")
+        }
+    }
+
+    @Test fun agregatSehat_segmenTersepiTakDivonisTetesan() {
+        // Issue #2859 tanpa limit: aliran ini menetes 60 byte/60 dtk
+        // tetapi agregat item bergerak 6000 byte — hanya tersepi
+        // pembagian, bukan mati. Agregat ikut diam di jendela
+        // berikutnya = vonis jatuh.
+        var aggregate = 0L
+        val w = DownloadHealthWatchdog(
+            { 0 },
+            aggregateSupplier = { aggregate }
+        )
+        try {
+            aggregate = 0L
+            w.check(1_000L, 0L, 1_000_000L, 0L)
+            for (t in 2_000L..61_000L step 1_000L) {
+                aggregate = (t / 1000L) * 100L
+                w.check(t, t / 1000L, 1_000_000L, 0L)
+            }
+        } catch (e: IOException) {
+            fail("agregat sehat tak boleh memvonis aliran tersepi: ${e.message}")
+        }
+        try {
+            for (t in 62_000L..121_000L step 1_000L) {
+                w.check(t, 61L + (t / 1000L - 61L), 1_000_000L, 0L)
+            }
+            fail("agregat diam + tetesan harus divonis")
+        } catch (_: IOException) { // audit-ignore: kotlin_empty_catch (pola uji: tangkapan IOException adalah jalur sukses yang diharapkan)
+        }
+    }
+
     @Test fun totalNolMacetTotal_divonisStall() {
         val w = DownloadHealthWatchdog(0)
         w.check(1_000L, 5000L, 0L, 0L)
