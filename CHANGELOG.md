@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(util): keadaan jaringan menilai kapabilitas internet** -- network lokal atau captive tanpa internet tak lagi terhitung online, perubahan kapabilitas di tengah jalan dipelihara, dan registrasi callback yang gagal dicoba ulang terbatas (issue #2911).
 - **fix(util): pemangkasan nama membersihkan ekor ekstensi dan basis reserved** -- hasil tak lagi berakhir titik atau spasi, basis reserved Windows diberi awalan aman, dan plafon nol dihormati (issue #2910).
 
 - **fix(util): fallback diagnostik MediaStore tetap berplafon** -- kegagalan saat kursor digerakkan kini ikut jatuh ke bentuk LIMIT kedua, dan kueri polos tak berbatas tak lagi dipakai (issue #2909).
