@@ -1481,7 +1481,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // tambah/aksi unduhan, share, dan logout lolos. Nama setelannya
         // "Read-only server": tak ada perubahan state apa pun.
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val url = params["url"]?.trim().orEmpty()
         if (url.isEmpty()) {
             return jsonResponse(JSONObject().put("ok", false).put("error", "empty url"))
@@ -3350,7 +3350,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     private fun runAction(session: IHTTPSession): Response {
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val id = params["id"].orEmpty()
         // Aksi no-op (id tak dikenal / state tak cocok / rename gagal) dibalas
         // ok:false supaya klien tahu tidak ada yang berubah — bukan sukses palsu.
@@ -5210,7 +5210,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // Body form belum dibaca di titik ini: tutup koneksi pada penolakan
         // read-only agar sisa byte tak merusak request keep-alive berikutnya.
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val action = params["action"].orEmpty()
         val path = params["path"].orEmpty()
         val name = params["name"]?.trim().orEmpty()
@@ -6827,7 +6827,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     private fun createShare(session: IHTTPSession): Response {
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val id = params["id"].orEmpty()
         val item = App.engine.items.value.find {
             it.id == id && it.state == DownloadState.COMPLETED
@@ -6874,7 +6874,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  jangan dicatat ke log. */
     private fun revokeShare(session: IHTTPSession): Response {
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val token = params["token"].orEmpty()
         if (token.isEmpty()) {
             return jsonResponse(JSONObject().put("ok", false).put("error", "token required"))
@@ -6918,7 +6918,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  tak boleh mencabut tautan yang salah). */
     private fun revokeShareById(session: IHTTPSession): Response {
         if (StoragePrefs.isServerReadOnly(context)) return readOnlyDenied().closeConnection()
-        val params = readForm(session)
+        val params = readForm(session, allowMultipart = false)
         val sid = params["sid"].orEmpty()
         if (sid.isEmpty()) {
             return jsonResponse(JSONObject().put("ok", false).put("error", "id required"))
