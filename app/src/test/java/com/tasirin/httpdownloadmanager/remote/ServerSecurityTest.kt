@@ -3209,6 +3209,19 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun canReserveLoginAttempt_batchParalelDibatasiAmbang() {
+        // Issue #2677: kegagalan tercatat + verifikasi berjalan
+        // bersama-sama dibatasi ambang, jadi batch paralel dari satu
+        // IP tak lagi memverifikasi lebih dari lima tebakan per siklus.
+        assertTrue(ServerSecurity.canReserveLoginAttempt(1000, 0, 0, 0, 5))
+        assertTrue(ServerSecurity.canReserveLoginAttempt(1000, 0, 4, 0, 5))
+        assertFalse(ServerSecurity.canReserveLoginAttempt(1000, 0, 4, 1, 5))
+        assertFalse(ServerSecurity.canReserveLoginAttempt(1000, 0, 0, 5, 5))
+        assertFalse(ServerSecurity.canReserveLoginAttempt(1000, 2000, 0, 0, 5))
+        assertTrue(ServerSecurity.canReserveLoginAttempt(2000, 2000, 0, 0, 5))
+    }
+
+    @Test
     fun mediaFileWindow_jendelaHalamanMedia() {
         // Issue #1581: halaman atas (5 dir + 100 berkas) dipetakan ke
         // jendela berkas yang diambil provider — halaman yang hanya

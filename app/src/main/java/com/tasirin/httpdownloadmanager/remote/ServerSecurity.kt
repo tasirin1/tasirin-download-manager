@@ -2316,6 +2316,23 @@ object ServerSecurity {
     /** Lock PIN masih aktif: percobaan login ditolak. */
     fun isPinLocked(now: Long, lockUntil: Long): Boolean = now < lockUntil
 
+    /** Slot verifikasi PIN boleh direservasi (issue #2677): tidak
+     *  sedang terkunci DAN kegagalan tercatat + verifikasi yang
+     *  sedang berjalan belum mencapai ambang. Tanpa hitungan
+     *  berjalan, batch paralel dari satu IP semuanya melewati cek
+     *  kunci awal sebelum kegagalan kelima tercatat sehingga satu
+     *  siklus memberi tebakan sebanyak jumlah worker, bukan
+     *  [maxAttempts]. Murni agar bisa diuji; reservasi + pencatatan
+     *  hasil wajib di bawah lock attempt yang sama. */
+    fun canReserveLoginAttempt(
+        now: Long,
+        lockedUntil: Long,
+        failures: Int,
+        inFlight: Int,
+        maxAttempts: Int
+    ): Boolean =
+        !isPinLocked(now, lockedUntil) && failures + inFlight < maxAttempts
+
     /** Throttle probe /api/social_options (issue #1578): true bila probe
      *  terakhir dari IP ini masih di dalam jendela [rateMs] — request
      *  itu ditolak instan tanpa menyentuh probe. Murni agar bisa diuji. */

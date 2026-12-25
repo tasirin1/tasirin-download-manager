@@ -973,50 +973,92 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             return loginPage("Session expired, try again.", loginNonceFor(ip))
         }
         val pin = params["pin"].orEmpty()
-        val stored = storedPinHash()
-        return if (stored != null && StoragePrefs.pinMatches(context, pin)) {
-            val sessionSecret = StoragePrefs.serverSessionSecret(context)
-            synchronized(attempt) {
-                attempt.failures = 0
-                attempt.lockedUntil = 0L
-                attempt.updatedAt = now
-                attempt.lockCount = 0
-            }
-            appendLog("LOGIN OK ($ip)")
-            val r = newFixedLengthResponse(
-                Response.Status.REDIRECT,
-                "text/html",
-                "<html><body>OK</body></html>"
-            )
-            r.addHeader(
-                "Set-Cookie",
-                "dm_pin=$sessionSecret; Max-Age=604800; Path=/; HttpOnly; SameSite=Strict"
-            )
-            r.addHeader("Location", "/")
-            r
-        } else {
-            val failures = synchronized(attempt) {
-                attempt.failures += 1
-                attempt.updatedAt = now
-                val lockUntil = ServerSecurity.pinLockUntilAfter(
-                    attempt.failures, MAX_LOGIN_ATTEMPTS, LOGIN_LOCK_MS, now,
-                    attempt.lockCount
+        // Reservasi slot verifikasi atomik (issue #2677): cek kunci
+        // di awal fungsi tak cukup karena batch paralel dari satu IP
+        // semuanya melewatinya sebelum kegagalan kelima tercatat.
+        // Slot dihitung bersama kegagalan tercatat, jadi satu siklus
+        // paling banyak memverifikasi MAX_LOGIN_ATTEMPTS tebakan.
+        // Reservasi sesudah nonce sah: penolakan nonce/query di atas
+        // tak menggerus throttle pemilik. Body sudah dibaca, jadi
+        // penolakan ini tak men-desync koneksi.
+        val reserved = synchronized(attempt) {
+            if (ServerSecurity.canReserveLoginAttempt(
+                    now, attempt.lockedUntil, attempt.failures,
+                    attempt.inFlight, MAX_LOGIN_ATTEMPTS
                 )
-                if (lockUntil > 0) {
-                    attempt.lockedUntil = lockUntil
-                    attempt.failures = 0
-                    // Backoff progresif (issue #1577): penguncian
-                    // berikutnya lebih lama; direset saat login berhasil.
-                    attempt.lockCount += 1
-                }
-                attempt.failures
-            }
-            if (attempt.lockedUntil > now) {
-                appendLog("LOGIN LOCKED ${attempt.lockedUntil - now} ms (too many attempts, from $ip)")
+            ) {
+                attempt.inFlight += 1
+                attempt.updatedAt = now
+                true
             } else {
-                appendLog("LOGIN FAILED: wrong PIN (attempt $failures, from $ip)")
+                false
             }
-            loginPage("Wrong PIN, try again.", loginNonceFor(ip))
+        }
+        if (!reserved) {
+            appendLog("LOGIN REJECTED: too many parallel attempts (from $ip)")
+            return loginPage(
+                "Too many attempts. Try again in a few seconds.", loginNonceFor(ip)
+            )
+        }
+        // Slot wajib dilepas tepat sekali: di blok hasil sukses/gagal
+        // di bawah, atau di finally bila verifikasi melempar.
+        var settled = false
+        try {
+            val stored = storedPinHash()
+            return if (stored != null && StoragePrefs.pinMatches(context, pin)) {
+                val sessionSecret = StoragePrefs.serverSessionSecret(context)
+                synchronized(attempt) {
+                    attempt.inFlight -= 1
+                    settled = true
+                    attempt.failures = 0
+                    attempt.lockedUntil = 0L
+                    attempt.updatedAt = now
+                    attempt.lockCount = 0
+                }
+                appendLog("LOGIN OK ($ip)")
+                val r = newFixedLengthResponse(
+                    Response.Status.REDIRECT,
+                    "text/html",
+                    "<html><body>OK</body></html>"
+                )
+                r.addHeader(
+                    "Set-Cookie",
+                    "dm_pin=$sessionSecret; Max-Age=604800; Path=/; HttpOnly; SameSite=Strict"
+                )
+                r.addHeader("Location", "/")
+                r
+            } else {
+                val failures = synchronized(attempt) {
+                    attempt.inFlight -= 1
+                    settled = true
+                    attempt.failures += 1
+                    attempt.updatedAt = now
+                    val lockUntil = ServerSecurity.pinLockUntilAfter(
+                        attempt.failures, MAX_LOGIN_ATTEMPTS, LOGIN_LOCK_MS, now,
+                        attempt.lockCount
+                    )
+                    if (lockUntil > 0) {
+                        attempt.lockedUntil = lockUntil
+                        attempt.failures = 0
+                        // Backoff progresif (issue #1577): penguncian
+                        // berikutnya lebih lama; direset saat login berhasil.
+                        attempt.lockCount += 1
+                    }
+                    attempt.failures
+                }
+                if (attempt.lockedUntil > now) {
+                    appendLog("LOGIN LOCKED ${attempt.lockedUntil - now} ms (too many attempts, from $ip)")
+                } else {
+                    appendLog("LOGIN FAILED: wrong PIN (attempt $failures, from $ip)")
+                }
+                loginPage("Wrong PIN, try again.", loginNonceFor(ip))
+            }
+        } finally {
+            if (!settled) {
+                synchronized(attempt) {
+                    if (attempt.inFlight > 0) attempt.inFlight -= 1
+                }
+            }
         }
     }
 
@@ -6925,6 +6967,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     private class LoginAttempt {
         @Volatile var failures = 0
+        /** Verifikasi PIN yang slotnya sudah direservasi tetapi
+         *  hasilnya belum tercatat (issue #2677); hanya disentuh di
+         *  bawah synchronized(attempt). */
+        @Volatile var inFlight = 0
         @Volatile var lockedUntil = 0L
         // Diisi sejak lahir (issue #2460): updatedAt = 0 membuat entri
         // segar langsung memenuhi syarat prune "kuno" sebelum kegagalan
