@@ -4797,11 +4797,17 @@ class DownloadEngine(appContext: Context) {
         // tetap 64 hex, bukan muatan mati tak berbatas.
         val finished = updateItem(item.id, transform = { current ->
             val completed = buildCompleted(current)
+            val retained = retainedChecksumOnComplete(
+                completed.checksum, completed.checksumVerified
+            )
             completed.copy(
                 postBody = if (completed.monitor) completed.postBody else "",
-                checksum = retainedChecksumOnComplete(
-                    completed.checksum, completed.checksumVerified
-                )
+                checksum = retained,
+                // Lencana tanpa bukti SHA-256 sah ikut dicabut di
+                // sini (issue #2670), bukan menunggu gerbang decode
+                // sesudah restart: badge tak boleh tampil atas
+                // checksum MD5/rusak dari blob lama.
+                checksumVerified = retained.isNotEmpty()
             )
         })
         // Item dihapus sesudah ensurePublishedKept tetapi sebelum
@@ -10132,16 +10138,24 @@ internal fun isStrongChecksumAlgo(algo: String): Boolean =
     algo.equals("SHA-256", ignoreCase = true)
 
 /** Checksum yang dipertahankan item COMPLETED (issue #2660):
- *  hanya yang sudah terbukti cocok dan berlencana
+ *  hanya SHA-256 sah yang sudah terbukti cocok dan berlencana
  *  checksumVerified — nilainya bukti yang dituntut
  *  decodedChecksumVerified (issue #2597) agar lencana sah tak
- *  hilang sesudah restart. Checksum lain (belum terverifikasi,
- *  MD5/SHA-1 tanpa lencana) tetap dibuang sebagai muatan mati
- *  (issue #2204). Murni agar bisa di-unit-test. */
+ *  hilang sesudah restart. Lencana saja tak cukup (issue #2670):
+ *  blob lama bisa membawa lencana true di atas checksum
+ *  MD5/SHA-1/kosong/rusak, dan mempertahankannya membuat muatan
+ *  basi menetap + janji fungsi ini tak ditegakkan. Nilai yang
+ *  dipertahankan bentuk kanonis hex-nya (label/kelompok spasi
+ *  dilucuti parseChecksum). Checksum lain tetap dibuang sebagai
+ *  muatan mati (issue #2204). Murni agar bisa di-unit-test. */
 internal fun retainedChecksumOnComplete(
     checksum: String,
     checksumVerified: Boolean
-): String = if (checksumVerified) checksum else ""
+): String {
+    if (!checksumVerified) return ""
+    val parsed = parseChecksum(checksum) ?: return ""
+    return if (isStrongChecksumAlgo(parsed.first)) parsed.second else ""
+}
 
 /** Mirror yang boleh dipakai saat attempt gagal (issue #1602): HANYA mirror
  *  manual yang dipilih pengguna (item.mirrors), dikurangi URL yang sudah

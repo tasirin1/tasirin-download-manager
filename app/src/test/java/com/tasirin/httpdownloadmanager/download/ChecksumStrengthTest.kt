@@ -32,5 +32,13 @@ class ChecksumStrengthTest {
         assertEquals("", retainedChecksumOnComplete("b".repeat(32), false))
         assertEquals("", retainedChecksumOnComplete("", true))
         assertEquals("", retainedChecksumOnComplete("", false))
+        // Lencana true di atas MD5/SHA-1/rusak dari blob lama tak
+        // mempertahankan apa pun (issue #2670).
+        assertEquals("", retainedChecksumOnComplete("b".repeat(32), true))
+        assertEquals("", retainedChecksumOnComplete("c".repeat(40), true))
+        assertEquals("", retainedChecksumOnComplete("rusak", true))
+        assertEquals("", retainedChecksumOnComplete("md5: " + "b".repeat(32), true))
+        // SHA-256 berlabel/berhuruf besar dipertahankan kanonis.
+        assertEquals(sha, retainedChecksumOnComplete("sha256: " + "A".repeat(64), true))
     }
 }
