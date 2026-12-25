@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -184,6 +185,28 @@ class GalleryFolderFilterTest {
                 1L, MediaLibrary.selectedScanCutoff(listOf(100L, 200L), cap = 3)
             )
         )
+    }
+
+    @Test
+    fun `gerbang blok folder terpilih sebelum take kuota`() {
+        // Issue #2623; semantik urutan dibuktikan port Python 1:1
+        // (audit-dm-20261225-3/port-2623.py): filter gerbang yang
+        // malas sebelum take membuat kandidat ditolak tak menghabiskan
+        // kuota, dan kunci yang baru ditambah menolak duplikat walk
+        // berikutnya. scanUncached butuh Context, jadi urutan rantai
+        // dikunci lewat sumber (preseden FlatScanSymlinkTest).
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/MediaLibrary.kt"
+        val found = SourceLocator.findSource(rel)
+        assertTrue("MediaLibrary.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val gate = src.indexOf("candidateKey !in existingKeys")
+        val cutoff = src.indexOf("file.lastModified(), scanCutoff")
+        val take = src.indexOf(".take((GALLERY_MAX_ENTRIES - addedByScan)")
+        assertTrue("gerbang kunci blok 6 harus ada", gate >= 0)
+        assertTrue("gerbang ambang blok 6 harus ada", cutoff >= 0)
+        assertTrue("take kuota blok 6 harus ada", take >= 0)
+        assertTrue("gerbang kunci wajib sebelum take", gate < take)
+        assertTrue("gerbang ambang wajib sebelum take", cutoff < take)
     }
 
     @Test

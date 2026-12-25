@@ -1710,24 +1710,34 @@ object MediaLibrary {
                                 runCatching { it.canonicalPath }.getOrNull()
                                     ?.let { canon -> isInsideRoot(canon, rootCanon) } == true
                         }
+                        // Gerbang #2582 SEBELUM take (issue #2623):
+                        // kandidat duplikat kunci / di bawah ambang
+                        // modified yang ditolak gerbang tak boleh
+                        // menghabiskan kuota periksa, atau video
+                        // tak-terindeks di ekor walk tak pernah
+                        // diperiksa pada pustaka besar. Sequence malas:
+                        // kunci yang baru ditambah forEach ikut menolak
+                        // duplikat walk berikutnya di filter ini.
+                        // Anggaran kunjungan di atas tetap membatasi
+                        // kerja walk-nya.
+                        .map { file ->
+                            file to kunciDedupeGaleri(
+                                file.absolutePath, null, file.name, null, "",
+                                galleryRoot
+                            )
+                        }
+                        .filter { (file, candidateKey) ->
+                            candidateKey !in existingKeys &&
+                                selectedScanCandidateAllowed(
+                                    file.lastModified(), scanCutoff
+                                )
+                        }
                         .take((GALLERY_MAX_ENTRIES - addedByScan).coerceAtLeast(0))
-                        .forEach {
+                        .forEach { (file, candidateKey) ->
                             // Anggaran blok sendiri (issue #2535):
                             // lewati plafon global, hitung hanya
                             // penambahan yang benar-benar masuk.
-                            // Gerbang #2582 di atas: duplikat kunci
-                            // dan kandidat di bawah ambang modified
-                            // tak dimaterialkan sama sekali.
-                            val candidateKey = kunciDedupeGaleri(
-                                it.absolutePath, null, it.name, null, "",
-                                galleryRoot
-                            )
-                            if (candidateKey !in existingKeys &&
-                                selectedScanCandidateAllowed(
-                                    it.lastModified(), scanCutoff
-                                ) &&
-                                addFile(it, bypassGlobalCap = true)
-                            ) {
+                            if (addFile(file, bypassGlobalCap = true)) {
                                 existingKeys.add(candidateKey)
                                 addedByScan++
                             }
