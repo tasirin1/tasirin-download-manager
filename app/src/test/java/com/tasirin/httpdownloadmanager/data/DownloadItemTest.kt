@@ -2,6 +2,7 @@ package com.tasirin.httpdownloadmanager.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadItemTest {
@@ -127,6 +128,36 @@ class DownloadItemTest {
         assertEquals(20, fileProgressByName(listOf(a, done))["video.mp4"])
         // Nama tunggal tetap dipetakan seperti dulu.
         assertEquals(80, fileProgressByName(listOf(b))["video.mp4"])
+    }
+
+    @Test
+    fun `displayFieldsChanged - rename bertabrakan hash tetap tertangkap`() {
+        // Ekspektasi port Python 1:1 port-2885.py (8 kasus OK,
+        // issue #2885): hashCode "Aa" == "BB" == 2112, jadi
+        // signature hash lama buta terhadap rename ini.
+        val base = item(bytesDownloaded = 1000, totalBytes = 1000)
+            .copy(state = DownloadState.COMPLETED, fileName = "Aa")
+        assertTrue(displayFieldsChanged(listOf(base), listOf(base.copy(fileName = "BB"))))
+        assertTrue(!displayFieldsChanged(listOf(base), listOf(base.copy())))
+        assertTrue(displayFieldsChanged(listOf(base), listOf(base.copy(error = "BB"))))
+        assertTrue(
+            displayFieldsChanged(
+                listOf(base),
+                listOf(base.copy(speedBps = Int.MAX_VALUE.toLong()))
+            )
+        )
+        assertTrue(displayFieldsChanged(listOf(base), emptyList()))
+        assertTrue(
+            displayFieldsChanged(
+                listOf(base), listOf(base.copy(publishedToFallback = true))
+            )
+        )
+        assertTrue(
+            displayFieldsChanged(
+                listOf(base), listOf(base.copy(speedLimitKbps = 64))
+            )
+        )
+        assertTrue(!displayFieldsChanged(emptyList(), emptyList()))
     }
 
     @Test

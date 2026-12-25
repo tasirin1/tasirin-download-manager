@@ -158,17 +158,34 @@ class DownloadFolderWriteProbeTest {
     }
 
     @Test
+    fun `tombol aksi cepat beridentitas berkas untuk pembaca layar`() {
+        // Issue #2890: tanpa contentDescription bernama berkas,
+        // navigasi TalkBack per kontrol hanya mendengar
+        // "Pause", "Cancel" berurutan tanpa tahu milik siapa.
+        val adapter = stripComments(
+            source("src/main/java/com/tasirin/httpdownloadmanager/ui/DownloadAdapter.kt")
+        )
+        val body = functionBody(adapter, "private fun bindStatic")
+        assertTrue(body.contains("b.btnQuickPrimary.contentDescription"))
+        assertTrue(body.contains("b.btnQuickSecondary.contentDescription"))
+        assertTrue(body.contains("R.string.quick_action_file_desc"))
+        assertTrue(body.contains("item.fileName"))
+    }
+
+    @Test
     fun `penanda lokasi ikut signature daftar dan payload adapter`() {
         // Issue #2489: field yang dibaca bindStatic wajib ikut
-        // progressSig (gerbang submitList) dan perbandingan payload
-        // adapter, atau flip penanda saja tak pernah ter-render.
-        val main = stripComments(
-            source("src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt")
+        // perbandingan tampil gerbang submitList dan perbandingan
+        // payload adapter, atau flip penanda saja tak pernah
+        // ter-render. Gerbangnya kini per komponen
+        // displayFieldsChanged, bukan hash gabungan (issue #2885).
+        val data = stripComments(
+            source("src/main/java/com/tasirin/httpdownloadmanager/data/DownloadItem.kt")
         )
-        val sig = functionBody(main, "private fun progressSig")
-        assertTrue(sig.contains("it.publishedToFallback"))
-        assertTrue(sig.contains("it.movedSourceLeft"))
-        assertTrue(sig.contains("it.movedSidecarFailed"))
+        val sig = functionBody(data, "internal fun displayFieldsChanged")
+        assertTrue(sig.contains("a.publishedToFallback != b.publishedToFallback"))
+        assertTrue(sig.contains("a.movedSourceLeft != b.movedSourceLeft"))
+        assertTrue(sig.contains("a.movedSidecarFailed != b.movedSidecarFailed"))
         val adapter = stripComments(
             source("src/main/java/com/tasirin/httpdownloadmanager/ui/DownloadAdapter.kt")
         )

@@ -56,6 +56,7 @@
     <string name="resume">Resume</string>
     <string name="open">Open</string>
     <string name="delete">Delete</string>
+    <string name="quick_action_file_desc">%1$s: %2$s</string>
     <string name="empty_hint">No downloads yet</string>
     <string name="empty_subtitle">Paste a link to get started</string>
     <string name="paste_clipboard">Paste from Clipboard</string>
@@ -141,6 +142,7 @@
     <string name="storage_add_folder">+ Add folder</string>
     <string name="storage_extra_folder_hint">Folder path, e.g. /sdcard/movie</string>
     <string name="folder_limit_reached">Folder limit reached (64)</string>
+    <string name="folder_overflow_kept">%1$d saved folder(s) exceed the 64-row limit and are not shown. They are kept and will appear as rows are removed.</string>
     <string name="storage_remove_folder">&#10005;</string>
     <string name="storage_remove_folder_desc">Remove folder</string>
     <string name="extra_folder_row_desc">Extra folder %1$d</string>

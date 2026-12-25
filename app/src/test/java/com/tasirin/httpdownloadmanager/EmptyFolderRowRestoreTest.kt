@@ -48,6 +48,20 @@ class EmptyFolderRowRestoreTest {
         stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"))
 
     @Test
+    fun `penyegaran deskripsi baris folder mulai dari posisi sisip`() {
+        // Ekspektasi port Python 1:1 port-2886.py (7 kasus OK):
+        // tambah di akhir hanya baris baru, sisipan menyegarkan
+        // dari posisinya ke akhir, atIndex tak sah = akhir.
+        assertEquals(0, folderRowRefreshFrom(0, -1))
+        assertEquals(63, folderRowRefreshFrom(63, -1))
+        assertEquals(5, folderRowRefreshFrom(5, 5))
+        assertEquals(2, folderRowRefreshFrom(5, 2))
+        assertEquals(0, folderRowRefreshFrom(5, 0))
+        assertEquals(5, folderRowRefreshFrom(5, 99))
+        assertEquals(5, folderRowRefreshFrom(5, -3))
+    }
+
+    @Test
     fun `tanpa bundle tak ada baris yang dibuat ulang`() {
         assertEquals(0, emptyRowsToRestore(-1, 0))
         assertEquals(0, emptyRowsToRestore(-1, 2))

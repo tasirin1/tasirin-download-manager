@@ -54,6 +54,24 @@ class WebExtractGrabGateTest {
         stripComments(source("src/main/java/com/tasirin/httpdownloadmanager/WebExtractActivity.kt"))
 
     @Test
+    fun `skema http https persis menolak skema asing sehost`() {
+        // Ekspektasi port Python 1:1 port-2891.py (12 kasus OK,
+        // issue #2891): awalan "http" saja meloloskan httpx://.
+        assertTrue(isHttpOrHttpsUrl("https://host/v"))
+        assertTrue(isHttpOrHttpsUrl("http://host/v"))
+        assertTrue(isHttpOrHttpsUrl("HTTPS://host/v"))
+        assertTrue(isHttpOrHttpsUrl("Http://host/v"))
+        assertTrue(!isHttpOrHttpsUrl("httpx://host/v"))
+        assertTrue(!isHttpOrHttpsUrl("httpsx://host/v"))
+        assertTrue(!isHttpOrHttpsUrl("http:host"))
+        assertTrue(!isHttpOrHttpsUrl("https:/host"))
+        assertTrue(!isHttpOrHttpsUrl("javascript:alert(1)"))
+        assertTrue(!isHttpOrHttpsUrl("about:blank"))
+        assertTrue(!isHttpOrHttpsUrl(""))
+        assertTrue(!isHttpOrHttpsUrl(" http://host/v"))
+    }
+
+    @Test
     fun `hasil grab melewati gerbang host sebelum onVideoFound`() {
         val body = functionBody(grabSource(), "private fun runGrabScript")
         val gate = body.indexOf("isExtractRedirectAllowed(src)")
@@ -66,7 +84,7 @@ class WebExtractGrabGateTest {
     @Test
     fun `kondisi terima src menggabungkan cek skema dengan gerbang host`() {
         val body = functionBody(grabSource(), "private fun runGrabScript")
-        assertTrue(body.contains("src.startsWith(\"http\") && SocialMediaExtractor.isExtractRedirectAllowed(src)"))
+        assertTrue(body.contains("isHttpOrHttpsUrl(src) && SocialMediaExtractor.isExtractRedirectAllowed(src)"))
     }
 
     @Test

@@ -29,6 +29,8 @@ import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -71,6 +73,25 @@ object UpdateFlow {
     ): Boolean =
         (total > 0L && done >= total) || nowMs - lastMs >= 250L
 
+    /** Jeda trailing edge throttle progres (issue #2888):
+     *  potongan yang tertahan jendela 250 ms dulu dibuang tanpa
+     *  penjadwalan, jadi bila aliran lalu macet (atau total
+     *  baru diketahui) label/bar basi tanpa batas sampai
+     *  potongan berikutnya. Null = segarkan sekarang; selain
+     *  itu jeda sampai jendela berakhir. Murni agar bisa
+     *  di-unit-test. */
+    internal fun progressTrailingDelayMs(
+        nowMs: Long,
+        lastMs: Long,
+        done: Long,
+        total: Long
+    ): Long? =
+        if (shouldRefreshProgressUi(nowMs, lastMs, done, total)) {
+            null
+        } else {
+            (250L - (nowMs - lastMs)).coerceAtLeast(1L)
+        }
+
     /** Antrean update selalu dimulai sesudah sesi lama selesai
      *  (issue #2821): terikat hanya bila ada activity STARTED
      *  saat itu; tanpa activity terlihat sesi tetap jalan tanpa
@@ -102,6 +123,36 @@ object UpdateFlow {
                 AttachAction.SHOW_OFFER
             }
         SessionPhase.FAILED -> AttachAction.SHOW_FAILURE
+    }
+
+    /** Vonis tempel-ulang saat dialog sesi mungkin sudah tampil
+     *  di activity yang sama (issue #2884): dialog yang tampil
+     *  dipertahankan, kecuali vonis bersih-bersih — tawaran
+     *  pasang yang masih tampil sesudah kembali dari installer
+     *  (atau berkas cache-nya hilang) wajib dinilai ulang, bukan
+     *  pulang di gerbang dialog-tampil sebelum [attachAction]
+     *  sempat menilai versi terpasang/keberadaan berkas.
+     *  Murni agar bisa di-unit-test. */
+    internal fun resolveAttachAction(
+        phase: SessionPhase,
+        cancelRequested: Boolean,
+        fileExists: Boolean,
+        installedVersionCode: Long,
+        readyVersionCode: Int,
+        dialogShowingOnSameActivity: Boolean
+    ): AttachAction {
+        val action = attachAction(
+            phase, cancelRequested, fileExists,
+            installedVersionCode, readyVersionCode
+        )
+        return if (
+            dialogShowingOnSameActivity &&
+            action != AttachAction.CLEAR_AND_IGNORE
+        ) {
+            AttachAction.IGNORE
+        } else {
+            action
+        }
     }
 
     /** Permintaan cek baru wajib diantre, bukan dibuang (issue
@@ -136,6 +187,7 @@ object UpdateFlow {
         val connection = AtomicReference<HttpURLConnection?>(null)
         @Volatile var done: Long = 0L
         @Volatile var lastProgressUiMs: Long = 0L
+        @Volatile var progressTrailingJob: Job? = null
         @Volatile var total: Long = info.apkSize.coerceAtLeast(0L)
         var file: File? = null
         var reason: String = ""
@@ -564,12 +616,13 @@ object UpdateFlow {
     }
 
     private fun attach(target: Session, activity: AppCompatActivity) {
-        if (target.dialog?.isShowing == true &&
-            target.dialogActivity?.get() === activity
-        ) {
-            return
-        }
-        dismissDialog(target)
+        // Vonis dinilai DULU sebelum gerbang dialog-tampil
+        // (issue #2884): dialog tawaran yang masih tampil
+        // sesudah kembali dari installer tak boleh menutupi
+        // vonis bersih-bersih versi yang sudah terpasang.
+        val showingOnSameActivity =
+            target.dialog?.isShowing == true &&
+                target.dialogActivity?.get() === activity
         val installed = if (target.phase == SessionPhase.READY) {
             runCatching {
                 activity.packageManager
@@ -579,15 +632,22 @@ object UpdateFlow {
         } else {
             0L
         }
-        when (
-            attachAction(
-                target.phase,
-                target.cancelled.get(),
-                target.file?.isFile == true,
-                installed,
-                target.info.versionCode
-            )
-        ) {
+        val action = resolveAttachAction(
+            target.phase,
+            target.cancelled.get(),
+            target.file?.isFile == true,
+            installed,
+            target.info.versionCode,
+            showingOnSameActivity
+        )
+        if (action == AttachAction.IGNORE) {
+            // Dialog di activity lain tetap dilepas; dialog di
+            // activity ini dipertahankan apa adanya.
+            if (!showingOnSameActivity) dismissDialog(target)
+            return
+        }
+        dismissDialog(target)
+        when (action) {
             AttachAction.SHOW_PROGRESS -> showProgress(target, activity)
             AttachAction.SHOW_OFFER -> offerInstall(target, activity)
             AttachAction.SHOW_FAILURE -> showFailure(target, activity)
@@ -675,12 +735,25 @@ object UpdateFlow {
 
     private fun refreshProgress(target: Session) {
         val nowMs = System.nanoTime() / 1_000_000L
-        if (!shouldRefreshProgressUi(
-                nowMs, target.lastProgressUiMs, target.done, target.total
-            )
-        ) {
+        val trailingDelay = progressTrailingDelayMs(
+            nowMs, target.lastProgressUiMs, target.done, target.total
+        )
+        if (trailingDelay != null) {
+            // Tertahan throttle: jadwalkan trailing edge agar
+            // nilai terakhir tetap tampil walau aliran macet
+            // sesudah potongan ini (issue #2888). Satu job saja;
+            // ia membaca done/total terkini saat menyala.
+            if (target.progressTrailingJob?.isActive != true) {
+                target.progressTrailingJob = scope.launch {
+                    delay(trailingDelay)
+                    target.progressTrailingJob = null
+                    refreshProgress(target)
+                }
+            }
             return
         }
+        target.progressTrailingJob?.cancel()
+        target.progressTrailingJob = null
         target.lastProgressUiMs = nowMs
         val activity = target.dialogActivity?.get() ?: return
         activity.runOnUiThread {
@@ -805,6 +878,8 @@ object UpdateFlow {
 
     private fun clearSession(target: Session) {
         if (session === target) session = null
+        target.progressTrailingJob?.cancel()
+        target.progressTrailingJob = null
         dismissDialog(target)
         target.onStatus = null
         target.activityRef = null

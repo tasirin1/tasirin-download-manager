@@ -56,6 +56,68 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `dialog tawaran tampil dinilai ulang sesudah kembali dari installer`() {
+        // Ekspektasi port Python 1:1 port-2884.py (11 kasus OK,
+        // issue #2884): dialog tampil dipertahankan kecuali
+        // vonis bersih-bersih (sudah terpasang/berkas hilang).
+        val ready = UpdateFlow.SessionPhase.READY
+        val downloading = UpdateFlow.SessionPhase.DOWNLOADING
+        val failed = UpdateFlow.SessionPhase.FAILED
+        val clear = UpdateFlow.AttachAction.CLEAR_AND_IGNORE
+        val ignore = UpdateFlow.AttachAction.IGNORE
+        assertEquals(
+            clear,
+            UpdateFlow.resolveAttachAction(ready, false, true, 11, 11, true)
+        )
+        assertEquals(
+            clear,
+            UpdateFlow.resolveAttachAction(ready, false, true, 12, 11, true)
+        )
+        assertEquals(
+            clear,
+            UpdateFlow.resolveAttachAction(ready, false, false, 10, 11, true)
+        )
+        assertEquals(
+            ignore,
+            UpdateFlow.resolveAttachAction(ready, false, true, 10, 11, true)
+        )
+        assertEquals(
+            UpdateFlow.AttachAction.SHOW_OFFER,
+            UpdateFlow.resolveAttachAction(ready, false, true, 10, 11, false)
+        )
+        assertEquals(
+            clear,
+            UpdateFlow.resolveAttachAction(ready, false, true, 11, 11, false)
+        )
+        assertEquals(
+            ignore,
+            UpdateFlow.resolveAttachAction(
+                downloading, false, false, 0, 11, true
+            )
+        )
+        assertEquals(
+            ignore,
+            UpdateFlow.resolveAttachAction(
+                downloading, true, false, 0, 11, true
+            )
+        )
+        assertEquals(
+            ignore,
+            UpdateFlow.resolveAttachAction(failed, false, false, 0, 11, true)
+        )
+        assertEquals(
+            UpdateFlow.AttachAction.SHOW_FAILURE,
+            UpdateFlow.resolveAttachAction(failed, false, false, 0, 11, false)
+        )
+        assertEquals(
+            UpdateFlow.AttachAction.SHOW_PROGRESS,
+            UpdateFlow.resolveAttachAction(
+                downloading, false, false, 0, 11, false
+            )
+        )
+    }
+
+    @Test
     fun `permintaan update baru diantre saat winding down atau versi lain`() {
         // Ekspektasi port Python 1:1 port-2763.py (6 kasus OK).
         val downloading = UpdateFlow.SessionPhase.DOWNLOADING
@@ -118,6 +180,15 @@ class UpdateFlowTest {
         assertTrue(UpdateFlow.shouldRefreshProgressUi(1250, 1000, 20, 100))
         assertTrue(UpdateFlow.shouldRefreshProgressUi(1100, 1000, 100, 100))
         assertTrue(!UpdateFlow.shouldRefreshProgressUi(1100, 1000, 0, 0))
+        // Trailing edge (issue #2888, port Python 1:1
+        // port-2888.py 6 kasus): potongan tertahan dijadwalkan
+        // tampil saat jendela berakhir, bukan dibuang.
+        assertEquals(null, UpdateFlow.progressTrailingDelayMs(1000, 0, 10, 100))
+        assertEquals(150L, UpdateFlow.progressTrailingDelayMs(1100, 1000, 20, 100))
+        assertEquals(1L, UpdateFlow.progressTrailingDelayMs(1249, 1000, 20, 100))
+        assertEquals(null, UpdateFlow.progressTrailingDelayMs(1100, 1000, 100, 100))
+        assertEquals(150L, UpdateFlow.progressTrailingDelayMs(1100, 1000, 0, 0))
+        assertEquals(150L, UpdateFlow.progressTrailingDelayMs(100, 0, 5, 0))
     }
 
     @Test

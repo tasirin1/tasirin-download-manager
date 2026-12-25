@@ -48,8 +48,10 @@ class App : Application() {
         // terpengaruh; disk cache tidak menumpuk tanpa menunggu server remote
         // menyala, tapi start aplikasi tidak membayar scan folder thumb tiap kali).
         val lastThumbCleanup = StoragePrefs.lastThumbCleanup(this)
-        if (lastThumbCleanup == 0L ||
-            System.currentTimeMillis() - lastThumbCleanup >= THUMB_CLEANUP_INTERVAL_MS
+        if (thumbCleanupDue(
+                System.currentTimeMillis(), lastThumbCleanup,
+                THUMB_CLEANUP_INTERVAL_MS
+            )
         ) {
             // Cap waktu ditulis SETELAH bersih-bersih sukses: bila proses
             // mati di tengah atau bersih-bersih gagal, start berikutnya
@@ -495,3 +497,18 @@ class App : Application() {
         }
     }
 }
+
+/** Bersih-bersih thumbnail jatuh tempo (issue #2892): cap
+ *  waktu di masa depan (jam perangkat dimundurkan sesudah cap
+ *  ditulis) membuat selisih negatif dan sapuan 7-harian tak
+ *  pernah jalan sampai jam melewati cap + interval — umur
+ *  negatif dinilai basi, sejajar cache update. Murni agar
+ *  bisa di-unit-test. */
+internal fun thumbCleanupDue(
+    nowMs: Long,
+    lastCleanupMs: Long,
+    intervalMs: Long
+): Boolean =
+    lastCleanupMs == 0L ||
+        lastCleanupMs > nowMs ||
+        nowMs - lastCleanupMs >= intervalMs

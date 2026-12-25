@@ -154,10 +154,14 @@ class SettingsUiWiringTest {
         assertTrue(src.contains("R.string.gallery_folder_row_desc"))
         assertTrue(src.contains("R.string.extra_folder_remove_path_desc"))
         assertTrue(src.contains("R.string.gallery_folder_remove_path_desc"))
-        // Tambah/hapus menyegarkan semua nomor; watcher teks
-        // hanya barisnya sendiri (issue #2829, anti kuadratik).
-        assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = true)").size - 1 >= 2)
-        assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = false)").size - 1 >= 2)
+        // Hapus menyegarkan semua nomor; tambah hanya dari
+        // posisi sisip (issue #2886, pembangunan tak lagi
+        // kuadratik); watcher teks hanya barisnya sendiri
+        // (issue #2829).
+        assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = true)").size - 1 >= 1)
+        assertTrue(src.split("refreshFolderRowDescriptions(box, gallery = false)").size - 1 >= 1)
+        assertTrue(src.contains("fromIndex = box.childCount - 1"))
+        assertTrue(src.contains("fromIndex = refreshFrom"))
         assertTrue(src.contains("refreshFolderRowDescription(box, row, gallery = true)"))
         assertTrue(src.contains("refreshFolderRowDescription(box, row, gallery = false)"))
         assertTrue(src.contains("StoragePrefs.MAX_FOLDER_ROWS"))

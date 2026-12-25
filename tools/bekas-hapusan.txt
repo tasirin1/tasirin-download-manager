@@ -85,3 +85,4 @@ isIpv4Literal
 nextMonitorCursor
 thumbCleanupRanges
 isCredentialLikeForLog
+progressSig
