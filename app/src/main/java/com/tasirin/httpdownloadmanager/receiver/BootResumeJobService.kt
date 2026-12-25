@@ -26,6 +26,7 @@ class BootResumeJobService : JobService() {
         val serverAutostart = StoragePrefs.isServerAutoStartEnabled(context) &&
             StoragePrefs.isServerStartAllowed(context)
         if (!downloadAutostart && !serverAutostart) {
+            resetAttempts(context)
             jobFinished(params, false)
             return false
         }
@@ -57,7 +58,24 @@ class BootResumeJobService : JobService() {
         // Start gagal sesaat tak boleh mematikan autostart sampai
         // reboot berikutnya (issue #1264): minta sistem menjadwalkan
         // ulang dengan backoff-nya; sukses/pref-mati tetap selesai.
-        jobFinished(params, started.isFailure)
+        // Tetapi penolakan permanen (kuota FGS habis, batasan OEM)
+        // tak boleh bangun berkala selamanya (issue #2549):
+        // percobaan gagal dihitung persisten per boot dan job
+        // menyerah sesudah plafon, dengan jejak log.
+        if (started.isSuccess) {
+            resetAttempts(context)
+            jobFinished(params, false)
+        } else {
+            val attempts = recordFailedAttempt(context)
+            if (bootResumeShouldReschedule(attempts)) {
+                jobFinished(params, true)
+            } else {
+                App.logEvent(
+                    "BOOT/JOB: autostart giving up after $attempts failed attempts"
+                )
+                jobFinished(params, false)
+            }
+        }
         return false
     }
 
@@ -67,8 +85,31 @@ class BootResumeJobService : JobService() {
 
     companion object {
         private const val JOB_ID = 1001
+        private const val ATTEMPT_PREFS = "boot_resume_job"
+        private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
+
+        /** Penghitung percobaan gagal persisten: job bisa berjalan
+         *  di proses segar tiap bangun, jadi hitungan in-memory
+         *  tak cukup (issue #2549). */
+        private fun recordFailedAttempt(context: Context): Int {
+            val prefs = context.getSharedPreferences(ATTEMPT_PREFS, Context.MODE_PRIVATE)
+            val next = (try {
+                prefs.getInt(KEY_FAILED_ATTEMPTS, 0)
+            } catch (_: ClassCastException) {
+                0
+            }) + 1
+            prefs.edit().putInt(KEY_FAILED_ATTEMPTS, next).commit()
+            return next
+        }
+
+        private fun resetAttempts(context: Context) {
+            context.getSharedPreferences(ATTEMPT_PREFS, Context.MODE_PRIVATE)
+                .edit().remove(KEY_FAILED_ATTEMPTS).commit()
+        }
 
         fun schedule(context: Context) {
+            // Boot baru = anggaran percobaan baru (issue #2549).
+            resetAttempts(context)
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as android.app.job.JobScheduler
             val builder = JobInfo.Builder(
                 JOB_ID,
@@ -77,6 +118,9 @@ class BootResumeJobService : JobService() {
                 .setPersisted(true) // bertahan lintas reboot
                 .setMinimumLatency(15_000L) // biarkan sistem settle setelah boot
                 .setOverrideDeadline(30_000L)
+                // Backoff eksplisit untuk reschedule kegagalan
+                // (issue #2549), bukan bawaan sistem yang tak jelas.
+                .setBackoffCriteria(30_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
             val result = scheduler.schedule(builder.build())
             if (result <= 0) {
                 android.util.Log.w("BootResume", "JobScheduler.schedule failed (result=$result)")
@@ -89,3 +133,12 @@ class BootResumeJobService : JobService() {
         }
     }
 }
+
+/** Plafon percobaan start FGS autostart boot per boot (issue
+ *  #2549): kegagalan sesaat tetap dijadwal ulang, penolakan
+ *  permanen menyerah sesudah plafon ini. Murni; ekspektasi
+ *  dibuktikan port Python 1:1. */
+internal const val BOOT_RESUME_MAX_ATTEMPTS = 5
+
+internal fun bootResumeShouldReschedule(failedAttempts: Int): Boolean =
+    failedAttempts < BOOT_RESUME_MAX_ATTEMPTS

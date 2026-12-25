@@ -303,6 +303,12 @@ object SocialMediaExtractor {
         if (results.size <= MAX_EXTRACT_RESULTS) results
         else results.take(MAX_EXTRACT_RESULTS)
 
+    /** Plafon konstruksi kandidat tercapai (issue #2546): loop parser
+     *  berhenti SEBELUM membangun Result + cookie per entri, bukan
+     *  hanya memangkas di pintu keluar. Murni. */
+    internal fun extractCandidateCapReached(size: Int): Boolean =
+        size >= MAX_EXTRACT_CANDIDATES
+
     internal fun isExtractJarEntryCapAllowed(existing: Boolean, size: Int): Boolean =
         existing || size < MAX_EXTRACT_JAR_ENTRIES
 
@@ -1411,7 +1417,12 @@ object SocialMediaExtractor {
      *  adanya. Userinfo dibuang dari authority sungguhan, jadi
      *  "youtube.com@evil.example" tetap host evil (bukan YouTube).
      *  Path/query tak disentuh. Murni. */
-    internal fun canonicalSocialUrl(url: String): String {
+    /** URL yang benar-benar di-fetch ekstraktor (issue #2561):
+     *  hanya skema yang dilengkapi; port non-standar, userinfo, dan
+     *  titik akhir host tempelan pengguna dipertahankan apa adanya.
+     *  Kanonisasi pembuang port/userinfo hanya untuk penilaian
+     *  regex host (canonicalSocialUrl), bukan target fetch. Murni. */
+    internal fun socialFetchUrl(url: String): String {
         var u = url.trim()
         if (u.startsWith("//")) {
             u = "https:$u"
@@ -1419,6 +1430,11 @@ object SocialMediaExtractor {
             val first = u.split('/', '?', '#').firstOrNull().orEmpty()
             if (first.contains('.')) u = "https://$u"
         }
+        return u
+    }
+
+    internal fun canonicalSocialUrl(url: String): String {
+        val u = socialFetchUrl(url)
         val schemeEnd = u.indexOf("://")
         if (schemeEnd < 0) return u
         val authStart = schemeEnd + 3
@@ -1500,20 +1516,22 @@ object SocialMediaExtractor {
             // memakai API pihak ketiga sehingga tak menerima header user
             // (cookie tak boleh bocor ke host lain).
             val user = parseUserHeaders(headers)
-            val canonicalUrl = canonicalSocialUrl(url)
-            val lower = canonicalUrl.lowercase(Locale.ROOT)
+            // Dispatch dinilai dari bentuk kanonis, fetch memakai
+            // URL tempelan apa adanya (issue #2561).
+            val lower = canonicalSocialUrl(url).lowercase(Locale.ROOT)
+            val fetchUrl = socialFetchUrl(url)
             when {
-                TT_HOST_RE.containsMatchIn(lower) -> extractTikTok(canonicalUrl)
-                IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractInstagram(canonicalUrl, user)
+                TT_HOST_RE.containsMatchIn(lower) -> extractTikTok(fetchUrl)
+                IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractInstagram(fetchUrl, user)
                 TW_HOST_RE.containsMatchIn(lower) || X_URL_RE.containsMatchIn(lower) ->
-                    extractTwitter(canonicalUrl)
-                YT_HOST_RE.containsMatchIn(lower) -> extractYouTube(canonicalUrl, user)
-                XV_HOST_RE.containsMatchIn(lower) -> extractXVideos(canonicalUrl, user)
-                XN_HOST_RE.containsMatchIn(lower) -> extractXnxx(canonicalUrl, user)
-                PH_HOST_RE.containsMatchIn(lower) -> extractPornhub(canonicalUrl, user)
-                HH_HOST_RE.containsMatchIn(lower) -> extractHentaiHaven(canonicalUrl, user)
-                GD_HOST_RE.containsMatchIn(lower) -> extractGoogleDrive(canonicalUrl, user)
-                FB_HOST_RE.containsMatchIn(lower) -> extractFacebook(canonicalUrl, user)
+                    extractTwitter(fetchUrl)
+                YT_HOST_RE.containsMatchIn(lower) -> extractYouTube(fetchUrl, user)
+                XV_HOST_RE.containsMatchIn(lower) -> extractXVideos(fetchUrl, user)
+                XN_HOST_RE.containsMatchIn(lower) -> extractXnxx(fetchUrl, user)
+                PH_HOST_RE.containsMatchIn(lower) -> extractPornhub(fetchUrl, user)
+                HH_HOST_RE.containsMatchIn(lower) -> extractHentaiHaven(fetchUrl, user)
+                GD_HOST_RE.containsMatchIn(lower) -> extractGoogleDrive(fetchUrl, user)
+                FB_HOST_RE.containsMatchIn(lower) -> extractFacebook(fetchUrl, user)
                 else -> null
             }
         } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; null }
@@ -1529,23 +1547,24 @@ object SocialMediaExtractor {
         withTimeoutOrNull(EXTRACT_TOTAL_TIMEOUT_MS) {
             try {
                 val user = parseUserHeaders(headers)
-                val canonicalUrl = canonicalSocialUrl(url)
-                val lower = canonicalUrl.lowercase(Locale.ROOT)
+                // Dispatch kanonis, fetch apa adanya (issue #2561).
+                val lower = canonicalSocialUrl(url).lowercase(Locale.ROOT)
+                val fetchUrl = socialFetchUrl(url)
                 // Cap bersama di pintu keluar (issue #2470): semua
                 // situs terplafon sekaligus, termasuk jalur yang
                 // parsernya belum bercap sendiri.
                 capExtractResults(when {
-                    TT_HOST_RE.containsMatchIn(lower) -> extractAllTikTok(canonicalUrl)
-                    IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractAllInstagram(canonicalUrl, user)
+                    TT_HOST_RE.containsMatchIn(lower) -> extractAllTikTok(fetchUrl)
+                    IG_BROAD_HOST_RE.containsMatchIn(lower) -> extractAllInstagram(fetchUrl, user)
                     TW_HOST_RE.containsMatchIn(lower) || X_URL_RE.containsMatchIn(lower) ->
-                        extractAllTwitter(canonicalUrl)
-                    YT_HOST_RE.containsMatchIn(lower) -> extractAllYouTube(canonicalUrl, user)
-                    XV_HOST_RE.containsMatchIn(lower) -> extractAllXVideos(canonicalUrl, user)
-                    XN_HOST_RE.containsMatchIn(lower) -> extractAllXnxx(canonicalUrl, user)
-                    PH_HOST_RE.containsMatchIn(lower) -> extractAllPornhub(canonicalUrl, user)
-                    HH_HOST_RE.containsMatchIn(lower) -> extractAllHentaiHaven(canonicalUrl, user)
-                    GD_HOST_RE.containsMatchIn(lower) -> extractAllGoogleDrive(canonicalUrl, user)
-                    FB_HOST_RE.containsMatchIn(lower) -> extractAllFacebook(canonicalUrl, user)
+                        extractAllTwitter(fetchUrl)
+                    YT_HOST_RE.containsMatchIn(lower) -> extractAllYouTube(fetchUrl, user)
+                    XV_HOST_RE.containsMatchIn(lower) -> extractAllXVideos(fetchUrl, user)
+                    XN_HOST_RE.containsMatchIn(lower) -> extractAllXnxx(fetchUrl, user)
+                    PH_HOST_RE.containsMatchIn(lower) -> extractAllPornhub(fetchUrl, user)
+                    HH_HOST_RE.containsMatchIn(lower) -> extractAllHentaiHaven(fetchUrl, user)
+                    GD_HOST_RE.containsMatchIn(lower) -> extractAllGoogleDrive(fetchUrl, user)
+                    FB_HOST_RE.containsMatchIn(lower) -> extractAllFacebook(fetchUrl, user)
                     else -> emptyList()
                 })
             } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; emptyList() }
@@ -2093,6 +2112,7 @@ object SocialMediaExtractor {
         val edges = sidecar?.optJSONArray("edges")
         if (edges != null && edges.length() > 0) {
             for (i in 0 until edges.length()) {
+                if (extractCandidateCapReached(results.size)) break
                 val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
                 if (node.optBoolean("is_video", false)) {
                     val cv = node.optString("video_url", "")
@@ -2240,7 +2260,12 @@ object SocialMediaExtractor {
             val muxedFormats = streamingData.optJSONArray("formats")
             val adaptiveFormats = streamingData.optJSONArray("adaptiveFormats")
             val allFormats = mutableListOf<JSONObject>()
-            muxedFormats?.let { for (i in 0 until it.length()) it.optJSONObject(i)?.let { f -> allFormats.add(f) } }
+            muxedFormats?.let {
+                for (i in 0 until it.length()) {
+                    if (extractCandidateCapReached(allFormats.size)) break
+                    it.optJSONObject(i)?.let { f -> allFormats.add(f) }
+                }
+            }
             if (allFormats.isEmpty() && adaptiveFormats == null) return emptyList()
             val options = mutableListOf<Result>()
             // Nama aman dihitung SEKALI di luar loop (issue #1178):
@@ -2249,6 +2274,7 @@ object SocialMediaExtractor {
             val safeName = sanitizeFileName(title)
 
             for (fmt in allFormats) {
+                if (extractCandidateCapReached(options.size)) break
                 val videoUrl = fmt.optString("url", "")
                 if (isExtractRedirectAllowed(videoUrl)) {
                     val quality = fmt.optString("qualityLabel", "Unknown")
@@ -2270,6 +2296,7 @@ object SocialMediaExtractor {
             if (adaptiveFormats != null) {
                 val audioAd = bestAdaptivePair(streamingData).second
                 for (i in 0 until adaptiveFormats.length()) {
+                    if (extractCandidateCapReached(options.size)) break
                     val fmt = adaptiveFormats.optJSONObject(i) ?: continue
                     val videoUrl = fmt.optString("url", "")
                     if (!isExtractRedirectAllowed(videoUrl)) continue
@@ -2897,6 +2924,7 @@ object SocialMediaExtractor {
                 val options = mutableListOf<Result>()
                 val safeName = sanitizeFileName(title)
                 for (i in 0 until streams.length()) {
+                    if (extractCandidateCapReached(options.size)) break
                     val s = streams.optJSONObject(i) ?: continue
                     val u = s.optString("url", "")
                     if (isExtractRedirectAllowed(u)) {
@@ -3565,6 +3593,7 @@ object SocialMediaExtractor {
         // tak bisa dibedakan di daftar pilihan (Instagram sudah memberi
         // indeks). Media tunggal mempertahankan nama lama tanpa nomor.
         for (i in 0 until media.length()) {
+            if (extractCandidateCapReached(options.size)) break
             val item = media.optJSONObject(i) ?: continue
             val suffix = if (media.length() > 1) "_${i + 1}" else ""
             when (item.optString("type")) {
@@ -3618,8 +3647,13 @@ object SocialMediaExtractor {
 
     /** ID berkas Drive hanya memakai huruf, angka, '-' dan '_' (umumnya
      *  28-44 karakter); ambang 12 membuang fragmen path yang bukan ID. */
-    private val GD_FILE_ID_RE = Regex("""\A/(?:drive/u/\d+/)?file/d/([A-Za-z0-9_-]{12,})""")
-    private val GD_ID_VALUE_RE = Regex("""\A([A-Za-z0-9_-]{12,})\z""")
+    // Plafon panjang ID (issue #2556): ID raksasa hasil tempelan/
+    // parse halaman mengalir ke URL unduh; lookahead negatif
+    // memastikan ID kepanjangan ditolak utuh, bukan terpotong
+    // menjadi ID lain. ID Drive nyata 28-44 char.
+    private val GD_FILE_ID_RE =
+        Regex("""\A/(?:drive/u/\d+/)?file/d/([A-Za-z0-9_-]{12,128})(?![A-Za-z0-9_-])""")
+    private val GD_ID_VALUE_RE = Regex("""\A([A-Za-z0-9_-]{12,128})\z""")
 
     /** Ambil ID berkas dari URL berbagi Drive (bentuk file/d/, open?id=,
      *  uc?id=). Link folder dan halaman Drive lain mengembalikan null.
@@ -4043,12 +4077,17 @@ object SocialMediaExtractor {
     private val FB_BROWSER_SD_RE = Regex("\"browser_native_sd_url\"\\s*:\\s*\"([^\"]+)\"")
     private val FB_PLAYABLE_RE = Regex("\"playable_url\"\\s*:\\s*\"([^\"]+)\"")
     private val FB_BROWSER_URL_RE = Regex("\"browser_native_url\"\\s*:\\s*\"([^\"]+)\"")
-    private val FB_VIDEO_ID_JSON_RE = Regex("\"(?:video_id|videoID|videoId)\"\\s*:\\s*\"([0-9]+)\"")
-    private val FB_VIDEO_ID_ATTR_RE = Regex("data-video-id=\"([0-9]+)\"")
+    // Plafon panjang ID Facebook (issue #2556): ID numerik nyata
+    // belasan digit; tanpa plafon, v= ribuan digit menjadi nama
+    // berkas mustahil. Lookahead negatif menolak ID kepanjangan
+    // utuh, bukan memotongnya menjadi ID lain.
+    private val FB_VIDEO_ID_JSON_RE =
+        Regex("\"(?:video_id|videoID|videoId)\"\\s*:\\s*\"([0-9]{1,32})\"")
+    private val FB_VIDEO_ID_ATTR_RE = Regex("data-video-id=\"([0-9]{1,32})\"")
     private val FB_OG_VIDEO_RE = Regex("<meta[^>]+property=\"og:video[^\"]*\"[^>]+content=\"([^\"]+)\"")
-    private val FB_URL_V_RE = Regex("[?&]v=([0-9]+)")
-    private val FB_URL_PATH_ID_RE = Regex("/(?:videos|reel)/([0-9]+)")
-    private val FB_SHARE_ID_RE = Regex("/v/([A-Za-z0-9_-]+)")
+    private val FB_URL_V_RE = Regex("[?&]v=([0-9]{1,32})(?![0-9])")
+    private val FB_URL_PATH_ID_RE = Regex("/(?:videos|reel)/([0-9]{1,32})(?![0-9])")
+    private val FB_SHARE_ID_RE = Regex("/v/([A-Za-z0-9_-]{1,64})(?![A-Za-z0-9_-])")
 
     private fun extractFacebook(url: String, user: Map<String, String>): Result? {
         val options = extractAllFacebook(url, user)
@@ -4199,7 +4238,9 @@ object SocialMediaExtractor {
         val (_, path, query) = urlHostPathQuery(url)
         FB_URL_PATH_ID_RE.find(path)?.groupValues?.get(1)?.let { return it }
         queryParamValue(query, "v")
-            ?.takeIf { it.isNotEmpty() && it.all { c -> c.isDigit() } }
+            ?.takeIf {
+                it.isNotEmpty() && it.length <= 32 && it.all { c -> c.isDigit() }
+            }
             ?.let { return it }
         FB_VIDEO_ID_JSON_RE.find(html)?.groupValues?.get(1)?.let { return it }
         FB_VIDEO_ID_ATTR_RE.find(html)?.groupValues?.get(1)?.let { return it }

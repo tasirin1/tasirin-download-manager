@@ -42,6 +42,12 @@ class DownloadRepository(context: Context) {
     // epoch lama dan ditolak saveProgress. Hanya disentuh di dalam
     // monitor kelas ini, seperti progressVersion.
     private var progressEpoch = 0L
+    // True bila commit penghapusan blob progres saat invalidateProgress
+    // gagal (issue #2547): blob pra-pembatalan masih di disk, jadi
+    // penghapusan dicoba lagi di writePrepared/load berikutnya dan
+    // overlay load dilewati selama flag ini hidup. Hanya disentuh di
+    // dalam monitor kelas ini.
+    private var progressInvalidationPending = false
 
     // True bila load terakhir menemukan kredensial tersimpan lemah
     // (plaintext eksplisit/legacy) — engine menindaklanjutinya dengan
@@ -66,7 +72,18 @@ class DownloadRepository(context: Context) {
     // kredensial pulihan-decrypt tertimpa/nol permanen.
     @Synchronized
     fun load(): List<DownloadItem> {
-        val raw = prefs.getString(KEY_ITEMS, null) ?: return emptyList()
+        val raw = prefs.getString(KEY_ITEMS, null)
+        if (raw == null) {
+            // Blob absen (issue #2557): state load sebelumnya dalam
+            // proses yang sama wajib ikut reset — tanpa ini flag
+            // degradasi memblokir semua save selamanya dan
+            // storedCreds basi bisa menyuntikkan kredensial lama ke
+            // item baru yang kebetulan ber-id sama.
+            degradedLoad = false
+            storedCreds.clear()
+            recomputeWeakStorage()
+            return emptyList()
+        }
         // Satu parse untuk tiga kebutuhan (daftar + panjang degradasi +
         // kredensial tersimpan): blob antrean besar sebelumnya di-parse 3x
         // tiap load (length + decode + readStoredCreds).
@@ -101,6 +118,17 @@ class DownloadRepository(context: Context) {
         storedCreds.clear()
         if (arr != null) storedCreds.putAll(readStoredCreds(arr))
         recomputeWeakStorage()
+        if (!shouldOverlayStoredProgress(progressInvalidationPending)) {
+            // Blob progres pra-pembatalan belum terhapus dari disk
+            // (issue #2547): coba hapus lagi, dan jangan overlay
+            // nilainya ke snapshot yang sudah dibatalkan.
+            if (progressPrefs.edit().remove(KEY_PROGRESS).commit()) {
+                progressInvalidationPending = false
+            } else {
+                Log.w("DownloadRepository", "Progress invalidation retry failed at load")
+            }
+            return items
+        }
         return DownloadItemCodec.overlayProgress(items, readProgressRaw())
     }
 
@@ -179,10 +207,18 @@ class DownloadRepository(context: Context) {
         // blob dengan progres basi yang overlayProgress akan
         // membangkitkan lagi saat load.
         if (!isProgressWriteFresh(epoch, progressEpoch)) return
-        progressVersion++
-        if (!progressPrefs.edit()
-                .putString(KEY_PROGRESS, DownloadItemCodec.encodeProgress(items)).commit()
-        ) {
+        // Versi hanya naik bila commit terbukti (issue #2547):
+        // commit gagal yang tetap menaikkan versi membuat snapshot
+        // penuh berikutnya mengira ada progres lebih baru dan tidak
+        // menghapus blob lama, yang lalu ter-overlay basi saat load.
+        val commitOk = progressPrefs.edit()
+            .putString(KEY_PROGRESS, DownloadItemCodec.encodeProgress(items)).commit()
+        progressVersion = progressVersionAfterSave(progressVersion, commitOk)
+        if (commitOk) {
+            // Blob kini progres segar pasca-pembatalan; utang
+            // penghapusan lama lunas tertimpa.
+            progressInvalidationPending = false
+        } else {
             Log.w("DownloadRepository", "Progress commit failed")
         }
     }
@@ -207,8 +243,15 @@ class DownloadRepository(context: Context) {
     fun invalidateProgress() {
         progressEpoch++
         progressVersion++
-        if (!progressPrefs.edit().remove(KEY_PROGRESS).commit()) {
-            Log.w("DownloadRepository", "Progress invalidation commit failed")
+        if (progressPrefs.edit().remove(KEY_PROGRESS).commit()) {
+            progressInvalidationPending = false
+        } else {
+            // Jangan diam: blob pra-pembatalan masih di disk dan
+            // akan membangkitkan byte yang dibatalkan saat load
+            // (issue #2547). Flag pending memaksa percobaan ulang
+            // penghapusan + melewati overlay sampai berhasil.
+            progressInvalidationPending = true
+            Log.w("DownloadRepository", "Progress invalidation commit failed; retry pending")
         }
     }
 
@@ -335,15 +378,25 @@ class DownloadRepository(context: Context) {
         // cek versi dan penghapusan; putus proses di antara kedua
         // commit hanya menyisakan progres senilai encode snapshot itu
         // sendiri, yang overlay-nya ke snapshot adalah no-op.
-        if (progressVersion == prepared.progressVersion) {
+        if (shouldClearProgressBlob(
+                progressVersion, prepared.progressVersion, progressInvalidationPending
+            )
+        ) {
             val clearOk = if (blocking) {
                 progressPrefs.edit().remove(KEY_PROGRESS).commit()
             } else {
                 progressPrefs.edit().remove(KEY_PROGRESS).apply()
                 true
             }
-            if (blocking && !clearOk) {
-                Log.w("DownloadRepository", "Progress clear commit failed")
+            if (clearOk) {
+                progressInvalidationPending = false
+            } else {
+                // Snapshot barusan terbukti tertulis; penghapusan
+                // progres yang gagal menjadi utang pending yang
+                // dicoba lagi di tulis/load berikut (issue #2547),
+                // bukan ditelan senyap.
+                progressInvalidationPending = true
+                Log.w("DownloadRepository", "Progress clear commit failed; retry pending")
             }
         }
         writtenPersistSeq = prepared.seq
@@ -363,26 +416,31 @@ class DownloadRepository(context: Context) {
             credCacheKeyGeneration = Crypto.keyGeneration
         }
         credCache[cacheKey]?.let { return it }
-        val generationAtStart = Crypto.keyGeneration
-        var pair = Quad(
-            Crypto.encrypt(item.username),
-            Crypto.encrypt(item.password),
-            Crypto.encrypt(item.headers),
-            Crypto.encrypt(item.postBody)
-        )
-        if (shouldClearCredCache(generationAtStart, Crypto.keyGeneration)) {
-            // Invalidasi terjadi di tengah Quad: field awal bisa
-            // terenkripsi kunci lama — enkripsi ulang utuh sekali
-            // dengan kunci baru dan buang cache lama.
-            synchronized(credCache) { credCache.clear() }
-            credCacheKeyGeneration = Crypto.keyGeneration
+        // Invalidasi di tengah Quad: field awal bisa terenkripsi
+        // kunci lama — enkripsi ulang utuh sampai generasi stabil
+        // selama percobaan (issue #2545; dulu hanya sekali, jadi
+        // invalidasi kedua di tengah ulangan menghasilkan pair basi
+        // yang tetap dikembalikan dan di-cache). Plafon percobaan
+        // mencegah loop tak berujung; pair tak stabil di plafon
+        // tidak di-cache (lihat di bawah).
+        var attempt = 0
+        var generationAtStart: Long
+        var pair: Quad
+        do {
+            attempt++
+            generationAtStart = Crypto.keyGeneration
             pair = Quad(
                 Crypto.encrypt(item.username),
                 Crypto.encrypt(item.password),
                 Crypto.encrypt(item.headers),
                 Crypto.encrypt(item.postBody)
             )
-        }
+            if (shouldClearCredCache(generationAtStart, Crypto.keyGeneration)) {
+                synchronized(credCache) { credCache.clear() }
+                credCacheKeyGeneration = Crypto.keyGeneration
+            }
+        } while (shouldRetryCredEncryption(attempt, generationAtStart, Crypto.keyGeneration))
+        val generationUnstable = shouldClearCredCache(generationAtStart, Crypto.keyGeneration)
         // Hasil fallback plaintext TIDAK ikut ter-cache, issue #353:
         // satu glitch Keystore sesaat tidak boleh membuat Quad plain:
         // dipakai ulang seluruh sesi proses; tanpa cache, save
@@ -390,7 +448,7 @@ class DownloadRepository(context: Context) {
         // Keystore sehat.
         val hasPlainFallback = listOf(pair.first, pair.second, pair.third, pair.fourth)
             .any { it.startsWith(Crypto.PLAIN_PREFIX) }
-        if (hasPlainFallback) return pair
+        if (hasPlainFallback || generationUnstable) return pair
         // Cache dibatasi: sesi panjang dengan banyak kredensial unik tidak
         // boleh menumpuk (entries lama yang tidak terpakai dibuang).
         // synchronized(credCache): eviction (size + iterator + remove) harus atomic
@@ -504,3 +562,34 @@ internal fun shouldApplyPreparedState(
  *  berubah (issue #2301). Murni. */
 internal fun shouldClearCredCache(seenGeneration: Long, currentGeneration: Long): Boolean =
     seenGeneration != currentGeneration
+
+/** Quad kredensial wajib dienkripsi ulang bila generasi kunci berubah
+ *  di tengah percobaan, sampai plafon percobaan (issue #2545). Murni;
+ *  ekspektasi dibuktikan port Python 1:1. */
+internal fun shouldRetryCredEncryption(
+    attempt: Int,
+    generationAtStart: Long,
+    currentGeneration: Long
+): Boolean = generationAtStart != currentGeneration && attempt < 4
+
+/** Versi progres sesudah saveProgress (issue #2547): hanya commit
+ *  yang terbukti menaikkan versi. Murni; ekspektasi dibuktikan port
+ *  Python 1:1. */
+internal fun progressVersionAfterSave(version: Long, commitOk: Boolean): Long =
+    if (commitOk) version + 1 else version
+
+/** Blob progres wajib dihapus sesudah snapshot penuh tertulis bila
+ *  tak ada progres lebih baru sesudah encode, ATAU ada utang
+ *  penghapusan invalidate yang commit-nya gagal (issue #2547) —
+ *  blob pending selalu pra-pembatalan karena saveProgress segar
+ *  yang berhasil melunasi flag-nya. Murni. */
+internal fun shouldClearProgressBlob(
+    progressVersion: Long,
+    preparedProgressVersion: Long,
+    invalidationPending: Boolean
+): Boolean = progressVersion == preparedProgressVersion || invalidationPending
+
+/** Overlay blob progres saat load dilewati selama penghapusan
+ *  invalidate masih pending (issue #2547). Murni. */
+internal fun shouldOverlayStoredProgress(invalidationPending: Boolean): Boolean =
+    !invalidationPending

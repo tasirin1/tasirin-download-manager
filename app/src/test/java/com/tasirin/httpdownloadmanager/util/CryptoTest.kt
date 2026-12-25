@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,5 +48,21 @@ class CryptoTest {
                 RuntimeException("bungkus", IllegalStateException("dalam"))
             )
         )
+    }
+
+    @Test
+    fun `urutan encrypt utuh atomik di KEY_LOCK`() {
+        // Issue #2545: gagal -> invalidasi -> coba lagi tak boleh
+        // disela thread lain yang membuang kunci baru.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/Crypto.kt"
+        val found = SourceLocator.findSource(rel)
+        assertTrue("Crypto.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val encryptStart = src.indexOf("fun encrypt(plain: String)")
+        val lockAt = src.indexOf("synchronized(KEY_LOCK)", encryptStart)
+        val onceAt = src.indexOf("encryptOnce(plain)", encryptStart)
+        val invalidateAt = src.indexOf("invalidateKey()", encryptStart)
+        assertTrue(encryptStart >= 0 && lockAt in encryptStart until onceAt)
+        assertTrue(invalidateAt > onceAt)
     }
 }

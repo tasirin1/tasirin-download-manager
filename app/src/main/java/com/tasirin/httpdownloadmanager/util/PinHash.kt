@@ -26,7 +26,9 @@ object PinHash {
 
     internal fun hash(pin: String, salt: ByteArray, iterations: Int = ITERATIONS): String {
         require(pin.isNotEmpty()) { "PIN must not be empty" }
-        require(salt.isNotEmpty()) { "Salt must not be empty" }
+        // Sejajar parse (issue #2552): salt bukan 16 byte dulu bisa
+        // dibuat tetapi tak pernah terverifikasi.
+        require(salt.size == SALT_BYTES) { "Salt must be $SALT_BYTES bytes" }
         // Sejajar parse (issue #2480): hash beriterasi <10.000 dulu
         // bisa dibuat tetapi tak pernah terverifikasi.
         require(iterations in MIN_ITERATIONS..MAX_PARSED_ITERATIONS) {

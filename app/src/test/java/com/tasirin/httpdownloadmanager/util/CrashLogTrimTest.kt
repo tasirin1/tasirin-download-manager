@@ -63,4 +63,24 @@ class CrashLogTrimTest {
         assertTrue(CrashLog.shouldTrimCrashLog(150_001L))
         assertTrue(CrashLog.shouldTrimCrashLog(1_000_000L))
     }
+
+    @Test
+    fun `rahasia melintasi batas potong tetap teredaksi (issue 2554)`() {
+        val redact = { s: String ->
+            s.replace(Regex("token=[A-Za-z0-9]+"), "token=***")
+        }
+        // Token melintasi batas kepala (separuh plafon 100 = 50).
+        val headCross = "a".repeat(45) + " token=SECRET123 " + "b".repeat(200)
+        val outHead = CrashLog.capAndRedactCrashText(headCross, 100, 64, redact)
+        assertFalse(outHead.contains("SECRET"))
+        // Token melintasi batas ekor.
+        val tailCross = "a".repeat(200) + " token=SECRET456 " + "b".repeat(45)
+        val outTail = CrashLog.capAndRedactCrashText(tailCross, 100, 64, redact)
+        assertFalse(outTail.contains("SECRET"))
+        // Teks pendek: redaksi utuh tanpa penanda potong.
+        assertEquals(
+            "token=***",
+            CrashLog.capAndRedactCrashText("token=abc", 100, 64, redact)
+        )
+    }
 }

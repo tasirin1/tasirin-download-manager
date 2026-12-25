@@ -193,7 +193,14 @@ internal fun normalizePercentUnreserved(text: String): String {
                 }
             ) {
                 val decoded = value.toChar()
-                if (decoded.isLetterOrDigit() || decoded in "-._~") {
+                // Unreserved RFC 3986 hanya ASCII (issue #2551):
+                // isLetterOrDigit ikut menerima byte non-ASCII yang
+                // "letter" (0xAA, 0xB2, 0xB5) sehingga %B2 terpetakan
+                // ke literal yang ter-encode UTF-8 sebagai %C2%B2 —
+                // dua URL berbeda dinilai duplikat.
+                if (decoded in 'A'..'Z' || decoded in 'a'..'z' ||
+                    decoded in '0'..'9' || decoded in "-._~"
+                ) {
                     out.append(decoded)
                 } else {
                     out.append('%').append(hex.uppercase(Locale.ROOT))

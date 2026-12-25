@@ -54,6 +54,19 @@ class AddAdmissionTest {
     }
 
     @Test
+    fun `persen non-ascii tak dinormalkan ke literal (issue 2551)`() {
+        // %B2 adalah byte persen, bukan literal superscript dua
+        // (yang ter-encode UTF-8 sebagai %C2%B2): URL berbeda.
+        assertEquals("%B2", normalizePercentUnreserved("%B2"))
+        assertEquals("%AA", normalizePercentUnreserved("%aa"))
+        assertEquals("%B5", normalizePercentUnreserved("%b5"))
+        // Unreserved ASCII tetap disamakan ke literalnya.
+        assertEquals("~user", normalizePercentUnreserved("%7euser"))
+        assertEquals("Ab", normalizePercentUnreserved("%41%62"))
+        assertEquals("%2F", normalizePercentUnreserved("%2f"))
+    }
+
+    @Test
     fun `dedup host IPv6 tak berkurung ganda (issue 2421)`() {
         assertEquals(
             "http://[::1]/file.mp4",

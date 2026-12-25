@@ -138,6 +138,38 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `url fetch mempertahankan port dan userinfo (issue 2561)`() {
+        assertEquals(
+            "https://www.facebook.com:8443/watch?v=1",
+            SocialMediaExtractor.socialFetchUrl(
+                "https://www.facebook.com:8443/watch?v=1"
+            )
+        )
+        assertEquals(
+            "https://user:pass@www.facebook.com/watch",
+            SocialMediaExtractor.socialFetchUrl(
+                "https://user:pass@www.facebook.com/watch"
+            )
+        )
+        // Skema tetap dilengkapi untuk tempelan tanpa skema.
+        assertEquals(
+            "https://www.facebook.com:8443/watch",
+            SocialMediaExtractor.socialFetchUrl("www.facebook.com:8443/watch")
+        )
+        assertEquals(
+            "https://www.facebook.com/watch",
+            SocialMediaExtractor.socialFetchUrl("//www.facebook.com/watch")
+        )
+        // Bentuk kanonis untuk deteksi tetap membuang port/userinfo.
+        assertEquals(
+            "https://www.facebook.com/watch?v=1",
+            SocialMediaExtractor.canonicalSocialUrl(
+                "https://user@www.facebook.com:8443/watch?v=1"
+            )
+        )
+    }
+
+    @Test
     fun `isSocialMediaUrl - CDN media bukan URL sosial`() {
         // CDN media sudah di-extract; jangan salah deteksi ulang.
         assertFalse(SocialMediaExtractor.isSocialMediaUrl(
@@ -308,6 +340,25 @@ class SocialMediaExtractorTest {
         val html = "{$sd,\"pad\":\"" + "a".repeat(120) + "\"}"
         val fb = SocialMediaExtractor.parseFacebookPage(html, "123", "")
         assertEquals(SocialMediaExtractor.MAX_EXTRACT_RESULTS, fb.size)
+    }
+
+    @Test
+    fun `plafon konstruksi kandidat ekstraksi 200 (issue 2546)`() {
+        assertTrue(!SocialMediaExtractor.extractCandidateCapReached(0))
+        assertTrue(!SocialMediaExtractor.extractCandidateCapReached(199))
+        assertTrue(SocialMediaExtractor.extractCandidateCapReached(200))
+        assertTrue(SocialMediaExtractor.extractCandidateCapReached(50_000))
+        // Wiring: loop IG/YouTube/Piped/Twitter berhenti sebelum
+        // konstruksi Result per entri (5 titik: edges, formats,
+        // adaptiveFormats, streams Piped, media Twitter) ditambah
+        // pengumpulan allFormats.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/SocialMediaExtractor.kt"
+        val found = com.tasirin.httpdownloadmanager.SourceLocator.findSource(rel)
+        assertTrue("SocialMediaExtractor.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val uses = src.split("extractCandidateCapReached(").size - 1
+        // 1 definisi + 6 pemakaian loop.
+        assertEquals(7, uses)
     }
 
     @Test
@@ -1425,6 +1476,26 @@ class SocialMediaExtractorTest {
             "{\"video_id\":\"$id\"}"))
         assertEquals(null, SocialMediaExtractor.parseFacebookVideoId(
             "https://www.facebook.com/share/v/abcDEF123/", ""))
+    }
+
+    @Test
+    fun `id facebook dan drive raksasa ditolak utuh (issue 2556)`() {
+        val hugeDigits = "9".repeat(3000)
+        assertEquals(null, SocialMediaExtractor.parseFacebookVideoId(
+            "https://www.facebook.com/watch?v=$hugeDigits", ""))
+        assertEquals(null, SocialMediaExtractor.parseFacebookVideoId(
+            "https://www.facebook.com/page/videos/$hugeDigits", ""))
+        assertEquals(null, SocialMediaExtractor.parseFacebookVideoId(
+            "https://www.facebook.com/share/v/abc/",
+            "{\"video_id\":\"$hugeDigits\"}"))
+        val hugeDrive = "A".repeat(3000)
+        assertEquals(null, SocialMediaExtractor.parseDriveFileId(
+            "https://drive.google.com/file/d/$hugeDrive/view"))
+        assertEquals(null, SocialMediaExtractor.parseDriveFileId(
+            "https://drive.google.com/open?id=$hugeDrive"))
+        // ID sah di bawah plafon tetap dikenali.
+        assertEquals("1020806507787076", SocialMediaExtractor.parseFacebookVideoId(
+            "https://www.facebook.com/watch?v=1020806507787076", ""))
     }
 
     @Test

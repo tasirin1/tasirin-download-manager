@@ -3,6 +3,7 @@ package com.tasirin.httpdownloadmanager.util
 import com.tasirin.httpdownloadmanager.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Issue #1688: versi publik notifikasi selesai yang tampil di
@@ -67,5 +68,20 @@ class NotificationPublicVersionTest {
                 initial = false, hasResumable = true
             )
         )
+    }
+
+    @Test
+    fun `pending intent pause dan resume sama-sama foreground service (issue 2553)`() {
+        val rel =
+            "src/main/java/com/tasirin/httpdownloadmanager/util/NotificationHelper.kt"
+        val found = com.tasirin.httpdownloadmanager.SourceLocator.findSource(rel)
+        assertTrue("NotificationHelper.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        // Kedua aksi lewat helper bersama yang memakai
+        // getForegroundService di API 26+; tak ada getService
+        // khusus Pause yang tertinggal.
+        assertTrue(src.contains("servicePendingIntent(context, 1, ACTION_PAUSE_ALL)"))
+        assertTrue(src.contains("servicePendingIntent(context, 2, ACTION_RESUME_ALL)"))
+        assertTrue(src.contains("PendingIntent.getForegroundService"))
     }
 }

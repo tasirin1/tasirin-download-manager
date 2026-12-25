@@ -69,7 +69,21 @@ object TlsCompat {
         // Floor TLS 1.2 (issue #1687): factory apa adanya masih
         // membiarkan perangkat lama menegosiasikan TLS 1.0/1.1 bila
         // server menawarkannya — bungkus agar tiap soket membatasi
-        // protokol enabled ke 1.2/1.3. Build konteks gabungan yang
+        // protokol enabled ke 1.2/1.3.
+        if (!tlsCompatNeedsManualTrustStore(Build.VERSION.SDK_INT)) {
+            // API 24+ (issue #2548): network-security-config sudah
+            // menegakkan trust-anchors system + dua root bundle yang
+            // sama lewat factory platform bawaan koneksi ini.
+            // Menggantinya dengan keystore manual dari
+            // acceptedIssuers melewati NSC itu — CA yang dipasang
+            // pengguna (yang NSC sengaja tak percayai) ikut terpercaya.
+            // Jadi factory bawaan hanya dibungkus floor, trust-nya
+            // tak disentuh.
+            conn.sslSocketFactory = TlsFloorSocketFactory(conn.sslSocketFactory)
+            return
+        }
+        // API 23: NSC belum ada, jadi store gabungan manual adalah
+        // satu-satunya jalan menambah root yang hilang. Build yang
         // gagal (issue #2303) jatuh ke factory sistem ber-floor,
         // bukan factory platform polos tanpa lantai (downgrade
         // senyap); anchor ekstra saja yang hilang, bukan floor-nya.
@@ -125,7 +139,8 @@ object TlsCompat {
     // store sehingga rantai cross-signed yang butuh kedua sisi tetap lolos.
     // (Sebelumnya: coba-sistem-lalu-ekstra; rantai gabungan selalu gagal dan
     // exception asli sistem tertutup exception ekstra.)
-    /** Konteks + lengkap-tidaknya root ekstra yang termuat. */
+    /** Konteks + lengkap-tidaknya seluruh anchor yang termuat
+     *  (sistem + root ekstra, issue #2560). */
     private fun build(context: Context): Pair<SSLContext, Boolean>? = runCatching {
         val systemTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         systemTmf.init(null as KeyStore?)
@@ -134,8 +149,14 @@ object TlsCompat {
 
         val cf = CertificateFactory.getInstance("X.509")
         val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
-        systemTm.acceptedIssuers.forEachIndexed { i, cert ->
+        val systemIssuers = systemTm.acceptedIssuers
+        var systemLoaded = 0
+        systemIssuers.forEachIndexed { i, cert ->
+            // Kegagalan memuat cert sistem ikut dihitung (issue
+            // #2560): dulu build parsial semacam itu divonis
+            // lengkap dan di-cache 24 jam.
             runCatching { ks.setCertificateEntry("sys-$i", cert) }
+                .onSuccess { systemLoaded++ }
         }
         var loaded = 0
         for (resId in EXTRA_ROOTS) {
@@ -155,7 +176,9 @@ object TlsCompat {
             .firstOrNull() ?: return@runCatching null
         val ctx = SSLContext.getInstance("TLS")
         ctx.init(null, arrayOf<X509TrustManager>(tm), null)
-        ctx to (loaded == EXTRA_ROOTS.size)
+        ctx to tlsBuildComplete(
+            systemLoaded, systemIssuers.size, loaded, EXTRA_ROOTS.size
+        )
     }.getOrNull()
 }
 
@@ -295,3 +318,20 @@ internal fun applySniByReflection(socket: SSLSocket, host: String): Boolean = ru
     method.invoke(socket, host)
     true
 }.getOrDefault(false)
+
+/** Store trust manual hanya perlu di API 23 (issue #2548): mulai
+ *  API 24 network-security-config menegakkan anchor system + root
+ *  bundle lewat factory platform, dan menggantinya dengan keystore
+ *  manual melewati penolakan CA pengguna di NSC. Murni. */
+internal fun tlsCompatNeedsManualTrustStore(sdkInt: Int): Boolean = sdkInt < 24
+
+/** Build konteks TLS lengkap hanya bila SELURUH anchor sistem dan
+ *  root ekstra termuat (issue #2560); build parsial hanya segar
+ *  selama jeda coba ulang. Murni; ekspektasi dibuktikan port
+ *  Python 1:1. */
+internal fun tlsBuildComplete(
+    systemLoaded: Int,
+    systemTotal: Int,
+    extraLoaded: Int,
+    extraTotal: Int
+): Boolean = systemLoaded == systemTotal && extraLoaded == extraTotal

@@ -224,4 +224,16 @@ class FileNamesTest {
         val result = FileNames.unique("f.txt") { it in taken }
         assertEquals("f (2).txt", result)
     }
+
+    @Test
+    fun `unique - ekstensi raksasa kandidat tetap di bawah 255 byte (issue 2550)`() {
+        val name = "a." + "x".repeat(252)
+        val candidate = FileNames.unique(name) { it == name }
+        assertTrue(candidate.toByteArray(Charsets.UTF_8).size <= 255)
+        assertTrue(candidate.endsWith(" (1)"))
+        // Tabrakan kandidat pertama menaikkan sufiks, tetap muat.
+        val second = FileNames.unique(name) { it == name || it == candidate }
+        assertTrue(second.toByteArray(Charsets.UTF_8).size <= 255)
+        assertTrue(second.endsWith(" (2)"))
+    }
 }

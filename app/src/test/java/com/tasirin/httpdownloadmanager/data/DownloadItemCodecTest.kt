@@ -27,7 +27,7 @@ class DownloadItemCodecTest {
         destination = "downloads",
         folderPath = "/sdcard/Musik",
         speedLimitKbps = 250,
-        priority = 3,
+        priority = 1,
         checksum = "md5:deadbeef",
         checksumVerified = true,
         mirrors = listOf("https://mirror1/file", "https://mirror2/file"),
@@ -695,6 +695,24 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `encodeProgress - indeks segmen di luar rentang dibuang (issue 2559)`() {
+        val item = DownloadItem(
+            id = "a", url = "https://a/x", fileName = "a",
+            state = DownloadState.DOWNLOADING,
+            bytesDownloaded = 40, totalBytes = 200,
+            segments = listOf(
+                DownloadSegment(-1, 0, 99, 999),
+                DownloadSegment(0, 0, 99, 40),
+                DownloadSegment(Int.MAX_VALUE, 100, 199, 999)
+            )
+        )
+        val o = JSONObject(DownloadItemCodec.encodeProgress(listOf(item)))
+        val segArr = o.getJSONObject("a").getJSONArray("s")
+        assertEquals(1, segArr.length())
+        assertEquals(40L, segArr.getLong(0))
+    }
+
+    @Test
     fun `overlayProgress - segmen diterapkan monoton dan dijepit panjang segmen`() {
         val items = listOf(
             DownloadItem(
@@ -818,5 +836,31 @@ class DownloadItemCodecTest {
         val out = DownloadItemCodec.overlayProgress(items, raw)
         assertEquals(100L, out[0].bytesDownloaded) // 50 tidak boleh menimpa mundur
         assertEquals(1000L, out[0].totalBytes)
+    }
+
+    @Test
+    fun `field waktu dan hitungan korup dijepit saat decode (issue 2558)`() {
+        assertEquals(0L, DownloadItemCodec.cappedTimestamp(0, 1_000))
+        assertEquals(0L, DownloadItemCodec.cappedTimestamp(-5, 1_000))
+        assertEquals(500L, DownloadItemCodec.cappedTimestamp(500, 1_000))
+        assertEquals(1_000L, DownloadItemCodec.cappedTimestamp(Long.MAX_VALUE, 1_000))
+        val blob = org.json.JSONArray(
+            """[{"id":"x","url":"https://a/f","fileName":"f","state":"COMPLETED",""" +
+                """"addedAt":${Long.MAX_VALUE},"finishedAt":${Long.MAX_VALUE},""" +
+                """"speedLimitKbps":${Int.MAX_VALUE},"priority":${Int.MAX_VALUE},""" +
+                """"retryCount":${Int.MAX_VALUE},"networkPauseCycles":${Int.MAX_VALUE},""" +
+                """"networkPauseBytes":${Long.MAX_VALUE},"progressPercentOverride":9999}]"""
+        )
+        val decoded = DownloadItemCodec.decode(blob)
+        assertEquals(1, decoded.size)
+        val item = decoded[0]
+        assertTrue(item.addedAt <= System.currentTimeMillis())
+        assertTrue(item.finishedAt <= System.currentTimeMillis())
+        assertEquals(100_000, item.speedLimitKbps)
+        assertEquals(1, item.priority)
+        assertEquals(10_000, item.retryCount)
+        assertEquals(10_000, item.networkPauseCycles)
+        assertEquals(0L, item.networkPauseBytes)
+        assertEquals(100, item.progressPercentOverride)
     }
 }
