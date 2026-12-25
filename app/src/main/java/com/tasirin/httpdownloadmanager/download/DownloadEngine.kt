@@ -86,6 +86,21 @@ class DownloadEngine(appContext: Context) {
         .also { SocialMediaExtractor.init(it) }
     private val fileSaver by lazy { FileSaver(context) }
 
+    // Penjaga ruang agregat antar unduhan paralel (issue #2736).
+    private val aggregateSpaceGuard = AggregateSpaceGuard(MIN_FREE_BYTES)
+
+    /** Catat tulis [bytes] ke volume [volumeKey]; lempar bila
+     *  ruang segar volume itu sudah di bawah cadangan. */
+    private fun noteAggregateWritten(
+        volumeKey: String,
+        bytes: Long,
+        freeBytes: () -> Long?
+    ) {
+        if (aggregateSpaceGuard.noteWritten(volumeKey, bytes, freeBytes)) {
+            throw IOException("Storage almost full (aggregate guard)")
+        }
+    }
+
     // Cookie manager in-memory: store per-host cookies so subsequent requests
     // can carry server-set session cookies (helps sites that require cookies,
     // but does not bypass Cloudflare JS challenges).
@@ -833,6 +848,18 @@ class DownloadEngine(appContext: Context) {
         preferredAudioLang: String = "",
         addedViaRemote: Boolean = false
     ): AddDownloadResult {
+        // Gerbang muatan awal (issue #2732): dedup, cap antrean,
+        // dan nama unik di bawah dinilai terhadap _items yang
+        // selama jendela muat latar (#242) belum memuat antrean
+        // tersimpan — menambah di jendela itu bisa melahirkan
+        // duplikat URL/nama (.part bersama) sesudah merge, dan
+        // attemptStart bahkan meluncurkannya sebelum merge.
+        // Tolak eksplisit agar pemanggil mencoba lagi; sejajar
+        // aksi massal lain yang menunggu loadGate.
+        addLoadGateRejection(loadGate.isCompleted)?.let { gate ->
+            App.logEvent("DOWNLOAD REJECTED: queue still loading, retry shortly")
+            return AddDownloadResult.Rejected(gate)
+        }
         val cleanUrl = url.trim()
         // Hanya http(s) yang didukung engine; skema lain (file/ftp/…) hanya
         // gagal obscure di openConnection — tolak sejak antre (defense in depth
@@ -1031,23 +1058,30 @@ class DownloadEngine(appContext: Context) {
         } else if (item.state != DownloadState.PAUSED && item.state != DownloadState.FAILED &&
             item.state != DownloadState.CANCELLED
         ) return false
-        retryAttempts.remove(id)
-        pendingRetryTokens.remove(id)
-        clearSegProgress(id)
-        // Cek ulang status SEGAR di dalam transform (pola #220, issue
-        // #1616): item yang selesai (COMPLETED) di antara find() dan
-        // updateItem ini tidak boleh dipaksa PENDING — tanpa cek ulang,
-        // resume atas item COMPLETED mengantrekan ulang unduhan yang
-        // sudah selesai (dan bisa mengunduh ulang dari nol).
-        val resumed = updateItem(id) {
-            if (isResumableState(it.state, jobs[it.id]?.isActive == true)) {
-                // Siklus baru (issue #1623): counter retry direset di atas,
-                // tampilan retryCount ikut direset supaya tak menunjukkan
-                // hitungan siklus lama ("attempt 2/2") pada attempt ke-1.
-                it.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
-            } else {
-                it
+        // Vonis status SEGAR dulu, efek samping sesudahnya (issue
+        // #2735, pola #2675): membersihkan retry/token/progres
+        // sebelum transform membuat resume yang kalah balapan
+        // tetap mencabut penahan backoff yang baru didaftarkan
+        // handleFailure. Blok synchronized yang sama dengan
+        // registrasi token handleFailure membuat vonis +
+        // pembersihan atomik terhadap pendaftaran token itu.
+        val resumed = synchronized(this) {
+            val verdict = updateItem(id) {
+                if (isResumableState(it.state, jobs[it.id]?.isActive == true)) {
+                    // Siklus baru (issue #1623): counter retry dan
+                    // tampilan retryCount sama-sama direset supaya
+                    // tak menunjukkan hitungan siklus lama.
+                    it.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
+                } else {
+                    it
+                }
             }
+            if (verdict?.state == DownloadState.PENDING) {
+                retryAttempts.remove(id)
+                pendingRetryTokens.remove(id)
+                clearSegProgress(id)
+            }
+            verdict
         }
         if (resumed?.state != DownloadState.PENDING) return false
         App.logEvent("DOWNLOAD RESUMED: ${item.fileName}")
@@ -1327,7 +1361,17 @@ class DownloadEngine(appContext: Context) {
     // rename/move yang sedang berjalan membuang entri COMPLETED di
     // tengah operasi berkasnya, sehingga operasi itu lapor sukses
     // atas item yang sudah tak tercatat.
-    fun clearCompleted() = synchronized(fileOpsLock) { clearCompletedLocked() }
+    fun clearCompleted() {
+        // Aksi massal wajib menunggu muatan awal (issue #2737,
+        // pola #264): menilai daftar yang belum termuat membuat
+        // ketukan di jendela muat hilang diam-diam dan daftar
+        // lama muncul utuh sesudah merge.
+        if (!loadGate.isCompleted) {
+            deferUntilLoaded("clearCompleted") { clearCompleted() }
+            return
+        }
+        synchronized(fileOpsLock) { clearCompletedLocked() }
+    }
 
     private fun clearCompletedLocked() {
         // Pendahulu terparkir dilewati (issue #2564): membuang
@@ -1380,6 +1424,11 @@ class DownloadEngine(appContext: Context) {
     }
 
     fun clearFailed() {
+        // Gerbang muatan awal yang sama (issue #2737).
+        if (!loadGate.isCompleted) {
+            deferUntilLoaded("clearFailed") { clearFailed() }
+            return
+        }
         // Hanya membersihkan daftar item gagal; file parsial ikut dibersihkan.
         // CANCELLED ikut (issue #556): sejajar grup seksi "Failed".
         // Efek samping (cancel job, disconnect, hapus partial) HANYA untuk
@@ -1903,23 +1952,34 @@ class DownloadEngine(appContext: Context) {
         }
         if (targets.isEmpty()) return
         val ids = targets.map { it.id }.toSet()
-        targets.forEach { item ->
-            retryAttempts.remove(item.id)
-            pendingRetryTokens.remove(item.id)
-            clearSegProgress(item.id)
-        }
-        updateTransformed { daftar ->
-            daftar.map { item ->
-                // Periksa ulang status di daftar SEGAR (#220): item yang berubah
-                // di antara filter dan update (selesai lewat resume per-item atau
-                // baru di-pause) tidak boleh dipaksa kembali ke PENDING.
-                val stillTarget = item.id in ids &&
-                    (item.state == DownloadState.PAUSED ||
-                        item.state == DownloadState.FAILED ||
-                        item.state == DownloadState.CANCELLED ||
-                        (item.state == DownloadState.DOWNLOADING &&
-                            jobs[item.id]?.isActive != true))
-                if (stillTarget) item.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0) else item
+        // Efek samping hanya untuk item yang benar-benar bertransisi
+        // pada vonis segar (issue #2735), atomik terhadap registrasi
+        // token handleFailure di monitor yang sama.
+        synchronized(this) {
+            val transitioned = mutableListOf<String>()
+            updateTransformed { daftar ->
+                daftar.map { item ->
+                    // Periksa ulang status di daftar SEGAR (#220): item yang berubah
+                    // di antara filter dan update (selesai lewat resume per-item atau
+                    // baru di-pause) tidak boleh dipaksa kembali ke PENDING.
+                    val stillTarget = item.id in ids &&
+                        (item.state == DownloadState.PAUSED ||
+                            item.state == DownloadState.FAILED ||
+                            item.state == DownloadState.CANCELLED ||
+                            (item.state == DownloadState.DOWNLOADING &&
+                                jobs[item.id]?.isActive != true))
+                    if (stillTarget) {
+                        transitioned.add(item.id)
+                        item.copy(state = DownloadState.PENDING, autoResume = true, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
+                    } else {
+                        item
+                    }
+                }
+            }
+            transitioned.forEach { id ->
+                retryAttempts.remove(id)
+                pendingRetryTokens.remove(id)
+                clearSegProgress(id)
             }
         }
         // Persist segera (issue #1810, pola doPauseAll #1739/#1558):
@@ -2008,28 +2068,33 @@ class DownloadEngine(appContext: Context) {
         }.map { it.id }
         if (ids.isEmpty()) return
         val idSet = ids.toSet()
-        ids.forEach { id ->
-            retryAttempts.remove(id)
-            pendingRetryTokens.remove(id)
-        }
-        updateTransformed { daftar ->
-            daftar.map { item ->
-                // Cek ulang status SEGAR (pola #220): item FAILED dari
-                // snapshot yang sudah di-resume manual lalu selesai
-                // tidak boleh dipaksa PENDING lagi (unduh ulang ganda).
-                val stillTarget = item.id in idSet &&
-                    (item.state == DownloadState.FAILED ||
-                        item.state == DownloadState.CANCELLED)
-                if (stillTarget) {
-                    // Retry manual = awal baru oleh pengguna (issue #1613):
-                    // hitungan siklus jeda-jaringan ikut direset supaya
-                    // item yang pernah zombie tidak langsung FAILED lagi
-                    // pada jeda jaringan pertamanya sesudah retry.
-                    // Tampilan retryCount ikut direset (issue #1623).
-                    item.copy(state = DownloadState.PENDING, autoResume = true, error = null, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
-                } else {
-                    item
+        // Efek samping sesudah vonis segar (issue #2735).
+        synchronized(this) {
+            val transitioned = mutableListOf<String>()
+            updateTransformed { daftar ->
+                daftar.map { item ->
+                    // Cek ulang status SEGAR (pola #220): item FAILED dari
+                    // snapshot yang sudah di-resume manual lalu selesai
+                    // tidak boleh dipaksa PENDING lagi (unduh ulang ganda).
+                    val stillTarget = item.id in idSet &&
+                        (item.state == DownloadState.FAILED ||
+                            item.state == DownloadState.CANCELLED)
+                    if (stillTarget) {
+                        transitioned.add(item.id)
+                        // Retry manual = awal baru oleh pengguna (issue #1613):
+                        // hitungan siklus jeda-jaringan ikut direset supaya
+                        // item yang pernah zombie tidak langsung FAILED lagi
+                        // pada jeda jaringan pertamanya sesudah retry.
+                        // Tampilan retryCount ikut direset (issue #1623).
+                        item.copy(state = DownloadState.PENDING, autoResume = true, error = null, networkPauseCycles = 0, networkPauseBytes = 0, retryCount = 0)
+                    } else {
+                        item
+                    }
                 }
+            }
+            transitioned.forEach { id ->
+                retryAttempts.remove(id)
+                pendingRetryTokens.remove(id)
             }
         }
         // Persist segera (issue #1810, pola doPauseAll #1739/#1558):
@@ -2062,25 +2127,30 @@ class DownloadEngine(appContext: Context) {
         // updateItem saat NetworkCallback.onAvailable menembak berulang
         // (sama seperti pauseAll/resumeAll/retryFailed).
         val idSet = ids.toSet()
-        ids.forEach { id ->
-            retryAttempts.remove(id)
-            pendingRetryTokens.remove(id)
-            clearSegProgress(id)
-        }
-        updateTransformed { daftar ->
-            daftar.map { item ->
-                // Cek ulang status SEGAR (pola #220): pemicu otomatis
-                // NetworkCallback tidak boleh menghidupkan lagi item
-                // yang sudah selesai/diambil alih sejak snapshot.
-                val stillTarget = item.id in idSet && item.autoResume &&
-                    item.state == DownloadState.PAUSED
-                if (stillTarget) {
-                    // Siklus baru (issue #1623): counter retry direset di
-                    // atas, tampilan retryCount ikut direset.
-                    item.copy(state = DownloadState.PENDING, autoResume = true, error = null, retryCount = 0)
-                } else {
-                    item
+        // Efek samping sesudah vonis segar (issue #2735).
+        synchronized(this) {
+            val transitioned = mutableListOf<String>()
+            updateTransformed { daftar ->
+                daftar.map { item ->
+                    // Cek ulang status SEGAR (pola #220): pemicu otomatis
+                    // NetworkCallback tidak boleh menghidupkan lagi item
+                    // yang sudah selesai/diambil alih sejak snapshot.
+                    val stillTarget = item.id in idSet && item.autoResume &&
+                        item.state == DownloadState.PAUSED
+                    if (stillTarget) {
+                        transitioned.add(item.id)
+                        // Siklus baru (issue #1623): counter retry dan
+                        // tampilan retryCount sama-sama direset.
+                        item.copy(state = DownloadState.PENDING, autoResume = true, error = null, retryCount = 0)
+                    } else {
+                        item
+                    }
                 }
+            }
+            transitioned.forEach { id ->
+                retryAttempts.remove(id)
+                pendingRetryTokens.remove(id)
+                clearSegProgress(id)
             }
         }
         startQueued()
@@ -3269,12 +3339,22 @@ class DownloadEngine(appContext: Context) {
     }
 
     private fun handleFailure(id: String, message: String?) {
-        // Finalisasi gagal sesudah commit penggantian (issue
-        // #2661, mis. organize melempar): penanda commit dicabut
-        // agar item yang kini FAILED/retry bisa dihapus pengguna
-        // lagi — penghapusan sesudah titik ini adalah niat
-        // eksplisit atas item gagal, bukan yatim finalisasi.
-        committedReplacements.remove(id)
+        // Penanda commit penggantian baru dicabut SESUDAH seluruh
+        // pemrosesan gagal selesai (issue #2731): mencabutnya di
+        // awal membuka lagi jendela cancel/remove yang ditutup
+        // #2661/#2664 selama item masih DOWNLOADING dan berkas
+        // terbit penerus masih satu-satunya salinan. finally
+        // menjamin pencabutan di semua cabang (FAILED/PENDING/
+        // PAUSED/mirror/item hilang) sesudah transisi statusnya
+        // tertulis, sejajar completePublished.
+        try {
+            handleFailureInner(id, message)
+        } finally {
+            committedReplacements.remove(id)
+        }
+    }
+
+    private fun handleFailureInner(id: String, message: String?) {
         // Jaring pengaman parkiran penggantian (issue #896) berjalan
         // SEBELUM penilaian item (issue #908): rollback tak bergantung
         // pada item, dan item yang sudah terhapus dari daftar (dihapus
@@ -3532,7 +3612,6 @@ class DownloadEngine(appContext: Context) {
             return
         }
         if (maxRetries > 0 && attempts <= maxRetries && item.autoResume) {
-            retryAttempts[id] = attempts
             val baseBackoff = (RETRY_DELAY_1_MS shl (attempts - 1))
                 .coerceAtMost(RETRY_DELAY_MAX_MS)
             // Jitter 0-25% agar beberapa item tidak retry serentak (thundering herd).
@@ -3543,19 +3622,35 @@ class DownloadEngine(appContext: Context) {
             // state/error ditulis lewat dua updateItem berurutan — dua
             // salinan daftar + dua emisi StateFlow + dua peluncuran ulang
             // debounce simpan untuk satu transisi yang sama.
-            updateItem(id) {
-                // Penjaga status segar (issue #1769): tanpa ini, retry
-                // menimpa PAUSED pengguna menjadi PENDING dan jadwal di
-                // bawah menghidupkan lagi unduhan yang baru dijeda.
-                if (isFailureOverwritableState(it.state)) {
-                    it.copy(retryCount = attempts, state = DownloadState.PENDING, error = retryInfo)
+            // Token penahan hanya didaftarkan bila transisi PENDING
+            // benar-benar mendarat (issue #2735): transform yang
+            // kalah balapan (PAUSED/CANCELLED/hilang) dulu tetap
+            // meninggalkan token yatim yang menahan startQueued
+            // sampai backoff habis. Registrasi atomik terhadap
+            // pembersihan token resume di monitor yang sama.
+            val retryToken = synchronized(this) {
+                val retried = updateItem(id) {
+                    // Penjaga status segar (issue #1769): tanpa ini, retry
+                    // menimpa PAUSED pengguna menjadi PENDING dan jadwal di
+                    // bawah menghidupkan lagi unduhan yang baru dijeda.
+                    if (isFailureOverwritableState(it.state)) {
+                        it.copy(retryCount = attempts, state = DownloadState.PENDING, error = retryInfo)
+                    } else {
+                        it
+                    }
+                }
+                if (retried?.state != DownloadState.PENDING ||
+                    retried.retryCount != attempts
+                ) {
+                    null
                 } else {
-                    it
+                    retryAttempts[id] = attempts
+                    retryTokenSeq.incrementAndGet().also { token ->
+                        pendingRetryTokens[id] = token
+                    }
                 }
             }
-            val retryToken = retryTokenSeq.incrementAndGet()
-            pendingRetryTokens[id] = retryToken
-            scope.launch {
+            if (retryToken != null) scope.launch {
                 delay(backoff)
                 // remove(id, token) atomik: hanya bertindak bila jadwal
                 // ini masih yang terdaftar (issue #865).
@@ -4177,6 +4272,17 @@ class DownloadEngine(appContext: Context) {
                                 "available ${Formats.bytes(sharedBudget.destFreeBytes)}"
                         )
                     }
+                    // Salinan ketiga hasil mux tinggal di volume temp
+                    // yang sama (issue #2730): total sisi ini ikut
+                    // mengklaim anggaran temp, bukan hanya tujuan.
+                    if (sharedBudget != null && !sharedBudget.claimMuxBytes(existing)) {
+                        runCatching { conn.disconnect() }
+                        throw IOException(
+                            "Not enough storage for adaptive merge: combined need " +
+                                "${Formats.bytes(sharedBudget.claimedNewBytes())}, " +
+                                "available ${Formats.bytes(sharedBudget.tempFreeBytes)}"
+                        )
+                    }
                     runCatching { conn.disconnect() }
                     totalSink?.set(existing)
                     bytesSink?.set(existing)
@@ -4292,6 +4398,18 @@ class DownloadEngine(appContext: Context) {
                                 "available ${Formats.bytes(sharedBudget.destFreeBytes)}"
                         )
                     }
+                    // Hasil remux adalah salinan ketiga sebesar total
+                    // gabungan di volume temp (issue #2730): klaim
+                    // mux berbagi penghitung temp dengan byte baru,
+                    // jadi jejak temp+mux dinilai di muka, bukan
+                    // ENOSPC di tengah remux sesudah unduhan tuntas.
+                    if (!sharedBudget.claimMuxBytes(total)) {
+                        throw IOException(
+                            "Not enough storage for adaptive merge: combined need " +
+                                "${Formats.bytes(sharedBudget.claimedNewBytes())}, " +
+                                "available ${Formats.bytes(sharedBudget.tempFreeBytes)}"
+                        )
+                    }
                 } else {
                     val destFree = destFreeBytes ?: fileSaver.destinationFreeBytes(item.folderPath)
                     if (total > destFree - MIN_FREE_BYTES) {
@@ -4368,6 +4486,10 @@ class DownloadEngine(appContext: Context) {
                             throw IOException("adaptive file exceeds available storage")
                         }
                         out.write(buffer, 0, toWrite)
+                        noteAggregateWritten(
+                            target.absoluteFile.parent ?: "",
+                            toWrite.toLong()
+                        ) { fileSaver.freeBytesOrNull() }
                         // Penagihan throttle lewat penghitung bersama
                         // per item (issue #1460, pola segmen): kedua
                         // sisi adaptif berbagi SATU anggaran kecepatan —
@@ -4560,6 +4682,18 @@ class DownloadEngine(appContext: Context) {
             // selalu tertelan throttle 1 detik, jadi tanpa flush ini
             // tampilan membeku di ±99% selama remux berjalan — dan di
             // perangkat lambat remux bisa ber menit-menit.
+            // Total tak dikenal (chunked) tak pernah mengklaim mux di
+            // muka (issue #2730): nilai salinan ketiga terhadap ruang
+            // temp SEGAR sebelum remux menulis, gagal jelas di sini
+            // (temp dipertahankan) bukan ENOSPC di tengah muxer.
+            val muxBytes = videoMp4.length() + audioM4a.length()
+            val tempFreeNow = mp4.absoluteFile.parentFile?.usableSpace ?: Long.MAX_VALUE
+            if (!muxOutputFitsTemp(tempFreeNow, muxBytes, MIN_FREE_BYTES)) {
+                throw IOException(
+                    "Not enough storage for adaptive merge: need " +
+                        "${Formats.bytes(muxBytes)}, available ${Formats.bytes(tempFreeNow)}"
+                )
+            }
             val mergeStartPercent = flushMuxProgress(item, progress)
             // Job ditangkap di badan coroutine: coroutineContext tidak sah
             // diakses dari lambda non-suspend isCancelled milik muxer.
@@ -5170,6 +5304,10 @@ class DownloadEngine(appContext: Context) {
                 }
                 writtenThisAttempt += toWrite
                 output.write(buffer, 0, toWrite)
+                noteAggregateWritten(
+                    partialFile.absoluteFile.parent ?: "",
+                    toWrite.toLong()
+                ) { saver.partialFreeBytesOrNull(item) }
                 downloaded += toWrite
                 if (budget != null) {
                     rangeBudget = budget - toWrite
@@ -5914,6 +6052,10 @@ class DownloadEngine(appContext: Context) {
                         throw IOException("Segment ${segment.index} exceeded requested range")
                     }
                     raf.write(buffer, 0, capped)
+                    noteAggregateWritten(
+                        partial.absoluteFile.parent ?: "",
+                        capped.toLong()
+                    ) { fileSaver.partialFreeBytesOrNull(item) }
                     downloaded += capped
                     budget -= capped
                     val sharedTotal = addThrottleTotal(id, capped.toLong())
@@ -7672,6 +7814,51 @@ internal fun applyLimitAndPriority(
 internal fun isStorageAlmostFull(freeBytes: Long?, minFreeBytes: Long): Boolean =
     freeBytes != null && freeBytes < minFreeBytes
 
+/** Hasil mux sebesar [muxBytes] muat di ruang temp segar
+ *  [freeBytes] sesudah cadangan (issue #2730)? Dinilai sebelum
+ *  remux untuk total tak dikenal yang tak mengklaim di muka.
+ *  Murni agar bisa di-unit-test. */
+internal fun muxOutputFitsTemp(freeBytes: Long, muxBytes: Long, minFreeBytes: Long): Boolean =
+    muxBytes <= (freeBytes - minFreeBytes).coerceAtLeast(0)
+
+/** Penjaga ruang AGREGAT antar unduhan paralel (issue #2736):
+ *  plafon snapshot per-attempt tak dijumlah antar attempt, jadi
+ *  lima unduhan chunked/segmen dari server cepat masing-masing
+ *  berplafon ruang-cadangan yang sama dan penjaga berkala
+ *  1 detik adalah satu-satunya rem gabungan — agregat tulis
+ *  cepat bisa melewati cadangan jauh sebelum tick berikutnya.
+ *  Penjaga ini menghitung byte tertulis gabungan per volume;
+ *  tiap [thresholdBytes] byte agregat, ruang bebas SEGAR volume
+ *  itu dinilai sekali dan tulis berhenti bila sudah di bawah
+ *  cadangan. Overshoot melewati cadangan dengan demikian
+ *  terikat ±satu ambang + chunk berjalan, berapa pun kecepatan
+ *  dan jumlah unduhan paralelnya. Baca ruang gagal (null) tak
+ *  memvonis (pola #810). Murni agar bisa di-unit-test. */
+internal class AggregateSpaceGuard(
+    private val minFreeBytes: Long,
+    private val thresholdBytes: Long = 4L * 1024 * 1024
+) {
+    private val sinceCheckByVolume = HashMap<String, Long>()
+
+    /** True bila tulis harus berhenti: ambang agregat tercapai
+     *  dan ruang segar di bawah cadangan. */
+    @Synchronized
+    fun noteWritten(
+        volumeKey: String,
+        bytes: Long,
+        freeBytes: () -> Long?
+    ): Boolean {
+        val total = (sinceCheckByVolume[volumeKey] ?: 0L) + bytes
+        if (total < thresholdBytes) {
+            sinceCheckByVolume[volumeKey] = total
+            return false
+        }
+        sinceCheckByVolume[volumeKey] = 0L
+        val free = freeBytes()
+        return free != null && free < minFreeBytes
+    }
+}
+
 /** Anggaran ruang BERSAMA video+audio adaptif paralel (issue
  *  #2667): kedua sisi dulu masing-masing menilai klaimnya terhadap
  *  snapshot ruang bebas penuh yang sama, jadi 600+600 MB lolos pada
@@ -7697,6 +7884,11 @@ internal class AdaptiveSharedBudget(
     // Klaim CAS tanpa overflow: klaim raksasa dekat Long.MAX_VALUE
     // tak boleh membungkus jumlah gabungan jadi negatif lalu lolos.
     fun claimNewBytes(bytes: Long): Boolean = claim(claimedNew, bytes, tempCap)
+
+    /** Klaim salinan hasil mux di volume temp (issue #2730):
+     *  berbagi penghitung yang sama dengan byte baru, karena jejak
+     *  temp saat remux = temp video+audio + hasil mux. */
+    fun claimMuxBytes(bytes: Long): Boolean = claim(claimedNew, bytes, tempCap)
 
     fun claimTotal(bytes: Long): Boolean = claim(claimedTotal, bytes, destCap)
 
@@ -10257,6 +10449,11 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
     private var lastBytes = 0L
     private var lastAt = monotonicNow()
     private var slowSince = 0L
+    // Jendela laju byte mentah (issue #2733): tetesan 1 byte per
+    // 29 detik mereset vonis macet (byte bergerak) dan vonis
+    // lambat (slowSince dibersihkan, speed terhitung 0) selamanya.
+    private var dripWindowStartAt = 0L
+    private var dripWindowStartBytes = 0L
 
     /** Vonis macet (issue #1898): byte beku selama STALL_TIMEOUT_MS.
      *  Dinilai dari GERAK BYTE (`lastAt` hanya maju saat byte baru
@@ -10284,6 +10481,30 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
         // diketahui (mode macet-saja di bawah): vonis macet hidup
         // lagi, vonis lambat tetap mati karena totalnya tak dipercaya.
         val totalEfektif = if (total > 0 && downloaded > total) 0L else total
+        // Vonis tetesan (issue #2733): nilai byte yang benar-benar
+        // tiba dalam satu jendela, bukan proksi speed pemanggil.
+        // Ambang jauh di bawah laju berguna 2G stabil (<2 KB/s
+        // yang dimaafkan di bawah): <4 KiB per 60 detik bukan laju
+        // berguna untuk berkas apa pun, tetapi menahan slot +
+        // wake lock tanpa batas. Limit pengguna rendah tetap
+        // dibebaskan seperti vonis lain; byte mundur (restart)
+        // hanya mereset jendela.
+        if (dripWindowStartAt == 0L) {
+            dripWindowStartAt = now
+            dripWindowStartBytes = downloaded
+        } else if (now - dripWindowStartAt >= DRIP_WINDOW_MS) {
+            val gain = downloaded - dripWindowStartBytes
+            if (gain in 0 until MIN_DRIP_WINDOW_BYTES &&
+                !isLimitedLow(limitSupplier())
+            ) {
+                throw IOException(
+                    "Connection stalled: only ${Formats.bytes(gain)} in " +
+                        "${(now - dripWindowStartAt) / 1000} seconds — retrying"
+                )
+            }
+            dripWindowStartAt = now
+            dripWindowStartBytes = downloaded
+        }
         if (downloaded != lastBytes) {
             lastBytes = downloaded
             lastAt = now
@@ -10324,6 +10545,8 @@ internal class DownloadHealthWatchdog(private val limitSupplier: () -> Int) {
         private const val MIN_GOOD_SPEED_BPS = 2L * 1024
         private const val LOW_SPEED_TIMEOUT_MS = 20_000L
         private const val STALL_TIMEOUT_MS = 30_000L
+        private const val DRIP_WINDOW_MS = 60_000L
+        private const val MIN_DRIP_WINDOW_BYTES = 4L * 1024
 
         /** Limit pengguna di bawah/sama ambang kecepatan minimum:
          *  kecepatan rendah sesudahnya adalah akibat limit yang sah,

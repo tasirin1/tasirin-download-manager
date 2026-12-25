@@ -2398,6 +2398,13 @@ class FileSaver(context: Context) {
     fun partialFreeBytes(item: DownloadItem): Long =
         statFsAvailableBytes(partialDirReadOnly(item)) ?: 0L
 
+    /** Ruang bebas volume partial [item] SEGAR tanpa memo, null
+     *  bila tak terbaca (issue #2736): penjaga agregat antar
+     *  unduhan paralel menilai ruang sesudah tiap ambang byte
+     *  gabungan, memo ±1 detik akan menutupi pengisian cepat. */
+    fun partialFreeBytesOrNull(item: DownloadItem): Long? =
+        statFsAvailableBytes(partialDirReadOnly(item))
+
     /** Ruang bebas volume partial [item], null bila tak terbaca, memo
      *  ±1 detik — untuk penjaga ruang berjalan (pola #781/#810/#1458):
      *  sejak .part bisa hidup di folder tujuan, volume yang dinilai

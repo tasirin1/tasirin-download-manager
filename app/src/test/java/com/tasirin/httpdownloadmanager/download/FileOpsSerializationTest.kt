@@ -34,11 +34,19 @@ class FileOpsSerializationTest {
         assertTrue(body.contains("private fun moveLocked(id: String, destTreeUri: Uri): MoveOutcome"))
         // clearCompleted ikut kunci yang sama (issue #2503).
         assertTrue(
-            body.contains(
-                "fun clearCompleted() = synchronized(fileOpsLock) { clearCompletedLocked() }"
-            )
+            body.contains("synchronized(fileOpsLock) { clearCompletedLocked() }")
         )
         assertTrue(body.contains("private fun clearCompletedLocked()"))
+    }
+
+    @Test
+    fun `clear massal menunggu muatan awal (issue 2737)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val body = src!!
+        assertTrue(body.contains("deferUntilLoaded(\"clearCompleted\") { clearCompleted() }"))
+        assertTrue(body.contains("deferUntilLoaded(\"clearFailed\") { clearFailed() }"))
     }
 
     @Test
@@ -99,6 +107,26 @@ class FileOpsSerializationTest {
         // sesudah commit tak boleh mengunci item selamanya).
         assertTrue(body.contains("committedReplacements.remove(item.id)"))
         assertTrue(body.contains("committedReplacements.remove(id)"))
+    }
+
+    @Test
+    fun `penanda commit dicabut sesudah handleFailure selesai (issue 2731)`() {
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/download/DownloadEngine.kt"
+        val src = SourceLocator.findSource(rel)?.readText()
+        assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
+        val body = src!!
+        // Pembungkus handleFailure menjalankan badan di try dan
+        // mencabut penanda di finally: tak ada pencabutan di awal
+        // badan yang membuka jendela cancel/remove sebelum status
+        // berubah.
+        val wrapperAt = body.indexOf("private fun handleFailure(id: String, message: String?) {")
+        val innerAt = body.indexOf("private fun handleFailureInner(id: String, message: String?) {")
+        assertTrue(wrapperAt >= 0 && innerAt > wrapperAt)
+        val wrapper = body.substring(wrapperAt, innerAt)
+        assertTrue(wrapper.contains("handleFailureInner(id, message)"))
+        assertTrue(wrapper.indexOf("finally") < wrapper.indexOf("committedReplacements.remove(id)"))
+        val innerHead = body.substring(innerAt, innerAt + 600)
+        assertTrue(!innerHead.contains("committedReplacements.remove(id)"))
     }
 
     @Test

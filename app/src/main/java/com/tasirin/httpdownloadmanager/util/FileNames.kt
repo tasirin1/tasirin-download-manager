@@ -106,13 +106,17 @@ object FileNames {
             // Residu pemformat tak terlihat (issue #2710):
             // U+2060, U+00AD, U+034F, U+206A-206F, U+FFF9-FFFB,
             // dan tag chars U+E0001/U+E0020-E007F ikut
-            // dinetralkan per titik kode.
+            // dinetralkan per titik kode. Variation selector
+            // U+FE00-FE0F/U+E0100-E01EF, U+180B-180E, U+202F,
+            // dan U+205F menyusul (issue #2738, cermin codec).
             if (c.isISOControl() || c in '\u200E'..'\u200F' ||
                 c in '\u202A'..'\u202E' || c == '\u061C' || c in '\u200B'..'\u200D' ||
                 c == '\uFEFF' || c in '\u2028'..'\u2029' ||
                 c in '\u2066'..'\u206F' || c == '\u2060' ||
                 c == '\u00AD' || c == '\u034F' ||
                 c in '\uFFF9'..'\uFFFB' ||
+                c in '\uFE00'..'\uFE0F' || cp in 0xE0100..0xE01EF ||
+                c in '\u180B'..'\u180E' || c == '\u202F' || c == '\u205F' ||
                 cp == 0xE0001 || cp in 0xE0020..0xE007F ||
                 c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|'
             ) sb.append('_')

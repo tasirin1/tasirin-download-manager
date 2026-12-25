@@ -64,12 +64,53 @@ class StorageGuardTest {
     }
 
     @Test
+    fun `klaim mux adaptif berbagi anggaran temp (issue 2730)`() {
+        // Contoh audit: bebas 1000, cadangan 2, total gabungan 600.
+        // Byte baru lolos, salinan mux ketiga harus ditolak di muka.
+        val budget = AdaptiveSharedBudget(1000L, 1000L, 2L)
+        assertTrue(budget.claimNewBytes(600L))
+        assertFalse(budget.claimMuxBytes(600L))
+        // Resume penuh: byte baru 0, mux 600 muat di bebas segar.
+        val resume = AdaptiveSharedBudget(1000L, 1000L, 2L)
+        assertTrue(resume.claimNewBytes(0L) && resume.claimMuxBytes(600L))
+        // Pas muat: 499 + 499 = 998 = plafon.
+        val pas = AdaptiveSharedBudget(1000L, 1000L, 2L)
+        assertTrue(pas.claimNewBytes(499L) && pas.claimMuxBytes(499L))
+        // Cek segar pra-remux (chunked tanpa klaim muka).
+        assertTrue(muxOutputFitsTemp(1000L, 998L, 2L))
+        assertFalse(muxOutputFitsTemp(1000L, 999L, 2L))
+        assertFalse(muxOutputFitsTemp(1L, 1L, 2L))
+        assertTrue(muxOutputFitsTemp(1000L, 0L, 2L))
+    }
+
+    @Test
     fun `tulis adaptif gabungan dibatasi plafon bersama (issue 2667)`() {
         val budget = AdaptiveSharedBudget(1000L, 1000L, 2L)
         assertTrue(budget.tryWrite(600L))
         assertFalse(budget.tryWrite(600L))
         assertTrue(budget.tryWrite(398L))
         assertFalse(budget.tryWrite(1L))
+    }
+
+    @Test
+    fun `penjaga ruang agregat menilai tiap ambang gabungan (issue 2736)`() {
+        var checks = 0
+        val guard = AggregateSpaceGuard(minFreeBytes = 2L, thresholdBytes = 4L)
+        // Lima penulis paralel 1 byte: cek segar tepat pada
+        // agregat ke-4, bukan per penulis.
+        repeat(5) {
+            assertFalse(guard.noteWritten("vol", 1L) { checks++; 100L })
+        }
+        assertEquals(1, checks)
+        // Ruang di bawah cadangan: berhenti pada ambang berikut
+        // (sisa penghitung 1 dari putaran pertama).
+        val verdicts = (1..4).map { guard.noteWritten("vol", 1L) { 1L } }
+        assertEquals(listOf(false, false, true, false), verdicts)
+        // Volume lain berpenghitung sendiri; baca gagal tak memvonis.
+        val other = AggregateSpaceGuard(minFreeBytes = 2L, thresholdBytes = 4L)
+        assertFalse(other.noteWritten("a", 3L) { 0L })
+        assertFalse(other.noteWritten("b", 3L) { 0L })
+        assertFalse(other.noteWritten("a", 1L) { null })
     }
 
     @Test

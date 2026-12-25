@@ -21,6 +21,12 @@ class AddAdmissionTest {
     private val url = "https://example.com/file.mp4"
 
     @Test
+    fun `gerbang muatan awal menolak selama antrean belum termuat (issue 2732)`() {
+        assertEquals(AddRejection.QUEUE_LOADING, addLoadGateRejection(false))
+        assertNull(addLoadGateRejection(true))
+    }
+
+    @Test
     fun `url sama yang masih antre ditolak duplikat`() {
         val items = listOf(item("a", url, DownloadState.PENDING))
         assertEquals(AddRejection.DUPLICATE, checkAddAdmission(items, url))
