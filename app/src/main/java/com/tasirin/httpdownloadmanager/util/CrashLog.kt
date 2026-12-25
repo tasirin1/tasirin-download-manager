@@ -38,6 +38,35 @@ object CrashLog {
         return if (start < buf.size) start + 1 else 0
     }
 
+    /** Baca ekor berkas crash log paling banyak [maxBytes]
+     *  byte terakhir (issue #2830): plafon 100 KB adalah sifat
+     *  penulis, bukan berkas — berkas di folder data eksternal
+     *  bisa diganti berkas raksasa lewat USB/aplikasi lain,
+     *  dan ekspor log dulu membacanya utuh sampai OOM persis
+     *  saat pengguna mengekspor untuk diagnosis. Baris parsial
+     *  di awal jendela dibuang seperti trim. Berkas tak ada /
+     *  tak terbaca = string kosong. */
+    internal fun readCrashLogTail(
+        file: File,
+        maxBytes: Int = MAX_BYTES
+    ): String = runCatching {
+        if (!file.isFile) return@runCatching ""
+        val length = file.length()
+        if (length <= maxBytes) {
+            // Tetap berplafon baca: berkas bisa bertumbuh di
+            // antara cek panjang dan baca.
+            file.inputStream().use { readBounded(it, maxBytes) }
+        } else {
+            val buf = ByteArray(maxBytes)
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                raf.seek(length - maxBytes)
+                raf.readFully(buf)
+            }
+            val start = crashLogTrimStart(buf)
+            String(buf, start, buf.size - start, Charsets.UTF_8)
+        }
+    }.getOrDefault("")
+
     /** True bila berkas crash.log harus di-trim (issue #1733, E22):
      *  ambang 1,5x plafon — ekspresi persis seperti di `append`,
      *  supaya pemindahan ke fungsi murni tak mengubah ambang. Murni
