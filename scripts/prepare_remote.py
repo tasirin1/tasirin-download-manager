@@ -369,7 +369,8 @@ def minify_html(html: str) -> str:
 
     def shield_script(match):
         block = match.group(0)
-        inner = re.match(r"(<script[^>]*>)(.*)</script>", block, re.S)
+        inner = re.match(r"(<script[^>]*>)(.*)(</script>)", block,
+                         re.S | re.I)
         if inner:
             # Hanya script JS yang di-minify (issue #2322): blok
             # type=application/json dkk isinya data, baris
@@ -380,7 +381,8 @@ def minify_html(html: str) -> str:
                 "text/javascript", "application/javascript",
                 "module", "text/ecmascript", "application/ecmascript")
             if tipe_js:
-                block = inner.group(1) + minify_js(inner.group(2)) + "</script>"
+                block = (inner.group(1) + minify_js(inner.group(2))
+                         + inner.group(3))
         scripts.append(block)
         return "\x01%d\x01" % (len(scripts) - 1)
 
@@ -392,7 +394,8 @@ def minify_html(html: str) -> str:
     # kedua. (Komentar yang MEMUAT teks <script>...</script> tetap
     # hilang utuh bersama komentarnya — teks itu bukan script nyata,
     # dan placeholder perisainya ikut terbuang bersama komentar.)
-    html = re.sub(r"<script[^>]*>.*?</script>", shield_script, html, flags=re.S)
+    html = re.sub(r"<script[^>]*>.*?</script>", shield_script, html,
+                  flags=re.S | re.I)
     # Blok <pre>/<textarea> ikut diperisai (issue #1784): isi keduanya
     # whitespace-signifikan (teks pra-format / nilai awal textarea),
     # jadi pemadatan antar-tag dan strip di bawah tak boleh
@@ -404,16 +407,19 @@ def minify_html(html: str) -> str:
         scripts.append(match.group(0))
         return "\x01%d\x01" % (len(scripts) - 1)
 
-    html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1>", shield_verbatim, html, flags=re.S)
+    html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1>", shield_verbatim,
+                  html, flags=re.S | re.I)
     # Blok <style> diperisai sebelum komentar dibuang (issue
     # #2322): string CSS yang memuat <!--...--> dulu ikut terbuang
     # sebagai komentar HTML. Isinya di-minify_css dulu di dalam
     # perisai.
     def shield_style(match):
-        scripts.append(match.group(1) + minify_css(match.group(2)) + "</style>")
+        scripts.append(match.group(1) + minify_css(match.group(2))
+                       + match.group(3))
         return "\x01%d\x01" % (len(scripts) - 1)
 
-    html = re.sub(r"(<style[^>]*>)(.*?)</style>", shield_style, html, flags=re.S)
+    html = re.sub(r"(<style[^>]*>)(.*?)(</style>)", shield_style,
+                  html, flags=re.S | re.I)
     # Komentar HTML dibuang (sumber readable tetap di remote.src.html).
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
     html = _padatkan_spasi_antar_tag(html)
@@ -1027,6 +1033,19 @@ KASUS_SELF_TEST_MINIFY = (
     ("script JSON tak di-minify JS",
      "<script type='application/json'>{\"a\":1}\n//bukan\n</script>",
      "<script type='application/json'>{\"a\":1}\n//bukan\n</script>"),
+    # Tag huruf besar/campuran diperisai sama (issue #2720).
+    ("SCRIPT huruf besar utuh",
+     '<SCRIPT>var s = "<!--x-->";\nfoo();</SCRIPT>',
+     '<SCRIPT>var s = "<!--x-->";\nfoo();</SCRIPT>'),
+    ("STYLE huruf besar utuh",
+     "<STYLE>.a{content:'<!--x-->'}</STYLE>",
+     "<STYLE>.a{content:'<!--x-->'}</STYLE>"),
+    ("PRE huruf besar utuh",
+     "<PRE>a\n  <!--x-->  b</PRE>",
+     "<PRE>a\n  <!--x-->  b</PRE>"),
+    ("TextArea campuran utuh",
+     "<TextArea>a\n  <!--x--></TextArea>",
+     "<TextArea>a\n  <!--x--></TextArea>"),
     ("spasi antar blok dipadatkan satu",
      "<div>\n  <p>x</p>\n</div>",
      "<div> <p>x</p> </div>"),
