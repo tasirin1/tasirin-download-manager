@@ -101,10 +101,17 @@ fi
 # .git-credentials, .docker/config.json (auth registry),
 # kubeconfig/.kube/config, auth.json persis, dan ekstensi kunci
 # .pkcs8/.age — semuanya lolos lapisan nama ini sebelumnya.
+# Nama kredensial .txt/.htpasswd/.tfstate (issue #2926): stem
+# kredensial (token/password/seed/mnemonic/apikey/session/
+# cookie/oauth/auth/client_secret/service-account/wallet dsb.)
+# berekstensi teks/konfigurasi apa pun, dotfile .htpasswd/
+# .pgpass/.vault-token, dan state Terraform .tfstate/.tfvars
+# (secret plaintext) ikut dilarang — backstop isi buta pada
+# berkas biner/opak atau isi tak berpola secret.
 tmp_terlacak=$(mktemp) || { echo "GAGAL: mktemp gagal membuat berkas temp (periksa TMPDIR) — pindai berkas terlarang tak bisa menilai (fail-closed)"; exit 1; }
 if ! git ls-files -z > "$tmp_terlacak" 2>/dev/null; then
   echo "GAGAL: git ls-files gagal — pindai berkas terlarang tak bisa menilai (fail-closed)"; gagal=1;
-elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|truststore|p12|pfx|pem|key|kdbx|kdb|der|p8|ppk|pkcs12|jceks|bks|asc|gpg|keytab|ovpn|pkcs8|age)($|[0-9~][^/]*$|\.[^/]*$)|(^|/)[^/]*keystore[^/]*$|\.env($|\.)|(^|/)\.envrc($|\.)|(^|/)\.(netrc|npmrc|pypirc)($|\.)|(^|/)([^/]*[_-])?id_(rsa|dsa|ecdsa|ed25519)($|[_-][^/]*$|\.(bak|old|tmp|backup|orig|save|swp|b64|txt|copy|temp|swo)[0-9]*$|\.[0-9]+$)|(^|/)[^/]*(ssh|deploy|private|signing)[_-]key($|[_-][^/]*$|\.[^/]*$)|(^|/)[^/]*(credentials|google-services|service[-_]account|firebase-adminsdk|client[-_]secrets?|(access|refresh|id)[-_]token)[^/]*\.json($|\.[^/]*$)|(^|/)secrets?\.(json|ya?ml|toml|ini|properties)($|\.[^/]*$)|(^|/)credentials($|\.[^/]*$)|(^|/)\.git-credentials($|\.[^/]*$)|(^|/)\.docker/config\.json($|\.[^/]*$)|(^|/)kubeconfig($|[_-][^/]*$|\.[^/]*$)|(^|/)\.kube/config($|\.[^/]*$)|(^|/)auth\.json($|\.[^/]*$)|(^|/) [^/]*$| $' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$|(^|/)\.env\.(example|sample|template)$|(^|/)[^/]*(ssh|deploy|private|signing)[_-]key\.pub$' | grep -q .; then
+elif tr '\0' '\n' < "$tmp_terlacak" | grep -E -i '\.(apk|aab|dex|zip|jks|keystore|truststore|p12|pfx|pem|key|kdbx|kdb|der|p8|ppk|pkcs12|jceks|bks|asc|gpg|keytab|ovpn|pkcs8|age)($|[0-9~][^/]*$|\.[^/]*$)|(^|/)[^/]*keystore[^/]*$|\.env($|\.)|(^|/)\.envrc($|\.)|(^|/)\.(netrc|npmrc|pypirc)($|\.)|(^|/)([^/]*[_-])?id_(rsa|dsa|ecdsa|ed25519)($|[_-][^/]*$|\.(bak|old|tmp|backup|orig|save|swp|b64|txt|copy|temp|swo)[0-9]*$|\.[0-9]+$)|(^|/)[^/]*(ssh|deploy|private|signing)[_-]key($|[_-][^/]*$|\.[^/]*$)|(^|/)[^/]*(credentials|google-services|service[-_]account|firebase-adminsdk|client[-_]secrets?|(access|refresh|id)[-_]token)[^/]*\.json($|\.[^/]*$)|(^|/)secrets?\.(json|ya?ml|toml|ini|properties)($|\.[^/]*$)|(^|/)credentials($|\.[^/]*$)|(^|/)\.git-credentials($|\.[^/]*$)|(^|/)\.docker/config\.json($|\.[^/]*$)|(^|/)kubeconfig($|[_-][^/]*$|\.[^/]*$)|(^|/)\.kube/config($|\.[^/]*$)|(^|/)auth\.json($|\.[^/]*$)|(^|/)([^/]*[_-])?(secrets?|tokens?|passwords?|passwd|passphrase|mnemonic|seed|apikey|api[-_]key|cookie|session|oauth|auth|client[-_]secrets?|service[-_]account|credentials|wallet|htpasswd|pgpass)([_-][^/]*)?\.(txt|json|ya?ml|toml|ini|properties|dat)($|\.[^/]*$)|(^|/)\.(htpasswd|pgpass|vault-token)($|\.[^/]*$)|(^|/)vault-token($|\.[^/]*$)|\.(tfstate|tfvars)($|\.[^/]*$)|(^|/) [^/]*$| $' | grep -E -v -i '^app/src/main/res/raw/[^/]*\.pem$|(^|/)\.env\.(example|sample|template)$|(^|/)[^/]*(ssh|deploy|private|signing)[_-]key\.pub$' | grep -q .; then
   echo "GAGAL: binary/APK/zip/secret terlacak di repo (jks|keystore|p12|pfx|pem|key|kdbx|der|p8|ppk|pkcs12|jceks|bks|asc|gpg|kdb|id_rsa|ssh_key|.env|.envrc dilarang)"; gagal=1;
 fi
 rm -f "$tmp_terlacak"
