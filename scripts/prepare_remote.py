@@ -43,8 +43,28 @@ JAVA_DIR = ROOT / "app" / "src" / "main" / "java"
 # itu tak diperisai minifier, tak di-node-check, dan tak dinilai
 # guard asumsi/content. Satu konstanta bersama agar semua pola
 # di berkas ini mengenal bentuk yang sama.
-_PENUTUP_SCRIPT = r"</script\s*/?>"
-_PENUTUP_STYLE = r"</style\s*/?>"
+# Penutup juga boleh ber-atribut (issue #2921): sesudah whitespace
+# tokenizer HTML masuk keadaan before-attribute-name dan > tetap
+# menerbitkan end tag, jadi </script foo> dan
+# </script foo="a>b"> menutup elemen persis seperti bentuk polos.
+# Ekor pola di bawah meniru tata bahasa atribut itu: nama atribut,
+# nilai terkutip (boleh memuat >), nilai tak terkutip, atribut
+# yang menempel sesudah nilai terkutip, dan pemisah garis miring.
+# Whitespace-nya kelas HTML persis (tab/LF/FF/CR/spasi), bukan \s
+# Python yang juga menerima VT/NBSP — karakter itu meneruskan
+# nama tag di browser sehingga tak menutup elemen.
+_ATRIBUT_PENUTUP = (
+    r"(?:[^ \t\n\f\r/>=]+"
+    r"(?:[ \t\n\f\r]*=[ \t\n\f\r]*"
+    r"(?:\"[^\"]*\"|'[^']*'|[^ \t\n\f\r>]*))?"
+    r"|=[^ \t\n\f\r/>=]*)"
+)
+_EKOR_PENUTUP = (
+    r"(?:(?:[ \t\n\f\r/]+|(?<=[\"']))" + _ATRIBUT_PENUTUP + r")*"
+    r"[ \t\n\f\r/]*>"
+)
+_PENUTUP_SCRIPT = r"</script" + _EKOR_PENUTUP
+_PENUTUP_STYLE = r"</style" + _EKOR_PENUTUP
 
 
 class BerkasTakTerbaca(Exception):
@@ -448,8 +468,10 @@ def minify_html(html: str) -> str:
         scripts.append(match.group(0))
         return "\x01%d\x01" % (len(scripts) - 1)
 
-    html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1\s*/?>", shield_verbatim,
-                  html, flags=re.S | re.I)
+    # Penutup pre/textarea ber-atribut menutup elemen sama seperti
+    # script/style (issue #2921), jadi ekor polanya yang sama.
+    html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1" + _EKOR_PENUTUP,
+                  shield_verbatim, html, flags=re.S | re.I)
     # Blok <style> diperisai sebelum komentar dibuang (issue
     # #2322): string CSS yang memuat <!--...--> dulu ikut terbuang
     # sebagai komentar HTML. Isinya di-minify_css dulu di dalam
@@ -1097,6 +1119,24 @@ KASUS_SELF_TEST_MINIFY = (
     ("style penutup garis miring utuh",
      "<style>.a{content:'<!--x-->'}</style/>",
      "<style>.a{content:'<!--x-->'}</style/>"),
+    # Penutup ber-atribut menutup elemen di browser (issue
+    # #2921): isinya wajib diperisai sama, termasuk nilai
+    # atribut terkutip yang memuat >.
+    ("script penutup ber-atribut utuh",
+     '<script>var s = "<!--x-->";</script foo>',
+     '<script>var s = "<!--x-->";</script foo>'),
+    ("script penutup atribut terkutip utuh",
+     '<script>var s = "<!--x-->";</script foo="a>b">',
+     '<script>var s = "<!--x-->";</script foo="a>b">'),
+    ("style penutup ber-atribut utuh",
+     "<style>.a{content:'<!--x-->'}</style foo='a>b'>",
+     "<style>.a{content:'<!--x-->'}</style foo='a>b'>"),
+    ("pre penutup ber-atribut utuh",
+     "<pre>a\n\n  b <!--x--> c</pre foo>",
+     "<pre>a\n\n  b <!--x--> c</pre foo>"),
+    ("textarea penutup ber-atribut utuh",
+     "<textarea>a\n  <!--x--></textarea foo>",
+     "<textarea>a\n  <!--x--></textarea foo>"),
     ("pre penutup spasi utuh",
      "<pre>a\n\n  b <!--x--> c</pre >",
      "<pre>a\n\n  b <!--x--> c</pre >"),
@@ -1275,7 +1315,9 @@ def _self_test() -> int:
     # scan content, dan strip komentar JS mengenal bentuk yang
     # sama dengan perisai minifier di atas.
     for penutup in ("</script >", "</script/>", "</script\n>",
-                    "</script\t>"):
+                    "</script\t>", "</script foo>",
+                    '</script foo="a>b">', "</script/foo>",
+                    "</script foo='a>b' bar>"):
         if not check_minify_assumptions(
                 "<script>var s = `a`;" + penutup):
             print("GAGAL: asumsi penutup varian lolos %r" % penutup)
@@ -1287,9 +1329,26 @@ def _self_test() -> int:
     if check_minify_assumptions("<script>var a = 1;</script >"):
         print("GAGAL: asumsi script penutup spasi sah ditolak")
         gagal += 1
+    if check_minify_assumptions("<script>var a = 1;</script foo>"):
+        print("GAGAL: asumsi script penutup ber-atribut sah ditolak")
+        gagal += 1
+    # Nama tag yang menerus (huruf/NUL/VT sesudah nama) bukan
+    # penutup elemen ini di browser (issue #2921): bloknya tak
+    # tertutup, jadi tak ada blok yang dinilai.
+    for bukan_penutup in ("</scriptx>", "</script\x00>",
+                          "</script\v>"):
+        if script_blocks(
+                "<script>var a = 1;" + bukan_penutup):
+            print("GAGAL: bukan penutup dikenali %r"
+                  % bukan_penutup)
+            gagal += 1
     if not scan_remote(
             '<style>.a{content:"hap" "us"}</style >'):
         print("GAGAL: scan_remote style penutup spasi lolos")
+        gagal += 1
+    if not scan_remote(
+            '<style>.a{content:"hap" "us"}</style foo>'):
+        print("GAGAL: scan_remote style penutup ber-atribut lolos")
         gagal += 1
     if banned_hits(strip_comments(
             "<script>// hapus\nvar a = 1;</script >")):
@@ -1299,9 +1358,21 @@ def _self_test() -> int:
             '<script>var s = "hapus";</script >')):
         print("GAGAL: string UI penutup spasi lolos")
         gagal += 1
+    if banned_hits(strip_comments(
+            "<script>// hapus\nvar a = 1;</script foo>")):
+        print("GAGAL: komentar JS penutup ber-atribut terhitung")
+        gagal += 1
+    if not banned_hits(strip_comments(
+            '<script>var s = "hapus";</script foo>')):
+        print("GAGAL: string UI penutup ber-atribut lolos")
+        gagal += 1
     if _shutil.which("node") and not node_check(
             "<script>var a =;</script >"):
         print("GAGAL: node_check penutup spasi rusak lolos")
+        gagal += 1
+    if _shutil.which("node") and not node_check(
+            "<script>var a =;</script foo>"):
+        print("GAGAL: node_check penutup ber-atribut rusak lolos")
         gagal += 1
     if "// komentar" in minify_html(
             '<script type="text/livescript">// komentar\n'
