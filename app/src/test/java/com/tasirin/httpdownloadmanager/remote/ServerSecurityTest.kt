@@ -433,6 +433,36 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactQuery_keluargaGandaTerenkodeDisamarkan() {
+        // Issue #2617: kolon ganda-terenkode, nama
+        // ganda-terenkode, dan delimiter ,|# ganda-terenkode
+        // sebelumnya belum sejajar bentuk tunggalnya.
+        val cases = mapOf(
+            "?a=1%2526token%253ASECRET123"
+                to "?a=1%2526token%253A<redacted>",
+            "?a=1%2526p%2569n%253DSECRET123"
+                to "?a=1%2526p%2569n%253D<redacted>",
+            "?access%255Ftoken=SECRET123"
+                to "?access%255Ftoken=<redacted>",
+            "?a=1%252Ctoken=SECRET123" to "?a=1%252Ctoken=<redacted>",
+            "?a=1%257Ctoken=SECRET123" to "?a=1%257Ctoken=<redacted>",
+            "?a=1%2523token=SECRET123" to "?a=1%2523token=<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        // Penjaga hitung dan nama jinak ganda-terenkode tampil.
+        assertEquals(
+            "?p%2569n_count=3",
+            ServerSecurity.redactQueryForLog("?p%2569n_count=3")
+        )
+        assertEquals(
+            "?n%2561me=hello",
+            ServerSecurity.redactQueryForLog("?n%2561me=hello")
+        )
+    }
+
+    @Test
     fun redactUrl_urlLengkapDisamarkan_hostDanPathJinakTampil() {
         // Issue #1611: token query URL bertanda tangan tak boleh bocor
         // ke log server (bisa diekspor TXT).

@@ -560,9 +560,12 @@ object ServerSecurity {
         if (text[i - 1] in "?&;,|# \t\r\n{[(\"'/\\=") return true
         val before = text.substring(0, i).lowercase()
         return before.endsWith("%2526") || before.endsWith("%253f") ||
-            before.endsWith("%253b") || before.endsWith("%3f") ||
-            before.endsWith("%26") || before.endsWith("%3b") ||
-            before.endsWith("%2f") || before.endsWith("%5c")
+            before.endsWith("%253b") || before.endsWith("%252c") ||
+            before.endsWith("%257c") || before.endsWith("%2523") ||
+            before.endsWith("%252f") || before.endsWith("%255c") ||
+            before.endsWith("%3f") || before.endsWith("%26") ||
+            before.endsWith("%3b") || before.endsWith("%2f") ||
+            before.endsWith("%5c")
     }
 
     /** Delimiter bersarang di dalam nilai query (issue #2616:
@@ -575,7 +578,12 @@ object ServerSecurity {
     ): Boolean {
         if (i > 0 && text[i - 1] in "/\\=") return true
         val before = text.substring(0, i).lowercase()
-        return before.endsWith("%2f") || before.endsWith("%5c")
+        // Delimiter ganda-terenkode (issue #2617) sejajar bentuk
+        // tunggalnya di atas.
+        return before.endsWith("%2f") || before.endsWith("%5c") ||
+            before.endsWith("%252c") || before.endsWith("%257c") ||
+            before.endsWith("%2523") || before.endsWith("%252f") ||
+            before.endsWith("%255c")
     }
 
     private fun isLogNameChar(c: Char): Boolean =
@@ -591,6 +599,8 @@ object ServerSecurity {
         while (true) {
             when {
                 k < text.length && text[k] in " \t\r\n+" -> k++
+                text.substring(k, minOf(k + 5, text.length)).lowercase()
+                    .let { it == "%2520" || it == "%2509" } -> k += 5
                 text.substring(k, minOf(k + 3, text.length)).lowercase()
                     .let { it == "%20" || it == "%09" } -> k += 3
                 else -> break
@@ -598,7 +608,7 @@ object ServerSecurity {
         }
         val rest = text.substring(k, minOf(k + 5, text.length)).lowercase()
         when {
-            rest.startsWith("%253d") -> k += 5
+            rest.startsWith("%253d") || rest.startsWith("%253a") -> k += 5
             rest.startsWith("%3d") || rest.startsWith("%3a") -> k += 3
             k < text.length && text[k] in ":=" -> k++
             else -> return -1
@@ -606,6 +616,8 @@ object ServerSecurity {
         while (true) {
             when {
                 k < text.length && text[k] in " \t\r\n+" -> k++
+                text.substring(k, minOf(k + 5, text.length)).lowercase()
+                    .let { it == "%2520" || it == "%2509" } -> k += 5
                 text.substring(k, minOf(k + 3, text.length)).lowercase()
                     .let { it == "%20" || it == "%09" } -> k += 3
                 else -> break
@@ -654,7 +666,13 @@ object ServerSecurity {
                                 .endsWith("_authorization") ||
                             hasSupplementalLogDelimiterBefore(text, i)
                         ) {
-                            val decoded = percentDecodeNameForLog(rawName)
+                            // Decode dua kali (issue #2617): nama
+                            // ganda-terenkode `p%2569n`/
+                            // `access%255Ftoken` baru terbaca
+                            // sesudah lapis kedua.
+                            val decoded = percentDecodeNameForLog(
+                                percentDecodeNameForLog(rawName)
+                            )
                             if (decoded.isNotEmpty() && decoded.all {
                                     it in 'A'..'Z' || it in 'a'..'z' ||
                                         it in '0'..'9' || it == '_' ||
