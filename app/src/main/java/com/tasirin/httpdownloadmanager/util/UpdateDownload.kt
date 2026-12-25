@@ -233,7 +233,11 @@ object UpdateDownload {
             }
             return Result.Ok(target)
         } catch (e: Exception) {
+            // Exception sesudah renameTo (mis. di verifyApk)
+            // meninggalkan target belum-terverifikasi bila hanya
+            // partial yang dihapus (issue #2631).
             runCatching { partial.delete() }
+            runCatching { target.delete() }
             return if (isCancelled()) Result.Cancelled
             else Result.Failed(e.message ?: e.javaClass.simpleName)
         }

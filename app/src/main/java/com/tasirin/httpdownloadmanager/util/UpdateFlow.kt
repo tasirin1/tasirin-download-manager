@@ -156,6 +156,30 @@ object UpdateFlow {
         attach(pending, activity)
     }
 
+    /** True bila sesi update masih tertunda (mengunduh/siap/
+     *  gagal belum diakui) — pembersih sampah Settings tak
+     *  boleh menyentuh folder updates selama itu (issue #2631). */
+    fun hasPendingUpdate(): Boolean = session != null
+
+    /** Bersihkan APK update di cache + sesi yang sudah tak
+     *  relevan (issue #2631): dipanggil saat cek berstatus
+     *  Latest (termasuk sesudah instalasi sukses). Unduhan
+     *  yang sedang berjalan tak disentuh. */
+    fun clearCachedUpdate(context: Context) {
+        val pending = session
+        if (pending?.phase == SessionPhase.DOWNLOADING) return
+        if (pending != null) clearSession(pending)
+        deleteUpdatesDir(context)
+    }
+
+    private fun deleteUpdatesDir(context: Context) {
+        runCatching {
+            File(context.cacheDir, "updates").listFiles()?.forEach {
+                runCatching { it.delete() }
+            }
+        }
+    }
+
     private fun bind(
         target: Session,
         activity: AppCompatActivity,
@@ -331,7 +355,12 @@ object UpdateFlow {
             AttachAction.SHOW_PROGRESS -> showProgress(target, activity)
             AttachAction.SHOW_OFFER -> offerInstall(target, activity)
             AttachAction.SHOW_FAILURE -> showFailure(target, activity)
-            AttachAction.CLEAR_AND_IGNORE -> clearSession(target)
+            AttachAction.CLEAR_AND_IGNORE -> {
+                // Sudah terpasang (atau berkas hilang): sisa APK
+                // di cache ikut dibersihkan (issue #2631).
+                clearSession(target)
+                deleteUpdatesDir(activity)
+            }
             AttachAction.IGNORE -> Unit
         }
     }
@@ -434,7 +463,10 @@ object UpdateFlow {
                 )
                 .setCancelable(false)
                 .setNegativeButton(R.string.update_later) { _, _ ->
+                    // Later = APK terverifikasi dibuang, tak
+                    // menetap di cache selamanya (issue #2631).
                     clearSession(target)
+                    deleteUpdatesDir(activity)
                 }
                 .setPositiveButton(R.string.update_install, null)
                 .show()

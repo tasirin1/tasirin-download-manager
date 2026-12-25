@@ -1629,6 +1629,16 @@ class SettingsActivity : AppCompatActivity() {
         runCatching {
             File(cacheDir, "thumbs").listFiles()?.forEach { deleteIf(it) }
         }
+        // APK update terverifikasi ikut dibersihkan + dihitung
+        // (issue #2631), kecuali sesi update masih tertunda —
+        // berkasnya masih akan ditawarkan/dipakai.
+        if (!com.tasirin.httpdownloadmanager.util.UpdateFlow
+                .hasPendingUpdate()
+        ) {
+            runCatching {
+                File(cacheDir, "updates").listFiles()?.forEach { deleteIf(it) }
+            }
+        }
         return files to bytes
     }
 
@@ -3758,6 +3768,11 @@ class SettingsActivity : AppCompatActivity() {
                         return@launch
                     }
                     Updater.CheckOutcome.Latest -> {
+                        // Sudah terbaru (termasuk sesudah instalasi
+                        // sukses): sisa APK update di cache dibuang
+                        // (issue #2631).
+                        com.tasirin.httpdownloadmanager.util.UpdateFlow
+                            .clearCachedUpdate(this@SettingsActivity)
                         binding.updateStatus.text = getString(R.string.update_latest)
                         // Sudah terbaru: jangan unduh ulang APK yang sama (buang kuota).
                         return@launch
