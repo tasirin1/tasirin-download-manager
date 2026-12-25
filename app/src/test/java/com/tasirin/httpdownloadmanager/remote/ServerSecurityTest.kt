@@ -41,6 +41,24 @@ class ServerSecurityTest {
         assertEquals("/file/abc123", ServerSecurity.redactUriForLog("/file/abc123"))
         assertEquals("/api/downloads", ServerSecurity.redactUriForLog("/api/downloads"))
         assertEquals("", ServerSecurity.redactUriForLog(""))
+        // Issue #2569: matrix param kredensial di path request
+        // sendiri ikut tersamar, segmen sesudahnya tetap tampil.
+        assertEquals(
+            "/token=<redacted>",
+            ServerSecurity.redactUriForLog("/token=SECRET123")
+        )
+        assertEquals(
+            "/app;token=<redacted>/f",
+            ServerSecurity.redactUriForLog("/app;token=SECRET123/f")
+        )
+        assertEquals(
+            "/cookie=<redacted>",
+            ServerSecurity.redactUriForLog("/cookie=SECRET123")
+        )
+        assertEquals(
+            "/tok%65n=<redacted>",
+            ServerSecurity.redactUriForLog("/tok%65n=SECRET123")
+        )
     }
 
     @Test

@@ -769,13 +769,22 @@ object ServerSecurity {
     /** Redaksi token pada path untuk log request: `/share/<token>` dan
      *  `/stream_part/<token>` setara password (berlaku 24 jam) sehingga URI
      *  mentah tidak boleh masuk buffer log / ekspor TXT. ID item biasa
-     *  (`/file/<id>`) bukan rahasia dan tetap tampil untuk korelasi debug. */
+     *  (`/file/<id>`) bukan rahasia dan tetap tampil untuk korelasi debug.
+     *  Segmen path juga dipindai `nama=nilai` (issue #2569, sejajar
+     *  matrix param URL eksternal #2207): `/token=…`,
+     *  `/app;token=…/f`, `/cookie=…` pada request LAN mana pun
+     *  (termasuk 404 tanpa sesi) sebelumnya masuk log mentah karena
+     *  hanya dua rute token itu yang dikenal. Nilai berhenti di
+     *  segmennya sendiri supaya segmen sesudahnya tetap tampil. */
     private val LOG_PATH_TOKEN_RE =
         Regex("(^|/)(share|stream_part)/[^/?#\\s]+", RegexOption.IGNORE_CASE)
 
     fun redactUriForLog(uri: String): String {
         if (uri.isEmpty()) return uri
-        return LOG_PATH_TOKEN_RE.replace(uri, "$1$2/<redacted>")
+        val segmented = uri.split('/').joinToString("/") { segment ->
+            redactSecretNames(segment)
+        }
+        return LOG_PATH_TOKEN_RE.replace(segmented, "$1$2/<redacted>")
     }
 
     /** Sensor ulang isi log sebelum diekspor ke TXT publik (issue
