@@ -4576,6 +4576,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun fsListMediaFullScan(relative: String, offset: Int, limit: Int): Response {
         val items = JSONArray()
         var total = 0
+        // Penanda terpotong yang sama dengan jalur utama (issue #2461,
+        // residu #2509): fallback ini berhenti di plafon yang sama,
+        // jadi totalnya wajib ditandai tak pasti, bukan tampak final.
+        var totalTruncated = false
         // Penjaga jalur MediaStore: panggil Fast langsung seperti helper
         // privat isMediaStorePathAllowed itu sendiri (yang mendelegasikan
         // ke Fast dengan argumen yang sama) — tanpa perantara.
@@ -4604,8 +4608,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 "${MediaStore.MediaColumns._ID} ASC"
             val dirs = LinkedHashSet<String>()
             val found = mutableListOf<FsMediaEntry>()
-            runCatching {
-                resolver.query(collection, projection, selection, selArgs, sortOrder)?.use { c ->
+            val scanOutcome = runCatching {
+                val cursor = resolver.query(collection, projection, selection, selArgs, sortOrder)
+                // Kursor null = kueri gagal: total tak diketahui,
+                // tandai terpotong (bukan folder kosong pasti).
+                if (cursor == null) totalTruncated = true
+                cursor?.use { c ->
                     val iId = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                     val iName = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                     val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
@@ -4616,9 +4624,18 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // Plafon full-scan (issue #2351): berhenti
                         // mematerialkan sesudah FS_LISTING_MAX entri/
                         // baris terpindai — fallback ini justru jalan
-                        // saat provider bermasalah.
-                        if (found.size + dirs.size >= FS_LISTING_MAX) break
-                        if (++scannedRows > FS_LISTING_MAX * 4) break
+                        // saat provider bermasalah. Break di sini berarti
+                        // baris ini belum terproses: total terpotong
+                        // (issue #2509). Pindai yang tuntas persis di
+                        // plafon tanpa baris sisa tak ditandai.
+                        if (found.size + dirs.size >= FS_LISTING_MAX) {
+                            totalTruncated = true
+                            break
+                        }
+                        if (++scannedRows > FS_LISTING_MAX * 4) {
+                            totalTruncated = true
+                            break
+                        }
                         val relPath = c.getString(iRel) ?: continue
                         if (folder.isNotEmpty() && !relPath.startsWith(folder)) continue
                         val rest = relPath.removePrefix(folder).trim('/')
@@ -4640,6 +4657,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     }
                 }
             }
+            // Kueri/iterasi melempar di tengah: hasil sebagian, total
+            // tak pasti — tandai seperti kena plafon (issue #2509).
+            if (scanOutcome.isFailure) totalTruncated = true
             val dirNames = dirs.sortedWith(String.CASE_INSENSITIVE_ORDER)
             val files = found.sortedWith(
                 compareBy<FsMediaEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
@@ -4681,6 +4701,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         }
         return jsonResponse(
             JSONObject().put("path", relative).put("items", items).put("total", total)
+                .put("totalTruncated", totalTruncated)
         )
     }
 
