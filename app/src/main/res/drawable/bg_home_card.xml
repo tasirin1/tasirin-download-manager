@@ -6,7 +6,8 @@
      Nilai bawaan persis kartu lama: isi @color/home_glass_fill + garis
      @color/home_glass_stroke 1dp, radius 20dp. Dipasang pada anak dengan
      duplicateParentState agar mengikuti fokus/tekan akar item; keadaan
-     fokus/tekan = cucian aksen di atas isi kartu + ring aksen 3dp. -->
+     fokus/tekan = cucian aksen 10% di atas isi kartu + ring aksen
+     3dp (cucian lebih pekat menjatuhkan kontras teks, issue #2519). -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <layer-list>
@@ -19,7 +20,7 @@
             </item>
             <item>
                 <shape android:shape="rectangle">
-                    <solid android:color="@color/accent_alpha_33" />
+                    <solid android:color="@color/accent_alpha_10" />
                     <stroke android:width="3dp" android:color="@color/accent" />
                     <corners android:radius="20dp" />
                 </shape>
@@ -37,7 +38,7 @@
             </item>
             <item>
                 <shape android:shape="rectangle">
-                    <solid android:color="@color/accent_alpha_20" />
+                    <solid android:color="@color/accent_alpha_10" />
                     <stroke android:width="3dp" android:color="@color/accent" />
                     <corners android:radius="20dp" />
                 </shape>

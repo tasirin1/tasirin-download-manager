@@ -24,7 +24,12 @@
     <color name="primary_alpha_15">#261565C0</color>
     <color name="primary_alpha_10">#1A1565C0</color>
     <color name="primary_alpha_05">#0D1565C0</color>
-    <color name="accent_alpha_33">#55F57C00</color>
+    <!-- Cucian fokus kartu unduhan (issue #2519): 33% (#55) di atas
+         putih menurunkan teks sekunder ke 3,72:1 dan teks
+         speed/error/checksum di bawah 4,5:1; 10% (#1A, komposit
+         #FEF2E5) menjaga semuanya >=4,65:1. Ring oranye 3dp tetap
+         penanda fokus utamanya. -->
+    <color name="accent_alpha_10">#1AF57C00</color>
     <color name="accent_alpha_20">#33F57C00</color>
     <color name="sheet_handle">#C9D4E4</color>
     <color name="icon_tint_gray">#9E9E9E</color>
@@ -69,8 +74,10 @@
          hijau/merah hanya untuk status selesai/perhatian. Petak
          berkas wajib >=3:1 terhadap ikon putih di atasnya (ambang
          non-teks, issue #2486): doc/generic/image digelapkan dari
-         #64B5F6/#90A4AE/#00ACC1 yang hanya 2,21/2,59/2,74:1. -->
-    <color name="tile_apk_start">#42A5F5</color>
+         #64B5F6/#90A4AE/#00ACC1 yang hanya 2,21/2,59/2,74:1.
+         Petak APK ikut digelapkan (issue #2514): robotnya putih
+         walau tanpa tint, #42A5F5 hanya 2,65:1; #1976D2 = 4,60:1. -->
+    <color name="tile_apk_start">#1976D2</color>
     <color name="tile_video_start">#1E88E5</color>
     <color name="tile_audio_start">#039BE5</color>
     <color name="tile_image_start">#0097A7</color>

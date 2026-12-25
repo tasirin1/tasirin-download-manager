@@ -609,6 +609,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="@string/settings_concurrent"
+                            android:labelFor="@id/spinner_concurrent"
                             android:textAppearance="?android:attr/textAppearanceSmall"
                             android:textColor="?android:attr/textColorSecondary" />
 
@@ -627,6 +628,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:text="@string/settings_segments"
+                            android:labelFor="@id/spinner_segments"
                             android:textAppearance="?android:attr/textAppearanceSmall"
                             android:textColor="?android:attr/textColorSecondary" />
 
@@ -645,6 +647,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:text="@string/settings_speed_limit"
+                            android:labelFor="@id/spinner_speed"
                             android:textAppearance="?android:attr/textAppearanceSmall"
                             android:textColor="?android:attr/textColorSecondary" />
 
@@ -669,6 +672,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="@string/settings_retry"
+                            android:labelFor="@id/spinner_retry"
                             android:textAppearance="?android:attr/textAppearanceSmall"
                             android:textColor="?android:attr/textColorSecondary" />
 
@@ -687,6 +691,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:text="@string/settings_connect_timeout"
+                            android:labelFor="@id/spinner_connect_timeout"
                             android:textAppearance="?android:attr/textAppearanceSmall"
                             android:textColor="?android:attr/textColorSecondary" />
 
@@ -705,6 +710,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:text="@string/settings_read_timeout"
+                            android:labelFor="@id/spinner_read_timeout"
                             android:textAppearance="?android:attr/textAppearanceSmall"
                             android:textColor="?android:attr/textColorSecondary" />
 
@@ -729,6 +735,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="@string/label_user_agent"
+                            android:labelFor="@id/spinner_user_agent"
                             android:textAppearance="?android:attr/textAppearanceSmall"
                             android:textColor="?android:attr/textColorSecondary" />
 
@@ -1035,18 +1042,26 @@
         android:paddingStart="14dp"
         android:paddingEnd="16dp">
 
+        <!-- Ikon + teks mengikuti keadaan pill (issue #2516):
+             selector btn_text_filled meredam ke text_hint saat
+             nonaktif (5,08:1 di atas latar line) — putih tetap
+             hanya 1,22:1 dan label lenyap selama Simpan berjalan.
+             duplicateParentState meneruskan state_enabled pill. -->
         <ImageView
             android:layout_width="20dp"
             android:layout_height="20dp"
             android:contentDescription="@string/save"
-            android:src="@drawable/ic_save" />
+            android:duplicateParentState="true"
+            android:src="@drawable/ic_save"
+            app:tint="@color/btn_text_filled" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:duplicateParentState="true"
             android:layout_marginStart="8dp"
             android:text="@string/save_fab_label"
-            android:textColor="@color/white"
+            android:textColor="@color/btn_text_filled"
             android:textSize="13sp"
             android:textStyle="bold" />
     </LinearLayout>

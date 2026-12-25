@@ -39,6 +39,9 @@
     <string name="add_duplicate">This URL is already in the download queue.</string>
     <string name="add_queue_full">Download queue is full (max 200 downloads).</string>
     <string name="add_invalid_checksum">Invalid checksum format — expected MD5 (32 hex), SHA-1 (40 hex) or SHA-256 (64 hex).</string>
+    <string name="add_invalid_url">Only http(s) URLs are supported.</string>
+    <string name="add_blocked_host">This host is not allowed (loopback or metadata address).</string>
+    <string name="add_value_too_long">A value is too long — shorten the URL, headers, or credentials and try again.</string>
 
     <string name="retry">Retry</string>
     <string name="pause">Pause</string>
@@ -224,6 +227,8 @@
     <string name="advanced_options">Advanced</string>
     <string name="advanced_options_expanded">Advanced, expanded</string>
     <string name="advanced_options_collapsed">Advanced, collapsed</string>
+    <string name="settings_section_expanded">%1$s, expanded</string>
+    <string name="settings_section_collapsed">%1$s, collapsed</string>
     <string name="settings_port_label">Remote server port</string>
     <string name="settings_port_hint">Port (1024–65535)</string>
     <string name="settings_speed_custom">Custom: %1$d KB/s</string>

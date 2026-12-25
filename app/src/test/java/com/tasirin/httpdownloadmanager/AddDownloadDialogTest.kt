@@ -45,6 +45,20 @@ class AddDownloadDialogTest {
     }
 
     @Test
+    fun `plafon gulir dihitung ulang di dalam listener layout`() {
+        // Issue #2511: activity tidak dibuat ulang saat rotasi
+        // (configChanges), jadi plafon yang dihitung sekali sebelum
+        // listener terpasang basi sesudah portrait diputar ke
+        // landscape. Perhitungan plafon wajib berada SESUDAH
+        // addOnLayoutChangeListener agar tiap layout memakai tinggi
+        // layar terkini.
+        val src = mainSource()
+        val listener = src.indexOf("addScrollContent.addOnLayoutChangeListener")
+        val cap = src.indexOf("val addScrollCap")
+        assertTrue(listener >= 0 && cap > listener)
+    }
+
+    @Test
     fun `toggle advanced focusable dan mengumumkan statusnya`() {
         // Issue #2483: tanpa focusable eksplisit D-pad API 23-25
         // melewati toggle; status buka/tutup wajib ada di
@@ -59,6 +73,23 @@ class AddDownloadDialogTest {
         val src = mainSource()
         assertTrue(src.contains("R.string.advanced_options_expanded"))
         assertTrue(src.contains("R.string.advanced_options_collapsed"))
+    }
+
+    @Test
+    fun `semua alasan penolakan admission dihitung dan di-toast`() {
+        // Issue #2512: INVALID_URL/BLOCKED_HOST/VALUE_TOO_LONG
+        // sebelumnya jatuh ke else senyap; dialog tertutup dan
+        // isian hilang tanpa toast. Ketiganya wajib punya
+        // penghitung + string toast, dan penolakan total
+        // (addedCount == 0) menahan dialog tetap terbuka.
+        val src = mainSource()
+        assertTrue(src.contains("AddRejection.INVALID_URL -> invalidUrlRejected++"))
+        assertTrue(src.contains("AddRejection.BLOCKED_HOST -> blockedHostRejected++"))
+        assertTrue(src.contains("AddRejection.VALUE_TOO_LONG -> valueTooLongRejected++"))
+        assertTrue(src.contains("R.string.add_invalid_url"))
+        assertTrue(src.contains("R.string.add_blocked_host"))
+        assertTrue(src.contains("R.string.add_value_too_long"))
+        assertTrue(src.contains("if (addedCount == 0) return"))
     }
 
     @Test

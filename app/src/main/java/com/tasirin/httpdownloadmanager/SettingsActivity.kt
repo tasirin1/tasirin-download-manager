@@ -50,6 +50,7 @@ import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.Updater
 import com.tasirin.httpdownloadmanager.util.VolumePaths
 import com.tasirin.httpdownloadmanager.util.OpenDocumentTreePersistable
+import com.tasirin.httpdownloadmanager.util.safGrantStillNeeded
 import com.tasirin.httpdownloadmanager.util.applyEdgeToEdge
 import com.tasirin.httpdownloadmanager.util.setupSpinner
 import java.io.File
@@ -972,14 +973,28 @@ class SettingsActivity : AppCompatActivity() {
         val sectionId: Int,
         val headerId: Int,
         val chevronId: Int,
-        val key: String
+        val key: String,
+        // Judul header untuk contentDescription status (issue #2515).
+        val titleRes: Int
     )
 
     private val sections = listOf(
-        SectionSpec(R.id.section_server, R.id.header_server, R.id.chevron_server, "server"),
-        SectionSpec(R.id.section_download, R.id.header_download, R.id.chevron_download, "download"),
-        SectionSpec(R.id.section_storage, R.id.header_storage, R.id.chevron_storage, "storage"),
-        SectionSpec(R.id.section_other, R.id.header_other, R.id.chevron_other, "other")
+        SectionSpec(
+            R.id.section_server, R.id.header_server, R.id.chevron_server,
+            "server", R.string.settings_section_server
+        ),
+        SectionSpec(
+            R.id.section_download, R.id.header_download, R.id.chevron_download,
+            "download", R.string.settings_section_download
+        ),
+        SectionSpec(
+            R.id.section_storage, R.id.header_storage, R.id.chevron_storage,
+            "storage", R.string.settings_section_storage
+        ),
+        SectionSpec(
+            R.id.section_other, R.id.header_other, R.id.chevron_other,
+            "other", R.string.settings_nav_other
+        )
     )
 
     private val navMap = mapOf(
@@ -995,10 +1010,10 @@ class SettingsActivity : AppCompatActivity() {
             val header = findViewById<View>(spec.headerId)
             val chevron = findViewById<ImageView>(spec.chevronId)
             val collapsed = StoragePrefs.isSectionCollapsed(this, spec.key)
-            setSectionExpanded(section, header, chevron, !collapsed)
+            setSectionExpanded(spec, section, header, chevron, !collapsed)
             header.setOnClickListener {
                 val nowExpanded = isSectionExpanded(section, header)
-                setSectionExpanded(section, header, chevron, !nowExpanded)
+                setSectionExpanded(spec, section, header, chevron, !nowExpanded)
                 StoragePrefs.setSectionCollapsed(this, spec.key, nowExpanded)
             }
         }
@@ -1013,6 +1028,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun setSectionExpanded(
+        spec: SectionSpec,
         section: ViewGroup, header: View, chevron: ImageView, expanded: Boolean
     ) {
         for (i in 0 until section.childCount) {
@@ -1023,6 +1039,15 @@ class SettingsActivity : AppCompatActivity() {
         }
         chevron.setImageResource(
             if (expanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron
+        )
+        // Status buka/tutup diumumkan ke aksesibilitas (issue
+        // #2515, pola toggle Advanced #2483): chevron disembunyikan
+        // dari aksesibilitas, jadi tanpa ini pembaca layar hanya
+        // mendengar judul seksi tanpa tahu sedang terbuka/tertutup.
+        header.contentDescription = getString(
+            if (expanded) R.string.settings_section_expanded
+            else R.string.settings_section_collapsed,
+            getString(spec.titleRes)
         )
     }
 
@@ -1039,7 +1064,7 @@ class SettingsActivity : AppCompatActivity() {
         val section = findViewById<ViewGroup>(spec.sectionId)
         val header = findViewById<View>(spec.headerId)
         val chevron = findViewById<ImageView>(spec.chevronId)
-        setSectionExpanded(section, header, chevron, true)
+        setSectionExpanded(spec, section, header, chevron, true)
         // Mengetuk chip seksi yang sudah terbuka tidak perlu
         // menulis ulang prefs (issue #1118).
         if (StoragePrefs.isSectionCollapsed(this, spec.key)) {
@@ -2656,7 +2681,16 @@ class SettingsActivity : AppCompatActivity() {
         ) return false
         val grantDocIds = runCatching {
             contentResolver.persistedUriPermissions
-                .filter { it.isWritePermission }
+                .filter {
+                    it.isWritePermission &&
+                        // Hanya hibah ExternalStorageProvider yang
+                        // dihitung jalur tulis FileSaver (issue
+                        // #2517): hibah provider dokumen lain dengan
+                        // docId berbentuk sama dulu meredam toast
+                        // peringatan padahal tulis tetap gagal.
+                        it.uri.authority ==
+                        "com.android.externalstorage.documents"
+                }
                 .mapNotNull {
                     runCatching { DocumentsContract.getTreeDocumentId(it.uri) }.getOrNull()
                 }
@@ -2975,8 +3009,14 @@ class SettingsActivity : AppCompatActivity() {
             if (!resolved.admitted) {
                 // Admission final menolak (issue #2434): hibah yang
                 // sempat diambil sesudah pra-saring dilepas lagi
-                // kecuali ia menaungi folder tersimpan.
-                if (!coversConfigured) {
+                // kecuali ia masih dibutuhkan konfigurasi/item lain
+                // (issue #2513: coversConfigured hanya menilai
+                // Extra + teks, bukan Galeri/folder_uri/lokasi item).
+                if (!coversConfigured &&
+                    !safGrantStillNeeded(
+                        this@SettingsActivity, uri, App.engine.items.value
+                    )
+                ) {
                     runCatching {
                         contentResolver.releasePersistableUriPermission(
                             uri,

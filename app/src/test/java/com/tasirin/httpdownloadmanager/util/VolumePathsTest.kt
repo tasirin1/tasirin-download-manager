@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
+import com.tasirin.httpdownloadmanager.SourceLocator
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
@@ -538,6 +539,32 @@ class VolumePathsTest {
         )
         assertTrue(grantStillNeeded(null, emptyList(), true))
         assertFalse(grantStillNeeded(null, listOf("/storage/A"), false))
+    }
+
+    @Test
+    fun `pelepasan hibah saat gagal menilai inventaris penuh`() {
+        // Issue #2513: jalur move MainActivity dan pemilih Extra
+        // SettingsActivity wajib menilai safGrantStillNeeded
+        // (Galeri + folder_uri + lokasi item, bukan hanya Extra +
+        // teks) sebelum releasePersistableUriPermission, dan
+        // sapuan yatim memakai inventaris yang sama.
+        fun source(rel: String): String =
+            SourceLocator.findSource(rel)?.readText()
+                ?: error("$rel tidak ditemukan")
+        val main = source(
+            "src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"
+        )
+        val settings = source(
+            "src/main/java/com/tasirin/httpdownloadmanager/SettingsActivity.kt"
+        )
+        val saver = source(
+            "src/main/java/com/tasirin/httpdownloadmanager/util/FileSaver.kt"
+        )
+        assertTrue(main.contains("!safGrantStillNeeded("))
+        assertTrue(settings.contains("!safGrantStillNeeded("))
+        assertTrue(saver.contains("configuredSafGrantPaths(appContext, items)"))
+        assertTrue(saver.contains("StoragePrefs.getGalleryFolders(context)"))
+        assertTrue(saver.contains("StoragePrefs.getFolderUri(context)"))
     }
 
     @Test
