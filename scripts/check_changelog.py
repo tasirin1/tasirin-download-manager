@@ -22,6 +22,7 @@ berbulan-bulan meloloskannya karena seksi itu tak pernah dikosongkan
 di repo ini — mode ini kini menilai commit HEAD sendiri terhadap
 induk pertamanya: HEAD yang menyentuh kode wajib membawa CHANGELOG.md.
 """
+import html as _html
 import re
 import subprocess
 import sys
@@ -97,8 +98,12 @@ def _baris_terlihat(lines):
     pagar = None
     dalam_komentar = False
     tumpukan_sembunyi = []
+    # Atribut berkutip boleh memuat > (issue #2722): pola tag lama
+    # berhenti pada > pertama di dalam kutip sehingga atribut
+    # sesudahnya (hidden) tak pernah terlihat penilai.
     pola_tag = re.compile(
-        r"<!--|-->|</?([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>")
+        r"<!--|-->|</?([a-zA-Z][a-zA-Z0-9-]*)\b"
+        r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
     pola_kode = re.compile(r"(`+)(?:(?!\1).)*?\1")
     for nomor, line in gabung:
         if pagar is not None:
@@ -113,6 +118,11 @@ def _baris_terlihat(lines):
                 pagar = (cocok.group(1)[0], len(cocok.group(1)))
                 continue
         terlihat = []
+        # script/style/textarea hanya wadah bila membuka blok di
+        # awal baris (CommonMark HTML block tipe 1): sebutan inline
+        # di prosa bullet ("blok <style>") bukan pembuka wadah dan
+        # tak boleh menelan sisa berkas (issue #2722).
+        di_awal_baris = True
         posisi = 0
         segmen = []
         for cocok_kode in pola_kode.finditer(line):
@@ -124,6 +134,8 @@ def _baris_terlihat(lines):
             segmen.append((line[posisi:], False))
         for teks, kode in segmen:
             if kode:
+                if teks.strip():
+                    di_awal_baris = False
                 if not dalam_komentar and not tumpukan_sembunyi:
                     terlihat.append(teks)
                 continue
@@ -137,6 +149,8 @@ def _baris_terlihat(lines):
                 tag = cocok.group(0)
                 rendah = tag.lower()
                 sebelum = sisa[:cocok.start()]
+                if sebelum.strip():
+                    di_awal_baris = False
                 if not dalam_komentar and not tumpukan_sembunyi:
                     terlihat.append(sebelum)
                 if dalam_komentar:
@@ -151,13 +165,27 @@ def _baris_terlihat(lines):
                             while tumpukan_sembunyi:
                                 if tumpukan_sembunyi.pop() == nama:
                                     break
-                    elif not rendah.endswith("/>") and (
+                    elif nama not in (
+                            "area", "base", "br", "col", "embed",
+                            "hr", "img", "input", "link", "meta",
+                            "param", "source", "track", "wbr") and (
+                            # Slash penutup pada elemen non-void
+                            # diabaikan HTML (<div hidden/> tetap
+                            # terbuka, issue #2722); entitas HTML
+                            # di atribut di-decode dulu (hid&#100;en,
+                            # display&#58;none); isi script/style/
+                            # textarea tak ter-render sebagai entri.
                             nama in ("details", "template")
-                            or re.search(r"\bhidden\b", rendah)
+                            or (di_awal_baris and nama in (
+                                "script", "style", "textarea"))
+                            or re.search(r"\bhidden\b",
+                                         _html.unescape(rendah))
                             or re.search(
                                 r"display\s*:\s*none"
-                                r"|visibility\s*:\s*hidden",
-                                rendah)):
+                                r"|visibility\s*:\s*(?:hidden|collapse)"
+                                r"|opacity\s*:\s*0(?:\.0+)?(?:\s|;|\"|')"
+                                r"|content-visibility\s*:\s*hidden",
+                                _html.unescape(rendah))):
                         tumpukan_sembunyi.append(nama)
                 sisa = sisa[cocok.end():]
         hasil = "".join(terlihat)
@@ -676,6 +704,33 @@ def _self_test() -> int:
               "</template>"]),
             ("bullet display none",
              ['<div style="display:none">',
+              "- **fix(b): sembunyi** -- isi baru.", "</div>"]),
+            ("bullet div hidden slash",
+             ["<div hidden/>", "- **fix(b): sembunyi** -- isi baru.",
+              "</div>"]),
+            ("bullet hidden sesudah > berkutip",
+             ['<div title=">" hidden>',
+              "- **fix(b): sembunyi** -- isi baru.", "</div>"]),
+            ("bullet display entitas",
+             ['<div style="display&#58;none">',
+              "- **fix(b): sembunyi** -- isi baru.", "</div>"]),
+            ("bullet hidden entitas",
+             ["<div hid&#100;en>",
+              "- **fix(b): sembunyi** -- isi baru.", "</div>"]),
+            ("bullet dalam script",
+             ["<script>", "- **fix(b): sembunyi** -- isi baru.",
+              "</script>"]),
+            ("bullet dalam style",
+             ["<style>", "- **fix(b): sembunyi** -- isi baru.",
+              "</style>"]),
+            ("bullet dalam textarea",
+             ["<textarea>", "- **fix(b): sembunyi** -- isi baru.",
+              "</textarea>"]),
+            ("bullet opacity nol",
+             ['<div style="opacity:0">',
+              "- **fix(b): sembunyi** -- isi baru.", "</div>"]),
+            ("bullet visibility collapse",
+             ['<div style="visibility:collapse">',
               "- **fix(b): sembunyi** -- isi baru.", "</div>"]),
             ("bullet details terpecah",
              ["<details", "open>",
