@@ -46,5 +46,47 @@ class LogHighlightOrderTest {
             listOf(0), logHighlightPositions("abcabc", "abc", 1)
         )
         assertEquals(emptyList<Int>(), logHighlightPositions("abc", "x"))
+        // Penanda terpangkas (issue #2766, port-2766.py).
+        val many = "e".repeat(600)
+        assertTrue(
+            logHighlightHasMore(many, "e", logHighlightPositions(many, "e"))
+        )
+        val exact = "e".repeat(500)
+        assertTrue(
+            !logHighlightHasMore(
+                exact, "e", logHighlightPositions(exact, "e")
+            )
+        )
+        assertTrue(
+            logHighlightHasMore(
+                "abcabc", "abc", logHighlightPositions("abcabc", "abc", 1), 1
+            )
+        )
+        assertTrue(!logHighlightHasMore("abc", "x", emptyList()))
+    }
+
+    @Test
+    fun `nama ekspor log dan klaim tanpa mengikuti symlink`() {
+        // Ekspektasi port Python 1:1 port-2760.py (3 kasus OK).
+        assertEquals(
+            "httpdm-serverlog-20261225-120000.txt",
+            logExportFileName("20261225-120000", 0)
+        )
+        assertEquals(
+            "httpdm-serverlog-20261225-120000 (1).txt",
+            logExportFileName("20261225-120000", 1)
+        )
+        assertEquals(
+            "httpdm-serverlog-x.txt", logExportFileName("x", -3)
+        )
+        // Wiring klaim atomik dikunci struktural: Os stub di
+        // unit test JVM, pola tes call-site #1892.
+        val found = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/LogActivity.kt"
+        )
+        assertTrue("LogActivity.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        assertTrue(src.contains("openNewNoFollowOutput(target)"))
+        assertTrue(!src.contains("target.writeText(exportText)"))
     }
 }

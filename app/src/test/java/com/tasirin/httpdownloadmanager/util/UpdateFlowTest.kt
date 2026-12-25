@@ -56,6 +56,34 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `permintaan update baru diantre saat winding down atau versi lain`() {
+        // Ekspektasi port Python 1:1 port-2763.py (6 kasus OK).
+        val downloading = UpdateFlow.SessionPhase.DOWNLOADING
+        assertTrue(
+            UpdateFlow.shouldQueueUpdateRequest(downloading, true, 10, 10)
+        )
+        assertTrue(
+            UpdateFlow.shouldQueueUpdateRequest(downloading, true, 10, 11)
+        )
+        assertTrue(
+            UpdateFlow.shouldQueueUpdateRequest(downloading, false, 10, 11)
+        )
+        assertTrue(
+            !UpdateFlow.shouldQueueUpdateRequest(downloading, false, 10, 10)
+        )
+        assertTrue(
+            !UpdateFlow.shouldQueueUpdateRequest(
+                UpdateFlow.SessionPhase.READY, false, 10, 11
+            )
+        )
+        assertTrue(
+            !UpdateFlow.shouldQueueUpdateRequest(
+                UpdateFlow.SessionPhase.FAILED, false, 10, 11
+            )
+        )
+    }
+
+    @Test
     fun `apk cache dibuat terbaca installer android enam`() {
         val dir = Files.createTempDirectory("update-flow").toFile()
         try {
@@ -90,5 +118,38 @@ class UpdateFlowTest {
             src.indexOf("private fun attach(")
         )
         assertTrue(present.contains("dismissDialog(target)"))
+        // Observer lama wajib dilepas saat sesi berpindah
+        // activity dan saat sesi dibuang (issue #2762), bukan
+        // menumpuk tiap ping-pong Main-Settings.
+        val bind = src.substring(
+            src.indexOf("private fun bind("),
+            src.indexOf("private suspend fun runSession")
+        )
+        assertTrue(bind.contains("removeObserver(old)"))
+        assertTrue(bind.contains("target.lifecycleObserver = observer"))
+        val clear = src.substring(
+            src.indexOf("private fun clearSession"),
+            src.indexOf("internal fun makeInstallerReadable")
+        )
+        assertTrue(clear.contains("removeObserver(observer)"))
+    }
+
+    @Test
+    fun `bar progres dialog update dibuat dari overlay dialog`() {
+        // Issue #2761: ProgressBar dari konteks activity membaca
+        // colorAccent oranye induk; wajib dari ContextThemeWrapper
+        // overlay dialog agar tint biru primer.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )?.readText()
+        assertTrue("UpdateFlow.kt tidak ditemukan", src != null)
+        val show = src!!.substring(
+            src.indexOf("private fun showProgress"),
+            src.indexOf("private fun progressText")
+        )
+        assertTrue(show.contains("ContextThemeWrapper("))
+        assertTrue(show.contains("ProgressBar(\n            dialogContext"))
+        assertTrue(!show.contains("ProgressBar(\n            activity"))
     }
 }

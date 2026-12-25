@@ -47,6 +47,7 @@ import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -404,91 +405,100 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         }
         ItemTouchHelper(swipeCallback).attachToRecyclerView(binding.recycler)
 
+        // Kolektor daftar hanya saat STARTED (issue #2767):
+        // di latar tak ada progressSig/submitRows/toolbar untuk
+        // UI tak terlihat. StateFlow meng-emit nilai terakhir
+        // saat kembali STARTED, jadi tangkapan transisi
+        // auto-open saat kembali ke depan tetap bekerja
+        // (lastItemStates tak diperbarui selama STOPPED).
         lifecycleScope.launch {
-            App.engine.items.collect { items ->
-                val sizeChanged = items.size != lastItems.size
-                lastItems = items
-                // Auto-open file yang baru selesai (video → player; APK → installer).
-                // Hanya saat activity di depan (STARTED): collector ini jalan
-                // di lifecycleScope polos sehingga tetap aktif saat STOPPED,
-                // dan startActivity dari latar ditahan sistem di API 29+ /
-                // menyela aplikasi lain di API lama. Transisi selesai tetap
-                // terdeteksi saat activity kembali ke depan karena
-                // lastItemStates tidak diperbarui selama di latar.
-                if (StoragePrefs.isAutoOpenComplete(this@MainActivity) &&
-                    lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                ) {
-                    runCatching { autoOpenCompleted(items) }
-                } else if (!StoragePrefs.isAutoOpenComplete(this@MainActivity)) {
-                    // Konsumsi transisi saat pref MATI (issue #1001):
-                    // samakan peta state tanpa membuka apa pun, agar
-                    // penyelesaian yang terjadi selama pengguna
-                    // memilih tidak-auto-open tidak membuka sendiri
-                    // sesudah pref dinyalakan lagi. Jalur STOPPED
-                    // dengan pref menyala tidak masuk sini — tangkapan
-                    // #149 saat kembali ke depan memang disengaja.
-                    for (item in items) {
-                        if (lastItemStates[item.id] != item.state) {
-                            lastItemStates[item.id] = item.state
-                        }
-                    }
-                }
-                // Pangkas peta state di semua cabang (issue #1394),
-                // bukan hanya jalur autoOpenCompleted.
-                pruneLastItemStates(items)
-                runCatching {
-                    // Rebuild daftar dibatasi 400ms sekali kecuali jumlah item berubah;
-                    // lewati bila tak ada field tampil yang berubah.
-                    val now = android.os.SystemClock.uptimeMillis()
-                    val sig = progressSig(items)
-                    if (sizeChanged || (sig != lastProgressSig && now - lastUiSubmitMs >= 400L)) {
-                        lastUiSubmitMs = now
-                        lastProgressSig = sig
-                        submitRows(items)
-                    } else if (sig != lastProgressSig &&
-                        trailingSubmitJob?.isActive != true
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val collectScope = this
+                App.engine.items.collect { items ->
+                    val sizeChanged = items.size != lastItems.size
+                    lastItems = items
+                    // Auto-open file yang baru selesai (video → player; APK → installer).
+                    // Hanya saat activity di depan (STARTED, kolektor
+                    // repeatOnLifecycle #2767): startActivity dari
+                    // latar ditahan sistem di API 29+ /
+                    // menyela aplikasi lain di API lama. Transisi selesai tetap
+                    // terdeteksi saat activity kembali ke depan karena
+                    // lastItemStates tidak diperbarui selama di latar.
+                    if (StoragePrefs.isAutoOpenComplete(this@MainActivity) &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
                     ) {
-                        // Tertahan jendela throttle: jadwalkan trailing edge
-                        // dari snapshot terbaru (lastItems). Tanpa ini status
-                        // terakhir (mis. Completed) tidak pernah tampil bila
-                        // emisi engine berhenti sesudah perubahan itu (#244).
-                        trailingSubmitJob = lifecycleScope.launch {
-                            delay(400L)
-                            val latest = lastItems
-                            val latestSig = progressSig(latest)
-                            if (latestSig != lastProgressSig) {
-                                lastUiSubmitMs =
-                                    android.os.SystemClock.uptimeMillis()
-                                lastProgressSig = latestSig
-                                submitRows(latest)
+                        runCatching { autoOpenCompleted(items) }
+                    } else if (!StoragePrefs.isAutoOpenComplete(this@MainActivity)) {
+                        // Konsumsi transisi saat pref MATI (issue #1001):
+                        // samakan peta state tanpa membuka apa pun, agar
+                        // penyelesaian yang terjadi selama pengguna
+                        // memilih tidak-auto-open tidak membuka sendiri
+                        // sesudah pref dinyalakan lagi. Jalur STOPPED
+                        // dengan pref menyala tidak masuk sini — tangkapan
+                        // #149 saat kembali ke depan memang disengaja.
+                        for (item in items) {
+                            if (lastItemStates[item.id] != item.state) {
+                                lastItemStates[item.id] = item.state
                             }
                         }
                     }
-                    // Kosong hanya dinilai sesudah muatan awal selesai
-                    // (issue #978): emisi pertama selalu daftar kosong
-                    // selama parse+dekripsi antrean berjalan, dan tanpa
-                    // gerbang ini emptyView berkedip palsu tiap start
-                    // dingin — gerbang yang sama dengan DownloadService.
-                    val showEmpty = items.isEmpty() && App.engine.isInitialLoadComplete()
-                    binding.emptyView.visibility =
-                        if (showEmpty) View.VISIBLE else View.GONE
-                    // Empty state statis tanpa animasi pulse (penyederhanaan
-                    // tampilan, permintaan owner 2026-11-08).
-                    if (items.isEmpty() && !App.engine.isInitialLoadComplete() &&
-                        emptyGateJob?.isActive != true
-                    ) {
-                        // Antrean sungguh kosong tidak memicu emisi baru
-                        // saat muatan selesai (StateFlow menahan nilai
-                        // yang sama), jadi penilaian ulang emptyView
-                        // digantung eksplisit pada gerbang muat (#978).
-                        emptyGateJob = lifecycleScope.launch {
-                            App.engine.awaitInitialLoad()
-                            if (lastItems.isEmpty()) {
-                                binding.emptyView.visibility = View.VISIBLE
+                    // Pangkas peta state di semua cabang (issue #1394),
+                    // bukan hanya jalur autoOpenCompleted.
+                    pruneLastItemStates(items)
+                    runCatching {
+                        // Rebuild daftar dibatasi 400ms sekali kecuali jumlah item berubah;
+                        // lewati bila tak ada field tampil yang berubah.
+                        val now = android.os.SystemClock.uptimeMillis()
+                        val sig = progressSig(items)
+                        if (sizeChanged || (sig != lastProgressSig && now - lastUiSubmitMs >= 400L)) {
+                            lastUiSubmitMs = now
+                            lastProgressSig = sig
+                            submitRows(items)
+                        } else if (sig != lastProgressSig &&
+                            trailingSubmitJob?.isActive != true
+                        ) {
+                            // Tertahan jendela throttle: jadwalkan trailing edge
+                            // dari snapshot terbaru (lastItems). Tanpa ini status
+                            // terakhir (mis. Completed) tidak pernah tampil bila
+                            // emisi engine berhenti sesudah perubahan itu (#244).
+                            trailingSubmitJob = collectScope.launch {
+                                delay(400L)
+                                val latest = lastItems
+                                val latestSig = progressSig(latest)
+                                if (latestSig != lastProgressSig) {
+                                    lastUiSubmitMs =
+                                        android.os.SystemClock.uptimeMillis()
+                                    lastProgressSig = latestSig
+                                    submitRows(latest)
+                                }
                             }
                         }
+                        // Kosong hanya dinilai sesudah muatan awal selesai
+                        // (issue #978): emisi pertama selalu daftar kosong
+                        // selama parse+dekripsi antrean berjalan, dan tanpa
+                        // gerbang ini emptyView berkedip palsu tiap start
+                        // dingin — gerbang yang sama dengan DownloadService.
+                        val showEmpty = items.isEmpty() && App.engine.isInitialLoadComplete()
+                        binding.emptyView.visibility =
+                            if (showEmpty) View.VISIBLE else View.GONE
+                        // Empty state statis tanpa animasi pulse (penyederhanaan
+                        // tampilan, permintaan owner 2026-11-08).
+                        if (items.isEmpty() && !App.engine.isInitialLoadComplete() &&
+                            emptyGateJob?.isActive != true
+                        ) {
+                            // Antrean sungguh kosong tidak memicu emisi baru
+                            // saat muatan selesai (StateFlow menahan nilai
+                            // yang sama), jadi penilaian ulang emptyView
+                            // digantung eksplisit pada gerbang muat (#978).
+                            emptyGateJob = collectScope.launch {
+                                App.engine.awaitInitialLoad()
+                                if (lastItems.isEmpty()) {
+                                    binding.emptyView.visibility = View.VISIBLE
+                                }
+                            }
+                        }
+                        updateToolbar(items)
                     }
-                    updateToolbar(items)
                 }
             }
         }
@@ -660,7 +670,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 "view:" + intent.data?.toString().orEmpty()
             else -> return null
         }
-        return sha256Hex(raw)
+        return sha256Hex(intentSigMaterial(raw))
     }
 
     // Sidik intent lewat StoragePrefs (issue #1076): berkas prefs
@@ -744,7 +754,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             }
         }
         val urlInput = view.findViewById<EditText>(R.id.input_url)
-        if (!prefillUrl.isNullOrBlank()) urlInput.setText(prefillUrl)
+        // Teks masuk berplafon sebelum masuk EditText (issue
+        // #2764): share/clipboard raksasa tak di-layout utuh;
+        // plafon sama dengan pindai extractUrls, jadi tak ada
+        // URL yang hilang dari yang memang akan diekstrak.
+        if (!prefillUrl.isNullOrBlank()) {
+            urlInput.setText(capIncomingText(prefillUrl))
+        }
         val nameInput = view.findViewById<EditText>(R.id.input_name)
         val usernameInput = view.findViewById<EditText>(R.id.input_username)
         val passwordInput = view.findViewById<EditText>(R.id.input_password)
@@ -782,7 +798,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             if (text.isEmpty()) {
                 Toast.makeText(this, R.string.clipboard_empty, Toast.LENGTH_SHORT).show()
             } else {
-                urlInput.setText(text)
+                urlInput.setText(capIncomingText(text))
                 urlInput.setSelection(urlInput.text.length)
             }
         }
@@ -2624,27 +2640,50 @@ private val URL_TRIM_PLAIN = setOf(
  *  rusak. Murni agar bisa di-unit-test; nilai harapan dibuktikan
  *  port Python 1:1 (audit-dm-20261205/port-1750.py). */
 internal fun trimUrlCandidate(raw: String): String {
-    var s = raw
-    while (s.isNotEmpty()) {
-        val last = s.last()
-        when {
-            last in URL_TRIM_PLAIN -> s = s.dropLast(1)
-            last == ')' || last == ']' || last == '}' -> {
-                val open = when (last) {
-                    ')' -> '('
-                    ']' -> '['
-                    else -> '{'
-                }
-                if (s.count { it == last } > s.count { it == open }) {
-                    s = s.dropLast(1)
-                } else {
-                    return s
-                }
-            }
-            else -> return s
+    // Hitungan kurung dihitung SEKALI lalu dikurangi saat kurung
+    // tutup dibuang, dan ujung dilacak indeks (issue #2757):
+    // count + dropLast per iterasi membuat tempelan puluhan ribu
+    // kurung kuadratik dan membekukan main thread (ANR). Hasil
+    // identik perilaku lama; dibuktikan port Python 1:1
+    // (port-2757.py, 20000 kasus acak + 262 ribu kurung).
+    var end = raw.length
+    var parenOpen = 0
+    var parenClose = 0
+    var bracketOpen = 0
+    var bracketClose = 0
+    var braceOpen = 0
+    var braceClose = 0
+    for (c in raw) {
+        when (c) {
+            '(' -> parenOpen++
+            ')' -> parenClose++
+            '[' -> bracketOpen++
+            ']' -> bracketClose++
+            '{' -> braceOpen++
+            '}' -> braceClose++
         }
     }
-    return s
+    while (end > 0) {
+        when (val last = raw[end - 1]) {
+            in URL_TRIM_PLAIN -> end--
+            ')', ']', '}' -> {
+                val unbalanced = when (last) {
+                    ')' -> parenClose > parenOpen
+                    ']' -> bracketClose > bracketOpen
+                    else -> braceClose > braceOpen
+                }
+                if (!unbalanced) break
+                when (last) {
+                    ')' -> parenClose--
+                    ']' -> bracketClose--
+                    else -> braceClose--
+                }
+                end--
+            }
+            else -> break
+        }
+    }
+    return if (end == raw.length) raw else raw.substring(0, end)
 }
 
 /** Intent peluncur ditangani di onCreate (issue #2307): pembuatan
@@ -2658,6 +2697,23 @@ internal fun shouldHandleIncomingIntent(
     lastIntentSig: String?
 ): Boolean =
     isAddShortcut || !restored || (intentSig != null && intentSig != lastIntentSig)
+
+/** Teks share/clipboard berplafon sebelum masuk EditText
+ *  (issue #2764): sama dengan plafon pindai extractUrls,
+ *  jadi pemangkasan tak membuang URL yang akan diekstrak.
+ *  Murni agar bisa di-unit-test. */
+internal fun capIncomingText(text: String): String =
+    text.take(262_144)
+
+/** Bahan sidik intent berplafon (issue #2764): hash tak lagi
+ *  menelan teks share utuh di main thread; awal + panjang +
+ *  akhir cukup membedakan share yang berbeda. Murni. */
+internal fun intentSigMaterial(raw: String): String =
+    if (raw.length <= 16_384) {
+        raw
+    } else {
+        raw.take(8192) + ":" + raw.length + ":" + raw.takeLast(8192)
+    }
 
 /** Ekstraksi URL dari teks tempelan/share berplafon (issue
  *  #2695): pindai paling banyak 262144 char pertama dan
@@ -2678,7 +2734,11 @@ internal fun extractUrls(text: String): List<String> =
             }
         }
         .filter {
-            it.startsWith("http://") || it.startsWith("https://")
+            // URL tunggal berplafon 8192 (issue #2764, pola
+            // capGrabUrl): kandidat raksasa dibuang utuh,
+            // bukan diteruskan ke probe/intent.
+            it.length <= 8192 &&
+                (it.startsWith("http://") || it.startsWith("https://"))
         }
         .distinct()
         .take(200)

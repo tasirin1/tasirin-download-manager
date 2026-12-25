@@ -164,6 +164,52 @@ object UpdateDownload {
     ): Boolean =
         elapsedWindowMs >= 90_000L && gainedBytes < 16L * 1024L
 
+    /** Jeda watchdog fase header unduhan (issue #2758):
+     *  responseCode memblokir membaca header dan readTimeout
+     *  hanya batas per-read, jadi drip byte header di bawah
+     *  readTimeout menahan single-flight melewati deadline
+     *  total tanpa batas. Watchdog memutus koneksi sesudah
+     *  paling lama 90 detik fase header, atau sisa deadline
+     *  total bila lebih pendek. Murni. */
+    internal fun headerWatchdogDelayMs(
+        elapsedMs: Long,
+        totalBytes: Long
+    ): Long = minOf(
+        90_000L, downloadDeadlineMs(totalBytes) - elapsedMs
+    ).coerceAtLeast(1L)
+
+    /** Putus [conn] sesudah [delayMs] dari thread daemon bila
+     *  belum dibatalkan lewat fungsi yang dikembalikan (issue
+     *  #2758): satu-satunya cara menembus responseCode yang
+     *  terblokir di drip header, pola yang sama dengan Cancel
+     *  #2632. [onFire] ditandai sebelum disconnect agar
+     *  pemanggil bisa memvonis timeout, bukan pesan socket. */
+    internal fun disconnectAfter(
+        conn: HttpURLConnection,
+        delayMs: Long,
+        onFire: () -> Unit = {}
+    ): () -> Unit {
+        val done = AtomicBoolean(false)
+        val watchdog = Thread {
+            try {
+                Thread.sleep(delayMs.coerceAtLeast(1L))
+            } catch (e: InterruptedException) {
+                return@Thread
+            }
+            if (!done.get()) {
+                onFire()
+                runCatching { conn.disconnect() }
+            }
+        }
+        watchdog.isDaemon = true
+        watchdog.name = "update-header-watchdog"
+        watchdog.start()
+        return {
+            done.set(true)
+            watchdog.interrupt()
+        }
+    }
+
     /** Persen progres 0..100, total tak diketahui = 0. Murni. */
     internal fun percentOf(done: Long, total: Long): Int {
         if (total <= 0L) return 0
@@ -254,6 +300,7 @@ object UpdateDownload {
         // tiap putaran redirect dan tiap read (readTimeout 30
         // detik membatasi granularitas pemeriksaannya).
         val startMs = System.nanoTime() / 1_000_000L
+        val headerWatchdogFired = AtomicBoolean(false)
         fun elapsedMs(): Long =
             System.nanoTime() / 1_000_000L - startMs
         try {
@@ -279,7 +326,21 @@ object UpdateDownload {
                 onConnection(conn)
                 try {
                     if (isCancelled()) return cancelled(partial)
-                    val code = conn.responseCode
+                    // Fase header di bawah watchdog (issue #2758):
+                    // drip header tak lagi menahan melewati
+                    // deadline total/90 detik.
+                    val stopWatchdog = disconnectAfter(
+                        conn,
+                        headerWatchdogDelayMs(elapsedMs(), total)
+                    ) { headerWatchdogFired.set(true) }
+                    val code = try {
+                        conn.responseCode
+                    } finally {
+                        stopWatchdog()
+                    }
+                    if (headerWatchdogFired.get()) {
+                        return failed(partial, "download timed out")
+                    }
                     if (code in 301..308) {
                         val location = conn.getHeaderField("Location")
                             ?: return failed(partial, "redirect without location")
@@ -398,8 +459,14 @@ object UpdateDownload {
             // partial yang dihapus (issue #2631).
             runCatching { partial.delete() }
             runCatching { target.delete() }
-            return if (isCancelled()) Result.Cancelled
-            else Result.Failed(e.message ?: e.javaClass.simpleName)
+            return when {
+                isCancelled() -> Result.Cancelled
+                headerWatchdogFired.get() ->
+                    Result.Failed("download timed out")
+                else -> Result.Failed(
+                    e.message ?: e.javaClass.simpleName
+                )
+            }
         }
     }
 

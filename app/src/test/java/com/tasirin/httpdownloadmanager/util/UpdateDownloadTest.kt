@@ -210,6 +210,28 @@ class UpdateDownloadTest {
     }
 
     @Test
+    fun `watchdog header dibatasi sembilan puluh detik dan sisa deadline`() {
+        // Ekspektasi port Python 1:1 port-2758.py (7 kasus OK).
+        assertEquals(90_000L, UpdateDownload.headerWatchdogDelayMs(0, 0))
+        assertEquals(
+            50_000L, UpdateDownload.headerWatchdogDelayMs(250_000, 0)
+        )
+        assertEquals(1L, UpdateDownload.headerWatchdogDelayMs(300_000, 0))
+        assertEquals(1L, UpdateDownload.headerWatchdogDelayMs(400_000, 0))
+        assertEquals(
+            90_000L,
+            UpdateDownload.headerWatchdogDelayMs(0, 200L * 1024 * 1024)
+        )
+        assertEquals(
+            50_000L,
+            UpdateDownload.headerWatchdogDelayMs(
+                1_450_000, 200L * 1024 * 1024
+            )
+        )
+        assertEquals(90_000L, UpdateDownload.headerWatchdogDelayMs(-5, 0))
+    }
+
+    @Test
     fun `persen progres terkurung nol sampai seratus`() {
         assertEquals(25, UpdateDownload.percentOf(50, 200))
         assertEquals(100, UpdateDownload.percentOf(300, 200))

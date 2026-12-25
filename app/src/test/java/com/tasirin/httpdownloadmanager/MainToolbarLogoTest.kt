@@ -66,4 +66,25 @@ class MainToolbarLogoTest {
         assertTrue(body.contains("CrashLog.capRedactedLogMessage(firstLine, 160)"))
         assertTrue(!body.contains(".take(160)"))
     }
+
+    @Test
+    fun `kolektor daftar hanya bekerja saat started`() {
+        // Issue #2767: kolektor items di lifecycleScope polos
+        // tetap membayar progressSig/submitRows/toolbar saat
+        // activity STOPPED; wajib repeatOnLifecycle STARTED,
+        // dan job trailing/empty-gate ikut scope kolektor agar
+        // ikut batal saat berhenti.
+        val found = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/MainActivity.kt"
+        )
+        assertTrue("MainActivity.kt tidak ditemukan", found != null)
+        val src = found!!.readText()
+        val repeat = src.indexOf(
+            "repeatOnLifecycle(Lifecycle.State.STARTED)"
+        )
+        val collect = src.indexOf("App.engine.items.collect")
+        assertTrue(repeat >= 0 && collect > repeat)
+        assertTrue(src.contains("trailingSubmitJob = collectScope.launch"))
+        assertTrue(src.contains("emptyGateJob = collectScope.launch"))
+    }
 }

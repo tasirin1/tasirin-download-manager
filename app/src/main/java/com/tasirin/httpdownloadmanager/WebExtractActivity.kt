@@ -453,7 +453,7 @@ class WebExtractActivity : AppCompatActivity() {
             Intent()
                 .putExtra(EXTRA_VIDEO_URL, videoUrl)
                 .putExtra(EXTRA_COOKIES, extractCookies())
-                .putExtra(EXTRA_TITLE, title)
+                .putExtra(EXTRA_TITLE, capGrabTitle(title))
                 .putExtra(EXTRA_WATCH_URL, watchUrl)
                 .putExtra(EXTRA_EPISODES_JSON, episodesJson)
         )
@@ -461,7 +461,10 @@ class WebExtractActivity : AppCompatActivity() {
     }
 
     /** Halaman tanpa video tapi berisi daftar episode (mis. halaman seri):
-     *  kembalikan daftarnya agar pemanggil bisa menawarkan unduh batch. */
+     *  kembalikan daftarnya agar pemanggil bisa menawarkan unduh batch.
+     *  Judul dipangkas di titik putExtra kedua fungsi hasil (issue
+     *  #2759): jalur kehabisan rantai meneruskan webView.title mentah,
+     *  dan judul raksasa membuat parcel hasil meledak di binder. */
     private fun onEpisodesOnly(episodesJson: String, title: String) {
         finished = true
         handler.removeCallbacks(grabLoop)
@@ -471,7 +474,7 @@ class WebExtractActivity : AppCompatActivity() {
             Intent()
                 .putExtra(EXTRA_VIDEO_URL, "")
                 .putExtra(EXTRA_COOKIES, extractCookies())
-                .putExtra(EXTRA_TITLE, title)
+                .putExtra(EXTRA_TITLE, capGrabTitle(title))
                 .putExtra(EXTRA_WATCH_URL, watchUrl)
                 .putExtra(EXTRA_EPISODES_JSON, episodesJson)
         )
@@ -554,10 +557,20 @@ internal fun jsonEscapedLength(s: String): Int {
 }
 
 /** Cookie hasil grab berplafon 16 ribu char (issue #2689):
- *  dipotong di batas pasangan terakhir agar tak ada pasangan
- *  terbelah; tanpa batas sama sekali = dibuang utuh. Murni. */
+ *  pasangan yang muat dipertahankan utuh berurutan, pasangan
+ *  yang melewati sisa plafon dilewati (issue #2765) — dulu
+ *  pasangan pertama yang raksasa membuang SELURUH cookie,
+ *  termasuk pasangan sesi kecil sesudahnya, dan unduhan
+ *  hasil grab kena 403 tanpa petunjuk. Murni. */
 internal fun capGrabCookies(cookies: String): String {
     if (cookies.length <= 16_384) return cookies
-    val cut = cookies.lastIndexOf("; ", 16_382)
-    return if (cut > 0) cookies.substring(0, cut) else ""
+    val out = StringBuilder()
+    for (pair in cookies.split("; ")) {
+        if (pair.isEmpty()) continue
+        val need = pair.length + if (out.isEmpty()) 0 else 2
+        if (out.length + need > 16_384) continue
+        if (out.isNotEmpty()) out.append("; ")
+        out.append(pair)
+    }
+    return out.toString()
 }

@@ -336,7 +336,24 @@ object Updater {
         conn.readTimeout = timeoutMs
         conn.setRequestProperty("Accept", "application/vnd.github+json")
         conn.setRequestProperty("User-Agent", UA)
-        if (conn.responseCode != 200) {
+        // Fase header di bawah watchdog deadline total (issue
+        // #2758): drip byte header di bawah readTimeout tak
+        // lagi menahan penjaga cek melewati deadline 60 detik;
+        // disconnect dari thread lain menembus responseCode
+        // yang terblokir, pola Cancel unduhan update.
+        val stopWatchdog = UpdateDownload.disconnectAfter(
+            conn, (deadlineMs - nowMs()).coerceAtLeast(1L)
+        )
+        val responseCode = try {
+            conn.responseCode
+        } finally {
+            stopWatchdog()
+        }
+        if (isCheckDeadlineExceeded(nowMs(), deadlineMs)) {
+            conn.disconnect()
+            return null
+        }
+        if (responseCode != 200) {
             conn.disconnect()
             return null
         }

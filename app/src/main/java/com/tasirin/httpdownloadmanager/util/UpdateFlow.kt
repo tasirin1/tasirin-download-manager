@@ -11,6 +11,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.view.ContextThemeWrapper
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -76,6 +77,27 @@ object UpdateFlow {
         SessionPhase.FAILED -> AttachAction.SHOW_FAILURE
     }
 
+    /** Permintaan cek baru wajib diantre, bukan dibuang (issue
+     *  #2763): sesi lama sedang winding-down sesudah batal,
+     *  atau sedang mengunduh versi lain dari yang baru
+     *  ditemukan. Versi sama yang sehat cukup ditempel.
+     *  Murni agar bisa di-unit-test. */
+    internal fun shouldQueueUpdateRequest(
+        phase: SessionPhase,
+        cancelRequested: Boolean,
+        existingVersionCode: Int,
+        newVersionCode: Int
+    ): Boolean = phase == SessionPhase.DOWNLOADING &&
+        (cancelRequested || newVersionCode != existingVersionCode)
+
+    /** Permintaan update yang diantre selagi sesi lama
+     *  winding-down / mengunduh versi lain (issue #2763). */
+    private class PendingRequest(
+        val info: UpdateInfo,
+        val activity: WeakReference<AppCompatActivity>,
+        val onStatus: (String) -> Unit
+    )
+
     private class Session(val info: UpdateInfo) {
         var phase: SessionPhase = SessionPhase.DOWNLOADING
         val cancelled = AtomicBoolean(false)
@@ -91,12 +113,16 @@ object UpdateFlow {
         var progressBar: ProgressBar? = null
         var progressLabel: TextView? = null
         var observedActivity: WeakReference<AppCompatActivity>? = null
+        var lifecycleObserver: LifecycleEventObserver? = null
     }
 
     /** Satu sesi update aktif untuk seluruh aplikasi
      *  (single-flight issue #2628 + tahan rotasi #2630). */
     @Volatile
     private var session: Session? = null
+
+    @Volatile
+    private var pendingRequest: PendingRequest? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -117,17 +143,40 @@ object UpdateFlow {
             when {
                 existing.phase == SessionPhase.DOWNLOADING -> {
                     bind(existing, activity, onStatus)
-                    if (existing.cancelled.get()) {
+                    if (shouldQueueUpdateRequest(
+                            existing.phase,
+                            existing.cancelled.get(),
+                            existing.info.versionCode,
+                            info.versionCode
+                        )
+                    ) {
+                        // Antre, jangan buang diam-diam (issue
+                        // #2763): dimulai otomatis sesudah sesi
+                        // lama selesai winding-down / selesai
+                        // mengunduh versi lamanya. Batal eksplisit
+                        // sesudah ini membuang antrean
+                        // (requestCancel).
+                        pendingRequest = PendingRequest(
+                            info, WeakReference(activity), onStatus
+                        )
                         onStatus(
                             activity.getString(
-                                R.string.update_already_downloading
+                                R.string.update_downloading,
+                                info.versionName
                             )
                         )
-                        Toast.makeText(
-                            activity,
-                            R.string.update_already_downloading,
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        if (existing.cancelled.get()) {
+                            Toast.makeText(
+                                activity,
+                                activity.getString(
+                                    R.string.update_downloading,
+                                    info.versionName
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            attach(existing, activity)
+                        }
                     } else {
                         attach(existing, activity)
                     }
@@ -142,6 +191,7 @@ object UpdateFlow {
                 else -> clearSession(existing)
             }
         }
+        pendingRequest = null
         val fresh = Session(info)
         session = fresh
         bind(fresh, activity, onStatus)
@@ -221,18 +271,27 @@ object UpdateFlow {
         // sesi singleton tak menahan activity lama (issue #2692);
         // sesi sendiri tetap hidup untuk ditempel ulang.
         if (target.observedActivity?.get() !== activity) {
-            target.observedActivity = WeakReference(activity)
-            activity.lifecycle.addObserver(
-                LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_DESTROY &&
-                        target.activityRef?.get() === activity
-                    ) {
-                        dismissDialog(target)
-                        target.onStatus = null
-                        target.activityRef = null
-                    }
+            // Observer lama dilepas dari activity sebelumnya
+            // (issue #2762): ping-pong Main-Settings mengikat
+            // sesi yang sama bergantian, dan tanpa pelepasan
+            // observer menumpuk di activity yang sama tiap
+            // kembali, masing-masing menangkap activity kuat.
+            target.lifecycleObserver?.let { old ->
+                target.observedActivity?.get()
+                    ?.lifecycle?.removeObserver(old)
+            }
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_DESTROY &&
+                    target.activityRef?.get() === activity
+                ) {
+                    dismissDialog(target)
+                    target.onStatus = null
+                    target.activityRef = null
                 }
-            )
+            }
+            target.lifecycleObserver = observer
+            target.observedActivity = WeakReference(activity)
+            activity.lifecycle.addObserver(observer)
         }
     }
 
@@ -273,6 +332,24 @@ object UpdateFlow {
             UpdateDownload.Result.Cancelled
         } else {
             result
+        }
+        // Antrean permintaan baru (issue #2763) dimulai
+        // menggantikan vonis sesi lama: versi yang pengguna
+        // minta terakhir yang diunduh/ditawarkan, bukan versi
+        // lama yang sudah disusul atau sesi yang dibatalkan.
+        val pending = pendingRequest
+        if (pending != null) {
+            pendingRequest = null
+            val pendingActivity = pending.activity.get()?.takeIf {
+                !it.isFinishing && !it.isDestroyed
+            }
+            if (pendingActivity != null) {
+                clearSession(target)
+                downloadAndOfferInstall(
+                    pendingActivity, pending.info, pending.onStatus
+                )
+                return
+            }
         }
         when (effective) {
             is UpdateDownload.Result.Ok -> {
@@ -367,6 +444,12 @@ object UpdateFlow {
      *  responseCode/read bangun sekarang, bukan sesudah
      *  timeout 20-30 detik. */
     private fun requestCancel(target: Session) {
+        // Batal eksplisit juga membuang antrean versi lain
+        // (issue #2763): pengguna menyatakan berhenti sekarang.
+        // Antrean yang dibuat SESUDAH batal (cek ulang saat
+        // winding-down) tidak kena, karena requestCancel tak
+        // dipanggil lagi untuknya.
+        pendingRequest = null
         target.cancelled.set(true)
         runCatching { target.connection.get()?.disconnect() }
     }
@@ -436,17 +519,27 @@ object UpdateFlow {
     private fun showProgress(target: Session, activity: AppCompatActivity) {
         val info = target.info
         val pad = (24 * activity.resources.displayMetrics.density).toInt()
+        // View kustom dialog dibuat dari overlay dialog, bukan
+        // konteks activity (issue #2761): tint ProgressBar
+        // membaca colorAccent konteks pembuatnya, jadi dari
+        // activity ia oranye fokus D-pad, bukan biru primer
+        // overlay seperti tombol dialognya. Pola sheet Add
+        // Download.
+        val dialogContext = ContextThemeWrapper(
+            activity, R.style.Theme_HttpDownloadManager_AlertDialog
+        )
         val bar = ProgressBar(
-            activity, null, android.R.attr.progressBarStyleHorizontal
+            dialogContext, null,
+            android.R.attr.progressBarStyleHorizontal
         ).apply {
             max = 100
             isIndeterminate = target.total <= 0L
             progress = UpdateDownload.percentOf(target.done, target.total)
         }
-        val label = TextView(activity).apply {
+        val label = TextView(dialogContext).apply {
             text = progressText(activity, target)
         }
-        val box = LinearLayout(activity).apply {
+        val box = LinearLayout(dialogContext).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
             addView(label)
@@ -622,6 +715,15 @@ object UpdateFlow {
         dismissDialog(target)
         target.onStatus = null
         target.activityRef = null
+        // Observer sesi yang dibuang ikut dilepas (issue
+        // #2762), bukan menunggu activity hancur sambil
+        // menangkap sesi mati.
+        target.lifecycleObserver?.let { observer ->
+            target.observedActivity?.get()
+                ?.lifecycle?.removeObserver(observer)
+        }
+        target.lifecycleObserver = null
+        target.observedActivity = null
     }
 
     /** Buat APK di cache privat terbaca installer sistem

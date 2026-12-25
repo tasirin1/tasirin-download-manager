@@ -96,6 +96,18 @@ class WebExtractGrabGateTest {
         assertTrue(capGrabUrl("x".repeat(8192)).isNotEmpty())
         assertTrue(capGrabUrl("x".repeat(8193)).isEmpty())
         assertTrue(capGrabTitle("y".repeat(999)).length == 512)
+        // Jalur kehabisan rantai meneruskan webView.title mentah
+        // (issue #2759): plafon wajib di kedua titik putExtra
+        // hasil, bukan hanya di pemanggil yang ingat memangkas.
+        val src = grabSource()
+        assertTrue(
+            functionBody(src, "private fun onVideoFound")
+                .contains("capGrabTitle(title)")
+        )
+        assertTrue(
+            functionBody(src, "private fun onEpisodesOnly")
+                .contains("capGrabTitle(title)")
+        )
     }
 
     @Test
@@ -115,5 +127,12 @@ class WebExtractGrabGateTest {
             ) == "a=" + "x".repeat(100)
         )
         assertTrue(capGrabCookies("a=1; ".repeat(10_000)).length <= 16_384)
+        // Pasangan pertama raksasa tak lagi membuang pasangan
+        // sesi kecil sesudahnya (issue #2765, port-2765.py).
+        assertTrue(
+            capGrabCookies(
+                "big=" + "x".repeat(20_000) + "; sess=abc; theme=dark"
+            ) == "sess=abc; theme=dark"
+        )
     }
 }
