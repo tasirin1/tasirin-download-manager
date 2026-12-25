@@ -961,7 +961,11 @@ class FileSaver(context: Context) {
             // hasil ber-filePath null), melengkapi kait per-pintu
             // #548 yang tetap dipertahankan.
             MediaLibrary.invalidateScanCache()
-            return PublishResult(contentUri = uri.toString(), fileName = unique)
+            // Nama aktual provider (issue #2532), bukan tebakan.
+            return PublishResult(
+                contentUri = uri.toString(),
+                fileName = mediaStoreActualName(uri, unique)
+            )
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
             StoragePrefs.forgetPendingMediaStoreRow(appContext, uri.toString())
@@ -1162,6 +1166,8 @@ class FileSaver(context: Context) {
             claimed
         } ?: return StageResult.Unavailable
         var stagingDipertahankan = false
+        var renamedDoc: DocumentFile = stagingDoc
+        var renamedName = unique
         // Nama staging AKTUAL dari provider (issue #2441): provider
         // yang menormalisasi/mengunikkkan nama membuat kunci
         // in-flight/klaim berbasis nama diminta tak cocok dengan
@@ -1195,12 +1201,29 @@ class FileSaver(context: Context) {
                 runCatching { stagingDoc.delete() }
                 throw e
             }
-            if (!runCatching { stagingDoc.renameTo(unique) }.getOrDefault(false)) {
+            // Issue #2532: rename lewat DocumentsContract agar URI
+            // hasil otoritatif milik dokumen staging ini sendiri —
+            // findFile(unique) sesudah rename bisa mengembalikan
+            // dokumen asing senama yang muncul selama salinan, dan
+            // nama aktual provider (unikkkan/normalisasi) wajib
+            // dilaporkan, bukan nama yang diminta.
+            val renamedUri = runCatching {
+                DocumentsContract.renameDocument(
+                    appContext.contentResolver, stagingDoc.uri, unique
+                )
+            }.getOrNull()
+            if (renamedUri == null) {
                 // (issue #2267) Writer sudah terkonsumsi: staging
                 // utuh dipertahankan untuk pemulihan manual.
                 stagingDipertahankan = true
                 return StageResult.RenameFailed(stagingDoc)
             }
+            renamedDoc = runCatching {
+                DocumentFile.fromSingleUri(appContext, renamedUri)
+            }.getOrNull() ?: stagingDoc
+            renamedName = actualNameOrFallback(
+                runCatching { renamedDoc.name }.getOrNull(), unique
+            )
         } finally {
             inFlightStagingNames.remove(stagingKey)
             // Staging di titik ini sudah tak ada (rename sukses / dibuang
@@ -1211,9 +1234,7 @@ class FileSaver(context: Context) {
                 StoragePrefs.forgetExternalStagingClaim(appContext, stagingKey)
             }
         }
-        // URI otoritatif dari pohon: objek hasil rename bisa menyimpan
-        // URI lama di sebagian provider.
-        return StageResult.Ok(tree.findFile(unique) ?: stagingDoc, unique)
+        return StageResult.Ok(renamedDoc, renamedName)
     }
 
     /**
@@ -3344,15 +3365,16 @@ class FileSaver(context: Context) {
                                 put(MediaStore.Downloads.DISPLAY_NAME, finalName)
                             }
                             val ok = appContext.contentResolver.update(uri, values, null, null) > 0
-                            if (ok) PublishResult(
-                                contentUri = item.contentUri,
-                                // Locator filePath pasangan (rute
-                                // ESP/MediaStore DATA, issue #2426)
-                                // ikut berganti nama -- meninggalkannya
-                                // membuat item menunjuk nama lama.
-                                filePath = renamedSiblingPath(item.filePath, finalName),
-                                fileName = finalName
-                            ) else null
+                            if (ok) {
+                                // Nama aktual provider (issue #2532):
+                                // kedua locator diturunkan darinya.
+                                val actual = mediaStoreActualName(uri, finalName)
+                                PublishResult(
+                                    contentUri = item.contentUri,
+                                    filePath = renamedSiblingPath(item.filePath, actual),
+                                    fileName = actual
+                                )
+                            } else null
                         }
                     } else {
                         // #2367: unikkkan nama terhadap saudara kandung
@@ -3844,6 +3866,23 @@ class FileSaver(context: Context) {
         }
     }
 
+    /** Nama aktual baris MediaStore sesudah insert/update (issue
+     *  #2532): provider bisa mengunikkkan DISPLAY_NAME di luar
+     *  jangkauan kueri keunikan; gagal baca = nama diminta. */
+    private fun mediaStoreActualName(uri: Uri, fallback: String): String =
+        actualNameOrFallback(
+            runCatching {
+                appContext.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                    null, null, null
+                )?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull(),
+            fallback
+        )
+
     private fun mediaRelativePath(uri: Uri): String? = runCatching {
         appContext.contentResolver.query(
             uri,
@@ -3941,8 +3980,18 @@ class FileSaver(context: Context) {
                             // rename yang memeriksa update() > 0.
                             val moved = appContext.contentResolver.update(uri, values, null, null) > 0
                             if (!moved) result
-                            else if (unique != fileName) result.copy(fileName = unique, moved = true)
-                            else result.copy(moved = true)
+                            else {
+                                // Nama aktual provider (issue #2532)
+                                // + locator pasangan ikut subfolder.
+                                val actual = mediaStoreActualName(uri, unique)
+                                result.copy(
+                                    fileName = actual,
+                                    filePath = organizedSiblingPath(
+                                        result.filePath, sub, actual
+                                    ) ?: result.filePath,
+                                    moved = true
+                                )
+                            }
                         }
                     } else {
                         val doc = DocumentFile.fromSingleUri(appContext, uri) ?: return result
@@ -4851,6 +4900,12 @@ internal fun claimedDocName(
  *  melepas hibah sah jauh lebih mahal daripada menunda prune. */
 internal fun grantPruneDeferred(notedAt: Long?, nowMs: Long): Boolean =
     notedAt != null && nowMs - notedAt < 24L * 60 * 60 * 1000
+
+/** Nama aktual provider atau fallback nama diminta (issue #2532,
+ *  murni): nama kosong/blank dari baca-balik tak boleh menggantikan
+ *  nama yang diminta. */
+internal fun actualNameOrFallback(actual: String?, fallback: String): String =
+    actual?.takeIf { it.isNotBlank() } ?: fallback
 
 internal fun minFreeBytes(current: Long?, read: Long?): Long? = when {
     read == null -> current

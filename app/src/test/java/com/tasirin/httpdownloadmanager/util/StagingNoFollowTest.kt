@@ -277,6 +277,17 @@ class StagingNoFollowTest {
         val data = bodyOf(fileSaverStripped(), "fun writeViaMediaStoreData(")
         assertTrue(data.contains("DISPLAY_NAME"))
         assertTrue(data.contains("actualData"))
+        // Issue #2532: rute MediaStore biasa + rename/organize +
+        // staging SAF membaca nama aktual, bukan nama diminta.
+        val save = bodyOf(fileSaverStripped(), "fun saveToMediaStore(")
+        assertTrue(save.contains("mediaStoreActualName(uri, unique)"))
+        val rename = bodyOf(fileSaverStripped(), "fun rename(item:")
+        assertTrue(rename.contains("mediaStoreActualName(uri, finalName)"))
+        val organize = bodyOf(fileSaverStripped(), "fun organizeByType(")
+        assertTrue(organize.contains("mediaStoreActualName(uri, unique)"))
+        val stage = bodyOf(fileSaverStripped(), "fun stageIntoDoc(")
+        assertTrue(stage.contains("DocumentsContract.renameDocument("))
+        assertTrue(!stage.contains("tree.findFile(unique)"))
     }
 
     @Test

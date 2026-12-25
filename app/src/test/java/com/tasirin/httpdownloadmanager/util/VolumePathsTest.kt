@@ -605,6 +605,16 @@ class VolumePathsTest {
     }
 
     @Test
+    fun `actualNameOrFallback memakai nama aktual provider`() {
+        // Issue #2532; ekspektasi port Python 1:1 (/tmp/port_2532.py).
+        assertEquals(
+            "film (1).mp4", actualNameOrFallback("film (1).mp4", "film.mp4")
+        )
+        assertEquals("film.mp4", actualNameOrFallback(null, "film.mp4"))
+        assertEquals("film.mp4", actualNameOrFallback("  ", "film.mp4"))
+    }
+
+    @Test
     fun `anggaran kunjungan scan galeri terbatas`() {
         // Issue #2440.
         assertFalse(MediaLibrary.scanVisitBudgetExhausted(0))
