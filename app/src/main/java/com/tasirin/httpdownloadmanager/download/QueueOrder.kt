@@ -144,6 +144,23 @@ internal fun isClaimedNameTaken(
     }
 }
 
+/** Nama akhir sesudah rename partial ke nama klaim gagal (issue
+ *  #2669): kembali ke [oldName] hanya bila nama itu bebas bagi
+ *  pengklaim — dengan pengecualian pendahulu yang sama seperti
+ *  klaim awal ([isClaimedNameTaken], issue #2662). Penerus monitor
+ *  lahir bernama pendahulunya; tanpa pengecualian di jalur
+ *  pemulihan ini, pendahulu yang masih terdaftar membuat nama lama
+ *  dinilai terpakai, nama klaim dipertahankan, dan pemanggil
+ *  membuang progres partial padahal nama lama sah diambil alih.
+ *  Item ketiga bernama sama tetap memaksa nama klaim. Murni agar
+ *  bisa diuji. */
+internal fun settledClaimedName(
+    items: List<DownloadItem>,
+    itemId: String,
+    oldName: String,
+    claimedName: String
+): String = if (isClaimedNameTaken(items, itemId, oldName)) claimedName else oldName
+
 /** Normalisasi URL untuk dedup (issue #2010): skema dan host dilipat
  *  ke huruf kecil, port default (:80 http / :443 https) dibuang,
  *  fragmen dibuang, garis miring akhir path dibuang (`/a/` == `/a`,

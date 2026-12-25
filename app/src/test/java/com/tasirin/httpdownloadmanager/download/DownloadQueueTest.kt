@@ -137,6 +137,41 @@ class DownloadQueueTest {
     }
 
     @Test
+    fun `pemulihan nama lama penerus mengecualikan pendahulu (issue 2669)`() {
+        val predecessor = item("pred").copy(
+            fileName = "file.mp4", state = DownloadState.COMPLETED
+        )
+        // Sesudah klaim nama disposition, penerus tercatat bernama baru.
+        val successor = item("succ").copy(
+            fileName = "baru.mp4", replacesItemId = "pred"
+        )
+        // Rename partial gagal: nama lama sah diambil alih, progres
+        // partial dipertahankan (bukan mulai dari nol).
+        assertEquals(
+            "file.mp4",
+            settledClaimedName(
+                listOf(predecessor, successor), "succ", "file.mp4", "baru.mp4"
+            )
+        )
+        // Item ketiga bernama sama tetap memaksa nama klaim.
+        val other = item("lain").copy(fileName = "file.mp4")
+        assertEquals(
+            "baru.mp4",
+            settledClaimedName(
+                listOf(predecessor, successor, other), "succ", "file.mp4", "baru.mp4"
+            )
+        )
+        // Item biasa: nama lama terpakai item lain -> nama klaim.
+        assertEquals(
+            "baru.mp4",
+            settledClaimedName(
+                listOf(other, item("a").copy(fileName = "baru.mp4")),
+                "a", "file.mp4", "baru.mp4"
+            )
+        )
+    }
+
+    @Test
     fun `rotasi tick monitor tak membuat ekor kelaparan (issue 2663)`() {
         assertEquals(listOf(1, 2, 3, 4), rotateFrom(listOf(1, 2, 3, 4), 0))
         assertEquals(listOf(3, 4, 1, 2), rotateFrom(listOf(1, 2, 3, 4), 2))

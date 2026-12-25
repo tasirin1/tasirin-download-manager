@@ -6470,14 +6470,14 @@ class DownloadEngine(appContext: Context) {
     }
 
     /** Batalkan klaim nama sesudah rename partial gagal (issue #1955):
-     *  kembalikan nama lama hanya bila masih bebas; bila item lain sudah
-     *  mengklaimnya selama klaim berjalan, pertahankan nama klaim —
-     *  pemanggil wajib mulai dari nol di partial baru (partial lama jadi
-     *  yatim, tanpa byte tercampur). */
+     *  kembalikan nama lama hanya bila masih bebas bagi pengklaim
+     *  (pendahulu penerus dikecualikan, issue #2669); bila item ketiga
+     *  sudah mengklaimnya selama klaim berjalan, pertahankan nama
+     *  klaim — pemanggil wajib mulai dari nol di partial baru
+     *  (partial lama jadi yatim, tanpa byte tercampur). */
     @Synchronized
     private fun settleClaimedFileName(itemId: String, oldName: String, claimedName: String): String {
-        val settled =
-            if (_items.value.any { it.id != itemId && it.fileName == oldName }) claimedName else oldName
+        val settled = settledClaimedName(_items.value, itemId, oldName, claimedName)
         updateItem(itemId) { it.copy(fileName = settled) }
         return settled
     }
