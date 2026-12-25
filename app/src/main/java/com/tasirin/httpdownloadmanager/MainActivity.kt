@@ -294,10 +294,17 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             )
             val messageRes = when (result) {
                 is AddDownloadResult.Added -> R.string.web_extract_restored
+                // Semua alasan dipetakan khusus (issue #2586): else
+                // generik web_extract_failed menyuruh Grab lagi padahal
+                // video ditemukan tetapi ditolak admission. When tanpa
+                // else agar alasan baru memaksa cabang pesannya.
                 is AddDownloadResult.Rejected -> when (result.reason) {
                     AddRejection.DUPLICATE -> R.string.add_duplicate
                     AddRejection.QUEUE_FULL -> R.string.add_queue_full
-                    else -> R.string.web_extract_failed
+                    AddRejection.INVALID_URL -> R.string.add_invalid_url
+                    AddRejection.BLOCKED_HOST -> R.string.add_blocked_host
+                    AddRejection.VALUE_TOO_LONG -> R.string.add_value_too_long
+                    AddRejection.INVALID_CHECKSUM -> R.string.add_invalid_checksum
                 }
             }
             Toast.makeText(this, messageRes, Toast.LENGTH_LONG).show()

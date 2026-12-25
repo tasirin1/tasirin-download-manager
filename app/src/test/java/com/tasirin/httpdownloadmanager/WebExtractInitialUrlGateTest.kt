@@ -82,6 +82,24 @@ class WebExtractInitialUrlGateTest {
     }
 
     @Test
+    fun `penolakan hasil WebExtract pulih memakai pesan khusus tiap alasan`() {
+        // Issue #2586: else generik web_extract_failed menyuruh Grab
+        // lagi padahal video ditemukan tetapi ditolak admission.
+        val body = functionBody(
+            mainSource(),
+            "private fun handleRestoredWebExtractResult",
+            "\n    override fun onSaveInstanceState"
+        )
+        assertTrue(body.contains("AddRejection.INVALID_URL -> R.string.add_invalid_url"))
+        assertTrue(body.contains("AddRejection.BLOCKED_HOST -> R.string.add_blocked_host"))
+        assertTrue(body.contains("AddRejection.VALUE_TOO_LONG -> R.string.add_value_too_long"))
+        assertTrue(body.contains("AddRejection.INVALID_CHECKSUM -> R.string.add_invalid_checksum"))
+        // web_extract_failed hanya untuk cabang tanpa video sama sekali.
+        assertTrue(body.indexOf("R.string.web_extract_failed") ==
+            body.lastIndexOf("R.string.web_extract_failed"))
+    }
+
+    @Test
     fun `episode yang dilewati batch melanjutkan ke episode berikutnya`() {
         val body = functionBody(mainSource(), "fun runEpisodeBatch(", "\n        fun offerEpisodeBatch(")
         val gate = body.indexOf("isBlockedLiteralHost(urlHostOf(next.url))")
