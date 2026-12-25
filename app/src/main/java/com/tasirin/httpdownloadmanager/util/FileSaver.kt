@@ -905,7 +905,9 @@ class FileSaver(context: Context) {
      *  berkasnya masih persis 0 byte serta tak ada staging `.part`
      *  senama yang hidup di sebelahnya. Berkas bernama final yang sudah
      *  berisi tak pernah dihapus — catatannya saja yang dilupakan. */
-    private fun sweepStaleFinalClaims() {
+    private fun sweepStaleFinalClaims(
+        protectedFinalPaths: Set<String> = emptySet()
+    ) {
         val now = System.currentTimeMillis()
         StoragePrefs.finalClaimEntries(appContext).forEach { entry ->
             // Pisah pada '|' TERAKHIR (issue #1140): stempel waktu di
@@ -934,10 +936,36 @@ class FileSaver(context: Context) {
                 StoragePrefs.forgetFinalClaim(appContext, path)
                 return@forEach
             }
+            // Berkas final item terdaftar tak pernah yatim (issue
+            // #2748): klaim yang tertinggal/bangkit lagi sesudah
+            // terbit hanya dilupakan catatannya, berkasnya utuh --
+            // termasuk terbitan 0 byte yang tak bisa dibedakan dari
+            // klaim yatim 0 byte oleh ukuran saja.
+            if (path in protectedFinalPaths) {
+                StoragePrefs.forgetFinalClaim(appContext, path)
+                return@forEach
+            }
             when {
                 !f.exists() || f.length() > 0L ->
                     StoragePrefs.forgetFinalClaim(appContext, path)
                 else -> {
+                    // Terbitan 0 byte rute MediaStore DATA (issue
+                    // #2748): path yang sama juga tercatat sebagai
+                    // klaim staging dan baris DATA-nya membuktikan
+                    // terbit (SIZE 0 persis panjang berkas) -- hanya
+                    // catatannya yang dilupakan, berkas kosong yang
+                    // sah tak dihapus. Klaim final polos tanpa klaim
+                    // staging senama tetap tersapu seperti semula.
+                    val stagingClaimed = StoragePrefs
+                        .externalStagingClaimEntries(appContext)
+                        .any { stagingClaimKey(it) == path }
+                    if (stagingClaimed && dataRowProvesPublished(
+                            mediaStoreDataRowSize(path), f.length()
+                        )
+                    ) {
+                        StoragePrefs.forgetFinalClaim(appContext, path)
+                        return@forEach
+                    }
                     // Staging hidup = dokumen staging milik klaim INI:
                     // persis "<final>.part" atau varian uniknya
                     // "<final> (n).part" (issue #1170). Predikat lama
@@ -1563,6 +1591,18 @@ class FileSaver(context: Context) {
                 )
             ) {
                 inFlightStagingNames.remove(target.absolutePath)
+                // Lupakan klaim staging yang gagal dicatat (issue
+                // #2748): catatan di memori prefs tetap memuatnya
+                // walau commit gagal, dan commit tak terkait
+                // berikutnya bisa mempersistnya diam-diam -- rute
+                // berikut lalu menerbitkan berkas sah di path yang
+                // sama dan sapuan eksternal menghapusnya sebagai
+                // staging basi. Cabang gagal klaim final di bawah
+                // sudah melupakan klaim staging; cabang ini dulu
+                // tidak.
+                StoragePrefs.forgetExternalStagingClaim(
+                    appContext, target.absolutePath
+                )
                 throw IOException("Staging claim note commit failed")
             }
             if (!StoragePrefs.noteFinalClaim(
@@ -1679,6 +1719,12 @@ class FileSaver(context: Context) {
                 else c.getString(0) to c.getString(1)
             }
         }.getOrNull()
+        // Klaim dilupakan segera sesudah tulis sukses + SIZE baris
+        // diperbarui + baca-balik nama aktual (issue #2748): tak ada
+        // alasan klaim atas nama final terbit hidup lebih lama dari
+        // titik ini -- proses mati sesudahnya membangkitkan klaim
+        // atas berkas sah, dan sapuan wajib mengenalinya sebagai
+        // terbit (perlindungan path final + vonis baris DATA).
         forgetClaims()
         MediaLibrary.invalidateScanCache()
         val actualData = actual?.first?.takeIf { it.isNotEmpty() }
@@ -2448,8 +2494,36 @@ class FileSaver(context: Context) {
         // Baris MediaStore pending yatim milik sendiri (issue #734) disapu
         // pada alur bersih-bersih yang sama.
         runCatching { sweepStalePendingMediaStoreRows() }
+        // Path final item terdaftar (issue #2748): dilindungi dari
+        // sapuan klaim final maupun sapuan staging eksternal --
+        // klaim atas nama final yang tertinggal/bangkit lagi tak
+        // boleh menyapu berkas yang sudah terbit. Bentuk mentah dan
+        // bentuk induk-kanonikal sama-sama dimuat karena klaim
+        // dicatat apa adanya saat tulis sedangkan sapuan folder
+        // membandingkan path kanonikal.
+        val protectedFinalPaths = buildSet {
+            items.forEach { item ->
+                item.filePath?.takeIf { it.startsWith("/") }?.let { fp ->
+                    add(fp)
+                    val f = File(fp)
+                    val parent = f.parentFile
+                    if (parent != null) {
+                        val canonParent = runCatching {
+                            parent.canonicalFile.absolutePath
+                        }.getOrNull()
+                        if (canonParent != null) add(File(canonParent, f.name).absolutePath)
+                    }
+                }
+                item.folderPath?.takeIf { it.isNotBlank() }
+                    ?.let { dirForFolderPath(it) }?.let { dir ->
+                        val canonDir = runCatching { dir.canonicalFile }.getOrNull() ?: dir
+                        add(File(canonDir, FileNames.safe(item.fileName)).absolutePath)
+                        add(File(dir, FileNames.safe(item.fileName)).absolutePath)
+                    }
+            }
+        }
         // Klaim nama final 0 byte yatim (issue #749), alur yang sama.
-        runCatching { sweepStaleFinalClaims() }
+        runCatching { sweepStaleFinalClaims(protectedFinalPaths) }
         // Hibah SAF yatim dilepas (issue #2434): hibah persisten
         // tak pernah dilepas menumpuk sampai batas sistem, lalu
         // hibah yang masih dipakai bisa tercabut. Yang dipertahankan
@@ -2518,6 +2592,9 @@ class FileSaver(context: Context) {
             // tersapu walau itemnya masih terdaftar, tepat saat izin
             // dicabut atau folder diganti sesudah .part dibuat.
             val protectedPaths = buildSet {
+                // Nama final item terdaftar ikut dilindungi (issue
+                // #2748), bukan hanya nama .part-nya.
+                addAll(protectedFinalPaths)
                 items.forEach { item ->
                     val dirs = buildSet {
                         add(downloadDir)
@@ -2542,6 +2619,7 @@ class FileSaver(context: Context) {
                         // dari perlindungan dan bisa tersapu.
                         val dir = runCatching { rawDir.canonicalFile }.getOrNull() ?: rawDir
                         add(File(dir, partialName(item.fileName)).absolutePath)
+                        add(File(dir, FileNames.safe(item.fileName)).absolutePath)
                         item.segments.forEach { seg ->
                             add(File(dir, partialName(item.fileName, seg.index)).absolutePath)
                         }
@@ -2737,6 +2815,24 @@ class FileSaver(context: Context) {
                     // di folder lain punya kanonikal berbeda dari klaim
                     // sehingga tak cocok dan tak disapu.
                     if (!shouldSweepExternalStaging(f.absolutePath, recordedStaging, age)) return@forEach
+                    // Klaim atas NAMA FINAL (rute MediaStore DATA
+                    // mencatat staging pada path final itu sendiri):
+                    // baris DATA yang SIZE-nya persis panjang berkas
+                    // membuktikan berkas sudah terbit -- klaimnya
+                    // tertinggal/bangkit lagi sesudah publish, jadi
+                    // hanya catatannya yang dilupakan (issue #2748).
+                    // Yatim terpotong SIZE barisnya masih 0 sedangkan
+                    // berkasnya berisi, jadi tetap tersapu di bawah.
+                    if (!isSweepablePartial(f.name) &&
+                        dataRowProvesPublished(
+                            mediaStoreDataRowSize(f.absolutePath), f.length()
+                        )
+                    ) {
+                        StoragePrefs.forgetExternalStagingClaim(
+                            appContext, f.absolutePath
+                        )
+                        return@forEach
+                    }
                     runCatching {
                         val size = f.length()
                         // Periksa ulang SEBELUM hapus (pola #2006):
@@ -2785,6 +2881,18 @@ class FileSaver(context: Context) {
         if (deletedInternal) MediaLibrary.invalidateScanCache()
         return freed
     }
+
+    /** SIZE baris MediaStore DATA untuk [path], atau null bila tak
+     *  ada baris/kueri gagal (issue #2748). */
+    private fun mediaStoreDataRowSize(path: String): Long? = runCatching {
+        appContext.contentResolver.query(
+            MediaStore.Files.getContentUri("external"),
+            arrayOf(MediaStore.Files.FileColumns.SIZE),
+            MediaStore.Files.FileColumns.DATA + "=?",
+            arrayOf(path),
+            null
+        )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+    }.getOrNull()
 
     private fun publishToMediaStore(partial: File, fileName: String): PublishResult {
         val result = runCatching {
@@ -5183,6 +5291,17 @@ internal fun stagingClaimKey(entry: String): String {
  *  Murni agar bisa di-unit-test. */
 internal fun shouldSweepExternalStaging(key: String, recordedClaims: Set<String>, ageMs: Long): Boolean =
     key in recordedClaims && ageMs > EXTERNAL_STAGING_MIN_AGE_MS
+
+/** Baris MediaStore DATA membuktikan berkas nama-final sudah terbit
+ *  (issue #2748): SIZE baris hanya diperbarui rute DATA sesudah
+ *  writer selesai, jadi SIZE yang persis sama dengan panjang berkas
+ *  berarti publish tuntas dan klaim staging atas nama final itu
+ *  tertinggal/bangkit lagi -- sapuan hanya melupakan catatannya.
+ *  Yatim terpotong SIZE-nya masih 0 sedangkan berkasnya berisi, dan
+ *  berkas tanpa baris tak terbukti apa pun: keduanya tetap tersapu.
+ *  Murni agar bisa di-unit-test. */
+internal fun dataRowProvesPublished(rowSize: Long?, fileLength: Long): Boolean =
+    rowSize != null && rowSize == fileLength
 
 /** Gabung satu bacaan volume ke minimum berjalan (issue #1683):
  *  bacaan yang GAGAL (null) dilewati, bukan dianggap 0 — 0 hanya

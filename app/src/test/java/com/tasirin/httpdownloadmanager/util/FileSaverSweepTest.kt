@@ -132,6 +132,21 @@ class FileSaverSweepTest {
     }
 
     @Test
+    fun `baris DATA membuktikan terbit hanya bila SIZE persis panjang berkas`() {
+        // Issue #2748, ekspektasi port-2748.py: klaim atas nama
+        // final rute MediaStore DATA yang tertinggal/bangkit lagi
+        // sesudah publish tak boleh menyapu berkas sah; yatim
+        // terpotong SIZE barisnya masih 0 sedangkan berkasnya
+        // berisi, jadi tetap tersapu.
+        assertTrue(dataRowProvesPublished(100L, 100L))
+        assertTrue(dataRowProvesPublished(0L, 0L))
+        assertFalse(dataRowProvesPublished(0L, 100L))
+        assertFalse(dataRowProvesPublished(50L, 100L))
+        assertFalse(dataRowProvesPublished(null, 100L))
+        assertFalse(dataRowProvesPublished(null, 0L))
+    }
+
+    @Test
     fun `area bawaan hanya segmen pertama persis Download`() {
         // Issue #1500: startsWith string utuh keliru menilai folder
         // kustom "Downloads/..." sebagai area bawaan. Ekspektasi
