@@ -4989,7 +4989,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // Ada direktori yang gagal dibaca di tengah pindai (issue #791):
         // statistiknya tak pasti dan tak boleh di-cache sebagai angka
         // pasti — pola taint #435 yang sama, khusus kegagalan list.
-        var listingFailed = false
+        // Akar yang gagal dikanonikkan juga tak pasti (issue
+        // #2746): tanpa ini hasilnya statistik kosong pasti yang
+        // ikut ter-cache.
+        var listingFailed = rootFile == null
         // Rekursif ke seluruh subtree (issue #398): versi dangkal
         // sebelumnya hanya menjumlah berkas langsung, jadi folder yang
         // isinya bersarang tampil berukuran 0/kecil dan penjaga klien
@@ -5062,7 +5065,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     frame.ownCount++
                     if (c.isDirectory) {
                         val canon = runCatching { c.canonicalFile }.getOrNull()
-                        if (canon != null && !isFsPathAllowed(canon.path)) {
+                        if (canon == null) {
+                            // Canonical gagal (issue #2746): isi
+                            // subpohon tak terhitung — tandai tak
+                            // pasti, jangan diam sebagai angka pasti.
+                            listingFailed = true
+                            frame.hadSkip = true
+                        } else if (!isFsPathAllowed(canon.path)) {
                             // Symlink direktori ke luar root yang diizinkan
                             // (issue #1587): jangan telusuri isinya — dulu
                             // pohon luar ikut dipindai sampai plafon 50 ribu
@@ -5091,20 +5100,25 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                         // Kanonikkan dan nilai seperti cabang direktori
                         // #1587: entri tetap terhitung 1 item, ukurannya 0.
                         // Symlink ke DALAM root tetap dihitung normal.
-                        // Kanonik yang gagal (entri lenyap di tengah pindai)
-                        // jatuh ke bukan pelarian: length() atas entri
-                        // hilang sudah 0. Tandai skip seperti #1587:
+                        // Kanonik yang gagal fail-closed sejak #2746
+                        // (di bawah). Tandai skip seperti #1587:
                         // statistik lokal frame ini tak lagi setara pindai
                         // segar bila root yang diizinkan berubah.
-                        val escapesRoot = runCatching { c.canonicalFile }.getOrNull()?.let {
+                        val canonFile = runCatching { c.canonicalFile }.getOrNull()
+                        val escapesRoot = canonFile?.let {
                             !ServerSecurity.isFsEntryMetadataAllowed(it.path, canonicalFsRoots())
-                        } ?: false
+                        } ?: true
                         if (escapesRoot) {
+                            // Canonical gagal ikut fail-closed
+                            // (issue #2746): ukuran tak dihitung dan
+                            // hasil ditandai tak pasti, bukan dihitung
+                            // sebagai bukan pelarian.
+                            if (canonFile == null) listingFailed = true
                             frame.hadSkip = true
                         } else {
                             val len = c.length()
-                            totalSize += len
-                            frame.ownSize += len
+                            totalSize = ServerSecurity.saturatingAddSizes(totalSize, len)
+                            frame.ownSize = ServerSecurity.saturatingAddSizes(frame.ownSize, len)
                         }
                     }
                 }
@@ -5114,7 +5128,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 for (childCanon in frame.childCanons) {
                     val child = localStats[childCanon] ?: continue
                     count += child.first
-                    size += child.second
+                    size = ServerSecurity.saturatingAddSizes(size, child.second)
                 }
                 localStats[frame.canonPath] = Triple(count, size, truncated)
                 if (frame.hadSkip || frame.childCanons.any { it in tainted }) {

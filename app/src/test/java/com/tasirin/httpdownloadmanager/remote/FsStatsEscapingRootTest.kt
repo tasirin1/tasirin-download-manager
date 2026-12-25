@@ -170,7 +170,7 @@ class FsStatsEscapingRootTest {
         assertTrue("cabang berkas fsStats tak ditemukan", cabangBerkas >= 0)
         val gerbang = body.indexOf("isFsEntryMetadataAllowed", cabangBerkas)
         assertTrue("cabang berkas harus menilai target kanoniknya", gerbang >= 0)
-        val lenTambah = body.indexOf("totalSize += len", cabangBerkas)
+        val lenTambah = body.indexOf("saturatingAddSizes(totalSize, len)", cabangBerkas)
         assertTrue("cabang berkas harus tetap menjumlah berkas biasa", lenTambah >= 0)
         assertTrue("gerbang pelarian harus SEBELUM penambahan ukuran", gerbang < lenTambah)
         assertTrue(
@@ -198,5 +198,31 @@ class FsStatsEscapingRootTest {
             "token media tak boleh dicetak untuk entri pelarian",
             body.contains("else if (allowed && !escapesRoot)")
         )
+    }
+
+    @Test
+    fun `penjumlahan ukuran jenuh tak meluap negatif`() {
+        // Issue #2746: ekspektasi dibuktikan port Python 1:1.
+        assertEquals(12L, ServerSecurity.saturatingAddSizes(5, 7))
+        assertEquals(
+            Long.MAX_VALUE,
+            ServerSecurity.saturatingAddSizes(Long.MAX_VALUE - 5, 10)
+        )
+        assertEquals(
+            Long.MAX_VALUE,
+            ServerSecurity.saturatingAddSizes(Long.MAX_VALUE, Long.MAX_VALUE)
+        )
+        assertEquals(0L, ServerSecurity.saturatingAddSizes(0, 0))
+    }
+
+    @Test
+    fun `struktural - canonical gagal di fsStats fail-closed`() {
+        // Issue #2746: cabang direktori dan berkas yang canonical-nya
+        // gagal menandai hasil tak pasti, bukan diam/fail-open.
+        val body = functionBody(readHttpServerSource(), "private fun fsStats(path: String)")
+        assertTrue(body.contains("var listingFailed = rootFile == null"))
+        assertTrue(body.contains("if (canon == null)"))
+        assertTrue(body.contains("if (canonFile == null) listingFailed = true"))
+        assertFalse(body.contains("?: false"))
     }
 }

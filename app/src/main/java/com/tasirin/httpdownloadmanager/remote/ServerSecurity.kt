@@ -1422,6 +1422,16 @@ object ServerSecurity {
     fun isFsEntryMetadataAllowed(canonicalEntryPath: String, canonicalRoots: List<String>): Boolean =
         isCanonicalAllowed(canonicalEntryPath, canonicalRoots)
 
+    /** Penjumlahan ukuran jenuh (issue #2746): total statistik
+     *  folder tak boleh meluap negatif oleh berkas sparse raksasa —
+     *  angka negatif meloloskan pra-cek ukuran ZIP. Masukan
+     *  negatif dijepit ke nol. Murni agar bisa diuji. */
+    fun saturatingAddSizes(a: Long, b: Long): Long {
+        val x = a.coerceAtLeast(0L)
+        val y = b.coerceAtLeast(0L)
+        return if (x > Long.MAX_VALUE - y) Long.MAX_VALUE else x + y
+    }
+
     /** True bila [canonicalTarget] PERSIS salah satu root yang diizinkan.
      *  Root itu sendiri adalah batas wilayah, bukan isi yang boleh
      *  dimanipulasi: tanpa penjaga ini satu panggilan delete bisa menghapus
