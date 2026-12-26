@@ -29,6 +29,24 @@ object StoragePrefs {
      *  tanpa batas. 64 jauh di atas kebutuhan wajar. */
     const val MAX_FOLDER_ROWS = 64
 
+    /** Plafon iterasi KONSUMEN daftar folder (issue #2934):
+     *  getter dan penyimpanan tetap tanpa plafon supaya overflow
+     *  warisan lestari dan inventaris hibah SAF menilai SELURUH
+     *  entri (memangkas inventaris akan melepas hibah entri
+     *  ke-65+ yang masih terkonfigurasi). Konsumen mahal --
+     *  probe diagnostik, konstruksi AllowedFolder/walk galeri,
+     *  prefilter SQL, kanonikalisasi root serve -- hanya
+     *  memproses entri pertama sebanyak ini; sisanya tetap
+     *  tersimpan dan naik saat baris di atasnya dihapus. */
+    const val MAX_FOLDER_CONSUMER_ENTRIES = 256
+
+    /** Entri daftar folder yang boleh diiterasi konsumen mahal
+     *  (issue #2934, murni): urutan dipertahankan, data
+     *  tersimpan tak disentuh. */
+    internal fun folderConsumerEntries(
+        folders: List<String>
+    ): List<String> = folders.take(MAX_FOLDER_CONSUMER_ENTRIES)
+
     /** Plafon panjang satu path folder (issue #2829),
      *  sejajar plafon admission path codec 4096. */
     const val MAX_FOLDER_PATH_CHARS = 4096

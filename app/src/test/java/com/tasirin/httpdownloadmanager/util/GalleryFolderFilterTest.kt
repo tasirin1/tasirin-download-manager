@@ -341,6 +341,24 @@ class GalleryFolderFilterTest {
     }
 
     @Test
+    fun `plafon konsumen membatasi AllowedFolder dan klausa selection`() {
+        // Issue #2934: daftar warisan 2000 folder tak lagi
+        // membangun 2000 AllowedFolder / klausa SQL per scan.
+        val many = (0 until 2000).map { "$root/F$it" }
+        assertEquals(
+            StoragePrefs.MAX_FOLDER_CONSUMER_ENTRIES,
+            MediaLibrary.allowedFoldersFor(many, root).size
+        )
+        val built = MediaLibrary.bangunSelectionFolder(
+            many, root, "relative_path"
+        )
+        assertEquals(
+            StoragePrefs.MAX_FOLDER_CONSUMER_ENTRIES * 4,
+            built!!.second.size
+        )
+    }
+
+    @Test
     fun `selection - nama folder persen primer tanpa escape LIKE`() {
         // Bentuk substr eksak tak mengenal wildcard (issue #2898).
         val built = MediaLibrary.bangunSelectionFolder(

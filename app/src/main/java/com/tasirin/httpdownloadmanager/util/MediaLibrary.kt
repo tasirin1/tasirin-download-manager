@@ -552,7 +552,11 @@ object MediaLibrary {
     ): Pair<String, Array<String>>? {
         val clauses = mutableListOf<String>()
         val args = mutableListOf<String>()
-        for (folder in selectedFolders) {
+        // Plafon konsumen (issue #2934): klausa SQL per folder
+        // tak boleh tumbuh tanpa batas dari daftar warisan;
+        // sejajar plafon allowedFoldersFor agar prefilter dan
+        // saringan final menilai himpunan folder yang sama.
+        for (folder in StoragePrefs.folderConsumerEntries(selectedFolders)) {
             val (volume, rel) = folderVolumeRelative(folder, galleryRoot)
                 ?: return null
             if (rel.isEmpty()) {
@@ -981,7 +985,12 @@ object MediaLibrary {
         path.split('/').any { it == ".." }
 
     internal fun allowedFoldersFor(selectedFolders: List<String>, externalRoot: String): List<AllowedFolder> =
-        selectedFolders.map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
+        // Plafon konsumen (issue #2934): konstruksi AllowedFolder
+        // (termasuk canonicalPath entri ber-..) dan walk per
+        // folder berhenti di entri pertama berplafon; daftar
+        // tersimpan dan inventaris hibah SAF tetap utuh.
+        StoragePrefs.folderConsumerEntries(selectedFolders)
+            .map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
             .map { AllowedFolder(it, externalRoot) }
 
     internal fun inSelectedFoldersPrecomputed(

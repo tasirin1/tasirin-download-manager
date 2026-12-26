@@ -165,8 +165,18 @@ object StorageDiagnostics {
                 ).absolutePath
         )
         val extras = StoragePrefs.getExtraFolders(context)
-        lines += "Extra folders (${extras.size}):"
-        extras.forEach { lines += folderReport(context, "  Extra", it) }
+        // Probe tulis per folder berplafon konsumen (issue
+        // #2934): daftar warisan ribuan entri tak lagi memprobe
+        // semuanya pada tiap ekspor log; total tetap dilaporkan
+        // dan sisanya tetap tersimpan.
+        val probedExtras = StoragePrefs.folderConsumerEntries(extras)
+        lines += if (probedExtras.size < extras.size) {
+            "Extra folders (${extras.size}, probing first " +
+                "${probedExtras.size}):"
+        } else {
+            "Extra folders (${extras.size}):"
+        }
+        probedExtras.forEach { lines += folderReport(context, "  Extra", it) }
         lines += "Custom folder URI: " +
             (StoragePrefs.getFolderUri(context)?.toString()
                 ?.let { redactDiagnosticUri(it) } ?: "(none)")

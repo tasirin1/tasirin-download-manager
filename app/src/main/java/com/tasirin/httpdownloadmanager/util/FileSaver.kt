@@ -5929,6 +5929,12 @@ internal fun configuredSafGrantPaths(
     context: Context,
     items: List<DownloadItem>
 ): List<String> = buildList {
+    // SENGAJA tanpa plafon konsumen (issue #2934): inventaris
+    // ini menentukan hibah SAF yang boleh dilepas, jadi entri
+    // overflow ke-65+ wajib tetap dinilai -- memangkasnya di
+    // sini menghidupkan lagi pelepasan hibah yang masih
+    // terkonfigurasi. Penilaian overlap-nya operasi string
+    // dengan keluar-awal, bukan probe/walk per folder.
     StoragePrefs.getTextFolder(context)?.let { add(it) }
     addAll(StoragePrefs.getExtraFolders(context))
     addAll(StoragePrefs.getGalleryFolders(context))

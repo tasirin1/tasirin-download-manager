@@ -102,6 +102,22 @@ class FolderListNewlineTest {
         haystack.split(needle).size - 1
 
     @Test
+    fun `plafon konsumen folder membatasi iterasi tanpa memangkas daftar`() {
+        // Issue #2934 (port2934.py): konsumen mahal hanya
+        // memproses 256 entri pertama; cleanFolderList (getter/
+        // penyimpanan/inventaris hibah SAF) tetap utuh.
+        val many = (0 until 2000).map { "/storage/emulated/0/F$it" }
+        assertEquals(2000, StoragePrefs.cleanFolderList(many).size)
+        val consumed = StoragePrefs.folderConsumerEntries(many)
+        assertEquals(StoragePrefs.MAX_FOLDER_CONSUMER_ENTRIES, consumed.size)
+        assertEquals(many.take(256), consumed)
+        assertEquals(
+            many.take(64),
+            StoragePrefs.folderConsumerEntries(many.take(64))
+        )
+    }
+
+    @Test
     fun `normalizeFolderPaths menolak path bernilai newline bila diminta`() {
         val body = functionBody(settingsSource(), "private fun normalizeFolderPaths")
         assertTrue(body.contains("rejectNewline"))

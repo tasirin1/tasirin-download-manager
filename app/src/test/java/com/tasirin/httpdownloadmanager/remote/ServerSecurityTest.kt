@@ -3207,6 +3207,17 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun serveExtraFolders_plafonKonsumen_membatasiKanonikalisasi() {
+        // Issue #2934: root serve hanya menilai entri pertama
+        // berplafon; baris tersimpan tak disentuh fungsi ini.
+        val many = (0 until 2000).map { "/storage/emulated/0/F$it" }
+        val kept = ServerSecurity.serveExtraFolders(many, fullAccess = false)
+        assertEquals(256, kept.size)
+        assertEquals("/storage/emulated/0/F0", kept.first().absolutePath)
+        assertEquals("/storage/emulated/0/F255", kept.last().absolutePath)
+    }
+
+    @Test
     fun serveTextFolder_tanpaAksesPenuh_akarVolumeGugur_subfolderTetap() {
         // Issue #1995: folder teks yang tersimpan sebagai akar volume
         // saat akses penuh aktif hilang dari daftar serve begitu akses
