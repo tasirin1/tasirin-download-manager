@@ -149,6 +149,17 @@ class FileSaverSweepTest {
         assertFalse(dataRowProvesPublished(listOf(null), 0L))
         assertFalse(dataRowProvesPublished(listOf(0L), 5000L))
         assertFalse(dataRowProvesPublished(emptyList(), 0L))
+        // Issue #2932 (port2932.py): bukti terbit di volume FAT
+        // dinilai tak peka kapital, primer tetap persis.
+        assertEquals(
+            "_data=? COLLATE NOCASE",
+            dataRowSelection("/storage/6EC3-C749/Download/Film.MP4")
+        )
+        assertEquals(
+            "_data=?",
+            dataRowSelection("/storage/emulated/0/Download/Film.MP4")
+        )
+        assertEquals("_data=?", dataRowSelection("/data/user/0/x"))
     }
 
     @Test

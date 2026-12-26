@@ -3140,13 +3140,14 @@ class FileSaver(context: Context) {
     /** SIZE SEMUA baris DATA untuk [path] (issue #2812): baris
      *  ganda ber-DATA sama dulu dinilai dari baris pertama saja,
      *  dan SIZE null terbaca getLong 0 sehingga menyamar bukti
-     *  terbit 0 byte. Null dipertahankan sebagai null. */
+     *  terbit 0 byte. Null dipertahankan sebagai null. Seleksi
+     *  sadar-kapital-FAT (issue #2932) sejajar kueri keunikan. */
     private fun mediaStoreDataRowSizes(path: String): List<Long?> =
         runCatching {
             appContext.contentResolver.query(
                 MediaStore.Files.getContentUri("external"),
                 arrayOf(MediaStore.Files.FileColumns.SIZE),
-                MediaStore.Files.FileColumns.DATA + "=?",
+                dataRowSelection(path),
                 arrayOf(path),
                 null
             )?.use { c ->
@@ -5664,6 +5665,18 @@ internal fun isPathClaimed(path: String, claims: Collection<String>): Boolean {
  *  Yatim terpotong SIZE-nya masih 0 sedangkan berkasnya berisi, dan
  *  berkas tanpa baris tak terbukti apa pun: keduanya tetap tersapu.
  *  Murni agar bisa di-unit-test. */
+/** Seleksi baris DATA bukti-terbit (issue #2932, murni): volume
+ *  FAT tak peka kapital, jadi ejaan DATA tersimpan yang beda
+ *  kapital dari path yang dinilai tetap terbaca sebagai bukti;
+ *  volume peka kapital tetap persis agar berkas senama beda
+ *  kapital tak ikut membuktikan. Literal penuh (gerbang audit). */
+internal fun dataRowSelection(path: String): String =
+    if (StoragePrefs.isFatVolumePath(path)) {
+        "_data=? COLLATE NOCASE"
+    } else {
+        "_data=?"
+    }
+
 internal fun dataRowProvesPublished(rowSize: Long?, fileLength: Long): Boolean =
     rowSize != null && rowSize == fileLength
 
