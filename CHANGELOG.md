@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(extract): jsonEscapedLength kini menghitung escape garis miring org.json** -- org.json Android meng-escape '/' menjadi '\\/' saat serialisasi, tetapi penghitung plafon JSON episode menilainya 1 char sehingga URL kaya garis miring bisa menghasilkan string aktual hampir dua kali plafon dan parcel hasil intent berisiko melewati batas binder; '/' kini dihitung 2 char sejajar kutip/backslash, ekspektasi uji dibuktikan port Python 1:1 (issue #2938).
 - **fix(remote): pasangan tertanam yang sudah tersamar tak ditelan ulang** -- query URL yang sudah diredaksi mempertahankan parameter jinak sesudahnya (issue #2866).
 - **fix(remote): buang else menggantung tahap JSON redaksi** -- sisa pemindahan blok tertanam membuat berkas tak terkompilasi (issue #2866).
 - **fix(remote): penilaian pasangan tertanam di tahap nama-nilai** -- perbaikan sebelumnya mendarat di tahap JSON; kini di tahap nama-nilai umum tempat pasangan itu tertelan (issue #2866).
