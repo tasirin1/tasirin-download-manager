@@ -32,6 +32,9 @@ object StorageCleanup {
     // dipanggil tiap item mulai/selesai, dan dulu StatFs semua
     // folder tujuan dibayar sebelum throttle cleanup dinilai.
     @Volatile private var lastCheckElapsed = -CHECK_INTERVAL_MS
+    // Kegagalan sapuan beruntun (issue #2951, dijaga
+    // throttleLock): menentukan backoff percobaan ulang.
+    private var consecutiveCleanupFailures = 0
 
     /** Murni agar bisa diuji unit: true bila jarak sejak run terakhir cukup. */
     internal fun isThrottleOpen(nowElapsed: Long, lastRun: Long): Boolean =
@@ -40,6 +43,17 @@ object StorageCleanup {
     /** Murni: true bila cek StatFs boleh dibayar lagi. */
     internal fun isCheckThrottleOpen(nowElapsed: Long, lastCheck: Long): Boolean =
         nowElapsed - lastCheck >= CHECK_INTERVAL_MS
+
+    /** Jeda percobaan ulang sesudah kegagalan sapuan ke-[failures]
+     *  beruntun (issue #2951, murni): kegagalan pertama dicoba
+     *  lagi sesudah throttle cek (transien), kegagalan
+     *  deterministik yang sama mundur berlipat sampai interval
+     *  penuh -- bukan mengulang listing folder tiap 30 detik
+     *  selama storage rendah. */
+    internal fun cleanupFailureRetryDelayMs(failures: Int): Long {
+        val shift = (failures - 1).coerceIn(0, 4)
+        return minOf(MIN_INTERVAL_MS, CHECK_INTERVAL_MS shl shift)
+    }
 
     /** Murni agar bisa diuji unit: true bila sapuan low-storage boleh
      *  jalan (issue #1683). Ruang bebas harus TERBACA dan di bawah
@@ -79,19 +93,19 @@ object StorageCleanup {
         // Di sini free pasti non-null (helper memastikan); penegas
         // untuk compiler agar baris log di bawah tak perlu `?: 0L`.
         val freeKnown = free ?: return 0L
-        val previousRun: Long
+        val runStartedElapsed: Long
         synchronized(throttleLock) {
             val now = android.os.SystemClock.elapsedRealtime()
             if (!isThrottleOpen(now, lastRunElapsed)) return 0L
-            previousRun = lastRunElapsed
+            runStartedElapsed = now
             lastRunElapsed = now
         }
         // Tiap sub-cleanup terisolasi (issue #2912):
         // exception satu bagian dulu berpropagasi ke engine
         // dan mengonsumsi jendela throttle 5 menit. Kini
-        // bagian lain tetap jalan, dan kegagalan mana pun
-        // mengembalikan throttle agar percobaan berikutnya
-        // (sesudah throttle cek) mengulang sapuan.
+        // bagian lain tetap jalan; kegagalan menjadwalkan
+        // percobaan ulang ber-backoff (issue #2951), bukan
+        // mengembalikan throttle penuh ke nilai sebelumnya.
         var freed = 0L
         var failed = false
         listOf<() -> Long>(
@@ -101,8 +115,16 @@ object StorageCleanup {
         ).forEach { part ->
             runCatching { freed += part() }.onFailure { failed = true }
         }
-        if (failed) {
-            synchronized(throttleLock) { lastRunElapsed = previousRun }
+        synchronized(throttleLock) {
+            if (failed) {
+                consecutiveCleanupFailures++
+                // Jangkar digeser agar throttle terbuka lagi
+                // sesudah jeda backoff dari awal run ini.
+                lastRunElapsed = runStartedElapsed - MIN_INTERVAL_MS +
+                    cleanupFailureRetryDelayMs(consecutiveCleanupFailures)
+            } else {
+                consecutiveCleanupFailures = 0
+            }
         }
         if (freed > 0) {
             App.logEvent(

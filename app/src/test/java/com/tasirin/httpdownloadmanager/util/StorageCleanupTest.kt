@@ -1,5 +1,6 @@
 package com.tasirin.httpdownloadmanager.util
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,6 +53,19 @@ class StorageCleanupTest {
                 StorageCleanup.LOW_THRESHOLD_BYTES
             )
         )
+    }
+
+    @Test
+    fun `kegagalan sapuan beruntun mundur berlipat sampai interval penuh`() {
+        // Issue #2951 (port2951.py): rollback throttle penuh
+        // membuat sub-cleanup rusak deterministik mengulang
+        // sapuan tiap 30 detik; kini 30/60/120/240/300 detik.
+        assertEquals(30_000L, StorageCleanup.cleanupFailureRetryDelayMs(1))
+        assertEquals(60_000L, StorageCleanup.cleanupFailureRetryDelayMs(2))
+        assertEquals(120_000L, StorageCleanup.cleanupFailureRetryDelayMs(3))
+        assertEquals(240_000L, StorageCleanup.cleanupFailureRetryDelayMs(4))
+        assertEquals(300_000L, StorageCleanup.cleanupFailureRetryDelayMs(5))
+        assertEquals(300_000L, StorageCleanup.cleanupFailureRetryDelayMs(9))
     }
 
     @Test
