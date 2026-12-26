@@ -13,6 +13,7 @@
 #   GH_EVENT_BEFORE github.event.before (kosong pada workflow_dispatch)
 #   GH_REPOSITORY   github.repository (owner/repo)
 #   GH_RUN_NUMBER   github.run_number
+#   GH_SHA          github.sha (commit yang dibangun/diaudit, #2944)
 #   VER_NAME/VER_CODE dari langkah "Siapkan nomor versi" (GITHUB_ENV)
 #   MAX_APK_BYTES   batas ukuran APK audit (env workflow build.yml)
 #   GITHUB_STEP_SUMMARY berkas ringkasan langkah (bawaan runner)
@@ -27,7 +28,7 @@ set -eo pipefail
 # dibuat (rollback menghapus draft+tag segar, pesan menuduh
 # aset); GITHUB_STEP_SUMMARY kosong membunuh skrip SESUDAH
 # rilis live. Semua env wajib dinilai di sini, bernama.
-for NAMA_ENV in GH_TOKEN GH_REPOSITORY GH_RUN_NUMBER VER_NAME VER_CODE MAX_APK_BYTES GITHUB_STEP_SUMMARY; do
+for NAMA_ENV in GH_TOKEN GH_REPOSITORY GH_RUN_NUMBER GH_SHA VER_NAME VER_CODE MAX_APK_BYTES GITHUB_STEP_SUMMARY; do
   eval "NILAI_ENV=\${$NAMA_ENV:-}"
   if [ -z "$NILAI_ENV" ]; then
     echo "::error::Env wajib $NAMA_ENV kosong - rilis dibatalkan sebelum mutasi apa pun (issue #2331)."
@@ -49,6 +50,20 @@ case "$GH_RUN_NUMBER" in
     exit 1
     ;;
 esac
+# GH_SHA wajib SHA commit penuh (issue #2944): tag rilis segar
+# diikat ke commit yang dibangun lewat --target di bawah;
+# nilai kosong/nama branch akan mengembalikan default branch
+# yang bisa sudah bergerak sesudah build.
+case "$GH_SHA" in
+  *[!0-9a-f]*)
+    echo "::error::GH_SHA bukan SHA heksadesimal: $GH_SHA - rilis dibatalkan (issue #2944)."
+    exit 1
+    ;;
+esac
+if [ "${#GH_SHA}" -ne 40 ]; then
+  echo "::error::GH_SHA bukan SHA commit penuh 40 karakter: $GH_SHA - rilis dibatalkan (issue #2944)."
+  exit 1
+fi
 case "$VER_CODE" in
   *[!0-9]*)
     echo "::error::VER_CODE bukan angka murni: $VER_CODE - rilis dibatalkan (issue #2331)."
@@ -388,7 +403,11 @@ else
   # menerbitkan di bawah. Rilis segar tak punya status live
   # sebelumnya yang perlu dipulihkan (bandingkan jalur
   # re-run di atas, issue #2155).
+  # --target mengikat tag ke SHA yang dibangun (issue #2944):
+  # tanpa itu GitHub memakai default branch saat create/publish,
+  # yang bisa sudah lebih baru daripada commit pemilik APK ini.
   gh release create "v${VER}" "$OUT" $MAPPING_ARGS \
+    --target "$GH_SHA" \
     --title "Tasirin Download Manager v${VER} (build ${CODE})" \
     --notes "$NOTES" \
     --draft --latest=false || gagal_audit "Buat rilis v${VER} gagal."
@@ -431,20 +450,25 @@ echo "$RELEASE" | jq -e '[.assets[] | select(.name == "mapping.txt")] | length =
 echo "$RELEASE" | jq -e --arg apk "${EXPECTED_APK}" \
   '([.assets[].name] | sort) == ([$apk, "mapping.txt"] | sort)' >/dev/null \
   || gagal_audit "Himpunan aset release v${VER} bukan persis ${EXPECTED_APK} + mapping.txt"
-# Tag rilis yang sudah ada wajib menunjuk commit run ini
-# (issue #2333): tag lama menunjuk commit lain berarti aset
-# diunggah ke rilis milik kode lain. Rilis segar dilewati —
-# tag draft belum tentu ada sebelum titik terbit.
-if [ "$RILIS_ADA" = "true" ]; then
-  TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.sha' 2>/dev/null || true)
-  TAG_TYPE=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.type' 2>/dev/null || true)
-  if [ "$TAG_TYPE" = "tag" ] && [ -n "$TAG_SHA" ]; then
-    TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha' 2>/dev/null || true)
-  fi
-  HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || true)
-  if [ -z "$TAG_SHA" ] || [ -z "$HEAD_SHA" ] || [ "$TAG_SHA" != "$HEAD_SHA" ]; then
-    gagal_audit "Tag v${VER} menunjuk ${TAG_SHA:-<tak terbaca>}, bukan commit run ini ${HEAD_SHA:-<tak terbaca>}"
-  fi
+# Tag/target rilis wajib commit run ini (issue #2333, diperluas
+# #2944 ke rilis segar): tag lama menunjuk commit lain berarti
+# aset diunggah ke rilis milik kode lain, dan rilis segar tanpa
+# --target menunjuk default branch yang bisa sudah bergerak.
+# Tag draft segar belum tentu ada sebelum titik terbit, jadi
+# yang dinilai targetCommitish-nya; tag yang sudah ada wajib
+# persis GH_SHA. Rilis lama ber-targetCommitish nama branch
+# tetap sah bila tag-nya persis GH_SHA.
+TARGET_SHA=$(gh release view "v${VER}" --json targetCommitish --jq '.targetCommitish' 2>/dev/null || true)
+TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.sha' 2>/dev/null || true)
+TAG_TYPE=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.type' 2>/dev/null || true)
+if [ "$TAG_TYPE" = "tag" ] && [ -n "$TAG_SHA" ]; then
+  TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha' 2>/dev/null || true)
+fi
+if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$GH_SHA" ]; then
+  gagal_audit "Tag v${VER} menunjuk $TAG_SHA, bukan commit run ini $GH_SHA"
+fi
+if [ "$TARGET_SHA" != "$GH_SHA" ] && [ "$TAG_SHA" != "$GH_SHA" ]; then
+  gagal_audit "Target rilis v${VER} ${TARGET_SHA:-<tak terbaca>} bukan commit run ini $GH_SHA"
 fi
 # (issue #2050) Verifikasi hash sebelum terbit: ukuran saja
 # tidak membuktikan isi — aset yang terpotong/tertukar tetapi
@@ -503,6 +527,26 @@ gh release edit "v${VER}" \
 # tak boleh menghapusnya: kegagalan sesudah terbit hanya
 # menggagalkan job (exit 1) dengan pesan error.
 DITERBITKAN="true"
+# Audit tag pasca-terbit (issue #2944): tag draft segar baru
+# benar-benar dibuat GitHub saat publish, jadi ikatan tag ke
+# GH_SHA baru bisa dibuktikan di sini. Kegagalan hanya
+# menggagalkan job (gagal_audit sesudah DITERBITKAN tak
+# menghapus/menurunkan rilis, #2196) tetapi provenance yang
+# salah diteriaki, bukan dinyatakan sehat.
+TAG_SHA=""
+for PERCOBAAN in 1 2 3; do
+  TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.sha' 2>/dev/null || true)
+  TAG_TYPE=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.type' 2>/dev/null || true)
+  if [ "$TAG_TYPE" = "tag" ] && [ -n "$TAG_SHA" ]; then
+    TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha' 2>/dev/null || true)
+  fi
+  [ -n "$TAG_SHA" ] && break
+  [ "$PERCOBAAN" -lt 3 ] && sleep 10
+done
+if [ "$TAG_SHA" != "$GH_SHA" ]; then
+  gagal_audit "Tag v${VER} sesudah terbit menunjuk ${TAG_SHA:-<tak terbaca>}, bukan commit run ini $GH_SHA"
+fi
+echo "Tag v${VER} menunjuk commit run ini: $TAG_SHA"
 # Cek latest ada di sini (dulu di blok audit): rilis yang
 # baru diterbitkan harus menjadi latest bila diminta.
 LATEST_TAG=""

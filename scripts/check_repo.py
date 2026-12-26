@@ -2107,17 +2107,23 @@ def admin_consistency() -> Result:
         audit_run = "\n".join(
             _shell_hidup(str(s.get("run", "")))
             for s in _langkah_hidup(audit_data))
-        if 'startswith("[audit] ")' not in audit_run or 'startswith("audit putaran ")' not in audit_run:
-            problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit] ' atau isi 'Audit Putaran ' wajib dikenali (issue #1989)")
+        if 'test("^\\\\[audit\\\\]")' not in audit_run or \
+                'test("^audit\\\\s+putaran\\\\b")' not in audit_run:
+            problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit]' atau isi 'Audit Putaran' ternormalisasi wajib dikenali (issue #1989/#2969)")
         # Sidik teks bisa dipalsukan akun luar demi label
         # pengecualian stale (issue #2927): pelabelan wajib
         # penulis tepercaya, di kedua jalur pemicu.
+        # Struktur filter dinilai persis (issue #2969): cek
+        # substring per asosiasi lolos saat MEMBER dihapus atau
+        # "or true" ditambahkan; select penulis wajib utuh dan
+        # tanpa pelemahan or-true di mana pun pada run.
         if "{number, title, body, labels, author_association}" \
                 not in audit_run or \
-                '.author_association == "OWNER"' not in audit_run or \
-                '.author_association == "COLLABORATOR"' \
-                not in audit_run:
-            problems.append("audit-label.yml: gerbang penulis tepercaya hilang — sidik audit bisa dipalsukan akun luar demi kebal stale (issue #2927)")
+                'select(.author_association == "OWNER" or ' \
+                '.author_association == "MEMBER" or ' \
+                '.author_association == "COLLABORATOR")' \
+                not in audit_run or "or true" in audit_run:
+            problems.append("audit-label.yml: gerbang penulis tepercaya hilang/lemah — sidik audit bisa dipalsukan akun luar demi kebal stale (issue #2927/#2969)")
         if '--add-label "audit,security"' not in audit_run:
             problems.append("audit-label.yml: penambah label 'audit,security' hilang — issue audit tak terlindung dari stale (issue #1989)")
     except Exception as exc:  # bernama, bukan traceback (#2495)
@@ -2456,10 +2462,22 @@ def admin_consistency() -> Result:
         else:
             env_publish = langkah_publish[0].get("env") or {}
             for kunci in ("GH_TOKEN", "GH_EVENT_BEFORE",
-                          "GH_REPOSITORY", "GH_RUN_NUMBER"):
+                          "GH_REPOSITORY", "GH_RUN_NUMBER",
+                          "GH_SHA"):
                 if kunci not in env_publish:
                     problems.append(
                         f"build.yml: env {kunci} hilang dari langkah publish")
+            # Tag rilis segar wajib terikat SHA run (issue #2944):
+            # --target pada create + audit targetCommitish; tanpa
+            # keduanya tag menunjuk default branch yang bergerak.
+            skrip_publish = (ROOT / "scripts"
+                             / "publish-audit-rilis.sh").read_text(
+                                 encoding="utf-8")
+            if '--target "$GH_SHA"' not in skrip_publish or \
+                    "targetCommitish" not in skrip_publish:
+                problems.append(
+                    "publish-audit-rilis.sh: ikatan tag ke GH_SHA "
+                    "(--target/targetCommitish) hilang (issue #2944)")
         env_atas = build_data.get("env") or {}
         if "MAX_APK_BYTES" not in env_atas:
             problems.append("build.yml: env MAX_APK_BYTES hilang")
@@ -2746,19 +2764,58 @@ def tool_syntax() -> Result:
                     # (issue #2928): tanpa itu PR update terbit
                     # pada hari rilis upstream, termasuk SHA
                     # action ter-pin.
-                    for entri in data_yaml.get("updates") or []:
+                    # updates kosong/hilang menghapus Dependabot
+                    # sama sekali (issue #2968): loop per entri
+                    # saja tak pernah berbunyi untuknya.
+                    daftar_update = data_yaml.get("updates")
+                    if not isinstance(daftar_update, list) or \
+                            not daftar_update:
+                        problems.append(
+                            f"{rel}: updates kosong/hilang - "
+                            "Dependabot mati tanpa alarm "
+                            "(issue #2968)")
+                        daftar_update = []
+                    for entri in daftar_update:
                         cooldown = (entri.get("cooldown")
                                     if isinstance(entri, dict)
                                     else None)
                         hari = (cooldown.get("default-days")
                                 if isinstance(cooldown, dict)
                                 else None)
-                        if not isinstance(hari, int) or hari < 3:
+                        nama_eko = (entri.get("package-ecosystem")
+                                    if isinstance(entri, dict)
+                                    else "?")
+                        if not isinstance(hari, int) or \
+                                isinstance(hari, bool) or hari < 3:
                             problems.append(
-                                f"{rel}: ekosistem "
-                                f"{entri.get('package-ecosystem') if isinstance(entri, dict) else '?'} "
+                                f"{rel}: ekosistem {nama_eko} "
                                 "tanpa cooldown default-days >= 3 "
                                 "(issue #2928)")
+                        # Override semver nol/kecil meniadakan
+                        # cooldown default untuk kelas itu
+                        # (issue #2968).
+                        if isinstance(cooldown, dict):
+                            for kunci_semver in (
+                                    "semver-major-days",
+                                    "semver-minor-days",
+                                    "semver-patch-days"):
+                                if kunci_semver not in cooldown:
+                                    continue
+                                nilai_semver = cooldown[kunci_semver]
+                                if not isinstance(nilai_semver, int) \
+                                        or isinstance(
+                                            nilai_semver, bool) \
+                                        or nilai_semver < 3 or (
+                                            kunci_semver
+                                            == "semver-major-days"
+                                            and isinstance(hari, int)
+                                            and nilai_semver < hari):
+                                    problems.append(
+                                        f"{rel}: ekosistem "
+                                        f"{nama_eko} cooldown "
+                                        f"{kunci_semver}="
+                                        f"{nilai_semver!r} di bawah "
+                                        "batas aman (issue #2968)")
                 if yf.name in ("action.yml", "action.yaml"):
                     runs = data_yaml.get("runs")
                     if not isinstance(runs, dict) or not runs.get(
