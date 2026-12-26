@@ -1,6 +1,7 @@
 package com.tasirin.httpdownloadmanager.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -147,6 +148,24 @@ class FileNamesTest {
         val panjang = FileNames.suffixed("a".repeat(250) + ".mp4", "a1b2c3d4")
         assertEquals(255, panjang.toByteArray(Charsets.UTF_8).size)
         assertTrue(panjang.endsWith(" (a1b2c3d4).mp4"))
+    }
+
+    @Test
+    fun `sameName - beda kapital saja adalah nama yang sama (issue 2930)`() {
+        // Folder FAT/exFAT tak peka kapital: kedua nama ini satu
+        // berkas, jadi gerbang unik wajib menilainya sama.
+        assertTrue(FileNames.sameName("Video.mp4", "video.MP4"))
+        assertTrue(FileNames.sameName("video.mp4", "video.mp4"))
+        assertFalse(FileNames.sameName("Video.mp4", "Video2.mp4"))
+        // Admission di atas predikat ini: nama beda kapital
+        // terunikkkan bersufiks, bukan lolos sebagai nama berbeda.
+        val existing = listOf("Video.mp4")
+        assertEquals(
+            "video (1).mp4",
+            FileNames.unique("video.mp4") { n ->
+                existing.any { FileNames.sameName(it, n) }
+            }
+        )
     }
 
     @Test

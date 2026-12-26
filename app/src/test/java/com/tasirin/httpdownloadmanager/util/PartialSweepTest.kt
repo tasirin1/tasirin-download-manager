@@ -153,9 +153,11 @@ class PartialSweepTest {
         assertFalse(isSweepablePartial("video.mp4.part.spool.abc"))
         assertFalse(isSweepablePartial("video.mp4.part.spool.3.mp4"))
         assertFalse(isSweepablePartial("film.part.1.mp4"))
-        // Perlindungan tetap keanggotaan himpunan persis.
+        // Perlindungan keanggotaan himpunan, tak peka kapital
+        // (issue #2930): listing FAT bisa beda kapital dari nama item.
         val protected = protectedPartialNames(item("video.mp4"))
         assertTrue(isProtectedPartialName("video.mp4.part", protected))
+        assertTrue(isProtectedPartialName("VIDEO.MP4.PART", protected))
         assertFalse(isProtectedPartialName("~1video.video.part.spool.0", protected))
         assertFalse(isProtectedPartialName("~1video.video.part.segs", protected))
     }

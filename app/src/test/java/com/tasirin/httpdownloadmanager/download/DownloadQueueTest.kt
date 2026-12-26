@@ -134,6 +134,12 @@ class DownloadQueueTest {
             isClaimedNameTaken(listOf(predecessor, successor), "succ", "lain.mp4")
         )
         assertTrue(isClaimedNameTaken(listOf(predecessor), "x", "file.mp4"))
+        // Beda kapital saja tetap terpakai (issue #2930): partial
+        // di folder FAT/exFAT adalah berkas yang sama.
+        val kapital = item("kap").copy(fileName = "File.MP4")
+        assertTrue(
+            isClaimedNameTaken(listOf(kapital, item("a")), "a", "file.mp4")
+        )
     }
 
     @Test

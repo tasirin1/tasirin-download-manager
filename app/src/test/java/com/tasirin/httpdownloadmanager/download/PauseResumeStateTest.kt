@@ -238,5 +238,7 @@ class PauseResumeStateTest {
         assertTrue(hasBlockingSameNameAttempt(attempts, "new", "awal.mp4"))
         assertTrue(hasBlockingSameNameAttempt(attempts, "new", "klaim.mp4"))
         assertFalse(hasBlockingSameNameAttempt(attempts, "new", "lain.mp4"))
+        // Beda kapital saja ikut memblokir (issue #2930).
+        assertTrue(hasBlockingSameNameAttempt(attempts, "new", "KLAIM.MP4"))
     }
 }

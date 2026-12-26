@@ -469,7 +469,13 @@ class FileSaver(context: Context) {
     }
 
     private fun mergeLockFor(key: String): Any =
-        MERGE_LOCKS[(key.hashCode() and Int.MAX_VALUE) % MERGE_LOCKS.size]
+        // Kunci dilipat kapitalnya (issue #2930): nama yang hanya
+        // beda kapital adalah berkas yang sama di FAT/exFAT, jadi
+        // klaim/merge-nya wajib seember kunci yang sama.
+        MERGE_LOCKS[
+            (key.lowercase(java.util.Locale.ROOT).hashCode() and
+                Int.MAX_VALUE) % MERGE_LOCKS.size
+        ]
 
     /** Jalankan [block] sambil memegang kunci klaim nama MediaStore
      *  untuk [fileName] — kunci striped statis yang sama dengan yang
@@ -5571,7 +5577,11 @@ internal fun isSweepablePartial(name: String): Boolean =
 /** Nama partial ini milik item yang dikenal? Nama persis dari
  *  [protectedPartialNames] selalu ya. Murni agar bisa di-unit-test. */
 internal fun isProtectedPartialName(name: String, protectedNames: Set<String>): Boolean {
-    return name in protectedNames
+    // Tak peka kapital (issue #2930): listing folder FAT/exFAT bisa
+    // mengembalikan kapital nama partial yang beda dari nama item
+    // sesudah klaim nama mengubah kapitalnya — partial aktif tak
+    // boleh tersapu hanya karena beda kapital.
+    return protectedNames.any { FileNames.sameName(it, name) }
 }
 
 /** Umur minimum staging publish eksternal sebelum boleh disapu (2 jam,

@@ -3,6 +3,7 @@ package com.tasirin.httpdownloadmanager.download
 import com.tasirin.httpdownloadmanager.data.DownloadItem
 import com.tasirin.httpdownloadmanager.data.DownloadItemCodec
 import com.tasirin.httpdownloadmanager.data.DownloadState
+import com.tasirin.httpdownloadmanager.util.FileNames
 import java.util.Locale
 
 /** Urutan antrean download (murni, bisa diuji JVM):
@@ -98,7 +99,7 @@ internal fun hasActiveMonitorSuccessor(
 ): Boolean = items.any {
     it.id != predecessor.id && (
         (it.replacesItemId == predecessor.id && isActiveQueueState(it.state)) ||
-            (it.fileName == predecessor.fileName &&
+            (FileNames.sameName(it.fileName, predecessor.fileName) &&
                 (it.state == DownloadState.PENDING ||
                     it.state == DownloadState.DOWNLOADING))
         )
@@ -159,8 +160,11 @@ internal fun isClaimedNameTaken(
     name: String
 ): Boolean {
     val replacesId = items.find { it.id == itemId }?.replacesItemId.orEmpty()
+    // Beda kapital saja tetap terpakai (issue #2930): partial di
+    // folder FAT/exFAT adalah berkas yang sama.
     return items.any {
-        it.id != itemId && it.id != replacesId && it.fileName == name
+        it.id != itemId && it.id != replacesId &&
+            FileNames.sameName(it.fileName, name)
     }
 }
 

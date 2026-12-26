@@ -32,6 +32,17 @@ object FileNames {
         return truncateToBytes(base, 255 - suffixBytes - extBytes) + suffix + ext
     }
 
+    /** Dua nama berkas menunjuk berkas yang sama (issue #2930)?
+     *  Folder tujuan bisa di kartu FAT/exFAT yang tak peka kapital:
+     *  "Video.mp4" dan "video.mp4" di sana satu berkas, jadi semua
+     *  gerbang keunikan nama (admission, klaim, attempt, penjaga
+     *  hapus) wajib menilai keduanya nama yang sama — perbandingan
+     *  eksak membuat dua item berbagi satu .part. Di penyimpanan
+     *  peka kapital ini hanya berarti nama beda-kapital ikut
+     *  terunikkkan bersufiks, tanpa kerusakan. */
+    fun sameName(a: String, b: String): Boolean =
+        a.equals(b, ignoreCase = true)
+
     fun unique(fileName: String, taken: (String) -> Boolean): String {
         if (!taken(fileName)) return fileName
         fun candidate(suffix: String): String = candidate(fileName, suffix)

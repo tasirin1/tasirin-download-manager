@@ -985,7 +985,10 @@ class DownloadEngine(appContext: Context) {
                 // Penerus monitor (#199) mengambil alih nama pendahulunya —
                 // pendahulu dikecualikan dari tabrakan agar nama tidak
                 // bersufiks " (1)".
-                cur.any { it.fileName == n && it.id != replacesItemId }
+                cur.any {
+                    FileNames.sameName(it.fileName, n) &&
+                        it.id != replacesItemId
+                }
             }
             val newItem = DownloadItem(
                 id = UUID.randomUUID().toString(),
@@ -1245,7 +1248,8 @@ class DownloadEngine(appContext: Context) {
             // berbasis nama ini bila nama itu masih dipakai; temp
             // adaptif di atas terikat id dan tetap dibuang.
             val namaDipakaiItemLain = _items.value.any {
-                it.id != id && it.fileName == target.fileName
+                it.id != id &&
+                    FileNames.sameName(it.fileName, target.fileName)
             }
             if (!namaDipakaiItemLain) {
                 runCatching { fileSaver.deleteFiles(target) }
@@ -1333,7 +1337,8 @@ class DownloadEngine(appContext: Context) {
                         // cadangan/stale terikat parkiran ini tetap
                         // dibuang di atas.
                         if (_items.value.none {
-                                it.id != id && it.fileName == item.fileName
+                                it.id != id &&
+                                    FileNames.sameName(it.fileName, item.fileName)
                             }) {
                             fileSaver.deleteFiles(item.copy(filePath = null))
                         }
@@ -1345,7 +1350,8 @@ class DownloadEngine(appContext: Context) {
                     // Penjaga nama sama #1837 berlaku sama di sini.
                     deleteAction = {
                         if (_items.value.none {
-                                it.id != id && it.fileName == item.fileName
+                                it.id != id &&
+                                    FileNames.sameName(it.fileName, item.fileName)
                             }) {
                             fileSaver.deleteFiles(item.copy(filePath = null))
                         }
@@ -1358,7 +1364,8 @@ class DownloadEngine(appContext: Context) {
                     // milik item lain yang masih terdaftar.
                     deleteAction = {
                         if (_items.value.none {
-                                it.id != id && it.fileName == item.fileName
+                                it.id != id &&
+                                    FileNames.sameName(it.fileName, item.fileName)
                             }) {
                             fileSaver.deleteFiles(item)
                         }
@@ -1494,8 +1501,12 @@ class DownloadEngine(appContext: Context) {
         // TERSISA di daftar segar berbagi path partial yang sama —
         // keluarkan dari penghapusan berbasis nama (itemnya tetap
         // keluar dari daftar; berkasnya dinilai ulang sapuan yatim).
-        val namaTerpakaiItemTersisa = _items.value.map { it.fileName }.toSet()
-        val amanDihapus = removed.filter { it.fileName !in namaTerpakaiItemTersisa }
+        val namaTerpakaiItemTersisa = _items.value.map { it.fileName }
+        val amanDihapus = removed.filter { item ->
+            namaTerpakaiItemTersisa.none {
+                FileNames.sameName(it, item.fileName)
+            }
+        }
         // Batch delete: varian massal FileSaver — satu listing folder
         // bersama untuk semua item (issue #1452), bukan satu per item.
         fileSaver.deleteFiles(amanDihapus)
@@ -2270,9 +2281,11 @@ class DownloadEngine(appContext: Context) {
         var current = result
         repeat(3) {
             val actual = current.fileName ?: return current
-            val others = _items.value.filter { it.id != id }.map { it.fileName }.toSet()
-            if (actual !in others) return current
-            val target = FileNames.unique(actual) { n -> n != actual && n in others }
+            val others = _items.value.filter { it.id != id }.map { it.fileName }
+            if (others.none { FileNames.sameName(it, actual) }) return current
+            val target = FileNames.unique(actual) { n ->
+                others.any { FileNames.sameName(it, n) }
+            }
             val probe = item.copy(
                 fileName = actual,
                 contentUri = current.contentUri ?: item.contentUri,
@@ -2314,7 +2327,9 @@ class DownloadEngine(appContext: Context) {
         // Unikkan terhadap item lain agar file hasil rename tidak menimpa
         // milik item lain (renameTo Linux menggantikan target diam-diam).
         val clean = FileNames.unique(FileNames.safe(newName.trim())) { n ->
-            n != item.fileName && _items.value.any { it.fileName == n }
+            _items.value.any {
+                it.id != id && FileNames.sameName(it.fileName, n)
+            }
         }
         // Validator nama bersama (issue #1165, residu #1139): jalur
         // remote sudah menolak kontrol ISO + pemformat arah Unicode
@@ -9090,7 +9105,7 @@ internal fun hasBlockingSameNameAttempt(
     itemId: String,
     fileName: String
 ): Boolean = attempts.any { (id, name, completed) ->
-    id != itemId && name == fileName && !completed
+    id != itemId && FileNames.sameName(name, fileName) && !completed
 }
 
 /** Status yang boleh di-cancel (issue #1616, pola #220): semua kecuali
