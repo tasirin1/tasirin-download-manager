@@ -102,9 +102,51 @@ class PermissionsMediaTest {
         assertFalse(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = false, writeStorageGranted = true))
         assertTrue(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = true, writeStorageGranted = true))
         // Izin WRITE dicabut di sistem: pref menyala tak lagi
-        // mengklaim akses penuh (issue #2915).
+        // mengklaim akses penuh di API 23-28 (issue #2915).
         assertFalse(Permissions.hasFullAccessForSdk(23, needsAccess = false, fsFullAccessPref = true, writeStorageGranted = false))
-        assertFalse(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = true, writeStorageGranted = false))
+        assertFalse(Permissions.hasFullAccessForSdk(28, needsAccess = false, fsFullAccessPref = true, writeStorageGranted = false))
+    }
+
+    @Test
+    fun `api 29 akses penuh ditentukan pref tanpa izin write`() {
+        // Issue #2940 (ekspektasi port-2940.py): WRITE dibatasi
+        // manifest maxSdkVersion 28 sehingga tak pernah granted
+        // di API 29; mensyaratkannya membuat akses penuh tak
+        // terjangkau selamanya di Android 10.
+        assertTrue(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = true, writeStorageGranted = false))
+        assertFalse(Permissions.hasFullAccessForSdk(29, needsAccess = false, fsFullAccessPref = false, writeStorageGranted = false))
+    }
+
+    @Test
+    fun `rekonsiliasi pref cermin hanya api 30 ke atas`() {
+        // Issue #2940 wajah kedua: di API <30 pref saklar
+        // pengguna, menulis nilai live kembali menghapusnya.
+        assertFalse(Permissions.fullAccessPrefMirrorsSystemForSdk(23))
+        assertFalse(Permissions.fullAccessPrefMirrorsSystemForSdk(28))
+        assertFalse(Permissions.fullAccessPrefMirrorsSystemForSdk(29))
+        assertTrue(Permissions.fullAccessPrefMirrorsSystemForSdk(30))
+        assertTrue(Permissions.fullAccessPrefMirrorsSystemForSdk(36))
+    }
+
+    @Test
+    fun `saklar ditampilkan dari pref di bawah 30 dan izin live di atasnya`() {
+        // Issue #2940: pref menyala + WRITE dicabut di API 23
+        // tetap tampil menyala (pilihan pengguna utuh), akses
+        // efektifnya yang mati.
+        assertTrue(Permissions.fullAccessSwitchShownForSdk(23, needsAccess = false, fsFullAccessPref = true))
+        assertTrue(Permissions.fullAccessSwitchShownForSdk(29, needsAccess = false, fsFullAccessPref = true))
+        assertFalse(Permissions.fullAccessSwitchShownForSdk(23, needsAccess = false, fsFullAccessPref = false))
+        assertFalse(Permissions.fullAccessSwitchShownForSdk(30, needsAccess = true, fsFullAccessPref = true))
+        assertTrue(Permissions.fullAccessSwitchShownForSdk(30, needsAccess = false, fsFullAccessPref = false))
+    }
+
+    @Test
+    fun `tombol izin storage tak tampil permanen di api 29`() {
+        assertFalse(Permissions.storagePermissionButtonVisibleForSdk(29, needsAccess = false, writeStorageGranted = false))
+        assertTrue(Permissions.storagePermissionButtonVisibleForSdk(28, needsAccess = false, writeStorageGranted = false))
+        assertFalse(Permissions.storagePermissionButtonVisibleForSdk(28, needsAccess = false, writeStorageGranted = true))
+        assertTrue(Permissions.storagePermissionButtonVisibleForSdk(30, needsAccess = true, writeStorageGranted = false))
+        assertFalse(Permissions.storagePermissionButtonVisibleForSdk(30, needsAccess = false, writeStorageGranted = false))
     }
 
     @Test
