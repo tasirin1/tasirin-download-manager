@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(tools): nama build/CI kanonis tetangga kini mewajibkan entri changelog** -- varian yaml/dotfile/override compose dan CI, sufiks Justfile/Earthfile/Tiltfile/Taskfile, serta path CircleCI/Buildkite ikut tercakup (issue #2967).
 - **fix(tools): bullet changelog tersembunyi gaya CSS modern kini tak terhitung terlihat** -- evaluator mengenal round/mod/sin/pow/var/notasi ilmiah, alpha warna modern dan color-mix, clip-path circle/polygon nol, overflow clip, margin jauh, translate ber-calc, serta properti scale/translate/zoom (issue #2966).
 - **fix(tools): alarm scope PGP nyaris-global kini menangkap kuantifier berulang berbatas 9 dan escape huruf besar** -- total kapasitas atom luas dijumlah, S/W/D besar setara huruf kecil, kuantifier persis ikut dihitung; kontrol sempit dan dua segmen tetap sah (issue #2945).
 - **fix(ci): publish rilis segar kini mengikat tag ke SHA yang dibangun dan diaudit** -- GH_SHA dari github.sha wajib SHA penuh, create memakai --target, audit targetCommitish/tag berlaku juga rilis segar dan diulang sesudah terbit; gerbang check_repo mengunci env dan ikatannya (issue #2944).

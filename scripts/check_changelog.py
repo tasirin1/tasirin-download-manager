@@ -103,6 +103,15 @@ CODE_BASENAMES = {
     "azure-pipelines.yml", "azure-pipelines.yaml",
     "bitbucket-pipelines.yml", ".travis.yml", "mix.exs",
     "SConstruct", "Vagrantfile", "Brewfile", "devcontainer.json",
+    # Tetangga langsung perluasan sebelumnya (issue #2967):
+    # varian yaml/dotfile/override nama CI dan compose yang sama
+    # berdampaknya; varian ber-sufiks ditangani pola di
+    # _butuh_changelog.
+    "bitbucket-pipelines.yaml", "compose.yml", "compose.yaml",
+    ".devcontainer.json", ".appveyor.yml", "appveyor.yml",
+    "appveyor.yaml", ".drone.yml", ".drone.yaml",
+    "cloudbuild.yaml", "cloudbuild.yml", ".gitlab-ci.yaml",
+    ".travis.yaml", "devcontainer.yaml", "devcontainer.yml",
 }
 _CODE_BASENAMES_RENDAH = {nama.lower() for nama in CODE_BASENAMES}
 
@@ -116,12 +125,28 @@ def _butuh_changelog(path: str) -> bool:
     # mengubah build/rilis.
     nama = path.rsplit("/", 1)[-1]
     rendah = nama.lower()
-    return (path.startswith(CODE_PREFIXES) or path in CODE_EXACT
+    return bool(path.startswith(CODE_PREFIXES) or path in CODE_EXACT
             or path.endswith(CODE_SUFFIXES)
             or rendah in _CODE_BASENAMES_RENDAH
             or rendah.startswith(("dockerfile.", "dockerfile-",
                                   "containerfile.",
                                   "containerfile-"))
+            # Varian ber-sufiks nama build kanonis (issue #2967):
+            # Justfile.dev, Earthfile.dev, Tiltfile.dev,
+            # Taskfile.dist.yml, docker-compose.override.yml,
+            # compose.override.yaml sama berdampaknya dengan
+            # nama polosnya.
+            or re.fullmatch(
+                r"(justfile|earthfile|tiltfile|makefile|rakefile|"
+                r"podfile|brewfile|vagrantfile|jenkinsfile|gemfile|"
+                r"sconstruct)[.-].+", rendah)
+            or re.fullmatch(
+                r"(taskfile|docker-compose|compose|"
+                r"bitbucket-pipelines|azure-pipelines|cloudbuild)"
+                r"([.-][^/]+)?\.(yml|yaml)", rendah)
+            or "/.circleci/" in path or path.startswith(".circleci/")
+            or "/.buildkite/" in path
+            or path.startswith(".buildkite/")
             or rendah.endswith((".dockerfile", ".containerfile",
                                  ".pro"))
             or "/src/" in path or path.startswith("src/")
@@ -1137,6 +1162,20 @@ def _self_test() -> int:
                       ("SConstruct", True),
                       ("Vagrantfile", True), ("Brewfile", True),
                       (".devcontainer/devcontainer.json", True),
+                      # Tetangga nama build/CI (issue #2967).
+                      ("bitbucket-pipelines.yaml", True),
+                      ("compose.yml", True), ("compose.yaml", True),
+                      ("docker-compose.override.yml", True),
+                      ("lib/compose.override.yaml", True),
+                      (".devcontainer.json", True),
+                      (".circleci/config.yml", True),
+                      (".buildkite/pipeline.yml", True),
+                      (".appveyor.yml", True), ("appveyor.yml", True),
+                      (".drone.yml", True), ("cloudbuild.yaml", True),
+                      ("Taskfile.dist.yml", True),
+                      ("Taskfile.local.yml", True),
+                      ("Justfile.dev", True), ("Earthfile.dev", True),
+                      ("Tiltfile.dev", True),
                       ("lib/README.md", False),
                       ("LICENSE", False)):
         harap(f"cakupan {path}", _butuh_changelog(path), mau)
