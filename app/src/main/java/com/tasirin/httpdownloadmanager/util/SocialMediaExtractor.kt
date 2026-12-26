@@ -4213,17 +4213,16 @@ object SocialMediaExtractor {
                     val key = line.substring(0, idx).trim()
                     val value = line.substring(idx + 1).trim()
                     // Validasi + plafon (issue #2904): nama wajib
-                    // token HTTP, nilai tanpa kontrol (CR di
-                    // tengah nilai membuat setRequestProperty
-                    // melempar dan menggagalkan seluruh ekstraksi),
-                    // duplikat beda kapital dimenangkan yang
-                    // terakhir secara deterministik.
+                    // token HTTP, nilai ASCII terlihat/tab saja
+                    // (CR maupun non-ASCII, issue #2963, membuat
+                    // setRequestProperty melempar dan
+                    // menggagalkan seluruh ekstraksi), duplikat
+                    // beda kapital dimenangkan yang terakhir
+                    // secara deterministik.
                     if (key.isNotEmpty() && value.isNotEmpty() &&
                         key.length <= 128 && value.length <= 8192 &&
                         key.all { isHttpTokenChar(it) } &&
-                        value.none {
-                            (it.code < 32 && it != '\t') || it.code == 127
-                        }
+                        isSafeHeaderValue(value)
                     ) {
                         val existing = out.keys.firstOrNull {
                             it.equals(key, ignoreCase = true)
@@ -4238,6 +4237,12 @@ object SocialMediaExtractor {
         }
         return out
     }
+
+    /** Nilai header aman dipasang (issue #2963, murni): hanya
+     *  tab dan ASCII terlihat 32..126 — kontrol, DEL, dan
+     *  non-ASCII ditolak platform header. */
+    internal fun isSafeHeaderValue(value: String): Boolean =
+        value.all { it == '\t' || it.code in 32..126 }
 
     /** Karakter token nama header HTTP (issue #2904, murni). */
     private fun isHttpTokenChar(c: Char): Boolean =

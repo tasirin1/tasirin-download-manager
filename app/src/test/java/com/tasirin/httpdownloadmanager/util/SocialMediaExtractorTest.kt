@@ -40,6 +40,16 @@ class SocialMediaExtractorTest {
             SocialMediaExtractor.parseUserHeaders("Bad Key: v\nGood: v")
         )
         assertTrue(SocialMediaExtractor.parseUserHeaders("X: a\rb").isEmpty())
+        // Issue #2963: nilai non-ASCII dibuang per header,
+        // header ASCII lain tetap lolos.
+        assertEquals(
+            mapOf("Good" to "v"),
+            SocialMediaExtractor.parseUserHeaders(
+                "X-Name: caf\u00E9\nGood: v"
+            )
+        )
+        assertTrue(SocialMediaExtractor.isSafeHeaderValue("a\tb"))
+        assertTrue(!SocialMediaExtractor.isSafeHeaderValue("caf\u00E9"))
         assertEquals(
             64,
             SocialMediaExtractor.parseUserHeaders(

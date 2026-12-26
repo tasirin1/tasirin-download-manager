@@ -69,5 +69,17 @@ class UserAgentCapTest {
             512,
             StoragePrefs.sanitizeUserAgent("x".repeat(600)).length
         )
+        // Issue #2963: non-ASCII dibuang sebelum plafon, jadi
+        // tak ada lemparan platform dan tak ada surrogate yatim.
+        assertEquals(
+            "Mozill /5.0",
+            StoragePrefs.sanitizeUserAgent("Mozill\u00E9 \uD83D\uDE00/5.0")
+        )
+        assertEquals(
+            "x".repeat(511) + "y",
+            StoragePrefs.sanitizeUserAgent(
+                "x".repeat(511) + "\uD83D\uDE00y"
+            )
+        )
     }
 }

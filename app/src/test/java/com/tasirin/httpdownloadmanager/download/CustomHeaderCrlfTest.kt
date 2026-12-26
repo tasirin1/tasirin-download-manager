@@ -41,8 +41,10 @@ class CustomHeaderCrlfTest {
         assertFalse(isSafeCustomHeader("X-A", "a\u0000b"))
         assertFalse(isSafeCustomHeader("X-A", "a\u001Fb"))
         assertFalse(isSafeCustomHeader("X-A", "a\u007Fb"))
-        // Tab dan obs-text non-ASCII sah di field-value.
-        assertTrue(isSafeCustomHeader("X-A", "a\tb \u00E9"))
+        // Tab sah; obs-text non-ASCII ditolak platform header
+        // walau sah RFC 9110 (issue #2963).
+        assertTrue(isSafeCustomHeader("X-A", "a\tb"))
+        assertFalse(isSafeCustomHeader("X-A", "caf\u00E9"))
     }
 
     @Test
