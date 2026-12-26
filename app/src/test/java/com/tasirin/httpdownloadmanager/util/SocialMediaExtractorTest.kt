@@ -2263,6 +2263,18 @@ class SocialMediaExtractorTest {
             listOf("a==\"x;y\"", "c=d"),
             SocialMediaExtractor.splitResultCookiePairs("a==\"x;y\"; c=d")
         )
+        // Issue #2964: nilai berkutip sah berisi '; nama='
+        // tak terbelah; tanpa kutip penutup tetap terbelah.
+        assertEquals(
+            listOf("a=\"x; b=c\"", "d=e"),
+            SocialMediaExtractor.splitResultCookiePairs(
+                "a=\"x; b=c\"; d=e"
+            )
+        )
+        assertEquals(
+            listOf("a=\"x", "b=c"),
+            SocialMediaExtractor.splitResultCookiePairs("a=\"x; b=c")
+        )
         assertEquals(
             "a=\"x;y\"; b=2",
             SocialMediaExtractor.mergeCookiePairs("a=\"x;y\"", "b=2")

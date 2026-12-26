@@ -496,10 +496,12 @@ object SocialMediaExtractor {
     /** Ada kutip penutup tak ter-escape sesudah [from] sebelum
      *  batas pasangan berikutnya (issue #2841 + #2901, murni):
      *  pada a="x; b="y" kutip pembuka nilai b bukan penutup
-     *  nilai a -- ';' yang diikuti pola nama= adalah batas
+     *  nilai a -- ';' yang diikuti pola nama=" adalah batas
      *  pasangan, jadi kutip sesudahnya milik pasangan itu.
-     *  ';' di dalam nilai berkutip sah (a="x;y") tak diikuti
-     *  pola nama= sebelum kutip penutupnya. */
+     *  Tetapi ';' diikuti nama=nilai polos bisa berada di
+     *  dalam nilai berkutip sah (a="x; b=c"; d=e, issue
+     *  #2964): pemindaian lanjut mencari kutip penutupnya,
+     *  dan tanpa penutup nilai itu memang tak tertutup. */
     private fun hasClosingQuote(text: String, from: Int): Boolean {
         var escaped = false
         for (i in from + 1 until text.length) {
@@ -517,7 +519,11 @@ object SocialMediaExtractor {
                         text[k] != '"' && !text[k].isWhitespace()
                     ) k++
                     if (k > j && k < text.length && text[k] == '=') {
-                        return false
+                        var m = k + 1
+                        while (m < text.length && text[m] == '=') m++
+                        if (m < text.length && text[m] == '"') {
+                            return false
+                        }
                     }
                 }
             }
