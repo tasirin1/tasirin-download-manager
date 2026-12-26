@@ -397,12 +397,45 @@ class FileSaver(context: Context) {
                 val f = File(dir, name)
                 // Issue #2873: klaim dinilai sadar-kapital-FAT --
                 // ejaan klaim bisa beda kapital dari nama item kini.
-                if (isPathClaimed(f.absolutePath, claims) && f !in files) {
+                // Issue #2937: string path yang cocok klaim tak
+                // cukup -- folder tujuan yang sesudah klaim dicatat
+                // ditukar symlink ke folder lain membuat path yang
+                // sama menunjuk .part senama milik korban. Induk
+                // kanonikal segar wajib masih direktori klaim itu.
+                val claim = matchingClaim(f.absolutePath, claims)
+                if (claim != null && partialDirStillClaimed(dir, claim) &&
+                    f !in files
+                ) {
                     files.add(f)
                 }
             }
         }
         return files
+    }
+
+    /** Hapus partial [item] dengan verifikasi ulang induk tepat
+     *  sebelum tiap delete (issue #2937): partialFiles menilai
+     *  saat daftar disusun, tetapi penukaran symlink di antara
+     *  penyusunan dan penghapusan tetap bisa mengalihkan hapus
+     *  ke .part senama folder korban -- pola dirStillCanonical
+     *  jalur hapus terbitan. Salinan internal privat aplikasi
+     *  dihapus langsung; berkas luar wajib klaimnya cocok DAN
+     *  induk kanonikal segarnya masih direktori klaim itu. */
+    fun deletePartialFiles(item: DownloadItem) {
+        val claims = StoragePrefs.externalStagingClaimEntries(appContext)
+            .map(::stagingClaimKey).toSet()
+        partialFiles(item).forEach { f ->
+            val parent = f.parentFile
+            if (parent == null || parent == downloadDir) {
+                runCatching { f.delete() }
+                return@forEach
+            }
+            val claim = matchingClaim(f.absolutePath, claims)
+                ?: return@forEach
+            if (partialDirStillClaimed(parent, claim)) {
+                runCatching { f.delete() }
+            }
+        }
     }
 
     companion object {
@@ -3863,7 +3896,7 @@ class FileSaver(context: Context) {
         knownDirs: Set<String>,
         dirListing: () -> Array<File>?
     ) {
-        partialFiles(item).forEach { runCatching { it.delete() } }
+        deletePartialFiles(item)
         // Scratch remux/adaptive item ikut dihapus sekarang
         // (issue #461): tanpa ini, menghapus item yang dijeda/gagal
         // tidak membebaskan ruang sampai sapuan yatim berumur >2 jam
@@ -5648,13 +5681,90 @@ internal fun sweptStagingEntries(
  *  menunjuk .part yang sama di SSD, dan pencocokan persis dulu
  *  memvonisnya asing lalu progres ditinggalkan. Primer ext4/f2fs
  *  tetap peka kapital: ejaan beda adalah berkas beda yang sah. */
-internal fun isPathClaimed(path: String, claims: Collection<String>): Boolean {
-    if (path in claims) return true
-    if (!StoragePrefs.isFatVolumePath(path)) return false
-    return claims.any {
+internal fun isPathClaimed(path: String, claims: Collection<String>): Boolean =
+    matchingClaim(path, claims) != null
+
+/** Klaim yang cocok dengan [path] (sadar-kapital-FAT), atau
+ *  null. Bentuk klaimnya sendiri dibutuhkan verifikasi induk
+ *  partial (issue #2937). Murni. */
+internal fun matchingClaim(
+    path: String,
+    claims: Collection<String>
+): String? {
+    if (path in claims) return path
+    if (!StoragePrefs.isFatVolumePath(path)) return null
+    return claims.firstOrNull {
         StoragePrefs.isFatVolumePath(it) &&
             it.equals(path, ignoreCase = true)
     }
+}
+
+/** Kunci banding direktori: alias mount primer/sekunder
+ *  dilipat ke bentuk /storage agar kanonikal segar berbentuk
+ *  alias (/data/media/0, /mnt/media_rw/<uuid>) tetap dinilai
+ *  direktori yang sama dengan induk klaim /storage-nya,
+ *  sedangkan symlink ke folder lain mengubah sisa path dan
+ *  tetap tertolak (issue #2937, pola alias #2878). Murni. */
+internal fun partialDirMountKey(path: String): String {
+    for (internal in listOf(
+        "/data/media/0",
+        "/mnt/user/0/emulated/0",
+        "/mnt/runtime/default/emulated/0",
+        "/mnt/runtime/read/emulated/0",
+        "/mnt/runtime/write/emulated/0"
+    )) {
+        if (path == internal || path.startsWith("$internal/")) {
+            return "/storage/emulated/0" + path.substring(internal.length)
+        }
+    }
+    for (prefix in listOf(
+        "/mnt/media_rw/", "/mnt/runtime/write/",
+        "/mnt/runtime/read/", "/mnt/runtime/default/"
+    )) {
+        if (path.startsWith(prefix)) {
+            val rest = path.removePrefix(prefix)
+            val volume = rest.substringBefore('/')
+            if (volume.isNotEmpty() && volume != "emulated") {
+                return "/storage/$rest"
+            }
+        }
+    }
+    return path
+}
+
+/** Kanonikal segar direktori [dirCanon] masih direktori induk
+ *  klaim partial [claimParent] (issue #2937, murni): alias
+ *  primer/mount dilipat, kapital hanya dilipat di volume FAT. */
+internal fun partialDirMatchesClaimParent(
+    dirCanon: String,
+    claimParent: String
+): Boolean {
+    val fresh = partialDirMountKey(dirCanon)
+    val claimed = partialDirMountKey(
+        VolumePaths.canonicalGrantPath(claimParent)
+    )
+    return if (
+        StoragePrefs.isFatVolumePath(fresh) ||
+        StoragePrefs.isFatVolumePath(claimed)
+    ) {
+        fresh.equals(claimed, ignoreCase = true)
+    } else {
+        fresh == claimed
+    }
+}
+
+/** Direktori kandidat partial [dir] masih menunjuk direktori
+ *  klaim [claimPath] (issue #2937): kanonikal segar (symlink
+ *  tiap leluhur terurai) dibandingkan induk klaim yang dicatat
+ *  saat .part dibuat. Direktori hilang/gagal kanonik =
+ *  fail-closed, sejajar dirStillCanonical. */
+internal fun partialDirStillClaimed(dir: File, claimPath: String): Boolean {
+    if (!dir.isDirectory) return false
+    val claimParent = claimPath.substringBeforeLast('/', "")
+    if (claimParent.isEmpty()) return false
+    val fresh = runCatching { dir.canonicalFile.absolutePath }
+        .getOrNull() ?: return false
+    return partialDirMatchesClaimParent(fresh, claimParent)
 }
 
 /** Baris MediaStore DATA membuktikan berkas nama-final sudah terbit
