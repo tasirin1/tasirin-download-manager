@@ -40,6 +40,16 @@ class SocialMediaExtractorTest {
             SocialMediaExtractor.parseUserHeaders("Bad Key: v\nGood: v")
         )
         assertTrue(SocialMediaExtractor.parseUserHeaders("X: a\rb").isEmpty())
+        // Issue #2963: nilai non-ASCII dibuang per header,
+        // header ASCII lain tetap lolos.
+        assertEquals(
+            mapOf("Good" to "v"),
+            SocialMediaExtractor.parseUserHeaders(
+                "X-Name: caf\u00E9\nGood: v"
+            )
+        )
+        assertTrue(SocialMediaExtractor.isSafeHeaderValue("a\tb"))
+        assertTrue(!SocialMediaExtractor.isSafeHeaderValue("caf\u00E9"))
         assertEquals(
             64,
             SocialMediaExtractor.parseUserHeaders(
@@ -1754,6 +1764,35 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `driveConfirmFormBlocks - plafon percobaan, bukan hanya kecocokan (issue 2941)`() {
+        // Banyak form tanpa penutup: pemindaian berhenti sesudah 64
+        // percobaan, bukan memindai ulang badan 16.384 char dari
+        // tiap posisi "<form" (kuadratik regex lama).
+        val unit = "<form action=\"https://drive.usercontent.google.com/download\">"
+        assertEquals(emptyList<Pair<String, String>>(),
+            SocialMediaExtractor.driveConfirmFormBlocks(unit.repeat(5000)))
+        assertEquals(null, SocialMediaExtractor.parseDriveConfirmUrl(unit.repeat(5000)))
+        // Bentuk realistis tetap setara regex lama: form tertutup,
+        // form tanpa penutup di akhir dokumen, form tanpa action
+        // dilewati, badan kelewat besar dilewati ke form berikutnya.
+        assertEquals(
+            listOf("https://a/b" to "isi", "https://c/d" to "tanpa tutup"),
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<form action=\"https://a/b\">isi</form>" +
+                    "<form>tanpa action</form>" +
+                    "<FORM ACTION=\"https://c/d\">tanpa tutup"
+            )
+        )
+        assertEquals(
+            listOf("https://c/d" to "ok"),
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<form action=\"https://a/b\">" + "x".repeat(20000) +
+                    "</form><form action=\"https://c/d\">ok</form>"
+            )
+        )
+    }
+
+    @Test
     fun `youtubeFallbackRaceCapMs - cap balapan dari sisa anggaran total`() {
         // #1634: sisa besar dibatasi anggaran balapan sendiri (20 dtk).
         assertEquals(20_000L, SocialMediaExtractor.youtubeFallbackRaceCapMs(0L))
@@ -2223,6 +2262,18 @@ class SocialMediaExtractorTest {
         assertEquals(
             listOf("a==\"x;y\"", "c=d"),
             SocialMediaExtractor.splitResultCookiePairs("a==\"x;y\"; c=d")
+        )
+        // Issue #2964: nilai berkutip sah berisi '; nama='
+        // tak terbelah; tanpa kutip penutup tetap terbelah.
+        assertEquals(
+            listOf("a=\"x; b=c\"", "d=e"),
+            SocialMediaExtractor.splitResultCookiePairs(
+                "a=\"x; b=c\"; d=e"
+            )
+        )
+        assertEquals(
+            listOf("a=\"x", "b=c"),
+            SocialMediaExtractor.splitResultCookiePairs("a=\"x; b=c")
         )
         assertEquals(
             "a=\"x;y\"; b=2",

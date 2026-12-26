@@ -496,10 +496,12 @@ object SocialMediaExtractor {
     /** Ada kutip penutup tak ter-escape sesudah [from] sebelum
      *  batas pasangan berikutnya (issue #2841 + #2901, murni):
      *  pada a="x; b="y" kutip pembuka nilai b bukan penutup
-     *  nilai a -- ';' yang diikuti pola nama= adalah batas
+     *  nilai a -- ';' yang diikuti pola nama=" adalah batas
      *  pasangan, jadi kutip sesudahnya milik pasangan itu.
-     *  ';' di dalam nilai berkutip sah (a="x;y") tak diikuti
-     *  pola nama= sebelum kutip penutupnya. */
+     *  Tetapi ';' diikuti nama=nilai polos bisa berada di
+     *  dalam nilai berkutip sah (a="x; b=c"; d=e, issue
+     *  #2964): pemindaian lanjut mencari kutip penutupnya,
+     *  dan tanpa penutup nilai itu memang tak tertutup. */
     private fun hasClosingQuote(text: String, from: Int): Boolean {
         var escaped = false
         for (i in from + 1 until text.length) {
@@ -517,7 +519,11 @@ object SocialMediaExtractor {
                         text[k] != '"' && !text[k].isWhitespace()
                     ) k++
                     if (k > j && k < text.length && text[k] == '=') {
-                        return false
+                        var m = k + 1
+                        while (m < text.length && text[m] == '=') m++
+                        if (m < text.length && text[m] == '"') {
+                            return false
+                        }
                     }
                 }
             }
@@ -4213,17 +4219,16 @@ object SocialMediaExtractor {
                     val key = line.substring(0, idx).trim()
                     val value = line.substring(idx + 1).trim()
                     // Validasi + plafon (issue #2904): nama wajib
-                    // token HTTP, nilai tanpa kontrol (CR di
-                    // tengah nilai membuat setRequestProperty
-                    // melempar dan menggagalkan seluruh ekstraksi),
-                    // duplikat beda kapital dimenangkan yang
-                    // terakhir secara deterministik.
+                    // token HTTP, nilai ASCII terlihat/tab saja
+                    // (CR maupun non-ASCII, issue #2963, membuat
+                    // setRequestProperty melempar dan
+                    // menggagalkan seluruh ekstraksi), duplikat
+                    // beda kapital dimenangkan yang terakhir
+                    // secara deterministik.
                     if (key.isNotEmpty() && value.isNotEmpty() &&
                         key.length <= 128 && value.length <= 8192 &&
                         key.all { isHttpTokenChar(it) } &&
-                        value.none {
-                            (it.code < 32 && it != '\t') || it.code == 127
-                        }
+                        isSafeHeaderValue(value)
                     ) {
                         val existing = out.keys.firstOrNull {
                             it.equals(key, ignoreCase = true)
@@ -4238,6 +4243,12 @@ object SocialMediaExtractor {
         }
         return out
     }
+
+    /** Nilai header aman dipasang (issue #2963, murni): hanya
+     *  tab dan ASCII terlihat 32..126 — kontrol, DEL, dan
+     *  non-ASCII ditolak platform header. */
+    internal fun isSafeHeaderValue(value: String): Boolean =
+        value.all { it == '\t' || it.code in 32..126 }
 
     /** Karakter token nama header HTTP (issue #2904, murni). */
     private fun isHttpTokenChar(c: Char): Boolean =
@@ -4272,17 +4283,24 @@ object SocialMediaExtractor {
     internal fun driveDownloadUrl(fileId: String): String =
         "https://drive.google.com/uc?export=download&id=$fileId"
 
-    // Semua rentang dibatasi (issue #350): pola tak terbatas bersifat
-    // kuadratik pada HTML berisi banyak "<form " tanpa penutup (tiap
-    // posisi awal findAll memindai ulang jauh ke depan), dan
-    // withTimeoutOrNull tidak bisa menginterupsi loop regex. Batasnya
-    // jauh di atas ukuran form perantara Drive nyata (tag < 1KB, isi
-    // form hanya beberapa field tersembunyi) dan hasil parse terbukti
-    // setara untuk halaman realistis.
-    private val GD_FORM_BLOCK_RE =
+    // Pemindaian form konfirmasi Drive (issue #2941): regex blok
+    // lama tetap kuadratik walau rentangnya dibatasi — findAll
+    // mencoba ulang dari tiap "<form" dan tiap percobaan gagal
+    // memindai badan sampai 16.384 char, sedangkan plafon form
+    // hanya menghitung kecocokan. Kini pemindaian manual berurutan
+    // (driveConfirmFormBlocks) dengan plafon PERCOBAAN 64 form:
+    // tiap percobaan hanya menyentuh tag <=8.192 char + jendela
+    // badan <=16.384 char, jadi kerja total berplafon tetap berapa
+    // pun ukuran HTML (body bisa 16 MB) dan withTimeoutOrNull yang
+    // tak bisa menginterupsi loop regex tak lagi jadi sandaran.
+    // Regex tag hanya jalan di atas potongan tag yang sudah
+    // berplafon itu. Batas jauh di atas form perantara Drive nyata
+    // (tag < 1KB, isi hanya beberapa field tersembunyi); hasil
+    // setara regex lama untuk halaman realistis (port Python 1:1).
+    private val GD_FORM_TAG_RE =
         Regex(
-            "<form[^>]{0,1024}?action=\"([^\"]+)\"[^>]{0,1024}?>(.{0,16384}?)(?:</form>|$)",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            "<form[^>]{0,1024}?action=\"([^\"]+)\"[^>]{0,1024}?>",
+            RegexOption.IGNORE_CASE
         )
     private val GD_FORM_FIELD_A_RE =
         Regex("<input[^><]{1,1024}name=\"([^\"]{1,256})\"[^><]{1,1024}value=\"([^\"]{0,4096})\"", RegexOption.IGNORE_CASE)
@@ -4353,19 +4371,67 @@ object SocialMediaExtractor {
     private val HTML_ENTITY_RE =
         Regex("""&(#x[0-9a-fA-F]+|#X[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);""")
 
+    /** Blok form (action mentah, badan) dari HTML perantara Drive
+     *  (issue #2941): pemindaian manual berurutan, bukan findAll
+     *  regex blok yang kuadratik pada banyak "<form" tanpa
+     *  penutup. Plafon 64 PERCOBAAN form (termasuk yang gagal:
+     *  tanpa action, tag/badan kelewat besar) — bukan hanya
+     *  kecocokan — dan tiap percobaan berplafon tag 8.192 char +
+     *  jendela badan 16.384 char, jadi kerja total tetap walau
+     *  HTML 16 MB. Badan berhenti di "</form>" pertama dalam
+     *  jendela atau akhir dokumen dalam jendela, sama seperti
+     *  regex lama. Murni; ekspektasi + ukur ulang kuadratik
+     *  dibuktikan port Python 1:1. */
+    internal fun driveConfirmFormBlocks(html: String): List<Pair<String, String>> {
+        val blocks = ArrayList<Pair<String, String>>()
+        var pos = 0
+        var examined = 0
+        while (examined < 64) {
+            val start = html.indexOf("<form", pos, ignoreCase = true)
+            if (start < 0) break
+            examined++
+            val tagWindowEnd = minOf(html.length, start + 8192)
+            val tagEndRel = html.substring(start, tagWindowEnd).indexOf('>')
+            if (tagEndRel < 0) {
+                pos = start + 5
+                continue
+            }
+            val tagEnd = start + tagEndRel
+            val action = GD_FORM_TAG_RE.find(html.substring(start, tagEnd + 1))
+                ?.groupValues?.get(1)
+            if (action == null) {
+                pos = start + 5
+                continue
+            }
+            val bodyStart = tagEnd + 1
+            val windowEnd = minOf(html.length, bodyStart + 16384)
+            val closeRel = html.substring(
+                bodyStart, minOf(html.length, windowEnd + 7)
+            ).indexOf("</form>", ignoreCase = true)
+            when {
+                closeRel >= 0 && closeRel <= 16384 -> {
+                    blocks += action to html.substring(bodyStart, bodyStart + closeRel)
+                    pos = bodyStart + closeRel + 7
+                }
+                html.length - bodyStart <= 16384 -> {
+                    blocks += action to html.substring(bodyStart)
+                    pos = html.length
+                }
+                else -> pos = start + 5
+            }
+        }
+        return blocks
+    }
+
     internal fun parseDriveConfirmUrl(html: String): String? {
         // Form yang dipakai adalah form UNDUH-nya, bukan form pertama
         // dokumen (#247): halaman perantara bisa memuat form lain lebih
         // dulu. Field juga hanya dibaca dari DALAM form itu — field asing
         // bernama sama (mis. id) di luar form tidak boleh mencemari query
         // atau menimpa nilai aslinya.
-        var formsExamined = 0
-        for (form in GD_FORM_BLOCK_RE.findAll(html)) {
-            // Plafon pindai form (issue #2603).
-            if (++formsExamined > 64) break
-            val action = decodeHtmlEntities(form.groupValues[1])
+        for ((rawAction, body) in driveConfirmFormBlocks(html)) {
+            val action = decodeHtmlEntities(rawAction)
             if (!isDriveConfirmAction(action)) continue
-            val body = form.groupValues[2]
             val fields = LinkedHashMap<String, String>()
             // Nilai field di-decode entitas HTML (issue #2905)
             // seperti action: uuid ber-&amp; terkirim sebagai &

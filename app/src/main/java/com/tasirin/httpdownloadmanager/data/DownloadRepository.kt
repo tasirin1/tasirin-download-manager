@@ -70,9 +70,15 @@ class DownloadRepository(context: Context) {
         // Kegagalan decrypt v1: ikut menandai lemah (issue
         // #2919): blob rusak/kunci invalid yang dipertahankan
         // verbatim wajib memunculkan peringatan, bukan 401
-        // generik tanpa petunjuk.
+        // generik tanpa petunjuk. Dinilai terhadap payload yang
+        // masih tersimpan (issue #2962) agar peringatan bersih
+        // sesudah kredensial diperbaiki tanpa restart.
         weakStorageFound = storedCreds.values.any { isWeakCredentialQuad(it) } ||
-            Crypto.decryptFailureFound
+            Crypto.hasDecryptFailureAmong(
+                storedCreds.values.flatMap {
+                    listOf(it.first, it.second, it.third, it.fourth)
+                }
+            )
     }
 
     /** Apakah prefs menyimpan blob antrean (bedakan fresh install vs corrupt). */
@@ -170,9 +176,10 @@ class DownloadRepository(context: Context) {
             // Blob progres pra-pembatalan belum terhapus dari disk
             // (issue #2547): coba hapus lagi, dan jangan overlay
             // nilainya ke snapshot yang sudah dibatalkan.
-            if (progressInvalidationSettled(
-                    clearProgressBlobs(blocking = true),
-                    clearProgressInvalidationFlag(blocking = true)
+            if (settleProgressInvalidation(
+                    clearBlobs = { clearProgressBlobs(blocking = true) },
+                    clearFlag = { clearProgressInvalidationFlag(blocking = true) },
+                    persistFlag = { persistProgressInvalidationFlag(blocking = true) }
                 )
             ) {
                 progressInvalidationPending = false
@@ -311,9 +318,10 @@ class DownloadRepository(context: Context) {
         // instance berikutnya tetap tahu overlay wajib dilewati.
         val flagPersisted = progressPrefs.edit()
             .putBoolean(KEY_PROGRESS_INVALIDATED, true).commit()
-        if (progressInvalidationSettled(
-                clearProgressBlobs(blocking = true),
-                clearProgressInvalidationFlag(blocking = true)
+        if (settleProgressInvalidation(
+                clearBlobs = { clearProgressBlobs(blocking = true) },
+                clearFlag = { clearProgressInvalidationFlag(blocking = true) },
+                persistFlag = { persistProgressInvalidationFlag(blocking = true) }
             )
         ) {
             progressInvalidationPending = false
@@ -490,9 +498,10 @@ class DownloadRepository(context: Context) {
                 progressVersion, prepared.progressVersion, progressInvalidationPending
             )
         ) {
-            val clearOk = clearProgressBlobs(blocking)
-            if (progressInvalidationSettled(
-                    clearOk, clearProgressInvalidationFlag(blocking)
+            if (settleProgressInvalidation(
+                    clearBlobs = { clearProgressBlobs(blocking) },
+                    clearFlag = { clearProgressInvalidationFlag(blocking) },
+                    persistFlag = { persistProgressInvalidationFlag(blocking) }
                 )
             ) {
                 progressInvalidationPending = false
@@ -548,6 +557,19 @@ class DownloadRepository(context: Context) {
             // load berikutnya mencoba lagi — tak pernah membangkitkan
             // blob, hanya menunda pembersihan penanda.
             progressPrefs.edit().remove(KEY_PROGRESS_INVALIDATED).apply()
+            true
+        }
+
+    /** Catat (ulang) penanda utang persisten (issue #2939): dipanggil
+     *  settleProgressInvalidation hanya bila penghapusan blob gagal,
+     *  termasuk varian pencatatan awal invalidateProgress yang gagal
+     *  dan jalur writePrepared yang belum punya penanda sama sekali.
+     *  Hanya di dalam monitor kelas ini. */
+    private fun persistProgressInvalidationFlag(blocking: Boolean): Boolean =
+        if (blocking) {
+            progressPrefs.edit().putBoolean(KEY_PROGRESS_INVALIDATED, true).commit()
+        } else {
+            progressPrefs.edit().putBoolean(KEY_PROGRESS_INVALIDATED, true).apply()
             true
         }
 
@@ -837,6 +859,25 @@ internal fun progressInvalidationSettled(
     clearOk: Boolean,
     flagCleared: Boolean
 ): Boolean = clearOk && flagCleared
+
+/** Urutan pelunasan utang progres (issue #2939): penanda persisten
+ *  hanya boleh dihapus SESUDAH penghapusan blob terbukti berhasil.
+ *  Bentuk lama menilai kedua commit sebagai argumen sejajar, jadi
+ *  commit penghapusan penanda tetap jalan walau blob gagal terhapus
+ *  dan kematian proses membangkitkan byte yang dibatalkan. Bila
+ *  blob gagal, penanda justru dicatat (ulang) agar utang bertahan
+ *  lintas proses. Murni; urutan dibuktikan port Python 1:1. */
+internal fun settleProgressInvalidation(
+    clearBlobs: () -> Boolean,
+    clearFlag: () -> Boolean,
+    persistFlag: () -> Boolean
+): Boolean {
+    if (!clearBlobs()) {
+        persistFlag()
+        return false
+    }
+    return clearFlag()
+}
 
 /** Baca String prefs tahan tipe salah (issue #2592):
  *  SharedPreferences.getString melempar ClassCastException bila

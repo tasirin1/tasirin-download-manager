@@ -1259,10 +1259,14 @@ object StoragePrefs {
      *  karakter kontrol termasuk CR/LF dibuang — tempelan
      *  multi-baris dulu membuat setRequestProperty melempar
      *  pada semua unduhan atau menyuntikkan header tambahan.
-     *  Plafon panjang diterapkan sesudah pembersihan. */
+     *  Non-ASCII juga dibuang (issue #2963): implementasi
+     *  header platform menolak nilai di atas ASCII terlihat
+     *  dengan kelas kegagalan yang sama, dan membuangnya
+     *  sebelum plafon mencegah take() membelah pasangan
+     *  surrogate. Plafon diterapkan sesudah pembersihan. */
     internal fun sanitizeUserAgent(value: String): String =
         value.replace(Regex("\\r\\n|\\r|\\n"), " ")
-            .filterNot { it.isISOControl() }
+            .filter { it.code in 32..126 }
             .trim()
             .take(MAX_USER_AGENT_LENGTH)
 

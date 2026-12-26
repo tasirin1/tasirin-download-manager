@@ -124,11 +124,31 @@ object CrashLog {
             .take(80)
             .ifEmpty { "crash" }
 
+    /** Append teks bebas berplafon sisa (issue #2965, murni):
+     *  hanya potongan yang muat yang disalin ke builder —
+     *  pesan exception raksasa tak lagi di-append utuh
+     *  sebelum pemeriksaan plafon. Pemotongan tak membelah
+     *  pasangan surrogate. */
+    internal fun appendBounded(sb: StringBuilder, text: String, maxChars: Int) {
+        val remaining = maxChars - sb.length
+        if (remaining <= 0) return
+        if (text.length <= remaining) {
+            sb.append(text)
+        } else {
+            sb.append(text, 0, safeHeadCut(text, remaining))
+        }
+    }
+
     /** Stack trace berplafon saat dibangun (issue #2920):
      *  throwable/suppressed raksasa dulu dibangun utuh oleh
      *  Log.getStackTraceString sebelum cap membayar memori
      *  penuh. Rantai cause dan suppressed dibatasi jumlah
-     *  dan total char; pemotongan tak membelah surrogate. */
+     *  dan total char; tiap teks bebas (nama kelas, pesan,
+     *  frame, pesan suppressed) di-append berplafon sisa
+     *  (issue #2965) dan pemotongan tak membelah surrogate.
+     *  Array frame dari platform tetap dibuat utuh oleh
+     *  Throwable — tak ada API parsialnya; yang berplafon
+     *  adalah pembangunan teksnya. */
     internal fun boundedStackTrace(
         t: Throwable,
         maxChars: Int = MAX_BYTES
@@ -138,12 +158,17 @@ object CrashLog {
         var depth = 0
         while (current != null && depth < 8) {
             if (depth > 0) sb.append("Caused by: ")
-            sb.append(current.javaClass.name)
-            current.message?.let { sb.append(": ").append(it) }
+            appendBounded(sb, current.javaClass.name, maxChars)
+            current.message?.let {
+                appendBounded(sb, ": ", maxChars)
+                appendBounded(sb, it, maxChars)
+            }
             sb.append('\n')
             for (frame in current.stackTrace) {
                 if (sb.length >= maxChars) break
-                sb.append("\tat ").append(frame.toString()).append('\n')
+                appendBounded(sb, "\tat ", maxChars)
+                appendBounded(sb, frame.toString(), maxChars)
+                if (sb.length < maxChars) sb.append('\n')
             }
             val suppressed = current.suppressed
             if (suppressed.isNotEmpty() && sb.length < maxChars) {
@@ -151,8 +176,12 @@ object CrashLog {
                     .append(" exception(s)\n")
                 for (sup in suppressed.take(4)) {
                     if (sb.length >= maxChars) break
-                    sb.append("\t\t").append(sup.javaClass.name)
-                    sup.message?.let { sb.append(": ").append(it) }
+                    appendBounded(sb, "\t\t", maxChars)
+                    appendBounded(sb, sup.javaClass.name, maxChars)
+                    sup.message?.let {
+                        appendBounded(sb, ": ", maxChars)
+                        appendBounded(sb, it, maxChars)
+                    }
                     sb.append('\n')
                 }
             }
@@ -245,15 +274,29 @@ object CrashLog {
      *  proses mati di tengah fallback trim bisa meninggalkan
      *  .bak tanpa crash.log (wajib dipulihkan) atau .bak basi
      *  di samping crash.log baru yang sudah terpasang (wajib
-     *  dibuang). Murni; dibuktikan port Python 1:1. */
+     *  dibuang). Dinilai dari berkas reguler (isFile), bukan
+     *  exists() (issue #2961, sejalan ekspor #2907): crash.log
+     *  yang diganti direktori tak boleh memvonis .bak log
+     *  sungguhan untuk dibuang, dan .bak direktori tak boleh
+     *  masuk jalur restore. Murni; dibuktikan port Python 1:1. */
     internal fun crashLogBakAction(
-        fileExists: Boolean,
-        bakExists: Boolean
+        fileIsFile: Boolean,
+        bakIsFile: Boolean
     ): String = when {
-        !bakExists -> "none"
-        fileExists -> "delete"
+        !bakIsFile -> "none"
+        fileIsFile -> "delete"
         else -> "restore"
     }
+
+    /** Berkas tujuan append bila crash.log ada tetapi bukan
+     *  berkas reguler (issue #2961, murni): entri rusak/
+     *  direktori tak bisa di-append, jadi entri baru menempel
+     *  ke .bak (yang dibaca ekspor saat crash.log tak terbaca)
+     *  alih-alih hilang ditelan runCatching. */
+    internal fun crashLogAppendFileTarget(
+        fileExists: Boolean,
+        fileIsFile: Boolean
+    ): String = if (fileExists && !fileIsFile) "bak" else "file"
 
     /** Tujuan tulis sesudah percobaan restore .bak (issue
      *  #2785, murni): restore gagal -> entri baru menempel ke
@@ -316,7 +359,7 @@ object CrashLog {
                 // hilang dari crash.log selamanya.
                 val bak = File(dir, "$FILE_NAME.bak")
                 var target = file
-                when (crashLogBakAction(file.exists(), bak.exists())) {
+                when (crashLogBakAction(file.isFile, bak.isFile)) {
                     "restore" -> {
                         // Salin lewat tmp (issue #2785): copy
                         // langsung yang gagal di tengah menyisakan
@@ -335,6 +378,15 @@ object CrashLog {
                         }
                     }
                     "delete" -> bak.delete()
+                }
+                // crash.log direktori/rusak (issue #2961): restore
+                // di atas pasti gagal menimpanya dan target sudah
+                // .bak; tanpa .bak pun entri baru wajib ke .bak,
+                // bukan gagal append ke direktori.
+                if (target == file &&
+                    crashLogAppendFileTarget(file.exists(), file.isFile) == "bak"
+                ) {
+                    target = bak
                 }
                 // withInitial tak pernah null: tanpa fallback Elvis mati
                 // (pola sama seperti DEFAULT_NAME_FORMAT jilid 3).

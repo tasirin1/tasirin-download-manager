@@ -8881,14 +8881,17 @@ internal fun isStoredCookieOriginAcceptable(origin: String?, domain: String): Bo
  *  nama ber-spasi/titik-dua/kontrol/non-ASCII membuat
  *  setRequestProperty platform melempar dan menggagalkan seluruh
  *  attempt yang lalu di-retry dengan header sama, alih-alih header
- *  itu saja yang dibuang. Nilai boleh HTAB/SP/VCHAR/obs-text;
- *  kontrol lain (termasuk CR/LF penyuntik header) dan DEL ditolak.
+ *  itu saja yang dibuang. Nilai hanya HTAB/SP/VCHAR: kontrol
+ *  lain (termasuk CR/LF penyuntik header), DEL, dan non-ASCII
+ *  ditolak (issue #2963) — obs-text sah menurut RFC 9110
+ *  tetapi implementasi header platform menolaknya dengan
+ *  lemparan yang menggagalkan seluruh attempt.
  *  Murni agar bisa di-unit-test. */
 internal fun isSafeCustomHeader(key: String, value: String): Boolean =
     key.isNotEmpty() && key.all {
         it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' ||
             it in "!#$%&'*+-.^_`|~"
-    } && value.none { (it < ' ' && it != '\t') || it == '\u007F' }
+    } && value.all { it == '\t' || it.code in 32..126 }
 
 /** Peringatan overrun ukuran untuk pengguna (issue #1629): bila byte yang
  *  diterima melebihi klaim Content-Length, kembalikan kalimat peringatan;

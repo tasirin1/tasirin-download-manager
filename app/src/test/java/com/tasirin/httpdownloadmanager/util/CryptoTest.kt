@@ -97,4 +97,30 @@ class CryptoTest {
         assertTrue(Crypto.decryptFailureFound)
         Crypto.resetDecryptFailureForTest()
     }
+
+    @Test
+    fun `kegagalan decrypt bersih sesudah payload tak tersimpan lagi (issue 2962)`() {
+        Crypto.resetDecryptFailureForTest()
+        assertEquals("", Crypto.decrypt("v1:tanpapemisah"))
+        // Masih tersimpan verbatim: peringatan hidup.
+        assertTrue(Crypto.hasDecryptFailureAmong(listOf("v1:tanpapemisah", "v1:sehat")))
+        assertTrue(Crypto.decryptFailureFound)
+        // Dimasukkan ulang / blob dihapus: bersih tanpa restart.
+        assertTrue(!Crypto.hasDecryptFailureAmong(listOf("v1:baru")))
+        assertTrue(!Crypto.decryptFailureFound)
+        assertTrue(!Crypto.hasDecryptFailureAmong(emptyList()))
+        // Inti murninya: irisan hash gagal dengan hash tersimpan.
+        val failed = setOf(
+            Crypto.decryptFailureHash("v1:rusak"),
+            Crypto.decryptFailureHash("v1:lain")
+        )
+        assertEquals(
+            setOf(Crypto.decryptFailureHash("v1:rusak")),
+            Crypto.pruneDecryptFailures(
+                failed,
+                setOf(Crypto.decryptFailureHash("v1:rusak"))
+            )
+        )
+        Crypto.resetDecryptFailureForTest()
+    }
 }
