@@ -2456,10 +2456,22 @@ def admin_consistency() -> Result:
         else:
             env_publish = langkah_publish[0].get("env") or {}
             for kunci in ("GH_TOKEN", "GH_EVENT_BEFORE",
-                          "GH_REPOSITORY", "GH_RUN_NUMBER"):
+                          "GH_REPOSITORY", "GH_RUN_NUMBER",
+                          "GH_SHA"):
                 if kunci not in env_publish:
                     problems.append(
                         f"build.yml: env {kunci} hilang dari langkah publish")
+            # Tag rilis segar wajib terikat SHA run (issue #2944):
+            # --target pada create + audit targetCommitish; tanpa
+            # keduanya tag menunjuk default branch yang bergerak.
+            skrip_publish = (ROOT / "scripts"
+                             / "publish-audit-rilis.sh").read_text(
+                                 encoding="utf-8")
+            if '--target "$GH_SHA"' not in skrip_publish or \
+                    "targetCommitish" not in skrip_publish:
+                problems.append(
+                    "publish-audit-rilis.sh: ikatan tag ke GH_SHA "
+                    "(--target/targetCommitish) hilang (issue #2944)")
         env_atas = build_data.get("env") or {}
         if "MAX_APK_BYTES" not in env_atas:
             problems.append("build.yml: env MAX_APK_BYTES hilang")

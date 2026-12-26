@@ -574,4 +574,5 @@ jobs:
           GH_EVENT_BEFORE: ${{ github.event.before }}
           GH_REPOSITORY: ${{ github.repository }}
           GH_RUN_NUMBER: ${{ github.run_number }}
+          GH_SHA: ${{ github.sha }}
         run: bash scripts/publish-audit-rilis.sh
