@@ -622,6 +622,20 @@ class VolumePathsTest {
             "/storage/emulated/0/…/…",
             redactDiagnosticPath("/storage/emulated/0/Download/rahasia")
         )
+        // Issue #2954 (port2954.py): segmen sesudah emulated
+        // yang bukan ID user numerik ikut disamarkan.
+        assertEquals(
+            "/storage/emulated/…/…",
+            redactDiagnosticPath("/storage/emulated/Keluarga/Download")
+        )
+        assertEquals(
+            "/storage/emulated/10/…",
+            redactDiagnosticPath("/storage/emulated/10/Download")
+        )
+        assertEquals(
+            "/storage/emulated/legacy/…",
+            redactDiagnosticPath("/storage/emulated/legacy/Download")
+        )
         // Issue #2882 (port2882.py): paket aplikasi lain disamarkan,
         // paket sendiri dipertahankan.
         assertEquals(

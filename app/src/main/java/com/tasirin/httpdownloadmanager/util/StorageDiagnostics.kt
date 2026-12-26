@@ -405,7 +405,14 @@ internal fun redactDiagnosticPath(path: String): String {
     when {
         segments.size >= 3 && segments[0] == "storage" &&
             segments[1] == "emulated" -> {
-            rootSegments = listOf("storage", "emulated", segments[2])
+            // Segmen ketiga hanya dipertahankan bila ID user
+            // numerik/alias legacy (issue #2954): folder warisan
+            // ketik manual /storage/emulated/<nama-pribadi>/...
+            // dulu mempertahankan nama itu di ekspor log.
+            val userSegment = segments[2].takeIf { seg ->
+                seg == "legacy" || seg.all { it.isDigit() }
+            } ?: "…"
+            rootSegments = listOf("storage", "emulated", userSegment)
             rest = segments.drop(3)
         }
         segments.size >= 2 && segments[0] == "storage" -> {
