@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(tools): nama berkas rahasia gabungan/dotfile/ekstensi tetangga kini tertangkap cek-cepat** -- stem panjang boleh menempel tanpa pemisah, dotfile dan tanpa ekstensi ikut dilarang, ekstensi teks/konfigurasi diperluas; stem pendek ambigu dijangkar di ujung stem agar spinner/author tak tertangkap (issue #2942).
 - **fix(remote): pasangan tertanam yang sudah tersamar tak ditelan ulang** -- query URL yang sudah diredaksi mempertahankan parameter jinak sesudahnya (issue #2866).
 - **fix(remote): buang else menggantung tahap JSON redaksi** -- sisa pemindahan blok tertanam membuat berkas tak terkompilasi (issue #2866).
 - **fix(remote): penilaian pasangan tertanam di tahap nama-nilai** -- perbaikan sebelumnya mendarat di tahap JSON; kini di tahap nama-nilai umum tempat pasangan itu tertelan (issue #2866).
