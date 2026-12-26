@@ -1285,9 +1285,58 @@ object ServerSecurity {
      *  Potongan 1.024 > 400 yang disimpan memberi margin agar
      *  rahasia yang mulai di dalam jendela simpan tetap utuh
      *  bentuknya saat pola redaksi menilai. Ekspor teks utuh
-     *  tetap memakai [redactLogTextForExport] tanpa potongan. */
-    fun redactLogMessageForAppend(message: String): String =
-        redactLogTextForExport(message.take(1024))
+     *  tetap memakai [redactLogTextForExport] tanpa potongan.
+     *
+     *  Potongan bisa memutus nilai JSON berkutip/array/objek
+     *  panjang (issue #2948): pola JSON mewajibkan penutup,
+     *  jadi awal rahasia di jendela simpan lolos mentah. Bila
+     *  potongan berakhir di dalam kutip/kurung, penutup
+     *  sintetis ditambah sebelum pipa -- sentinel langka
+     *  tersisip di antara tiap penutup menandai persis awal
+     *  sisa sintetis yang tak tertelan redaksi untuk dibuang
+     *  dari hasil, tanpa menelan kutip/kurung asli. Bentuk
+     *  telanjang/header/URL tak butuh penutup dan tak diubah. */
+    fun redactLogMessageForAppend(message: String): String {
+        if (message.length <= 1024) return redactLogTextForExport(message)
+        val cut = message.take(1024)
+        if (!logCutInsideQuoteOrBracket(cut)) {
+            return redactLogTextForExport(cut)
+        }
+        val synthetic = listOf("", "x", "\"", "'", "]", "]", "}", "}", "")
+            .joinToString(LOG_APPEND_SENTINEL)
+        val redacted = redactLogTextForExport(cut + synthetic)
+        val tail = redacted.indexOf(LOG_APPEND_SENTINEL)
+        return if (tail < 0) redacted else redacted.substring(0, tail)
+    }
+
+    private val LOG_APPEND_SENTINEL = "\u0001\u0002\u0003"
+
+    /** Benarkah potongan log berakhir di dalam kutip atau
+     *  kurung yang belum tertutup (issue #2948). Escape di
+     *  dalam kutip dilewati; kurung di dalam kutip tak dihitung. */
+    private fun logCutInsideQuoteOrBracket(cut: String): Boolean {
+        var inSingle = false
+        var inDouble = false
+        var depth = 0
+        var i = 0
+        while (i < cut.length) {
+            val c = cut[i]
+            if ((inSingle || inDouble) && c == '\\') {
+                i += 2
+                continue
+            }
+            when {
+                inDouble -> if (c == '"') inDouble = false
+                inSingle -> if (c == '\'') inSingle = false
+                c == '"' -> inDouble = true
+                c == '\'' -> inSingle = true
+                c == '[' || c == '{' -> depth++
+                c == ']' || c == '}' -> if (depth > 0) depth--
+            }
+            i++
+        }
+        return inSingle || inDouble || depth > 0
+    }
 
     /** Header kredensial di teks bebas (issue #2568): nilai
      *  sampai akhir baris — `Authorization: Bearer …` dua token
@@ -1364,7 +1413,7 @@ object ServerSecurity {
         Regex("\\b(response|cnonce|opaque)(\\s*[:=]\\s*)[^\\s,;\\]}\"'<]+", RegexOption.IGNORE_CASE)
 
     private val LOG_NAME_VALUE_RE =
-        Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*(?:=>|:=|[:=])\\s*)((?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'?|[^\\s,;\\]}\"'<{\\[(][^\\s,;\\]}\"'{\\[(]*)(?:[^\\s,;\\]}\"'{\\[(]*(?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'?)?[^\\s,;\\]}\"'{\\[(]*)?)", RegexOption.IGNORE_CASE)
+        Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*(?:=>|:=|[:=])\\s*)((?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'?|[^\\s,;\\]}\"'<{\\[(][^\\s,;\\]}\"'{\\[(]*)(?:[^\\s,;\\]}\"'{\\[(]*(?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'?)?[^\\s,;\\]}\"'{\\[(]*)?(?:\\s+(?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'?|[^\\s,;\\]}\"'{\\[(]+)(?:\\s+(?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'?|[^\\s,;\\]}\"'{\\[(]+))?)?)", RegexOption.IGNORE_CASE)
 
     /** URL di dalam teks bebas (issue #2568: skema apa pun +
      *  protocol-relative, bukan hanya http — userinfo

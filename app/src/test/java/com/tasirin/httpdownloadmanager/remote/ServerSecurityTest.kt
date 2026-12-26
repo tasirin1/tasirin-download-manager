@@ -321,6 +321,88 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogMessageForAppend_jsonPanjangTerpotongTetapTersamar() {
+        // Issue #2948: potongan 1.024 char memutus nilai JSON
+        // berkutip/array/objek panjang sehingga pola JSON tak
+        // cocok dan awal rahasia tersimpan mentah. Penutup
+        // sintetis sesudah potongan membuat pola menilai bentuk
+        // utuhnya; nilai harapan dibuktikan port Python 1:1.
+        val panjang = "A".repeat(2_000)
+        val cases = mapOf(
+            "ERROR {\"token\":\"$panjang\"}" to
+                "ERROR {\"token\":\"<redacted>\"",
+            "ERROR {\"token\": [\"$panjang\"]}" to
+                "ERROR {\"token\": <redacted>",
+            "ERROR {\"token\": {\"v\":\"$panjang\"}}" to
+                "ERROR {\"token\": <redacted>",
+            "ERROR {'token':'$panjang'}" to
+                "ERROR {'token':'<redacted>'",
+            "ERROR {\"token\":[[\"$panjang\"]]}" to
+                "ERROR {\"token\":<redacted>",
+            "ERROR {\"token\":{\"a\":{\"b\":\"$panjang\"}}}" to
+                "ERROR {\"token\":<redacted>",
+            "note: token: \"$panjang\"" to
+                "note: token: \"<redacted>\"",
+            "note: token='$panjang'" to
+                "note: token='<redacted>'",
+            "FS DELETE: token=$panjang /ppp" to
+                "FS DELETE: token=<redacted>",
+            "Authorization: Bearer $panjang" to
+                "Authorization: <redacted>",
+            "GET http://h/f?token=$panjang HTTP/1.1" to
+                "GET http://h/f?token=<redacted>"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(
+                expected,
+                ServerSecurity.redactLogMessageForAppend(input)
+            )
+        }
+        // Backslash tepat di batas potongan tak meng-escape
+        // penutup sintetis; kontrol pendek dan jinak panjang
+        // tetap persis seperti sebelumnya.
+        assertEquals(
+            "ERROR {\"token\":\"<redacted>\"",
+            ServerSecurity.redactLogMessageForAppend(
+                "ERROR {\"token\":\"" + "A".repeat(1_005) +
+                    "\\" + panjang + "\"}"
+            )
+        )
+        assertEquals(
+            "ERROR {\"token\":\"<redacted>\"}",
+            ServerSecurity.redactLogMessageForAppend(
+                "ERROR {\"token\":\"shortsecret\"}"
+            )
+        )
+        assertEquals(
+            "LOGIN " + "a".repeat(1_018),
+            ServerSecurity.redactLogMessageForAppend(
+                "LOGIN " + "a".repeat(2_000)
+            )
+        )
+        assertEquals(
+            "note: name=\"hello " + "b".repeat(1_006),
+            ServerSecurity.redactLogMessageForAppend(
+                "note: name=\"hello " + "b".repeat(2_000) + "\" end"
+            )
+        )
+        // Pasangan tertanam berjarak spasi ikut tertangkap
+        // ekstensi nilai tahap nama-nilai.
+        assertEquals(
+            "note: token: \"<redacted>\" end",
+            ServerSecurity.redactLogTextForExport(
+                "note: token: \"abc123hash\" end"
+            )
+        )
+        assertEquals(
+            "note: token = <redacted> end",
+            ServerSecurity.redactLogTextForExport(
+                "note: token = abc123hash end"
+            )
+        )
+    }
+
+    @Test
     fun redactLogText_pasanganTertanamBerkolonBerkutipDisamarkan() {
         // Issue #2931: pasangan rahasia tertanam di nilai nama
         // luar yang jinak -- berkolon, bernilai berkutip, nama
