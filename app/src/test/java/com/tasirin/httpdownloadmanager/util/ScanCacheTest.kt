@@ -87,5 +87,9 @@ class ScanCacheTest {
         assertEquals(0L, MediaLibrary.observerDebounceDelayMs(20_001L, 10_000L))
         assertEquals(5_001L, MediaLibrary.observerDebounceDelayMs(15_000L, 10_000L))
         assertEquals(1L, MediaLibrary.observerDebounceDelayMs(20_000L, 10_000L))
+        // Issue #2959 (port2959.py): perubahan pertama sesudah
+        // boot (sentinel belum-pernah) invalidasi sekarang.
+        assertEquals(0L, MediaLibrary.observerDebounceDelayMs(5_000L, -1L))
+        assertEquals(0L, MediaLibrary.observerDebounceDelayMs(0L, -1L))
     }
 }

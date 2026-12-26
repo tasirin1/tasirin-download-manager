@@ -1299,6 +1299,12 @@ object MediaLibrary {
         lastInvalidate: Long,
         windowMs: Long = 10_000L
     ): Long {
+        // Belum pernah invalidasi (sentinel negatif, issue
+        // #2959): jam elapsedRealtime mulai dari boot, jadi
+        // lastInvalidate awal 0 membuat perubahan pertama
+        // dalam 10 detik pertama sesudah boot dinilai di
+        // dalam jendela debounce dan ditunda.
+        if (lastInvalidate < 0L) return 0L
         val elapsed = nowElapsed - lastInvalidate
         return if (elapsed > windowMs) 0L else windowMs - elapsed + 1
     }
@@ -1317,7 +1323,9 @@ object MediaLibrary {
                 // bersih — tanpa keduanya observer ganda menumpuk.
                 val handler = Handler(Looper.getMainLooper())
                 val observer = object : ContentObserver(handler) {
-                    private var lastInvalidate = 0L
+                    // Sentinel belum-pernah (issue #2959), bukan
+                    // 0 yang berarti "invalidasi saat boot".
+                    private var lastInvalidate = -1L
                     private var pending: Runnable? = null
                     override fun onChange(selfChange: Boolean) {
                         val now = android.os.SystemClock.elapsedRealtime()
