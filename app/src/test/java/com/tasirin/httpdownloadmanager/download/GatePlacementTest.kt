@@ -349,4 +349,19 @@ class GatePlacementTest {
             sidecar < firstRead
         )
     }
+
+    @Test
+    fun `sidecar identitas adaptif dibuang sesudah publish (issue 2947)`() {
+        val src = stripNonCode(engineSource())
+        assertGateInside(
+            src,
+            "fun downloadAdaptiveMuxed(",
+            "videoMp4.name +"
+        )
+        assertGateInside(
+            src,
+            "fun downloadAdaptiveMuxed(",
+            "audioM4a.name +"
+        )
+    }
 }

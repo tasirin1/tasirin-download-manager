@@ -3551,9 +3551,12 @@ class FileSaver(context: Context) {
      *  aplikasi sampai sapuan yatim berumur >2 jam berjalan. Nama dari
      *  sumber tunggal adaptiveTempNames. */
     fun deleteAdaptiveTemps(item: DownloadItem) {
-        adaptiveTempNames(item).forEach { name ->
-            runCatching { File(downloadDir, name).delete() }
-        }
+        // Sidecar identitas ikut dibuang (issue #2947): temp tanpa
+        // sidecar-nya hanya menyisakan yatim .part.id.
+        (adaptiveTempNames(item) + adaptiveIdentityNames(item))
+            .forEach { name ->
+                runCatching { File(downloadDir, name).delete() }
+            }
     }
 
     /** Ada temp adaptif milik item ini di downloadDir (issue #1620):
@@ -3881,6 +3884,9 @@ class FileSaver(context: Context) {
         val extraNames = buildSet {
             addAll(protectedPartialNames(item))
             addAll(adaptiveTempNames(item))
+            // Sidecar identitas adaptif ikut vonis hapus final
+            // (issue #2947), tanpa syarat status seperti temp-nya.
+            addAll(adaptiveIdentityNames(item))
         }
         extraNames.forEach { name -> runCatching { File(downloadDir, name).delete() } }
         // Sidecar warisan mesin lama yang sudah dihapus (issue #1437):
@@ -5445,6 +5451,11 @@ internal fun protectedPartialNames(item: com.tasirin.httpdownloadmanager.data.Do
         // tersapu sebagai yatim biasa.
         if (adaptiveTempsProtected(item.state)) {
             addAll(adaptiveTempNames(item))
+            // Sidecar identitasnya ikut dilindungi selama temp
+            // masih bahan resume (issue #2947): menyapu sidecar
+            // saja membuat resume tak terverifikasi dan mengulang
+            // dari nol.
+            addAll(adaptiveIdentityNames(item))
         }
     }
 }
@@ -5465,6 +5476,25 @@ internal fun adaptiveTempNames(
     return buildSet {
         for (kind in listOf("muxed", "audioM4a", "videoMp4")) {
             add(FileNames.safe("$tempBase.$kind") + ".part")
+        }
+    }
+}
+
+/** Nama sidecar identitas temp adaptif milik satu item (issue
+ *  #2947): temp video/audio masing-masing punya sidecar
+ *  `<temp>.part.id` di sampingnya; keluaran remux tidak. Dipisah
+ *  dari [adaptiveTempNames] agar hasAdaptiveTemps tetap menilai
+ *  temp-nya saja — sidecar yatim tanpa temp bukan penanda jalur
+ *  muxed. Derivasi tempBase persis adaptiveTempNames. Murni agar
+ *  bisa di-unit-test. */
+internal fun adaptiveIdentityNames(
+    item: com.tasirin.httpdownloadmanager.data.DownloadItem
+): Set<String> {
+    val adaptiveBase = buangSufiksEkstensi(item.fileName, ".mp4", ".webm").ifBlank { item.fileName }
+    val tempBase = "~" + item.id.take(8) + adaptiveBase
+    return buildSet {
+        for (kind in listOf("audioM4a", "videoMp4")) {
+            add(FileNames.safe("$tempBase.$kind") + ".part.id")
         }
     }
 }
@@ -5572,6 +5602,10 @@ internal fun isSweepablePartial(name: String): Boolean =
     name.endsWith(".part") || PART_SEGMENT_TAIL_RE.containsMatchIn(name) ||
         MERGE_STAGING_TAIL_RE.containsMatchIn(name) ||
         name.endsWith(".part.spool") || name.endsWith(".part.segs") ||
+        // Sidecar identitas adaptif yatim (issue #2947): pola
+        // .part.id ikut tersapu; milik item yang masih bisa resume
+        // dilindungi protectedPartialNames.
+        name.endsWith(".part.id") ||
         LEGACY_SPOOL_TAIL_RE.containsMatchIn(name)
 
 /** Nama partial ini milik item yang dikenal? Nama persis dari

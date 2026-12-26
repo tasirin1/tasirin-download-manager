@@ -37,7 +37,9 @@ class PartialSweepTest {
                 "video.mp4.part",
                 "~1video.muxed.part",
                 "~1video.audioM4a.part",
-                "~1video.videoMp4.part"
+                "~1video.videoMp4.part",
+                "~1video.audioM4a.part.id",
+                "~1video.videoMp4.part.id"
             ),
             protectedPartialNames(item("video.mp4"))
         )
@@ -125,9 +127,32 @@ class PartialSweepTest {
         assertEquals(
             setOf(
                 "video.mp4.part",
-                "~1video.muxed.part", "~1video.audioM4a.part", "~1video.videoMp4.part"
+                "~1video.muxed.part", "~1video.audioM4a.part", "~1video.videoMp4.part",
+                "~1video.audioM4a.part.id", "~1video.videoMp4.part.id"
             ),
             protectedPartialNames(itemState("video.mp4", DownloadState.DOWNLOADING))
+        )
+    }
+
+    @Test
+    fun `sidecar identitas adaptif terderivasi dan tersapu yatim (issue 2947)`() {
+        // Hanya temp video/audio yang punya sidecar .part.id;
+        // keluaran remux tidak. Nama tak tumpang tindih temp-nya
+        // agar hasAdaptiveTemps tak menilai sidecar yatim.
+        assertEquals(
+            setOf("~1video.audioM4a.part.id", "~1video.videoMp4.part.id"),
+            adaptiveIdentityNames(item("video.mp4"))
+        )
+        assertTrue(
+            adaptiveIdentityNames(item("video.mp4"))
+                .intersect(adaptiveTempNames(item("video.mp4"))).isEmpty()
+        )
+        // Yatimnya boleh disapu; milik item resume dilindungi
+        // (himpunan persis diuji di atas), item FAILED tidak.
+        assertTrue(isSweepablePartial("~1video.videoMp4.part.id"))
+        assertFalse(
+            protectedPartialNames(itemState("video.mp4", DownloadState.FAILED))
+                .contains("~1video.videoMp4.part.id")
         )
     }
 

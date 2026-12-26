@@ -5050,6 +5050,13 @@ class DownloadEngine(appContext: Context) {
             // bawah mempertahankan temp seperti desain #1434.
             videoMp4.delete()
             audioM4a.delete()
+            // Sidecar identitas kedua temp ikut dibuang (issue
+            // #2947): tanpa ini tiap unduhan adaptif sukses
+            // meninggalkan dua yatim .part.id tanpa batas.
+            File(videoMp4.absoluteFile.parentFile, videoMp4.name + ".id")
+                .delete()
+            File(audioM4a.absoluteFile.parentFile, audioM4a.name + ".id")
+                .delete()
             finishMuxed(item, progress.downloaded.get(), published, finalName)
         } catch (e: Exception) {
             // Temp video/audio SENGAJA dipertahankan saat gagal/jeda
