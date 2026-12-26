@@ -199,6 +199,16 @@ class CrashLogTrimTest {
         val trace = CrashLog.boundedStackTrace(e, 200)
         assertTrue(trace.length <= 240)
         assertTrue(trace.contains("boom"))
+        // Issue #2965: pesan raksasa di-append berplafon sisa,
+        // bukan utuh sebelum pemeriksaan plafon.
+        val huge = RuntimeException("x".repeat(100_000))
+        huge.addSuppressed(IllegalStateException("y".repeat(100_000)))
+        val hugeTrace = CrashLog.boundedStackTrace(huge, 200)
+        assertTrue(hugeTrace.length <= 240)
+        assertTrue(hugeTrace.contains("[stack truncated]"))
+        val sb = StringBuilder("ab")
+        CrashLog.appendBounded(sb, "c\uD83D\uDE00d", 4)
+        assertEquals("abc", sb.toString())
         val emoji = "\uD83D\uDE00".repeat(50)
         val capped = CrashLog.capCrashText(emoji, 51)
         assertFalse(capped.any { Character.isHighSurrogate(it) } &&
