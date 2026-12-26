@@ -397,12 +397,45 @@ class FileSaver(context: Context) {
                 val f = File(dir, name)
                 // Issue #2873: klaim dinilai sadar-kapital-FAT --
                 // ejaan klaim bisa beda kapital dari nama item kini.
-                if (isPathClaimed(f.absolutePath, claims) && f !in files) {
+                // Issue #2937: string path yang cocok klaim tak
+                // cukup -- folder tujuan yang sesudah klaim dicatat
+                // ditukar symlink ke folder lain membuat path yang
+                // sama menunjuk .part senama milik korban. Induk
+                // kanonikal segar wajib masih direktori klaim itu.
+                val claim = matchingClaim(f.absolutePath, claims)
+                if (claim != null && partialDirStillClaimed(dir, claim) &&
+                    f !in files
+                ) {
                     files.add(f)
                 }
             }
         }
         return files
+    }
+
+    /** Hapus partial [item] dengan verifikasi ulang induk tepat
+     *  sebelum tiap delete (issue #2937): partialFiles menilai
+     *  saat daftar disusun, tetapi penukaran symlink di antara
+     *  penyusunan dan penghapusan tetap bisa mengalihkan hapus
+     *  ke .part senama folder korban -- pola dirStillCanonical
+     *  jalur hapus terbitan. Salinan internal privat aplikasi
+     *  dihapus langsung; berkas luar wajib klaimnya cocok DAN
+     *  induk kanonikal segarnya masih direktori klaim itu. */
+    fun deletePartialFiles(item: DownloadItem) {
+        val claims = StoragePrefs.externalStagingClaimEntries(appContext)
+            .map(::stagingClaimKey).toSet()
+        partialFiles(item).forEach { f ->
+            val parent = f.parentFile
+            if (parent == null || parent == downloadDir) {
+                runCatching { f.delete() }
+                return@forEach
+            }
+            val claim = matchingClaim(f.absolutePath, claims)
+                ?: return@forEach
+            if (partialDirStillClaimed(parent, claim)) {
+                runCatching { f.delete() }
+            }
+        }
     }
 
     companion object {
@@ -2770,7 +2803,14 @@ class FileSaver(context: Context) {
                 // dulu membuat sapuan menghapusnya tengah tulis.
                 if (f.absolutePath in inFlightStagingNames) return@forEach
                 val name = f.name
-                if (isSweepablePartial(name) && !isProtectedPartialName(name, expected)) {
+                // Hanya berkas biasa bukan symlink (issue
+                // #2955): direktori kosong bernama .part dulu
+                // ikut terhapus, dan symlink .part terhapus
+                // dengan freed sebesar berkas targetnya.
+                if (isSweepablePartialFile(f.isFile, isPlantedSymlink(f)) &&
+                    isSweepablePartial(name) &&
+                    !isProtectedPartialName(name, expected)
+                ) {
                     // Hapus file .part yang sudah tua (>2jam) supaya tidak menghapus
                     // file .part yang sedang aktif di-download.
                     val age = System.currentTimeMillis() - f.lastModified()
@@ -3025,7 +3065,9 @@ class FileSaver(context: Context) {
                 if (!dir.isDirectory) return@forEach
                 if (downloadCanon != null && dir == downloadCanon) return@forEach
                 runCatching { dir.listFiles() }.getOrNull()?.forEach { f ->
-                    if (!f.isFile) return@forEach
+                    if (!isSweepablePartialFile(f.isFile, isPlantedSymlink(f))) {
+                        return@forEach
+                    }
                     // Partial item terdaftar di folder tujuannya bukan
                     // yatim (fitur .part folder tujuan) — lihat
                     // protectedPaths di atas (dikanonikkan saat dibangun,
@@ -3146,13 +3188,14 @@ class FileSaver(context: Context) {
     /** SIZE SEMUA baris DATA untuk [path] (issue #2812): baris
      *  ganda ber-DATA sama dulu dinilai dari baris pertama saja,
      *  dan SIZE null terbaca getLong 0 sehingga menyamar bukti
-     *  terbit 0 byte. Null dipertahankan sebagai null. */
+     *  terbit 0 byte. Null dipertahankan sebagai null. Seleksi
+     *  sadar-kapital-FAT (issue #2932) sejajar kueri keunikan. */
     private fun mediaStoreDataRowSizes(path: String): List<Long?> =
         runCatching {
             appContext.contentResolver.query(
                 MediaStore.Files.getContentUri("external"),
                 arrayOf(MediaStore.Files.FileColumns.SIZE),
-                MediaStore.Files.FileColumns.DATA + "=?",
+                dataRowSelection(path),
                 arrayOf(path),
                 null
             )?.use { c ->
@@ -3871,7 +3914,7 @@ class FileSaver(context: Context) {
         knownDirs: Set<String>,
         dirListing: () -> Array<File>?
     ) {
-        partialFiles(item).forEach { runCatching { it.delete() } }
+        deletePartialFiles(item)
         // Scratch remux/adaptive item ikut dihapus sekarang
         // (issue #461): tanpa ini, menghapus item yang dijeda/gagal
         // tidak membebaskan ruang sampai sapuan yatim berumur >2 jam
@@ -5608,6 +5651,15 @@ internal fun isSweepablePartial(name: String): Boolean =
         name.endsWith(".part.id") ||
         LEGACY_SPOOL_TAIL_RE.containsMatchIn(name)
 
+/** Kandidat sapuan partial adalah berkas biasa, bukan
+ *  direktori bernama .part dan bukan symlink (issue #2955,
+ *  murni): isFile mengikuti symlink sehingga symlink ke
+ *  berkas tetap lolos cek isFile polos. */
+internal fun isSweepablePartialFile(
+    isFile: Boolean,
+    isSymlink: Boolean
+): Boolean = isFile && !isSymlink
+
 /** Nama partial ini milik item yang dikenal? Nama persis dari
  *  [protectedPartialNames] selalu ya. Murni agar bisa di-unit-test. */
 internal fun isProtectedPartialName(name: String, protectedNames: Set<String>): Boolean {
@@ -5691,13 +5743,90 @@ internal fun sweptStagingEntries(
  *  menunjuk .part yang sama di SSD, dan pencocokan persis dulu
  *  memvonisnya asing lalu progres ditinggalkan. Primer ext4/f2fs
  *  tetap peka kapital: ejaan beda adalah berkas beda yang sah. */
-internal fun isPathClaimed(path: String, claims: Collection<String>): Boolean {
-    if (path in claims) return true
-    if (!StoragePrefs.isFatVolumePath(path)) return false
-    return claims.any {
+internal fun isPathClaimed(path: String, claims: Collection<String>): Boolean =
+    matchingClaim(path, claims) != null
+
+/** Klaim yang cocok dengan [path] (sadar-kapital-FAT), atau
+ *  null. Bentuk klaimnya sendiri dibutuhkan verifikasi induk
+ *  partial (issue #2937). Murni. */
+internal fun matchingClaim(
+    path: String,
+    claims: Collection<String>
+): String? {
+    if (path in claims) return path
+    if (!StoragePrefs.isFatVolumePath(path)) return null
+    return claims.firstOrNull {
         StoragePrefs.isFatVolumePath(it) &&
             it.equals(path, ignoreCase = true)
     }
+}
+
+/** Kunci banding direktori: alias mount primer/sekunder
+ *  dilipat ke bentuk /storage agar kanonikal segar berbentuk
+ *  alias (/data/media/0, /mnt/media_rw/<uuid>) tetap dinilai
+ *  direktori yang sama dengan induk klaim /storage-nya,
+ *  sedangkan symlink ke folder lain mengubah sisa path dan
+ *  tetap tertolak (issue #2937, pola alias #2878). Murni. */
+internal fun partialDirMountKey(path: String): String {
+    for (internal in listOf(
+        "/data/media/0",
+        "/mnt/user/0/emulated/0",
+        "/mnt/runtime/default/emulated/0",
+        "/mnt/runtime/read/emulated/0",
+        "/mnt/runtime/write/emulated/0"
+    )) {
+        if (path == internal || path.startsWith("$internal/")) {
+            return "/storage/emulated/0" + path.substring(internal.length)
+        }
+    }
+    for (prefix in listOf(
+        "/mnt/media_rw/", "/mnt/runtime/write/",
+        "/mnt/runtime/read/", "/mnt/runtime/default/"
+    )) {
+        if (path.startsWith(prefix)) {
+            val rest = path.removePrefix(prefix)
+            val volume = rest.substringBefore('/')
+            if (volume.isNotEmpty() && volume != "emulated") {
+                return "/storage/$rest"
+            }
+        }
+    }
+    return path
+}
+
+/** Kanonikal segar direktori [dirCanon] masih direktori induk
+ *  klaim partial [claimParent] (issue #2937, murni): alias
+ *  primer/mount dilipat, kapital hanya dilipat di volume FAT. */
+internal fun partialDirMatchesClaimParent(
+    dirCanon: String,
+    claimParent: String
+): Boolean {
+    val fresh = partialDirMountKey(dirCanon)
+    val claimed = partialDirMountKey(
+        VolumePaths.canonicalGrantPath(claimParent)
+    )
+    return if (
+        StoragePrefs.isFatVolumePath(fresh) ||
+        StoragePrefs.isFatVolumePath(claimed)
+    ) {
+        fresh.equals(claimed, ignoreCase = true)
+    } else {
+        fresh == claimed
+    }
+}
+
+/** Direktori kandidat partial [dir] masih menunjuk direktori
+ *  klaim [claimPath] (issue #2937): kanonikal segar (symlink
+ *  tiap leluhur terurai) dibandingkan induk klaim yang dicatat
+ *  saat .part dibuat. Direktori hilang/gagal kanonik =
+ *  fail-closed, sejajar dirStillCanonical. */
+internal fun partialDirStillClaimed(dir: File, claimPath: String): Boolean {
+    if (!dir.isDirectory) return false
+    val claimParent = claimPath.substringBeforeLast('/', "")
+    if (claimParent.isEmpty()) return false
+    val fresh = runCatching { dir.canonicalFile.absolutePath }
+        .getOrNull() ?: return false
+    return partialDirMatchesClaimParent(fresh, claimParent)
 }
 
 /** Baris MediaStore DATA membuktikan berkas nama-final sudah terbit
@@ -5708,6 +5837,18 @@ internal fun isPathClaimed(path: String, claims: Collection<String>): Boolean {
  *  Yatim terpotong SIZE-nya masih 0 sedangkan berkasnya berisi, dan
  *  berkas tanpa baris tak terbukti apa pun: keduanya tetap tersapu.
  *  Murni agar bisa di-unit-test. */
+/** Seleksi baris DATA bukti-terbit (issue #2932, murni): volume
+ *  FAT tak peka kapital, jadi ejaan DATA tersimpan yang beda
+ *  kapital dari path yang dinilai tetap terbaca sebagai bukti;
+ *  volume peka kapital tetap persis agar berkas senama beda
+ *  kapital tak ikut membuktikan. Literal penuh (gerbang audit). */
+internal fun dataRowSelection(path: String): String =
+    if (StoragePrefs.isFatVolumePath(path)) {
+        "_data=? COLLATE NOCASE"
+    } else {
+        "_data=?"
+    }
+
 internal fun dataRowProvesPublished(rowSize: Long?, fileLength: Long): Boolean =
     rowSize != null && rowSize == fileLength
 
@@ -5734,27 +5875,43 @@ internal fun stagingBlocksFinalSweep(
     finalName: String,
     claimedOrInFlight: Boolean
 ): Boolean = claimedOrInFlight &&
-    isUniquifiedVariantOf(candidateName, finalName + ".part")
+    // Staging ini sudah terbukti tercatat/in-flight, jadi
+    // sufiks nanoTime pendek awal boot ikut dikenali (issue
+    // #2956) -- pola nama asing saja tetap tak memblokir
+    // karena claimedOrInFlight wajib true di sini.
+    isUniquifiedVariantOf(
+        candidateName, finalName + ".part",
+        allowShortNanoSuffix = true
+    )
 
-internal fun isUniquifiedVariantOf(name: String, baseName: String): Boolean {
+internal fun isUniquifiedVariantOf(
+    name: String,
+    baseName: String,
+    allowShortNanoSuffix: Boolean = false
+): Boolean {
     if (name == baseName) return true
     // Isi sufiks hanya bentuk yang benar-benar dihasilkan
     // FileNames.unique/suffixed (issue #2876): angka 1..999,
     // nanoTime panjang, 8 heksa UUID, atau penghitung "u<n>".
     // Alfanumerik bebas ("film (2024)", "film (backup)") adalah
     // nama asing yang yatim klaimnya wajib tetap tersapu.
+    // Pengecualian [allowShortNanoSuffix] (issue #2956) hanya
+    // untuk staging yang sudah terbukti tercatat/in-flight:
+    // nanoTime positif 4-9 digit / negatif pendek di awal boot
+    // adalah sufiks fallback yang sah di konteks itu.
     fun suffixOk(suffix: String): Boolean {
         if (!suffix.startsWith(" (") || !suffix.endsWith(")")) return false
         val inner = suffix.substring(2, suffix.length - 1)
         if (inner.isEmpty()) return false
         if (inner.all { it.isDigit() }) {
-            return (inner.length <= 3 &&
-                inner.toInt() in 1..999) || inner.length >= 10
+            return allowShortNanoSuffix ||
+                (inner.length <= 3 &&
+                    inner.toInt() in 1..999) || inner.length >= 10
         }
         if (inner.startsWith("-") &&
             inner.drop(1).all { it.isDigit() }
         ) {
-            return inner.length >= 11
+            return allowShortNanoSuffix || inner.length >= 11
         }
         if (inner.length == 8 &&
             inner.all { it in '0'..'9' || it in 'a'..'f' }
@@ -5960,6 +6117,12 @@ internal fun configuredSafGrantPaths(
     context: Context,
     items: List<DownloadItem>
 ): List<String> = buildList {
+    // SENGAJA tanpa plafon konsumen (issue #2934): inventaris
+    // ini menentukan hibah SAF yang boleh dilepas, jadi entri
+    // overflow ke-65+ wajib tetap dinilai -- memangkasnya di
+    // sini menghidupkan lagi pelepasan hibah yang masih
+    // terkonfigurasi. Penilaian overlap-nya operasi string
+    // dengan keluar-awal, bukan probe/walk per folder.
     StoragePrefs.getTextFolder(context)?.let { add(it) }
     addAll(StoragePrefs.getExtraFolders(context))
     addAll(StoragePrefs.getGalleryFolders(context))
@@ -6044,10 +6207,16 @@ internal fun claimedDocName(
 
 /** Masa tenggang prune hibah SAF baru (issue #2531, murni): hibah
  *  yang dicatat <24 jam lalu tak dilepas walau foldernya belum
- *  tersimpan. Stempel masa depan (jam mundur) ikut ditunda —
- *  melepas hibah sah jauh lebih mahal daripada menunda prune. */
+ *  tersimpan. Stempel masa depan dalam toleransi skew 24 jam
+ *  ikut ditunda — melepas hibah sah jauh lebih mahal daripada
+ *  menunda prune — tetapi stempel masa depan jauh (jam sempat
+ *  maju lalu dikoreksi, issue #2952) tak menunda tanpa batas
+ *  sampai jam menyusulnya; hibah terkonfigurasi tetap dilindungi
+ *  grantStillNeeded. */
 internal fun grantPruneDeferred(notedAt: Long?, nowMs: Long): Boolean =
-    notedAt != null && nowMs - notedAt < 24L * 60 * 60 * 1000
+    notedAt != null &&
+        notedAt <= nowMs + 24L * 60 * 60 * 1000 &&
+        nowMs - notedAt < 24L * 60 * 60 * 1000
 
 /** Nama aktual provider atau fallback nama diminta (issue #2532,
  *  murni): nama kosong/blank dari baca-balik tak boleh menggantikan

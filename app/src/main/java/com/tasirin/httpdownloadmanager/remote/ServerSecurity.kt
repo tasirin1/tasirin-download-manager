@@ -1540,7 +1540,10 @@ object ServerSecurity {
      *  dengan akses penuh menyalakannya lagi. Murni agar bisa
      *  di-unit-test. */
     fun serveExtraFolders(extraFolders: List<String>, fullAccess: Boolean): List<File> =
-        extraFolders.mapNotNull { raw ->
+        // Plafon konsumen (issue #2934): kanonikalisasi per
+        // entri berhenti di entri pertama berplafon; baris
+        // tersimpan dan inventaris hibah SAF tetap utuh.
+        StoragePrefs.folderConsumerEntries(extraFolders).mapNotNull { raw ->
             val canonical = runCatching { File(raw).canonicalFile.absolutePath }.getOrNull()
                 ?: return@mapNotNull null
             if (isUserFolderPathAllowed(canonical, fullAccess)) File(canonical) else null

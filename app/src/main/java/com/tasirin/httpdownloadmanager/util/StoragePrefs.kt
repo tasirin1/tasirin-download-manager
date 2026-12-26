@@ -29,6 +29,24 @@ object StoragePrefs {
      *  tanpa batas. 64 jauh di atas kebutuhan wajar. */
     const val MAX_FOLDER_ROWS = 64
 
+    /** Plafon iterasi KONSUMEN daftar folder (issue #2934):
+     *  getter dan penyimpanan tetap tanpa plafon supaya overflow
+     *  warisan lestari dan inventaris hibah SAF menilai SELURUH
+     *  entri (memangkas inventaris akan melepas hibah entri
+     *  ke-65+ yang masih terkonfigurasi). Konsumen mahal --
+     *  probe diagnostik, konstruksi AllowedFolder/walk galeri,
+     *  prefilter SQL, kanonikalisasi root serve -- hanya
+     *  memproses entri pertama sebanyak ini; sisanya tetap
+     *  tersimpan dan naik saat baris di atasnya dihapus. */
+    const val MAX_FOLDER_CONSUMER_ENTRIES = 256
+
+    /** Entri daftar folder yang boleh diiterasi konsumen mahal
+     *  (issue #2934, murni): urutan dipertahankan, data
+     *  tersimpan tak disentuh. */
+    internal fun folderConsumerEntries(
+        folders: List<String>
+    ): List<String> = folders.take(MAX_FOLDER_CONSUMER_ENTRIES)
+
     /** Plafon panjang satu path folder (issue #2829),
      *  sejajar plafon admission path codec 4096. */
     const val MAX_FOLDER_PATH_CHARS = 4096
@@ -117,6 +135,7 @@ object StoragePrefs {
     private const val KEY_COLLAPSED_SECTIONS = "collapsed_sections"
     private const val KEY_THUMB_CLEANUP_LAST = "thumb_cleanup_last"
     private const val KEY_THUMB_CLEANUP_CURSOR = "thumb_cleanup_cursor"
+    private const val KEY_THUMB_CLEANUP_FAILURES = "thumb_cleanup_failures"
     private const val MAX_THUMB_CLEANUP_CURSOR = 1_000_000
     private const val KEY_PARTIAL_STREAM_SECRET = "partial_stream_secret"
     private const val KEY_SERVER_SESSION_SECRET = "server_session_secret"
@@ -180,6 +199,14 @@ object StoragePrefs {
             segments[1].isNotEmpty()
     }
 
+    /** Bentuk bersih URI pohon tersimpan (issue #2950, murni):
+     *  validasi menilai bentuk ter-trim, jadi yang dikembalikan
+     *  wajib bentuk ter-trim yang sama -- nilai warisan ber-spasi
+     *  tepi dulu lolos validasi lalu menjadi URI tanpa skema dan
+     *  folder kustom senyap tak dipakai. */
+    internal fun cleanTreeUriString(raw: String?): String? =
+        raw?.trim()?.takeIf { isValidTreeUriString(it) }
+
     fun getFolderUri(context: Context): Uri? {
         val raw = prefs(context)
             .safeString(KEY_FOLDER_URI, null)
@@ -188,7 +215,7 @@ object StoragePrefs {
         // fromTreeUri di kepala kaskade publish dan melempar,
         // menggugurkan seluruh kaskade folder teks/MediaStore/
         // internal sehingga semua unduhan gagal di garis finis.
-        return raw?.takeIf { isValidTreeUriString(it) }?.let { it.toUri() }
+        return cleanTreeUriString(raw)?.let { it.toUri() }
     }
 
     fun isBackgroundEnabled(context: Context): Boolean =
@@ -353,12 +380,42 @@ object StoragePrefs {
             // (issue #2899): path mentah >4096 yang bentuk
             // kanoniknya pendek tak lagi dibuang.
             .filter { it.length <= MAX_FOLDER_PATH_CHARS }
-            .filter { entry ->
-                entry.split('/').any { it.isNotEmpty() && it != ".." }
-            }
+            // Entri akar-lewat-.. dibuang (issue #2958):
+            // /storage/emulated/0/.. dan /../Download dulu
+            // lolos karena saringan akar hanya membuang entri
+            // yang semua segmennya kosong/.. -- konsumen yang
+            // menyelesaikannya mendapat folder jauh lebih
+            // lebar dari yang tertulis.
+            .filterNot { folderEntryTooBroad(it) }
             .distinctBy { folderDedupeKey(it) }
             .take(cap)
 
+
+    /** Entri folder terlalu lebar sesudah segmen ".."
+     *  diselesaikan leksikal (issue #2958, murni): akar
+     *  filesystem, anak langsung akar, dan /storage/emulated
+     *  bukan folder pengguna yang sah -- admission Simpan
+     *  menilai bentuk kanonikal, jadi ini gerbang terakhir
+     *  nilai warisan di getter. Akar volume (/storage/<uuid>,
+     *  /storage/emulated/0) tetap lolos; gerbang akses penuh
+     *  di hilir yang menilai pemakaiannya. Penyelesaian
+     *  leksikal di sini hanya untuk vonis lebar, entri yang
+     *  lolos tetap dipertahankan apa adanya agar OS
+     *  menyelesaikan .. menembus symlink. */
+    internal fun folderEntryTooBroad(entry: String): Boolean {
+        val resolved = mutableListOf<String>()
+        for (segment in entry.split('/')) {
+            when (segment) {
+                "", "." -> Unit
+                ".." -> if (resolved.isNotEmpty()) {
+                    resolved.removeAt(resolved.lastIndex)
+                }
+                else -> resolved.add(segment)
+            }
+        }
+        return resolved.size <= 1 ||
+            resolved == listOf("storage", "emulated")
+    }
 
     /** Gabung daftar baru dengan overflow warisan tersimpan
      *  (issue #2887): entri di atas plafon baris tak tampil di
@@ -1170,14 +1227,31 @@ object StoragePrefs {
             .coerceIn(0, MAX_THUMB_CLEANUP_CURSOR)
 
     fun setThumbCleanupCursor(context: Context, cursor: Int) {
+        val coerced = cursor.coerceIn(0, MAX_THUMB_CLEANUP_CURSOR)
+        // Kursor tak berubah tak perlu fsync commit (issue
+        // #2957): cleanup yang berhenti di titik yang sama
+        // dulu membayar commit() tiap run.
+        if (thumbCleanupCursor(context) == coerced) return
         // commit(), bukan apply() (issue #2917): kematian
         // proses sesudah cleanup tak boleh mengulang jendela
         // yang sama karena kursor belum tertulis ke disk.
         prefs(context).edit()
-            .putInt(
-                KEY_THUMB_CLEANUP_CURSOR,
-                cursor.coerceIn(0, MAX_THUMB_CLEANUP_CURSOR)
-            )
+            .putInt(KEY_THUMB_CLEANUP_CURSOR, coerced)
+            .commit()
+    }
+
+    /** Streak kegagalan enumerasi cleanup thumbs nol-progres
+     *  beruntun (issue #2957), persisten agar kegagalan
+     *  deterministik yang sama lintas restart tetap terhitung. */
+    fun thumbCleanupFailureStreak(context: Context): Int =
+        prefs(context).safeInt(KEY_THUMB_CLEANUP_FAILURES, 0)
+            .coerceIn(0, 1000)
+
+    fun setThumbCleanupFailureStreak(context: Context, streak: Int) {
+        val coerced = streak.coerceIn(0, 1000)
+        if (thumbCleanupFailureStreak(context) == coerced) return
+        prefs(context).edit()
+            .putInt(KEY_THUMB_CLEANUP_FAILURES, coerced)
             .commit()
     }
 
@@ -1690,7 +1764,7 @@ object StoragePrefs {
             // Plafon jumlah (issue #2895): dulu hanya prune umur,
             // jadi daftar hibah bisa tumbuh tanpa batas dalam 7 hari.
             val kept = capClaimEntries(
-                noted, MAX_RECENT_SAF_GRANTS - 1
+                noted, MAX_RECENT_SAF_GRANTS - 1, now
             )
             val editor = prefs(context).edit()
             editor.putString(
@@ -1782,22 +1856,38 @@ internal fun pruneStaleClaimEntries(
         notedAt <= nowMs + CLAIM_FUTURE_SKEW_MS &&
             nowMs - notedAt < CLAIM_PRUNE_MIN_AGE_MS
     }
-    return capClaimEntries(kept, cap * CLAIM_HARD_CAP_MULTIPLIER)
+    return capClaimEntries(kept, cap * CLAIM_HARD_CAP_MULTIPLIER, nowMs)
 }
 
 /** Plafon keras daftar klaim (issue #2895): pertahankan
  *  [hardCap] entri bercap waktu terbaru, urutan asli daftar
- *  dipertahankan; sisanya (tertua) dibuang. Murni; ekspektasi
- *  dibuktikan port Python 1:1. */
+ *  dipertahankan; sisanya (tertua) dibuang. Cap masa depan
+ *  tak memenangkan peringkat (issue #2952): melewati
+ *  toleransi skew ia berperingkat terbawah, di dalam
+ *  toleransi ia dijepit ke [nowMs] dan seri dimenangkan
+ *  entri yang belakangan dicatat -- jam yang sempat maju
+ *  lalu dikoreksi tak mengusir klaim aktif sungguhan.
+ *  Murni; ekspektasi dibuktikan port Python 1:1. */
 internal fun capClaimEntries(
     entries: List<String>,
-    hardCap: Int
+    hardCap: Int,
+    nowMs: Long
 ): List<String> {
     if (hardCap <= 0 || entries.size <= hardCap) return entries
-    val keepIndices = entries.indices
-        .sortedByDescending { index ->
+    fun rank(index: Int): Long {
+        val notedAt =
             entries[index].substringAfterLast('|', "").toLongOrNull() ?: 0L
+        return if (notedAt > nowMs + CLAIM_FUTURE_SKEW_MS) {
+            0L
+        } else {
+            minOf(notedAt, nowMs)
         }
+    }
+    val keepIndices = entries.indices
+        .sortedWith(
+            compareByDescending<Int> { rank(it) }
+                .thenByDescending { it }
+        )
         .take(hardCap).toSet()
     return entries.filterIndexed { index, _ -> index in keepIndices }
 }

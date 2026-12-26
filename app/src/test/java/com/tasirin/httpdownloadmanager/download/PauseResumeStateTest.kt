@@ -193,7 +193,7 @@ class PauseResumeStateTest {
         assertTrue("DownloadEngine.kt tidak ditemukan", src != null)
         val lock = src!!.indexOf("val mirrorToken = synchronized(this) {")
         assertTrue("blok atomik mirror hilang", lock >= 0)
-        val delete = src.indexOf("fileSaver.partialFiles(item)", lock)
+        val delete = src.indexOf("fileSaver.deletePartialFiles(item)", lock)
         val token = src.indexOf("pendingRetryTokens[id] = token", lock)
         assertTrue("hapus partial harus di dalam blok atomik", delete > lock)
         assertTrue("token didaftarkan di dalam blok atomik", token > delete)

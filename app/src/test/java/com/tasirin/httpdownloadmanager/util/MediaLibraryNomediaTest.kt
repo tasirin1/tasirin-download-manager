@@ -201,6 +201,19 @@ class MediaLibraryNomediaTest {
         assertFalse(MediaLibrary.scanSkippedCapReached(0))
     }
     @Test
+    fun `anggaran ekstra nomedia global per scan (issue 2936)`() {
+        // port2936.py: dulu tiap direktori raksasa membayar
+        // sampai limit*8 = 160 ribu baris; kini total ekstra
+        // satu scan terikat anggaran kunjungan.
+        assertEquals(20_000, MediaLibrary.nomediaExtraTake(20_000, 0))
+        assertEquals(5_000, MediaLibrary.nomediaExtraTake(20_000, 15_000))
+        assertEquals(0, MediaLibrary.nomediaExtraTake(20_000, 20_000))
+        assertEquals(0, MediaLibrary.nomediaExtraTake(20_000, 25_000))
+        assertEquals(800, MediaLibrary.nomediaExtraTake(100, 0))
+        assertEquals(0, MediaLibrary.nomediaExtraTake(0, 0))
+    }
+
+    @Test
     fun `pencarian nomedia ekstra tak dibebankan anggaran global (issue 2704)`() {
         val rel = "src/main/java/com/tasirin/httpdownloadmanager/util/MediaLibrary.kt"
         val src = SourceLocator.findSource(rel)!!.readText()

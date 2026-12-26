@@ -166,6 +166,15 @@ class PartialSweepTest {
     }
 
     @Test
+    fun `sapuan partial hanya berkas biasa bukan direktori atau symlink`() {
+        // Issue #2955 (port2955.py).
+        assertTrue(isSweepablePartialFile(isFile = true, isSymlink = false))
+        assertFalse(isSweepablePartialFile(isFile = false, isSymlink = false))
+        assertFalse(isSweepablePartialFile(isFile = true, isSymlink = true))
+        assertFalse(isSweepablePartialFile(isFile = false, isSymlink = true))
+    }
+
+    @Test
     fun `pola sapu mencakup spool dan segs warisan, tanpa perlindungan`() {
         // Warisan mesin lama (issue #1437): pola namanya sweepable lagi
         // agar sisa instalasi lama tersapu, tetapi TIDAK dilindungi —

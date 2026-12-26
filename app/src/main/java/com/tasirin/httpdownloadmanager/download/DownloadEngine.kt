@@ -2492,7 +2492,7 @@ class DownloadEngine(appContext: Context) {
      *  dipakai bersama invalidateChangedResume dan invalidateChangedTotal. */
     private suspend fun clearResumeState(item: DownloadItem) {
         val saver = fileSaver
-        saver.partialFiles(item).forEach { runCatching { it.delete() } }
+        saver.deletePartialFiles(item)
         updateItem(item.id) {
             it.copy(
                 bytesDownloaded = 0,
@@ -3737,7 +3737,7 @@ class DownloadEngine(appContext: Context) {
                 ) {
                     null
                 } else {
-                    fileSaver.partialFiles(item).forEach { runCatching { it.delete() } }
+                    fileSaver.deletePartialFiles(item)
                     clearSegProgress(id)
                     // Simpan hitungan attempt ke peta persisten SEBELUM pindah
                     // (issue #1760): cabang ini sebelumnya hanya menulis tampilan
@@ -5895,7 +5895,7 @@ class DownloadEngine(appContext: Context) {
                 "DOWNLOAD ${item.fileName}: segment partition invalid for total " +
                     "${Formats.bytes(total)} — discarding resume"
             )
-            saver.partialFiles(item).forEach { runCatching { it.delete() } }
+            saver.deletePartialFiles(item)
             updateItem(item.id) {
                 it.copy(segments = emptyList(), bytesDownloaded = 0, totalBytes = 0, speedBps = 0, etaSeconds = 0)
             }
@@ -6097,7 +6097,7 @@ class DownloadEngine(appContext: Context) {
                         "item paused/removed before Range fallback"
                     )
                 }
-                saver.partialFiles(sebelumFallback).forEach { runCatching { it.delete() } }
+                saver.deletePartialFiles(sebelumFallback)
                 updateItem(item.id) {
                     it.copy(
                         segments = emptyList(),

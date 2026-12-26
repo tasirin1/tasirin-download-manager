@@ -622,6 +622,20 @@ class VolumePathsTest {
             "/storage/emulated/0/…/…",
             redactDiagnosticPath("/storage/emulated/0/Download/rahasia")
         )
+        // Issue #2954 (port2954.py): segmen sesudah emulated
+        // yang bukan ID user numerik ikut disamarkan.
+        assertEquals(
+            "/storage/emulated/…/…",
+            redactDiagnosticPath("/storage/emulated/Keluarga/Download")
+        )
+        assertEquals(
+            "/storage/emulated/10/…",
+            redactDiagnosticPath("/storage/emulated/10/Download")
+        )
+        assertEquals(
+            "/storage/emulated/legacy/…",
+            redactDiagnosticPath("/storage/emulated/legacy/Download")
+        )
         // Issue #2882 (port2882.py): paket aplikasi lain disamarkan,
         // paket sendiri dipertahankan.
         assertEquals(
@@ -874,6 +888,13 @@ class VolumePathsTest {
         assertFalse(grantPruneDeferred(1000L, 1000L + grace))
         assertTrue(grantPruneDeferred(2000L, 1000L))
         assertFalse(grantPruneDeferred(null, 1000L))
+        // Issue #2952 (port2952.py): stempel masa depan jauh
+        // tak menunda prune tanpa batas; dalam toleransi skew
+        // 24 jam masih ditunda terbatas.
+        assertTrue(grantPruneDeferred(1000L + grace, 1000L))
+        assertFalse(
+            grantPruneDeferred(1000L + 365L * grace, 1000L)
+        )
     }
 
     @Test
@@ -1041,6 +1062,24 @@ class VolumePathsTest {
         // Gagal tanpa progres (direktori tak terbaca): kursor
         // tetap di titik mulai (issue #2917).
         assertEquals(500, MediaLibrary.thumbCleanupCursorAfterError(0, 0, 500))
+        // Issue #2957 (port2957.py): gagal nol-progres beruntun
+        // ketiga memajukan kursor satu titik; streak hanya naik
+        // pada kegagalan tanpa entri terperiksa.
+        assertEquals(
+            500, MediaLibrary.thumbCleanupCursorAfterError(0, 0, 500, 2)
+        )
+        assertEquals(
+            501, MediaLibrary.thumbCleanupCursorAfterError(0, 0, 500, 3)
+        )
+        assertEquals(
+            1, MediaLibrary.thumbCleanupFailureStreakNow(0, true, 0)
+        )
+        assertEquals(
+            0, MediaLibrary.thumbCleanupFailureStreakNow(2, false, 0)
+        )
+        assertEquals(
+            0, MediaLibrary.thumbCleanupFailureStreakNow(2, true, 5)
+        )
         assertTrue(thumbCleanupDue(1000L, 0L, 100L))
         assertTrue(thumbCleanupDue(1000L, 2000L, 100L))
         assertFalse(thumbCleanupDue(1000L, 950L, 100L))
@@ -1063,6 +1102,15 @@ class VolumePathsTest {
         assertFalse(StoragePrefs.isValidTreeUriString("/storage/emulated/0/Download"))
         assertFalse(StoragePrefs.isValidTreeUriString(""))
         assertFalse(StoragePrefs.isValidTreeUriString(null))
+        // Issue #2950 (port2950.py): yang dikembalikan bentuk
+        // ter-trim yang divalidasi, bukan string mentah ber-spasi.
+        val uri = "content://com.android.externalstorage.documents" +
+            "/tree/primary%3ADownload"
+        assertEquals(uri, StoragePrefs.cleanTreeUriString("  $uri  "))
+        assertEquals(uri, StoragePrefs.cleanTreeUriString(uri))
+        assertNull(StoragePrefs.cleanTreeUriString("  /storage/emulated/0  "))
+        assertNull(StoragePrefs.cleanTreeUriString(null))
+        assertNull(StoragePrefs.cleanTreeUriString("   "))
     }
 
     @Test

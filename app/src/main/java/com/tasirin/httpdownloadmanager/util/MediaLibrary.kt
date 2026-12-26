@@ -143,17 +143,40 @@ object MediaLibrary {
      *  sudah terlihat di lintasan yang gagal; entri yang
      *  terlewati dinilai lagi pada siklus bungkus berikut.
      *  Ekspektasi dibuktikan port Python 1:1. */
+    /** Batas kegagalan enumerasi nol-progres beruntun sebelum
+     *  kursor cleanup dipaksa maju satu titik (issue #2957). */
+    internal const val THUMB_CLEANUP_FAILURE_LIMIT = 3
+
     internal fun thumbCleanupCursorAfterError(
         seen: Int,
         examined: Int,
-        fallback: Int
-    ): Int =
+        fallback: Int,
+        failureStreak: Int = 0
+    ): Int = when {
+        examined > 0 -> seen + 1
+        // Gagal tanpa progres BERUNTUN (issue #2957):
+        // kegagalan deterministik di titik yang sama dulu
+        // memacetkan kursor selamanya dan ekor folder tak
+        // pernah dibersihkan. Sesudah batas beruntun, lewati
+        // satu titik itu; entri terlewati dinilai lagi pada
+        // siklus bungkus berikut.
+        failureStreak >= THUMB_CLEANUP_FAILURE_LIMIT -> fallback + 1
         // Gagal tanpa satu pun entri terperiksa (issue
         // #2917) adalah direktori tak terbaca sesaat, bukan
         // entri rusak deterministik: kursor tetap di titik
         // mulai agar jendela yang sama dicoba lagi, bukan
         // maju melewatinya dan membuang satu siklus bungkus.
-        if (examined == 0) fallback else seen + 1
+        else -> fallback
+    }
+
+    /** Streak kegagalan nol-progres termasuk cleanup ini
+     *  (issue #2957, murni): hanya kegagalan tanpa entri
+     *  terperiksa yang menaikkan streak. */
+    internal fun thumbCleanupFailureStreakNow(
+        previous: Int,
+        failed: Boolean,
+        examined: Int
+    ): Int = if (failed && examined == 0) previous + 1 else 0
 
     /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
      *  plafon entri diterima saja tak membatasi traversal -- pohon
@@ -171,6 +194,22 @@ object MediaLibrary {
      *  dimaterialkan/diproses melewati anggaran bersama. */
     internal fun scanVisitTake(visited: Int, childCount: Int): Int =
         minOf(childCount, (MAX_SCAN_VISITED_NODES - visited).coerceAtLeast(0))
+
+    /** Berapa baris ekstra nama-saja pencarian .nomedia satu
+     *  direktori SAF boleh dibaca (issue #2936, murni): plafon
+     *  longgar 8x jendela anak per direktori (#2645) kini juga
+     *  berbagi anggaran GLOBAL per scan sebesar anggaran
+     *  kunjungan, jadi subdirektori raksasa berikutnya tak
+     *  mengulang sampai 160 ribu moveToNext IPC masing-masing.
+     *  Anggaran ekstra terpisah dari visitedNodes agar satu
+     *  folder raksasa tak membakar anggaran blok berikutnya
+     *  (#2704); total baris kursor pohon SAF per scan kini
+     *  terikat 2x anggaran kunjungan. */
+    internal fun nomediaExtraTake(limit: Int, extraUsed: Int): Int =
+        minOf(
+            limit * 8,
+            (MAX_SCAN_VISITED_NODES - extraUsed).coerceAtLeast(0)
+        )
     private const val THUMB_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
     // TTL disimpan per-cache: cache fallback (600 dtk) yang masih valid
@@ -200,6 +239,11 @@ object MediaLibrary {
     private val scanLock = java.util.concurrent.locks.ReentrantLock()
     private val scanDone = scanLock.newCondition()
     private var scanInProgress = false
+    /** Awal scan pemilik giliran (elapsedRealtime, dijaga
+     *  scanLock): jangkar deadline BERSAMA penunggu (issue
+     *  #2935) agar scan macet yang sama tak memungut 60 detik
+     *  dari tiap pemanggil berikutnya. */
+    private var scanOwnerStartedElapsedMs = 0L
     private var scanCacheGeneration = 0L
     @Volatile private var observerRegistered = false
     // Tahan ContentObserver seumur proses: observer lokal yang tak direferensikan
@@ -477,35 +521,25 @@ object MediaLibrary {
         // Private/Sub adalah Private/Movies (yang di-walk blok
         // filesystem), sedangkan penyelesaian string menunjuk
         // Movies senama yang tak dipilih. canonicalPath mengikuti
-        // symlink; awalan internal hasil resolusi dipetakan balik
-        // ke bentuk /storage/emulated/0 agar cocok dengan
-        // RELATIVE_PATH/DATA MediaStore. Tanpa ".." tak ada I/O.
+        // symlink; awalan internal/alias mount hasil resolusi
+        // dipetakan balik ke bentuk /storage agar cocok dengan
+        // RELATIVE_PATH/DATA MediaStore -- termasuk alias
+        // sekunder /mnt/media_rw/<uuid> (issue #2953), yang
+        // dulu membuat folderVolumeRelative menolak folder
+        // volume sekunder ber-.. yang sah. Tanpa ".." tak ada
+        // I/O; bentuk alias yang ditulis langsung pun dipetakan
+        // di bawah. partialDirMountKey adalah pemetaan yang
+        // sama dengan verifikasi induk klaim partial (#2937).
         val trimmed = folder.trim()
         val resolved = if (trimmed.split('/').any { it == ".." }) {
             runCatching { File(trimmed).canonicalPath }.getOrNull()
-                ?.let { canon ->
-                    var mapped = canon
-                    for (internal in listOf(
-                        "/data/media/0",
-                        "/mnt/user/0/emulated/0",
-                        "/mnt/runtime/default/emulated/0",
-                        "/mnt/runtime/read/emulated/0",
-                        "/mnt/runtime/write/emulated/0"
-                    )) {
-                        if (mapped == internal ||
-                            mapped.startsWith("$internal/")
-                        ) {
-                            mapped = "/storage/emulated/0" +
-                                mapped.substring(internal.length)
-                            break
-                        }
-                    }
-                    mapped
-                } ?: trimmed
+                ?: trimmed
         } else {
             trimmed
         }
-        val clean = VolumePaths.canonicalGrantPath(resolved)
+        val clean = VolumePaths.canonicalGrantPath(
+            partialDirMountKey(resolved)
+        )
         val legacy = "/storage/emulated/legacy"
         return when {
             clean == legacy -> "/storage/emulated/0"
@@ -552,7 +586,11 @@ object MediaLibrary {
     ): Pair<String, Array<String>>? {
         val clauses = mutableListOf<String>()
         val args = mutableListOf<String>()
-        for (folder in selectedFolders) {
+        // Plafon konsumen (issue #2934): klausa SQL per folder
+        // tak boleh tumbuh tanpa batas dari daftar warisan;
+        // sejajar plafon allowedFoldersFor agar prefilter dan
+        // saringan final menilai himpunan folder yang sama.
+        for (folder in StoragePrefs.folderConsumerEntries(selectedFolders)) {
             val (volume, rel) = folderVolumeRelative(folder, galleryRoot)
                 ?: return null
             if (rel.isEmpty()) {
@@ -572,7 +610,10 @@ object MediaLibrary {
                 clauses += "(($volCol = ?) AND " +
                     "(substr($relCol, 1, ?) = ? OR $relCol = ?))"
                 args += volume
-                args += (rel.length + 1).toString()
+                // substr() SQLite menghitung karakter (code point),
+                // bukan unit UTF-16 Kotlin (issue #2933): folder
+                // ber-emoji kelebihan panjang dan tak pernah cocok.
+                args += (rel.codePointCount(0, rel.length) + 1).toString()
                 args += "$rel/"
                 args += "$rel/"
             } else {
@@ -779,6 +820,18 @@ object MediaLibrary {
     internal fun scanWaitRemainingMs(deadlineMs: Long, nowMs: Long): Long =
         deadlineMs - nowMs
 
+    /** Sisa tunggu penunggu terhadap deadline bersama yang
+     *  dijangkar ke AWAL scan pemilik (issue #2935, murni):
+     *  penunggu yang datang sesudah jendela pemilik lewat
+     *  langsung menyajikan cache basi/kosong, bukan menunggu
+     *  60 detik penuh lagi selama provider yang sama macet. */
+    internal fun scanWaitRemainingForOwnerMs(
+        ownerStartedMs: Long,
+        nowMs: Long
+    ): Long = scanWaitRemainingMs(
+        ownerStartedMs + SCAN_WAIT_TIMEOUT_MS, nowMs
+    )
+
     /** MediaStore bisa menyimpan baris lama setelah file dihapus/dipindah
      *  langsung oleh filesystem. Galeri hanya percaya URI bila file fisiknya
      *  tetap ada atau item memang hanya memiliki content URI. */
@@ -978,7 +1031,12 @@ object MediaLibrary {
         path.split('/').any { it == ".." }
 
     internal fun allowedFoldersFor(selectedFolders: List<String>, externalRoot: String): List<AllowedFolder> =
-        selectedFolders.map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
+        // Plafon konsumen (issue #2934): konstruksi AllowedFolder
+        // (termasuk canonicalPath entri ber-..) dan walk per
+        // folder berhenti di entri pertama berplafon; daftar
+        // tersimpan dan inventaris hibah SAF tetap utuh.
+        StoragePrefs.folderConsumerEntries(selectedFolders)
+            .map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
             .map { AllowedFolder(it, externalRoot) }
 
     internal fun inSelectedFoldersPrecomputed(
@@ -1129,7 +1187,6 @@ object MediaLibrary {
         // menunggu karena kuncinya hanya dipegang sesaat (issue #1051).
         var genAtStart = -1L
         var ownScan = false
-        var waitDeadlineMs = -1L
         scanLock.withLock {
             while (true) {
                 // Jam monotonik: TTL cache tidak goyah bila jam dinding berubah.
@@ -1150,18 +1207,21 @@ object MediaLibrary {
                 }
                 if (!scanInProgress) {
                     scanInProgress = true
+                    scanOwnerStartedElapsedMs = now
                     ownScan = true
                     genAtStart = scanCacheGeneration
                     break
                 }
-                // Tunggu berdeadline (issue #2897): lewat batas,
+                // Tunggu berdeadline BERSAMA (issue #2897 +
+                // #2935): jendela dijangkar ke awal scan pemilik,
+                // bukan kedatangan tiap penunggu -- lewat batas,
                 // sajikan cache basi/kosong ber-error seperti jalur
-                // interupsi, bukan menggantung selamanya di belakang
-                // scan yang macet.
-                if (waitDeadlineMs < 0L) {
-                    waitDeadlineMs = now + SCAN_WAIT_TIMEOUT_MS
-                }
-                val remainingMs = scanWaitRemainingMs(waitDeadlineMs, now)
+                // interupsi, dan pemanggil berikutnya selama scan
+                // yang sama macet langsung menyerah tanpa menahan
+                // thread-nya 60 detik lagi.
+                val remainingMs = scanWaitRemainingForOwnerMs(
+                    scanOwnerStartedElapsedMs, now
+                )
                 if (remainingMs <= 0L) {
                     val stale = scanCache
                     return if (stale != null && scanCacheFolderKey == selectedFolders) {
@@ -1223,6 +1283,7 @@ object MediaLibrary {
             if (ownScan) {
                 scanLock.withLock {
                     scanInProgress = false
+                    scanOwnerStartedElapsedMs = 0L
                     scanDone.signalAll()
                 }
             }
@@ -1238,6 +1299,12 @@ object MediaLibrary {
         lastInvalidate: Long,
         windowMs: Long = 10_000L
     ): Long {
+        // Belum pernah invalidasi (sentinel negatif, issue
+        // #2959): jam elapsedRealtime mulai dari boot, jadi
+        // lastInvalidate awal 0 membuat perubahan pertama
+        // dalam 10 detik pertama sesudah boot dinilai di
+        // dalam jendela debounce dan ditunda.
+        if (lastInvalidate < 0L) return 0L
         val elapsed = nowElapsed - lastInvalidate
         return if (elapsed > windowMs) 0L else windowMs - elapsed + 1
     }
@@ -1256,7 +1323,9 @@ object MediaLibrary {
                 // bersih — tanpa keduanya observer ganda menumpuk.
                 val handler = Handler(Looper.getMainLooper())
                 val observer = object : ContentObserver(handler) {
-                    private var lastInvalidate = 0L
+                    // Sentinel belum-pernah (issue #2959), bukan
+                    // 0 yang berarti "invalidasi saat boot".
+                    private var lastInvalidate = -1L
                     private var pending: Runnable? = null
                     override fun onChange(selfChange: Boolean) {
                         val now = android.os.SystemClock.elapsedRealtime()
@@ -1380,6 +1449,9 @@ object MediaLibrary {
         val list = mutableListOf<MediaEntry>()
         // Anggaran kunjungan traversal bersama (issue #2440).
         var visitedNodes = 0
+        // Anggaran global baris ekstra pencarian .nomedia pohon
+        // SAF (issue #2936), terpisah dari visitedNodes (#2704).
+        var nomediaExtraNodes = 0
         // Secret sesi SEKALI per scan (#1645): semua token galeri
         // disegel dengan secret ini; ganti PIN/logout me-rotate-nya
         // sehingga token lama mati (memo ikut dibuang di cachedToken).
@@ -1629,8 +1701,14 @@ object MediaLibrary {
                         // dicari nama-saja berplafon longgar (issue
                         // #2645): tanpa ini folder tersembunyi
                         // raksasa tetap ditelusuri subtree-nya.
+                        // Plafonnya berbagi anggaran global per
+                        // scan (issue #2936): direktori raksasa
+                        // berikutnya tak mengulang 160 ribu baris.
                         var extra = 0
-                        while (!nomediaFound && extra < limit * 8 &&
+                        val extraLimit = nomediaExtraTake(
+                            limit, nomediaExtraNodes
+                        )
+                        while (!nomediaFound && extra < extraLimit &&
                             c.moveToNext()
                         ) {
                             extra++
@@ -1638,13 +1716,13 @@ object MediaLibrary {
                                 nomediaFound = true
                             }
                         }
+                        nomediaExtraNodes += extra
                         // Baris ekstra nama-saja SENGAJA tak
-                        // dibebankan ke anggaran global (issue
+                        // dibebankan ke visitedNodes (issue
                         // #2704): pencarian .nomedia satu folder
                         // raksasa tak boleh membakar anggaran
-                        // blok scan berikutnya berkali lipat;
-                        // yang dibebankan hanya jendela anak
-                        // yang benar-benar dikumpulkan.
+                        // blok scan berikutnya; ia dibebankan ke
+                        // anggaran globalnya sendiri di atas.
                     }
                     visitedNodes += examined
                     // (issue #2237): folder berisi .nomedia disembunyikan
@@ -2257,14 +2335,31 @@ object MediaLibrary {
                 )
                 wrapExamined = examined - before
             }
+            // Streak kegagalan nol-progres persisten (issue
+            // #2957): kegagalan deterministik di titik yang
+            // sama memajukan kursor sesudah batas beruntun,
+            // lalu streak mulai lagi dari nol di titik baru.
+            val failureStreak = thumbCleanupFailureStreakNow(
+                StoragePrefs.thumbCleanupFailureStreak(context),
+                failed = firstFailed || wrapFailed,
+                examined = if (firstFailed) examinedFirst else wrapExamined
+            )
+            StoragePrefs.setThumbCleanupFailureStreak(
+                context,
+                if (failureStreak >= THUMB_CLEANUP_FAILURE_LIMIT) {
+                    0
+                } else {
+                    failureStreak
+                }
+            )
             StoragePrefs.setThumbCleanupCursor(
                 context,
                 when {
                     firstFailed -> thumbCleanupCursorAfterError(
-                        index, examinedFirst, start
+                        index, examinedFirst, start, failureStreak
                     )
                     wrapFailed -> thumbCleanupCursorAfterError(
-                        wrapSeen, wrapExamined, wrapSeen
+                        wrapSeen, wrapExamined, wrapSeen, failureStreak
                     )
                     else -> nextThumbCleanupCursor(
                         start, examinedFirst, firstCompleted,

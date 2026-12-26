@@ -312,11 +312,16 @@ class PublishNoFollowTest {
 
     @Test
     fun `partialFiles menilai klaim sadar kapital FAT`() {
-        // Issue #2873.
+        // Issue #2873 + #2937: klaim cocok sadar-kapital-FAT
+        // DAN induk kanonikal segar masih direktori klaim itu.
         val body = bodyOf(saverStripped(), "fun partialFiles(")
         assertTrue(
-            "partialFiles harus memakai isPathClaimed",
-            body.contains("isPathClaimed(f.absolutePath, claims)")
+            "partialFiles harus memakai matchingClaim",
+            body.contains("matchingClaim(f.absolutePath, claims)")
+        )
+        assertTrue(
+            "partialFiles harus memverifikasi induk klaim",
+            body.contains("partialDirStillClaimed(dir, claim)")
         )
         assertEquals(
             "partialFiles tak boleh mencocokkan klaim secara persis",

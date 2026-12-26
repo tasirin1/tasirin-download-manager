@@ -188,4 +188,92 @@ class PartialFolderTest {
         assertTrue(shouldAdoptExistingPartial(exists = true, claimed = false, isInternal = true))
         assertTrue(shouldAdoptExistingPartial(exists = true, claimed = true, isInternal = true))
     }
+
+    @Test
+    fun `induk klaim partial wajib masih direktori yang sama`() {
+        // Issue #2937 (port2937.py): folder tujuan ditukar
+        // symlink sesudah klaim dicatat -- string path sama,
+        // kanonikal segar folder korban, wajib ditolak. Alias
+        // primer/mount dan kapital FAT tetap direktori sama.
+        assertTrue(
+            partialDirMatchesClaimParent(
+                "/storage/emulated/0/Download",
+                "/storage/emulated/0/Download"
+            )
+        )
+        assertFalse(
+            partialDirMatchesClaimParent(
+                "/storage/emulated/0/Browser",
+                "/storage/emulated/0/Download"
+            )
+        )
+        assertTrue(
+            partialDirMatchesClaimParent(
+                "/storage/emulated/0/Download", "/sdcard/Download"
+            )
+        )
+        assertTrue(
+            partialDirMatchesClaimParent(
+                "/data/media/0/Download", "/storage/emulated/0/Download"
+            )
+        )
+        assertTrue(
+            partialDirMatchesClaimParent(
+                "/mnt/media_rw/6EC3-C749/Movies",
+                "/storage/6EC3-C749/Movies"
+            )
+        )
+        assertTrue(
+            partialDirMatchesClaimParent(
+                "/mnt/media_rw/6EC3-C749/movies",
+                "/storage/6EC3-C749/Movies"
+            )
+        )
+        assertFalse(
+            partialDirMatchesClaimParent(
+                "/mnt/media_rw/6EC3-C749/Other",
+                "/storage/6EC3-C749/Movies"
+            )
+        )
+        assertFalse(
+            partialDirMatchesClaimParent(
+                "/storage/emulated/0/download",
+                "/storage/emulated/0/Download"
+            )
+        )
+    }
+
+    @Test
+    fun `direktori partial ditukar symlink ditolak vonis klaim`() {
+        // Issue #2937: klaim dicatat atas path tautan, lalu
+        // tautan menunjuk folder korban -- partialDirStillClaimed
+        // menilai kanonikal segar, bukan string path-nya.
+        val root = java.nio.file.Files.createTempDirectory("partial2937")
+        try {
+            val real = java.io.File(root.toFile(), "real").apply { mkdir() }
+            val victim = java.io.File(root.toFile(), "victim").apply { mkdir() }
+            val link = java.io.File(root.toFile(), "link")
+            java.nio.file.Files.createSymbolicLink(
+                link.toPath(), victim.toPath()
+            )
+            assertTrue(
+                partialDirStillClaimed(
+                    real, java.io.File(real, "film.mp4.part").absolutePath
+                )
+            )
+            assertFalse(
+                partialDirStillClaimed(
+                    link, java.io.File(link, "film.mp4.part").absolutePath
+                )
+            )
+            assertFalse(
+                partialDirStillClaimed(
+                    java.io.File(root.toFile(), "hilang"),
+                    "/hilang/film.mp4.part"
+                )
+            )
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
 }

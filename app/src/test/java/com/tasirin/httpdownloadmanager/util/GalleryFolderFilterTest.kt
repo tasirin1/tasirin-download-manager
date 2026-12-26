@@ -284,6 +284,35 @@ class GalleryFolderFilterTest {
     // Pre-filter SQL (issue #945): campuran folder root + subfolder tidak
     // boleh membatasi kueri ke subfolder saja.
     @Test
+    fun `alias mount volume sekunder dipetakan balik ke storage`() {
+        // Issue #2953 (port2953.py): kanonikal folder ber-.. di
+        // ROM beralias mount berbentuk /mnt/media_rw/<uuid>/...
+        // dan dulu tak cocok DATA MediaStore / volume-nya null.
+        assertEquals(
+            "/storage/6EC3-C749/Movies",
+            MediaLibrary.canonicalPrimaryFolder(
+                "/mnt/media_rw/6EC3-C749/Movies"
+            )
+        )
+        assertEquals(
+            "/storage/6EC3-C749/Movies",
+            MediaLibrary.canonicalPrimaryFolder(
+                "/mnt/runtime/write/6EC3-C749/Movies"
+            )
+        )
+        assertEquals(
+            "6EC3-C749" to "Movies",
+            MediaLibrary.folderVolumeRelative(
+                "/mnt/media_rw/6EC3-C749/Movies", root
+            )
+        )
+        assertEquals(
+            "/storage/emulated/0/Movies",
+            MediaLibrary.canonicalPrimaryFolder("/data/media/0/Movies")
+        )
+    }
+
+    @Test
     fun `selection - root ikut dipilih berarti tanpa batasan`() {
         assertNull(
             MediaLibrary.bangunSelectionFolder(
@@ -321,6 +350,40 @@ class GalleryFolderFilterTest {
                 "external_primary", "12", "DCIM/Camera/", "DCIM/Camera/"
             ),
             built.second
+        )
+    }
+
+    @Test
+    fun `selection - folder primer ber-emoji panjang substr code point`() {
+        // Issue #2933 (port2933.py): substr SQLite menghitung
+        // karakter, bukan unit UTF-16 -- "Movies <emoji>/" = 9.
+        val built = MediaLibrary.bangunSelectionFolder(
+            listOf("$root/Movies \uD83C\uDFAC"), root, "relative_path"
+        )
+        assertArrayEquals(
+            arrayOf(
+                "external_primary", "9",
+                "Movies \uD83C\uDFAC/", "Movies \uD83C\uDFAC/"
+            ),
+            built!!.second
+        )
+    }
+
+    @Test
+    fun `plafon konsumen membatasi AllowedFolder dan klausa selection`() {
+        // Issue #2934: daftar warisan 2000 folder tak lagi
+        // membangun 2000 AllowedFolder / klausa SQL per scan.
+        val many = (0 until 2000).map { "$root/F$it" }
+        assertEquals(
+            StoragePrefs.MAX_FOLDER_CONSUMER_ENTRIES,
+            MediaLibrary.allowedFoldersFor(many, root).size
+        )
+        val built = MediaLibrary.bangunSelectionFolder(
+            many, root, "relative_path"
+        )
+        assertEquals(
+            StoragePrefs.MAX_FOLDER_CONSUMER_ENTRIES * 4,
+            built!!.second.size
         )
     }
 
