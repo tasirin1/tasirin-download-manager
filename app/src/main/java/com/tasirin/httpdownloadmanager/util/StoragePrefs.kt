@@ -1716,7 +1716,7 @@ object StoragePrefs {
             // Plafon jumlah (issue #2895): dulu hanya prune umur,
             // jadi daftar hibah bisa tumbuh tanpa batas dalam 7 hari.
             val kept = capClaimEntries(
-                noted, MAX_RECENT_SAF_GRANTS - 1
+                noted, MAX_RECENT_SAF_GRANTS - 1, now
             )
             val editor = prefs(context).edit()
             editor.putString(
@@ -1808,22 +1808,38 @@ internal fun pruneStaleClaimEntries(
         notedAt <= nowMs + CLAIM_FUTURE_SKEW_MS &&
             nowMs - notedAt < CLAIM_PRUNE_MIN_AGE_MS
     }
-    return capClaimEntries(kept, cap * CLAIM_HARD_CAP_MULTIPLIER)
+    return capClaimEntries(kept, cap * CLAIM_HARD_CAP_MULTIPLIER, nowMs)
 }
 
 /** Plafon keras daftar klaim (issue #2895): pertahankan
  *  [hardCap] entri bercap waktu terbaru, urutan asli daftar
- *  dipertahankan; sisanya (tertua) dibuang. Murni; ekspektasi
- *  dibuktikan port Python 1:1. */
+ *  dipertahankan; sisanya (tertua) dibuang. Cap masa depan
+ *  tak memenangkan peringkat (issue #2952): melewati
+ *  toleransi skew ia berperingkat terbawah, di dalam
+ *  toleransi ia dijepit ke [nowMs] dan seri dimenangkan
+ *  entri yang belakangan dicatat -- jam yang sempat maju
+ *  lalu dikoreksi tak mengusir klaim aktif sungguhan.
+ *  Murni; ekspektasi dibuktikan port Python 1:1. */
 internal fun capClaimEntries(
     entries: List<String>,
-    hardCap: Int
+    hardCap: Int,
+    nowMs: Long
 ): List<String> {
     if (hardCap <= 0 || entries.size <= hardCap) return entries
-    val keepIndices = entries.indices
-        .sortedByDescending { index ->
+    fun rank(index: Int): Long {
+        val notedAt =
             entries[index].substringAfterLast('|', "").toLongOrNull() ?: 0L
+        return if (notedAt > nowMs + CLAIM_FUTURE_SKEW_MS) {
+            0L
+        } else {
+            minOf(notedAt, nowMs)
         }
+    }
+    val keepIndices = entries.indices
+        .sortedWith(
+            compareByDescending<Int> { rank(it) }
+                .thenByDescending { it }
+        )
         .take(hardCap).toSet()
     return entries.filterIndexed { index, _ -> index in keepIndices }
 }

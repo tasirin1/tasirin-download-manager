@@ -874,6 +874,13 @@ class VolumePathsTest {
         assertFalse(grantPruneDeferred(1000L, 1000L + grace))
         assertTrue(grantPruneDeferred(2000L, 1000L))
         assertFalse(grantPruneDeferred(null, 1000L))
+        // Issue #2952 (port2952.py): stempel masa depan jauh
+        // tak menunda prune tanpa batas; dalam toleransi skew
+        // 24 jam masih ditunda terbatas.
+        assertTrue(grantPruneDeferred(1000L + grace, 1000L))
+        assertFalse(
+            grantPruneDeferred(1000L + 365L * grace, 1000L)
+        )
     }
 
     @Test

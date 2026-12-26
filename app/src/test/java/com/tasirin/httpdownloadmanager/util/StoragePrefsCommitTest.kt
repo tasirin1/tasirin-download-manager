@@ -667,8 +667,19 @@ class StoragePrefsCommitTest {
         assertEquals(
             emptyList<String>(), pruneStaleClaimEntries(future, now, 256)
         )
-        assertEquals(3, capClaimEntries(fresh300.take(10), 3).size)
-        assertEquals(fresh300.take(10), capClaimEntries(fresh300.take(10), 0))
+        assertEquals(3, capClaimEntries(fresh300.take(10), 3, now).size)
+        assertEquals(
+            fresh300.take(10), capClaimEntries(fresh300.take(10), 0, now)
+        )
+        // Issue #2952 (port2952.py): klaim bercap masa depan
+        // jauh tak mengusir klaim aktif sesudah jam dikoreksi.
+        val futureFirst = (0 until 3).map {
+            "f$it|" + (now + 365L * 24 * 60 * 60 * 1000)
+        } + (0 until 3).map { "a$it|" + (now - it * 1000L) }
+        assertEquals(
+            (0 until 3).map { "a$it|" + (now - it * 1000L) },
+            capClaimEntries(futureFirst, 3, now)
+        )
     }
 
     @Test

@@ -6129,10 +6129,16 @@ internal fun claimedDocName(
 
 /** Masa tenggang prune hibah SAF baru (issue #2531, murni): hibah
  *  yang dicatat <24 jam lalu tak dilepas walau foldernya belum
- *  tersimpan. Stempel masa depan (jam mundur) ikut ditunda —
- *  melepas hibah sah jauh lebih mahal daripada menunda prune. */
+ *  tersimpan. Stempel masa depan dalam toleransi skew 24 jam
+ *  ikut ditunda — melepas hibah sah jauh lebih mahal daripada
+ *  menunda prune — tetapi stempel masa depan jauh (jam sempat
+ *  maju lalu dikoreksi, issue #2952) tak menunda tanpa batas
+ *  sampai jam menyusulnya; hibah terkonfigurasi tetap dilindungi
+ *  grantStillNeeded. */
 internal fun grantPruneDeferred(notedAt: Long?, nowMs: Long): Boolean =
-    notedAt != null && nowMs - notedAt < 24L * 60 * 60 * 1000
+    notedAt != null &&
+        notedAt <= nowMs + 24L * 60 * 60 * 1000 &&
+        nowMs - notedAt < 24L * 60 * 60 * 1000
 
 /** Nama aktual provider atau fallback nama diminta (issue #2532,
  *  murni): nama kosong/blank dari baca-balik tak boleh menggantikan
