@@ -1062,6 +1062,24 @@ class VolumePathsTest {
         // Gagal tanpa progres (direktori tak terbaca): kursor
         // tetap di titik mulai (issue #2917).
         assertEquals(500, MediaLibrary.thumbCleanupCursorAfterError(0, 0, 500))
+        // Issue #2957 (port2957.py): gagal nol-progres beruntun
+        // ketiga memajukan kursor satu titik; streak hanya naik
+        // pada kegagalan tanpa entri terperiksa.
+        assertEquals(
+            500, MediaLibrary.thumbCleanupCursorAfterError(0, 0, 500, 2)
+        )
+        assertEquals(
+            501, MediaLibrary.thumbCleanupCursorAfterError(0, 0, 500, 3)
+        )
+        assertEquals(
+            1, MediaLibrary.thumbCleanupFailureStreakNow(0, true, 0)
+        )
+        assertEquals(
+            0, MediaLibrary.thumbCleanupFailureStreakNow(2, false, 0)
+        )
+        assertEquals(
+            0, MediaLibrary.thumbCleanupFailureStreakNow(2, true, 5)
+        )
         assertTrue(thumbCleanupDue(1000L, 0L, 100L))
         assertTrue(thumbCleanupDue(1000L, 2000L, 100L))
         assertFalse(thumbCleanupDue(1000L, 950L, 100L))

@@ -143,17 +143,40 @@ object MediaLibrary {
      *  sudah terlihat di lintasan yang gagal; entri yang
      *  terlewati dinilai lagi pada siklus bungkus berikut.
      *  Ekspektasi dibuktikan port Python 1:1. */
+    /** Batas kegagalan enumerasi nol-progres beruntun sebelum
+     *  kursor cleanup dipaksa maju satu titik (issue #2957). */
+    internal const val THUMB_CLEANUP_FAILURE_LIMIT = 3
+
     internal fun thumbCleanupCursorAfterError(
         seen: Int,
         examined: Int,
-        fallback: Int
-    ): Int =
+        fallback: Int,
+        failureStreak: Int = 0
+    ): Int = when {
+        examined > 0 -> seen + 1
+        // Gagal tanpa progres BERUNTUN (issue #2957):
+        // kegagalan deterministik di titik yang sama dulu
+        // memacetkan kursor selamanya dan ekor folder tak
+        // pernah dibersihkan. Sesudah batas beruntun, lewati
+        // satu titik itu; entri terlewati dinilai lagi pada
+        // siklus bungkus berikut.
+        failureStreak >= THUMB_CLEANUP_FAILURE_LIMIT -> fallback + 1
         // Gagal tanpa satu pun entri terperiksa (issue
         // #2917) adalah direktori tak terbaca sesaat, bukan
         // entri rusak deterministik: kursor tetap di titik
         // mulai agar jendela yang sama dicoba lagi, bukan
         // maju melewatinya dan membuang satu siklus bungkus.
-        if (examined == 0) fallback else seen + 1
+        else -> fallback
+    }
+
+    /** Streak kegagalan nol-progres termasuk cleanup ini
+     *  (issue #2957, murni): hanya kegagalan tanpa entri
+     *  terperiksa yang menaikkan streak. */
+    internal fun thumbCleanupFailureStreakNow(
+        previous: Int,
+        failed: Boolean,
+        examined: Int
+    ): Int = if (failed && examined == 0) previous + 1 else 0
 
     /** Anggaran simpul yang DIKUNJUNGI per scan (issue #2440):
      *  plafon entri diterima saja tak membatasi traversal -- pohon
@@ -2304,14 +2327,31 @@ object MediaLibrary {
                 )
                 wrapExamined = examined - before
             }
+            // Streak kegagalan nol-progres persisten (issue
+            // #2957): kegagalan deterministik di titik yang
+            // sama memajukan kursor sesudah batas beruntun,
+            // lalu streak mulai lagi dari nol di titik baru.
+            val failureStreak = thumbCleanupFailureStreakNow(
+                StoragePrefs.thumbCleanupFailureStreak(context),
+                failed = firstFailed || wrapFailed,
+                examined = if (firstFailed) examinedFirst else wrapExamined
+            )
+            StoragePrefs.setThumbCleanupFailureStreak(
+                context,
+                if (failureStreak >= THUMB_CLEANUP_FAILURE_LIMIT) {
+                    0
+                } else {
+                    failureStreak
+                }
+            )
             StoragePrefs.setThumbCleanupCursor(
                 context,
                 when {
                     firstFailed -> thumbCleanupCursorAfterError(
-                        index, examinedFirst, start
+                        index, examinedFirst, start, failureStreak
                     )
                     wrapFailed -> thumbCleanupCursorAfterError(
-                        wrapSeen, wrapExamined, wrapSeen
+                        wrapSeen, wrapExamined, wrapSeen, failureStreak
                     )
                     else -> nextThumbCleanupCursor(
                         start, examinedFirst, firstCompleted,
