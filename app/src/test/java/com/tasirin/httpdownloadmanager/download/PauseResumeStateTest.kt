@@ -224,4 +224,19 @@ class PauseResumeStateTest {
         // Attempt sendiri tidak memblokir dirinya.
         assertFalse(hasBlockingSameNameAttempt(attempts, "old", "film.mp4"))
     }
+
+    @Test
+    fun `semua nama satu attempt memblokir id baru (issue 2929)`() {
+        // Satu attempt yang mengklaim nama baru di tengah jalan
+        // terdaftar dengan nama awal DAN nama klaimnya (diratakan
+        // launchItem dari himpunan per id): keduanya memblokir
+        // attempt id baru selagi job lama belum completed.
+        val attempts = listOf(
+            Triple("old", "awal.mp4", false),
+            Triple("old", "klaim.mp4", false)
+        )
+        assertTrue(hasBlockingSameNameAttempt(attempts, "new", "awal.mp4"))
+        assertTrue(hasBlockingSameNameAttempt(attempts, "new", "klaim.mp4"))
+        assertFalse(hasBlockingSameNameAttempt(attempts, "new", "lain.mp4"))
+    }
 }

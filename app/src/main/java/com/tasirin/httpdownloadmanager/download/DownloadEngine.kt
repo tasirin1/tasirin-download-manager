@@ -316,9 +316,22 @@ class DownloadEngine(appContext: Context) {
     // Nama berkas attempt terdaftar per id (issue #2857): partial
     // diturunkan dari nama, jadi attempt baru bernama sama (id baru
     // sesudah cancel + tambah ulang) tak boleh jalan selagi attempt
-    // lama bernama sama masih unwind. Dicabut berpasangan-nilai dari
+    // lama bernama sama masih unwind. Isinya SEMUA nama yang pernah
+    // dipakai attempt itu (issue #2929): klaim nama tengah attempt
+    // (claimUniqueFileName/settleClaimedFileName/publish) menambah
+    // nama efektifnya, nama awal tak dibuang karena partial lama
+    // bisa masih dibaca/ditulis selagi unwind. Dicabut utuh dari
     // invokeOnCompletion job pemiliknya, sejajar jobs.
-    private val attemptFileNames = ConcurrentHashMap<String, String>()
+    private val attemptFileNames =
+        ConcurrentHashMap<String, MutableSet<String>>()
+
+    /** Catat nama efektif attempt yang sedang berjalan (issue
+     *  #2929). Hanya menambah bila registrasi launch masih ada:
+     *  klaim di luar attempt tak boleh membuat entri yatim yang tak
+     *  ada invokeOnCompletion-nya untuk mencabut. */
+    private fun registerAttemptFileName(itemId: String, name: String) {
+        attemptFileNames[itemId]?.add(name)
+    }
 
     /** Batalkan job attempt TANPA mencabut registrasinya (issue
      *  #2857): pembatalan coroutine tidak menginterupsi seksi
@@ -2835,8 +2848,10 @@ class DownloadEngine(appContext: Context) {
                 )
             ) return false
             if (hasBlockingSameNameAttempt(
-                    attemptFileNames.entries.map { (id, name) ->
-                        Triple(id, name, jobs[id]?.isCompleted == true)
+                    attemptFileNames.entries.flatMap { (id, names) ->
+                        names.map { name ->
+                            Triple(id, name, jobs[id]?.isCompleted == true)
+                        }
                     },
                     item.id,
                     fresh.fileName
@@ -2850,6 +2865,14 @@ class DownloadEngine(appContext: Context) {
             // unwind job lama tak boleh membuka gerbang koneksi job
             // lama itu.
             cancelledConns.remove(item.id)
+            // Registrasi nama SEBELUM coroutine diluncurkan (issue
+            // #2929): coroutine di Dispatchers.IO bisa mengklaim nama
+            // baru sebelum baris sesudah scope.launch sempat jalan,
+            // dan klaim itu wajib mendarat di himpunan ini.
+            attemptFileNames[item.id] =
+                ConcurrentHashMap.newKeySet<String>().apply {
+                    add(fresh.fileName)
+                }
             val job = scope.launch {
                 try {
                     // Transisi bersyarat di dalam kunci updateItem
@@ -2896,7 +2919,6 @@ class DownloadEngine(appContext: Context) {
                 }
             }
             jobs[item.id] = job
-            attemptFileNames[item.id] = fresh.fileName
             job.invokeOnCompletion {
                 // Hapus hanya bila masih job ini (berpasangan-nilai):
                 // remove() buta bisa menendang registrasi job lain
@@ -2904,8 +2926,13 @@ class DownloadEngine(appContext: Context) {
                 // unwind (issue #2857), jadi handler inilah yang
                 // membuka gerbang attempt berikutnya lewat
                 // startQueued.
-                jobs.remove(item.id, job)
-                attemptFileNames.remove(item.id, fresh.fileName)
+                // Registrasi nama dicabut utuh (semua nama attempt,
+                // issue #2929) hanya bila job ini masih pemilik
+                // registrasi jobs-nya; job penerus untuk id yang
+                // sama tak boleh kehilangan registrasinya.
+                if (jobs.remove(item.id, job)) {
+                    attemptFileNames.remove(item.id)
+                }
                 startQueued()
             }
             return true
@@ -5156,6 +5183,11 @@ class DownloadEngine(appContext: Context) {
         val sourceBytes = runCatching { source.length() }.getOrDefault(0L)
         val published0 = publishItem(saver, source, fileName, item)
         val finalName = published0.fileName ?: fileName
+        // Nama aktual hasil publish bisa beda dari nama klaim
+        // (diunikkkan terhadap berkas di disk); daftarkan juga
+        // (issue #2929) selagi checksum/organize masih menyentuh
+        // berkas terbit itu.
+        registerAttemptFileName(item.id, finalName)
         verifyChecksum(item.id, published0, saver)?.let {
             deletePublished(published0)
             rollbackReplacement(item.id)
@@ -5176,6 +5208,7 @@ class DownloadEngine(appContext: Context) {
             commitReplacement(item.id)
         }
         val published = organizeIfEnabled(saver, published0, finalName, sourceBytes)
+        published.fileName?.let { registerAttemptFileName(item.id, it) }
         ensurePublishedKept(item.id, published0, published)
         return published to finalName
     }
@@ -6904,6 +6937,11 @@ class DownloadEngine(appContext: Context) {
         val resolved = FileNames.unique(candidate) { n ->
             isClaimedNameTaken(_items.value, itemId, n)
         }
+        // Nama efektif hasil klaim ikut terdaftar (issue #2929):
+        // partial attempt diturunkan dari nama ini, jadi gerbang
+        // anti-tabrakan wajib mengenalnya walau item kemudian
+        // dihapus dari daftar selagi job masih unwind.
+        registerAttemptFileName(itemId, resolved)
         updateItem(itemId) { it.copy(fileName = resolved) }
         return resolved
     }
@@ -6917,6 +6955,9 @@ class DownloadEngine(appContext: Context) {
     @Synchronized
     private fun settleClaimedFileName(itemId: String, oldName: String, claimedName: String): String {
         val settled = settledClaimedName(_items.value, itemId, oldName, claimedName)
+        // Nama hasil settle ikut terdaftar (issue #2929), sejajar
+        // klaim awalnya.
+        registerAttemptFileName(itemId, settled)
         updateItem(itemId) { it.copy(fileName = settled) }
         return settled
     }

@@ -287,4 +287,39 @@ class GatePlacementTest {
             src.substring(maxOf(0, settleDecl - 40), settleDecl).contains("@Synchronized")
         )
     }
+
+    @Test
+    fun `registrasi nama attempt mengikuti klaim tengah attempt (issue 2929)`() {
+        // Registrasi nama awal saja membuat gerbang anti-tabrakan
+        // buta terhadap nama efektif hasil klaim: cancel + remove +
+        // tambah ulang nama klaim selagi job lama unwind berbagi
+        // satu .part. Klaim, settle, dan publish wajib mendaftarkan
+        // nama efektifnya; pencabutan di invokeOnCompletion wajib
+        // utuh per pemilik job, bukan berpasangan nilai nama awal.
+        val src = stripNonCode(engineSource())
+        assertGateInside(
+            src,
+            "fun claimUniqueFileName(",
+            "registerAttemptFileName(itemId, resolved)"
+        )
+        assertGateInside(
+            src,
+            "fun settleClaimedFileName(",
+            "registerAttemptFileName(itemId, settled)"
+        )
+        assertGateInside(
+            src,
+            "fun publishCommitOrganize(",
+            "registerAttemptFileName(item.id, finalName)"
+        )
+        assertGateInside(
+            src,
+            "fun launchItem(",
+            "if (jobs.remove(item.id, job))"
+        )
+        assertFalse(
+            "pencabutan registrasi berpasangan nama awal tak boleh kembali",
+            src.contains("attemptFileNames.remove(item.id, fresh.fileName)")
+        )
+    }
 }
