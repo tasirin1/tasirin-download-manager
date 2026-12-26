@@ -171,6 +171,22 @@ object MediaLibrary {
      *  dimaterialkan/diproses melewati anggaran bersama. */
     internal fun scanVisitTake(visited: Int, childCount: Int): Int =
         minOf(childCount, (MAX_SCAN_VISITED_NODES - visited).coerceAtLeast(0))
+
+    /** Berapa baris ekstra nama-saja pencarian .nomedia satu
+     *  direktori SAF boleh dibaca (issue #2936, murni): plafon
+     *  longgar 8x jendela anak per direktori (#2645) kini juga
+     *  berbagi anggaran GLOBAL per scan sebesar anggaran
+     *  kunjungan, jadi subdirektori raksasa berikutnya tak
+     *  mengulang sampai 160 ribu moveToNext IPC masing-masing.
+     *  Anggaran ekstra terpisah dari visitedNodes agar satu
+     *  folder raksasa tak membakar anggaran blok berikutnya
+     *  (#2704); total baris kursor pohon SAF per scan kini
+     *  terikat 2x anggaran kunjungan. */
+    internal fun nomediaExtraTake(limit: Int, extraUsed: Int): Int =
+        minOf(
+            limit * 8,
+            (MAX_SCAN_VISITED_NODES - extraUsed).coerceAtLeast(0)
+        )
     private const val THUMB_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
 
     // TTL disimpan per-cache: cache fallback (600 dtk) yang masih valid
@@ -1412,6 +1428,9 @@ object MediaLibrary {
         val list = mutableListOf<MediaEntry>()
         // Anggaran kunjungan traversal bersama (issue #2440).
         var visitedNodes = 0
+        // Anggaran global baris ekstra pencarian .nomedia pohon
+        // SAF (issue #2936), terpisah dari visitedNodes (#2704).
+        var nomediaExtraNodes = 0
         // Secret sesi SEKALI per scan (#1645): semua token galeri
         // disegel dengan secret ini; ganti PIN/logout me-rotate-nya
         // sehingga token lama mati (memo ikut dibuang di cachedToken).
@@ -1661,8 +1680,14 @@ object MediaLibrary {
                         // dicari nama-saja berplafon longgar (issue
                         // #2645): tanpa ini folder tersembunyi
                         // raksasa tetap ditelusuri subtree-nya.
+                        // Plafonnya berbagi anggaran global per
+                        // scan (issue #2936): direktori raksasa
+                        // berikutnya tak mengulang 160 ribu baris.
                         var extra = 0
-                        while (!nomediaFound && extra < limit * 8 &&
+                        val extraLimit = nomediaExtraTake(
+                            limit, nomediaExtraNodes
+                        )
+                        while (!nomediaFound && extra < extraLimit &&
                             c.moveToNext()
                         ) {
                             extra++
@@ -1670,13 +1695,13 @@ object MediaLibrary {
                                 nomediaFound = true
                             }
                         }
+                        nomediaExtraNodes += extra
                         // Baris ekstra nama-saja SENGAJA tak
-                        // dibebankan ke anggaran global (issue
+                        // dibebankan ke visitedNodes (issue
                         // #2704): pencarian .nomedia satu folder
                         // raksasa tak boleh membakar anggaran
-                        // blok scan berikutnya berkali lipat;
-                        // yang dibebankan hanya jendela anak
-                        // yang benar-benar dikumpulkan.
+                        // blok scan berikutnya; ia dibebankan ke
+                        // anggaran globalnya sendiri di atas.
                     }
                     visitedNodes += examined
                     // (issue #2237): folder berisi .nomedia disembunyikan
