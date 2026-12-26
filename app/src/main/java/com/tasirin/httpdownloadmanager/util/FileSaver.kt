@@ -5831,27 +5831,43 @@ internal fun stagingBlocksFinalSweep(
     finalName: String,
     claimedOrInFlight: Boolean
 ): Boolean = claimedOrInFlight &&
-    isUniquifiedVariantOf(candidateName, finalName + ".part")
+    // Staging ini sudah terbukti tercatat/in-flight, jadi
+    // sufiks nanoTime pendek awal boot ikut dikenali (issue
+    // #2956) -- pola nama asing saja tetap tak memblokir
+    // karena claimedOrInFlight wajib true di sini.
+    isUniquifiedVariantOf(
+        candidateName, finalName + ".part",
+        allowShortNanoSuffix = true
+    )
 
-internal fun isUniquifiedVariantOf(name: String, baseName: String): Boolean {
+internal fun isUniquifiedVariantOf(
+    name: String,
+    baseName: String,
+    allowShortNanoSuffix: Boolean = false
+): Boolean {
     if (name == baseName) return true
     // Isi sufiks hanya bentuk yang benar-benar dihasilkan
     // FileNames.unique/suffixed (issue #2876): angka 1..999,
     // nanoTime panjang, 8 heksa UUID, atau penghitung "u<n>".
     // Alfanumerik bebas ("film (2024)", "film (backup)") adalah
     // nama asing yang yatim klaimnya wajib tetap tersapu.
+    // Pengecualian [allowShortNanoSuffix] (issue #2956) hanya
+    // untuk staging yang sudah terbukti tercatat/in-flight:
+    // nanoTime positif 4-9 digit / negatif pendek di awal boot
+    // adalah sufiks fallback yang sah di konteks itu.
     fun suffixOk(suffix: String): Boolean {
         if (!suffix.startsWith(" (") || !suffix.endsWith(")")) return false
         val inner = suffix.substring(2, suffix.length - 1)
         if (inner.isEmpty()) return false
         if (inner.all { it.isDigit() }) {
-            return (inner.length <= 3 &&
-                inner.toInt() in 1..999) || inner.length >= 10
+            return allowShortNanoSuffix ||
+                (inner.length <= 3 &&
+                    inner.toInt() in 1..999) || inner.length >= 10
         }
         if (inner.startsWith("-") &&
             inner.drop(1).all { it.isDigit() }
         ) {
-            return inner.length >= 11
+            return allowShortNanoSuffix || inner.length >= 11
         }
         if (inner.length == 8 &&
             inner.all { it in '0'..'9' || it in 'a'..'f' }

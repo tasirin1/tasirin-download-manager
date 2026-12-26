@@ -285,5 +285,25 @@ class FileSaverSweepTest {
             )
         )
         assertFalse(stagingBlocksFinalSweep("film.mp4.part", "film.mp4", false))
+        // Issue #2956 (port2956.py): staging tercatat bersufiks
+        // nanoTime pendek awal boot menahan sapuan; tanpa
+        // catatan/in-flight pola yang sama tak memblokir, dan
+        // perlindungan nama final tetap menolak (2024) asing.
+        assertTrue(
+            stagingBlocksFinalSweep(
+                "film.mp4 (123456789).part", "film.mp4", true
+            )
+        )
+        assertTrue(
+            stagingBlocksFinalSweep(
+                "film.mp4 (-12345).part", "film.mp4", true
+            )
+        )
+        assertFalse(
+            stagingBlocksFinalSweep(
+                "film.mp4 (123456789).part", "film.mp4", false
+            )
+        )
+        assertFalse(isUniquifiedVariantOf("film (2024).mp4", "film.mp4"))
     }
 }
