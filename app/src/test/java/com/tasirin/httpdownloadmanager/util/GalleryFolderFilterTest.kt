@@ -284,6 +284,35 @@ class GalleryFolderFilterTest {
     // Pre-filter SQL (issue #945): campuran folder root + subfolder tidak
     // boleh membatasi kueri ke subfolder saja.
     @Test
+    fun `alias mount volume sekunder dipetakan balik ke storage`() {
+        // Issue #2953 (port2953.py): kanonikal folder ber-.. di
+        // ROM beralias mount berbentuk /mnt/media_rw/<uuid>/...
+        // dan dulu tak cocok DATA MediaStore / volume-nya null.
+        assertEquals(
+            "/storage/6EC3-C749/Movies",
+            MediaLibrary.canonicalPrimaryFolder(
+                "/mnt/media_rw/6EC3-C749/Movies"
+            )
+        )
+        assertEquals(
+            "/storage/6EC3-C749/Movies",
+            MediaLibrary.canonicalPrimaryFolder(
+                "/mnt/runtime/write/6EC3-C749/Movies"
+            )
+        )
+        assertEquals(
+            "6EC3-C749" to "Movies",
+            MediaLibrary.folderVolumeRelative(
+                "/mnt/media_rw/6EC3-C749/Movies", root
+            )
+        )
+        assertEquals(
+            "/storage/emulated/0/Movies",
+            MediaLibrary.canonicalPrimaryFolder("/data/media/0/Movies")
+        )
+    }
+
+    @Test
     fun `selection - root ikut dipilih berarti tanpa batasan`() {
         assertNull(
             MediaLibrary.bangunSelectionFolder(

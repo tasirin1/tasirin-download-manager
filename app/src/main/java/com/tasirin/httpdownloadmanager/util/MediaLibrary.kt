@@ -498,35 +498,25 @@ object MediaLibrary {
         // Private/Sub adalah Private/Movies (yang di-walk blok
         // filesystem), sedangkan penyelesaian string menunjuk
         // Movies senama yang tak dipilih. canonicalPath mengikuti
-        // symlink; awalan internal hasil resolusi dipetakan balik
-        // ke bentuk /storage/emulated/0 agar cocok dengan
-        // RELATIVE_PATH/DATA MediaStore. Tanpa ".." tak ada I/O.
+        // symlink; awalan internal/alias mount hasil resolusi
+        // dipetakan balik ke bentuk /storage agar cocok dengan
+        // RELATIVE_PATH/DATA MediaStore -- termasuk alias
+        // sekunder /mnt/media_rw/<uuid> (issue #2953), yang
+        // dulu membuat folderVolumeRelative menolak folder
+        // volume sekunder ber-.. yang sah. Tanpa ".." tak ada
+        // I/O; bentuk alias yang ditulis langsung pun dipetakan
+        // di bawah. partialDirMountKey adalah pemetaan yang
+        // sama dengan verifikasi induk klaim partial (#2937).
         val trimmed = folder.trim()
         val resolved = if (trimmed.split('/').any { it == ".." }) {
             runCatching { File(trimmed).canonicalPath }.getOrNull()
-                ?.let { canon ->
-                    var mapped = canon
-                    for (internal in listOf(
-                        "/data/media/0",
-                        "/mnt/user/0/emulated/0",
-                        "/mnt/runtime/default/emulated/0",
-                        "/mnt/runtime/read/emulated/0",
-                        "/mnt/runtime/write/emulated/0"
-                    )) {
-                        if (mapped == internal ||
-                            mapped.startsWith("$internal/")
-                        ) {
-                            mapped = "/storage/emulated/0" +
-                                mapped.substring(internal.length)
-                            break
-                        }
-                    }
-                    mapped
-                } ?: trimmed
+                ?: trimmed
         } else {
             trimmed
         }
-        val clean = VolumePaths.canonicalGrantPath(resolved)
+        val clean = VolumePaths.canonicalGrantPath(
+            partialDirMountKey(resolved)
+        )
         val legacy = "/storage/emulated/legacy"
         return when {
             clean == legacy -> "/storage/emulated/0"
