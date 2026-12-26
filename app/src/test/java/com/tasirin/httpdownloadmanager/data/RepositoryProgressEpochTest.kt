@@ -70,4 +70,39 @@ class RepositoryProgressEpochTest {
         assertTrue(src.contains("KEY_PROGRESS_INVALIDATED"))
         assertTrue(src.contains("putBoolean(KEY_PROGRESS_INVALIDATED, true)"))
     }
+
+    @Test
+    fun `penanda utang tak dihapus bila penghapusan blob gagal (issue 2939)`() {
+        // Blob gagal: clearFlag tak boleh jalan sama sekali, penanda
+        // justru dicatat ulang agar utang bertahan lintas proses.
+        val calls = mutableListOf<String>()
+        assertFalse(
+            settleProgressInvalidation(
+                clearBlobs = { calls += "clear"; false },
+                clearFlag = { calls += "clearFlag"; true },
+                persistFlag = { calls += "persist"; true }
+            )
+        )
+        assertTrue(calls == listOf("clear", "persist"))
+        // Blob berhasil, penanda gagal dihapus: tetap pending.
+        calls.clear()
+        assertFalse(
+            settleProgressInvalidation(
+                clearBlobs = { calls += "clear"; true },
+                clearFlag = { calls += "clearFlag"; false },
+                persistFlag = { calls += "persist"; true }
+            )
+        )
+        assertTrue(calls == listOf("clear", "clearFlag"))
+        // Keduanya berhasil: lunas, tanpa pencatatan ulang.
+        calls.clear()
+        assertTrue(
+            settleProgressInvalidation(
+                clearBlobs = { calls += "clear"; true },
+                clearFlag = { calls += "clearFlag"; true },
+                persistFlag = { calls += "persist"; true }
+            )
+        )
+        assertTrue(calls == listOf("clear", "clearFlag"))
+    }
 }

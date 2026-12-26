@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(data): penanda utang progres tak lagi dihapus bila penghapusan blob gagal** -- ketiga jalur pelunasan menilai commit hapus blob dan commit hapus penanda sebagai argumen sejajar, jadi penanda persisten tetap terhapus walau blob gagal terhapus dan kematian proses membangkitkan byte yang dibatalkan; urutan kini berurutan lewat settleProgressInvalidation (penanda hanya dihapus sesudah blob terbukti terhapus, kegagalan blob justru mencatat ulang penanda), dibuktikan port Python 1:1 dan dikunci uji urutan (issue #2939).
 - **fix(remote): pasangan tertanam yang sudah tersamar tak ditelan ulang** -- query URL yang sudah diredaksi mempertahankan parameter jinak sesudahnya (issue #2866).
 - **fix(remote): buang else menggantung tahap JSON redaksi** -- sisa pemindahan blok tertanam membuat berkas tak terkompilasi (issue #2866).
 - **fix(remote): penilaian pasangan tertanam di tahap nama-nilai** -- perbaikan sebelumnya mendarat di tahap JSON; kini di tahap nama-nilai umum tempat pasangan itu tertelan (issue #2866).
