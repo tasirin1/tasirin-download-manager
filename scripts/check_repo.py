@@ -2758,19 +2758,58 @@ def tool_syntax() -> Result:
                     # (issue #2928): tanpa itu PR update terbit
                     # pada hari rilis upstream, termasuk SHA
                     # action ter-pin.
-                    for entri in data_yaml.get("updates") or []:
+                    # updates kosong/hilang menghapus Dependabot
+                    # sama sekali (issue #2968): loop per entri
+                    # saja tak pernah berbunyi untuknya.
+                    daftar_update = data_yaml.get("updates")
+                    if not isinstance(daftar_update, list) or \
+                            not daftar_update:
+                        problems.append(
+                            f"{rel}: updates kosong/hilang - "
+                            "Dependabot mati tanpa alarm "
+                            "(issue #2968)")
+                        daftar_update = []
+                    for entri in daftar_update:
                         cooldown = (entri.get("cooldown")
                                     if isinstance(entri, dict)
                                     else None)
                         hari = (cooldown.get("default-days")
                                 if isinstance(cooldown, dict)
                                 else None)
-                        if not isinstance(hari, int) or hari < 3:
+                        nama_eko = (entri.get("package-ecosystem")
+                                    if isinstance(entri, dict)
+                                    else "?")
+                        if not isinstance(hari, int) or \
+                                isinstance(hari, bool) or hari < 3:
                             problems.append(
-                                f"{rel}: ekosistem "
-                                f"{entri.get('package-ecosystem') if isinstance(entri, dict) else '?'} "
+                                f"{rel}: ekosistem {nama_eko} "
                                 "tanpa cooldown default-days >= 3 "
                                 "(issue #2928)")
+                        # Override semver nol/kecil meniadakan
+                        # cooldown default untuk kelas itu
+                        # (issue #2968).
+                        if isinstance(cooldown, dict):
+                            for kunci_semver in (
+                                    "semver-major-days",
+                                    "semver-minor-days",
+                                    "semver-patch-days"):
+                                if kunci_semver not in cooldown:
+                                    continue
+                                nilai_semver = cooldown[kunci_semver]
+                                if not isinstance(nilai_semver, int) \
+                                        or isinstance(
+                                            nilai_semver, bool) \
+                                        or nilai_semver < 3 or (
+                                            kunci_semver
+                                            == "semver-major-days"
+                                            and isinstance(hari, int)
+                                            and nilai_semver < hari):
+                                    problems.append(
+                                        f"{rel}: ekosistem "
+                                        f"{nama_eko} cooldown "
+                                        f"{kunci_semver}="
+                                        f"{nilai_semver!r} di bawah "
+                                        "batas aman (issue #2968)")
                 if yf.name in ("action.yml", "action.yaml"):
                     runs = data_yaml.get("runs")
                     if not isinstance(runs, dict) or not runs.get(
