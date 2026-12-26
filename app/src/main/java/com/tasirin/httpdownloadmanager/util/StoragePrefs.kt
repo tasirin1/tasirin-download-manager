@@ -198,6 +198,14 @@ object StoragePrefs {
             segments[1].isNotEmpty()
     }
 
+    /** Bentuk bersih URI pohon tersimpan (issue #2950, murni):
+     *  validasi menilai bentuk ter-trim, jadi yang dikembalikan
+     *  wajib bentuk ter-trim yang sama -- nilai warisan ber-spasi
+     *  tepi dulu lolos validasi lalu menjadi URI tanpa skema dan
+     *  folder kustom senyap tak dipakai. */
+    internal fun cleanTreeUriString(raw: String?): String? =
+        raw?.trim()?.takeIf { isValidTreeUriString(it) }
+
     fun getFolderUri(context: Context): Uri? {
         val raw = prefs(context)
             .safeString(KEY_FOLDER_URI, null)
@@ -206,7 +214,7 @@ object StoragePrefs {
         // fromTreeUri di kepala kaskade publish dan melempar,
         // menggugurkan seluruh kaskade folder teks/MediaStore/
         // internal sehingga semua unduhan gagal di garis finis.
-        return raw?.takeIf { isValidTreeUriString(it) }?.let { it.toUri() }
+        return cleanTreeUriString(raw)?.let { it.toUri() }
     }
 
     fun isBackgroundEnabled(context: Context): Boolean =

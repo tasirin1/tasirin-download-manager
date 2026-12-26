@@ -1063,6 +1063,15 @@ class VolumePathsTest {
         assertFalse(StoragePrefs.isValidTreeUriString("/storage/emulated/0/Download"))
         assertFalse(StoragePrefs.isValidTreeUriString(""))
         assertFalse(StoragePrefs.isValidTreeUriString(null))
+        // Issue #2950 (port2950.py): yang dikembalikan bentuk
+        // ter-trim yang divalidasi, bukan string mentah ber-spasi.
+        val uri = "content://com.android.externalstorage.documents" +
+            "/tree/primary%3ADownload"
+        assertEquals(uri, StoragePrefs.cleanTreeUriString("  $uri  "))
+        assertEquals(uri, StoragePrefs.cleanTreeUriString(uri))
+        assertNull(StoragePrefs.cleanTreeUriString("  /storage/emulated/0  "))
+        assertNull(StoragePrefs.cleanTreeUriString(null))
+        assertNull(StoragePrefs.cleanTreeUriString("   "))
     }
 
     @Test
