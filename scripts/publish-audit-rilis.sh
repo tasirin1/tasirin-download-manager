@@ -70,6 +70,56 @@ case "$VER_CODE" in
     exit 1
     ;;
 esac
+# Saringan nilai bacaan gh (issue #2944): `gh api` yang gagal
+# (mis. 404 tag draft segar yang belum dibuat GitHub sebelum
+# titik terbit) mencetak JSON error ke STDOUT walau exit
+# nonzero, sehingga pola $(... || true) menangkap JSON itu
+# sebagai "nilai" dan penjaga [ -n ... ] memvonisnya sebagai
+# tag yang menunjuk commit lain. Nilai bacaan hanya diterima
+# bila bentuknya sah; selain itu kosong (tak terbaca) dan
+# vonis jatuh ke jalur tak-terbaca yang sudah ada — tag yang
+# benar-benar ada berbentuk SHA sah tetap dinilai ketat.
+saring_sha() {
+  case "$1" in
+    *[!0-9a-f]*|"") ;;
+    *) [ "${#1}" -eq 40 ] && printf '%s' "$1" ;;
+  esac
+  return 0
+}
+saring_tipe_tag() {
+  case "$1" in
+    commit|tag) printf '%s' "$1" ;;
+  esac
+  return 0
+}
+saring_tag() {
+  case "$1" in
+    *[!A-Za-z0-9.+/_-]*|"") ;;
+    *) printf '%s' "$1" ;;
+  esac
+  return 0
+}
+saring_daftar_tag() {
+  # Spasi pemisah ", " sah, jadi periksa ulang tanpa spasi.
+  case "${1// /}" in
+    *[!A-Za-z0-9.+/_,-]*|"") ;;
+    *) printf '%s' "$1" ;;
+  esac
+  return 0
+}
+saring_bool() {
+  case "$1" in
+    true|false) printf '%s' "$1" ;;
+  esac
+  return 0
+}
+saring_angka() {
+  case "$1" in
+    *[!0-9]*|"") ;;
+    *) printf '%s' "$1" ;;
+  esac
+  return 0
+}
 
 VER="$VER_NAME"
 CODE="$VER_CODE"
@@ -428,6 +478,11 @@ EXPECTED_APK="$OUT"
 RELEASE=""
 for PERCOBAAN in 1 2 3; do
   RELEASE=$(gh release view "v${VER}" --json name,assets 2>/dev/null || true)
+  # JSON error gh di stdout (pola #2944) bukan bacaan rilis:
+  # tanpa kunci name/assets ia kosong dan percobaan diulang,
+  # bukan langsung divonis judul/aset salah.
+  printf '%s' "$RELEASE" | jq -e 'has("name") and has("assets")' >/dev/null 2>&1 \
+    || RELEASE=""
   [ -n "$RELEASE" ] && break
   echo "Bacaan rilis v${VER} gagal (percobaan $PERCOBAAN/3)."
   [ "$PERCOBAAN" -lt 3 ] && sleep 10
@@ -457,12 +512,18 @@ echo "$RELEASE" | jq -e --arg apk "${EXPECTED_APK}" \
 # Tag draft segar belum tentu ada sebelum titik terbit, jadi
 # yang dinilai targetCommitish-nya; tag yang sudah ada wajib
 # persis GH_SHA. Rilis lama ber-targetCommitish nama branch
-# tetap sah bila tag-nya persis GH_SHA.
+# tetap sah bila tag-nya persis GH_SHA. Bacaan disaring
+# bentuknya (saring_* di atas): 404 tag segar mencetak JSON
+# error ke stdout dan harus terbaca kosong, bukan SHA palsu.
 TARGET_SHA=$(gh release view "v${VER}" --json targetCommitish --jq '.targetCommitish' 2>/dev/null || true)
+TARGET_SHA=$(saring_sha "$TARGET_SHA")
 TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.sha' 2>/dev/null || true)
+TAG_SHA=$(saring_sha "$TAG_SHA")
 TAG_TYPE=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.type' 2>/dev/null || true)
+TAG_TYPE=$(saring_tipe_tag "$TAG_TYPE")
 if [ "$TAG_TYPE" = "tag" ] && [ -n "$TAG_SHA" ]; then
   TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha' 2>/dev/null || true)
+  TAG_SHA=$(saring_sha "$TAG_SHA")
 fi
 if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$GH_SHA" ]; then
   gagal_audit "Tag v${VER} menunjuk $TAG_SHA, bukan commit run ini $GH_SHA"
@@ -532,13 +593,18 @@ DITERBITKAN="true"
 # GH_SHA baru bisa dibuktikan di sini. Kegagalan hanya
 # menggagalkan job (gagal_audit sesudah DITERBITKAN tak
 # menghapus/menurunkan rilis, #2196) tetapi provenance yang
-# salah diteriaki, bukan dinyatakan sehat.
+# salah diteriaki, bukan dinyatakan sehat. Saringan bentuk
+# yang sama berlaku: JSON error terbaca kosong, diulang,
+# lalu tetap gagal sebagai tak terbaca — bukan lolos.
 TAG_SHA=""
 for PERCOBAAN in 1 2 3; do
   TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.sha' 2>/dev/null || true)
+  TAG_SHA=$(saring_sha "$TAG_SHA")
   TAG_TYPE=$(gh api "repos/$GH_REPOSITORY/git/ref/tags/v${VER}" --jq '.object.type' 2>/dev/null || true)
+  TAG_TYPE=$(saring_tipe_tag "$TAG_TYPE")
   if [ "$TAG_TYPE" = "tag" ] && [ -n "$TAG_SHA" ]; then
     TAG_SHA=$(gh api "repos/$GH_REPOSITORY/git/tags/$TAG_SHA" --jq '.object.sha' 2>/dev/null || true)
+    TAG_SHA=$(saring_sha "$TAG_SHA")
   fi
   [ -n "$TAG_SHA" ] && break
   [ "$PERCOBAAN" -lt 3 ] && sleep 10
@@ -552,6 +618,7 @@ echo "Tag v${VER} menunjuk commit run ini: $TAG_SHA"
 LATEST_TAG=""
 for PERCOBAAN in 1 2 3; do
   LATEST_TAG=$(gh api repos/$GH_REPOSITORY/releases/latest --jq '.tag_name' 2>/dev/null || true)
+  LATEST_TAG=$(saring_tag "$LATEST_TAG")
   [ -n "$LATEST_TAG" ] && break
   echo "Bacaan latest gagal (percobaan $PERCOBAAN/3)."
   [ "$PERCOBAAN" -lt 3 ] && sleep 10
@@ -574,20 +641,23 @@ echo "--- Cek rilis sebelumnya (yatim pembatalan, issue #855) ---"
 # publish; teriaki sebagai peringatan bernama + ringkasan
 # langkah agar terlihat (bukan error: run ini sendiri sehat).
 PREV=$(gh release list --limit 5 --json tagName --jq '.[].tagName' | grep -v -x "v${VER}" | head -n 1 || true)
+PREV=$(saring_tag "$PREV")
 if [ -n "$PREV" ]; then
   # Status terbit dinilai SEBELUM aset (issue #870): daftar
   # rilis memuat draft, dan draft beraset lengkap (sisa create
   # yang mati di tengah, mis. HTTP 500) TIDAK pernah terbit —
   # menilainya dari aset saja meloloskan kelas yatim ini
   # sebagai 'sehat'.
-  PREV_IS_DRAFT=$(gh release view "$PREV" --json isDraft --jq '.isDraft' || true)
+  PREV_IS_DRAFT=$(gh release view "$PREV" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+  PREV_IS_DRAFT=$(saring_bool "$PREV_IS_DRAFT")
   # `|| true` WAJIB (pelajaran #786, issue #862): tanpa itu
   # kegagalan sesaat gh release view (rilis pendahulu terhapus
   # di antara list dan view, API berkedip) membunuh langkah
   # publish yang sudah sehat di bawah bash -eo pipefail. Hasil
   # kosong = tidak bisa dinilai: blok peringatan ini dilewati
   # tanpa cabang sehat maupun warning.
-  PREV_HAS_APK=$(gh release view "$PREV" --json assets --jq '[.assets[] | select(.name | endswith(".apk"))] | length' || true)
+  PREV_HAS_APK=$(gh release view "$PREV" --json assets --jq '[.assets[] | select(.name | endswith(".apk"))] | length' 2>/dev/null || true)
+  PREV_HAS_APK=$(saring_angka "$PREV_HAS_APK")
   if [ -z "$PREV_IS_DRAFT" ] || [ -z "$PREV_HAS_APK" ]; then
     # Salah satu bacaan gh kosong = tidak bisa dinilai (pola
     # #862, diperluas issue #883): tanpa cabang ini status
@@ -610,7 +680,8 @@ fi
 # pembersih di repo. Daftarkan SEMUA draft yang ada di
 # ringkasan langkah agar penumpukannya terlihat; penghapusan
 # tetap keputusan manual, tidak otomatis.
-ALL_DRAFTS=$(gh release list --limit 50 --json tagName,isDraft --jq '[.[] | select(.isDraft) | .tagName] | join(", ")' || true)
+ALL_DRAFTS=$(gh release list --limit 50 --json tagName,isDraft --jq '[.[] | select(.isDraft) | .tagName] | join(", ")' 2>/dev/null || true)
+ALL_DRAFTS=$(saring_daftar_tag "$ALL_DRAFTS")
 if [ -n "$ALL_DRAFTS" ]; then
   echo "Draft yang ada saat ini: $ALL_DRAFTS"
   echo "📝 Draft terdaftar: $ALL_DRAFTS" >> "$GITHUB_STEP_SUMMARY"

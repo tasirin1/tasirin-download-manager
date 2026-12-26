@@ -2478,6 +2478,29 @@ def admin_consistency() -> Result:
                 problems.append(
                     "publish-audit-rilis.sh: ikatan tag ke GH_SHA "
                     "(--target/targetCommitish) hilang (issue #2944)")
+            # Bacaan gh yang gagal mencetak JSON error ke stdout
+            # (404 tag draft segar) dan pola || true menangkapnya
+            # sebagai nilai: tiap bacaan SHA/tipe tag wajib
+            # disaring bentuknya sebelum dinilai, pra- maupun
+            # pasca-terbit, agar JSON itu terbaca kosong dan
+            # bukan divonis tag menunjuk commit lain (#2944).
+            # Dihitung dari baris kode, bukan komentar.
+            kode_publish = "\n".join(
+                baris for baris in skrip_publish.splitlines()
+                if not baris.lstrip().startswith("#"))
+            for pola_saring, minimum in (
+                    ('saring_sha "$TARGET_SHA"', 1),
+                    ('saring_sha "$TAG_SHA"', 4),
+                    ('saring_tipe_tag "$TAG_TYPE"', 2),
+                    ('saring_tag "$LATEST_TAG"', 1),
+                    ("*[!0-9a-f]*", 1),
+                    ('[ "${#1}" -eq 40 ]', 1)):
+                if kode_publish.count(pola_saring) < minimum:
+                    problems.append(
+                        "publish-audit-rilis.sh: saringan bentuk "
+                        f"bacaan gh {pola_saring} kurang dari "
+                        f"{minimum}x - JSON error gh bisa divonis "
+                        "sebagai SHA tag (issue #2944)")
         env_atas = build_data.get("env") or {}
         if "MAX_APK_BYTES" not in env_atas:
             problems.append("build.yml: env MAX_APK_BYTES hilang")
