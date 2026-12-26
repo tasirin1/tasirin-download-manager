@@ -84,15 +84,27 @@ def _ekor_luas(teks: str, grup: bool = True) -> bool:
     kurung ikut luas bila [grup] — alternasi TLD menilai ekornya
     tanpa itu agar (org|com)\\.(?:abc) yang sempit tak tertolak.
     Murni."""
-    pola = (r"(?:\.|\[[^\]]+\]|\\[wds])"
-            r"(?:[*+]|\{(\d*),(\d*)\})")
+    # Escape kelas huruf besar (\S/\W/\D) sama luasnya dengan
+    # huruf kecilnya, dan kuantifier berbatas yang BERULANG
+    # menjumlah kapasitasnya (issue #2945): .{0,9}.{0,9} dan
+    # [a-z]{9}[a-z]{9} menaungi 18 karakter sama seperti .{0,18},
+    # jadi yang dinilai total kapasitas atom luasnya, bukan
+    # kuantifier tunggalnya. Kuantifier persis {9} ikut dihitung.
+    pola = (r"(?:\.|\[[^\]]+\]|\\[wdsWDS])"
+            r"(?:[*+]|\{(\d*),(\d*)\}|\{(\d+)\})")
     if grup:
         pola += r"|\("
+    total = 0
     for cocok in re.finditer(pola, teks):
-        bawah, atas = cocok.group(1), cocok.group(2)
-        if bawah is None:
+        if cocok.group(1) is None and cocok.group(3) is None:
             return True
-        if atas == "" or int(atas) >= 10:
+        if cocok.group(3) is not None:
+            total += int(cocok.group(3))
+        elif cocok.group(2) == "":
+            return True
+        else:
+            total += int(cocok.group(2))
+        if total >= 10:
             return True
     return False
 
@@ -590,6 +602,35 @@ def _self_test() -> int:
         ("nyaris-global version rentang",
          f'<trusted-key id="{fp}" group="org.contoh" '
          'version="[5-9].*" regex="true"/>', 1),
+        # Kuantifier berulang berbatas 9 + escape huruf besar
+        # (issue #2945); kontrol sempit di atas tetap sah.
+        ("nyaris-global kuantifier berulang 9",
+         f'<trusted-key id="{fp}" group="org\\..{{0,9}}.{{0,9}}" '
+         'regex="true"/>', 1),
+        ("nyaris-global escape S besar",
+         f'<trusted-key id="{fp}" group="org\\.\\S+" '
+         'regex="true"/>', 1),
+        ("nyaris-global escape S kurawal",
+         f'<trusted-key id="{fp}" group="org\\.\\S{{1,}}" '
+         'regex="true"/>', 1),
+        ("nyaris-global kelas persis berulang",
+         f'<trusted-key id="{fp}" group="org\\.[a-z]{{9}}[a-z]{{9}}" '
+         'regex="true"/>', 1),
+        ("nyaris-global kuantifier berulang tiga",
+         f'<trusted-key id="{fp}" '
+         'group="org\\..{{2,9}}.{{2,9}}.{{2,9}}" regex="true"/>', 1),
+        ("nyaris-global escape W besar",
+         f'<trusted-key id="{fp}" group="museum\\.\\W+" '
+         'regex="true"/>', 1),
+        ("nyaris-global escape D besar",
+         f'<trusted-key id="{fp}" group="org\\.\\D+" '
+         'regex="true"/>', 1),
+        ("nyaris-global name kuantifier berulang",
+         f'<trusted-key id="{fp}" group="org.contoh" '
+         'name="ab.{{0,9}}.{{0,9}}" regex="true"/>', 1),
+        ("nyaris-global name escape S besar",
+         f'<trusted-key id="{fp}" group="org.contoh" '
+         'name="ab\\S+" regex="true"/>', 1),
         ("regex jangkar literal sah",
          f'<trusted-key id="{fp}" '
          'group="^com[.]google($|([.].*))" regex="true"/>', 0),
@@ -641,6 +682,15 @@ def _self_test() -> int:
             f"{fp} group=org.contoh name=[a-z]+ regex=true",
             f"{fp} group=org.contoh name=[^ceaxkbjto].* regex=true",
             f"{fp} group=org.contoh version=[5-9].* regex=true",
+            f"{fp} group=org\\..{{0,9}}.{{0,9}} regex=true",
+            f"{fp} group=org\\.\\S+ regex=true",
+            f"{fp} group=org\\.\\S{{1,}} regex=true",
+            f"{fp} group=org\\.[a-z]{{9}}[a-z]{{9}} regex=true",
+            f"{fp} group=org\\..{{2,9}}.{{2,9}}.{{2,9}} regex=true",
+            f"{fp} group=museum\\.\\W+ regex=true",
+            f"{fp} group=org\\.\\D+ regex=true",
+            f"{fp} group=org.contoh name=ab.{{0,9}}.{{0,9}} regex=true",
+            f"{fp} group=org.contoh name=ab\\S+ regex=true",
             f"{fp} group=^com[.]google($|([.].*)) regex=true",
         ]
         (akar_tmp / "scopes.txt").write_text(
