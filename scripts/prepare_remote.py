@@ -470,8 +470,17 @@ def minify_html(html: str) -> str:
 
     # Penutup pre/textarea ber-atribut menutup elemen sama seperti
     # script/style (issue #2921), jadi ekor polanya yang sama.
-    html = re.sub(r"<(pre|textarea)[^>]*>.*?</\1" + _EKOR_PENUTUP,
-                  shield_verbatim, html, flags=re.S | re.I)
+    # Elemen teks literal lain (issue #2970): <title> adalah
+    # RCDATA dan <xmp>/<iframe>/<noembed>/<noframes>/<listing>
+    # teks mentah -- bentuk <!--x--> di dalamnya teks literal,
+    # bukan komentar, dan whitespace-nya tak boleh dipadatkan.
+    html = re.sub(
+        r"<(pre|textarea|title|xmp|iframe|noembed|noframes|listing)"
+        r"[^>]*>.*?</\1" + _EKOR_PENUTUP,
+        shield_verbatim, html, flags=re.S | re.I)
+    # <plaintext> menelan sisa dokumen sebagai teks literal.
+    html = re.sub(r"<plaintext[^>]*>.*\Z", shield_verbatim,
+                  html, flags=re.S | re.I)
     # Blok <style> diperisai sebelum komentar dibuang (issue
     # #2322): string CSS yang memuat <!--...--> dulu ikut terbuang
     # sebagai komentar HTML. Isinya di-minify_css dulu di dalam
@@ -1140,6 +1149,14 @@ KASUS_SELF_TEST_MINIFY = (
     ("pre penutup spasi utuh",
      "<pre>a\n\n  b <!--x--> c</pre >",
      "<pre>a\n\n  b <!--x--> c</pre >"),
+    ("title literal utuh (issue #2970)",
+     "<title>a\n\n b <!--x--> c</title>",
+     "<title>a\n\n b <!--x--> c</title>"),
+    ("xmp literal utuh (issue #2970)",
+     "<xmp>a <!--x--> b</xmp>", "<xmp>a <!--x--> b</xmp>"),
+    ("iframe literal utuh (issue #2970)",
+     "<iframe>a <!--x--> b</iframe>",
+     "<iframe>a <!--x--> b</iframe>"),
     ("textarea penutup baris baru utuh",
      "<textarea>a\n  <!--x--></textarea\n>",
      "<textarea>a\n  <!--x--></textarea\n>"),
