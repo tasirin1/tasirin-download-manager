@@ -250,6 +250,48 @@ class ParentSwapServerTest {
     }
 
     @Test
+    fun `serveShare mengikat cap isi ke FD yang dibuka bukan path`() {
+        // Issue #2949: cek cap di path sebelum open adalah
+        // cek-lalu-open -- rename di jendelanya menyajikan isi
+        // baru lewat tautan lama. Cap wajib diverifikasi dari
+        // fstat FD sesudah open (berkas path maupun AFD
+        // contentUri), dan cap pembuatan dari satu stat.
+        val body = bodyOf(serverStripped(), "fun serveShare(")
+        val openAt = body.indexOf("openNoFollowInput(file)")
+        val fdAt = body.indexOf("shareStampForFd(openedFile.fd)")
+        assertTrue("serveShare harus membuka berkas dulu", openAt >= 0)
+        assertTrue(
+            "cap berkas harus diverifikasi dari FD sesudah open",
+            fdAt > openAt
+        )
+        assertTrue(
+            "serveShare tak boleh mengecek cap path sebelum open",
+            !body.contains("shareStampFor(file)")
+        )
+        val afdAt = body.indexOf("openAssetFileDescriptor(uri")
+        val uriFdAt = body.indexOf("shareStampForFd(it.fileDescriptor)")
+        assertTrue(
+            "contentUri harus membuka AFD sebelum verifikasi cap",
+            afdAt >= 0 && uriFdAt > afdAt
+        )
+        val stampBody = bodyOf(serverStripped(), "fun shareStampForFd(")
+        assertTrue(
+            "shareStampForFd harus fstat FD yang dibuka",
+            stampBody.contains("Os.fstat(fd)")
+        )
+        assertTrue(
+            "shareStampForFd harus menolak FD bukan berkas reguler",
+            stampBody.contains("S_ISREG(stat.st_mode)")
+        )
+        val fromStat = bodyOf(serverStripped(), "fun shareStampFromStat(")
+        assertTrue(
+            "cap harus seluruhnya dari satu stat",
+            fromStat.contains("stat.st_ino") &&
+                fromStat.contains("stat.st_size")
+        )
+    }
+
+    @Test
     fun `openAllowedPartial memeriksa ulang kanonikal induk sesudah open`() {
         assertServeRechecksParent("fun openAllowedPartial(")
     }

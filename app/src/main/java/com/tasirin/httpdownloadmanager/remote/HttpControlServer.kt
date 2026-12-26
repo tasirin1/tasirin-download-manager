@@ -6861,22 +6861,80 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
 
     /** Cap isi berkas untuk tautan share (issue #1588, diperkuat
      *  #2870): inode:ukuran:mtime:ctime via
-     *  ServerSecurity.shareContentStamp. ctime diambil beresolusi
-     *  nanodetik di API 27+ (st_ctim), detik di bawahnya; stat
-     *  gagal -> inode/ctime null dan cap gagal-tertutup di
-     *  isShareStampMatch. */
-    private fun shareStampFor(file: File): String {
-        val stat = runCatching { android.system.Os.stat(file.absolutePath) }.getOrNull()
-        val ctime = stat?.let { st ->
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                st.st_ctim.tv_sec * 1_000_000_000L + st.st_ctim.tv_nsec
-            } else {
-                st.st_ctime * 1_000_000_000L
-            }
+     *  ServerSecurity.shareContentStamp, seluruhnya dari SATU
+     *  stat (issue #2949) -- mengambil ukuran/mtime terpisah
+     *  dari stat bisa melahirkan cap hibrida dua isi berbeda.
+     *  mtime/ctime beresolusi nanodetik di API 27+ (st_mtim/
+     *  st_ctim), detik di bawahnya; stat gagal -> inode/ctime
+     *  null dan cap gagal-tertutup di isShareStampMatch. */
+    private fun shareStampFromStat(stat: android.system.StructStat): String {
+        val mtime: Long
+        val ctime: Long
+        if (android.os.Build.VERSION.SDK_INT >=
+            android.os.Build.VERSION_CODES.O_MR1
+        ) {
+            mtime = stat.st_mtim.tv_sec * 1_000L +
+                stat.st_mtim.tv_nsec / 1_000_000L
+            ctime = stat.st_ctim.tv_sec * 1_000_000_000L +
+                stat.st_ctim.tv_nsec
+        } else {
+            mtime = stat.st_mtime * 1_000L
+            ctime = stat.st_ctime * 1_000_000_000L
         }
         return ServerSecurity.shareContentStamp(
-            stat?.st_ino, file.length(), file.lastModified(), ctime
+            stat.st_ino, stat.st_size, mtime, ctime
         )
+    }
+
+    private fun shareStampFor(file: File): String {
+        val stat = runCatching {
+            android.system.Os.stat(file.absolutePath)
+        }.getOrNull()
+        return if (stat != null) {
+            shareStampFromStat(stat)
+        } else {
+            ServerSecurity.shareContentStamp(
+                null, file.length(), file.lastModified(), null
+            )
+        }
+    }
+
+    /** Cap isi + ukuran dari FD yang SUDAH dibuka (issue #2949):
+     *  fstat mengikat cap ke inode yang benar-benar akan
+     *  disajikan, bukan ke path yang bisa diganti via rename di
+     *  antara cek cap dan open. Null bila fstat gagal atau FD
+     *  bukan berkas reguler -- pemanggil gagal-tertutup. */
+    private fun shareStampForFd(
+        fd: java.io.FileDescriptor
+    ): Pair<String, Long>? {
+        val stat = runCatching { android.system.Os.fstat(fd) }.getOrNull()
+            ?: return null
+        if (!android.system.OsConstants.S_ISREG(stat.st_mode)) return null
+        return shareStampFromStat(stat) to stat.st_size
+    }
+
+    /** Cap isi contentUri dari FD provider saat tautan dibuat
+     *  (issue #2949): berkas reguler di balik AFD diikat cap
+     *  inode yang sama seperti berkas path, supaya penyajian
+     *  bisa memverifikasi FD yang dibuka. Null bila provider
+     *  tak memberi AFD berkas reguler utuh -- pemanggil jatuh
+     *  ke cap URI query lama. */
+    private fun shareFdStampForUri(contentUri: String): String? {
+        val uri = contentUri.toUri()
+        if (!isMediaUriAllowed(uri)) return null
+        val afd = runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")
+        }.getOrNull() ?: return null
+        return afd.use {
+            val stamp = shareStampForFd(it.fileDescriptor)
+            // AFD irisan (length != ukuran berkas) tak diikat cap
+            // berkas utuh: total sajian dan cap harus seisi.
+            if (stamp != null && (it.length < 0 || it.length == stamp.second)) {
+                stamp.first
+            } else {
+                null
+            }
+        }
     }
 
     /** Cap isi item contentUri (issue #2352): query SIZE/DISPLAY_NAME/
@@ -6930,7 +6988,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // contentUri diikat cap URI (issue #2352), bukan cap kosong.
         val stamp = when {
             !item.filePath.isNullOrEmpty() -> shareStampFor(File(item.filePath))
-            !item.contentUri.isNullOrEmpty() -> shareStampForUri(item.contentUri)
+            !item.contentUri.isNullOrEmpty() ->
+                shareFdStampForUri(item.contentUri)
+                    ?: shareStampForUri(item.contentUri)
             else -> ""
         }
         // Penuh sesudah prune = tolak pembuatan baru (#235): dulu entri
@@ -7055,7 +7115,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 return notFound()
             }
             // Kanonikal induk tepercaya (issue #2078, pola serveFile):
-            // cap isi di bawah dicek sebelum open, tetapi induk yang
+            // induk yang
             // ditukar symlink di antara cap dan open membuat open
             // menyajikan berkas korban lewat tautan share 24 jam tanpa
             // PIN — tangkap kanonikal induk sebelum open, verifikasi
@@ -7066,40 +7126,105 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             // bisa menangkap induk korban hasil penukaran, lalu
             // verifikasi ulang membandingkan korban dengan korban.
             val parentCanon = File(canon).parent ?: return notFound()
-            // Ikatan isi (issue #1588): tautan dibuat untuk ISI saat itu —
-            // berkas yang tertimpa/diganti di path yang sama (unduhan ulang
-            // nama sama, upload menimpa) tak boleh tersaji lewat tautan
-            // lama; pemilik membuat tautan baru untuk isi baru. Dicek
-            // sebelum stream dibuka.
-            if (!ServerSecurity.isShareStampMatch(entry.stamp, shareStampFor(file))) {
-                return notFound()
-            }
+            // Ikatan isi (issue #1588, diikat FD issue #2949):
+            // tautan dibuat untuk ISI saat itu -- berkas yang
+            // tertimpa/diganti di path yang sama tak boleh tersaji
+            // lewat tautan lama. Cap TIDAK dicek di path sebelum
+            // open (cek-lalu-open: rename di jendelanya menyajikan
+            // isi baru); cap diverifikasi dari fstat FD yang
+            // sudah dibuka di bawah.
             // Open terbungkus (issue #827): berkas terhapus di antara
             // cek dan open dulu lolos sebagai 500 + CrashLog, bukan 404.
             // Bukaan atomik tanpa-follow (issue #2003, pola #1945):
-            // symlink yang ditanam pada komponen akhir di antara cap
-            // isi dan open membuat open gagal (ELOOP), bukan menyajikan
-            // isi target lewat tautan share 24 jam tanpa PIN.
-            input = try { openNoFollowInput(file) } catch (_: Exception) { return notFound() }
+            // symlink yang ditanam pada komponen akhir membuat open
+            // gagal (ELOOP), bukan menyajikan isi target lewat
+            // tautan share 24 jam tanpa PIN.
+            val openedFile = try {
+                openNoFollowInput(file)
+            } catch (_: Exception) {
+                return notFound()
+            }
+            input = openedFile
             if (!dirStillCanonical(parent, parentCanon)) {
-                runCatching { input.close() }
+                runCatching { openedFile.close() }
+                return notFound()
+            }
+            val fdStamp = shareStampForFd(openedFile.fd)
+            if (fdStamp == null ||
+                !ServerSecurity.isShareStampMatch(entry.stamp, fdStamp.first)
+            ) {
+                runCatching { openedFile.close() }
                 return notFound()
             }
             // Total dari FD yang dibuka (issue #1044, pola #792/#815):
             // tautan share hidup 24 jam tanpa PIN — jendela timpaannya
-            // paling lebar di antara semua jalur serve.
-            total = runCatching { input.channel.size() }.getOrElse {
-                runCatching { input.close() }
+            // paling lebar di antara semua jalur serve. Ukuran kanal
+            // wajib sama dengan ukuran fstat cap: berubah di antara
+            // keduanya berarti isi sedang ditimpa, gagal-tertutup.
+            total = runCatching { openedFile.channel.size() }.getOrElse {
+                runCatching { openedFile.close() }
+                return notFound()
+            }
+            if (total != fdStamp.second) {
+                runCatching { openedFile.close() }
                 return notFound()
             }
         } else if (!item.contentUri.isNullOrEmpty()) {
-            // Ikatan isi contentUri (issue #2352), dicek sebelum open.
-            if (!ServerSecurity.isShareStampMatch(entry.stamp, shareStampForUri(item.contentUri))) {
-                return notFound()
+            // Ikatan isi contentUri (issue #2352, diikat FD issue
+            // #2949): AFD dibuka DULU, cap diverifikasi sesudahnya
+            // -- cap berkas dari fstat FD itu sendiri, cap URI
+            // lama dari query sesudah open (isi yang tertukar
+            // sesudah open tak mengubah FD yang disajikan; yang
+            // tertukar sebelumnya membuat query tak cocok).
+            val uri = item.contentUri.toUri()
+            if (!isMediaUriAllowed(uri)) return notFound()
+            val afd = runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")
+            }.getOrNull()
+            val fdStamp = afd?.let { shareStampForFd(it.fileDescriptor) }
+            if (afd != null && (afd.length >= 0 || fdStamp != null)) {
+                val stampOk = when {
+                    entry.stamp.isEmpty() -> true
+                    entry.stamp.startsWith("uri:") ->
+                        ServerSecurity.isShareStampMatch(
+                            entry.stamp, shareStampForUri(item.contentUri)
+                        )
+                    else -> fdStamp != null &&
+                        ServerSecurity.isShareStampMatch(
+                            entry.stamp, fdStamp.first
+                        )
+                }
+                if (!stampOk) {
+                    runCatching { afd.close() }
+                    return notFound()
+                }
+                input = try {
+                    afd.createInputStream()
+                } catch (_: Exception) {
+                    runCatching { afd.close() }
+                    return notFound()
+                }
+                total = if (afd.length >= 0) afd.length else fdStamp!!.second
+            } else {
+                // Provider tanpa AFD terukur: cap berkas tak bisa
+                // diikat FD, gagal-tertutup; cap URI lama memakai
+                // jalur stream lama sesudah cek query.
+                runCatching { afd?.close() }
+                if (entry.stamp.isNotEmpty() &&
+                    !entry.stamp.startsWith("uri:")
+                ) {
+                    return notFound()
+                }
+                if (!ServerSecurity.isShareStampMatch(
+                        entry.stamp, shareStampForUri(item.contentUri)
+                    )
+                ) {
+                    return notFound()
+                }
+                val opened = openContentUriStream(item) ?: return notFound()
+                input = opened.first
+                total = opened.second
             }
-            val opened = openContentUriStream(item) ?: return notFound()
-            input = opened.first
-            total = opened.second
         } else {
             return notFound()
         }

@@ -1053,6 +1053,101 @@ object ServerSecurity {
         return LOG_PATH_TOKEN_RE.replace(segmented, "$1$2/<redacted>")
     }
 
+    /** Pindai pasangan nama rahasia tertanam di dalam nilai nama
+     *  luar yang jinak (issue #2931): pemisah `=`/`:`/`:=`/`=>`,
+     *  nama boleh berkutip, nilai boleh berkutip (penutup boleh
+     *  hilang di ujung potongan) atau telanjang. Nama jinak tak
+     *  menelan nilainya -- pemindaian lanjut sesudah pemisahnya,
+     *  jadi pasangan bersarang lebih dalam tetap terlihat.
+     *  Nilai yang sudah persis penanda redaksi dibiarkan, dan
+     *  ekor sesudah `&`/pemisah lain dipertahankan. Murni; nilai
+     *  harapan dibuktikan port Python 1:1. */
+    private fun redactEmbeddedSecretPair(inner: String): String {
+        val out = StringBuilder(inner.length)
+        var i = 0
+        while (i < inner.length) {
+            val c = inner[i]
+            val prevOk = i == 0 || inner[i - 1] in "\"'=:;,&|#([{ \t/\\"
+            if (!prevOk || !(c.isLetter() || c in "_.-")) {
+                out.append(c)
+                i++
+                continue
+            }
+            var j = i
+            while (j < inner.length &&
+                (inner[j].isLetterOrDigit() || inner[j] in "_.-")
+            ) {
+                j++
+            }
+            val name = inner.substring(i, j)
+            var k = j
+            // Kutip penutup nama berkutip yang membuka sebelum nama.
+            if (k < inner.length && inner[k] in "\"'" && i > 0 &&
+                inner[i - 1] == inner[k]
+            ) {
+                k++
+            }
+            var m = k
+            while (m < inner.length && inner[m] in " \t") m++
+            val sepEnd = when {
+                inner.startsWith("=>", m) || inner.startsWith(":=", m) -> m + 2
+                m < inner.length && inner[m] in ":=" -> m + 1
+                else -> -1
+            }
+            if (sepEnd < 0) {
+                out.append(name)
+                i = j
+                continue
+            }
+            var v = sepEnd
+            while (v < inner.length && inner[v] in " \t") v++
+            if (v >= inner.length) {
+                out.append(inner, i, inner.length)
+                i = inner.length
+                continue
+            }
+            if (inner[v] in "\"'") {
+                val q = inner[v]
+                var e = v + 1
+                while (e < inner.length) {
+                    if (inner[e] == '\\' && e + 1 < inner.length) {
+                        e += 2
+                        continue
+                    }
+                    if (inner[e] == q) break
+                    e++
+                }
+                val closed = e < inner.length
+                val value = inner.substring(v + 1, e)
+                val end = if (closed) e + 1 else e
+                if (isSecretNameForLog(name) && value.isNotEmpty() &&
+                    value != "<redacted>"
+                ) {
+                    out.append(inner, i, v)
+                    out.append(q).append("<redacted>")
+                    if (closed) out.append(q)
+                } else {
+                    out.append(inner, i, end)
+                }
+                i = end
+                continue
+            }
+            var e = v
+            while (e < inner.length && inner[e] !in " \t,;]}&|#<\"'") e++
+            val value = inner.substring(v, e)
+            if (isSecretNameForLog(name) && value.isNotEmpty() &&
+                value != "<redacted>"
+            ) {
+                out.append(inner, i, v).append("<redacted>")
+                i = e
+            } else {
+                out.append(inner, i, sepEnd)
+                i = sepEnd
+            }
+        }
+        return out.toString()
+    }
+
     /** Sensor ulang isi log sebelum diekspor ke TXT publik (issue
      *  #1657): baris log ditulis dari banyak jalur (request-log
      *  teredaksi, tetapi pesan error engine mentah dan crash log
@@ -1150,22 +1245,15 @@ object ServerSecurity {
         val namedRedacted = LOG_NAME_VALUE_RE.replace(digestNamedRedacted) { m ->
             if (!isSecretNameForLog(m.groupValues[2])) {
                 // Nilai bisa memuat pasangan nama rahasia tertanam
-                // (mis. "DELETE: token=..."): pola menelan pasangan
-                // itu sebagai nilai nama luar, jadi nilai dalam
-                // wajib dinilai sendiri agar tak lolos mentah.
-                val inner = m.groupValues[4]
-                val eq = inner.indexOf('=')
-                if (eq > 0 && isSecretNameForLog(inner.substring(0, eq)) &&
-                    !inner.substring(eq + 1).startsWith("<redacted>")
-                ) {
-                    val amp = inner.indexOf('&', eq)
-                    m.groupValues[1] + m.groupValues[2] +
-                        m.groupValues[3] + inner.substring(0, eq + 1) +
-                        "<redacted>" +
-                        if (amp >= 0) inner.substring(amp) else ""
-                } else {
-                    m.value
-                }
+                // (issue #2931: bentuk berkolon, bernilai berkutip,
+                // atau nama berkutip di dalam nilai nama luar):
+                // pola menelan pasangan itu sebagai nilai nama
+                // luar, jadi nilai dalam wajib dipindai sendiri
+                // agar tak lolos mentah -- tahap URI sesudahnya
+                // tak mengenal nama polos sesudah spasi/kutip.
+                m.groupValues[1] + m.groupValues[2] +
+                    m.groupValues[3] +
+                    redactEmbeddedSecretPair(m.groupValues[4])
             } else {
                 // Nilai berkutip (issue #2613) kutipnya dipertahankan,
                 // sejajar tahap JSON di atas.
@@ -1197,9 +1285,58 @@ object ServerSecurity {
      *  Potongan 1.024 > 400 yang disimpan memberi margin agar
      *  rahasia yang mulai di dalam jendela simpan tetap utuh
      *  bentuknya saat pola redaksi menilai. Ekspor teks utuh
-     *  tetap memakai [redactLogTextForExport] tanpa potongan. */
-    fun redactLogMessageForAppend(message: String): String =
-        redactLogTextForExport(message.take(1024))
+     *  tetap memakai [redactLogTextForExport] tanpa potongan.
+     *
+     *  Potongan bisa memutus nilai JSON berkutip/array/objek
+     *  panjang (issue #2948): pola JSON mewajibkan penutup,
+     *  jadi awal rahasia di jendela simpan lolos mentah. Bila
+     *  potongan berakhir di dalam kutip/kurung, penutup
+     *  sintetis ditambah sebelum pipa -- sentinel langka
+     *  tersisip di antara tiap penutup menandai persis awal
+     *  sisa sintetis yang tak tertelan redaksi untuk dibuang
+     *  dari hasil, tanpa menelan kutip/kurung asli. Bentuk
+     *  telanjang/header/URL tak butuh penutup dan tak diubah. */
+    fun redactLogMessageForAppend(message: String): String {
+        if (message.length <= 1024) return redactLogTextForExport(message)
+        val cut = message.take(1024)
+        if (!logCutInsideQuoteOrBracket(cut)) {
+            return redactLogTextForExport(cut)
+        }
+        val synthetic = listOf("", "x", "\"", "'", "]", "]", "}", "}", "")
+            .joinToString(LOG_APPEND_SENTINEL)
+        val redacted = redactLogTextForExport(cut + synthetic)
+        val tail = redacted.indexOf(LOG_APPEND_SENTINEL)
+        return if (tail < 0) redacted else redacted.substring(0, tail)
+    }
+
+    private val LOG_APPEND_SENTINEL = "\u0001\u0002\u0003"
+
+    /** Benarkah potongan log berakhir di dalam kutip atau
+     *  kurung yang belum tertutup (issue #2948). Escape di
+     *  dalam kutip dilewati; kurung di dalam kutip tak dihitung. */
+    private fun logCutInsideQuoteOrBracket(cut: String): Boolean {
+        var inSingle = false
+        var inDouble = false
+        var depth = 0
+        var i = 0
+        while (i < cut.length) {
+            val c = cut[i]
+            if ((inSingle || inDouble) && c == '\\') {
+                i += 2
+                continue
+            }
+            when {
+                inDouble -> if (c == '"') inDouble = false
+                inSingle -> if (c == '\'') inSingle = false
+                c == '"' -> inDouble = true
+                c == '\'' -> inSingle = true
+                c == '[' || c == '{' -> depth++
+                c == ']' || c == '}' -> if (depth > 0) depth--
+            }
+            i++
+        }
+        return inSingle || inDouble || depth > 0
+    }
 
     /** Header kredensial di teks bebas (issue #2568): nilai
      *  sampai akhir baris — `Authorization: Bearer …` dua token
@@ -1263,7 +1400,11 @@ object ServerSecurity {
      *  tak ada di depan `-`/`.`; vonis memangkas tepi pemisah.
      *  Nilai berkutip diterima (issue #2613: `token: '…'`,
      *  `{token: "…"}` dump objek JS/Python) dengan kutip
-     *  dipertahankan callback; nilai telanjang tak boleh memuat
+     *  dipertahankan callback; nilai boleh memuat satu potongan
+     *  berkutip sesudah potongan telanjang/kutip awal (issue
+     *  #2931) supaya pasangan tertanam bernilai berkutip tak
+     *  terpotong di kutip pembukanya dan bocor di luar match;
+     *  nilai telanjang tak boleh memuat
      *  `{[(` supaya nama bersarang di `headers={token: '…'}`
      *  tak tertelan match nama luar yang jinak. */
     /** Parameter Digest telanjang `response=`/`cnonce=`/`opaque=`
@@ -1272,7 +1413,7 @@ object ServerSecurity {
         Regex("\\b(response|cnonce|opaque)(\\s*[:=]\\s*)[^\\s,;\\]}\"'<]+", RegexOption.IGNORE_CASE)
 
     private val LOG_NAME_VALUE_RE =
-        Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*(?:=>|:=|[:=])\\s*)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'|[^\\s,;\\]}\"'<{\\[(][^\\s,;\\]}\"'{\\[(]*)", RegexOption.IGNORE_CASE)
+        Regex("(^|[^A-Za-z0-9_.-])([A-Za-z_.-][A-Za-z0-9_.-]*)(\\s*(?:=>|:=|[:=])\\s*)((?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'?|[^\\s,;\\]}\"'<{\\[(][^\\s,;\\]}\"'{\\[(]*)(?:[^\\s,;\\]}\"'{\\[(]*(?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'?)?[^\\s,;\\]}\"'{\\[(]*)?(?:\\s+(?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'?|[^\\s,;\\]}\"'{\\[(]+)(?:\\s+(?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"?|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'?|[^\\s,;\\]}\"'{\\[(]+))?)?)", RegexOption.IGNORE_CASE)
 
     /** URL di dalam teks bebas (issue #2568: skema apa pun +
      *  protocol-relative, bukan hanya http — userinfo
