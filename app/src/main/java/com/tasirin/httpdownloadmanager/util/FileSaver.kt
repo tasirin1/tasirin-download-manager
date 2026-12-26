@@ -2797,7 +2797,14 @@ class FileSaver(context: Context) {
                 // dulu membuat sapuan menghapusnya tengah tulis.
                 if (f.absolutePath in inFlightStagingNames) return@forEach
                 val name = f.name
-                if (isSweepablePartial(name) && !isProtectedPartialName(name, expected)) {
+                // Hanya berkas biasa bukan symlink (issue
+                // #2955): direktori kosong bernama .part dulu
+                // ikut terhapus, dan symlink .part terhapus
+                // dengan freed sebesar berkas targetnya.
+                if (isSweepablePartialFile(f.isFile, isPlantedSymlink(f)) &&
+                    isSweepablePartial(name) &&
+                    !isProtectedPartialName(name, expected)
+                ) {
                     // Hapus file .part yang sudah tua (>2jam) supaya tidak menghapus
                     // file .part yang sedang aktif di-download.
                     val age = System.currentTimeMillis() - f.lastModified()
@@ -3052,7 +3059,9 @@ class FileSaver(context: Context) {
                 if (!dir.isDirectory) return@forEach
                 if (downloadCanon != null && dir == downloadCanon) return@forEach
                 runCatching { dir.listFiles() }.getOrNull()?.forEach { f ->
-                    if (!f.isFile) return@forEach
+                    if (!isSweepablePartialFile(f.isFile, isPlantedSymlink(f))) {
+                        return@forEach
+                    }
                     // Partial item terdaftar di folder tujuannya bukan
                     // yatim (fitur .part folder tujuan) — lihat
                     // protectedPaths di atas (dikanonikkan saat dibangun,
@@ -5601,6 +5610,15 @@ internal fun isSweepablePartial(name: String): Boolean =
         MERGE_STAGING_TAIL_RE.containsMatchIn(name) ||
         name.endsWith(".part.spool") || name.endsWith(".part.segs") ||
         LEGACY_SPOOL_TAIL_RE.containsMatchIn(name)
+
+/** Kandidat sapuan partial adalah berkas biasa, bukan
+ *  direktori bernama .part dan bukan symlink (issue #2955,
+ *  murni): isFile mengikuti symlink sehingga symlink ke
+ *  berkas tetap lolos cek isFile polos. */
+internal fun isSweepablePartialFile(
+    isFile: Boolean,
+    isSymlink: Boolean
+): Boolean = isFile && !isSymlink
 
 /** Nama partial ini milik item yang dikenal? Nama persis dari
  *  [protectedPartialNames] selalu ya. Murni agar bisa di-unit-test. */
