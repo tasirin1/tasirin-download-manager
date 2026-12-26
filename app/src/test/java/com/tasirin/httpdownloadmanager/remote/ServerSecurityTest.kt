@@ -447,7 +447,16 @@ class ServerSecurityTest {
             "note: token=abc123hash&next=1 end" to
                 "note: token=<redacted>&next=1 end",
             "note: token=\"abc123hash\".mp4 end" to
-                "note: token=\"<redacted>\".mp4 end"
+                "note: token=\"<redacted>\".mp4 end",
+            // Tahap URI tak menyamarkan ulang penanda hasil
+            // tahap nama-nilai sampai menelan ekor jinak;
+            // ekor menempel pada penanda tetap tersamar.
+            "note: token:=\"abc123hash\" end" to
+                "note: token:=\"<redacted>\" end",
+            "note: next=token:\"abc123hash\".mp4 end" to
+                "note: next=token:\"<redacted>\".mp4 end",
+            "note: token:=<redacted>abc123hash end" to
+                "note: token:=<redacted>"
         )
         for ((input, expected) in cases) {
             assertEquals(

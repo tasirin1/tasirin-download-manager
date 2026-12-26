@@ -656,6 +656,31 @@ object ServerSecurity {
         return k
     }
 
+    /** Nilai yang sudah persis penanda redaksi (telanjang atau
+     *  berkutip utuh) diikuti pemisah: hasil tahap sebelumnya
+     *  (issue #2931 tahap nama-nilai) tak boleh disamarkan ulang
+     *  pemindai tambahan sampai menelan ekor jinak sesudahnya
+     *  (` end`, spasi sebelum path). Ekor yang menempel langsung
+     *  pada penanda (`<redacted>SECRET`) bukan penanda utuh dan
+     *  tetap tersamar fail-closed. */
+    private fun isRedactedMarkerAt(text: String, v: Int): Boolean {
+        if (text.startsWith("<redacted>", v)) {
+            val e = v + "<redacted>".length
+            return e >= text.length || text[e] in " \t\r\n&;,)]}>\"'"
+        }
+        if (v < text.length && text[v] in "\"'" &&
+            text.startsWith("<redacted>", v + 1)
+        ) {
+            val e = v + 1 + "<redacted>".length
+            if (e < text.length && text[e] == text[v]) {
+                val after = e + 1
+                return after >= text.length ||
+                    text[after] in " \t\r\n&;,)]}>\"'."
+            }
+        }
+        return false
+    }
+
     /** Pemindai tambahan nama rahasia (issue #2610): nama
      *  terenkode + pemisah whitespace terenkode (`p%69n%20=…`,
      *  `token%20%3D…`, `token%09=…`) lolos pola regex karena
@@ -719,7 +744,9 @@ object ServerSecurity {
                             ) {
                                 var valueEnd = text.indexOf('&', sepEnd)
                                 if (valueEnd < 0) valueEnd = text.length
-                                if (valueEnd > sepEnd) {
+                                if (valueEnd > sepEnd &&
+                                    !isRedactedMarkerAt(text, sepEnd)
+                                ) {
                                     out.append(text, i, sepEnd)
                                     out.append("<redacted>")
                                     i = valueEnd
