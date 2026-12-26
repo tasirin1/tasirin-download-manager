@@ -321,6 +321,74 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_pasanganTertanamBerkolonBerkutipDisamarkan() {
+        // Issue #2931: pasangan rahasia tertanam di nilai nama
+        // luar yang jinak -- berkolon, bernilai berkutip, nama
+        // berkutip, :=/=>, bersarang, di segmen path -- tak
+        // boleh lolos ke buffer/ekspor. Nilai harapan dibuktikan
+        // port Python 1:1 pemindai tertanam + pola nilai baru.
+        val cases = mapOf(
+            "FS DELETE: token=abc123hash /ppp/x.mp4" to
+                "FS DELETE: token=<redacted> /ppp/x.mp4",
+            "FS DELETE: token:abc123hash /ppp/x.mp4" to
+                "FS DELETE: token:<redacted> /ppp/x.mp4",
+            "FS DELETE: token=\"abc123hash\" /ppp/x.mp4" to
+                "FS DELETE: token=\"<redacted>\" /ppp/x.mp4",
+            "FS DELETE: token='abc123hash' /ppp/x.mp4" to
+                "FS DELETE: token='<redacted>' /ppp/x.mp4",
+            "note: \"token=abc123hash\" end" to
+                "note: \"token=<redacted>\" end",
+            "note: token:abc123hash end" to
+                "note: token:<redacted> end",
+            "note: \"token:abc123hash\" end" to
+                "note: \"token:<redacted>\" end",
+            "FS DELETE: token:=abc123hash /ppp" to
+                "FS DELETE: token:=<redacted> /ppp",
+            "note: token=>abc123hash end" to
+                "note: token=><redacted> end",
+            "note: \"token\"=abc123hash end" to
+                "note: \"token\"=<redacted> end",
+            "note: 'token':abc123hash end" to
+                "note: 'token':<redacted> end",
+            "FS DELETE: token=\"abc123hash /ppp" to
+                "FS DELETE: token=\"<redacted>",
+            "note: a:b:token=abc123hash end" to
+                "note: a:b:token=<redacted> end",
+            "note: next=token:abc123hash end" to
+                "note: next=token:<redacted> end",
+            "FS DELETE: /ppp/token:abc123hash.mp4" to
+                "FS DELETE: /ppp/token:<redacted>",
+            "FS DELETE: /ppp/token=abc123hash.mp4" to
+                "FS DELETE: /ppp/token=<redacted>",
+            "note: \"access_token: abc123hash\" end" to
+                "note: \"access_token: <redacted>\" end",
+            "note: token=abc123hash&next=1 end" to
+                "note: token=<redacted>&next=1 end",
+            "note: token=\"abc123hash\".mp4 end" to
+                "note: token=\"<redacted>\".mp4 end"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(
+                expected,
+                ServerSecurity.redactLogTextForExport(input)
+            )
+        }
+        // Jinak, sudah tersamar, dan penjaga hitung tetap tampil.
+        val tampil = listOf(
+            "note: token_count:3 end",
+            "note: token=<redacted> end",
+            "note: token=\"<redacted>\" end",
+            "FS DELETE: /ppp/myfile.mp4",
+            "note: name=\"hello world\" end",
+            "note: file=report:final.mp4 end",
+            "LOGIN FAILED: wrong PIN (attempt 2)"
+        )
+        for (input in tampil) {
+            assertEquals(input, ServerSecurity.redactLogTextForExport(input))
+        }
+    }
+
+    @Test
     fun redactQuery_pemisahTakLazimDisamarkan() {
         // Issue #2570: pemisah ganda-terenkode dan tak lazim di
         // query bersarang tak lagi meloloskan rahasia pihak ketiga.
