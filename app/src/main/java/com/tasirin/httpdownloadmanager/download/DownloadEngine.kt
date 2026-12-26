@@ -4711,21 +4711,30 @@ class DownloadEngine(appContext: Context) {
                     }
                 }
             }
-            // Sidecar identitas ditulis SEBELUM byte pertama attempt
-            // ini mendarat (issue #2858): proses mati di tengah tulis
-            // tetap meninggalkan temp + identitas resource yang
-            // benar. Kegagalan tulis sidecar tak menggagalkan unduhan
-            // — resume berikutnya saja yang tak terverifikasi dan
-            // mengulang dari nol.
-            runCatching {
-                identityFile.writeText(encodeAdaptiveIdentity(respEtag, total))
-            }
             val byteCap = (freeAtStart - MIN_FREE_BYTES).coerceAtLeast(0)
             // Temp adaptif tinggal di dir internal aplikasi (paparan
             // lebih rendah: hanya proses ini/root yang bisa menanam
             // symlink di sana), tetapi bukaan yang sama tetap dipakai
             // — satu baris, tanpa perilaku khusus (#1921).
             BufferedOutputStream(openPartNoFollowOutput(target, append), BUFFER_SIZE).use { out ->
+                // Sidecar identitas ditulis SESUDAH temp dibuka
+                // (jalur FRESH sudah memotong byte lama di bukaan
+                // itu) tetapi SEBELUM byte pertama attempt ini
+                // mendarat (issue #2946): urutan lama menulis
+                // identitas baru di atas temp lama yang belum
+                // terpotong, jadi proses yang mati di antara tulis
+                // sidecar dan buka output meninggalkan prefix
+                // resource lama beridentitas baru dan resume
+                // berikutnya menempelkan byte baru ke prefix lama.
+                // Mati di antara potong dan tulis sidecar kini
+                // meninggalkan temp kosong/pendek beridentitas lama
+                // — vonis identitas resume menolaknya dan mengulang
+                // dari nol. Kegagalan tulis sidecar tak menggagalkan
+                // unduhan — resume berikutnya saja yang tak
+                // terverifikasi dan mengulang dari nol.
+                runCatching {
+                    identityFile.writeText(encodeAdaptiveIdentity(respEtag, total))
+                }
                 val input = conn.inputStream
                 try {
                     // bytes = posisi berkas (resume menghitung byte lama);

@@ -322,4 +322,31 @@ class GatePlacementTest {
             src.contains("attemptFileNames.remove(item.id, fresh.fileName)")
         )
     }
+
+    @Test
+    fun `sidecar identitas adaptif ditulis sesudah temp dipotong (issue 2946)`() {
+        // Urutan di downloadAdaptiveFile wajib: buka output (FRESH
+        // memotong temp lama) -> tulis sidecar identitas -> baca
+        // byte pertama. Sidecar sebelum bukaan meninggalkan
+        // identitas baru di atas byte lama bila proses mati di
+        // jendela di antaranya.
+        val src = stripNonCode(engineSource())
+        val decl = src.indexOf("fun downloadAdaptiveFile(")
+        assertTrue("deklarasi fun downloadAdaptiveFile( tidak ditemukan", decl >= 0)
+        val body = src.substring(decl, bodyEnd(src, decl))
+        val open = body.indexOf("openPartNoFollowOutput(target, append)")
+        val sidecar = body.indexOf("identityFile.writeText(")
+        val firstRead = body.indexOf("input.read(buffer)")
+        assertTrue("bukaan output adaptif tidak ditemukan", open >= 0)
+        assertTrue("tulis sidecar identitas tidak ditemukan", sidecar >= 0)
+        assertTrue("baca byte pertama adaptif tidak ditemukan", firstRead >= 0)
+        assertTrue(
+            "sidecar identitas wajib ditulis sesudah temp dibuka/dipotong",
+            sidecar > open
+        )
+        assertTrue(
+            "sidecar identitas wajib ditulis sebelum byte pertama dibaca",
+            sidecar < firstRead
+        )
+    }
 }
