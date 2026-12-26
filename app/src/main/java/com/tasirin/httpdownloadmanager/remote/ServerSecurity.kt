@@ -1126,9 +1126,6 @@ object ServerSecurity {
         val jsonRedacted = LOG_JSON_VALUE_RE.replace(urlRedacted) { m ->
             if (!isSecretNameForLog(m.groupValues[2])) {
                 m.value
-                } else {
-                    m.value
-                }
             } else {
                 val rawValue = m.groupValues[4]
                 val masked = if (rawValue.firstOrNull() == '"' ||
