@@ -380,12 +380,42 @@ object StoragePrefs {
             // (issue #2899): path mentah >4096 yang bentuk
             // kanoniknya pendek tak lagi dibuang.
             .filter { it.length <= MAX_FOLDER_PATH_CHARS }
-            .filter { entry ->
-                entry.split('/').any { it.isNotEmpty() && it != ".." }
-            }
+            // Entri akar-lewat-.. dibuang (issue #2958):
+            // /storage/emulated/0/.. dan /../Download dulu
+            // lolos karena saringan akar hanya membuang entri
+            // yang semua segmennya kosong/.. -- konsumen yang
+            // menyelesaikannya mendapat folder jauh lebih
+            // lebar dari yang tertulis.
+            .filterNot { folderEntryTooBroad(it) }
             .distinctBy { folderDedupeKey(it) }
             .take(cap)
 
+
+    /** Entri folder terlalu lebar sesudah segmen ".."
+     *  diselesaikan leksikal (issue #2958, murni): akar
+     *  filesystem, anak langsung akar, dan /storage/emulated
+     *  bukan folder pengguna yang sah -- admission Simpan
+     *  menilai bentuk kanonikal, jadi ini gerbang terakhir
+     *  nilai warisan di getter. Akar volume (/storage/<uuid>,
+     *  /storage/emulated/0) tetap lolos; gerbang akses penuh
+     *  di hilir yang menilai pemakaiannya. Penyelesaian
+     *  leksikal di sini hanya untuk vonis lebar, entri yang
+     *  lolos tetap dipertahankan apa adanya agar OS
+     *  menyelesaikan .. menembus symlink. */
+    internal fun folderEntryTooBroad(entry: String): Boolean {
+        val resolved = mutableListOf<String>()
+        for (segment in entry.split('/')) {
+            when (segment) {
+                "", "." -> Unit
+                ".." -> if (resolved.isNotEmpty()) {
+                    resolved.removeAt(resolved.lastIndex)
+                }
+                else -> resolved.add(segment)
+            }
+        }
+        return resolved.size <= 1 ||
+            resolved == listOf("storage", "emulated")
+    }
 
     /** Gabung daftar baru dengan overflow warisan tersimpan
      *  (issue #2887): entri di atas plafon baris tak tampil di

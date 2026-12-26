@@ -70,6 +70,38 @@ class GalleryFolderDedupTest {
     }
 
     @Test
+    fun `entri akar lewat titik-titik dibuang pembersih daftar`() {
+        // Issue #2958 (port2958.py): bentuk akar-lewat-.. tak
+        // boleh lolos getter; folder ber-.. yang sah dan akar
+        // volume tetap dipertahankan apa adanya.
+        assertEquals(
+            emptyList<String>(),
+            StoragePrefs.cleanFolderList(
+                listOf(
+                    "/storage/emulated/0/..",
+                    "/../Download",
+                    "/storage/..",
+                    "/storage/emulated/0/../..",
+                    "/storage"
+                )
+            )
+        )
+        assertEquals(
+            listOf("/storage/emulated/0/link/../Movies"),
+            StoragePrefs.cleanFolderList(
+                listOf("/storage/emulated/0/link/../Movies")
+            )
+        )
+        assertEquals(
+            listOf("/storage/6EC3-C749"),
+            StoragePrefs.cleanFolderList(listOf("/storage/6EC3-C749"))
+        )
+        assertEquals(
+            null, StoragePrefs.cleanTextFolder("/storage/emulated/0/..")
+        )
+    }
+
+    @Test
     fun `setGalleryFolders - simpan lewat mergeFolderOverflow`() {
         // Setter wajib melestarikan overflow warisan di atas
         // plafon baris (issue #2887), bukan cleanFolderList
