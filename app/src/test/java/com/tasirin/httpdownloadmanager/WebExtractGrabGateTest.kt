@@ -137,6 +137,12 @@ class WebExtractGrabGateTest {
         assertTrue(jsonEscapedLength("a\nb") == 4)
         assertTrue(jsonEscapedLength("a\u0001b") == 8)
         assertTrue(jsonEscapedLength("\"".repeat(100)) == 200)
+        // Garis miring ikut ter-escape org.json (issue #2938,
+        // ekspektasi port-2938.py 10 kasus OK).
+        assertTrue(jsonEscapedLength("a/b") == 4)
+        assertTrue(jsonEscapedLength("/") == 2)
+        assertTrue(jsonEscapedLength("https://h/watch/ep1") == 23)
+        assertTrue(jsonEscapedLength("/".repeat(8192)) == 16384)
         assertTrue(capGrabCookies("a=1; b=2") == "a=1; b=2")
         assertTrue(capGrabCookies("x".repeat(20_000)).isEmpty())
         assertTrue(

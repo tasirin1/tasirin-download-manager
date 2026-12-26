@@ -1704,15 +1704,18 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun renderServer() {
         val server = App.httpServer
-        binding.storageBtn.visibility = when {
-            Build.VERSION.SDK_INT >= 30 -> if (Permissions.needsAllFilesAccess(this))
-                View.VISIBLE else View.GONE
-            // minSdk 23: cabang else di sini = API 23-29 (izin runtime).
-            else ->
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
-                        PackageManager.PERMISSION_GRANTED
-                ) View.VISIBLE else View.GONE
-        }
+        // API 29 tak ada izin storage yang bisa diminta (WRITE
+        // maxSdkVersion 28) sehingga tombol tak tampil permanen
+        // di sana (issue #2940).
+        binding.storageBtn.visibility = if (
+            Permissions.storagePermissionButtonVisibleForSdk(
+                Build.VERSION.SDK_INT,
+                Permissions.needsAllFilesAccess(this),
+                ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+            )
+        ) View.VISIBLE else View.GONE
         binding.storageBtn.setOnClickListener {
             if (Build.VERSION.SDK_INT >= 30) {
                 offerSystemAllFilesAccess()
@@ -1990,19 +1993,31 @@ class SettingsActivity : AppCompatActivity() {
         // bukan pref — pref mentah basi ke dua arah (saklar OFF tak
         // mencabut izin sistem; pencabutan di Pengaturan sistem tak
         // mematikan pref), jadi tampilan yang membaca pref mentah
-        // berbohong. Tulis hanya saat nilainya berubah (issue #1075);
-        // renderChecks berjalan dari onResume, jadi status terpulihkan
-        // tiap kali pengguna kembali ke layar ini.
-        val fullAccessNow = hasFullStorageAccess()
-        if (StoragePrefs.isFsFullAccessEnabled(this) != fullAccessNow) {
+        // berbohong. Di API <30 pref adalah saklar pengguna itu
+        // sendiri: rekonsiliasi menulis nilai live (pref && izin
+        // WRITE) kembali ke pref menghapus pilihan pengguna
+        // permanen saat izin WRITE dicabut sementara (issue
+        // #2940), jadi penulisan cermin hanya di API 30+ dan
+        // tampilan API <30 mengikuti pref. Tulis hanya saat
+        // nilainya berubah (issue #1075); renderChecks berjalan
+        // dari onResume, jadi status terpulihkan tiap kali
+        // pengguna kembali ke layar ini.
+        val fullAccessShown = Permissions.fullAccessSwitchShownForSdk(
+            Build.VERSION.SDK_INT,
+            Permissions.needsAllFilesAccess(this),
+            StoragePrefs.isFsFullAccessEnabled(this)
+        )
+        if (Permissions.fullAccessPrefMirrorsSystemForSdk(Build.VERSION.SDK_INT) &&
+            StoragePrefs.isFsFullAccessEnabled(this) != fullAccessShown
+        ) {
             // Rekonsiliasi diam (issue #2843): tampilan mengikuti
             // izin live dan render berikutnya mencoba lagi,
             // jadi kegagalan commit di sini tak di-toast berulang.
-            StoragePrefs.setFsFullAccessEnabled(this, fullAccessNow)
+            StoragePrefs.setFsFullAccessEnabled(this, fullAccessShown)
         }
         renderToggle(
             binding.checkFsFullAccess,
-            fullAccessNow,
+            fullAccessShown,
             getString(R.string.settings_fs_full_access)
         )
         renderToggle(
@@ -2125,36 +2140,53 @@ class SettingsActivity : AppCompatActivity() {
             renderChecks()
         }
         binding.checkFsFullAccess.setOnClickListener {
-            // Cabang dari akses yang BERLAKU (live), bukan pref mentah
-            // (issue #1929): tampilan saklar kini mengikuti izin live,
-            // jadi ketukan harus menanggapi apa yang terlihat.
-            if (!hasFullStorageAccess()) {
-                // Menyalakan butuh izin sistem di Android 11+: jelaskan dulu,
-                // lalu minta izin; pref aktif otomatis saat kembali dari
-                // halaman izin bila pengguna menyetujui (lihat onResume).
-                if (Permissions.needsAllFilesAccess(this)) {
-                    offerSystemAllFilesAccess()
+            if (Permissions.fullAccessOffByPrefForSdk(Build.VERSION.SDK_INT)) {
+                // API <30: pref adalah saklar pengguna itu sendiri
+                // (issue #2940), jadi ketukan menanggapi pref yang
+                // ditampilkan — bukan akses efektif live. Dulu
+                // cabang dari live membuat saklar tak bisa menyala
+                // saat izin WRITE belum ada (pref true langsung
+                // dibalik rekonsiliasi) dan tak bisa mati saat
+                // pref menyala tetapi WRITE dicabut.
+                if (StoragePrefs.isFsFullAccessEnabled(this)) {
+                    // Mematikan pref benar-benar mempersempit akses.
+                    if (StoragePrefs.setFsFullAccessEnabled(this, false)) {
+                        runCatching { App.httpServer.invalidateFsRootsCache() }
+                    } else {
+                        warnSwitchSaveFailed()
+                    }
                 } else {
-                    // Izin sistem sudah ada: menyalakan langsung
-                    // melebarkan root server — konfirmasi dulu
-                    // (issue #1652); batal = pref tak berubah.
+                    // Menyalakan langsung melebarkan root server —
+                    // konfirmasi dulu (issue #1652); batal = pref
+                    // tak berubah.
                     confirmWidenAccess(R.string.confirm_fs_full_access_on) {
                         if (StoragePrefs.setFsFullAccessEnabled(this, true)) {
                             runCatching { App.httpServer.invalidateFsRootsCache() }
+                            // API 23-28 akses efektif juga butuh izin
+                            // WRITE (issue #2915): minta sekarang
+                            // supaya saklar menyala tak senyap mati.
+                            // API 29 tak ada izin itu (issue #2940);
+                            // jangan panggil requestPermissionsIfNeeded
+                            // di sana karena ia meminta izin baca
+                            // media yang tak berkaitan.
+                            if (Build.VERSION.SDK_INT in 23..28) {
+                                requestPermissionsIfNeeded()
+                            }
                         } else {
                             warnSwitchSaveFailed()
                         }
                         renderChecks()
                     }
                 }
-            } else if (Permissions.fullAccessOffByPrefForSdk(Build.VERSION.SDK_INT)) {
-                // API <30: pref-lah akses yang berlaku, jadi mematikan
-                // saklar benar-benar mempersempit akses.
-                if (StoragePrefs.setFsFullAccessEnabled(this, false)) {
-                    runCatching { App.httpServer.invalidateFsRootsCache() }
-                } else {
-                    warnSwitchSaveFailed()
-                }
+            } else if (!hasFullStorageAccess()) {
+                // API 30+ cabang dari akses yang BERLAKU (live),
+                // bukan pref mentah (issue #1929): tampilan saklar
+                // mengikuti izin live, jadi ketukan menanggapi apa
+                // yang terlihat. Menyalakan butuh izin sistem:
+                // jelaskan dulu, lalu minta izin; pref aktif
+                // otomatis saat kembali dari halaman izin bila
+                // pengguna menyetujui (lihat onResume).
+                offerSystemAllFilesAccess()
             } else {
                 // API 30+: saklar TIDAK BISA mencabut
                 // MANAGE_EXTERNAL_STORAGE secara programatik — menulis

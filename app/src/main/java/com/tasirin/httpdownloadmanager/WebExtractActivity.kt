@@ -547,14 +547,16 @@ internal fun capGrabUrl(url: String): String =
 internal fun capGrabTitle(title: String): String = title.take(512)
 
 /** Panjang string sesudah escape JSON org.json (issue #2689):
- *  kutip/backslash/kontrol bernama jadi 2 char, kontrol lain
- *  jadi \\uXXXX 6 char. Murni. */
+ *  kutip/backslash/garis miring/kontrol bernama jadi 2 char
+ *  (org.json Android meng-escape '/' menjadi '\\/', issue
+ *  #2938), kontrol lain jadi \\uXXXX 6 char. Murni. */
 internal fun jsonEscapedLength(s: String): Int {
     var total = 0
     for (c in s) {
         total += when {
-            c == '"' || c == '\\' || c == '\b' || c == '\u000C' ||
-                c == '\n' || c == '\r' || c == '\t' -> 2
+            c == '"' || c == '\\' || c == '/' || c == '\b' ||
+                c == '\u000C' || c == '\n' || c == '\r' ||
+                c == '\t' -> 2
             c < ' ' -> 6
             else -> 1
         }

@@ -78,13 +78,64 @@ object Permissions {
         needsAccess: Boolean,
         fsFullAccessPref: Boolean,
         writeStorageGranted: Boolean
-    ): Boolean =
-        // API <30 juga wajib izin WRITE yang benar-benar
+    ): Boolean = when {
+        sdk >= 30 -> !needsAccess
+        // API 29: WRITE_EXTERNAL_STORAGE dibatasi manifest ke
+        // maxSdkVersion 28 sehingga tak pernah granted di sini;
+        // mensyaratkannya membuat akses penuh tak terjangkau
+        // selamanya (issue #2940). Scoped storage API 29 dinilai
+        // dari pref saklar pengguna saja, aturan tersendiri yang
+        // disengaja.
+        sdk == 29 -> fsFullAccessPref
+        // API 23-28 juga wajib izin WRITE yang benar-benar
         // berlaku (issue #2915): pref menyala sesudah izin
         // dicabut dari Settings sistem dulu tetap mengklaim
         // akses penuh dan menyajikan root yang gagal diakses.
-        if (sdk >= 30) !needsAccess
-        else fsFullAccessPref && writeStorageGranted
+        else -> fsFullAccessPref && writeStorageGranted
+    }
+
+    /** Apakah pref `fs_full_access` hanya cermin izin sistem di
+     *  [sdk] ini sehingga rekonsiliasi render boleh menulisnya
+     *  mengikuti nilai live (issue #2940): hanya API 30+, di sana
+     *  akses yang berlaku adalah MANAGE_EXTERNAL_STORAGE. Di
+     *  API <30 pref adalah saklar pengguna itu sendiri; menulis
+     *  hasil `pref && izin WRITE` kembali ke pref menghapus
+     *  pilihan pengguna permanen saat izin WRITE dicabut
+     *  sementara. Murni agar bisa di-unit-test. */
+    internal fun fullAccessPrefMirrorsSystemForSdk(sdk: Int): Boolean =
+        sdk >= 30
+
+    /** Nilai saklar full-access yang ditampilkan di [sdk] ini
+     *  (issue #2940): API 30+ mengikuti izin sistem live (pref
+     *  basi tak boleh berbohong, issue #1929); API <30 mengikuti
+     *  pref, pilihan pengguna itu sendiri — akses efektifnya
+     *  tetap dinilai [hasFullAccessForSdk] (API 23-28 tanpa izin
+     *  WRITE akses efektif mati walau saklar tampil menyala,
+     *  dan ketukan menyalakan meminta izin WRITE). Murni agar
+     *  bisa di-unit-test. */
+    internal fun fullAccessSwitchShownForSdk(
+        sdk: Int,
+        needsAccess: Boolean,
+        fsFullAccessPref: Boolean
+    ): Boolean =
+        if (sdk >= 30) !needsAccess else fsFullAccessPref
+
+    /** Apakah tombol izin storage Settings ditampilkan di [sdk]
+     *  ini (issue #2940): API 30+ saat All-files-access belum
+     *  ada; API 23-28 saat izin WRITE belum granted; API 29 tak
+     *  ada izin storage yang bisa diminta (WRITE maxSdkVersion
+     *  28, All-files-access baru API 30) sehingga tombolnya
+     *  dulu tampil permanen tanpa jalan keluar. Murni agar
+     *  bisa di-unit-test. */
+    internal fun storagePermissionButtonVisibleForSdk(
+        sdk: Int,
+        needsAccess: Boolean,
+        writeStorageGranted: Boolean
+    ): Boolean = when {
+        sdk >= 30 -> needsAccess
+        sdk == 29 -> false
+        else -> !writeStorageGranted
+    }
 
     /** Apakah mematikan saklar full-access di [sdk] ini cukup dengan
      *  menulis pref (issue #1929): hanya API <30, karena di sana pref

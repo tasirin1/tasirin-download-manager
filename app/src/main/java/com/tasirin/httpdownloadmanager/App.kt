@@ -132,10 +132,15 @@ class App : Application() {
                         NetworkCapabilities.NET_CAPABILITY_INTERNET
                     ) == true
                 synchronized(availableNetworks) {
-                    networkUp = networkCountsAsUp(active != null, hasInternet)
-                    if (networkUp && active != null) {
-                        availableNetworks.add(active)
-                    }
+                    // Seed mengganti, bukan menambah (issue
+                    // #2960): retry registrasi mengulang seed ini,
+                    // dan entri attempt gagal yang networknya
+                    // sudah hilang dulu basi menetap di jalur
+                    // LISTEN API 23 (tak ada onAvailable yang
+                    // mengosongkan himpunan di sana).
+                    networkUp = seedAvailableNetworks(
+                        availableNetworks, active, hasInternet
+                    )
                 }
             }
             val request = NetworkRequest.Builder()
@@ -350,6 +355,23 @@ class App : Application() {
             hasNetwork: Boolean,
             hasInternet: Boolean
         ): Boolean = hasNetwork && hasInternet
+
+        /** Tanam snapshot network aktif ke himpunan tersedia
+         *  (issue #2960, murni): isi lama DIGANTI snapshot,
+         *  bukan ditambah — seed berjalan ulang pada tiap
+         *  retry registrasi callback, dan entri seed attempt
+         *  yang gagal bisa basi bila networknya hilang selama
+         *  jeda retry. Kembalikan vonis networkUp snapshot. */
+        internal fun <T> seedAvailableNetworks(
+            current: MutableSet<T>,
+            active: T?,
+            hasInternet: Boolean
+        ): Boolean {
+            val up = networkCountsAsUp(active != null, hasInternet)
+            current.clear()
+            if (up && active != null) current.add(active)
+            return up
+        }
 
         // Network yang saat ini tersedia menurut callback (issue
         // #954/#956: agregat di jalur LISTEN, singleton terganti di

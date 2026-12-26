@@ -59,25 +59,42 @@ class FullAccessToggleReconcileTest {
     private fun wireServerChecksBody(): String = functionBody(settingsSource(), "private fun wireServerChecks()")
 
     @Test
-    fun `renderChecks menampilkan saklar dari izin live`() {
+    fun `renderChecks menampilkan saklar dari helper tampilan`() {
+        // Issue #2940: tampilan API 30+ dari izin live, API <30
+        // dari pref saklar pengguna — keputusan di helper murni
+        // Permissions.fullAccessSwitchShownForSdk (diuji unit di
+        // PermissionsMediaTest), bukan pref mentah langsung.
         val body = renderChecksBody()
-        assertTrue(body.contains("val fullAccessNow = hasFullStorageAccess()"))
-        assertTrue(body.contains("binding.checkFsFullAccess,\n            fullAccessNow,"))
+        assertTrue(body.contains("val fullAccessShown = Permissions.fullAccessSwitchShownForSdk("))
+        assertTrue(body.contains("binding.checkFsFullAccess,\n            fullAccessShown,"))
         assertFalse(body.contains("binding.checkFsFullAccess,\n            StoragePrefs.isFsFullAccessEnabled(this),"))
     }
 
     @Test
-    fun `renderChecks menulis pref mengikuti izin live`() {
+    fun `renderChecks menulis pref cermin hanya api 30 ke atas`() {
+        // Issue #2940 wajah kedua: rekonsiliasi tanpa gerbang SDK
+        // menghapus pref API <30 saat izin WRITE dicabut.
         val body = renderChecksBody()
-        assertTrue(body.contains("if (StoragePrefs.isFsFullAccessEnabled(this) != fullAccessNow)"))
-        assertTrue(body.contains("StoragePrefs.setFsFullAccessEnabled(this, fullAccessNow)"))
+        assertTrue(body.contains("Permissions.fullAccessPrefMirrorsSystemForSdk(Build.VERSION.SDK_INT)"))
+        assertTrue(body.contains("StoragePrefs.isFsFullAccessEnabled(this) != fullAccessShown"))
+        assertTrue(body.contains("StoragePrefs.setFsFullAccessEnabled(this, fullAccessShown)"))
     }
 
     @Test
-    fun `ketukan saklar bercabang dari akses live bukan pref mentah`() {
+    fun `ketukan saklar api bawah 30 menanggapi pref dan meminta izin write`() {
+        // Issue #2940: cabang API <30 dari pref yang ditampilkan;
+        // menyalakan di API 23-28 ikut meminta izin WRITE agar
+        // akses efektif tak senyap mati.
         val body = wireServerChecksBody()
-        assertTrue(body.contains("if (!hasFullStorageAccess())"))
-        assertFalse(body.contains("if (!StoragePrefs.isFsFullAccessEnabled(this))"))
+        assertTrue(body.contains("if (StoragePrefs.isFsFullAccessEnabled(this))"))
+        assertTrue(body.contains("if (Build.VERSION.SDK_INT in 23..28)"))
+        assertTrue(body.contains("requestPermissionsIfNeeded()"))
+    }
+
+    @Test
+    fun `ketukan saklar api 30 ke atas bercabang dari akses live`() {
+        val body = wireServerChecksBody()
+        assertTrue(body.contains("} else if (!hasFullStorageAccess())"))
     }
 
     @Test
