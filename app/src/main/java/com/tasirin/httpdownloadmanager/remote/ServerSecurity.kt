@@ -1155,10 +1155,14 @@ object ServerSecurity {
                 // wajib dinilai sendiri agar tak lolos mentah.
                 val inner = m.groupValues[4]
                 val eq = inner.indexOf('=')
-                if (eq > 0 && isSecretNameForLog(inner.substring(0, eq))) {
+                if (eq > 0 && isSecretNameForLog(inner.substring(0, eq)) &&
+                    !inner.substring(eq + 1).startsWith("<redacted>")
+                ) {
+                    val amp = inner.indexOf('&', eq)
                     m.groupValues[1] + m.groupValues[2] +
                         m.groupValues[3] + inner.substring(0, eq + 1) +
-                        "<redacted>"
+                        "<redacted>" +
+                        if (amp >= 0) inner.substring(amp) else ""
                 } else {
                     m.value
                 }
