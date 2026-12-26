@@ -1125,16 +1125,7 @@ object ServerSecurity {
         // (penjaga hitung berlaku), nilai berhenti di pemisah.
         val jsonRedacted = LOG_JSON_VALUE_RE.replace(urlRedacted) { m ->
             if (!isSecretNameForLog(m.groupValues[2])) {
-                // Nilai bisa memuat pasangan nama rahasia tertanam
-                // (mis. "DELETE: token=abc"): pola menelan pasangan
-                // itu sebagai nilai nama luar, jadi nilai dalam
-                // wajib dinilai sendiri agar tak lolos mentah.
-                val inner = m.groupValues[4]
-                val eq = inner.indexOf('=')
-                if (eq > 0 && isSecretNameForLog(inner.substring(0, eq))) {
-                    m.groupValues[1] + m.groupValues[2] +
-                        m.groupValues[3] + inner.substring(0, eq + 1) +
-                        "<redacted>"
+                m.value
                 } else {
                     m.value
                 }
@@ -1161,7 +1152,19 @@ object ServerSecurity {
             }
         val namedRedacted = LOG_NAME_VALUE_RE.replace(digestNamedRedacted) { m ->
             if (!isSecretNameForLog(m.groupValues[2])) {
-                m.value
+                // Nilai bisa memuat pasangan nama rahasia tertanam
+                // (mis. "DELETE: token=..."): pola menelan pasangan
+                // itu sebagai nilai nama luar, jadi nilai dalam
+                // wajib dinilai sendiri agar tak lolos mentah.
+                val inner = m.groupValues[4]
+                val eq = inner.indexOf('=')
+                if (eq > 0 && isSecretNameForLog(inner.substring(0, eq))) {
+                    m.groupValues[1] + m.groupValues[2] +
+                        m.groupValues[3] + inner.substring(0, eq + 1) +
+                        "<redacted>"
+                } else {
+                    m.value
+                }
             } else {
                 // Nilai berkutip (issue #2613) kutipnya dipertahankan,
                 // sejajar tahap JSON di atas.
