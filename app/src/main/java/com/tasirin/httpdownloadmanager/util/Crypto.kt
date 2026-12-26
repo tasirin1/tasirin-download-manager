@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -177,14 +178,63 @@ object Crypto {
     // Kegagalan decrypt payload v1: pada proses ini (issue
     // #2919): blob rusak/kunci invalid dulu kembali "" tanpa
     // menandai penyimpanan lemah, jadi tak ada peringatan dan
-    // pengguna hanya melihat 401 generik berulang. Menetap
-    // seumur proses; start berikutnya menilai ulang dari blob
-    // yang masih tersimpan.
+    // pengguna hanya melihat 401 generik berulang. Flag TIDAK
+    // lagi lengket seumur proses (issue #2962): yang dicatat
+    // hash payload yang gagal, dan hasDecryptFailureAmong
+    // memangkasnya terhadap payload yang MASIH tersimpan —
+    // blob dihapus/dimasukkan ulang dalam proses yang sama
+    // membersihkan peringatan tanpa restart, blob gagal yang
+    // dipertahankan verbatim tetap memperingatkan.
     @Volatile var decryptFailureFound: Boolean = false
         private set
 
+    private val decryptFailureLock = Any()
+    private val decryptFailureHashes = LinkedHashSet<String>()
+
+    /** Hash payload gagal decrypt (issue #2962, murni): payload
+     *  kredensialnya sendiri tak ditahan di memori. */
+    internal fun decryptFailureHash(payload: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(payload.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    /** Pangkas himpunan hash gagal ke yang masih tersimpan
+     *  (issue #2962, murni; dibuktikan port Python 1:1). */
+    internal fun pruneDecryptFailures(
+        failedHashes: Set<String>,
+        storedPayloadHashes: Set<String>
+    ): Set<String> = failedHashes intersect storedPayloadHashes
+
+    private fun recordDecryptFailure(payload: String) {
+        synchronized(decryptFailureLock) {
+            decryptFailureHashes += decryptFailureHash(payload)
+            // Plafon ingatan: buang yang tertua.
+            while (decryptFailureHashes.size > 4096) {
+                decryptFailureHashes.remove(decryptFailureHashes.first())
+            }
+            decryptFailureFound = true
+        }
+    }
+
+    /** True bila ada kegagalan decrypt yang payload-nya masih
+     *  termasuk [storedPayloads] (issue #2962); kegagalan yang
+     *  payload-nya sudah tak tersimpan dipangkas dan flag
+     *  mengikuti nilai tersimpan terbaru. */
+    fun hasDecryptFailureAmong(storedPayloads: Collection<String>): Boolean {
+        val storedHashes = storedPayloads.mapTo(HashSet()) { decryptFailureHash(it) }
+        synchronized(decryptFailureLock) {
+            val kept = pruneDecryptFailures(decryptFailureHashes, storedHashes)
+            decryptFailureHashes.retainAll(kept)
+            decryptFailureFound = decryptFailureHashes.isNotEmpty()
+            return decryptFailureFound
+        }
+    }
+
     internal fun resetDecryptFailureForTest() {
-        decryptFailureFound = false
+        synchronized(decryptFailureLock) {
+            decryptFailureHashes.clear()
+            decryptFailureFound = false
+        }
     }
 
     /** True bila payload v1: rusak struktural (issue #2919,
@@ -251,7 +301,7 @@ object Crypto {
                         "decrypt: malformed v1 payload (missing IV separator)"
                     )
                 }
-                decryptFailureFound = true
+                recordDecryptFailure(payload.orEmpty())
                 return@runCatching ""
             }
             val iv = Base64.decode(body.substring(0, idx), Base64.NO_WRAP)
@@ -283,7 +333,7 @@ object Crypto {
             // pernah terdekripsi lagi, dan repository mempertahankan
             // blob tersimpan untuk field yang gagal.
             if (isKeyInvalidated(e)) invalidateKeyIfGeneration(failedGeneration)
-            decryptFailureFound = true
+            recordDecryptFailure(payload.orEmpty())
             ""
         }
     }

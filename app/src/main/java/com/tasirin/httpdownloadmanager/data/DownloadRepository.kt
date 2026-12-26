@@ -70,9 +70,15 @@ class DownloadRepository(context: Context) {
         // Kegagalan decrypt v1: ikut menandai lemah (issue
         // #2919): blob rusak/kunci invalid yang dipertahankan
         // verbatim wajib memunculkan peringatan, bukan 401
-        // generik tanpa petunjuk.
+        // generik tanpa petunjuk. Dinilai terhadap payload yang
+        // masih tersimpan (issue #2962) agar peringatan bersih
+        // sesudah kredensial diperbaiki tanpa restart.
         weakStorageFound = storedCreds.values.any { isWeakCredentialQuad(it) } ||
-            Crypto.decryptFailureFound
+            Crypto.hasDecryptFailureAmong(
+                storedCreds.values.flatMap {
+                    listOf(it.first, it.second, it.third, it.fourth)
+                }
+            )
     }
 
     /** Apakah prefs menyimpan blob antrean (bedakan fresh install vs corrupt). */
