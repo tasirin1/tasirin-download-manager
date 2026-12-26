@@ -165,7 +165,7 @@ def _gaya_menyembunyikan(tag: str) -> bool:
         prop, sep, isi = bagian.partition(":")
         if not sep:
             continue
-        prop = prop.strip()
+        prop = prop.strip().lower()
         penting = bool(re.search(r"!\s*important\s*$", isi.strip()))
         isi = re.sub(r"\s*!\s*important\s*$", "", isi.strip())
         lama = deklarasi.get(prop)
@@ -182,9 +182,25 @@ def _gaya_menyembunyikan(tag: str) -> bool:
         # seperti calc(0) (#2853). Hanya angka ber-satuan opsional,
         # + - * /, kurung, dan calc/min/max/clamp; bentuk lain
         # (var(), satuan campuran tak dikenal) None = tak dinilai.
-        rapat = (teks or "").replace(" ", "")
+        # var() di-resolve dari custom property se-deklarasi atau
+        # fallback-nya (issue #2966): opacity:var(--o,0) dan
+        # --o:0;opacity:var(--o) sama nolnya dengan opacity:0.
+        teks = teks or ""
+        for _ in range(5):
+            cocok_var = re.search(r"var\(\s*(--[a-z0-9-]+)\s*"
+                                  r"(?:,([^()]*))?\)", teks)
+            if not cocok_var:
+                break
+            pengganti = nilai(cocok_var.group(1))
+            if pengganti is None:
+                pengganti = cocok_var.group(2)
+            if pengganti is None:
+                return None
+            teks = (teks[:cocok_var.start()] + pengganti
+                    + teks[cocok_var.end():])
+        rapat = teks.replace(" ", "")
         token = re.findall(
-            r"\d+(?:\.\d*)?|\.\d+|[a-z%]+|[()+\-*/,]", rapat)
+            r"\d+(?:\.\d*)?(?:e[+-]?\d+)?|\.\d+(?:e[+-]?\d+)?|[a-z%]+|[()+\-*/,]", rapat)
         if "".join(token) != rapat or not token:
             return None
         posisi = [0]
@@ -231,31 +247,82 @@ def _gaya_menyembunyikan(tag: str) -> bool:
             if kini == "(":
                 nilai = ekspresi()
                 return nilai if ambil() == ")" else None
-            if re.fullmatch(r"\d+(?:\.\d*)?|\.\d+", kini):
+            if re.fullmatch(
+                    r"\d+(?:\.\d*)?(?:e[+-]?\d+)?"
+                    r"|\.\d+(?:e[+-]?\d+)?", kini):
                 if lihat() and re.fullmatch(r"[a-z%]+", lihat()):
                     ambil()  # satuan: nol tetap nol satuan apa pun
                 return float(kini)
-            if kini in ("calc", "min", "max", "clamp") \
-                    and ambil() == "(":
+            if kini in ("calc", "min", "max", "clamp", "round",
+                        "mod", "rem", "pow", "sqrt", "hypot",
+                        "sin", "cos", "tan", "abs", "sign",
+                        "log", "exp") and lihat() == "(":
+                ambil()
+                # Strategi round() (up/down/nearest/to-zero)
+                # bukan angka: lewati token katanya.
+                if kini == "round" and lihat() in (
+                        "up", "down", "nearest", "to-zero"):
+                    ambil()
+                    if ambil() != ",":
+                        return None
                 argumen = [ekspresi()]
                 while lihat() == ",":
                     ambil()
                     argumen.append(ekspresi())
                 if ambil() != ")" or None in argumen:
                     return None
-                if kini == "calc":
-                    return argumen[0] if len(argumen) == 1 else None
-                if kini == "min":
-                    return min(argumen)
-                if kini == "max":
-                    return max(argumen)
-                if len(argumen) != 3:
+                # Fungsi matematika CSS modern (issue #2966):
+                # round(0.4,1)/mod(1,1)/sin(0)/pow(0,2) bernilai
+                # nol sama seperti calc(0).
+                import math
+                try:
+                    if kini == "calc":
+                        return argumen[0] if len(argumen) == 1 \
+                            else None
+                    if kini == "min":
+                        return min(argumen)
+                    if kini == "max":
+                        return max(argumen)
+                    if kini == "clamp":
+                        if len(argumen) != 3:
+                            return None
+                        return max(argumen[0],
+                                   min(argumen[1], argumen[2]))
+                    if kini == "round":
+                        langkah = argumen[1] if len(argumen) > 1 \
+                            else 1
+                        if langkah == 0:
+                            return None
+                        return round(argumen[0] / langkah) * langkah
+                    if kini in ("mod", "rem"):
+                        if len(argumen) != 2 or argumen[1] == 0:
+                            return None
+                        return argumen[0] % argumen[1] \
+                            if kini == "mod" else math.fmod(
+                                argumen[0], argumen[1])
+                    if kini == "pow":
+                        return math.pow(argumen[0], argumen[1]) \
+                            if len(argumen) == 2 else None
+                    if kini == "sqrt":
+                        return math.sqrt(argumen[0])
+                    if kini == "hypot":
+                        return math.hypot(*argumen)
+                    if kini in ("sin", "cos", "tan"):
+                        return getattr(math, kini)(argumen[0])
+                    if kini == "abs":
+                        return abs(argumen[0])
+                    if kini == "sign":
+                        return (argumen[0] > 0) - (argumen[0] < 0)
+                    if kini == "log":
+                        return math.log(*argumen)
+                    if kini == "exp":
+                        return math.exp(argumen[0])
+                except (ValueError, OverflowError, IndexError):
                     return None
-                return max(argumen[0], min(argumen[1], argumen[2]))
             return None
 
-        nilai = ekspresi()
-        return nilai if posisi[0] == len(token) else None
+        hasil_hitung = ekspresi()
+        return hasil_hitung if posisi[0] == len(token) else None
 
     def nol(teks):
         # Bentuk nol persis ber-calc (issue #2853):
@@ -272,10 +339,10 @@ def _gaya_menyembunyikan(tag: str) -> bool:
         return nilai is not None and nilai == 0
 
     def jauh_negatif(teks):
-        m = re.fullmatch(
-            r"-(\d+(?:\.\d+)?)(px|em|rem|vw|vh|%)",
-            (teks or "").replace(" ", ""))
-        return bool(m) and float(m.group(1)) >= 100
+        # left:calc(-9999px) sama jauhnya dengan -9999px polos
+        # (issue #2966): nilai dihitung evaluator, bukan regex.
+        hasil = hitung(teks)
+        return hasil is not None and hasil <= -100
 
     if nilai("display") == "none" \
             or nilai("visibility") in ("hidden", "collapse") \
@@ -290,6 +357,13 @@ def _gaya_menyembunyikan(tag: str) -> bool:
     for token_font in (nilai("font") or "").split():
         if nol(token_font.split("/", 1)[0]):
             return True
+    # font:min(0px, 1px)/1 serif (issue #2966): ukuran berupa
+    # fungsi ber-spasi terbelah token di atas; ekstrak fungsi
+    # ukuran utuhnya lalu nilai nolnya.
+    cocok_font = re.search(
+        r"(?:min|max|clamp|calc)\([^)]*\)", nilai("font") or "")
+    if cocok_font and nol(cocok_font.group(0)):
+        return True
     # filter:opacity(0) (issue #2924) menyembunyikan sama
     # seperti opacity:0, termasuk di antara fungsi filter lain.
     saringan = (nilai("filter") or "").replace(" ", "")
@@ -311,9 +385,26 @@ def _gaya_menyembunyikan(tag: str) -> bool:
         warna = (nilai(prop_warna) or "").replace(" ", "")
         if warna in ("transparent", "#0000", "#00000000") \
                 or re.fullmatch(
-                    r"(?:rgba?|hsla?)\([^)]*[,/]0+(?:\.0*)?%?\)",
+                    r"(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)"
+                    r"\([^)]*[,/]0+(?:\.0*)?%?\)",
                     warna):
             return True
+        # Alpha sesudah garis miring berupa calc/var (issue
+        # #2966): rgb(0 0 0/calc(0)) transparan penuh.
+        if "/" in warna and warna.endswith(")"):
+            if nol(warna.rsplit("/", 1)[1][:-1]):
+                return True
+        # color-mix yang seluruh komponennya transparan/0%
+        # (issue #2966) menghasilkan warna transparan penuh.
+        if warna.startswith("color-mix(") and warna.endswith(")"):
+            komponen = warna[len("color-mix("):-1].split(",")
+            komponen = [k for k in komponen
+                        if not k.startswith("in")]
+            if komponen and all(
+                    "transparent" in k
+                    or re.search(r"(?<![\d.])0+(?:\.0*)?%", k)
+                    for k in komponen):
+                return True
     transform = (nilai("transform") or "").replace(" ", "")
     # Skala nol di sumbu mana pun (issue #2924): scale(0,1) dan
     # scale(1,0) meratakan elemen sama seperti scale(0);
@@ -349,23 +440,71 @@ def _gaya_menyembunyikan(tag: str) -> bool:
             argumen = argumen[:1] + argumen[5:6]
         if any(nol(arg) for arg in argumen):
             return True
-    if re.search(
-            r"translate[xy]?\(-\d{3,}(?:\.\d+)?(?:px|em|rem|vw|vh)",
-            transform):
+    for cocok_geser in re.finditer(
+            r"translate(?:x|y|3d)?\(", transform):
+        dalam = 1
+        akhir = cocok_geser.end()
+        while akhir < len(transform) and dalam:
+            if transform[akhir] == "(":
+                dalam += 1
+            elif transform[akhir] == ")":
+                dalam -= 1
+            akhir += 1
+        for arg in transform[cocok_geser.end():akhir - 1].split(","):
+            hasil = hitung(arg)
+            if hasil is not None and (hasil <= -100
+                                      or hasil >= 1000):
+                return True
+    # Properti transform mandiri (issue #2966): scale:0,
+    # translate:-9999px 0, zoom:0 menyembunyikan sama seperti
+    # bentuk transform-nya.
+    if nol(nilai("zoom")):
         return True
+    for token_skala in re.split(r"[\s,]+", nilai("scale") or ""):
+        if token_skala and nol(token_skala):
+            return True
+    for token_geser in re.split(r"[\s,]+",
+                                nilai("translate") or ""):
+        hasil = hitung(token_geser)
+        if hasil is not None and (hasil <= -100 or hasil >= 1000):
+            return True
     clip_path = (nilai("clip-path") or "").replace(" ", "")
     m = re.fullmatch(r"inset\((\d+(?:\.\d+)?)%[^)]*\)", clip_path)
     if (m and float(m.group(1)) >= 50) or clip_path in (
             "circle(0)", "circle(0%)", "ellipse(0 0)",
             "ellipse(0%0%)"):
         return True
+    # clip-path modern (issue #2966): circle(0 at center) dan
+    # polygon yang seluruh titiknya nol tak menyisakan area.
+    if re.match(r"(?:circle|ellipse)\(0+(?:\.0*)?%?"
+                r"(?:px|em|rem)?(?:at[^)]*)?\)", clip_path):
+        return True
+    cocok_poli = re.fullmatch(r"polygon\(([^)]*)\)", clip_path)
+    if cocok_poli:
+        angka = re.findall(r"-?\d+(?:\.\d+)?", cocok_poli.group(1))
+        if angka and all(float(a) == 0 for a in angka):
+            return True
+    if re.fullmatch(r"(?:rect|xywh)\(0[^)]*\)", clip_path) and \
+            all(float(a) == 0 for a in re.findall(
+                r"-?\d+(?:\.\d+)?", clip_path)):
+        return True
     if re.fullmatch(r"rect\(0[,\s]+0[,\s]+0[,\s]+0\)",
                     nilai("clip") or ""):
         return True
-    if nilai("overflow") == "hidden" and (
+    if any(nilai(prop) in ("hidden", "clip") for prop in (
+            "overflow", "overflow-x", "overflow-y")) and (
             nol(nilai("height")) or nol(nilai("width"))
             or nol(nilai("max-height")) or nol(nilai("max-width"))):
         return True
+    # Margin jauh negatif (issue #2966) menggeser wadah keluar
+    # layar sama seperti left jauh pada posisi absolut.
+    for prop_margin in ("margin-left", "margin-right",
+                        "margin-top", "margin-bottom"):
+        if jauh_negatif(nilai(prop_margin)):
+            return True
+    for token_margin in (nilai("margin") or "").split():
+        if jauh_negatif(token_margin):
+            return True
     if nilai("position") in ("absolute", "fixed") and (
             jauh_negatif(nilai("left"))
             or jauh_negatif(nilai("top"))
@@ -1111,7 +1250,23 @@ def _self_test() -> int:
                  "opacity:calc(1 - 1)", "opacity:min(0,1)",
                  "opacity:clamp(0,0,1)",
                  "-webkit-text-fill-color:transparent",
-                 "color:rgb(0 0 0/0%)"):
+                 "color:rgb(0 0 0/0%)",
+                 # Gaya CSS modern/tetangga (#2966).
+                 "opacity:round(0.4,1)", "opacity:mod(1,1)",
+                 "opacity:sin(0)", "opacity:pow(0,2)",
+                 "opacity:var(--o,0)", "--o:0;opacity:var(--o)",
+                 "color:oklch(0 0 0/0)", "color:lab(0 0 0/0)",
+                 "color:rgb(0 0 0/calc(0))",
+                 "color:color-mix(in srgb,transparent,red 0%)",
+                 "clip-path:circle(0 at center)",
+                 "clip-path:polygon(0 0,0 0,0 0)",
+                 "height:0;overflow:clip",
+                 "margin-left:-9999px",
+                 "position:absolute;left:calc(-9999px)",
+                 "transform:translateX(calc(-9999px))",
+                 "scale:0", "translate:-9999px 0", "zoom:0",
+                 "opacity:calc(1e2 - 100)",
+                 "font:min(0px, 1px)/1 serif"):
         harap(f"bullet gaya {gaya}", _ada_bullet_baru(
             lama, lama + [f'<div style="{gaya}">',
                           "- **fix(b): sembunyi** -- isi baru.",
@@ -1124,7 +1279,12 @@ def _self_test() -> int:
                  "opacity:calc(.5)", "filter:opacity(.5)",
                  "transform:scale(1,1)", "font:12px/1.5 serif",
                  "opacity:min(1,.5)",
-                 "-webkit-text-fill-color:red"):
+                 "-webkit-text-fill-color:red",
+                 "opacity:round(0.6,1)", "opacity:var(--o,1)",
+                 "--o:1;opacity:var(--o)", "scale:1", "zoom:1",
+                 "color:oklch(0 0 0/1)", "margin-left:0",
+                 "clip-path:circle(50% at center)",
+                 "font:min(12px, 1rem)/1 serif"):
         harap(f"bullet gaya terlihat {gaya}", _ada_bullet_baru(
             lama, lama + [f'<div style="{gaya}">',
                           "- **fix(b): baru** -- isi baru yang "
