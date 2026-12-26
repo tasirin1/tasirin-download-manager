@@ -1754,6 +1754,35 @@ class SocialMediaExtractorTest {
     }
 
     @Test
+    fun `driveConfirmFormBlocks - plafon percobaan, bukan hanya kecocokan (issue 2941)`() {
+        // Banyak form tanpa penutup: pemindaian berhenti sesudah 64
+        // percobaan, bukan memindai ulang badan 16.384 char dari
+        // tiap posisi "<form" (kuadratik regex lama).
+        val unit = "<form action=\"https://drive.usercontent.google.com/download\">"
+        assertEquals(emptyList<Pair<String, String>>(),
+            SocialMediaExtractor.driveConfirmFormBlocks(unit.repeat(5000)))
+        assertEquals(null, SocialMediaExtractor.parseDriveConfirmUrl(unit.repeat(5000)))
+        // Bentuk realistis tetap setara regex lama: form tertutup,
+        // form tanpa penutup di akhir dokumen, form tanpa action
+        // dilewati, badan kelewat besar dilewati ke form berikutnya.
+        assertEquals(
+            listOf("https://a/b" to "isi", "https://c/d" to "tanpa tutup"),
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<form action=\"https://a/b\">isi</form>" +
+                    "<form>tanpa action</form>" +
+                    "<FORM ACTION=\"https://c/d\">tanpa tutup"
+            )
+        )
+        assertEquals(
+            listOf("https://c/d" to "ok"),
+            SocialMediaExtractor.driveConfirmFormBlocks(
+                "<form action=\"https://a/b\">" + "x".repeat(20000) +
+                    "</form><form action=\"https://c/d\">ok</form>"
+            )
+        )
+    }
+
+    @Test
     fun `youtubeFallbackRaceCapMs - cap balapan dari sisa anggaran total`() {
         // #1634: sisa besar dibatasi anggaran balapan sendiri (20 dtk).
         assertEquals(20_000L, SocialMediaExtractor.youtubeFallbackRaceCapMs(0L))
