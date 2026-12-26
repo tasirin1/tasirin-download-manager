@@ -2107,17 +2107,23 @@ def admin_consistency() -> Result:
         audit_run = "\n".join(
             _shell_hidup(str(s.get("run", "")))
             for s in _langkah_hidup(audit_data))
-        if 'startswith("[audit] ")' not in audit_run or 'startswith("audit putaran ")' not in audit_run:
-            problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit] ' atau isi 'Audit Putaran ' wajib dikenali (issue #1989)")
+        if 'test("^\\\\[audit\\\\]")' not in audit_run or \
+                'test("^audit\\\\s+putaran\\\\b")' not in audit_run:
+            problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit]' atau isi 'Audit Putaran' ternormalisasi wajib dikenali (issue #1989/#2969)")
         # Sidik teks bisa dipalsukan akun luar demi label
         # pengecualian stale (issue #2927): pelabelan wajib
         # penulis tepercaya, di kedua jalur pemicu.
+        # Struktur filter dinilai persis (issue #2969): cek
+        # substring per asosiasi lolos saat MEMBER dihapus atau
+        # "or true" ditambahkan; select penulis wajib utuh dan
+        # tanpa pelemahan or-true di mana pun pada run.
         if "{number, title, body, labels, author_association}" \
                 not in audit_run or \
-                '.author_association == "OWNER"' not in audit_run or \
-                '.author_association == "COLLABORATOR"' \
-                not in audit_run:
-            problems.append("audit-label.yml: gerbang penulis tepercaya hilang — sidik audit bisa dipalsukan akun luar demi kebal stale (issue #2927)")
+                'select(.author_association == "OWNER" or ' \
+                '.author_association == "MEMBER" or ' \
+                '.author_association == "COLLABORATOR")' \
+                not in audit_run or "or true" in audit_run:
+            problems.append("audit-label.yml: gerbang penulis tepercaya hilang/lemah — sidik audit bisa dipalsukan akun luar demi kebal stale (issue #2927/#2969)")
         if '--add-label "audit,security"' not in audit_run:
             problems.append("audit-label.yml: penambah label 'audit,security' hilang — issue audit tak terlindung dari stale (issue #1989)")
     except Exception as exc:  # bernama, bukan traceback (#2495)

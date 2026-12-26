@@ -86,7 +86,12 @@ jobs:
           # agar "[Audit] " dan isi berawalan baris kosong tetap
           # dikenali, dan penulis wajib tepercaya agar sidik tak
           # bisa dipalsukan akun luar demi kebal stale.
-          if ! PERLU=$(printf '%s' "$DAFTAR" | jq -r '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select((.title | ascii_downcase | startswith("[audit] ")) or ((.body // "") | sub("^\\s+"; "") | ascii_downcase | startswith("audit putaran "))) | select((.labels | map(.name) | index("audit") == null) or (.labels | map(.name) | index("security") == null)) | .number'); then
+          # Normalisasi sidik (issue #2969): varian dekat yang sah
+          # -- judul berawalan spasi/tab sesudah [audit]/tanpa
+          # spasi, isi ber-BOM, spasi ganda, atau penekanan
+          # markdown -- tak boleh luput label hanya karena
+          # format kecil.
+          if ! PERLU=$(printf '%s' "$DAFTAR" | jq -r 'def bersih: (sub("^\uFEFF"; "") | sub("^\\s+"; "") | sub("^(\\*\\*|__|#+\\s*|>\\s*)"; "") | sub("^\\s+"; "") | ascii_downcase); .[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select((.title | bersih | test("^\\[audit\\]")) or ((.body // "") | bersih | test("^audit\\s+putaran\\b"))) | select((.labels | map(.name) | index("audit") == null) or (.labels | map(.name) | index("security") == null)) | .number'); then
             echo "::error::Gagal menyaring issue audit - pelabelan audit dibatalkan."
             exit 1
           fi
