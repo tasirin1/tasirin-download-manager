@@ -572,7 +572,10 @@ object MediaLibrary {
                 clauses += "(($volCol = ?) AND " +
                     "(substr($relCol, 1, ?) = ? OR $relCol = ?))"
                 args += volume
-                args += (rel.length + 1).toString()
+                // substr() SQLite menghitung karakter (code point),
+                // bukan unit UTF-16 Kotlin (issue #2933): folder
+                // ber-emoji kelebihan panjang dan tak pernah cocok.
+                args += (rel.codePointCount(0, rel.length) + 1).toString()
                 args += "$rel/"
                 args += "$rel/"
             } else {

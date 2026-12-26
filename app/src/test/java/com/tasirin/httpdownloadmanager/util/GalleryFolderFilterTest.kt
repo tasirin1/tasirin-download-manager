@@ -325,6 +325,22 @@ class GalleryFolderFilterTest {
     }
 
     @Test
+    fun `selection - folder primer ber-emoji panjang substr code point`() {
+        // Issue #2933 (port2933.py): substr SQLite menghitung
+        // karakter, bukan unit UTF-16 -- "Movies <emoji>/" = 9.
+        val built = MediaLibrary.bangunSelectionFolder(
+            listOf("$root/Movies \uD83C\uDFAC"), root, "relative_path"
+        )
+        assertArrayEquals(
+            arrayOf(
+                "external_primary", "9",
+                "Movies \uD83C\uDFAC/", "Movies \uD83C\uDFAC/"
+            ),
+            built!!.second
+        )
+    }
+
+    @Test
     fun `selection - nama folder persen primer tanpa escape LIKE`() {
         // Bentuk substr eksak tak mengenal wildcard (issue #2898).
         val built = MediaLibrary.bangunSelectionFolder(

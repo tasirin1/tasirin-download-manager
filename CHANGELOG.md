@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(gallery): panjang substr prefilter folder primer kini code point** -- panjang awalan memakai unit UTF-16 Kotlin sedangkan substr SQLite menghitung karakter, sehingga folder primer ber-emoji tak pernah cocok dan galeri folder terpilih kosong; panjang kini codePointCount + 1, teruji unit folder ber-emoji (issue #2933).
 - **fix(storage): bukti terbit baris DATA kini sadar kapital volume FAT** -- kueri SIZE bukti-terbit memakai seleksi persis sehingga ejaan DATA beda kapital di volume FAT tak terbaca dan berkas final sah bisa tersapu; seleksi kini COLLATE NOCASE khusus volume FAT lewat helper murni dataRowSelection, volume primer tetap persis, teruji unit (issue #2932).
 - **fix(remote): pasangan tertanam yang sudah tersamar tak ditelan ulang** -- query URL yang sudah diredaksi mempertahankan parameter jinak sesudahnya (issue #2866).
 - **fix(remote): buang else menggantung tahap JSON redaksi** -- sisa pemindahan blok tertanam membuat berkas tak terkompilasi (issue #2866).
