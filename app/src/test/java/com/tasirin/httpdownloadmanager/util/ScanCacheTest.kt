@@ -63,6 +63,22 @@ class ScanCacheTest {
         assertEquals(60_000L, MediaLibrary.scanWaitRemainingMs(60_000L, 0L))
         assertEquals(0L, MediaLibrary.scanWaitRemainingMs(60_000L, 60_000L))
         assertTrue(MediaLibrary.scanWaitRemainingMs(60_000L, 61_000L) < 0L)
+        // Issue #2935 (port2935.py): deadline bersama dijangkar
+        // ke awal scan pemilik -- penunggu telat tak membayar
+        // 60 detik penuh lagi selama scan yang sama macet.
+        assertEquals(
+            10_000L, MediaLibrary.scanWaitRemainingForOwnerMs(0L, 50_000L)
+        )
+        assertEquals(
+            0L, MediaLibrary.scanWaitRemainingForOwnerMs(0L, 60_000L)
+        )
+        assertTrue(
+            MediaLibrary.scanWaitRemainingForOwnerMs(0L, 300_000L) < 0L
+        )
+        assertEquals(
+            50_000L,
+            MediaLibrary.scanWaitRemainingForOwnerMs(300_000L, 310_000L)
+        )
     }
 
     @Test

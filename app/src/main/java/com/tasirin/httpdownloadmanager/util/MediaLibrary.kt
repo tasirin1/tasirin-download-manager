@@ -200,6 +200,11 @@ object MediaLibrary {
     private val scanLock = java.util.concurrent.locks.ReentrantLock()
     private val scanDone = scanLock.newCondition()
     private var scanInProgress = false
+    /** Awal scan pemilik giliran (elapsedRealtime, dijaga
+     *  scanLock): jangkar deadline BERSAMA penunggu (issue
+     *  #2935) agar scan macet yang sama tak memungut 60 detik
+     *  dari tiap pemanggil berikutnya. */
+    private var scanOwnerStartedElapsedMs = 0L
     private var scanCacheGeneration = 0L
     @Volatile private var observerRegistered = false
     // Tahan ContentObserver seumur proses: observer lokal yang tak direferensikan
@@ -786,6 +791,18 @@ object MediaLibrary {
     internal fun scanWaitRemainingMs(deadlineMs: Long, nowMs: Long): Long =
         deadlineMs - nowMs
 
+    /** Sisa tunggu penunggu terhadap deadline bersama yang
+     *  dijangkar ke AWAL scan pemilik (issue #2935, murni):
+     *  penunggu yang datang sesudah jendela pemilik lewat
+     *  langsung menyajikan cache basi/kosong, bukan menunggu
+     *  60 detik penuh lagi selama provider yang sama macet. */
+    internal fun scanWaitRemainingForOwnerMs(
+        ownerStartedMs: Long,
+        nowMs: Long
+    ): Long = scanWaitRemainingMs(
+        ownerStartedMs + SCAN_WAIT_TIMEOUT_MS, nowMs
+    )
+
     /** MediaStore bisa menyimpan baris lama setelah file dihapus/dipindah
      *  langsung oleh filesystem. Galeri hanya percaya URI bila file fisiknya
      *  tetap ada atau item memang hanya memiliki content URI. */
@@ -1141,7 +1158,6 @@ object MediaLibrary {
         // menunggu karena kuncinya hanya dipegang sesaat (issue #1051).
         var genAtStart = -1L
         var ownScan = false
-        var waitDeadlineMs = -1L
         scanLock.withLock {
             while (true) {
                 // Jam monotonik: TTL cache tidak goyah bila jam dinding berubah.
@@ -1162,18 +1178,21 @@ object MediaLibrary {
                 }
                 if (!scanInProgress) {
                     scanInProgress = true
+                    scanOwnerStartedElapsedMs = now
                     ownScan = true
                     genAtStart = scanCacheGeneration
                     break
                 }
-                // Tunggu berdeadline (issue #2897): lewat batas,
+                // Tunggu berdeadline BERSAMA (issue #2897 +
+                // #2935): jendela dijangkar ke awal scan pemilik,
+                // bukan kedatangan tiap penunggu -- lewat batas,
                 // sajikan cache basi/kosong ber-error seperti jalur
-                // interupsi, bukan menggantung selamanya di belakang
-                // scan yang macet.
-                if (waitDeadlineMs < 0L) {
-                    waitDeadlineMs = now + SCAN_WAIT_TIMEOUT_MS
-                }
-                val remainingMs = scanWaitRemainingMs(waitDeadlineMs, now)
+                // interupsi, dan pemanggil berikutnya selama scan
+                // yang sama macet langsung menyerah tanpa menahan
+                // thread-nya 60 detik lagi.
+                val remainingMs = scanWaitRemainingForOwnerMs(
+                    scanOwnerStartedElapsedMs, now
+                )
                 if (remainingMs <= 0L) {
                     val stale = scanCache
                     return if (stale != null && scanCacheFolderKey == selectedFolders) {
@@ -1235,6 +1254,7 @@ object MediaLibrary {
             if (ownScan) {
                 scanLock.withLock {
                     scanInProgress = false
+                    scanOwnerStartedElapsedMs = 0L
                     scanDone.signalAll()
                 }
             }
