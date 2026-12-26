@@ -154,6 +154,16 @@ class CrashLogTrimTest {
         // parsial (issue #2785).
         assertEquals("file", CrashLog.crashLogAppendTarget(true))
         assertEquals("bak", CrashLog.crashLogAppendTarget(false))
+        // Issue #2961: penilaian isFile, bukan exists() —
+        // crash.log direktori (isFile=false) + .bak log
+        // sungguhan = restore, bukan delete; .bak direktori
+        // + file absen = none, bukan restore. Tujuan append
+        // crash.log direktori adalah .bak.
+        assertEquals("restore", CrashLog.crashLogBakAction(false, true))
+        assertEquals("none", CrashLog.crashLogBakAction(false, false))
+        assertEquals("bak", CrashLog.crashLogAppendFileTarget(true, false))
+        assertEquals("file", CrashLog.crashLogAppendFileTarget(true, true))
+        assertEquals("file", CrashLog.crashLogAppendFileTarget(false, false))
     }
 
     @Test

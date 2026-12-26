@@ -245,15 +245,29 @@ object CrashLog {
      *  proses mati di tengah fallback trim bisa meninggalkan
      *  .bak tanpa crash.log (wajib dipulihkan) atau .bak basi
      *  di samping crash.log baru yang sudah terpasang (wajib
-     *  dibuang). Murni; dibuktikan port Python 1:1. */
+     *  dibuang). Dinilai dari berkas reguler (isFile), bukan
+     *  exists() (issue #2961, sejalan ekspor #2907): crash.log
+     *  yang diganti direktori tak boleh memvonis .bak log
+     *  sungguhan untuk dibuang, dan .bak direktori tak boleh
+     *  masuk jalur restore. Murni; dibuktikan port Python 1:1. */
     internal fun crashLogBakAction(
-        fileExists: Boolean,
-        bakExists: Boolean
+        fileIsFile: Boolean,
+        bakIsFile: Boolean
     ): String = when {
-        !bakExists -> "none"
-        fileExists -> "delete"
+        !bakIsFile -> "none"
+        fileIsFile -> "delete"
         else -> "restore"
     }
+
+    /** Berkas tujuan append bila crash.log ada tetapi bukan
+     *  berkas reguler (issue #2961, murni): entri rusak/
+     *  direktori tak bisa di-append, jadi entri baru menempel
+     *  ke .bak (yang dibaca ekspor saat crash.log tak terbaca)
+     *  alih-alih hilang ditelan runCatching. */
+    internal fun crashLogAppendFileTarget(
+        fileExists: Boolean,
+        fileIsFile: Boolean
+    ): String = if (fileExists && !fileIsFile) "bak" else "file"
 
     /** Tujuan tulis sesudah percobaan restore .bak (issue
      *  #2785, murni): restore gagal -> entri baru menempel ke
@@ -316,7 +330,7 @@ object CrashLog {
                 // hilang dari crash.log selamanya.
                 val bak = File(dir, "$FILE_NAME.bak")
                 var target = file
-                when (crashLogBakAction(file.exists(), bak.exists())) {
+                when (crashLogBakAction(file.isFile, bak.isFile)) {
                     "restore" -> {
                         // Salin lewat tmp (issue #2785): copy
                         // langsung yang gagal di tengah menyisakan
@@ -335,6 +349,15 @@ object CrashLog {
                         }
                     }
                     "delete" -> bak.delete()
+                }
+                // crash.log direktori/rusak (issue #2961): restore
+                // di atas pasti gagal menimpanya dan target sudah
+                // .bak; tanpa .bak pun entri baru wajib ke .bak,
+                // bukan gagal append ke direktori.
+                if (target == file &&
+                    crashLogAppendFileTarget(file.exists(), file.isFile) == "bak"
+                ) {
+                    target = bak
                 }
                 // withInitial tak pernah null: tanpa fallback Elvis mati
                 // (pola sama seperti DEFAULT_NAME_FORMAT jilid 3).
