@@ -1133,7 +1133,23 @@ class FileSaver(context: Context) {
         // createNewFile di uniqueTargetFile untuk path filesystem.
         val (uri, unique, values) = withMediaStoreClaimLock(fileName) {
             val unique = uniqueMediaStoreName(fileName, relativePath, collection)
-            val values = ContentValues().apply {
+            // Cek ulang tepat sebelum insert (issue #2979): berkas/
+        // baris asing senama yang muncul sesudah klaim nama di
+        // dalam kunci tak boleh ditruncate open "wt" di bawah.
+        // Kueri gagal juga menolak (fail-closed); writer belum
+        // terkonsumsi jadi rute berikut aman dicoba.
+        val preInsertSizes = mediaStoreDataRowSizes(target.absolutePath)
+        if (preInsertSizes == null || preInsertSizes.isNotEmpty() ||
+            (target.exists() && target.length() > 0L)
+        ) {
+            noteSecondaryDiagnostic(
+                "MediaStore DATA target appeared before insert: " +
+                    target.absolutePath
+            )
+            forgetClaims()
+            return null
+        }
+        val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, unique)
                 put(MediaStore.Downloads.MIME_TYPE, mime)
                 relativePath?.let { rel ->
@@ -1823,7 +1839,20 @@ class FileSaver(context: Context) {
             StoragePrefs.forgetExternalStagingClaim(appContext, target.absolutePath)
             StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
         }
+        var provenOurs = false
         fun deleteRowAndForget(uri: android.net.Uri) {
+            // Issue #2979: baris yang belum terbukti milik kita
+            // bisa menunjuk berkas asing yang muncul di celah
+            // klaim; menghapus baris MediaStore ikut menghapus
+            // berkasnya. Berkas berisi tak terbukti milik kita =
+            // tinggalkan baris+berkas, lupakan klaim saja.
+            if (!provenOurs && target.exists() && target.length() > 0L) {
+                forgetClaims()
+                noteSecondaryDiagnostic(
+                    "MediaStore DATA foreign file kept: " + target.absolutePath
+                )
+                return
+            }
             val deleted = runCatching { resolver.delete(uri, null, null) }
                 .getOrDefault(0)
             // Issue #2533: baris DAN berkas wajib sama-sama terbukti
@@ -1863,22 +1892,43 @@ class FileSaver(context: Context) {
             // Insert gagal bisa tetap membuat berkas 0 byte di
             // sebagian provider: klaim hanya dilupakan bila berkas
             // terbukti tak ada.
-            if (!target.exists()) forgetClaims()
+            // Berkas berisi di titik ini bukan buatan insert yang
+            // gagal: klaim dilupakan agar sapuan tak menghapus
+            // berkas asing itu (issue #2979).
+            if (!target.exists() || target.length() > 0L) forgetClaims()
             else inFlightStagingNames.remove(target.absolutePath)
             return null
         }
-        val openResult = runCatching { resolver.openOutputStream(uri, "wt") }
-        val output = openResult.getOrNull()
-        if (output == null) {
+        // Buka mode append, bukan "wt" (issue #2979): truncate
+        // tak pernah terjadi, dan ukuran FD terbukti 0 sebelum
+        // byte pertama -- berkas asing berisi yang muncul di
+        // celah klaim-insert tetap utuh dan rute ini batal.
+        val pfd = runCatching {
+            resolver.openFileDescriptor(uri, "wa")
+        }.getOrNull()
+        if (pfd == null) {
             noteSecondaryDiagnostic(
-                "MediaStore DATA open ${target.absolutePath}: " +
-                    (openResult.exceptionOrNull()?.let {
-                        it.javaClass.simpleName
-                    } ?: "returned null")
+                "MediaStore DATA open ${target.absolutePath}: returned null"
             )
             deleteRowAndForget(uri)
             return null
         }
+        val fdSize = runCatching {
+            android.system.Os.fstat(pfd.fileDescriptor).st_size
+        }.getOrNull()
+        if (!dataClaimSafeToWrite(fdSize)) {
+            runCatching { pfd.close() }
+            noteSecondaryDiagnostic(
+                "MediaStore DATA foreign file size $fdSize kept: " +
+                    target.absolutePath
+            )
+            // Jangan deleteRowAndForget: baris ini bisa menunjuk
+            // berkas asing itu dan delete ikut menghapusnya.
+            forgetClaims()
+            return null
+        }
+        provenOurs = true
+        val output = FileOutputStream(pfd.fileDescriptor)
         // Hitung byte yang benar-benar ditulis (issue #2812):
         // target.length() di folder sekunder tak terbaca File
         // mentah bisa 0 walau berkas berisi, dan SIZE 0 yang
@@ -1893,11 +1943,14 @@ class FileSaver(context: Context) {
             }
         }
         try {
-            counting.use { writer(it) }
+            writer(counting)
+            counting.flush()
         } catch (e: Exception) {
+            runCatching { pfd.close() }
             deleteRowAndForget(uri)
             throw e
         }
+        runCatching { pfd.close() }
         // SIZE baris wajib terverifikasi baca-balik (issue #2812),
         // termasuk terbitan 0 byte: hasil update yang diabaikan
         // dulu meninggalkan SIZE basi sebagai satu-satunya bukti
@@ -6413,6 +6466,8 @@ internal fun claimForgetAllowed(completed: Boolean, existsAfter: Boolean): Boole
 
 /** Klaim rute MediaStore DATA boleh dilupakan hanya bila baris DAN
  *  berkas fisik sama-sama terbukti hilang (issue #2533, murni). */
+internal fun dataClaimSafeToWrite(fdSize: Long?): Boolean = fdSize == 0L
+
 internal fun dataClaimForgetAllowed(
     deletedRows: Int,
     rowGone: Boolean,

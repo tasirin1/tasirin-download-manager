@@ -170,6 +170,11 @@ class FileSaverSweepTest {
         assertFalse(claimSweepDue(now + 24 * hour, now))
         assertTrue(claimSweepDue(now + 365 * 24 * hour, now))
         assertTrue(claimSweepDue(0L, now))
+        // Issue #2979: hanya FD terbukti 0 byte yang boleh ditulis.
+        assertTrue(dataClaimSafeToWrite(0L))
+        assertFalse(dataClaimSafeToWrite(1L))
+        assertFalse(dataClaimSafeToWrite(-1L))
+        assertFalse(dataClaimSafeToWrite(null))
         // Issue #2932 (port2932.py): bukti terbit di volume FAT
         // dinilai tak peka kapital, primer tetap persis.
         // Issue #2976: NOCASE hanya ASCII; FAT memakai LIKE
