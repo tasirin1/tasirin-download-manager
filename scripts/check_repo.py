@@ -2578,6 +2578,31 @@ def _uji_gerbang_workflow() -> list:
             ("versi salah", {"version": 1, "updates": dep()["updates"]})):
         harap("dependabot " + nama,
               bool(_masalah_dependabot("d.yml", data)), True)
+    for nama, data in (
+            ("insecure allow", dep(**{
+                "insecure-external-code-execution": "allow"})),
+            ("cooldown raksasa", dep(cooldown={"default-days": 3650})),
+            ("cooldown patch raksasa", dep(cooldown={
+                "default-days": 7, "semver-patch-days": 3650})),
+            ("allow direct saja", dep(allow=[{
+                "dependency-name": "*", "dependency-type": "direct"}])),
+            ("allow patch saja", dep(allow=[{
+                "dependency-name": "*",
+                "update-types": ["version-update:semver-patch"]}])),
+            ("directory tanpa manifest", dep(directory="/scripts")),
+            ("cron tanpa cronjob",
+             dep(schedule={"interval": "cron"})),
+            ("day typo", dep(schedule={
+                "interval": "weekly", "day": "funday"})),
+            ("time typo", dep(schedule={
+                "interval": "weekly", "time": "99:99"})),
+            ("target-branch asing", dep(**{"target-branch": "xyz"})),
+            ("registries tak ada", dep(registries=["tidak-ada"])),
+            ("milestone asing", dep(milestone=99999))):
+        harap("dependabot " + nama,
+              bool(_masalah_dependabot("d.yml", data)), True)
+    harap("dependabot allow luas sah", bool(_masalah_dependabot(
+        "d.yml", dep(allow=[{"dependency-name": "*"}]))), False)
     harap("dependabot ignore spesifik sah", bool(_masalah_dependabot(
         "d.yml", dep(ignore=[{"dependency-name": "androidx.core",
                               "versions": [">= 1.20.0"]}]))), False)
@@ -3342,7 +3367,13 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
     ignore dependency-name '*', allow yang menyempit ke satu
     dependensi, ekosistem typo, dan directory tak ada semuanya
     mematikan PR update tanpa alarm CI — typo hanya terlihat di
-    tab Insights GitHub. Ekosistem repo ini terkunci gradle +
+    tab Insights GitHub. Pelemahan/penyempitan tetangga (issue
+    #3038): insecure-external-code-execution: allow, cooldown
+    raksasa, allow yang menyempit lewat dependency-type/
+    update-types, directory tanpa manifest ekosistemnya, jadwal
+    cron/day/time tak sah, dan rujukan target-branch/registries/
+    milestone tak dikenal ikut ditolak. Ekosistem repo ini
+    terkunci gradle +
     github-actions; menambah ekosistem baru wajib memperbarui
     gerbang ini sadar-sadar."""
     problems = []
@@ -3381,6 +3412,53 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
                 problems.append(
                     f"{rel}: directory {dir_eko!r} ekosistem "
                     f"{nama_eko} tak ada di repo (issue #3016)")
+        for dir_eko in direktori:
+            rel_dir = str(dir_eko).lstrip("/")
+            basis = ROOT / rel_dir if rel_dir else ROOT
+            if not basis.is_dir():
+                continue
+            if nama_eko == "gradle" and not any(
+                    (basis / nama).is_file() for nama in (
+                        "build.gradle.kts", "build.gradle",
+                        "settings.gradle.kts", "settings.gradle",
+                        "gradle/libs.versions.toml")):
+                problems.append(
+                    f"{rel}: directory {dir_eko!r} ekosistem gradle "
+                    "tanpa manifest Gradle - Dependabot tak "
+                    "menemukan dependensi di sana (issue #3038)")
+            if nama_eko == "github-actions" and rel_dir and not (
+                    basis / ".github/workflows").is_dir():
+                problems.append(
+                    f"{rel}: directory {dir_eko!r} ekosistem "
+                    "github-actions tanpa .github/workflows "
+                    "(issue #3038)")
+        if entri.get("insecure-external-code-execution") not in (
+                None, "deny"):
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} "
+                "insecure-external-code-execution="
+                f"{entri.get('insecure-external-code-execution')!r} "
+                "- kode eksternal tak tepercaya tak boleh jalan "
+                "saat update dependensi (issue #3038)")
+        if entri.get("target-branch") not in (None, "main"):
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} target-branch="
+                f"{entri.get('target-branch')!r} tak dikenal repo "
+                "ini (main) - typo hanya terlihat di Insights "
+                "(issue #3038)")
+        registri_dikenal = data_yaml.get("registries") or {}
+        for nama_reg in entri.get("registries") or []:
+            if not isinstance(registri_dikenal, dict) \
+                    or nama_reg not in registri_dikenal:
+                problems.append(
+                    f"{rel}: ekosistem {nama_eko} registries "
+                    f"{nama_reg!r} tak terdefinisi (issue #3038)")
+        if entri.get("milestone") is not None:
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} milestone="
+                f"{entri.get('milestone')!r} tak dikenal repo ini "
+                "- nomor tak terverifikasi hanya terlihat di "
+                "Insights (issue #3038)")
         jadwal = entri.get("schedule")
         interval = (jadwal.get("interval")
                     if isinstance(jadwal, dict) else None)
@@ -3388,6 +3466,28 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
             problems.append(
                 f"{rel}: ekosistem {nama_eko} schedule.interval "
                 f"{interval!r} tak sah (issue #3016)")
+        if isinstance(jadwal, dict):
+            if interval == "cron" and not jadwal.get("cronjob"):
+                problems.append(
+                    f"{rel}: ekosistem {nama_eko} schedule cron "
+                    "tanpa cronjob (issue #3038)")
+            if jadwal.get("day") is not None and str(
+                    jadwal["day"]).lower() not in (
+                    "monday", "tuesday", "wednesday", "thursday",
+                    "friday", "saturday", "sunday"):
+                problems.append(
+                    f"{rel}: ekosistem {nama_eko} schedule.day="
+                    f"{jadwal['day']!r} tak sah (issue #3038)")
+            waktu = jadwal.get("time")
+            if waktu is not None:
+                import re as _re_waktu
+                cocok_w = _re_waktu.fullmatch(
+                    r"(\d{1,2}):(\d{2})", str(waktu))
+                if not cocok_w or int(cocok_w.group(1)) > 23 \
+                        or int(cocok_w.group(2)) > 59:
+                    problems.append(
+                        f"{rel}: ekosistem {nama_eko} schedule.time="
+                        f"{waktu!r} tak sah (issue #3038)")
         batas_pr = entri.get("open-pull-requests-limit")
         if batas_pr is not None and (
                 not isinstance(batas_pr, int)
@@ -3407,12 +3507,21 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
                     "semua dependensi (issue #3016)")
         izinkan = entri.get("allow")
         if izinkan:
-            luas = any(
-                isinstance(a, dict) and (
-                    str(a.get("dependency-name", "")).strip()
-                    in ("*", "**")
-                    or a.get("dependency-type") == "all")
-                for a in izinkan)
+            def _luas(a):
+                if not isinstance(a, dict):
+                    return False
+                nama_luas = str(a.get(
+                    "dependency-name", "")).strip() in ("*", "**")
+                tipe_luas = a.get("dependency-type") in (None, "all")
+                jenis = a.get("update-types")
+                jenis_luas = jenis is None or (
+                    isinstance(jenis, list) and {
+                        "version-update:semver-major",
+                        "version-update:semver-minor",
+                        "version-update:semver-patch"} <= set(jenis))
+                return (nama_luas or a.get("dependency-type") == "all") \
+                    and tipe_luas and jenis_luas
+            luas = any(_luas(a) for a in izinkan)
             if not luas:
                 problems.append(
                     f"{rel}: ekosistem {nama_eko} allow menyempit "
@@ -3422,10 +3531,21 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
         hari = (cooldown.get("default-days")
                 if isinstance(cooldown, dict) else None)
         if not isinstance(hari, int) or isinstance(hari, bool) \
-                or hari < 3:
+                or hari < 3 or hari > 90:
             problems.append(
                 f"{rel}: ekosistem {nama_eko} "
-                "tanpa cooldown default-days >= 3 (issue #2928)")
+                "cooldown default-days wajib 3..90 hari - "
+                "cooldown raksasa mematikan Dependabot efektif "
+                "(issue #2928/#3038)")
+        if isinstance(cooldown, dict):
+            for kunci_cd in cooldown:
+                if kunci_cd not in ("default-days",
+                                    "semver-major-days",
+                                    "semver-minor-days",
+                                    "semver-patch-days"):
+                    problems.append(
+                        f"{rel}: ekosistem {nama_eko} cooldown "
+                        f"{kunci_cd!r} tak dikenal (issue #3038)")
         if isinstance(cooldown, dict):
             for kunci_semver in ("semver-major-days",
                                  "semver-minor-days",
@@ -3435,7 +3555,7 @@ def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
                 nilai_semver = cooldown[kunci_semver]
                 if not isinstance(nilai_semver, int) \
                         or isinstance(nilai_semver, bool) \
-                        or nilai_semver < 3 or (
+                        or nilai_semver < 3 or nilai_semver > 90 or (
                             kunci_semver == "semver-major-days"
                             and isinstance(hari, int)
                             and nilai_semver < hari):
