@@ -3809,7 +3809,7 @@ class FileSaver(context: Context) {
         // rekursif. Mime direktori dari provider menolaknya;
         // dokumen berkas sah bermime berkas/unknown.
         if (ServerSecurity.isSafDocumentsDeleteAuthority(uri.authority) &&
-            isSafDirectoryDocument(uri)
+            !safDocPassesDirectoryGate(uri)
         ) return false
         // (issue #1912): routing otoritas lewat predikat murni agar
         // tabelnya bisa diuji JVM; cabang bukti di bawah tak berubah.
@@ -3830,11 +3830,14 @@ class FileSaver(context: Context) {
         }
     }
 
-    /** True bila dokumen SAF terbukti direktori (issue #2811):
-     *  mime provider persis tipe direktori DocumentsContract.
-     *  Kueri gagal/tak ada baris bukan bukti folder -- vonis
-     *  kepemilikan cabang lain yang menentukan. */
-    private fun isSafDirectoryDocument(uri: Uri): Boolean {
+    /** Gerbang folder dokumen SAF (issue #2811/#2977): mime
+     *  direktori menolak; mime tak terbaca (kueri gagal/baris
+     *  kosong) juga menolak fail-closed -- sebelumnya dinilai
+     *  "bukan folder" sehingga cabang hibah persisten bisa
+     *  menghapus folder rekursif saat kueri mime gagal sesaat.
+     *  Satu-satunya jalan lolos tanpa mime: dokumen ESP yang
+     *  path-nya terbukti berkas biasa di disk. */
+    private fun safDocPassesDirectoryGate(uri: Uri): Boolean {
         val mime = runCatching {
             appContext.contentResolver.query(
                 uri,
@@ -3842,7 +3845,12 @@ class FileSaver(context: Context) {
                 null, null, null
             )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         }.getOrNull()
-        return mime == DocumentsContract.Document.MIME_TYPE_DIR
+        val espFileProven = mime == null &&
+            uri.authority == "com.android.externalstorage.documents" &&
+            runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                ?.let { VolumePaths.treeDocumentIdToPath(it) }
+                ?.let { File(it).isFile } == true
+        return safDocMayBeOwned(mime, espFileProven)
     }
 
     private fun isOwnedMediaStoreUri(uri: Uri, knownDirs: Set<String>): Boolean {
@@ -6353,6 +6361,13 @@ internal fun claimedDocName(
 /** Hapus dokumen SAF hanya bila terbukti berkas (issue #2972):
  *  delete() atas direktori bisa rekursif di provider, jadi
  *  semua pembersihan dokumen klaim/staging lewat sini. */
+internal fun safDocMayBeOwned(mime: String?, espFileProven: Boolean): Boolean =
+    when {
+        mime == DocumentsContract.Document.MIME_TYPE_DIR -> false
+        mime != null -> true
+        else -> espFileProven
+    }
+
 private fun deleteDocIfFile(doc: DocumentFile) {
     runCatching { if (doc.isFile) doc.delete() }
 }

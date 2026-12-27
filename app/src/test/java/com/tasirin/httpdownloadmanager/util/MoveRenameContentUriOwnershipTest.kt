@@ -192,6 +192,16 @@ class MoveRenameContentUriOwnershipTest {
     }
 
     @Test
+    fun `gerbang folder SAF fail-closed saat mime tak terbaca`() {
+        // Issue #2977, ekspektasi port-2977.py.
+        assertFalse(safDocMayBeOwned("vnd.android.document/directory", true))
+        assertTrue(safDocMayBeOwned("video/mp4", false))
+        assertTrue(safDocMayBeOwned("application/octet-stream", false))
+        assertFalse(safDocMayBeOwned(null, false))
+        assertTrue(safDocMayBeOwned(null, true))
+    }
+
+    @Test
     fun `sidecar mengikuti rename dan organize SAF MediaStore`() {
         // Issue #2537.
         val rename = bodyOf(fileSaverStripped(), "fun rename(")
