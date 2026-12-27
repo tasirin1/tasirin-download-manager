@@ -323,4 +323,83 @@ class PublishParentSwapTest {
             base.deleteRecursively()
         }
     }
+
+    @Test
+    fun `deleteEmptyClaimIfDirStable hanya menghapus klaim kosong berinduk stabil`() {
+        // Issue #3030, ekspektasi port-storage-maraton10.py.
+        val base = Files.createTempDirectory("deleteEmptyClaim").toFile()
+        try {
+            val dir = File(base, "tujuan").apply { mkdirs() }
+            val korban = File(base, "korban").apply { mkdirs() }
+            val trusted = dir.canonicalFile.absolutePath
+            val klaim = File(dir, "film.mp4").apply { createNewFile() }
+            assertTrue(deleteEmptyClaimIfDirStable(klaim, dir, trusted))
+            assertFalse(klaim.exists())
+            // Berkas berisi tak pernah dibuang helper ini.
+            val berisi = File(dir, "isi.mp4").apply { writeText("x") }
+            assertTrue(deleteEmptyClaimIfDirStable(berisi, dir, trusted))
+            assertTrue(berisi.exists())
+            // Induk tertukar symlink: berkas 0-byte senama korban utuh.
+            val berkasKorban = File(korban, "film.mp4").apply { createNewFile() }
+            assertTrue(dir.deleteRecursively())
+            Files.createSymbolicLink(dir.toPath(), korban.toPath())
+            assertFalse(
+                deleteEmptyClaimIfDirStable(File(dir, "film.mp4"), dir, trusted)
+            )
+            assertTrue(berkasKorban.exists())
+            assertFalse(deleteEmptyClaimIfDirStable(berkasKorban, null, trusted))
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `rename dan organize membersihkan klaim kosong lewat penjaga induk`() {
+        // Issue #3030: tiga jalan gagal rename + tiga organize
+        // tak boleh lagi delete() berbasis path tanpa cek induk.
+        val renameBody = bodyOf(fileSaverStripped(), "fun rename(")
+        assertEquals(
+            "rename harus membersihkan klaim kosong lewat deleteEmptyClaimIfDirStable",
+            3, countOccurrences(renameBody, "deleteEmptyClaimIfDirStable(")
+        )
+        assertEquals(
+            "rename tak boleh menghapus target tanpa penjaga induk",
+            0, countOccurrences(renameBody, "target.delete()")
+        )
+        val organizeBody = bodyOf(fileSaverStripped(), "fun organizeByType(")
+        assertEquals(
+            "organize harus membersihkan klaim kosong lewat deleteEmptyClaimIfDirStable",
+            3, countOccurrences(organizeBody, "deleteEmptyClaimIfDirStable(")
+        )
+        assertEquals(
+            "organize tak boleh menghapus target tanpa penjaga induk",
+            0, countOccurrences(organizeBody, "target.delete()")
+        )
+    }
+
+    @Test
+    fun `hapus partial pasca salin publish berjangkar klaim`() {
+        // Issue #3030: enam situs pasca-salin MediaStore/SAF/
+        // sekunder lewat deletePartialAfterPublish; partial.delete()
+        // mentah tersisa hanya di helper itu (2) dan cabang
+        // publishFileIntoDir yang sudah tergerbang dirStillCanonical.
+        val stripped = fileSaverStripped()
+        assertEquals(
+            "enam situs pasca-salin + definisi helper",
+            7, countOccurrences(stripped, "deletePartialAfterPublish(")
+        )
+        assertEquals(
+            "partial.delete() mentah hanya di helper dan cabang tergerbang",
+            3, countOccurrences(stripped, "partial.delete()")
+        )
+        val helperBody = bodyOf(stripped, "fun deletePartialAfterPublish(")
+        assertTrue(
+            "helper wajib menilai klaim tercatat",
+            helperBody.contains("matchingClaim(partial.absolutePath, claims)")
+        )
+        assertTrue(
+            "helper wajib memverifikasi induk klaim",
+            helperBody.contains("partialDirStillClaimed(parent, claim)")
+        )
+    }
 }

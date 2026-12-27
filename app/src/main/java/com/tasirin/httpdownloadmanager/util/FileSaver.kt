@@ -448,6 +448,29 @@ class FileSaver(context: Context) {
         }
     }
 
+    /** Hapus .part sumber sesudah salinan publish tuntas (issue
+     *  #3030): salinan MediaStore/SAF/sekunder bisa berjalan lama
+     *  dan induk .part eksternal yang ditukar symlink selama salin
+     *  membuat delete() berbasis string path mendarat di .part
+     *  senama folder korban. Internal privat aplikasi selalu
+     *  milik kita; di folder luar hanya klaim tercatat yang
+     *  induknya masih direktori klaim itu yang boleh dihapus
+     *  (pola deletePartialFiles #2937). Tanpa jangkar itu .part
+     *  dibiarkan untuk sapuan klaim tercatat. */
+    private fun deletePartialAfterPublish(partial: File) {
+        val parent = partial.parentFile ?: return
+        if (parent.absolutePath == downloadDir.absolutePath) {
+            runCatching { partial.delete() }
+            return
+        }
+        val claims = StoragePrefs.externalStagingClaimEntries(appContext)
+            .map(::stagingClaimKey).toSet()
+        val claim = matchingClaim(partial.absolutePath, claims)
+        if (claim != null && partialDirStillClaimed(parent, claim)) {
+            runCatching { partial.delete() }
+        }
+    }
+
     companion object {
         /** Alasan kegagalan percobaan tulis volume sekunder terakhir
          *  (issue #2424), dibaca HttpControlServer untuk log server:
@@ -599,7 +622,7 @@ class FileSaver(context: Context) {
                     // Baca .part TANPA mengikuti symlink (#1947).
                     openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) }
                 }
-                partial.delete()
+                deletePartialAfterPublish(partial)
                 result
             }.getOrNull()
             // Sama seperti publishToMediaStore (issue #548).
@@ -617,7 +640,7 @@ class FileSaver(context: Context) {
             writeSecondaryVolume(rawFolder, fileName) { out ->
                 openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) }
             }?.let {
-                partial.delete()
+                deletePartialAfterPublish(partial)
                 return it
             }
         }
@@ -2514,7 +2537,7 @@ class FileSaver(context: Context) {
         }
         if (staged != null) {
             val (stagedDoc, stagedUnique) = staged
-            partial.delete()
+            deletePartialAfterPublish(partial)
             return@runCatching PublishResult(contentUri = stagedDoc.uri.toString(), fileName = stagedUnique)
         }
         // Jalan terakhir: tulis langsung ke dokumen final (perilaku lama).
@@ -2548,7 +2571,7 @@ class FileSaver(context: Context) {
             if (createdDoc) deleteDocIfFile(target)
             throw e
         }
-        partial.delete()
+        deletePartialAfterPublish(partial)
         PublishResult(contentUri = target.uri.toString(), fileName = unique)
     }.getOrNull().also {
         // Sama seperti writeCustomFolder (issue #569).
@@ -2568,7 +2591,7 @@ class FileSaver(context: Context) {
         writeSecondaryVolume(folder, fileName) { out ->
             openNoFollowInput(partial).use { it.copyTo(out, IO_BUF) }
         }?.let {
-            partial.delete()
+            deletePartialAfterPublish(partial)
             return it
         }
         return runCatching {
@@ -3337,7 +3360,7 @@ class FileSaver(context: Context) {
             }
         }.getOrNull()
         if (result != null) {
-            partial.delete()
+            deletePartialAfterPublish(partial)
             // Terbitan MediaStore tak punya path untuk
             // notifyMediaChanged: kosongkan cache scan galeri
             // secara eksplisit (issue #548).
@@ -4380,10 +4403,14 @@ class FileSaver(context: Context) {
                             appContext, target.absolutePath, trustedParentCanon
                         )
                     ) {
-                        runCatching {
-                            if (target.isFile && target.length() == 0L) {
-                                target.delete()
-                            }
+                        // Klaim kosong hanya dibuang bila induk
+                        // masih tepercaya (issue #3030): induk yang
+                        // tertukar membuat delete() mendarat di
+                        // berkas 0-byte senama folder korban.
+                        file.parentFile?.let { parent ->
+                            deleteEmptyClaimIfDirStable(
+                                target, parent, trustedParentCanon
+                            )
                         }
                         if (claimForgetAllowed(false, target.exists())) {
                             StoragePrefs.forgetFinalClaim(
@@ -4401,7 +4428,11 @@ class FileSaver(context: Context) {
                     val renameParent = file.parentFile
                     if (renameParent == null || !dirStillCanonical(renameParent, trustedParentCanon)) {
                         App.logEvent("RENAME SKIPPED: parent directory changed for ${item.filePath}")
-                        runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        // Vonis induk berubah justru melarang
+                        // delete() berbasis path (issue #3030).
+                        deleteEmptyClaimIfDirStable(
+                            target, renameParent, trustedParentCanon
+                        )
                         // Issue #2575: klaim hanya dilupakan bila
                         // berkas klaim terbukti hilang.
                         if (claimForgetAllowed(false, target.exists())) {
@@ -4430,8 +4461,11 @@ class FileSaver(context: Context) {
                         PublishResult(filePath = target.absolutePath, fileName = target.name)
                     } else {
                         // Klaim kosong dari uniqueTargetFile tertinggal bila
-                        // rename gagal (mis. beda volume): hapus bila masih kosong.
-                        runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        // rename gagal (mis. beda volume): hapus bila masih
+                        // kosong DAN induk masih tepercaya (issue #3030).
+                        deleteEmptyClaimIfDirStable(
+                            target, renameParent, trustedParentCanon
+                        )
                         if (claimForgetAllowed(false, target.exists())) {
                             StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
                         }
@@ -5164,7 +5198,11 @@ class FileSaver(context: Context) {
                     // SEMUA jalan gagal, bukan hanya pasca-cek.
                     fun cleanupNewSubDir() {
                         runCatching {
-                            if (!subDirExisted && subDir.isDirectory &&
+                            // Subfolder yang leluhurnya tertukar
+                            // bukan lagi subfolder buatan panggilan
+                            // ini (issue #3030).
+                            if (!subDirExisted &&
+                                dirStillCanonical(subDir, subDir.absolutePath) &&
                                 subDir.list()?.isEmpty() == true
                             ) subDir.delete()
                         }
@@ -5182,11 +5220,11 @@ class FileSaver(context: Context) {
                             appContext, target.absolutePath, subDir.absolutePath
                         )
                     ) {
-                        runCatching {
-                            if (target.isFile && target.length() == 0L) {
-                                target.delete()
-                            }
-                        }
+                        // Klaim kosong hanya dibuang bila subfolder
+                        // tujuan masih tepercaya (issue #3030).
+                        deleteEmptyClaimIfDirStable(
+                            target, subDir, subDir.absolutePath
+                        )
                         cleanupNewSubDir()
                         if (claimForgetAllowed(false, target.exists())) {
                             StoragePrefs.forgetFinalClaim(
@@ -5201,7 +5239,9 @@ class FileSaver(context: Context) {
                     // tangkapan segar (yang sudah bisa menunjuk korban).
                     if (trustedSourceCanon == null || !dirStillCanonical(parent, trustedSourceCanon)) {
                         App.logEvent("ORGANIZE SKIPPED: source parent directory changed for ${result.filePath}")
-                        runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        deleteEmptyClaimIfDirStable(
+                            target, subDir, subDir.absolutePath
+                        )
                         cleanupNewSubDir()
                         if (claimForgetAllowed(false, target.exists())) {
                             StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
@@ -5257,8 +5297,11 @@ class FileSaver(context: Context) {
                         )
                     } else {
                         // Klaim kosong uniqueTargetFile tertinggal bila rename
-                        // gagal: hapus bila masih kosong seperti rename().
-                        runCatching { if (target.isFile && target.length() == 0L) target.delete() }
+                        // gagal: hapus bila masih kosong dan subfolder masih
+                        // tepercaya, seperti rename() (issue #3030).
+                        deleteEmptyClaimIfDirStable(
+                            target, subDir, subDir.absolutePath
+                        )
                         cleanupNewSubDir()
                         if (claimForgetAllowed(false, target.exists())) {
                             StoragePrefs.forgetFinalClaim(appContext, target.absolutePath)
@@ -5338,6 +5381,28 @@ internal fun dirStillCanonical(dir: File, trustedCanonicalPath: String): Boolean
 internal fun deleteIfDirStable(file: File, dir: File, trustedCanonicalPath: String): Boolean {
     if (!dirStillCanonical(dir, trustedCanonicalPath)) return false
     runCatching { file.delete() }
+    return true
+}
+
+/** Hapus klaim kosong [file] hanya bila induknya masih
+ *  direktori tepercaya (issue #3030, pola deleteIfDirStable
+ *  #2971 untuk rename/organize): vonis induk berubah yang
+ *  diikuti delete() berbasis string path menghapus berkas
+ *  0-byte senama di folder korban. Induk null/tak stabil atau
+ *  berkas tak kosong = jangan hapus; klaim tercatatnya
+ *  dinilai sapuan klaim. Mengembalikan true bila induk stabil
+ *  (hapus dicoba). */
+internal fun deleteEmptyClaimIfDirStable(
+    file: File,
+    dir: File?,
+    trustedCanonicalPath: String
+): Boolean {
+    if (dir == null || !dirStillCanonical(dir, trustedCanonicalPath)) {
+        return false
+    }
+    runCatching {
+        if (file.isFile && file.length() == 0L) file.delete()
+    }
     return true
 }
 

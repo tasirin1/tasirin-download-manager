@@ -191,7 +191,7 @@ class OrganizeByTypeTest {
             "cabang SAF hanya menghapus subfolder yang baru dibuatnya",
             body.contains("existingSubDir == null")
         )
-        val claimAt = body.indexOf("target.delete()")
+        val claimAt = body.lastIndexOf("deleteEmptyClaimIfDirStable(")
         val cleanupAt = body.lastIndexOf("cleanupNewSubDir()")
         assertTrue(
             "pembersihan subfolder harus dipanggil sesudah klaim target kosong dibuang",
