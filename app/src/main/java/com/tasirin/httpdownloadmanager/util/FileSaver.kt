@@ -5980,32 +5980,6 @@ internal fun partialDirMountKey(path: String): String {
         segments[4] == "emulated"
     ) {
         userSegment(5)?.let { return folded(it, 6) }
-    // Alias pengguna sekunder ikut dilipat (issue #3009):
-    // bentuk user 0 saja dulu membuat verifikasi induk klaim
-    // selalu false untuk pengguna Android kedua, sehingga
-    // .part sahnya tak pernah terhapus. ID pengguna wajib
-    // numerik agar segmen nama biasa tak ikut terlipat.
-    val seg = path.split('/')
-    fun rest(from: Int): String =
-        if (seg.size > from) "/" + seg.drop(from).joinToString("/") else ""
-    if (seg.size >= 4 && seg[1] == "data" && seg[2] == "media" &&
-        seg[3].isNotEmpty() && seg[3].all { it.isDigit() }
-    ) {
-        return "/storage/emulated/" + seg[3] + rest(4)
-    }
-    if (seg.size >= 6 && seg[1] == "mnt" && seg[2] == "user" &&
-        seg[3].isNotEmpty() && seg[3].all { it.isDigit() } &&
-        seg[4] == "emulated" &&
-        seg[5].isNotEmpty() && seg[5].all { it.isDigit() }
-    ) {
-        return "/storage/emulated/" + seg[5] + rest(6)
-    }
-    if (seg.size >= 6 && seg[1] == "mnt" && seg[2] == "runtime" &&
-        seg[3] in setOf("default", "read", "write") &&
-        seg[4] == "emulated" &&
-        seg[5].isNotEmpty() && seg[5].all { it.isDigit() }
-    ) {
-        return "/storage/emulated/" + seg[5] + rest(6)
     }
     for (prefix in listOf(
         "/mnt/media_rw/", "/mnt/runtime/write/",
