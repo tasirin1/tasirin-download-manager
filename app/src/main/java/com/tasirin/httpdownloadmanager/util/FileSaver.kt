@@ -4682,7 +4682,18 @@ class FileSaver(context: Context) {
                             // yang sudah ada bisa mengembalikan dokumen
                             // lama (lalu tertimpa) atau nama tersufiks
                             // (sidecar tak terbaca) tergantung provider.
-                            runCatching { destDir.findFile(unique + ext)?.delete() }
+                            // Hanya BERKAS yang dibuang (issue #3031):
+                            // folder asing senama <nama>.sha256 di pohon
+                            // tujuan tak boleh terhapus rekursif hanya
+                            // untuk memberi jalan sidecar -- sidecar
+                            // dinyatakan gagal dan foldernya utuh.
+                            val existingSidecar = destDir.findFile(unique + ext)
+                            if (existingSidecar != null) {
+                                if (!existingSidecar.isFile) {
+                                    error("Sidecar destination is a folder")
+                                }
+                                deleteDocIfFile(existingSidecar)
+                            }
                             val doc = destDir.createFile("text/plain", unique + ext)
                                 ?: error("createFile returned null")
                             val out = appContext.contentResolver

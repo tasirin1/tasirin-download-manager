@@ -193,4 +193,26 @@ class MoveSidecarNoFollowTest {
             3, countOccurrences(sidecar, "skippedSidecars.add(ext)")
         )
     }
+
+    @Test
+    fun `dokumen sidecar senama di tujuan hanya dibuang bila berkas`() {
+        // Issue #3031: folder asing senama <nama>.sha256 tak boleh
+        // terhapus rekursif; berkas yatim lewat deleteDocIfFile dan
+        // folder membuat sidecar gagal, bukan sukses tersufiks.
+        val sidecar = moveBodyStripped()
+        assertEquals(
+            "penghapusan dokumen senama harus lewat deleteDocIfFile",
+            1, countOccurrences(sidecar, "deleteDocIfFile(existingSidecar)")
+        )
+        assertEquals(
+            "tak boleh ada delete polos atas dokumen senama",
+            0, countOccurrences(sidecar, "findFile(unique + ext)?.delete()")
+        )
+        assertTrue(
+            "folder senama harus menggagalkan sidecar sebelum createFile",
+            sidecar.indexOf("existingSidecar.isFile") >= 0 &&
+                sidecar.indexOf("existingSidecar.isFile") <
+                sidecar.indexOf("createFile(")
+        )
+    }
 }
