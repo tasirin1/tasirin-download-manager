@@ -1071,6 +1071,20 @@ class VolumePathsTest {
         assertEquals(
             501, MediaLibrary.thumbCleanupCursorAfterError(0, 0, 500, 3)
         )
+        // Issue #3002 (port-util-maraton9.py): kegagalan di
+        // fase lewati-sebelum-kursor (seen < fallback) sesudah
+        // streak mereset kursor ke awal, bukan fallback + 1
+        // yang tak pernah melewati titik gagalnya; kegagalan
+        // tepat di titik kursor tetap maju satu.
+        assertEquals(
+            0, MediaLibrary.thumbCleanupCursorAfterError(10, 0, 500, 3)
+        )
+        assertEquals(
+            501, MediaLibrary.thumbCleanupCursorAfterError(500, 0, 500, 3)
+        )
+        assertEquals(
+            500, MediaLibrary.thumbCleanupCursorAfterError(10, 0, 500, 2)
+        )
         assertEquals(
             1, MediaLibrary.thumbCleanupFailureStreakNow(0, true, 0)
         )

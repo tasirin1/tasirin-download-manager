@@ -160,7 +160,15 @@ object MediaLibrary {
         // pernah dibersihkan. Sesudah batas beruntun, lewati
         // satu titik itu; entri terlewati dinilai lagi pada
         // siklus bungkus berikut.
-        failureStreak >= THUMB_CLEANUP_FAILURE_LIMIT -> fallback + 1
+        // Kegagalan di fase lewati-sebelum-kursor (issue
+        // #3002): seen berhenti sebelum fallback, jadi maju
+        // ke fallback + 1 tak pernah melewati titik gagal
+        // dan kursor tumbuh tanpa mencapai ekor. Sesudah
+        // streak, kursor direset ke awal agar entri kepala
+        // benar-benar terperiksa lagi pada run berikutnya;
+        // kegagalan tepat di titik kursor tetap maju satu.
+        failureStreak >= THUMB_CLEANUP_FAILURE_LIMIT ->
+            if (seen in 1 until fallback) 0 else fallback + 1
         // Gagal tanpa satu pun entri terperiksa (issue
         // #2917) adalah direktori tak terbaca sesaat, bukan
         // entri rusak deterministik: kursor tetap di titik
