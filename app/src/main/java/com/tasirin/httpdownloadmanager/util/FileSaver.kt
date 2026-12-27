@@ -6046,18 +6046,27 @@ internal fun dataRowSelectionArg(path: String): String {
     return likePatternEscaped(parent) + "/%"
 }
 
-/** Escape pola LIKE (issue #2976, murni): \, %, _ di-escape;
- *  non-ASCII menjadi '_' (satu karakter apa pun). */
+/** Escape pola LIKE (issue #2976/#3029, murni): \, %, _
+ *  di-escape; non-ASCII menjadi '_' (satu karakter apa pun).
+ *  Iterasi per codepoint, bukan per Char: '_' LIKE SQLite
+ *  cocok dengan satu karakter, sedangkan karakter astral
+ *  (emoji) adalah pasangan surrogate dua Char -- iterasi Char
+ *  membuatnya '__' yang tak pernah cocok sehingga kueri
+ *  sefolder ber-emoji mengembalikan daftar kosong. */
 internal fun likePatternEscaped(raw: String): String = buildString {
-    for (ch in raw) {
+    var i = 0
+    while (i < raw.length) {
+        val codePoint = Character.codePointAt(raw, i)
         when {
-            ch.code > 127 -> append('_')
-            ch == '\\' || ch == '%' || ch == '_' -> {
+            codePoint > 127 -> append('_')
+            codePoint == '\\'.code || codePoint == '%'.code ||
+                codePoint == '_'.code -> {
                 append('\\')
-                append(ch)
+                appendCodePoint(codePoint)
             }
-            else -> append(ch)
+            else -> appendCodePoint(codePoint)
         }
+        i += Character.charCount(codePoint)
     }
 }
 

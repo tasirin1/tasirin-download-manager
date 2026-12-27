@@ -201,6 +201,21 @@ class FileSaverSweepTest {
         )
         assertEquals("D\\_wn\\%load", likePatternEscaped("D_wn%load"))
         assertEquals("_clair", likePatternEscaped("Éclair"))
+        // Issue #3029: karakter astral (pasangan surrogate) wajib
+        // menjadi SATU '_' -- '_' LIKE SQLite cocok satu karakter,
+        // '__' tak pernah cocok. Ekspektasi port-storage-maraton10.py
+        // (dibuktikan juga lawan sqlite3 LIKE).
+        assertEquals(
+            "/storage/X/Download_",
+            likePatternEscaped("/storage/X/Download\uD83C\uDFAC")
+        )
+        assertEquals("__", likePatternEscaped("\uD83C\uDFAC\uD83C\uDFAC"))
+        assertEquals(
+            "/storage/6EC3-C749/Download_/%",
+            dataRowSelectionArg(
+                "/storage/6EC3-C749/Download\uD83C\uDFAC/éclair.mp4"
+            )
+        )
         assertEquals(
             "_data=?",
             dataRowSelection("/storage/emulated/0/Download/Film.MP4")
