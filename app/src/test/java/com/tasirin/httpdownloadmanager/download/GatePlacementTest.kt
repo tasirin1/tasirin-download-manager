@@ -324,6 +324,55 @@ class GatePlacementTest {
     }
 
     @Test
+    fun `pencabutan registrasi nama memeriksa identitas instance (issue 2985)`() {
+        // Handler completion tak memegang synchronized(jobs):
+        // attempt baru id yang sama bisa memasang registrasinya di
+        // antara jobs.remove handler lama dan pencabutan nama,
+        // lalu remove buta atas kunci menghapus registrasi attempt
+        // baru dan membuka gerbang anti-tabrakan partial. Remove
+        // berpasangan-nilai himpunan pun tak cukup (himpunan
+        // {nama} lama dan baru yang sama isinya dinilai equal):
+        // pencabutan wajib memeriksa identitas instance yang
+        // ditangkap saat launch, di bawah kunci pemasangnya.
+        val src = stripNonCode(engineSource())
+        assertGateInside(
+            src,
+            "fun launchItem(",
+            "attemptFileNames[item.id] = attemptNames"
+        )
+        assertGateInside(
+            src,
+            "fun launchItem(",
+            "if (attemptFileNames[item.id] === attemptNames)"
+        )
+        assertFalse(
+            "pencabutan registrasi berpasangan nilai himpunan tak boleh dipakai",
+            src.contains("attemptFileNames.remove(item.id, attemptNames)")
+        )
+    }
+
+    @Test
+    fun `cek ruang tujuan runSingle sebelum partial dipotong (issue 2987)`() {
+        // Server mengabaikan Range (200): partial resume wajib
+        // dipotong untuk unduh ulang penuh, tetapi hanya SESUDAH
+        // cek ruang tujuan lolos. Urutan lama memotong lebih dulu,
+        // jadi vonis "Not enough storage" membuang progres resume
+        // permanen padahal attempt tak menulis satu byte pun.
+        val src = stripNonCode(engineSource())
+        val decl = src.indexOf("fun runSingle(")
+        assertTrue("deklarasi fun runSingle( tidak ditemukan", decl >= 0)
+        val body = src.substring(decl, bodyEnd(src, decl))
+        val spaceCheck = body.indexOf("saver.destinationFreeBytes(item.folderPath)")
+        val truncate = body.indexOf("openPartNoFollowOutput(partialFile, false)")
+        assertTrue("cek ruang tujuan tidak ditemukan", spaceCheck >= 0)
+        assertTrue("pemotongan partial tidak ditemukan", truncate >= 0)
+        assertTrue(
+            "partial wajib dipotong sesudah cek ruang tujuan lolos",
+            truncate > spaceCheck
+        )
+    }
+
+    @Test
     fun `sidecar identitas adaptif ditulis sesudah temp dipotong (issue 2946)`() {
         // Urutan di downloadAdaptiveFile wajib: buka output (FRESH
         // memotong temp lama) -> tulis sidecar identitas -> baca

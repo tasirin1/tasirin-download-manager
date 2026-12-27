@@ -2884,10 +2884,14 @@ class DownloadEngine(appContext: Context) {
             // #2929): coroutine di Dispatchers.IO bisa mengklaim nama
             // baru sebelum baris sesudah scope.launch sempat jalan,
             // dan klaim itu wajib mendarat di himpunan ini.
-            attemptFileNames[item.id] =
+            // Instance himpunannya ditangkap handler completion
+            // (issue #2985) agar pencabutan bisa memeriksa
+            // IDENTITAS pemiliknya, bukan sekadar kunci.
+            val attemptNames =
                 ConcurrentHashMap.newKeySet<String>().apply {
                     add(fresh.fileName)
                 }
+            attemptFileNames[item.id] = attemptNames
             val job = scope.launch {
                 try {
                     // Transisi bersyarat di dalam kunci updateItem
@@ -2945,8 +2949,23 @@ class DownloadEngine(appContext: Context) {
                 // issue #2929) hanya bila job ini masih pemilik
                 // registrasi jobs-nya; job penerus untuk id yang
                 // sama tak boleh kehilangan registrasinya.
+                // Handler ini tak memegang synchronized(jobs), jadi
+                // attempt BARU id yang sama bisa memasang
+                // registrasinya di antara jobs.remove di bawah dan
+                // pencabutan nama (issue #2985): remove buta atas
+                // kunci akan menghapus registrasi attempt baru itu
+                // dan membuka gerbang anti-tabrakan partial.
+                // Remove berpasangan-nilai pun tak cukup — himpunan
+                // {nama} lama dan baru yang isinya sama dinilai
+                // equal. Pencabutan wajib memeriksa identitas
+                // instance di bawah kunci yang sama dengan pemasang
+                // registrasi (launchItem).
                 if (jobs.remove(item.id, job)) {
-                    attemptFileNames.remove(item.id)
+                    synchronized(jobs) {
+                        if (attemptFileNames[item.id] === attemptNames) {
+                            attemptFileNames.remove(item.id)
+                        }
+                    }
                 }
                 startQueued()
             }
@@ -4501,7 +4520,7 @@ class DownloadEngine(appContext: Context) {
         try {
             val code = conn.responseCode
             val cr = conn.getHeaderField("Content-Range")
-            val rangeStart = cr?.substringAfter("bytes ")?.substringBefore("-")?.trim()?.toLongOrNull()
+            val rangeStart = parseContentRangeStart(cr)
             if (code == 206 && cr != null && rangeStart == null) {
                 throw IOException("Malformed Content-Range: $cr")
             }
@@ -5528,7 +5547,7 @@ class DownloadEngine(appContext: Context) {
             // badan bisa isi penuh dari byte 0 atau sisa — menempelkannya
             // ke partial mengkorup berkas. Tolak seperti CR malformed.
             val cr = conn.getHeaderField("Content-Range")
-            val actualStart = cr?.substringAfter("bytes ")?.substringBefore("-")?.trim()?.toLongOrNull()
+            val actualStart = parseContentRangeStart(cr)
             if (actualStart == null) {
                 throw IOException(
                     if (cr == null) "206 without Content-Range"
@@ -5541,24 +5560,15 @@ class DownloadEngine(appContext: Context) {
             val crTotal = cr?.substringAfter('/')?.trim()?.toLongOrNull()?.takeIf { it > 0 }
             total = crTotal ?: (total + downloaded)
             rangeBudget = singleStreamRangeBudget(code, crTotal, downloaded)
-        } else if (downloaded > 0) {
-            // Server tidak mendukung resume (minta lanjut, dikirim dari awal):
-            // progres terpaksa dibuang — catat eksplisit agar tidak terlihat
-            // seperti "download ulang misterius" di log.
-            App.logEvent(
-                "DOWNLOAD ${item.fileName}: server does not support resume " +
-                    "(HTTP $code, ignoring Range) — restarting from zero, " +
-                    "${Formats.bytes(downloaded)} discarded"
-            )
-            downloaded = 0
-            // Kosongkan TANPA mengikuti symlink (#1921): writeBytes
-            // polos memotong TARGET tautan jadi 0 byte. Buka
-            // O_TRUNC|O_NOFOLLOW lalu tutup — penolakan atomik bila
-            // .part ternyata tautan.
-            openPartNoFollowOutput(partialFile, false).use { }
-            // throttle.reset(downloaded) di bawah memakai nilai 0 ini,
-            // jadi baseline batas kecepatan ikut benar setelah fallback.
         }
+        // Server tidak mendukung resume (minta lanjut, dikirim dari
+        // awal): progres terpaksa dibuang, tetapi pemotongan partial
+        // DITUNDA sampai cek ruang tujuan di bawah lolos (issue
+        // #2987). Urutan lama memotong partial lebih dulu, jadi
+        // vonis "Not enough storage" membuang progres resume
+        // permanen padahal attempt tak menulis satu byte pun —
+        // sesudah ruang dilegakan resume lama tak lagi mungkin.
+        val restartFromZero = code != 206 && downloaded > 0
         // Resume 206: byte terunduh sudah di disk, jadi yang dibutuhkan hanya
         // sisanya (total penuh menolak resume besar yang sebenarnya muat).
         val needBytes = if (code == 206) (total - downloaded).coerceAtLeast(0) else total
@@ -5573,6 +5583,23 @@ class DownloadEngine(appContext: Context) {
                         "available ${Formats.bytes(destFree)}"
                 )
             }
+        }
+        if (restartFromZero) {
+            // Catat eksplisit agar tidak terlihat seperti "download
+            // ulang misterius" di log.
+            App.logEvent(
+                "DOWNLOAD ${item.fileName}: server does not support resume " +
+                    "(HTTP $code, ignoring Range) — restarting from zero, " +
+                    "${Formats.bytes(downloaded)} discarded"
+            )
+            downloaded = 0
+            // Kosongkan TANPA mengikuti symlink (#1921): writeBytes
+            // polos memotong TARGET tautan jadi 0 byte. Buka
+            // O_TRUNC|O_NOFOLLOW lalu tutup — penolakan atomik bila
+            // .part ternyata tautan.
+            openPartNoFollowOutput(partialFile, false).use { }
+            // throttle.reset(downloaded) di bawah memakai nilai 0 ini,
+            // jadi baseline batas kecepatan ikut benar setelah fallback.
         }
 
         // Plafon byte attempt ini (issue #2666): cek pra-unduh di
@@ -6072,8 +6099,8 @@ class DownloadEngine(appContext: Context) {
                     username = item.username, password = item.password, headers = item.headers
                 )
                 val fallbackCode = fallbackConn.responseCode
-                val fallbackRangeStart = fallbackConn.getHeaderField("Content-Range")
-                    ?.substringAfter("bytes ")?.substringBefore("-")?.trim()?.toLongOrNull()
+                val fallbackRangeStart =
+                    parseContentRangeStart(fallbackConn.getHeaderField("Content-Range"))
                 if (!rangeFallbackAcceptable(fallbackCode, fallbackRangeStart)) {
                     fallbackConn.disconnect()
                     throw IOException("HTTP $fallbackCode")
@@ -6304,7 +6331,7 @@ class DownloadEngine(appContext: Context) {
             if (segCr == null) {
                 throw IOException("Segment ${segment.index} 206 without Content-Range")
             }
-            val segActual = segCr.substringAfter("bytes ").substringBefore("-").trim().toLongOrNull()
+            val segActual = parseContentRangeStart(segCr)
             if (segActual == null) throw IOException("Malformed Content-Range: $segCr")
             if (segActual != segStart) {
                 throw IOException("Segment ${segment.index} resumed from byte $segActual, not $segStart")
@@ -7654,6 +7681,21 @@ sealed class AddDownloadResult {
  *  melebihi ujung yang diminta. Murni agar bisa di-unit-test. */
 internal fun isSegmentEndAllowed(returnedEnd: Long?, requestedEnd: Long): Boolean =
     returnedEnd == null || returnedEnd <= requestedEnd
+
+/** Awal rentang dari Content-Range (`bytes a-b/<total>`); null
+ *  bila header hilang, unitnya bukan bytes, atau awalnya rusak.
+ *  Unit range adalah token RFC 9110 dan perbandingan token tidak
+ *  peka kapital (issue #2986): `Bytes`/`BYTES` dari server/CDN
+ *  adalah respons 206 yang sah, bukan malformed — parse lama
+ *  substringAfter("bytes ") memvonisnya rusak di jalur adaptif,
+ *  runSingle, fallback Range-reject, dan segmen. Murni agar bisa
+ *  di-unit-test. */
+internal fun parseContentRangeStart(contentRange: String?): Long? {
+    val cr = contentRange?.trim() ?: return null
+    if (!cr.startsWith("bytes ", ignoreCase = true)) return null
+    return cr.substring(6).substringBefore("-").trim().toLongOrNull()
+        ?.takeIf { it >= 0 }
+}
 
 /** Total resource dari Content-Range (`bytes a-b/<total>`); null
  *  bila tak dinyatakan (`*`), tak ada garis miring, atau rusak.
