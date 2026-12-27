@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Base64
+import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
@@ -1639,6 +1640,20 @@ object StoragePrefs {
                 return@synchronized KEY_EXTERNAL_STAGING_CLAIMS !in dirtyClaimKeys
             }
             var kept = existing.filterNot { stagingClaimKey(it) == key }
+            if (kept.size >=
+                MAX_EXTERNAL_STAGING_CLAIMS * CLAIM_HARD_CAP_MULTIPLIER
+            ) {
+                // Klaim atas berkas yang sudah hilang dibuang
+                // lebih dulu (issue #3009): plafon keras dulu
+                // mengorbankan klaim tertua yang berkasnya
+                // masih ada, membuatnya yatim permanen, padahal
+                // klaim mati bisa dibuang tanpa risiko.
+                kept = dropMissingFileClaimEntries(
+                    kept,
+                    MAX_EXTERNAL_STAGING_CLAIMS *
+                        CLAIM_HARD_CAP_MULTIPLIER
+                ) { File(it).exists() }
+            }
             if (kept.size >= MAX_EXTERNAL_STAGING_CLAIMS) {
                 // Pangkas HANYA entri basi (issue #1778): takeLast lama
                 // membuang klaim SEGAR diam-diam saat daftar penuh —
@@ -1904,6 +1919,23 @@ internal fun pruneStaleClaimEntries(
  *  entri yang belakangan dicatat -- jam yang sempat maju
  *  lalu dikoreksi tak mengusir klaim aktif sungguhan.
  *  Murni; ekspektasi dibuktikan port Python 1:1. */
+/** Buang entri klaim berkas polos yang berkasnya sudah
+ *  hilang, hanya saat daftar melewati plafon keras (issue
+ *  #3009, murni): kunci URI SAF dan entri di bawah plafon
+ *  utuh, jadi klaim hidup tak dikorbankan selama klaim mati
+ *  masih bisa dibuang. */
+internal fun dropMissingFileClaimEntries(
+    entries: List<String>,
+    hardCap: Int,
+    fileExists: (String) -> Boolean
+): List<String> {
+    if (entries.size <= hardCap) return entries
+    return entries.filter { entry ->
+        val key = entry.substringBeforeLast('|', entry)
+        !key.startsWith("/") || fileExists(key)
+    }
+}
+
 internal fun capClaimEntries(
     entries: List<String>,
     hardCap: Int,

@@ -407,6 +407,21 @@ class FileSaver(context: Context) {
                     f !in files
                 ) {
                     files.add(f)
+                } else if (claim == null && f !in files &&
+                    isSweepablePartialFile(f.isFile, isPlantedSymlink(f)) &&
+                    unclaimedPartialBelongsToItem(
+                        f.lastModified(), item.addedAt, f.length(),
+                        item.totalBytes, item.bytesDownloaded
+                    ) &&
+                    // Induk kanonikal wajib folder tujuan itu
+                    // sendiri, bukan symlink ke folder korban.
+                    partialDirStillClaimed(dir, f.absolutePath)
+                ) {
+                    // Klaim hilang ter-evict plafon (issue
+                    // #3009): bukti gabungan nama, folder, cap
+                    // ubah, dan ukuran cukup untuk vonis hapus
+                    // item ini, bukan untuk adopsi tulis.
+                    files.add(f)
                 }
             }
         }
@@ -431,8 +446,21 @@ class FileSaver(context: Context) {
                 return@forEach
             }
             val claim = matchingClaim(f.absolutePath, claims)
-                ?: return@forEach
-            if (partialDirStillClaimed(parent, claim)) {
+            if (claim != null) {
+                if (partialDirStillClaimed(parent, claim)) {
+                    runCatching { f.delete() }
+                }
+                return@forEach
+            }
+            // Tanpa klaim: verifikasi ulang bukti kepemilikan
+            // tepat sebelum delete (issue #3009), sejajar
+            // verifikasi induk jalur berklaim.
+            if (isSweepablePartialFile(f.isFile, isPlantedSymlink(f)) &&
+                unclaimedPartialBelongsToItem(
+                    f.lastModified(), item.addedAt, f.length(),
+                    item.totalBytes, item.bytesDownloaded
+                ) && partialDirStillClaimed(parent, f.absolutePath)
+            ) {
                 runCatching { f.delete() }
             }
         }
@@ -5768,30 +5796,65 @@ internal fun matchingClaim(
  *  sedangkan symlink ke folder lain mengubah sisa path dan
  *  tetap tertolak (issue #2937, pola alias #2878). Murni. */
 internal fun partialDirMountKey(path: String): String {
-    for (internal in listOf(
-        "/data/media/0",
-        "/mnt/user/0/emulated/0",
-        "/mnt/runtime/default/emulated/0",
-        "/mnt/runtime/read/emulated/0",
-        "/mnt/runtime/write/emulated/0"
-    )) {
-        if (path == internal || path.startsWith("$internal/")) {
-            return "/storage/emulated/0" + path.substring(internal.length)
-        }
+    // Alias pengguna sekunder ikut dilipat (issue #3009):
+    // bentuk user 0 saja dulu membuat verifikasi induk klaim
+    // selalu false untuk pengguna Android kedua, sehingga
+    // .part sahnya tak pernah terhapus. ID pengguna wajib
+    // numerik agar segmen nama biasa tak ikut terlipat.
+    val seg = path.split('/')
+    fun rest(from: Int): String =
+        if (seg.size > from) "/" + seg.drop(from).joinToString("/") else ""
+    if (seg.size >= 4 && seg[1] == "data" && seg[2] == "media" &&
+        seg[3].isNotEmpty() && seg[3].all { it.isDigit() }
+    ) {
+        return "/storage/emulated/" + seg[3] + rest(4)
+    }
+    if (seg.size >= 6 && seg[1] == "mnt" && seg[2] == "user" &&
+        seg[3].isNotEmpty() && seg[3].all { it.isDigit() } &&
+        seg[4] == "emulated" &&
+        seg[5].isNotEmpty() && seg[5].all { it.isDigit() }
+    ) {
+        return "/storage/emulated/" + seg[5] + rest(6)
+    }
+    if (seg.size >= 6 && seg[1] == "mnt" && seg[2] == "runtime" &&
+        seg[3] in setOf("default", "read", "write") &&
+        seg[4] == "emulated" &&
+        seg[5].isNotEmpty() && seg[5].all { it.isDigit() }
+    ) {
+        return "/storage/emulated/" + seg[5] + rest(6)
     }
     for (prefix in listOf(
         "/mnt/media_rw/", "/mnt/runtime/write/",
         "/mnt/runtime/read/", "/mnt/runtime/default/"
     )) {
         if (path.startsWith(prefix)) {
-            val rest = path.removePrefix(prefix)
-            val volume = rest.substringBefore('/')
+            val restPath = path.removePrefix(prefix)
+            val volume = restPath.substringBefore('/')
             if (volume.isNotEmpty() && volume != "emulated") {
-                return "/storage/$rest"
+                return "/storage/$restPath"
             }
         }
     }
     return path
+}
+
+/** .part luar tanpa klaim tercatat masih milik item ini
+ *  (issue #3009, murni): jalan pulang bila klaim sah hilang
+ *  ter-evict plafon keras. Bukti gabungan wajib kuat --
+ *  nama persis partial item di folder tujuannya sendiri
+ *  (dinilai pemanggil), cap ubah tak mendahului item
+ *  ditambahkan, dan ukuran tak melewati total/byte item.
+ *  Di luar bukti itu berkas dinilai asing dan utuh. */
+internal fun unclaimedPartialBelongsToItem(
+    lastModifiedMs: Long,
+    addedAtMs: Long,
+    sizeBytes: Long,
+    totalBytes: Long,
+    bytesDownloaded: Long
+): Boolean {
+    val cap = maxOf(totalBytes, bytesDownloaded)
+    return addedAtMs > 0 && cap > 0 && sizeBytes in 0..cap &&
+        lastModifiedMs >= addedAtMs - 300_000L
 }
 
 /** Kanonikal segar direktori [dirCanon] masih direktori induk

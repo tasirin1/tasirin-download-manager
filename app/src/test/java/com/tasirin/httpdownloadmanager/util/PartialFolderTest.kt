@@ -276,4 +276,41 @@ class PartialFolderTest {
             root.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `alias mount pengguna sekunder dilipat dan adopsi tanpa klaim ber bukti (issue 3009)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (port-util-maraton9.py).
+        assertEquals(
+            "/storage/emulated/0/Download",
+            partialDirMountKey("/data/media/0/Download")
+        )
+        assertEquals(
+            "/storage/emulated/10/Download",
+            partialDirMountKey("/data/media/10/Download")
+        )
+        assertEquals(
+            "/storage/emulated/10/Download",
+            partialDirMountKey("/mnt/user/10/emulated/10/Download")
+        )
+        assertEquals(
+            "/storage/emulated/10/Download",
+            partialDirMountKey("/mnt/runtime/default/emulated/10/Download")
+        )
+        assertEquals(
+            "/storage/6EC3-C749/Movies",
+            partialDirMountKey("/mnt/media_rw/6EC3-C749/Movies")
+        )
+        assertEquals(
+            "/data/media/abc/Download",
+            partialDirMountKey("/data/media/abc/Download")
+        )
+        assertTrue(unclaimedPartialBelongsToItem(1000, 900, 50, 100, 40))
+        assertFalse(
+            unclaimedPartialBelongsToItem(100, 900_000, 50, 100, 40)
+        )
+        assertFalse(unclaimedPartialBelongsToItem(1000, 900, 500, 100, 40))
+        assertFalse(unclaimedPartialBelongsToItem(1000, 900, 50, 0, 0))
+        assertFalse(unclaimedPartialBelongsToItem(1000, 0, 50, 100, 40))
+    }
 }
