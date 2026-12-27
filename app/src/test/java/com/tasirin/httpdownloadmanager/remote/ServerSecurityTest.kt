@@ -460,6 +460,7 @@ class ServerSecurityTest {
         )
         for ((input, expected) in cases) {
             assertEquals(
+                "kasus: $input",
                 expected,
                 ServerSecurity.redactLogTextForExport(input)
             )
