@@ -158,4 +158,29 @@ class SegmentRangeTest {
         assertTrue(isSegmentRangeTotalAllowed(null, 1000))
         assertTrue(isSegmentRangeTotalAllowed(1000, 0))
     }
+
+    @Test
+    fun `awal Content-Range tak peka kapital unit bytes (issue 2986)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (port-2986-content-range-start.py, 16 kasus).
+        assertEquals(0L, parseContentRangeStart("bytes 0-1048575/5242880"))
+        assertEquals(100L, parseContentRangeStart("bytes 100-199/1000"))
+        // Unit token RFC 9110 tak peka kapital: respons sah, bukan
+        // malformed.
+        assertEquals(100L, parseContentRangeStart("Bytes 100-199/1000"))
+        assertEquals(0L, parseContentRangeStart("BYTES 0-1048575/5242880"))
+        assertEquals(42L, parseContentRangeStart("bYtEs 42-99/100"))
+        assertEquals(7L, parseContentRangeStart(" bytes 7-8/9 "))
+        assertEquals(7L, parseContentRangeStart("bytes  7-8/9"))
+        assertEquals(5L, parseContentRangeStart("bytes +5-9/10"))
+        // Bentuk rusak / bukan byte-range tetap null.
+        assertEquals(null, parseContentRangeStart(null))
+        assertEquals(null, parseContentRangeStart(""))
+        assertEquals(null, parseContentRangeStart("bytes */1000"))
+        assertEquals(null, parseContentRangeStart("bytes -199/1000"))
+        assertEquals(null, parseContentRangeStart("items 0-99/1000"))
+        assertEquals(null, parseContentRangeStart("bytes100-199/1000"))
+        assertEquals(null, parseContentRangeStart("bytes abc-def/1000"))
+        assertEquals(null, parseContentRangeStart("bytes 99999999999999999999-1/2"))
+    }
 }

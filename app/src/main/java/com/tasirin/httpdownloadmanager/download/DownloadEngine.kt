@@ -4520,7 +4520,7 @@ class DownloadEngine(appContext: Context) {
         try {
             val code = conn.responseCode
             val cr = conn.getHeaderField("Content-Range")
-            val rangeStart = cr?.substringAfter("bytes ")?.substringBefore("-")?.trim()?.toLongOrNull()
+            val rangeStart = parseContentRangeStart(cr)
             if (code == 206 && cr != null && rangeStart == null) {
                 throw IOException("Malformed Content-Range: $cr")
             }
@@ -5547,7 +5547,7 @@ class DownloadEngine(appContext: Context) {
             // badan bisa isi penuh dari byte 0 atau sisa — menempelkannya
             // ke partial mengkorup berkas. Tolak seperti CR malformed.
             val cr = conn.getHeaderField("Content-Range")
-            val actualStart = cr?.substringAfter("bytes ")?.substringBefore("-")?.trim()?.toLongOrNull()
+            val actualStart = parseContentRangeStart(cr)
             if (actualStart == null) {
                 throw IOException(
                     if (cr == null) "206 without Content-Range"
@@ -6091,8 +6091,8 @@ class DownloadEngine(appContext: Context) {
                     username = item.username, password = item.password, headers = item.headers
                 )
                 val fallbackCode = fallbackConn.responseCode
-                val fallbackRangeStart = fallbackConn.getHeaderField("Content-Range")
-                    ?.substringAfter("bytes ")?.substringBefore("-")?.trim()?.toLongOrNull()
+                val fallbackRangeStart =
+                    parseContentRangeStart(fallbackConn.getHeaderField("Content-Range"))
                 if (!rangeFallbackAcceptable(fallbackCode, fallbackRangeStart)) {
                     fallbackConn.disconnect()
                     throw IOException("HTTP $fallbackCode")
@@ -6323,7 +6323,7 @@ class DownloadEngine(appContext: Context) {
             if (segCr == null) {
                 throw IOException("Segment ${segment.index} 206 without Content-Range")
             }
-            val segActual = segCr.substringAfter("bytes ").substringBefore("-").trim().toLongOrNull()
+            val segActual = parseContentRangeStart(segCr)
             if (segActual == null) throw IOException("Malformed Content-Range: $segCr")
             if (segActual != segStart) {
                 throw IOException("Segment ${segment.index} resumed from byte $segActual, not $segStart")
@@ -7673,6 +7673,21 @@ sealed class AddDownloadResult {
  *  melebihi ujung yang diminta. Murni agar bisa di-unit-test. */
 internal fun isSegmentEndAllowed(returnedEnd: Long?, requestedEnd: Long): Boolean =
     returnedEnd == null || returnedEnd <= requestedEnd
+
+/** Awal rentang dari Content-Range (`bytes a-b/<total>`); null
+ *  bila header hilang, unitnya bukan bytes, atau awalnya rusak.
+ *  Unit range adalah token RFC 9110 dan perbandingan token tidak
+ *  peka kapital (issue #2986): `Bytes`/`BYTES` dari server/CDN
+ *  adalah respons 206 yang sah, bukan malformed — parse lama
+ *  substringAfter("bytes ") memvonisnya rusak di jalur adaptif,
+ *  runSingle, fallback Range-reject, dan segmen. Murni agar bisa
+ *  di-unit-test. */
+internal fun parseContentRangeStart(contentRange: String?): Long? {
+    val cr = contentRange?.trim() ?: return null
+    if (!cr.startsWith("bytes ", ignoreCase = true)) return null
+    return cr.substring(6).substringBefore("-").trim().toLongOrNull()
+        ?.takeIf { it >= 0 }
+}
 
 /** Total resource dari Content-Range (`bytes a-b/<total>`); null
  *  bila tak dinyatakan (`*`), tak ada garis miring, atau rusak.
