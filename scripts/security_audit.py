@@ -2428,9 +2428,9 @@ _EXCERPT_USERINFO_RE = re.compile(
 # > sesudah identifier dan rantai operatornya wajib ditelan
 # sebagai pemisah, bukan disamarkan sebagai nilai.
 _EXCERPT_KATA_KUNCI_RE = re.compile(
-    r"([A-Za-z][A-Za-z0-9_-]*)"
+    r"([A-Za-z][A-Za-z0-9_@$!-]*[A-Za-z0-9_@$]|[A-Za-z])"
     r"([\"'`]?\s*(?:=>|->|===|==|:=|[:=]>?|>|\||\(|\[)"
-    r"\s*|[\"'`]?\s+-\s+|[\"'`]?\s+)"
+    r"\s*[,;]*\s*|[\"'`]?\s+-\s+|[\"'`]?\s+)"
     r"(\"[^\"]*\"|'[^']*'|[^\s,;)\]}<]+)")
 # Segmen identifier kredensial (issue #2790): kata kunci sebagai
 # ekor/awalan identifier majemuk adalah bentuk paling lazim di kode
@@ -2488,7 +2488,7 @@ _EXCERPT_GABUNGAN_BUKAN = {
 _EXCERPT_GABUNGAN_KREDENSIAL = {"connectionstring"}
 
 
-def _identifier_kredensial(nama: str) -> bool:
+def _identifier_kredensial_polos(nama: str) -> bool:
     # Saring cepat substring: identifier tanpa potongan kata kunci
     # mana pun tak mungkin ber-segmen kredensial (baris minified
     # panjang memuat ribuan identifier bukan kredensial).
@@ -2570,6 +2570,28 @@ def _identifier_kredensial(nama: str) -> bool:
     return False
 
 
+_LEET_ID = str.maketrans({
+    "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t",
+    "8": "b", "@": "a", "$": "s", "!": "i",
+})
+
+
+def _identifier_kredensial(nama: str) -> bool:
+    """Identifier kredensial termasuk ejaan leetspeak (issue
+    #3073): passw0rd/p4ssword/s3cret/t0ken/p@ssword adalah
+    identifier yang sama dengan substitusi digit/simbol di
+    tengah kata. Substitusi hanya di antara karakter kata agar
+    akhiran angka versi (pass123) tak berubah makna; bentuk
+    polos tetap dinilai apa adanya."""
+    if _identifier_kredensial_polos(nama):
+        return True
+    ternormalisasi = re.sub(
+        r"(?<=[A-Za-z0-9_@$!-])[0134578@$!](?=[A-Za-z0-9_@$!-])",
+        lambda m: m.group(0).translate(_LEET_ID), nama)
+    return ternormalisasi != nama and _identifier_kredensial_polos(
+        ternormalisasi)
+
+
 def _redaksi_kata_kunci(kutipan: str) -> str:
     """Samarkan nilai sesudah identifier kredensial (issue #2790).
 
@@ -2612,11 +2634,12 @@ def _redaksi_kata_kunci(kutipan: str) -> str:
         # ikut disamarkan sampai pemisah struktural; kelebihan
         # samaran sisa baris diterima (excerpt diagnostik).
         while True:
-            # Pemisah koma/titik koma ikut dilintasi (issue
-            # #3017): password = alpha,bravo adalah passphrase
-            # yang sama, sisa sesudah koma tak boleh tercetak.
+            # Pemisah koma/titik koma ikut dilintasi, termasuk
+            # ganda (issue #3017/#3073): password = alpha,,bravo
+            # adalah passphrase yang sama, sisa sesudah koma
+            # tak boleh tercetak.
             lanjut = re.match(
-                r"(?:\s+|[,;]\s*)(\"[^\"]*\"|'[^']*'"
+                r"(?:\s*[,;]+\s*|\s+)(\"[^\"]*\"|'[^']*'"
                 r"|[^\s,;)\]}<]+)",
                 kutipan[akhir_rahasia:])
             if not lanjut:
@@ -17439,7 +17462,8 @@ def run_self_test() -> int:
                       "tokenizer = abc", "secretary = abc",
                       "passage = abc", "author = john",
                       "sessions = abc", "seeded = abc"))
-    # Excerpt imbuhan satu huruf + passphrase berkoma (issue #3017).
+    # Excerpt imbuhan satu huruf + passphrase berkoma (issue
+    # #3017), leetspeak + koma ganda/awal (issue #3073).
     excerpt_3017_hit = all(
         kata not in _excerpt_aman(baris, "shell_true")
         for baris in ("xpassword = alpha", "passwordx = alpha",
@@ -17447,7 +17471,13 @@ def run_self_test() -> int:
                       "mypasswordx = alpha", "xsecret = alpha",
                       "password = alpha,bravo",
                       "password = alpha;bravo",
-                      "password = alpha, bravo charlie")
+                      "password = alpha, bravo charlie",
+                      "passw0rd = alpha", "p4ssword = alpha",
+                      "s3cret = alpha", "t0k3n = alpha",
+                      "p@ssword = alpha", "pa55word = alpha",
+                      "secret = alpha,,bravo",
+                      "secret = alpha;;bravo",
+                      "password = ,alpha")
         for kata in ("alpha", "bravo", "charlie")) and all(
         _excerpt_aman(baris, "shell_true") == baris
         for baris in ("monkey = banana", "keyboard = abc",
