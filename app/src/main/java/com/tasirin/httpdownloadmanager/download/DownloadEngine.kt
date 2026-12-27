@@ -6988,9 +6988,23 @@ class DownloadEngine(appContext: Context) {
                     MessageDigest.getInstance(algo)
                 }
                 val buf = ByteArray(BUFFER_SIZE)
+                var zeroStreak = 0
                 while (true) {
                     val read = stream.read(buf)
                     if (read == -1) break
+                    // Guard zero-read (issue #3046), pola loop
+                    // streaming lain: provider SAF yang mengembalikan
+                    // 0 berulang untuk buffer non-kosong membuat
+                    // digest sinkron ini spin tanpa batas menahan
+                    // finalisasi. Nol beruntun mencapai plafon =
+                    // digest gagal (null lewat runCatching).
+                    if (read == 0) {
+                        if (digestZeroReadFailed(++zeroStreak, MAX_ZERO_READS)) {
+                            throw IOException("digest stalled (zero reads)")
+                        }
+                        continue
+                    }
+                    zeroStreak = 0
                     md.update(buf, 0, read)
                 }
                 Hex.encode(md.digest())
@@ -9094,6 +9108,13 @@ internal enum class ChecksumMismatchAction { FAIL, WARN_AND_KEEP }
  *  di-unit-test. */
 internal fun checksumMismatchAction(fromSidecar: Boolean): ChecksumMismatchAction =
     if (fromSidecar) ChecksumMismatchAction.WARN_AND_KEEP else ChecksumMismatchAction.FAIL
+
+/** Loop digest gagal karena zero-read beruntun (issue #3046):
+ *  streak nol mencapai plafon yang sama dengan loop streaming
+ *  lain. Murni agar bisa di-unit-test; ekspektasi dibuktikan
+ *  port Python 1:1 (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun digestZeroReadFailed(zeroStreak: Int, maxZeroReads: Int): Boolean =
+    zeroStreak >= maxZeroReads
 
 /** Peringatan mismatch sidecar untuk pengguna (issue #1630): berkas
  *  dipertahankan walau tak cocok dengan sidecar, karena sidecar bukan

@@ -41,4 +41,13 @@ class ChecksumStrengthTest {
         // SHA-256 berlabel/berhuruf besar dipertahankan kanonis.
         assertEquals(sha, retainedChecksumOnComplete("sha256: " + "A".repeat(64), true))
     }
+
+    @Test
+    fun `digest zero-read beruntun mencapai plafon gagal (issue 3046)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261227-2/port-download-maraton10.py).
+        assertFalse(digestZeroReadFailed(63, 64))
+        assertTrue(digestZeroReadFailed(64, 64))
+        assertTrue(digestZeroReadFailed(65, 64))
+    }
 }
