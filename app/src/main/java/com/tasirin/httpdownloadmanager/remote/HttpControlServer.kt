@@ -382,7 +382,13 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     /** Kembalikan JSON snapshot cache untuk throttle request. */
     private fun snapshotPayloadCached(): String = lastSnapshotJson
 
-    override fun serve(session: IHTTPSession): Response {
+    /** Pintu masuk NanoHTTPD: setiap respons yang keluar
+     *  dibungkus penjaga macet tulis (issue #3032) agar klien
+     *  yang berhenti membaca tak menahan worker tanpa batas. */
+    override fun serve(session: IHTTPSession): Response =
+        guardResponseWriteStall(serveInternal(session))
+
+    private fun serveInternal(session: IHTTPSession): Response {
         // Header request ini utuh terbaca (issue #2988): anggaran
         // header keep-alive berikutnya meng-arm ulang dari bacaan
         // pertamanya, tak mewarisi sisa anggaran request ini.

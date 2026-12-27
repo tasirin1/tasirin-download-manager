@@ -216,6 +216,47 @@ class HttpBodyTest {
     }
 
     @Test
+    fun `macet tulis respons divonis sesudah anggaran progres`() {
+        // Issue #3032: ekspektasi dibuktikan port Python 1:1
+        // (port-3032-write-stall.py).
+        assertFalse(isWriteStalled(0L, 59_999_000_000L))
+        assertFalse(isWriteStalled(0L, 60_000_000_000L))
+        assertTrue(isWriteStalled(0L, 60_000_000_001L))
+        assertFalse(isWriteStalled(10_000_000_000L, 70_000_000_000L))
+        assertTrue(isWriteStalled(10_000_000_000L, 70_001_000_000L))
+
+        // Pembungkus data mencatat progres tiap bacaan berbyte
+        // dan mencabut pendaftaran watchdog saat ditutup.
+        var nowNanos = 1_000_000_000L
+        val stream = WriteProgressInputStream(
+            ByteArrayInputStream("HELLO".toByteArray())
+        ) { nowNanos }
+        assertEquals(1_000_000_000L, stream.lastProgressNanos)
+        val fakeSocket = object : java.net.Socket() {}
+        val before = WriteStallWatchdog.registeredCount()
+        WriteStallWatchdog.register(stream, fakeSocket)
+        assertEquals(before + 1, WriteStallWatchdog.registeredCount())
+        nowNanos = 30_000_000_000L
+        assertEquals(2, stream.read(ByteArray(2), 0, 2))
+        assertEquals(30_000_000_000L, stream.lastProgressNanos)
+        // Bacaan EOF bukan progres: jangkar tak maju.
+        nowNanos = 40_000_000_000L
+        assertEquals(3, stream.read(ByteArray(8), 0, 8))
+        assertEquals(40_000_000_000L, stream.lastProgressNanos)
+        nowNanos = 50_000_000_000L
+        assertEquals(-1, stream.read(ByteArray(8), 0, 8))
+        assertEquals(40_000_000_000L, stream.lastProgressNanos)
+        stream.close()
+        assertEquals(before, WriteStallWatchdog.registeredCount())
+
+        // Wiring: serve() membungkus setiap respons keluar.
+        val server = com.tasirin.httpdownloadmanager.SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(server.contains("guardResponseWriteStall(serveInternal(session))"))
+    }
+
+    @Test
     fun `chunked body detected case-insensitively`() {
         assertTrue(isChunkedBody(mapOf("transfer-encoding" to "chunked")))
         assertTrue(isChunkedBody(mapOf("Transfer-Encoding" to "Chunked")))

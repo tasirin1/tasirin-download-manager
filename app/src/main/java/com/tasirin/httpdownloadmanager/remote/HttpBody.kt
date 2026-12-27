@@ -8,6 +8,9 @@ import java.io.OutputStream
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 private const val MAX_BODY_SIZE = 4L * 1024 * 1024
 private const val MAX_UPLOAD_BYTES = 2L * 1024 * 1024 * 1024
@@ -198,6 +201,9 @@ internal class DeadlineSocketInputStream(
         headerPhaseStartedAtNanos = null
     }
 
+    /** Soket koneksi ini, untuk watchdog macet tulis (issue #3032). */
+    fun clientSocket(): Socket = socket
+
     /** Pasang timeout soket untuk bacaan berikutnya: sisa
      *  anggaran tenggat body terdaftar bila ada, selain itu
      *  sisa anggaran total fase header (issue #2988).
@@ -239,6 +245,155 @@ internal class DeadlineSocketInputStream(
         applyBodyReadSocketTimeout()
         return super.read(b, off, len)
     }
+}
+
+/** Anggaran macet TULIS respons (issue #3032): seluruh tenggat
+ *  lama adalah tenggat baca, sedangkan `write()` soket yang
+ *  memblokir saat buffer kirim TCP penuh tak dibatasi
+ *  `soTimeout` (itu hanya untuk `read()`). Klien unduhan berkas
+ *  besar yang berhenti membaca sambil menahan soket menahan
+ *  satu worker HTTP tanpa batas; 32 koneksi begitu menghabiskan
+ *  pool. Kini progres tulis diukur dari bacaan data respons
+ *  oleh NanoHTTPD (chunk berikutnya hanya dibaca sesudah chunk
+ *  sebelumnya selesai ditulis): tak ada progres selama anggaran
+ *  ini berarti klien berhenti membaca, soket ditutup watchdog
+ *  dan worker bebas. Klien lambat yang tetap mengalir me-reset
+ *  jangkar tiap chunk, dan heartbeat SSE 25 detik selalu di
+ *  bawah anggaran ini. */
+internal const val WRITE_STALL_BUDGET_MS = 60_000L
+
+/** Jeda pindai watchdog macet tulis; jauh di bawah anggaran
+ *  macet agar vonis tak terlambat berarti. */
+private const val WRITE_WATCHDOG_SCAN_MS = 5_000L
+
+/** True bila tak ada progres tulis sejak [lastProgressNanos]
+ *  melewati anggaran macet (issue #3032). Murni agar bisa
+ *  di-unit-test; nilai harapan dibuktikan port Python 1:1
+ *  (port-3032-write-stall.py). */
+internal fun isWriteStalled(lastProgressNanos: Long, nowNanos: Long): Boolean =
+    nowNanos - lastProgressNanos > WRITE_STALL_BUDGET_MS * 1_000_000L
+
+/** Soket klien yang sedang dilayani thread worker ini, bila
+ *  bacaan headernya sudah menyentuh soket (issue #3032). */
+internal fun currentClientSocket(): Socket? =
+    currentSocketStream.get()?.clientSocket()
+
+/** Pembungkus data respons yang mencatat progres tulis
+ *  (issue #3032): tiap bacaan berbyte oleh NanoHTTPD berarti
+ *  chunk sebelumnya selesai ditulis ke soket, jadi cap
+ *  progresnya maju. Menutup stream ini (NanoHTTPD menutup data
+ *  sesudah respons terkirim) mencabut pendaftaran watchdog. */
+internal class WriteProgressInputStream(
+    delegate: InputStream,
+    private val nowNanos: () -> Long = System::nanoTime
+) : FilterInputStream(delegate) {
+    @Volatile
+    var lastProgressNanos: Long = nowNanos()
+        private set
+
+    private fun markProgress() {
+        lastProgressNanos = nowNanos()
+    }
+
+    override fun read(): Int {
+        val b = super.read()
+        if (b >= 0) markProgress()
+        return b
+    }
+
+    override fun read(b: ByteArray): Int {
+        val n = super.read(b)
+        if (n > 0) markProgress()
+        return n
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val n = super.read(b, off, len)
+        if (n > 0) markProgress()
+        return n
+    }
+
+    override fun skip(n: Long): Long {
+        val skipped = super.skip(n)
+        if (skipped > 0) markProgress()
+        return skipped
+    }
+
+    override fun close() {
+        WriteStallWatchdog.unregister(this)
+        super.close()
+    }
+}
+
+/** Watchdog macet tulis respons (issue #3032): satu thread
+ *  daemon memindai respons yang sedang terkirim dan menutup
+ *  soket yang progres tulisnya melewati anggaran, sehingga
+ *  `write()` worker yang memblokir melempar dan worker kembali
+ *  ke pool. Tak pernah di-shutdown (preseden pool worker HTTP):
+ *  satu thread daemon seumur proses, pindai atas peta kosong
+ *  nyaris gratis. */
+internal object WriteStallWatchdog {
+    private val entries = ConcurrentHashMap<WriteProgressInputStream, Socket>()
+
+    @Volatile
+    private var started = false
+
+    fun register(stream: WriteProgressInputStream, socket: Socket) {
+        entries[stream] = socket
+        ensureStarted()
+    }
+
+    fun unregister(stream: WriteProgressInputStream) {
+        entries.remove(stream)
+    }
+
+    /** Jumlah respons terdaftar; untuk unit test. */
+    internal fun registeredCount(): Int = entries.size
+
+    private fun ensureStarted() {
+        if (started) return
+        synchronized(this) {
+            if (started) return
+            started = true
+            Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "http-write-watchdog").apply { isDaemon = true }
+            }.scheduleWithFixedDelay(
+                { runCatching { scan() } },
+                WRITE_WATCHDOG_SCAN_MS, WRITE_WATCHDOG_SCAN_MS,
+                TimeUnit.MILLISECONDS
+            )
+        }
+    }
+
+    private fun scan() {
+        val now = System.nanoTime()
+        for ((stream, socket) in entries) {
+            if (socket.isClosed) {
+                entries.remove(stream)
+                continue
+            }
+            if (isWriteStalled(stream.lastProgressNanos, now)) {
+                entries.remove(stream)
+                runCatching { socket.close() }
+            }
+        }
+    }
+}
+
+/** Bungkus data [response] dengan pencatat progres tulis dan
+ *  daftarkan soket koneksi thread ini ke watchdog (issue
+ *  #3032). Respons tanpa data atau tanpa soket terdeteksi
+ *  (pemanggil di luar thread worker) diteruskan apa adanya. */
+internal fun guardResponseWriteStall(
+    response: NanoHTTPD.Response
+): NanoHTTPD.Response {
+    val socket = currentClientSocket() ?: return response
+    val data = response.data ?: return response
+    if (data is WriteProgressInputStream) return response
+    val wrapped = WriteProgressInputStream(data)
+    response.setData(wrapped)
+    WriteStallWatchdog.register(wrapped, socket)
+    return response
 }
 
 /** Body POST melebihi batas; koneksi harus ditutup agar sisa body tidak
