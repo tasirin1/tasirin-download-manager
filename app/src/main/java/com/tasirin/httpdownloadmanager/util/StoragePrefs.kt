@@ -630,7 +630,11 @@ object StoragePrefs {
      *  ulang PIN di Settings (PIN baru minimal 6 digit). */
     internal fun verifyStoredPin(stored: String, pin: String): Boolean {
         if (!PinHash.isModern(stored)) return false
-        return PinHash.verify(pin, stored)
+        // Trim yang sama dengan setServerPin (issue #3007):
+        // PIN yang disetel dari tempelan ber-spasi tepi
+        // tersimpan ter-trim, jadi login dengan tempelan
+        // yang sama persis wajib diterima.
+        return PinHash.verify(pin.trim(), stored)
     }
 
     /** Nilai kredensial tersimpan; cukup untuk cek ada/tidaknya PIN. */
@@ -655,7 +659,9 @@ object StoragePrefs {
     fun pinMatches(context: Context, pin: String): Boolean {
         val stored = getServerPin(context) ?: return false
         if (!PinHash.isModern(stored)) return false
-        if (!PinHash.verify(pin, stored)) return false
+        // Trim sejajar setServerPin (issue #3007).
+        val cleanPin = pin.trim()
+        if (!PinHash.verify(cleanPin, stored)) return false
         // Rehash naik-kelas (issue #1799): hash sah ber-iterasi di
         // bawah standar kini ditulis ulang pada standar kini selagi
         // PIN plaintext-nya sedang terverifikasi di tangan — tanpa
@@ -666,7 +672,7 @@ object StoragePrefs {
         // login berhasil. Gagal tulis tak menggagalkan login sah.
         if (PinHash.needsRehash(stored)) {
             runCatching {
-                prefs(context).edit { putString(KEY_SERVER_PIN, PinHash.hash(pin)) }
+                prefs(context).edit { putString(KEY_SERVER_PIN, PinHash.hash(cleanPin)) }
             }
         }
         return true
