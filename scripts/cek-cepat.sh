@@ -167,8 +167,18 @@ if [ -f "$ex" ]; then
   # rata-rata 200 memberi margin besar tanpa menerima blob.
   stats=$(awk '{ s += length; if (length > m) m = length } END { if (NR) printf "%d %d", m, s / NR }' "$ex") || stats=""
   maxlen=${stats%% *}; avglen=${stats##* }
-  if [ -z "$stats" ] || [ "${maxlen:-0}" -gt 1000 ] || [ "${avglen:-0}" -gt 200 ]; then
-    echo "GAGAL: $ex tampak di-minify (baris maks ${maxlen:-?} char, rata-rata ${avglen:-?} char; pemicu Wacatac) — wajib readable"; gagal=1;
+  # Rata-rata seluruh baris bisa diencerkan padding komentar
+  # (issue #3071): blob 11 baris 900 char + 60 baris komentar
+  # lolos maks+rata-rata lama. Yang dinilai kini baris KODE saja
+  # (bukan kosong/komentar): rata-rata dan median > 200 atau
+  # persentil-90 > 300 adalah blob ter-minify, berapa pun
+  # padding komentarnya. Warisan: rata-rata kode 43, median 39,
+  # p90 75.
+  kode_stats=$(awk '{ t = $0; sub(/^[ \t]+/, "", t); if (t == "" || t ~ /^\/\// || t ~ /^\/\*/ || t ~ /^\*/) next; print length }' "$ex" | sort -n | awk '{ a[NR] = $1; s += $1 } END { if (NR) printf "%d %d %d", s / NR, a[int((NR + 1) / 2)], a[int(NR * 0.9 + 0.5)] }') || kode_stats=""
+  kode_avg=${kode_stats%% *}; kode_sisa=${kode_stats#* }
+  kode_med=${kode_sisa%% *}; kode_p90=${kode_sisa##* }
+  if [ -z "$stats" ] || [ -z "$kode_stats" ] || [ "${maxlen:-0}" -gt 1000 ] || [ "${avglen:-0}" -gt 200 ] || [ "${kode_avg:-0}" -gt 200 ] || [ "${kode_med:-0}" -gt 200 ] || [ "${kode_p90:-0}" -gt 300 ]; then
+    echo "GAGAL: $ex tampak di-minify (baris maks ${maxlen:-?} char, rata-rata ${avglen:-?} char, kode rata-rata ${kode_avg:-?}/median ${kode_med:-?}/p90 ${kode_p90:-?} char; pemicu Wacatac) — wajib readable"; gagal=1;
   fi
 else
   echo "GAGAL: $ex hilang"; gagal=1;
