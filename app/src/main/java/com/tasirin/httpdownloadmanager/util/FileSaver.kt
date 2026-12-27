@@ -1161,23 +1161,7 @@ class FileSaver(context: Context) {
         // createNewFile di uniqueTargetFile untuk path filesystem.
         val (uri, unique, values) = withMediaStoreClaimLock(fileName) {
             val unique = uniqueMediaStoreName(fileName, relativePath, collection)
-            // Cek ulang tepat sebelum insert (issue #2979): berkas/
-        // baris asing senama yang muncul sesudah klaim nama di
-        // dalam kunci tak boleh ditruncate open "wt" di bawah.
-        // Kueri gagal juga menolak (fail-closed); writer belum
-        // terkonsumsi jadi rute berikut aman dicoba.
-        val preInsertSizes = mediaStoreDataRowSizes(target.absolutePath)
-        if (preInsertSizes == null || preInsertSizes.isNotEmpty() ||
-            (target.exists() && target.length() > 0L)
-        ) {
-            noteSecondaryDiagnostic(
-                "MediaStore DATA target appeared before insert: " +
-                    target.absolutePath
-            )
-            forgetClaims()
-            return null
-        }
-        val values = ContentValues().apply {
+            val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, unique)
                 put(MediaStore.Downloads.MIME_TYPE, mime)
                 relativePath?.let { rel ->
@@ -1901,6 +1885,22 @@ class FileSaver(context: Context) {
                         target.absolutePath
                 )
             }
+        }
+        // Cek ulang tepat sebelum insert (issue #2979): berkas/
+        // baris asing senama yang muncul sesudah klaim nama di
+        // dalam kunci tak boleh ditruncate; kueri gagal juga
+        // menolak (fail-closed), writer belum terkonsumsi jadi
+        // rute berikut aman dicoba.
+        val preInsertSizes = mediaStoreDataRowSizes(target.absolutePath)
+        if (preInsertSizes == null || preInsertSizes.isNotEmpty() ||
+            (target.exists() && target.length() > 0L)
+        ) {
+            noteSecondaryDiagnostic(
+                "MediaStore DATA target appeared before insert: " +
+                    target.absolutePath
+            )
+            forgetClaims()
+            return null
         }
         val values = ContentValues().apply {
             put(MediaStore.Files.FileColumns.DATA, target.absolutePath)

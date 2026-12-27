@@ -537,10 +537,10 @@ class SettingsActivity : AppCompatActivity() {
     private fun AlertDialog.Builder.showOnce(): AlertDialog? {
         val updateFlow =
             com.tasirin.httpdownloadmanager.util.UpdateFlow
-        if (updateFlow.dialogSlotAction(
+        if (com.tasirin.httpdownloadmanager.util.dialogSlotAction(
                 activeSettingsDialog?.isShowing == true,
-                updateFlow.isDialogShowingOn(this)
-            ) == updateFlow.DialogSlotAction.QUEUE
+                updateFlow.isDialogShowingOn(this@SettingsActivity)
+            ) == com.tasirin.httpdownloadmanager.util.DialogSlotAction.QUEUE
         ) {
             return null
         }
@@ -548,7 +548,7 @@ class SettingsActivity : AppCompatActivity() {
         activeSettingsDialog = dialog
         // Daftarkan ke UpdateFlow (issue #2995) agar dialog
         // update menunggu slot ini kosong, bukan menumpuk.
-        updateFlow.registerExternalDialog(this, dialog)
+        updateFlow.registerExternalDialog(this@SettingsActivity, dialog)
         dialog.setOnDismissListener {
             if (activeSettingsDialog === dialog) {
                 activeSettingsDialog = null
@@ -560,7 +560,7 @@ class SettingsActivity : AppCompatActivity() {
                 } else {
                     // Slot kosong: presentasikan sesi update yang
                     // tertunda dialog ini (issue #2995).
-                    updateFlow.attachPending(this) { status ->
+                    updateFlow.attachPending(this@SettingsActivity) { status ->
                         binding.updateStatus.text = status
                     }
                 }
