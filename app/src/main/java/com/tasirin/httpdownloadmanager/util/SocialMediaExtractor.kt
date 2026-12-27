@@ -689,9 +689,18 @@ object SocialMediaExtractor {
                         text[k] != '=' && text[k] != ';' &&
                         text[k] != '"' && !text[k].isWhitespace()
                     ) k++
-                    if (k > j && k < text.length && text[k] == '=') {
-                        var m = k + 1
-                        while (m < text.length && text[m] == '=') m++
+                    // Spasi di sekitar '=' batas pasangan tetap
+                    // batas (issue #3004): b= "y" dan b = "y"
+                    // dulu tak dikenali, jadi kutip pembuka nilai
+                    // b dinilai penutup nilai a dan pasangan b
+                    // tertelan utuh ke nilai a.
+                    var eq = k
+                    while (eq < text.length && text[eq] == ' ') eq++
+                    if (k > j && eq < text.length && text[eq] == '=') {
+                        var m = eq + 1
+                        while (m < text.length &&
+                            (text[m] == '=' || text[m] == ' ')
+                        ) m++
                         if (m < text.length && text[m] == '"') {
                             return false
                         }
@@ -5694,6 +5703,13 @@ object SocialMediaExtractor {
      *  hanya atribut Max-Age yang dinilai (substring itu di dalam
      *  nilai cookie tak lagi menghapus). Baris malformed (tanpa
      *  '=') → null. Murni agar bisa di-unit-test. */
+    /** Karakter token nama cookie RFC 6265 (issue #3004). */
+    private val COOKIE_NAME_TOKEN_CHARS: Set<Char> =
+        ("!#$%&'*+-.^_`|~" +
+            "0123456789" +
+            "abcdefghijklmnopqrstuvwxyz" +
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ").toSet()
+
     internal data class ExtractSetCookie(
         val name: String,
         val value: String,
@@ -5727,18 +5743,53 @@ object SocialMediaExtractor {
     }
 
     internal fun parseExtractSetCookie(raw: String): ExtractSetCookie? {
-        val pair = raw.substringBefore(';')
-        val eq = pair.indexOf('=')
+        val eq = raw.indexOf('=')
         if (eq <= 0) return null
-        val name = pair.substring(0, eq).trim()
-        if (name.isEmpty()) return null
-        val value = pair.substring(eq + 1).trim()
+        val name = raw.substring(0, eq).trim()
+        // Nama wajib token RFC 6265 (issue #3004): nama
+        // ber-spasi/pemisah hasil parse miring tak boleh
+        // dirangkai ulang ke header Cookie.
+        if (name.isEmpty() || !name.all { it in COOKIE_NAME_TOKEN_CHARS }) {
+            return null
+        }
+        // Nilai berkutip boleh memuat ';' (issue #3004):
+        // pasangan pertama berakhir di kutip penutupnya,
+        // bukan di ';' pertama di dalam nilai.
+        val rest = raw.substring(eq + 1)
+        val stripped = rest.trimStart(' ', '\t')
+        val value: String
+        val attrText: String
+        if (stripped.startsWith('"')) {
+            var close = -1
+            var escaped = false
+            for (i in 1 until stripped.length) {
+                val c = stripped[i]
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    close = i
+                    break
+                }
+            }
+            if (close >= 0) {
+                value = stripped.substring(0, close + 1)
+                attrText = stripped.substring(close + 1)
+            } else {
+                value = stripped.substringBefore(';').trim()
+                attrText = ";" + stripped.substringAfter(';', "")
+            }
+        } else {
+            value = rest.substringBefore(';').trim()
+            attrText = ";" + rest.substringAfter(';', "")
+        }
         var domain: String? = null
         var path: String? = null
         var secure = false
         var maxAge: Long? = null
         var expiresPast = false
-        for (attr in raw.substringAfter(';', "").split(';')) {
+        for (attr in attrText.split(';')) {
             val a = attr.trim()
             if (a.isEmpty()) continue
             val aEq = a.indexOf('=')
@@ -5757,7 +5808,7 @@ object SocialMediaExtractor {
             }
         }
         // Max-Age mengalahkan Expires bila keduanya ada (RFC 6265).
-        val delete = value.isEmpty() ||
+        val delete = value.isEmpty() || value == "\"\"" ||
             if (maxAge != null) maxAge!! <= 0 else expiresPast
         return ExtractSetCookie(name, value, domain, path, secure, delete)
     }

@@ -2366,6 +2366,21 @@ class SocialMediaExtractorTest {
             listOf("a=\"x", "b=c"),
             SocialMediaExtractor.splitResultCookiePairs("a=\"x; b=c")
         )
+        // Issue #3004 (port-util-maraton9.py): spasi di
+        // sekitar '=' pasangan berikutnya tetap batas, jadi
+        // pasangan b tak tertelan nilai a.
+        assertEquals(
+            listOf("a=\"x", "b= \"y\"", "c=d"),
+            SocialMediaExtractor.splitResultCookiePairs(
+                "a=\"x; b= \"y\"; c=d"
+            )
+        )
+        assertEquals(
+            listOf("a=\"x", "b = \"y\"", "c=d"),
+            SocialMediaExtractor.splitResultCookiePairs(
+                "a=\"x; b = \"y\"; c=d"
+            )
+        )
         assertEquals(
             "a=\"x;y\"; b=2",
             SocialMediaExtractor.mergeCookiePairs("a=\"x;y\"", "b=2")
@@ -2738,6 +2753,16 @@ class SocialMediaExtractorTest {
             .isDotlessLocalCookieDomain("nas", "other.local"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("tanpa-sama-dengan"))
         assertNull(SocialMediaExtractor.parseExtractSetCookie("=tanpa-nama"))
+        // Issue #3004: nilai Set-Cookie berkutip berisi ';'
+        // tak terpotong dan atribut sesudahnya tetap terbaca;
+        // nama bukan token ditolak.
+        val quoted = SocialMediaExtractor.parseExtractSetCookie(
+            "a=\"x;y\"; Path=/admin; Secure"
+        )
+        assertEquals("\"x;y\"", quoted?.value)
+        assertEquals("/admin", quoted?.path)
+        assertEquals(true, quoted?.secure)
+        assertNull(SocialMediaExtractor.parseExtractSetCookie("a b=c"))
     }
 
     @Test
