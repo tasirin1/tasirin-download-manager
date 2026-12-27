@@ -67,7 +67,17 @@ CODE_EXACT = (
 )
 # Skrip build Gradle di mana pun (issue #2326): baru.kts di akar
 # dulu di luar cakupan karena hanya dua nama persis yang dikenal.
-CODE_SUFFIXES = (".kts", ".gradle")
+# Berkas kode/skrip di mana pun (issue #3024): build.sh/release.py
+# di akar dan script/x.sh/tools2/x.py di direktori baru lolos
+# karena awalan hanya scripts/+tools/; ekstensi kode adalah kode
+# di direktori mana pun ia berada.
+CODE_SUFFIXES = (
+    ".kts", ".gradle", ".bzl", ".py", ".sh", ".bash", ".zsh",
+    ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".kt", ".java",
+    ".rb", ".go", ".rs", ".php", ".pl", ".pm", ".c", ".h", ".cpp",
+    ".cc", ".hpp", ".swift", ".cs", ".scala", ".groovy", ".lua",
+    ".dart", ".vue", ".svelte", ".html", ".htm", ".css", ".scss",
+)
 # Nama berkas berdampak build/rilis di direktori mana pun (issue
 # #2794): daftar nama persis di akar/app tak digeneralisasi ke
 # modul baru, jadi lib/gradle.properties dan kawan-kawannya lolos
@@ -112,6 +122,19 @@ CODE_BASENAMES = {
     "appveyor.yaml", ".drone.yml", ".drone.yaml",
     "cloudbuild.yaml", "cloudbuild.yml", ".gitlab-ci.yaml",
     ".travis.yaml", "devcontainer.yaml", "devcontainer.yml",
+    # Berdampak build/lint di luar daftar sebelumnya (issue
+    # #3024): konfigurasi lint Android, preset CMake, workspace
+    # Go, toolchain Rust, Deno, Bazel, fastlane, dan konfigurasi
+    # perkakas JS/TS/detekt.
+    "lint.xml", "lint-baseline.xml", "CMakePresets.json",
+    "CMakeUserPresets.json", "go.work", "go.work.sum",
+    "rust-toolchain.toml", "rust-toolchain", "deno.json",
+    "deno.jsonc", "deno.lock", ".bazelrc", ".bazelversion",
+    "Appfile", "Matchfile", "Gymfile", "Scanfile", "Snapfile",
+    "tsconfig.json", "jsconfig.json", ".eslintrc",
+    ".eslintrc.json", ".eslintrc.yml", ".eslintrc.yaml",
+    ".prettierrc", "babel.config.json", "detekt.yml",
+    "detekt.yaml",
 }
 _CODE_BASENAMES_RENDAH = {nama.lower() for nama in CODE_BASENAMES}
 
@@ -126,7 +149,7 @@ def _butuh_changelog(path: str) -> bool:
     nama = path.rsplit("/", 1)[-1]
     rendah = nama.lower()
     return bool(path.startswith(CODE_PREFIXES) or path in CODE_EXACT
-            or path.endswith(CODE_SUFFIXES)
+            or rendah.endswith(CODE_SUFFIXES)
             or rendah in _CODE_BASENAMES_RENDAH
             or rendah.startswith(("dockerfile.", "dockerfile-",
                                   "containerfile.",
@@ -149,8 +172,14 @@ def _butuh_changelog(path: str) -> bool:
             or path.startswith(".buildkite/")
             or rendah.endswith((".dockerfile", ".containerfile",
                                  ".pro"))
+            or re.fullmatch(r"lint[.-].*\.xml", rendah)
             or "/src/" in path or path.startswith("src/")
-            or path.startswith(("buildSrc/", "fastlane/")))
+            # buildSrc/fastlane/.cargo di modul mana pun (issue
+            # #3024), bukan hanya di akar.
+            or "/buildSrc/" in path or "/fastlane/" in path
+            or "/.cargo/" in path
+            or path.startswith(("buildSrc/", "fastlane/",
+                                ".cargo/")))
 
 
 def _gaya_menyembunyikan(tag: str) -> bool:
@@ -1176,6 +1205,19 @@ def _self_test() -> int:
                       ("Taskfile.local.yml", True),
                       ("Justfile.dev", True), ("Earthfile.dev", True),
                       ("Tiltfile.dev", True),
+                      # Berdampak di luar daftar lama (issue #3024).
+                      ("app/lint.xml", True),
+                      ("app/lint-baseline.xml", True),
+                      ("build.sh", True), ("release.py", True),
+                      ("script/x.sh", True), ("tools2/x.py", True),
+                      ("lib/buildSrc/x.kt", True),
+                      ("lib/fastlane/Appfile", True),
+                      ("CMakePresets.json", True),
+                      ("go.work", True),
+                      ("rust-toolchain.toml", True),
+                      ("deno.json", True),
+                      (".cargo/config.toml", True),
+                      ("lib/x.bzl", True),
                       ("lib/README.md", False),
                       ("LICENSE", False)):
         harap(f"cakupan {path}", _butuh_changelog(path), mau)

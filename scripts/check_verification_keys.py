@@ -76,35 +76,71 @@ SAMPEL_UNIVERSAL = {
 
 
 def _ekor_luas(teks: str, grup: bool = True) -> bool:
-    """True bila teks memuat atom luas berkuantifier: wildcard,
-    kelas, atau escape kelas yang diulang +/* atau kuantifier
-    kurung kurawal tak terbatas/berbatas besar (issue #2922:
-    .{1,} dan [a-z]{2,100} sama luasnya dengan .+ dan [a-z]+,
-    sedangkan {2} persis dan {2,3} sempit tetap sempit). Grup
-    kurung ikut luas bila [grup] — alternasi TLD menilai ekornya
-    tanpa itu agar (org|com)\\.(?:abc) yang sempit tak tertolak.
-    Murni."""
+    """True bila teks memuat atom luas berkapasitas total >= 6:
+    wildcard, kelas, atau escape kelas, berkuantifier maupun
+    repetisi manual tanpa kuantifier (issue #3021:
+    org\\.......... dan org\\.[a-z][a-z][a-z][a-z][a-z][a-z]
+    kapasitasnya sama dengan {10}/{6} tetapi dulu tak dijumlah
+    karena hanya atom berkuantifier yang dihitung). Kuantifier
+    +/* dan kurung kurawal tak terbatas langsung luas; {2,3}
+    sempit tetap sempit. Grup kurung ikut luas bila [grup] —
+    alternasi TLD menilai ekornya tanpa itu agar
+    (org|com)\\.(?:abc) yang sempit tak tertolak. Titik ter-escape
+    dan kelas satu literal ([.]) bukan atom luas. Murni."""
     # Escape kelas huruf besar (\S/\W/\D) sama luasnya dengan
     # huruf kecilnya, dan kuantifier berbatas yang BERULANG
     # menjumlah kapasitasnya (issue #2945): .{0,9}.{0,9} dan
-    # [a-z]{9}[a-z]{9} menaungi 18 karakter sama seperti .{0,18},
-    # jadi yang dinilai total kapasitas atom luasnya, bukan
-    # kuantifier tunggalnya. Kuantifier persis {9} ikut dihitung.
-    pola = (r"(?:\.|\[[^\]]+\]|\\[wdsWDS])"
-            r"(?:[*+]|\{(\d*),(\d*)\}|\{(\d+)\})")
-    if grup:
-        pola += r"|\("
+    # [a-z]{9}[a-z]{9} menaungi 18 karakter sama seperti .{0,18}.
     total = 0
-    for cocok in re.finditer(pola, teks):
-        if cocok.group(1) is None and cocok.group(3) is None:
+    i, n = 0, len(teks)
+    while i < n:
+        c = teks[i]
+        luas = False
+        if c == "\\" and i + 1 < n and teks[i + 1] in "wdsWDS":
+            luas = True
+            i += 2
+        elif c == ".":
+            luas = True
+            i += 1
+        elif c == "[":
+            j = i + 1
+            if j < n and teks[j] == "^":
+                j += 1
+            if j < n and teks[j] == "]":
+                j += 1
+            while j < n and teks[j] != "]":
+                if teks[j] == "\\":
+                    j += 1
+                j += 1
+            isi = teks[i + 1:j].lstrip("^")
+            # Kelas satu literal ([.], [-]) bukan atom luas.
+            luas = len(isi) > 1
+            i = min(j + 1, n)
+        elif c == "(" and grup:
             return True
-        if cocok.group(3) is not None:
-            total += int(cocok.group(3))
-        elif cocok.group(2) == "":
-            return True
+        elif c == "\\":
+            i += 2
+            continue
         else:
-            total += int(cocok.group(2))
-        if total >= 10:
+            i += 1
+            continue
+        if not luas:
+            continue
+        # Kuantifier atom ini menentukan kapasitasnya.
+        if i < n and teks[i] in "*+":
+            return True
+        cocok = re.match(r"\{(\d*)(?:,(\d*))?\}", teks[i:])
+        if cocok:
+            if cocok.group(2) is not None and cocok.group(2) == "":
+                return True
+            total += int(cocok.group(2) or cocok.group(1) or 0)
+            i += cocok.end()
+        elif i < n and teks[i] == "?":
+            total += 1
+            i += 1
+        else:
+            total += 1
+        if total >= 6:
             return True
     return False
 
@@ -191,10 +227,13 @@ def _pola_universal(pola: str, kunci: str = "group") -> bool | None:
             posisi = cocok_pemisah.end()
             ada_pemisah_ekor = True
             if not re.match(r"[A-Za-z0-9_-]", inti[posisi:]):
-                # Pemisah beruntun (org..*) tetap pemisah ekor.
+                # Pemisah beruntun bentuk ter-escape (org\.\..*)
+                # tetap pemisah ekor; titik polos sesudah pemisah
+                # adalah wildcard ekor, bukan pemisah (issue
+                # #3021: org\.......... ekornya sembilan wildcard).
                 while True:
                     cocok_lagi = pemisah.match(inti, posisi)
-                    if not cocok_lagi:
+                    if not cocok_lagi or cocok_lagi.group(0) == ".":
                         break
                     posisi = cocok_lagi.end()
                 break
@@ -634,6 +673,20 @@ def _self_test() -> int:
         ("regex jangkar literal sah",
          f'<trusted-key id="{fp}" '
          'group="^com[.]google($|([.].*))" regex="true"/>', 0),
+        # Repetisi manual atom tanpa kuantifier (issue #3021).
+        ("nyaris-global wildcard manual",
+         f'<trusted-key id="{fp}" group="org\\.........." '
+         'regex="true"/>', 1),
+        ("nyaris-global kelas manual",
+         f'<trusted-key id="{fp}" '
+         'group="org\\.[a-z][a-z][a-z][a-z][a-z][a-z]" '
+         'regex="true"/>', 1),
+        ("nyaris-global escape manual",
+         f'<trusted-key id="{fp}" '
+         'group="org\\.\\w\\w\\w\\w\\w\\w" regex="true"/>', 1),
+        ("regex kelas manual sempit sah",
+         f'<trusted-key id="{fp}" group="org\\.[a-z][a-z]" '
+         'regex="true"/>', 0),
     ]
     gagal = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -692,6 +745,10 @@ def _self_test() -> int:
             f"{fp} group=org.contoh name=ab.{{0,9}}.{{0,9}} regex=true",
             f"{fp} group=org.contoh name=ab\\S+ regex=true",
             f"{fp} group=^com[.]google($|([.].*)) regex=true",
+            f"{fp} group=org\\.......... regex=true",
+            f"{fp} group=org\\.[a-z][a-z][a-z][a-z][a-z][a-z] regex=true",
+            f"{fp} group=org\\.\\w\\w\\w\\w\\w\\w regex=true",
+            f"{fp} group=org\\.[a-z][a-z] regex=true",
         ]
         (akar_tmp / "scopes.txt").write_text(
             "\n".join(sorted(baris_scope)) + "\n")

@@ -441,8 +441,15 @@ jobs:
             # Suite era main (push/dispatch di main) + suite
             # pendamping yang didispatch lewat tag sementara
             # (issue #2416, head_branch-nya nama tag): event PR
-            # tetap tersaring keluar (#1844).
-            SUITE_MAIN=$(echo "$RUNS_MENTAH" | jq -c '[.workflow_runs[] | select(.event != "pull_request" and .event != "pull_request_target") | select(.head_branch == "main" or .event == "workflow_dispatch") | .check_suite_id] | map(select(. != null)) | unique')
+            # tetap tersaring keluar (#1844). Dispatch dari ref
+            # lain tak diterima (issue #3025), dan event suite
+            # dicatat untuk prioritas dedupe di bawah: verify
+            # pendamping dispatch berjalan tanpa base_sha
+            # (guard CHANGELOG mode darurat, lebih lemah dari
+            # verify push rentang penuh) sehingga tak boleh
+            # menang dedupe atas verify push yang merah hanya
+            # karena check-run-nya lahir belakangan.
+            SUITE_PETA=$(echo "$RUNS_MENTAH" | jq -c --arg tag "$TAG_PENDAMPING" '[.workflow_runs[] | select(.check_suite_id != null) | select(.event != "pull_request" and .event != "pull_request_target") | select(.head_branch == "main" or (.event == "workflow_dispatch" and .head_branch == $tag)) | {key: (.check_suite_id | tostring), value: .event}] | from_entries')
             # Ambil SEMUA halaman check-runs (issue #1801): satu
             # panggilan per_page=100 bisa melewatkan check yang dicari
             # bila SHA ini punya >100 check-run, dan saringan nama
@@ -466,15 +473,18 @@ jobs:
             # check-run era PR bisa ber-id lebih besar daripada run
             # era main, jadi bila dedupe jalan duluan run asing itu
             # yang menang per nama dan saringan tak lagi berguna.
-            HASIL=$(echo "$HASIL" | jq -c --argjson suites "$SUITE_MAIN" '[.[] | select(.suite as $s | $suites | index($s))]')
+            HASIL=$(echo "$HASIL" | jq -c --argjson peta "$SUITE_PETA" '[.[] | select($peta[.suite | tostring]) | . + {suite_event: $peta[.suite | tostring]}]')
             # Dedupe per nama (issue #1827): jalan-ulang workflow pada
             # SHA yang sama melahirkan check-run BARU ber-id lebih
             # besar dengan nama yang sama. Tanpa dedupe, SEMUA duplikat
             # ikut dinilai di bawah — run basi ber-kesimpulan cancelled
             # membatalkan rilis yang run terbarunya hijau, dan run basi
             # yang masih tercatat berjalan menahan gerbang tanpa guna.
-            # Yang dinilai hanya run TERBARU (id terbesar) per nama.
-            HASIL=$(echo "$HASIL" | jq -c '(sort_by(.name) | group_by(.name) | map(max_by(.id)))')
+            # Yang dinilai run TERBARU per nama, dengan prioritas
+            # asal suite (issue #3025): push mengalahkan schedule
+            # mengalahkan dispatch pendamping, berapa pun id-nya;
+            # dispatch hanya mengisi ketiadaan check push.
+            HASIL=$(echo "$HASIL" | jq -c '(sort_by(.name) | group_by(.name) | map(max_by([(if .suite_event == "push" then 3 elif .suite_event == "schedule" then 2 elif .suite_event == "workflow_dispatch" then 1 else 0 end), .id])))')
             ADA_ANALYZE=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (java-kotlin)")] | length')
             ADA_JS=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Analyze (javascript)")] | length')
             ADA_SCAN=$(echo "$HASIL" | jq -r '[.[] | select(.name == "Scan secret")] | length')

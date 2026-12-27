@@ -411,6 +411,11 @@ def _segmen_bersih(teks: str) -> str:
     while berubah:
         berubah = False
         for pola in (r"^(?:then|do|else)\s+", r"^[{(]\s*",
+                     # Definisi fungsi sebaris `f() { local x=$(...)`
+                     # (issue #3011): tanpa ini segmen berkepala `f()`
+                     # dan deklarasi penelan status di dalamnya
+                     # terhitung bukti.
+                     r"^(?:function\s+)?[A-Za-z_]\w*\s*\(\s*\)\s*\{\s*",
                      r"^[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\""
                      r"|[^\s'\"]*)\s+(?=\S)"):
             baru = _re_seg.sub(pola, "", s)
@@ -539,6 +544,17 @@ def _bukti_rantai(segmen: list, terakhir: bool,
                     kepala) and any(
                     _re_rantai.fullmatch(r"-[A-Za-z]*[ce][A-Za-z]*", t)
                     for t in sisa):
+                continue
+            # Badan heredoc interpreter dipertahankan sebagai kode,
+            # tetapi baris yang hanya mencetak/menyimpan teks needle
+            # bukan bukti needle dieksekusi (issue #3011):
+            # print('...')/console.log('...')/puts dan penugasan
+            # string gaya Python `x = '...'`.
+            if _re_rantai.match(
+                    r"(?:print|puts|console\.log)\s*\(", s) \
+                    or kepala in ("print", "puts") \
+                    or _re_rantai.match(
+                        r"[A-Za-z_]\w*\s*=\s*(?:'|\")", s):
                 continue
             # Penelan kegagalan di dalam string shell bersarang
             # (bash -c/eval) tak terlihat pemecah segmen luar.
@@ -728,6 +744,105 @@ def _shell_hidup(run: str) -> str:
     return "\n".join(baris[n] for n in hidup if n not in buang)
 
 
+def _buang_komentar_shell(baris: str) -> str:
+    """Satu baris shell tanpa komentarnya (issue #3010).
+
+    `#` membuka komentar hanya di awal kata (awal baris atau sesudah
+    whitespace/operator) dan di luar kutip — `#` di dalam string,
+    `${#VAR}`, `${VAR#pat}`, `$#`, `10#n`, dan `foo#bar` adalah kode.
+    Tanpa ini substring gerbang yang dipindah ke komentar tetap
+    terhitung bukti walau tak pernah dieksekusi."""
+    kutip = None
+    i = 0
+    while i < len(baris):
+        c = baris[i]
+        if kutip:
+            if c == kutip and not (kutip == '"' and i > 0
+                                   and baris[i - 1] == "\\"):
+                kutip = None
+            i += 1
+            continue
+        if c in ("'", '"'):
+            kutip = c
+        elif c == "\\":
+            i += 1  # karakter ter-escape tak membuka kutip/komentar
+        elif c == "#":
+            sebelum = baris[i - 1] if i else ""
+            if sebelum in ("", " ", "\t", ";", "|", "&", "(", ")",
+                           "<", ">"):
+                return baris[:i].rstrip()
+        i += 1
+    return baris
+
+
+def _shell_kode(teks: str) -> str:
+    """Teks shell yang benar-benar kode dieksekusi (issue #3010):
+    komentar dibuang, badan heredoc data dibuang, dan segmen yang
+    hanya mencetak/menyimpan teks (echo/printf/true/:/print(),
+    penugasan string murni, deklarasi tanpa substitusi perintah)
+    dibuang — substring di dalamnya bukan bukti perintah/filter
+    itu jalan. Segmen ber-substitusi perintah dipertahankan karena
+    substitusinya memang dieksekusi (mis. filter jq di dalam
+    `PERLU=$(... | jq 'select(...)')`)."""
+    import re as _re_kode
+    hasil = []
+    delim_data = None
+    for mentah in teks.splitlines():
+        if delim_data is not None:
+            if mentah.strip() == delim_data:
+                delim_data = None
+            continue
+        baris = _buang_komentar_shell(mentah)
+        if not baris.strip():
+            continue
+        cocok_hd = _re_kode.search(
+            r"<<-?\s*(['\"]?)([A-Za-z0-9_][A-Za-z0-9_.\-]*)\1", baris)
+        if cocok_hd and "<<<" not in baris:
+            perintah = baris[:cocok_hd.start()].strip().split()
+            kepala_hd = (perintah[0].rsplit("/", 1)[-1]
+                         if perintah else "")
+            if kepala_hd not in ("python", "python3", "bash", "sh",
+                                 "node", "ruby", "perl"):
+                delim_data = cocok_hd.group(2)
+        segmen_simpan = []
+        for seg_teks, op in _pecah_shell(baris):
+            s = _segmen_bersih(seg_teks)
+            if not s:
+                continue
+            ada_substitusi = "$(" in s or "`" in s
+            kepala = s.split(None, 1)[0].rsplit("/", 1)[-1] \
+                .strip("'\"") if s.split() else ""
+            if not ada_substitusi and (
+                    kepala in ("echo", "printf", "true", ":", "false")
+                    or _re_kode.match(
+                        r"(?:print|puts|console\.log)\s*\(", s)
+                    or _re_kode.fullmatch(
+                        r"(?:[A-Za-z_]\w*\+?=(?:'[^']*'|\"[^\"]*\""
+                        r"|[^\s'\"]*)\s*)+", s)
+                    or _re_kode.match(r"[A-Za-z_]\w*\+?=\(", s)
+                    or _re_kode.match(
+                        r"(?:local|declare|typeset|export|readonly)\b",
+                        s)):
+                continue
+            segmen_simpan.append(seg_teks.strip())
+        if segmen_simpan:
+            hasil.append("; ".join(segmen_simpan))
+    return "\n".join(hasil)
+
+
+def _invokasi_publish(run: str) -> bool:
+    """True bila run: benar-benar menjalankan skrip publish dan
+    kegagalannya menggagalkan langkah (issue #3010): bentuk echo,
+    komentar, dan `|| true` bukan invokasi. Dinilai dari bukti
+    _run_nyata, jadi penelan kegagalan tetangga ikut tertutup."""
+    import re as _re_pub
+    nyata = _run_nyata({"jobs": {"j": {"steps": [{"run": run}]}}})
+    return bool(_re_pub.search(
+        r"(?:^|[;&|]\s*)(?:(?:bash|sh|dash)\s+(?:-\S+\s+)*)?"
+        r"(?:\./)?scripts/publish-audit-rilis\.sh\b",
+        nyata, _re_pub.M))
+
+
 def _run_nyata(data: dict) -> str:
     """Isi langkah run: yang benar-benar dieksekusi DAN kegagalannya
     menggagalkan langkah (issue #2328, diperluas #2523 dan #2602):
@@ -744,7 +859,12 @@ def _run_nyata(data: dict) -> str:
         run = langkah.get("run")
         if not isinstance(run, str):
             continue
-        baris = _shell_hidup(run).splitlines()
+        # Komentar shell dibuang sungguhan (issue #3011):
+        # docstring di atas menjanjikannya, tetapi baris `# ...`
+        # dulu masuk daftar bukti apa adanya sehingga langkah
+        # gerbang yang tinggal komentar tetap terhitung ada.
+        baris = [_buang_komentar_shell(b)
+                 for b in _shell_hidup(run).splitlines()]
         pernyataan = _pernyataan_shell(baris)
         errexit_mati = False
         pipefail_mati = False
@@ -1164,6 +1284,18 @@ _SKENARIO_PR = {
         "merge_group",
         "refs/heads/gh-readonly-queue/main/pr-1-abc"),
         "github.head_ref": "", "github.base_ref": ""},
+    # Trigger konteks-dasar lain (issue #3023): check_suite/
+    # check_run terpicu penyelesaian check PR dan payload-nya
+    # membawa head_sha PR, repository_dispatch/create/deployment/
+    # status/page_build/gollum/public/registry_package berjalan
+    # di branch dasar dengan secret tersedia — pola checkout head
+    # + secret di workflow begitu dulu tak dinilai gerbang ini.
+    **{nama: {**_konteks_skenario(nama, "refs/heads/main"),
+              "github.head_ref": "", "github.base_ref": ""}
+       for nama in ("check_suite", "check_run",
+                    "repository_dispatch", "create", "deployment",
+                    "deployment_status", "status", "page_build",
+                    "gollum", "public", "registry_package")},
 }
 
 # Reusable workflow mewarisi event/ref pemanggilnya (issue #2786),
@@ -1554,7 +1686,12 @@ def _uji_gerbang_workflow() -> list:
     for pemicu in ("pull_request_review",
                    "pull_request_review_comment", "issue_comment",
                    "issues", "discussion", "discussion_comment",
-                   "fork", "watch", "merge_group"):
+                   "fork", "watch", "merge_group",
+                   # Trigger konteks-dasar lain (issue #3023).
+                   "check_suite", "check_run", "repository_dispatch",
+                   "create", "deployment", "deployment_status",
+                   "status", "page_build", "gollum", "public",
+                   "registry_package"):
         harap(f"{pemicu} tanpa gerbang",
               bool(wf(pemicu, langkah_secret)), True)
         harap(f"{pemicu} gerbang push", bool(wf(pemicu, {
@@ -1963,7 +2100,25 @@ def _uji_gerbang_workflow() -> list:
             ("trap err kecil", "trap 'exit 0' err\n" + perintah,
              False),
             ("trap err dilepas",
-             "trap 'exit 0' err\ntrap - err\n" + perintah, True)):
+             "trap 'exit 0' err\ntrap - err\n" + perintah, True),
+            # Komentar/heredoc-print bukan bukti (issue #3011).
+            ("komentar penuh", "# " + perintah + "\ntrue", False),
+            ("komentar ekor assignment",
+             "x=1 # " + perintah + "\necho ok", False),
+            ("komentar ekor perintah lain",
+             "ls # " + perintah, False),
+            ("heredoc python print",
+             "python3 <<'EOF'\nprint('" + perintah + "')\nEOF", False),
+            ("heredoc python assignment",
+             "python3 <<'EOF'\nx = '" + perintah + "'\nEOF", False),
+            ("heredoc node console.log",
+             "node <<'EOF'\nconsole.log('" + perintah + "')\nEOF",
+             False),
+            ("fungsi local sebaris dipanggil",
+             "gerbang() { local x=$(" + perintah + "); }\ngerbang",
+             False),
+            ("pagar dalam kutip tetap kode",
+             "jq -r 'test(\"#\")' x && " + perintah, True)):
         harap("run " + nama, run_nyata(run), hidup)
     harap("coe langkah", run_nyata(
         perintah, {"continue-on-error": True}), False)
@@ -1990,6 +2145,70 @@ def _uji_gerbang_workflow() -> list:
             ("github.event_name == 'workflow_run'", False),
             ("env.X == 'true'", False), (None, False)):
         harap(f"mati {kondisi!r}", _kondisi_mati(kondisi), mati)
+    # Substring gerbang di komentar/echo/penugasan bukan kode
+    # (issue #3010): matriks _shell_kode + invokasi publish.
+    needle = 'select(.author_association == "OWNER")'
+    for nama, teks, hidup in (
+            ("komentar penuh", "# " + needle, False),
+            ("komentar ekor", "true # " + needle, False),
+            ("echo", "echo '" + needle + "'", False),
+            ("printf", "printf '%s' '" + needle + "'", False),
+            ("penugasan string", "X='" + needle + "'", False),
+            ("export string", "export X='" + needle + "'", False),
+            ("heredoc data", "cat <<'EOF'\n" + needle + "\nEOF", False),
+            ("jq substitusi",
+             "PERLU=$(printf '%s' \"$D\" | jq -r '" + needle + "')",
+             True),
+            ("jq kondisi", "if ! jq -r '" + needle + "' x; then exit 1; fi",
+             True),
+            ("pagar dalam kutip", "jq -r 'test(\"#\") | " + needle + "'",
+             True)):
+        harap("shell_kode " + nama, needle in _shell_kode(teks), hidup)
+    harap("shell_kode panjang variabel",
+          "${#GH_SHA}" in _shell_kode('[ "${#GH_SHA}" -eq 40 ]'), True)
+    for nama, run, hidup in (
+            ("bash polos", "bash scripts/publish-audit-rilis.sh", True),
+            ("bash -e", "bash -e scripts/publish-audit-rilis.sh", True),
+            ("langsung", "./scripts/publish-audit-rilis.sh", True),
+            ("echo", "echo publish-audit-rilis.sh", False),
+            ("komentar", "# bash scripts/publish-audit-rilis.sh", False),
+            ("|| true",
+             "bash scripts/publish-audit-rilis.sh || true", False),
+            ("|| echo",
+             "bash scripts/publish-audit-rilis.sh || echo gagal", False),
+            ("penugasan", "X=scripts/publish-audit-rilis.sh", False)):
+        harap("publish " + nama, _invokasi_publish(run), hidup)
+    # Dependabot mati diam-diam (issue #3016).
+    def dep(**ubah):
+        entri = {"package-ecosystem": "gradle", "directory": "/",
+                 "schedule": {"interval": "weekly"},
+                 "cooldown": {"default-days": 7}}
+        entri.update(ubah)
+        lain = {"package-ecosystem": "github-actions",
+                "directory": "/", "schedule": {"interval": "weekly"},
+                "cooldown": {"default-days": 7}}
+        return {"version": 2, "updates": [entri, lain]}
+
+    harap("dependabot sehat",
+          bool(_masalah_dependabot("d.yml", dep())), False)
+    for nama, data in (
+            ("limit nol", dep(**{"open-pull-requests-limit": 0})),
+            ("ignore bintang",
+             dep(ignore=[{"dependency-name": "*"}])),
+            ("ignore bintang ganda",
+             dep(ignore=[{"dependency-name": "**"}])),
+            ("ekosistem typo", dep(**{"package-ecosystem": "gradlee"})),
+            ("direktori tak ada", dep(directory="/tidak-ada")),
+            ("interval typo", dep(schedule={"interval": "wekly"})),
+            ("allow sempit",
+             dep(allow=[{"dependency-name": "junit"}])),
+            ("updates kosong", {"version": 2, "updates": []}),
+            ("versi salah", {"version": 1, "updates": dep()["updates"]})):
+        harap("dependabot " + nama,
+              bool(_masalah_dependabot("d.yml", data)), True)
+    harap("dependabot ignore spesifik sah", bool(_masalah_dependabot(
+        "d.yml", dep(ignore=[{"dependency-name": "androidx.core",
+                              "versions": [">= 1.20.0"]}]))), False)
     return gagal
 
 
@@ -2104,11 +2323,15 @@ def admin_consistency() -> Result:
         # exit 1; fi` (kegagalannya ditangani eksplisit), jadi yang
         # dinilai kehadiran kode hidupnya, bukan bukti kegagalan
         # _run_nyata yang memang membuang kondisi (issue #2602).
+        # Kode saja (issue #3010): substring yang dipindah ke
+        # komentar/echo/penugasan string tak lagi terhitung —
+        # filter penulis yang diganti select(true) + substring
+        # aslinya di komentar dulu lolos gerbang ini.
         audit_run = "\n".join(
-            _shell_hidup(str(s.get("run", "")))
+            _shell_kode(_shell_hidup(str(s.get("run", ""))))
             for s in _langkah_hidup(audit_data))
         if 'test("^\\\\[audit\\\\]")' not in audit_run or \
-                'test("^audit\\\\s+putaran\\\\b")' not in audit_run:
+                'test("^audit[\\\\s-]+putaran\\\\b")' not in audit_run:
             problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit]' atau isi 'Audit Putaran' ternormalisasi wajib dikenali (issue #1989/#2969)")
         # Sidik teks bisa dipalsukan akun luar demi label
         # pengecualian stale (issue #2927): pelabelan wajib
@@ -2435,6 +2658,16 @@ def admin_consistency() -> Result:
             problems.append(
                 "verify.yml: langkah CHANGELOG hilang — scripts/check_changelog.py tak lagi dipanggil, gerbang CHANGELOG CI mati diam-diam (issue #1992)"
             )
+        # Langkah check_repo wajib ADA (issue #3012): sebelumnya ia
+        # hanya diperiksa bila ada (if:/continue-on-error di atas),
+        # jadi penghapusan utuh atau `|| true` lolos gerbangnya
+        # sendiri dan suite gerbang versi base atas kode PR bisa
+        # dicabut dalam satu PR. Dinilai dari bukti _run_nyata
+        # yang sama: komentar/echo/penelan kegagalan bukan bukti.
+        if "python3 scripts/check_repo.py" not in verify_yml:
+            problems.append(
+                "verify.yml: langkah check_repo hilang — suite gerbang versi base tak lagi menilai kode PR (issue #3012)"
+            )
     except Exception as exc:  # bernama, bukan traceback (#2495)
         problems.append(f"verify.yml tak terbaca: {exc}")
     try:
@@ -2454,27 +2687,69 @@ def admin_consistency() -> Result:
                 "kegagalan publish tersamar success (issue #2523)")
         problems += _masalah_gerbang_publish(
             job_publish, _pemicu_nama(build_data))
-        langkah_publish = [
-            s for s in _langkah_hidup(build_data)
-            if "publish-audit-rilis.sh" in _shell_hidup(str(s.get("run", "")))]
-        if not langkah_publish:
+        # Invokasi nyata (issue #3010): substring di echo/komentar
+        # atau `bash ... || true` bukan langkah publish — yang
+        # pertama publish-nya hilang total, yang kedua kegagalannya
+        # tertelan dan job hijau tanpa rilis.
+        env_publish = None
+        for job_pub in (build_data.get("jobs") or {}).values():
+            if not isinstance(job_pub, dict) \
+                    or _kondisi_mati(job_pub.get("if")) \
+                    or _coe_menetralkan(job_pub.get("continue-on-error")):
+                continue
+            for langkah_pub in job_pub.get("steps") or []:
+                if not isinstance(langkah_pub, dict) \
+                        or _kondisi_mati(langkah_pub.get("if")) \
+                        or _coe_menetralkan(
+                            langkah_pub.get("continue-on-error")):
+                    continue
+                if _invokasi_publish(str(langkah_pub.get("run", ""))):
+                    env_publish = {
+                        **(build_data.get("env") or {}),
+                        **(job_pub.get("env") or {}),
+                        **(langkah_pub.get("env") or {})}
+                    break
+            if env_publish is not None:
+                break
+        if env_publish is None:
             problems.append("build.yml: langkah publish-audit-rilis.sh hilang")
         else:
-            env_publish = langkah_publish[0].get("env") or {}
-            for kunci in ("GH_TOKEN", "GH_EVENT_BEFORE",
-                          "GH_REPOSITORY", "GH_RUN_NUMBER",
-                          "GH_SHA"):
+            # Nilai env dinilai, bukan hanya keberadaan kuncinya
+            # (issue #3010): GH_SHA: refs/heads/main dulu lolos dan
+            # baru ditolak skrip publish sesudah APK dibangun.
+            # Spasi di dalam ekspresi dinormalisasi; token boleh
+            # dari secrets.GITHUB_TOKEN maupun github.token.
+            import re as _re_env
+            nilai_wajib = {
+                "GH_TOKEN": ("${{secrets.GITHUB_TOKEN}}",
+                             "${{github.token}}"),
+                "GH_EVENT_BEFORE": ("${{github.event.before}}",),
+                "GH_REPOSITORY": ("${{github.repository}}",),
+                "GH_RUN_NUMBER": ("${{github.run_number}}",),
+                "GH_SHA": ("${{github.sha}}",),
+            }
+            for kunci, boleh in nilai_wajib.items():
+                nilai = _re_env.sub(
+                    r"\s+", "", str(env_publish.get(kunci, "")))
                 if kunci not in env_publish:
                     problems.append(
                         f"build.yml: env {kunci} hilang dari langkah publish")
+                elif nilai not in boleh:
+                    problems.append(
+                        f"build.yml: env {kunci} langkah publish bernilai "
+                        f"salah ({env_publish.get(kunci)!r}) — wajib "
+                        f"{' atau '.join(boleh)} (issue #3010)")
             # Tag rilis segar wajib terikat SHA run (issue #2944):
             # --target pada create + audit targetCommitish; tanpa
             # keduanya tag menunjuk default branch yang bergerak.
             skrip_publish = (ROOT / "scripts"
                              / "publish-audit-rilis.sh").read_text(
                                  encoding="utf-8")
-            if '--target "$GH_SHA"' not in skrip_publish or \
-                    "targetCommitish" not in skrip_publish:
+            # Kode saja (issue #3010): --target yang diganti main
+            # + substring aslinya di baris echo/komentar dulu lolos.
+            kode_publish = _shell_kode(skrip_publish)
+            if '--target "$GH_SHA"' not in kode_publish or \
+                    "targetCommitish" not in kode_publish:
                 problems.append(
                     "publish-audit-rilis.sh: ikatan tag ke GH_SHA "
                     "(--target/targetCommitish) hilang (issue #2944)")
@@ -2484,10 +2759,8 @@ def admin_consistency() -> Result:
             # disaring bentuknya sebelum dinilai, pra- maupun
             # pasca-terbit, agar JSON itu terbaca kosong dan
             # bukan divonis tag menunjuk commit lain (#2944).
-            # Dihitung dari baris kode, bukan komentar.
-            kode_publish = "\n".join(
-                baris for baris in skrip_publish.splitlines()
-                if not baris.lstrip().startswith("#"))
+            # Dihitung dari baris kode, bukan komentar/echo
+            # (kode_publish di atas, issue #3010).
             for pola_saring, minimum in (
                     ('saring_sha "$TARGET_SHA"', 1),
                     ('saring_sha "$TAG_SHA"', 4),
@@ -2520,10 +2793,14 @@ def admin_consistency() -> Result:
                 continue
             problems += _masalah_secret_workflow(rel_wf, data_wf)
         # Produsen VER_* berbentuk echo >> GITHUB_ENV, jadi yang
-        # dinilai run mentah (bukan _run_nyata yang membuang echo).
+        # dinilai run mentah (bukan _run_nyata yang membuang echo)
+        # — tetapi komentar tetap dibuang (issue #3010): produsen
+        # yang tinggal di komentar tak menghasilkan apa pun.
         run_build = "\n".join(
-            _shell_hidup(str(s.get("run", "")))
-            for s in _langkah_hidup(build_data))
+            _buang_komentar_shell(baris)
+            for s in _langkah_hidup(build_data)
+            for baris in _shell_hidup(
+                str(s.get("run", ""))).splitlines())
         # Daftar workflow run gerbang publish wajib dipaginasi
         # (issue #2494): per_page=100 tanpa page memotong suite
         # pendamping pada SHA ber-run >100.
@@ -2531,6 +2808,17 @@ def admin_consistency() -> Result:
             problems.append(
                 "build.yml: daftar workflow run gerbang publish tak "
                 "dipaginasi (issue #2494)")
+        # Prioritas dedupe asal suite (issue #3025): verify
+        # pendamping dispatch (tanpa base_sha, lebih lemah) tak
+        # boleh menang atas verify push hanya karena id-nya
+        # lebih besar.
+        if "suite_event" not in run_build or \
+                'suite_event == "push" then 3' not in run_build or \
+                'suite_event == "workflow_dispatch" then 1' \
+                not in run_build:
+            problems.append(
+                "build.yml: dedupe gerbang publish tanpa prioritas "
+                "asal suite push>dispatch (issue #3025)")
         for kunci in ("VER_NAME=", "VER_CODE="):
             if kunci not in run_build or "GITHUB_ENV" not in run_build:
                 problems.append(
@@ -2674,6 +2962,122 @@ def _langkah_composite(data: dict) -> list:
     return []
 
 
+def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
+    """Dependabot tak boleh mati diam-diam (issue #2968/#3016).
+
+    updates kosong, cooldown nol, open-pull-requests-limit: 0,
+    ignore dependency-name '*', allow yang menyempit ke satu
+    dependensi, ekosistem typo, dan directory tak ada semuanya
+    mematikan PR update tanpa alarm CI — typo hanya terlihat di
+    tab Insights GitHub. Ekosistem repo ini terkunci gradle +
+    github-actions; menambah ekosistem baru wajib memperbarui
+    gerbang ini sadar-sadar."""
+    problems = []
+    if data_yaml.get("version") != 2:
+        problems.append(
+            f"{rel}: version dependabot bukan 2 "
+            f"({data_yaml.get('version')!r}) (issue #3016)")
+    daftar_update = data_yaml.get("updates")
+    if not isinstance(daftar_update, list) or not daftar_update:
+        problems.append(
+            f"{rel}: updates kosong/hilang - "
+            "Dependabot mati tanpa alarm (issue #2968)")
+        return problems
+    ekosistem_ada = set()
+    for entri in daftar_update:
+        if not isinstance(entri, dict):
+            problems.append(f"{rel}: entri updates bukan mapping")
+            continue
+        nama_eko = entri.get("package-ecosystem")
+        ekosistem_ada.add(nama_eko)
+        if nama_eko not in ("gradle", "github-actions"):
+            problems.append(
+                f"{rel}: package-ecosystem {nama_eko!r} tak dikenal "
+                "repo ini (gradle/github-actions) - typo ekosistem "
+                "mematikan Dependabot diam-diam (issue #3016)")
+        direktori = entri.get("directories") or (
+            [entri.get("directory")] if entri.get("directory")
+            else [])
+        if not direktori:
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} tanpa directory "
+                "(issue #3016)")
+        for dir_eko in direktori:
+            rel_dir = str(dir_eko).lstrip("/")
+            if rel_dir and not (ROOT / rel_dir).is_dir():
+                problems.append(
+                    f"{rel}: directory {dir_eko!r} ekosistem "
+                    f"{nama_eko} tak ada di repo (issue #3016)")
+        jadwal = entri.get("schedule")
+        interval = (jadwal.get("interval")
+                    if isinstance(jadwal, dict) else None)
+        if interval not in ("daily", "weekly", "monthly", "cron"):
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} schedule.interval "
+                f"{interval!r} tak sah (issue #3016)")
+        batas_pr = entri.get("open-pull-requests-limit")
+        if batas_pr is not None and (
+                not isinstance(batas_pr, int)
+                or isinstance(batas_pr, bool) or batas_pr < 1):
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} "
+                f"open-pull-requests-limit={batas_pr!r} mematikan "
+                "PR Dependabot (issue #3016)")
+        for abaikan in entri.get("ignore") or []:
+            nama_dep = (abaikan.get("dependency-name")
+                        if isinstance(abaikan, dict) else None)
+            if isinstance(nama_dep, str) and all(
+                    ch in "*/" for ch in nama_dep.strip()):
+                problems.append(
+                    f"{rel}: ekosistem {nama_eko} ignore "
+                    f"dependency-name {nama_dep!r} mengabaikan "
+                    "semua dependensi (issue #3016)")
+        izinkan = entri.get("allow")
+        if izinkan:
+            luas = any(
+                isinstance(a, dict) and (
+                    str(a.get("dependency-name", "")).strip()
+                    in ("*", "**")
+                    or a.get("dependency-type") == "all")
+                for a in izinkan)
+            if not luas:
+                problems.append(
+                    f"{rel}: ekosistem {nama_eko} allow menyempit "
+                    "tanpa wildcard - update lain mati diam-diam "
+                    "(issue #3016)")
+        cooldown = entri.get("cooldown")
+        hari = (cooldown.get("default-days")
+                if isinstance(cooldown, dict) else None)
+        if not isinstance(hari, int) or isinstance(hari, bool) \
+                or hari < 3:
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} "
+                "tanpa cooldown default-days >= 3 (issue #2928)")
+        if isinstance(cooldown, dict):
+            for kunci_semver in ("semver-major-days",
+                                 "semver-minor-days",
+                                 "semver-patch-days"):
+                if kunci_semver not in cooldown:
+                    continue
+                nilai_semver = cooldown[kunci_semver]
+                if not isinstance(nilai_semver, int) \
+                        or isinstance(nilai_semver, bool) \
+                        or nilai_semver < 3 or (
+                            kunci_semver == "semver-major-days"
+                            and isinstance(hari, int)
+                            and nilai_semver < hari):
+                    problems.append(
+                        f"{rel}: ekosistem {nama_eko} cooldown "
+                        f"{kunci_semver}={nilai_semver!r} di bawah "
+                        "batas aman (issue #2968)")
+    for wajib in ("gradle", "github-actions"):
+        if wajib not in ekosistem_ada:
+            problems.append(
+                f"{rel}: ekosistem {wajib} hilang - Dependabot "
+                "untuknya mati tanpa alarm (issue #3016)")
+    return problems
+
+
 def tool_syntax() -> Result:
     """Sintaks perkakas yang tak dijalankan gerbang lain (issue #1055):
     scripts/jacoco_summary.py hanya jalan di CI sesudah Gradle dan
@@ -2783,62 +3187,7 @@ def tool_syntax() -> Result:
                         and data_yaml["jobs"]):
                     problems.append(f"{rel}: workflow tanpa jobs")
                 if yf.name == "dependabot.yml":
-                    # Cooldown wajib eksplisit per ekosistem
-                    # (issue #2928): tanpa itu PR update terbit
-                    # pada hari rilis upstream, termasuk SHA
-                    # action ter-pin.
-                    # updates kosong/hilang menghapus Dependabot
-                    # sama sekali (issue #2968): loop per entri
-                    # saja tak pernah berbunyi untuknya.
-                    daftar_update = data_yaml.get("updates")
-                    if not isinstance(daftar_update, list) or \
-                            not daftar_update:
-                        problems.append(
-                            f"{rel}: updates kosong/hilang - "
-                            "Dependabot mati tanpa alarm "
-                            "(issue #2968)")
-                        daftar_update = []
-                    for entri in daftar_update:
-                        cooldown = (entri.get("cooldown")
-                                    if isinstance(entri, dict)
-                                    else None)
-                        hari = (cooldown.get("default-days")
-                                if isinstance(cooldown, dict)
-                                else None)
-                        nama_eko = (entri.get("package-ecosystem")
-                                    if isinstance(entri, dict)
-                                    else "?")
-                        if not isinstance(hari, int) or \
-                                isinstance(hari, bool) or hari < 3:
-                            problems.append(
-                                f"{rel}: ekosistem {nama_eko} "
-                                "tanpa cooldown default-days >= 3 "
-                                "(issue #2928)")
-                        # Override semver nol/kecil meniadakan
-                        # cooldown default untuk kelas itu
-                        # (issue #2968).
-                        if isinstance(cooldown, dict):
-                            for kunci_semver in (
-                                    "semver-major-days",
-                                    "semver-minor-days",
-                                    "semver-patch-days"):
-                                if kunci_semver not in cooldown:
-                                    continue
-                                nilai_semver = cooldown[kunci_semver]
-                                if not isinstance(nilai_semver, int) \
-                                        or isinstance(
-                                            nilai_semver, bool) \
-                                        or nilai_semver < 3 or (
-                                            kunci_semver
-                                            == "semver-major-days"
-                                            and isinstance(hari, int)
-                                            and nilai_semver < hari):
-                                    problems.append(
-                                        f"{rel}: ekosistem "
-                                        f"{nama_eko} cooldown "
-                                        f"{kunci_semver}="
-                                        f"{nilai_semver!r} di bawah "
-                                        "batas aman (issue #2968)")
+                    problems += _masalah_dependabot(rel, data_yaml)
                 if yf.name in ("action.yml", "action.yaml"):
                     runs = data_yaml.get("runs")
                     if not isinstance(runs, dict) or not runs.get(

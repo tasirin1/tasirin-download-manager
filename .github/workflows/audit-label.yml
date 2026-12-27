@@ -86,12 +86,14 @@ jobs:
           # agar "[Audit] " dan isi berawalan baris kosong tetap
           # dikenali, dan penulis wajib tepercaya agar sidik tak
           # bisa dipalsukan akun luar demi kebal stale.
-          # Normalisasi sidik (issue #2969): varian dekat yang sah
-          # -- judul berawalan spasi/tab sesudah [audit]/tanpa
-          # spasi, isi ber-BOM, spasi ganda, atau penekanan
-          # markdown -- tak boleh luput label hanya karena
-          # format kecil.
-          if ! PERLU=$(printf '%s' "$DAFTAR" | jq -r 'def bersih: (sub("^\uFEFF"; "") | sub("^\\s+"; "") | sub("^(\\*\\*|__|#+\\s*|>\\s*)"; "") | sub("^\\s+"; "") | ascii_downcase); .[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select((.title | bersih | test("^\\[audit\\]")) or ((.body // "") | bersih | test("^audit\\s+putaran\\b"))) | select((.labels | map(.name) | index("audit") == null) or (.labels | map(.name) | index("security") == null)) | .number'); then
+          # Normalisasi sidik (issue #2969, diperluas #3022):
+          # varian dekat yang sah -- judul berawalan spasi/tab
+          # sesudah [audit]/tanpa spasi, isi ber-BOM, spasi ganda,
+          # penekanan markdown BERLAPIS (kutip+tebal, backtick,
+          # penanda daftar), karakter lebar-nol, dan pemisah
+          # strip Audit-Putaran -- tak boleh luput label hanya
+          # karena format kecil.
+          if ! PERLU=$(printf '%s' "$DAFTAR" | jq -r 'def bersih: (def kupas: if test("^\\s*(\\*\\*|__|\\*|_|#+\\s*|>\\s*|`+|[-+]\\s+)") then sub("^\\s*(\\*\\*|__|\\*|_|#+\\s*|>\\s*|`+|[-+]\\s+)"; "") | kupas else . end; gsub("(?<a>audit)[\u200B\u200C\u200D\u2060\uFEFF]+(?<b>putaran)"; "\(.a) \(.b)"; "i") | gsub("[\uFEFF\u200B\u200C\u200D\u2060]"; "") | kupas | sub("^\\s+"; "") | ascii_downcase); .[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select((.title | bersih | test("^\\[audit\\]")) or ((.body // "") | bersih | test("^audit[\\s-]+putaran\\b"))) | select((.labels | map(.name) | index("audit") == null) or (.labels | map(.name) | index("security") == null)) | .number'); then
             echo "::error::Gagal menyaring issue audit - pelabelan audit dibatalkan."
             exit 1
           fi

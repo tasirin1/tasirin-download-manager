@@ -1730,8 +1730,12 @@ def cek_remote_dm(gagal):
             baris = f.read().splitlines()
         if len(baris) < 5:
             gagal.append("assets/extract.js tampak di-minify satu baris (pemicu Wacatac) — wajib readable")
-        elif baris and max(len(b) for b in baris) > 5000:
-            gagal.append("assets/extract.js ada baris >5000 karakter (risiko flag satu-baris) — pecah readable")
+        elif baris and (max(len(b) for b in baris) > 1000
+                        or sum(len(b) for b in baris) / len(baris) > 200):
+            # Kepadatan baris (issue #3026), sejajar cek-cepat.sh:
+            # minifikasi 5-20 baris raksasa lolos hitungan baris
+            # dan ambang maks lama 5000.
+            gagal.append("assets/extract.js tampak di-minify (baris maks/rata-rata terlalu padat, pemicu Wacatac) — pecah readable")
     except OSError:
         # Hilang/tak terbaca adalah vonis, bukan lolos diam-diam
         # (issue #616): extract.js dimuat WebExtractActivity saat
