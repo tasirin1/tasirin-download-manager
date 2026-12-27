@@ -480,6 +480,39 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_pasanganTertanamBatasTakLazimDisamarkan() {
+        // Issue #2989: pemindai pasangan tertanam #2931 lolos
+        // pada batas `)`/`>`/`+` sebelum nama rahasia dan
+        // menyisakan ekor sesudah `<` di nilai telanjang.
+        // Ekspektasi dibuktikan port-2989-embedded-boundary.py.
+        val cases = mapOf(
+            "note=x)token=ZZQVAL99 end" to
+                "note=x)token=<redacted> end",
+            "note=x>token=ZZQVAL99 end" to
+                "note=x>token=<redacted> end",
+            "note=x+token=ZZQVAL99 end" to
+                "note=x+token=<redacted> end",
+            "note=x token=abc<ZZQVAL99 end" to
+                "note=x token=<redacted> end",
+            "note=x)token=ZZQVAL99,next=1" to
+                "note=x)token=<redacted>,next=1",
+            // Jinak, penjaga hitung, dan penanda lama tetap tampil.
+            "note=x)token_count=3 end" to
+                "note=x)token_count=3 end",
+            "note=x)note=hello end" to
+                "note=x)note=hello end",
+            "note=x)token=<redacted> end" to
+                "note=x)token=<redacted> end"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(
+                expected,
+                ServerSecurity.redactLogTextForExport(input)
+            )
+        }
+    }
+
+    @Test
     fun redactQuery_pemisahTakLazimDisamarkan() {
         // Issue #2570: pemisah ganda-terenkode dan tak lazim di
         // query bersarang tak lagi meloloskan rahasia pihak ketiga.

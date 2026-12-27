@@ -1087,14 +1087,20 @@ object ServerSecurity {
      *  menelan nilainya -- pemindaian lanjut sesudah pemisahnya,
      *  jadi pasangan bersarang lebih dalam tetap terlihat.
      *  Nilai yang sudah persis penanda redaksi dibiarkan, dan
-     *  ekor sesudah `&`/pemisah lain dipertahankan. Murni; nilai
-     *  harapan dibuktikan port Python 1:1. */
+     *  ekor sesudah `&`/pemisah lain dipertahankan. Batas awal
+     *  nama adalah batas nama sejati -- karakter sebelumnya
+     *  bukan huruf/digit (issue #2989): himpunan batas tetap
+     *  sebelumnya lolos pada `)`/`>`/`+`, dan nilai telanjang
+     *  yang berhenti di `<`/kutip menyisakan ekor rahasia
+     *  sesudahnya, jadi nilai telanjang kini berjalan sampai
+     *  pemisah lapangan sejati saja. Murni; nilai harapan
+     *  dibuktikan port Python 1:1. */
     private fun redactEmbeddedSecretPair(inner: String): String {
         val out = StringBuilder(inner.length)
         var i = 0
         while (i < inner.length) {
             val c = inner[i]
-            val prevOk = i == 0 || inner[i - 1] in "\"'=:;,&|#([{ \t/\\"
+            val prevOk = i == 0 || !inner[i - 1].isLetterOrDigit()
             if (!prevOk || !(c.isLetter() || c in "_.-")) {
                 out.append(c)
                 i++
@@ -1160,7 +1166,7 @@ object ServerSecurity {
                 continue
             }
             var e = v
-            while (e < inner.length && inner[e] !in " \t,;]}&|#<\"'") e++
+            while (e < inner.length && inner[e] !in " \t,;]}&|#") e++
             val value = inner.substring(v, e)
             if (isSecretNameForLog(name) && value.isNotEmpty() &&
                 value != "<redacted>"
