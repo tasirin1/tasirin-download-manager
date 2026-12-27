@@ -105,4 +105,24 @@ class RepositoryProgressEpochTest {
         )
         assertTrue(calls == listOf("clear", "clearFlag"))
     }
+
+    @Test
+    fun `flag utang bertipe korup dan marker berkas dinilai pending (issue 3006)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (port-util-maraton9.py).
+        assertTrue(readProgressInvalidationFlag { true })
+        assertFalse(readProgressInvalidationFlag { false })
+        assertTrue(
+            readProgressInvalidationFlag {
+                throw ClassCastException("tipe salah")
+            }
+        )
+        assertTrue(progressDebtPending(flag = false, markerExists = true))
+        assertTrue(progressDebtPending(flag = true, markerExists = false))
+        assertFalse(progressDebtPending(flag = false, markerExists = false))
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/data/DownloadRepository.kt"
+        val src = SourceLocator.findSource(rel)!!.readText()
+        assertTrue(src.contains("progress_invalidated.marker"))
+        assertTrue(src.contains("createNewFile()"))
+    }
 }

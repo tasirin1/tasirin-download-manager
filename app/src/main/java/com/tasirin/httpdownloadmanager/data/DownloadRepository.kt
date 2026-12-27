@@ -3,6 +3,7 @@ package com.tasirin.httpdownloadmanager.data
 import android.content.Context
 import android.util.Log
 import com.tasirin.httpdownloadmanager.util.Crypto
+import java.io.File
 import java.util.Collections
 
 class DownloadRepository(context: Context) {
@@ -50,10 +51,22 @@ class DownloadRepository(context: Context) {
     // blob dicoba dan baru dibersihkan sesudah penghapusan terbukti,
     // jadi kematian proses tak membangkitkan byte yang dibatalkan.
     // Nilai awal dibaca dari disk agar instance baru langsung tahu.
+    // Penanda utang kedua berupa berkas marker kosong
+    // (issue #3006): commit SharedPreferences menulis ulang
+    // seluruh berkas dan gagal saat disk penuh, sedangkan
+    // membuat berkas kosong hanya butuh entri direktori --
+    // utang tetap tercatat lintas proses pada kegagalan
+    // commit ganda yang dulu hanya hidup di memori.
+    private val progressDebtMarker =
+        File(context.filesDir, "progress_invalidated.marker")
     private var progressInvalidationPending: Boolean =
-        runCatching {
-            progressPrefs.getBoolean(KEY_PROGRESS_INVALIDATED, false)
-        }.getOrDefault(false)
+        progressDebtPending(
+            readProgressInvalidationFlag {
+                progressPrefs.getBoolean(KEY_PROGRESS_INVALIDATED, false)
+            },
+            runCatching { progressDebtMarker.exists() }
+                .getOrDefault(false)
+        )
 
     // True bila load terakhir menemukan kredensial tersimpan lemah
     // (plaintext eksplisit/legacy) — engine menindaklanjutinya dengan
@@ -168,9 +181,13 @@ class DownloadRepository(context: Context) {
         // Penanda persisten bisa mendarat sesudah instance ini
         // dibuat (issue #2894): baca ulang dari disk.
         if (!progressInvalidationPending) {
-            progressInvalidationPending = runCatching {
-                progressPrefs.getBoolean(KEY_PROGRESS_INVALIDATED, false)
-            }.getOrDefault(false)
+            progressInvalidationPending = progressDebtPending(
+                readProgressInvalidationFlag {
+                    progressPrefs.getBoolean(KEY_PROGRESS_INVALIDATED, false)
+                },
+                runCatching { progressDebtMarker.exists() }
+                    .getOrDefault(false)
+            )
         }
         if (!shouldOverlayStoredProgress(progressInvalidationPending)) {
             // Blob progres pra-pembatalan belum terhapus dari disk
@@ -286,8 +303,13 @@ class DownloadRepository(context: Context) {
         progressVersion = progressVersionAfterSave(progressVersion, commitOk)
         if (commitOk) {
             // Blob kini progres segar pasca-pembatalan; utang
-            // penghapusan lama lunas tertimpa.
-            progressInvalidationPending = false
+            // penghapusan lama lunas tertimpa. Marker utang
+            // ikut dibuang (issue #3006); bila tak terbuang,
+            // utang tetap pending fail-closed.
+            runCatching { progressDebtMarker.delete() }
+            progressInvalidationPending =
+                runCatching { progressDebtMarker.exists() }
+                    .getOrDefault(true)
         } else {
             Log.w("DownloadRepository", "Progress commit failed")
         }
@@ -316,8 +338,8 @@ class DownloadRepository(context: Context) {
         // Catat utang di disk DULU (issue #2894): bila commit
         // penghapusan blob sesudah ini gagal lalu proses mati,
         // instance berikutnya tetap tahu overlay wajib dilewati.
-        val flagPersisted = progressPrefs.edit()
-            .putBoolean(KEY_PROGRESS_INVALIDATED, true).commit()
+        val flagPersisted =
+            persistProgressInvalidationFlag(blocking = true)
         if (settleProgressInvalidation(
                 clearBlobs = { clearProgressBlobs(blocking = true) },
                 clearFlag = { clearProgressInvalidationFlag(blocking = true) },
@@ -548,8 +570,8 @@ class DownloadRepository(context: Context) {
      *  utang tetap pending dan load berikutnya mencoba lagi (blob
      *  sudah absen, jadi percobaan ulang itu murah). Hanya di dalam
      *  monitor kelas ini. */
-    private fun clearProgressInvalidationFlag(blocking: Boolean): Boolean =
-        if (blocking) {
+    private fun clearProgressInvalidationFlag(blocking: Boolean): Boolean {
+        val prefsOk = if (blocking) {
             progressPrefs.edit().remove(KEY_PROGRESS_INVALIDATED).commit()
         } else {
             // Sejalan penghapusan blob non-blocking: apply yang
@@ -559,19 +581,37 @@ class DownloadRepository(context: Context) {
             progressPrefs.edit().remove(KEY_PROGRESS_INVALIDATED).apply()
             true
         }
+        // Marker utang wajib ikut hilang (issue #3006):
+        // marker tersisa membuat load berikutnya menilai
+        // utang masih pending dan mencoba lagi, fail-closed.
+        runCatching { progressDebtMarker.delete() }
+        val markerGone = !runCatching { progressDebtMarker.exists() }
+            .getOrDefault(true)
+        return prefsOk && markerGone
+    }
 
     /** Catat (ulang) penanda utang persisten (issue #2939): dipanggil
      *  settleProgressInvalidation hanya bila penghapusan blob gagal,
      *  termasuk varian pencatatan awal invalidateProgress yang gagal
      *  dan jalur writePrepared yang belum punya penanda sama sekali.
      *  Hanya di dalam monitor kelas ini. */
-    private fun persistProgressInvalidationFlag(blocking: Boolean): Boolean =
-        if (blocking) {
+    private fun persistProgressInvalidationFlag(blocking: Boolean): Boolean {
+        // Marker berkas kosong dicatat lebih dulu (issue
+        // #3006): ia bertahan pada kegagalan commit prefs
+        // ganda (disk penuh) yang dulu menghilangkan utang
+        // saat proses mati.
+        val markerOk = runCatching {
+            progressDebtMarker.exists() ||
+                progressDebtMarker.createNewFile()
+        }.getOrDefault(false)
+        val prefsOk = if (blocking) {
             progressPrefs.edit().putBoolean(KEY_PROGRESS_INVALIDATED, true).commit()
         } else {
             progressPrefs.edit().putBoolean(KEY_PROGRESS_INVALIDATED, true).apply()
             true
         }
+        return prefsOk || markerOk
+    }
 
     /** Quad cabang restore (issue #2635): field gagal decrypt
      *  mempertahankan blob tersimpan, field sehat dienkripsi
@@ -867,6 +907,25 @@ internal fun progressInvalidationSettled(
  *  dan kematian proses membangkitkan byte yang dibatalkan. Bila
  *  blob gagal, penanda justru dicatat (ulang) agar utang bertahan
  *  lintas proses. Murni; urutan dibuktikan port Python 1:1. */
+/** Baca flag utang progres tahan tipe korup (issue #3006,
+ *  murni): nilai tersimpan bertipe salah (restore/edit
+ *  tangan) dinilai pending, bukan false -- overlay blob
+ *  basi tak boleh berjalan seolah tak ada utang. */
+internal fun readProgressInvalidationFlag(
+    read: () -> Boolean
+): Boolean = try {
+    read()
+} catch (e: ClassCastException) {
+    true
+}
+
+/** Utang invalidasi progres pending bila flag prefs ATAU
+ *  marker berkasnya ada (issue #3006, murni). */
+internal fun progressDebtPending(
+    flag: Boolean,
+    markerExists: Boolean
+): Boolean = flag || markerExists
+
 internal fun settleProgressInvalidation(
     clearBlobs: () -> Boolean,
     clearFlag: () -> Boolean,
