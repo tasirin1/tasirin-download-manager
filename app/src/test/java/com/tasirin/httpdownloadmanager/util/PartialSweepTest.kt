@@ -87,7 +87,8 @@ class PartialSweepTest {
         // Nama warisan 8 karakter tetap terkelola (perlindungan +
         // hapus), berdampingan nama kini.
         val itemA = DownloadItem(
-            id = a, url = "https://example.com/f", fileName = "video.mp4"
+            id = a, url = "https://example.com/f", fileName = "video.mp4",
+            state = DownloadState.PAUSED, bytesDownloaded = 10, totalBytes = 100
         )
         val names = adaptiveTempNames(itemA)
         assertTrue(names.contains("~12345678aaaabbbbvideo.videoMp4.part"))
