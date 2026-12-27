@@ -2161,6 +2161,37 @@ def _uji_gerbang_workflow() -> list:
              "bash scripts/publish-audit-rilis.sh || echo gagal", False),
             ("penugasan", "X=scripts/publish-audit-rilis.sh", False)):
         harap("publish " + nama, _invokasi_publish(run), hidup)
+    # Dependabot mati diam-diam (issue #3016).
+    def dep(**ubah):
+        entri = {"package-ecosystem": "gradle", "directory": "/",
+                 "schedule": {"interval": "weekly"},
+                 "cooldown": {"default-days": 7}}
+        entri.update(ubah)
+        lain = {"package-ecosystem": "github-actions",
+                "directory": "/", "schedule": {"interval": "weekly"},
+                "cooldown": {"default-days": 7}}
+        return {"version": 2, "updates": [entri, lain]}
+
+    harap("dependabot sehat",
+          bool(_masalah_dependabot("d.yml", dep())), False)
+    for nama, data in (
+            ("limit nol", dep(**{"open-pull-requests-limit": 0})),
+            ("ignore bintang",
+             dep(ignore=[{"dependency-name": "*"}])),
+            ("ignore bintang ganda",
+             dep(ignore=[{"dependency-name": "**"}])),
+            ("ekosistem typo", dep(**{"package-ecosystem": "gradlee"})),
+            ("direktori tak ada", dep(directory="/tidak-ada")),
+            ("interval typo", dep(schedule={"interval": "wekly"})),
+            ("allow sempit",
+             dep(allow=[{"dependency-name": "junit"}])),
+            ("updates kosong", {"version": 2, "updates": []}),
+            ("versi salah", {"version": 1, "updates": dep()["updates"]})):
+        harap("dependabot " + nama,
+              bool(_masalah_dependabot("d.yml", data)), True)
+    harap("dependabot ignore spesifik sah", bool(_masalah_dependabot(
+        "d.yml", dep(ignore=[{"dependency-name": "androidx.core",
+                              "versions": [">= 1.20.0"]}]))), False)
     return gagal
 
 
@@ -2903,6 +2934,122 @@ def _langkah_composite(data: dict) -> list:
     return []
 
 
+def _masalah_dependabot(rel: str, data_yaml: dict) -> list:
+    """Dependabot tak boleh mati diam-diam (issue #2968/#3016).
+
+    updates kosong, cooldown nol, open-pull-requests-limit: 0,
+    ignore dependency-name '*', allow yang menyempit ke satu
+    dependensi, ekosistem typo, dan directory tak ada semuanya
+    mematikan PR update tanpa alarm CI — typo hanya terlihat di
+    tab Insights GitHub. Ekosistem repo ini terkunci gradle +
+    github-actions; menambah ekosistem baru wajib memperbarui
+    gerbang ini sadar-sadar."""
+    problems = []
+    if data_yaml.get("version") != 2:
+        problems.append(
+            f"{rel}: version dependabot bukan 2 "
+            f"({data_yaml.get('version')!r}) (issue #3016)")
+    daftar_update = data_yaml.get("updates")
+    if not isinstance(daftar_update, list) or not daftar_update:
+        problems.append(
+            f"{rel}: updates kosong/hilang - "
+            "Dependabot mati tanpa alarm (issue #2968)")
+        return problems
+    ekosistem_ada = set()
+    for entri in daftar_update:
+        if not isinstance(entri, dict):
+            problems.append(f"{rel}: entri updates bukan mapping")
+            continue
+        nama_eko = entri.get("package-ecosystem")
+        ekosistem_ada.add(nama_eko)
+        if nama_eko not in ("gradle", "github-actions"):
+            problems.append(
+                f"{rel}: package-ecosystem {nama_eko!r} tak dikenal "
+                "repo ini (gradle/github-actions) - typo ekosistem "
+                "mematikan Dependabot diam-diam (issue #3016)")
+        direktori = entri.get("directories") or (
+            [entri.get("directory")] if entri.get("directory")
+            else [])
+        if not direktori:
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} tanpa directory "
+                "(issue #3016)")
+        for dir_eko in direktori:
+            rel_dir = str(dir_eko).lstrip("/")
+            if rel_dir and not (ROOT / rel_dir).is_dir():
+                problems.append(
+                    f"{rel}: directory {dir_eko!r} ekosistem "
+                    f"{nama_eko} tak ada di repo (issue #3016)")
+        jadwal = entri.get("schedule")
+        interval = (jadwal.get("interval")
+                    if isinstance(jadwal, dict) else None)
+        if interval not in ("daily", "weekly", "monthly", "cron"):
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} schedule.interval "
+                f"{interval!r} tak sah (issue #3016)")
+        batas_pr = entri.get("open-pull-requests-limit")
+        if batas_pr is not None and (
+                not isinstance(batas_pr, int)
+                or isinstance(batas_pr, bool) or batas_pr < 1):
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} "
+                f"open-pull-requests-limit={batas_pr!r} mematikan "
+                "PR Dependabot (issue #3016)")
+        for abaikan in entri.get("ignore") or []:
+            nama_dep = (abaikan.get("dependency-name")
+                        if isinstance(abaikan, dict) else None)
+            if isinstance(nama_dep, str) and all(
+                    ch in "*/" for ch in nama_dep.strip()):
+                problems.append(
+                    f"{rel}: ekosistem {nama_eko} ignore "
+                    f"dependency-name {nama_dep!r} mengabaikan "
+                    "semua dependensi (issue #3016)")
+        izinkan = entri.get("allow")
+        if izinkan:
+            luas = any(
+                isinstance(a, dict) and (
+                    str(a.get("dependency-name", "")).strip()
+                    in ("*", "**")
+                    or a.get("dependency-type") == "all")
+                for a in izinkan)
+            if not luas:
+                problems.append(
+                    f"{rel}: ekosistem {nama_eko} allow menyempit "
+                    "tanpa wildcard - update lain mati diam-diam "
+                    "(issue #3016)")
+        cooldown = entri.get("cooldown")
+        hari = (cooldown.get("default-days")
+                if isinstance(cooldown, dict) else None)
+        if not isinstance(hari, int) or isinstance(hari, bool) \
+                or hari < 3:
+            problems.append(
+                f"{rel}: ekosistem {nama_eko} "
+                "tanpa cooldown default-days >= 3 (issue #2928)")
+        if isinstance(cooldown, dict):
+            for kunci_semver in ("semver-major-days",
+                                 "semver-minor-days",
+                                 "semver-patch-days"):
+                if kunci_semver not in cooldown:
+                    continue
+                nilai_semver = cooldown[kunci_semver]
+                if not isinstance(nilai_semver, int) \
+                        or isinstance(nilai_semver, bool) \
+                        or nilai_semver < 3 or (
+                            kunci_semver == "semver-major-days"
+                            and isinstance(hari, int)
+                            and nilai_semver < hari):
+                    problems.append(
+                        f"{rel}: ekosistem {nama_eko} cooldown "
+                        f"{kunci_semver}={nilai_semver!r} di bawah "
+                        "batas aman (issue #2968)")
+    for wajib in ("gradle", "github-actions"):
+        if wajib not in ekosistem_ada:
+            problems.append(
+                f"{rel}: ekosistem {wajib} hilang - Dependabot "
+                "untuknya mati tanpa alarm (issue #3016)")
+    return problems
+
+
 def tool_syntax() -> Result:
     """Sintaks perkakas yang tak dijalankan gerbang lain (issue #1055):
     scripts/jacoco_summary.py hanya jalan di CI sesudah Gradle dan
@@ -3012,62 +3159,7 @@ def tool_syntax() -> Result:
                         and data_yaml["jobs"]):
                     problems.append(f"{rel}: workflow tanpa jobs")
                 if yf.name == "dependabot.yml":
-                    # Cooldown wajib eksplisit per ekosistem
-                    # (issue #2928): tanpa itu PR update terbit
-                    # pada hari rilis upstream, termasuk SHA
-                    # action ter-pin.
-                    # updates kosong/hilang menghapus Dependabot
-                    # sama sekali (issue #2968): loop per entri
-                    # saja tak pernah berbunyi untuknya.
-                    daftar_update = data_yaml.get("updates")
-                    if not isinstance(daftar_update, list) or \
-                            not daftar_update:
-                        problems.append(
-                            f"{rel}: updates kosong/hilang - "
-                            "Dependabot mati tanpa alarm "
-                            "(issue #2968)")
-                        daftar_update = []
-                    for entri in daftar_update:
-                        cooldown = (entri.get("cooldown")
-                                    if isinstance(entri, dict)
-                                    else None)
-                        hari = (cooldown.get("default-days")
-                                if isinstance(cooldown, dict)
-                                else None)
-                        nama_eko = (entri.get("package-ecosystem")
-                                    if isinstance(entri, dict)
-                                    else "?")
-                        if not isinstance(hari, int) or \
-                                isinstance(hari, bool) or hari < 3:
-                            problems.append(
-                                f"{rel}: ekosistem {nama_eko} "
-                                "tanpa cooldown default-days >= 3 "
-                                "(issue #2928)")
-                        # Override semver nol/kecil meniadakan
-                        # cooldown default untuk kelas itu
-                        # (issue #2968).
-                        if isinstance(cooldown, dict):
-                            for kunci_semver in (
-                                    "semver-major-days",
-                                    "semver-minor-days",
-                                    "semver-patch-days"):
-                                if kunci_semver not in cooldown:
-                                    continue
-                                nilai_semver = cooldown[kunci_semver]
-                                if not isinstance(nilai_semver, int) \
-                                        or isinstance(
-                                            nilai_semver, bool) \
-                                        or nilai_semver < 3 or (
-                                            kunci_semver
-                                            == "semver-major-days"
-                                            and isinstance(hari, int)
-                                            and nilai_semver < hari):
-                                    problems.append(
-                                        f"{rel}: ekosistem "
-                                        f"{nama_eko} cooldown "
-                                        f"{kunci_semver}="
-                                        f"{nilai_semver!r} di bawah "
-                                        "batas aman (issue #2968)")
+                    problems += _masalah_dependabot(rel, data_yaml)
                 if yf.name in ("action.yml", "action.yaml"):
                     runs = data_yaml.get("runs")
                     if not isinstance(runs, dict) or not runs.get(
