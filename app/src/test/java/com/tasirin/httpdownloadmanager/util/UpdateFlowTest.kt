@@ -242,6 +242,47 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `slot dialog settings dan update berbagi satu antrean`() {
+        // Ekspektasi port Python 1:1 port-2995.py (4 kasus):
+        // dialog async yang kalah slot diantre, bukan dibuang
+        // senyap, dan tak menumpuk di atas dialog update.
+        assertEquals(
+            UpdateFlow.DialogSlotAction.SHOW,
+            UpdateFlow.dialogSlotAction(false, false)
+        )
+        assertEquals(
+            UpdateFlow.DialogSlotAction.QUEUE,
+            UpdateFlow.dialogSlotAction(true, false)
+        )
+        assertEquals(
+            UpdateFlow.DialogSlotAction.QUEUE,
+            UpdateFlow.dialogSlotAction(false, true)
+        )
+        assertEquals(
+            UpdateFlow.DialogSlotAction.QUEUE,
+            UpdateFlow.dialogSlotAction(true, true)
+        )
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )!!.readText()
+        // Dialog update menunggu slot Settings kosong dan
+        // memberi tahu pendengar saat ia tutup.
+        assertTrue(src.contains("isExternalDialogShowing(activity)"))
+        assertTrue(src.contains("notifyDialogDismissed(activity)"))
+        val settings = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "SettingsActivity.kt"
+        )!!.readText()
+        assertTrue(settings.contains("registerExternalDialog(this, dialog)"))
+        assertTrue(settings.contains("isDialogShowingOn(this)"))
+        // Pemilih volume + diagnostik mengantre saat kalah slot.
+        assertTrue(
+            settings.split("pendingDialogRetries.add").size - 1 >= 6
+        )
+    }
+
+    @Test
     fun `vonis latest membuang antrean update`() {
         // Issue #2845: clearCachedUpdate wajib membuang
         // pendingRequest lebih dulu, agar antrean lama tak

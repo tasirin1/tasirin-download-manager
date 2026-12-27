@@ -27,6 +27,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -61,6 +62,23 @@ object UpdateFlow {
     internal enum class PendingStartAction { START_BOUND, START_UNBOUND }
 
     internal enum class UpdatePresentTarget { CALLER, FOREGROUND, NONE }
+
+    internal enum class DialogSlotAction { SHOW, QUEUE }
+
+    /** Slot dialog satu layar (issue #2995): dialog Settings
+     *  async dan dialog update berbagi satu slot — yang datang
+     *  saat slot terisi diantre, bukan dibuang senyap dan bukan
+     *  menumpuk di atas dialog cancelable=false. Murni agar
+     *  bisa di-unit-test. */
+    internal fun dialogSlotAction(
+        settingsDialogShowing: Boolean,
+        updateDialogShowing: Boolean
+    ): DialogSlotAction =
+        if (settingsDialogShowing || updateDialogShowing) {
+            DialogSlotAction.QUEUE
+        } else {
+            DialogSlotAction.SHOW
+        }
 
     internal enum class LatestAction {
         CANCEL_DOWNLOADING, CLEAR_SESSION, CLEAR_CACHE_ONLY
@@ -276,6 +294,63 @@ object UpdateFlow {
     }
 
     fun isUpdateCheckInFlight(): Boolean = updateCheckInFlight.get()
+
+    /** Dialog non-update yang sedang tampil per activity
+     *  (issue #2995), didaftarkan SettingsActivity.showOnce:
+     *  dialog update tak menumpuk di atasnya, melainkan
+     *  menunggu attachPending sesudah dialog itu tutup.
+     *  Kunci + nilai weak agar activity/dialog tak tertahan
+     *  sesi singleton. */
+    private val externalDialogs =
+        WeakHashMap<AppCompatActivity, WeakReference<AlertDialog>>()
+
+    fun registerExternalDialog(
+        activity: AppCompatActivity,
+        dialog: AlertDialog
+    ) {
+        externalDialogs[activity] = WeakReference(dialog)
+    }
+
+    private fun isExternalDialogShowing(
+        activity: AppCompatActivity
+    ): Boolean = externalDialogs[activity]?.get()?.isShowing == true
+
+    /** True bila dialog sesi update sedang tampil di
+     *  [activity] (issue #2995): showOnce Settings mengantre
+     *  dialognya alih-alih menumpuk di atasnya. */
+    fun isDialogShowingOn(activity: AppCompatActivity): Boolean {
+        val pending = session ?: return false
+        return pending.dialog?.isShowing == true &&
+            pending.dialogActivity?.get() === activity
+    }
+
+    /** Pendengar tutup dialog update (issue #2995): Settings
+     *  mendaftarkannya agar antrean dialognya jalan sesudah
+     *  dialog update tutup. Dilepas di onDestroy pemiliknya;
+     *  activity dinilai weak sebelum pendengar dipanggil. */
+    @Volatile
+    private var dialogDismissedListener:
+        Pair<WeakReference<AppCompatActivity>, () -> Unit>? = null
+
+    fun registerDialogDismissedListener(
+        activity: AppCompatActivity,
+        listener: () -> Unit
+    ) {
+        dialogDismissedListener = WeakReference(activity) to listener
+    }
+
+    fun clearDialogDismissedListener(activity: AppCompatActivity) {
+        if (dialogDismissedListener?.first?.get() === activity) {
+            dialogDismissedListener = null
+        }
+    }
+
+    private fun notifyDialogDismissed(activity: AppCompatActivity) {
+        val registered = dialogDismissedListener ?: return
+        if (registered.first.get() === activity) {
+            registered.second.invoke()
+        }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -768,6 +843,17 @@ object UpdateFlow {
         ) {
             return
         }
+        // Slot dialog layar ini sedang diisi dialog Settings
+        // (issue #2995): tunda presentasi, jangan menumpuk.
+        // Sesi tetap utuh; dismiss dialog Settings memanggil
+        // attachPending lagi. Dialog sesi yang sudah tampil di
+        // activity ini tak kena gerbang ini.
+        if (isExternalDialogShowing(activity) &&
+            !(target.dialog?.isShowing == true &&
+                target.dialogActivity?.get() === activity)
+        ) {
+            return
+        }
         // Vonis dinilai DULU sebelum gerbang dialog-tampil
         // (issue #2884): dialog tawaran yang masih tampil
         // sesudah kembali dari installer tak boleh menutupi
@@ -856,7 +942,10 @@ object UpdateFlow {
         target.dialogActivity = WeakReference(activity)
         target.progressBar = bar
         target.progressLabel = label
-        dialog.setOnDismissListener { forgetDialog(target, dialog) }
+        dialog.setOnDismissListener {
+            forgetDialog(target, dialog)
+            notifyDialogDismissed(activity)
+        }
     }
 
     private fun progressText(
@@ -960,7 +1049,10 @@ object UpdateFlow {
         }.getOrNull() ?: return
         target.dialog = dialog
         target.dialogActivity = WeakReference(activity)
-        dialog.setOnDismissListener { forgetDialog(target, dialog) }
+        dialog.setOnDismissListener {
+            forgetDialog(target, dialog)
+            notifyDialogDismissed(activity)
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (Permissions.needsInstallPermission(activity)) {
                 val launched = Permissions.requestInstallPermission(activity)
@@ -1010,7 +1102,10 @@ object UpdateFlow {
         val dialog = runCatching { builder.show() }.getOrNull() ?: return
         target.dialog = dialog
         target.dialogActivity = WeakReference(activity)
-        dialog.setOnDismissListener { forgetDialog(target, dialog) }
+        dialog.setOnDismissListener {
+            forgetDialog(target, dialog)
+            notifyDialogDismissed(activity)
+        }
     }
 
     private fun forgetDialog(target: Session, dialog: AlertDialog) {

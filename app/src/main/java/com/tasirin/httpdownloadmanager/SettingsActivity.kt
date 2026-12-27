@@ -451,6 +451,14 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Antrean dialog Settings jalan sesudah dialog update
+        // tutup (issue #2995): slot dialog satu layar bersama.
+        com.tasirin.httpdownloadmanager.util.UpdateFlow
+            .registerDialogDismissedListener(this) {
+                if (!isFinishing && !isDestroyed) {
+                    pendingDialogRetries.removeFirstOrNull()?.invoke()
+                }
+            }
         // Sesi unduh update yang tertunda (rotasi/Home/kembali
         // dari installer) ditempel ulang ke layar ini (issue
         // #2630); tanpa sesi ini no-op.
@@ -505,11 +513,21 @@ class SettingsActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        // Pendengar tutup dialog update menangkap activity ini
+        // (issue #2995); lepas agar sesi singleton tak menahannya.
+        com.tasirin.httpdownloadmanager.util.UpdateFlow
+            .clearDialogDismissedListener(this)
+        pendingDialogRetries.clear()
+        super.onDestroy()
+    }
+
     // Penjaga dialog-tampil (issue #2386): dialog asinkron (hasil
     // cek update, pemilih volume, diagnostik) tak boleh menumpuk di
-    // atas dialog modal yang sedang terbuka. Satu dialog Settings
-    // pada satu waktu; yang datang belakangan dibuang (pemanggil
-    // yang butuh tindak lanjut memeriksa hasil null).
+    // atas dialog modal yang sedang terbuka. Satu slot dialog per
+    // layar bersama dialog update (issue #2995): yang datang saat
+    // slot terisi diantre pemanggil lewat pendingDialogRetries,
+    // bukan dibuang senyap.
     private var activeSettingsDialog: AlertDialog? = null
 
     // Dialog yang tertahan dialog lain dan wajib tampil
@@ -517,15 +535,35 @@ class SettingsActivity : AppCompatActivity() {
     private val pendingDialogRetries = ArrayDeque<() -> Unit>()
 
     private fun AlertDialog.Builder.showOnce(): AlertDialog? {
-        if (activeSettingsDialog?.isShowing == true) return null
+        val updateFlow =
+            com.tasirin.httpdownloadmanager.util.UpdateFlow
+        if (updateFlow.dialogSlotAction(
+                activeSettingsDialog?.isShowing == true,
+                updateFlow.isDialogShowingOn(this)
+            ) == updateFlow.DialogSlotAction.QUEUE
+        ) {
+            return null
+        }
         val dialog = create()
         activeSettingsDialog = dialog
+        // Daftarkan ke UpdateFlow (issue #2995) agar dialog
+        // update menunggu slot ini kosong, bukan menumpuk.
+        updateFlow.registerExternalDialog(this, dialog)
         dialog.setOnDismissListener {
             if (activeSettingsDialog === dialog) {
                 activeSettingsDialog = null
             }
             if (!isFinishing && !isDestroyed) {
-                pendingDialogRetries.removeFirstOrNull()?.invoke()
+                val retry = pendingDialogRetries.removeFirstOrNull()
+                if (retry != null) {
+                    retry.invoke()
+                } else {
+                    // Slot kosong: presentasikan sesi update yang
+                    // tertunda dialog ini (issue #2995).
+                    updateFlow.attachPending(this) { status ->
+                        binding.updateStatus.text = status
+                    }
+                }
             } else {
                 pendingDialogRetries.clear()
             }
@@ -927,7 +965,11 @@ class SettingsActivity : AppCompatActivity() {
             .setTitle(R.string.storage_pick_diag_title)
             .setMessage(getString(R.string.storage_pick_diag_unseen, treeId, path))
             .setPositiveButton(R.string.ok, null)
-            .showOnce()
+            // Kalah slot dialog = antre, bukan buang senyap
+            // (issue #2995).
+            .showOnce() ?: pendingDialogRetries.add {
+                showPickedFolderDiag(treeId, path)
+            }
     }
 
     /** Hasil pemetaan volume lewat StorageManager (issue #1850, tahap 2). */
@@ -991,7 +1033,9 @@ class SettingsActivity : AppCompatActivity() {
             .setTitle(R.string.storage_pick_vol_not_mounted_title)
             .setMessage(getString(R.string.storage_pick_vol_not_mounted, segment))
             .setPositiveButton(R.string.ok, null)
-            .showOnce()
+            .showOnce() ?: pendingDialogRetries.add {
+                showVolumeNotMountedDialog(segment)
+            }
     }
 
     /**
@@ -1008,7 +1052,9 @@ class SettingsActivity : AppCompatActivity() {
             .setTitle(R.string.storage_pick_vol_restart_title)
             .setMessage(getString(R.string.storage_pick_vol_restart, treeId, path))
             .setPositiveButton(R.string.ok, null)
-            .showOnce()
+            .showOnce() ?: pendingDialogRetries.add {
+                showVolumeRestartDialog(treeId, path)
+            }
     }
 
     /** Dialog penjelasan sebelum membuka halaman izin "Install unknown
@@ -1025,7 +1071,9 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton(R.string.cancel, null)
-            .showOnce()
+            .showOnce() ?: pendingDialogRetries.add {
+                offerInstallPermission()
+            }
     }
 
     /** Dialog jalan keluar penolakan permanen izin WRITE
@@ -3089,9 +3137,33 @@ class SettingsActivity : AppCompatActivity() {
                     volumeChooserInFlight = false
                     pendingExtraFolderInput = null
                 }
-                .showOnce() ?: run {
-                    volumeChooserInFlight = false
-                    pendingExtraFolderInput = null
+                // Kalah slot dialog (mis. tawaran izin Simpan
+                // atau dialog update) = antre, bukan buang
+                // senyap (issue #2995); saat antrean jalan,
+                // gerbang Simpan/generasi dinilai ulang karena
+                // keadaan bisa berubah selama menunggu.
+                .showOnce() ?: pendingDialogRetries.add {
+                    if (isFinishing || isDestroyed) {
+                        volumeChooserInFlight = false
+                        pendingExtraFolderInput = null
+                    } else if (
+                        savingSettings ||
+                        pendingExtraFolderEpoch != settingsSaveEpoch
+                    ) {
+                        Toast.makeText(
+                            this@SettingsActivity,
+                            if (savingSettings) {
+                                R.string.storage_picker_saving
+                            } else {
+                                R.string.storage_pick_after_save
+                            },
+                            Toast.LENGTH_LONG
+                        ).show()
+                        volumeChooserInFlight = false
+                        pendingExtraFolderInput = null
+                    } else {
+                        showVolumeChooser()
+                    }
                 }
         }
     }
