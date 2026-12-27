@@ -476,7 +476,10 @@ def _atribut_tag_buka(tag: str) -> dict:
     Diurai sadar kutip: data-type bukan type, type= di dalam
     nilai atribut lain bukan atribut, dan '>' di dalam nilai
     terkutip tak mengakhiri tag. Atribut ganda: yang pertama
-    menang, persis tokenizer HTML."""
+    menang, persis tokenizer HTML. Nilai di-decode entitas HTML
+    (issue #3072): browser menilai type="text&#47;javascript"
+    sebagai text/javascript, jadi gerbang wajib melihat nilai
+    yang sama, bukan potongan di titik koma entitasnya."""
     dalam = re.sub(r"^<\s*[A-Za-z][^ \t\n\f\r/>]*", "", tag)
     atribut = {}
     i, n = 0, len(dalam)
@@ -509,7 +512,7 @@ def _atribut_tag_buka(tag: str) -> dict:
                     i += 1
                 nilai = dalam[awal_nilai:i]
         if nama and nama not in atribut:
-            atribut[nama] = nilai
+            atribut[nama] = html.unescape(nilai)
         elif not nama:
             i += 1
     return atribut
@@ -1578,6 +1581,15 @@ def _self_test() -> int:
          [("application/json", '{"a":1}')]),
         ("<script TYPE = 'module'>import x from 'y';</script>",
          [("module", "import x from 'y';")]),
+        # Entitas HTML pada nilai type (issue #3072).
+        ('<script type="text&#47;javascript">var a=1;</script>',
+         [("text/javascript", "var a=1;")]),
+        ('<script type="&#116;ext/javascript">var a=1;</script>',
+         [("text/javascript", "var a=1;")]),
+        ('<script type="text/java&#115;cript">var a=1;</script>',
+         [("text/javascript", "var a=1;")]),
+        ('<script type="application&#x2f;json">{"a":1}</script>',
+         [("application/json", '{"a":1}')]),
     )
     for html_blok, harap_blok in kasus_blok:
         if script_blocks(html_blok) != harap_blok:
