@@ -2894,10 +2894,12 @@ class DownloadEngine(appContext: Context) {
             // Instance himpunannya ditangkap handler completion
             // (issue #2985) agar pencabutan bisa memeriksa
             // IDENTITAS pemiliknya, bukan sekadar kunci.
-            val attemptNames =
-                ConcurrentHashMap.newKeySet<String>().apply {
-                    add(fresh.fileName)
-                }
+            // newKeySet menuntut API 24; minSdk 23 memakai
+            // setFromMap yang setara.
+            val attemptNames: MutableSet<String> =
+                Collections.newSetFromMap(
+                    ConcurrentHashMap<String, Boolean>()
+                ).apply { add(fresh.fileName) }
             attemptFileNames[item.id] = attemptNames
             val job = scope.launch {
                 try {

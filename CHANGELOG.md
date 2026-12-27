@@ -676,6 +676,7 @@ di bawah heading ini; urutan dan isi entri tak diubah.
 - **feat: Clear Completed hanya muncul bila ada item selesai** -- Tombol Clear Completed di titik tiga hanya tampil saat ada item COMPLETED. Tambah dialog konfirmasi sebelum menghapus.
 - **feat: check update langsung download versi terbaru** -- Tombol Check Update kini langsung mengunduh APK terbaru tanpa dialog konfirmasi. Hapus string `update_message` yang tidak terpakai.
 ## [Unreleased]
+- **fix(download): himpunan nama attempt memakai setFromMap yang aman API 23** -- ConcurrentHashMap.newKeySet menuntut API 24 dan lint NewApi menolaknya pada minSdk 23.
 - **fix(build): rujukan enum slot dialog diluruskan ke tipe bersarang UpdateFlow** -- helper dialogSlotAction anggota object UpdateFlow, enumnya tipe bersarang yang dirujuk lewat nama tipe, bukan instance.
 - **fix(build): dua galat kompilasi maraton putaran 9 diperbaiki** -- cek ulang pra-insert rute DATA kini berada di fungsi rute DATA yang benar, dan slot dialog Settings menilai activity-nya sendiri lewat helper top-level UpdateFlow.
 - **fix(storage): lipatan alias mount hasil gabungan area disatukan** -- blok alias pengguna sekunder dari area util duplikat lipatan area storage dan tersangkut di dalam cabang runtime hasil union konflik merge; blok duplikat dibuang dan lipatan yang lebih ketat dipertahankan.
