@@ -658,9 +658,13 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         super.onResume()
         // Sesi unduh update yang tertunda (rotasi/Home/kembali
         // dari installer) ditempel ulang ke layar ini (issue
-        // #2630); tanpa sesi ini no-op.
-        com.tasirin.httpdownloadmanager.util.UpdateFlow
-            .attachPending(this)
+        // #2630); tanpa sesi ini no-op. Layar fatal onCreate
+        // tak menerima dialog update (issue #3063) dan tak
+        // dicatat sebagai layar depan tujuan presentasi.
+        if (!fatalErrorShown) {
+            com.tasirin.httpdownloadmanager.util.UpdateFlow
+                .attachPending(this)
+        }
         // Setelah kembali dari halaman izin sistem: auto-aktifkan "Full access to
         // main storage" bila izin "All files access" baru saja diberikan.
         if (Permissions.syncFullAccessAfterGrant(this)) {
@@ -676,6 +680,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // Layar fatal onCreate tak membuka dialog tambah dari
+        // share/view intent baru (issue #3063); sidiknya tak
+        // dicatat sebagai tertangani agar tak terkonsumsi
+        // senyap oleh activity yang setengah terinisialisasi.
+        if (fatalErrorShown) return
         handleIncomingIntent(intent)
         // Catat sebagai tertangani agar redeliver-nya lewat pembuatan
         // ulang sesudah proses mati dikenali sebagai konsumsi (issue #854).
@@ -749,6 +758,11 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
 
     @SuppressLint("InflateParams") // Inflate dialog dengan root null adalah pola standar.
     private fun showAddDialog(prefillUrl: String? = null, autoProbe: Boolean = true) {
+        // Semua pintu dialog tambah tertutup di layar fatal
+        // onCreate (issue #3063): intent baru, hasil ekstraksi,
+        // dan tombol lama tak boleh menjalankan UI/engine dari
+        // activity yang dinyatakan fatal.
+        if (fatalErrorShown) return
         // Sheet ini Dialog polos, BUKAN AlertDialog: alertDialogTheme tak
         // pernah menjangkaunya, jadi kursor/gagang EditText di dalamnya
         // membaca colorAccent ORANYE tema induk — bertentangan dengan
