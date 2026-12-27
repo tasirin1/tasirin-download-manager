@@ -4875,7 +4875,15 @@ object SocialMediaExtractor {
                         val effectiveDomain =
                             if (hostOnlyCookie) currentHost
                             else parsed.domain!!
-                        val key = extractJarKey(parsed.name, effectiveDomain, parsed.path)
+                        // Tanpa atribut Path: default-path RFC 6265
+                        // dari path permintaan (issue #3005),
+                        // bukan "/" untuk semua path sehost.
+                        val effectivePath = effectiveExtractCookiePath(
+                            parsed.path, currentPath
+                        )
+                        val key = extractJarKey(
+                            parsed.name, effectiveDomain, effectivePath
+                        )
                         if (parsed.delete) {
                             if (!isExtractCookieDeleteAllowed(
                                     currentHost, parsed.domain,
@@ -4932,7 +4940,7 @@ object SocialMediaExtractor {
                         } else {
                             hostOnlyJarKeys.remove(key)
                         }
-                        jarPaths[key] = parsed.path ?: "/"
+                        jarPaths[key] = effectivePath
                         jarOrigins[key] = currentScheme to currentPort
                         if (currentScheme.equals("https", ignoreCase = true) ||
                             parsed.secure
@@ -5863,12 +5871,22 @@ object SocialMediaExtractor {
         return requestPath.substringBeforeLast('/')
     }
 
+    /** Path efektif cookie jar (issue #3005, murni): Path
+     *  eksplisit apa adanya; tanpa atribut Path memakai
+     *  default-path RFC 6265 dari path permintaan, bukan
+     *  "/" yang mengirim cookie endpoint sempit ke semua
+     *  path host yang sama. */
+    internal fun effectiveExtractCookiePath(
+        parsedPath: String?,
+        requestPath: String
+    ): String = parsedPath ?: cookieDefaultPath(requestPath)
+
     /** Kunci jar yang wajib ikut terhapus oleh Set-Cookie
      *  penghapus (issue #2842): identitas cookie adalah
      *  nama+domain+Path, jadi penghapus ber-Path eksplisit
      *  hanya membuang Path itu — cookie sah nama sama di
      *  Path lain tetap hidup. Penghapus tanpa Path membuang
-     *  entri "/" (bentuk simpan tanpa Path di jar ini) dan
+     *  entri "/" warisan bentuk simpan lama dan
      *  entri default-path permintaannya, bukan semua Path
      *  seperti perbaikan #2772 yang terlalu lebar.
      *  Murni; ekspektasi dibuktikan port Python 1:1. */
@@ -6104,7 +6122,15 @@ object SocialMediaExtractor {
                         val effectiveDomain =
                             if (hostOnlyCookie) currentHost
                             else parsed.domain!!
-                        val key = extractJarKey(parsed.name, effectiveDomain, parsed.path)
+                        // Tanpa atribut Path: default-path RFC 6265
+                        // dari path permintaan (issue #3005),
+                        // bukan "/" untuk semua path sehost.
+                        val effectivePath = effectiveExtractCookiePath(
+                            parsed.path, currentPath
+                        )
+                        val key = extractJarKey(
+                            parsed.name, effectiveDomain, effectivePath
+                        )
                         if (parsed.delete) {
                             if (!isExtractCookieDeleteAllowed(
                                     currentHost, parsed.domain,
@@ -6161,7 +6187,7 @@ object SocialMediaExtractor {
                         } else {
                             hostOnlyJarKeys.remove(key)
                         }
-                        jarPaths[key] = parsed.path ?: "/"
+                        jarPaths[key] = effectivePath
                         jarOrigins[key] = currentScheme to currentPort
                         if (currentScheme.equals("https", ignoreCase = true) ||
                             parsed.secure

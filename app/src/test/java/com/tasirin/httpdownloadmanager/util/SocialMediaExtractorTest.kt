@@ -4223,6 +4223,32 @@ class SocialMediaExtractorTest {
                 null, "/"
             )
         )
+        // Issue #3005 (port-util-maraton9.py): tanpa atribut
+        // Path, path efektif adalah default-path permintaan.
+        assertEquals(
+            "/admin",
+            SocialMediaExtractor.effectiveExtractCookiePath(
+                null, "/admin/login"
+            )
+        )
+        assertEquals(
+            "/",
+            SocialMediaExtractor.effectiveExtractCookiePath(
+                null, "/login"
+            )
+        )
+        assertEquals(
+            "/a/b",
+            SocialMediaExtractor.effectiveExtractCookiePath(
+                null, "/a/b/c"
+            )
+        )
+        assertEquals(
+            "/x",
+            SocialMediaExtractor.effectiveExtractCookiePath(
+                "/x", "/admin/login"
+            )
+        )
     }
 
     @Test
