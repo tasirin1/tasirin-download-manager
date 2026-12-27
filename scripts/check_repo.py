@@ -2808,6 +2808,17 @@ def admin_consistency() -> Result:
             problems.append(
                 "build.yml: daftar workflow run gerbang publish tak "
                 "dipaginasi (issue #2494)")
+        # Prioritas dedupe asal suite (issue #3025): verify
+        # pendamping dispatch (tanpa base_sha, lebih lemah) tak
+        # boleh menang atas verify push hanya karena id-nya
+        # lebih besar.
+        if "suite_event" not in run_build or \
+                'suite_event == "push" then 3' not in run_build or \
+                'suite_event == "workflow_dispatch" then 1' \
+                not in run_build:
+            problems.append(
+                "build.yml: dedupe gerbang publish tanpa prioritas "
+                "asal suite push>dispatch (issue #3025)")
         for kunci in ("VER_NAME=", "VER_CODE="):
             if kunci not in run_build or "GITHUB_ENV" not in run_build:
                 problems.append(
