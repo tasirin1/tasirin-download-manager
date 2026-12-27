@@ -124,14 +124,17 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private val shareTokens = ConcurrentHashMap<String, ShareEntry>()
     private val shareLock = Any()
     /** Token unduh ZIP sekali-pakai untuk navigasi anchor fallback (tak bisa
-     *  membawa header XHR): nilai = kedaluwarsa ms. Dipakai sekali lalu hangus. */
-    private val zipDlTokens = ConcurrentHashMap<String, Long>()
+     *  membawa header XHR): terikat SATU target ZIP persis (issue
+     *  #3056) + kedaluwarsa ms. Pemakaian pertama range apa pun
+     *  mengonsumsinya lalu hangus ke peta terbakar. */
+    private class ZipDlToken(val expiresAt: Long, val targetKey: String)
+    private val zipDlTokens = ConcurrentHashMap<String, ZipDlToken>()
 
-    /** Token zt yang sudah terbakar oleh request awalnya (issue #1240):
-     *  tetap dikenali sampai kedaluwarsa HANYA untuk request Range
-     *  lanjutan bersesi — nilai = kedaluwarsa ms, sama dengan token
-     *  hidupnya. Inisiasi baru dengan token terbakar ditolak. */
-    private val zipDlBurnedTokens = ConcurrentHashMap<String, Long>()
+    /** Token zt yang sudah terbakar oleh request pertamanya (issue
+     *  #1240, diikat target issue #3056): tetap dikenali sampai
+     *  kedaluwarsa HANYA untuk request Range lanjutan target yang
+     *  sama. Inisiasi baru atau target lain ditolak. */
+    private val zipDlBurnedTokens = ConcurrentHashMap<String, ZipDlToken>()
     private val lifecycleLock = Any()
     // Penanda generasi stop: startServer berjalan sebagian di LUAR
     // lifecycleLock (tidur antar-retry tak boleh memblokir request),
@@ -508,7 +511,7 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                     session.method == Method.POST && session.uri == "/api/fs_action" -> fsAction(session)
                     session.method == Method.GET && session.uri == "/api/fs_zip" -> fsZip(session)
                     session.method == Method.GET && session.uri == "/api/media_zip" -> mediaZip(session)
-                    session.method == Method.GET && session.uri == "/api/zip_token" -> mintZipDlToken()
+                    session.method == Method.GET && session.uri == "/api/zip_token" -> mintZipDlToken(session)
                     session.method == Method.GET && session.uri.startsWith("/file/") -> serveFile(session)
                     session.method == Method.POST && session.uri == "/api/logout" -> logout()
                     else -> newFixedLengthResponse(
@@ -824,8 +827,8 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         // zipDlTokens + token terbakar: entry kedaluwarsa (TTL 120 dtk)
         if (zipDlTokens.isNotEmpty() || zipDlBurnedTokens.isNotEmpty()) {
             val nowZip = System.currentTimeMillis()
-            zipDlTokens.entries.removeIf { it.value < nowZip }
-            zipDlBurnedTokens.entries.removeIf { it.value < nowZip }
+            zipDlTokens.entries.removeIf { it.value.expiresAt < nowZip }
+            zipDlBurnedTokens.entries.removeIf { it.value.expiresAt < nowZip }
         }
         // mediaMetaCache: entry melewati MEDIA_META_TTL_MS (60 dtk).
         // Komentar menyebut nama konstantanya, bukan angka lepas, agar
@@ -6791,7 +6794,15 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  Dipanggil via XHR ber-header + cookie sesi valid (di dalam cabang pinOk),
      *  sehingga CSRF tag-img tak bisa mencetaknya; tokennya pun tak terbaca
      *  lintas-origin tanpa CORS. */
-    private fun mintZipDlToken(): Response {
+    private fun mintZipDlToken(session: IHTTPSession): Response {
+        // Token terikat target yang dinyatakan klien saat mencetak
+        // (issue #3056): tanpa target sah tak ada token, supaya
+        // token tak bisa dipakai memicu ZIP path mana pun.
+        val targetKey = ServerSecurity.zipTokenTargetKeyForUrl(
+            session.param("for").orEmpty()
+        ) ?: return jsonResponse(
+            JSONObject().put("ok", false).put("error", "ZIP target required")
+        )
         val token = UUID.randomUUID().toString().replace("-", "")
         // Penuh sesudah prune = tolak pencetakan baru (issue #899),
         // meniru token share #235: token yang sudah diterbitkan dan
@@ -6803,7 +6814,9 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             if (zipDlTokens.size >= MAX_ZIP_DL_TOKENS) {
                 true
             } else {
-                zipDlTokens[token] = System.currentTimeMillis() + ZIP_DL_TTL_MS
+                zipDlTokens[token] = ZipDlToken(
+                    System.currentTimeMillis() + ZIP_DL_TTL_MS, targetKey
+                )
                 false
             }
         }
@@ -6820,22 +6833,34 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         Response.Status.FORBIDDEN, "text/plain; charset=utf-8", "Forbidden"
     )
 
+    /** Kunci target ZIP request ini untuk ikatan token `zt`
+     *  (issue #3056), dari parameter sesi yang sama dengan yang
+     *  dinyatakan klien saat mencetak token. */
+    private fun zipSessionTargetKey(session: IHTTPSession): String? =
+        ServerSecurity.zipTokenTargetKey(session.uri, session.parameters)
+
     /** Intip token `zt` tanpa mengonsumsi: dipakai gerbang awal serve()
      *  (issue #1190). Konsumsi sungguhan baru terjadi di titik sajian
      *  ZIP, jadi token tidak hangus oleh penolakan PIN (401) yang
-     *  dinilai sesudah gerbang. */
+     *  dinilai sesudah gerbang. Token hanya mengintip lolos untuk
+     *  target ikatannya (issue #3056); token terbakar hanya untuk
+     *  Range lanjutan target yang sama. */
     private fun peekZipDlTokenFor(session: IHTTPSession): Boolean {
         if (session.method != Method.GET || !ServerSecurity.isZipSideEffectUri(session.uri)) return false
         val token = session.param("zt")?.trim().orEmpty()
         if (token.isEmpty()) return false
+        val targetKey = zipSessionTargetKey(session) ?: return false
         val now = System.currentTimeMillis()
         val live = zipDlTokens[token]
-        if (live != null) return now <= live
+        if (live != null) {
+            return now <= live.expiresAt && live.targetKey == targetKey
+        }
         // Token terbakar (issue #1240): hanya request Range lanjutan
-        // yang boleh lewat — inisiasi unduhan baru dengannya ditolak
-        // di sini, sehingga zt yang bocor tak bisa memulai unduhan.
+        // target yang sama yang boleh lewat — inisiasi unduhan baru
+        // atau ZIP path lain dengannya ditolak di sini, sehingga zt
+        // yang bocor tak bisa memulai unduhan (issue #3056).
         val burned = zipDlBurnedTokens[token] ?: return false
-        if (now > burned) return false
+        if (now > burned.expiresAt || burned.targetKey != targetKey) return false
         // Lanjutan sungguhan berarti offset > 0 (issue #1266): Range
         // bytes=0- adalah unduhan utuh dari awal, bukan lanjutan.
         return zipRangeStart(session) > 0
@@ -6848,68 +6873,60 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun zipRangeStart(session: IHTTPSession): Long =
         zipRangeStartOf(session.headers["range"])
 
-    /** Gerbang titik sajian ZIP (issue #1240, menyempurnakan #1210):
-     *  handler hanya terjangkau dari cabang pinOk dispatch, jadi sesi
-     *  sah selalu lolos — TETAPI token zt yang dibawa request awal
-     *  (tanpa Range) benar-benar dikonsumsi di sini agar klaim
-     *  sekali-pakai ditegakkan: zt bekas/kedaluwarsa ditolak walau
-     *  sesi sah, dan sesudah terbakar gerbang CSRF menolak replay-nya.
-     *  Request Range adalah lanjutan unduhan yang sudah terotorisasi
-     *  sesi, jadi tidak membakar token (regresi #1190/#1210). */
+    /** Gerbang titik sajian ZIP (issue #1240, diikat target dan
+     *  dikonsumsi pemakaian pertama issue #3056): handler hanya
+     *  terjangkau dari cabang pinOk dispatch, jadi request tanpa
+     *  zt (jalur sesi XHR) selalu lolos. Token hidup yang dibawa
+     *  request PERTAMA range apa pun — termasuk Range offset > 0
+     *  yang dulu membiarkannya hidup untuk memicu ZIP berulang —
+     *  dikonsumsi dan dipindah ke peta terbakar dengan ikatan
+     *  target yang sama; sesudah itu hanya Range lanjutan target
+     *  itu yang dikenali sampai kedaluwarsa. Target yang tak
+     *  cocok ditolak TANPA membakar token sah pemiliknya. */
     private fun zipServeAllowed(session: IHTTPSession): Boolean {
-        // Range dengan offset > 0 = lanjutan; Range dari nol setara
-        // tanpa Range (inisiasi) dan ikut membakar token (issue #1266)
-        // — pemutar/download manager yang membuka dengan bytes=0-
-        // tak lagi membuat zt-nya abadi sampai kedaluwarsa.
-        if (zipRangeStart(session) > 0) return true
         val token = session.param("zt")?.trim().orEmpty()
         if (token.isEmpty()) return true
-        // Kedaluwarsa ditangkap SEBELUM konsumsi menghapusnya.
-        val expiresAt = zipDlTokens[token]
-        if (!consumeZipTokenIfPresent(session)) return false
-        // Pindahkan ke peta terbakar (issue #1240): gerbang CSRF kini
-        // menolak inisiasi baru dengan token ini, tetapi Range
-        // lanjutan bersesi tetap dikenali sampai kedaluwarsa.
-        if (expiresAt != null) {
+        val targetKey = zipSessionTargetKey(session) ?: return false
+        val now = System.currentTimeMillis()
+        val live = zipDlTokens[token]
+        if (live != null) {
+            if (now > live.expiresAt || live.targetKey != targetKey) {
+                return false
+            }
+            // Konsumsi atomik: hanya pemenang remove yang membakar;
+            // request paralel target sama yang kalah melihat token
+            // terbakar di bawah (lanjutan range-nya tetap sah).
+            if (!zipDlTokens.remove(token, live)) {
+                val burned = zipDlBurnedTokens[token]
+                return burned != null && now <= burned.expiresAt &&
+                    burned.targetKey == targetKey &&
+                    zipRangeStart(session) > 0
+            }
             // Peta terbakar ikut dibatasi (issue #1267): prune yang
-            // kedaluwarsa dulu, lalu buang yang paling cepat kedaluwarsa
-            // sampai di bawah cap — siklus cetak-bakar sesi sah tak
-            // boleh menumbuhkannya tanpa batas di jendela TTL.
+            // kedaluwarsa dulu, lalu buang yang paling cepat
+            // kedaluwarsa sampai di bawah cap — siklus cetak-bakar
+            // sesi sah tak boleh menumbuhkannya tanpa batas di
+            // jendela TTL.
             synchronized(zipDlBurnedTokens) {
                 pruneZipDlTokens()
                 while (zipDlBurnedTokens.size >= MAX_ZIP_DL_BURNED_TOKENS) {
-                    val oldest = zipDlBurnedTokens.entries.minByOrNull { it.value } ?: break
+                    val oldest = zipDlBurnedTokens.entries
+                        .minByOrNull { it.value.expiresAt } ?: break
                     zipDlBurnedTokens.remove(oldest.key)
                 }
-                zipDlBurnedTokens[token] = expiresAt
+                zipDlBurnedTokens[token] = live
             }
+            return true
         }
-        return true
-    }
-
-    /** Konsumsi zt di titik sajian ZIP bila request membawanya: request
-     *  jalur header (tanpa zt) lolos apa adanya; zt yang sudah terpakai/
-     *  kedaluwarsa ditolak di sini (gerbang hanya mengintip, issue #1190). */
-    private fun consumeZipTokenIfPresent(session: IHTTPSession): Boolean {
-        val token = session.param("zt")?.trim().orEmpty()
-        if (token.isEmpty()) return true
-        return consumeZipDlTokenFor(session)
-    }
-
-    /** Konsumsi token `zt` untuk request GET ZIP tanpa header: true = token ada,
-     *  belum kedaluwarsa, dan langsung dihapus (sekali pakai; replay ditolak). */
-    private fun consumeZipDlTokenFor(session: IHTTPSession): Boolean {
-        if (session.method != Method.GET || !ServerSecurity.isZipSideEffectUri(session.uri)) return false
-        val token = session.param("zt")?.trim().orEmpty()
-        if (token.isEmpty()) return false
-        val expiresAt = zipDlTokens.remove(token) ?: return false
-        return System.currentTimeMillis() <= expiresAt
+        val burned = zipDlBurnedTokens[token] ?: return false
+        return now <= burned.expiresAt && burned.targetKey == targetKey &&
+            zipRangeStart(session) > 0
     }
 
     private fun pruneZipDlTokens() {
         val now = System.currentTimeMillis()
-        zipDlTokens.entries.removeIf { it.value < now }
-        zipDlBurnedTokens.entries.removeIf { it.value < now }
+        zipDlTokens.entries.removeIf { it.value.expiresAt < now }
+        zipDlBurnedTokens.entries.removeIf { it.value.expiresAt < now }
     }
 
     // ---------- Berbagi file via tautan sementara ----------

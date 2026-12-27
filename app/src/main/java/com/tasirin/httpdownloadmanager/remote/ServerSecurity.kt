@@ -9,6 +9,7 @@ import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.dirStillCanonical
 import com.tasirin.httpdownloadmanager.util.sha256Hex
 import java.io.File
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -101,6 +102,61 @@ object ServerSecurity {
     fun isZipSideEffectUri(uri: String): Boolean {
         val path = uri.substringBefore('?').trimEnd('/')
         return path == "/api/fs_zip" || path == "/api/media_zip"
+    }
+
+    /** Kunci target unduhan ZIP untuk ikatan token `zt` (issue
+     *  #3056): token dicetak untuk SATU target persis — folder
+     *  fs_zip atau himpunan token/path media_zip — sehingga token
+     *  yang bocor/terbakar tak bisa memicu pembuatan ZIP path
+     *  lain. Himpunan media diurutkan agar urutan parameter tak
+     *  mengubah kunci. Null bila uri bukan endpoint ZIP atau
+     *  targetnya kosong. Murni; nilai harapan dibuktikan port
+     *  Python 1:1 (port-3056-zip-token-bind.py). */
+    fun zipTokenTargetKey(
+        uri: String,
+        params: Map<String, List<String>>
+    ): String? {
+        val path = uri.substringBefore('?').trimEnd('/')
+        return when (path) {
+            "/api/fs_zip" -> params["path"]?.firstOrNull()
+                ?.takeIf { it.isNotEmpty() }?.let { "fs:$it" }
+            "/api/media_zip" -> {
+                val tokens = params["tokens"]?.firstOrNull().orEmpty()
+                    .split(',').filter { it.isNotEmpty() }
+                    .distinct().sorted()
+                val paths = params["paths"].orEmpty()
+                    .filter { it.isNotEmpty() }.sorted()
+                if (tokens.isEmpty() && paths.isEmpty()) {
+                    null
+                } else {
+                    "media:" + tokens.joinToString(",") + "|" +
+                        paths.joinToString("\u0001")
+                }
+            }
+            else -> null
+        }
+    }
+
+    /** Kunci target dari URL relatif target yang dikirim klien
+     *  saat mencetak token `zt` (issue #3056): query diurai dan
+     *  di-URL-decode seperti parameter sesi NanoHTTPD, parameter
+     *  `zt` sendiri diabaikan. Murni. */
+    fun zipTokenTargetKeyForUrl(url: String): String? {
+        val uri = url.substringBefore('?')
+        val query = url.substringAfter('?', "")
+        val params = mutableMapOf<String, MutableList<String>>()
+        for (pair in query.split('&')) {
+            if (pair.isEmpty()) continue
+            val key = runCatching {
+                URLDecoder.decode(pair.substringBefore('='), "UTF-8")
+            }.getOrDefault(pair.substringBefore('='))
+            if (key == "zt") continue
+            val value = runCatching {
+                URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
+            }.getOrDefault(pair.substringAfter('=', ""))
+            params.getOrPut(key) { mutableListOf() }.add(value)
+        }
+        return zipTokenTargetKey(uri, params)
     }
 
     /** Redaksi secret pada query untuk log request: token sesi/media, PIN,

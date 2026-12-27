@@ -33,6 +33,45 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun zipToken_terikatSatuTargetPersis() {
+        // Issue #3056: kunci target dari URL yang dinyatakan saat
+        // mencetak token wajib sama dengan kunci dari parameter
+        // sesi sajian, dan target lain menghasilkan kunci beda.
+        // Ekspektasi dibuktikan port-3056-zip-token-bind.py.
+        assertEquals(
+            ServerSecurity.zipTokenTargetKey(
+                "/api/fs_zip", mapOf("path" to listOf("f:/storage/Download"))
+            ),
+            ServerSecurity.zipTokenTargetKeyForUrl(
+                "/api/fs_zip?path=f%3A%2Fstorage%2FDownload"
+            )
+        )
+        assertNull(ServerSecurity.zipTokenTargetKeyForUrl("/api/fs_zip"))
+        assertNull(ServerSecurity.zipTokenTargetKeyForUrl("/api/other?path=x"))
+        assertEquals(
+            ServerSecurity.zipTokenTargetKey(
+                "/api/media_zip",
+                mapOf(
+                    "tokens" to listOf("b,a"),
+                    "paths" to listOf("f:/y", "f:/x")
+                )
+            ),
+            ServerSecurity.zipTokenTargetKeyForUrl(
+                "/api/media_zip?paths=f%3A%2Fx&tokens=a%2Cb" +
+                    "&paths=f%3A%2Fy&zt=zzz"
+            )
+        )
+        // Wiring: mint mewajibkan target, pemakaian pertama
+        // mengonsumsi, klien remote menyatakan targetnya.
+        val server = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/remote/HttpControlServer.kt"
+        )!!.readText()
+        assertTrue(server.contains("zipTokenTargetKeyForUrl("))
+        assertTrue(server.contains("live.targetKey != targetKey"))
+        assertTrue(server.contains("burned.targetKey == targetKey"))
+    }
+
+    @Test
     fun redactUri_tokenShareDanStreamPartDisamarkan_idBiasaTampil() {
         // /share/<token> setara password: wajib disensor di log/ekspor TXT.
         assertEquals("/share/<redacted>", ServerSecurity.redactUriForLog("/share/AbC123xYz"))
