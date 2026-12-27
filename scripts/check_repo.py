@@ -2744,7 +2744,7 @@ def admin_consistency() -> Result:
             _shell_kode(_shell_hidup(str(s.get("run", ""))))
             for s in _langkah_hidup(audit_data))
         if 'test("^\\\\[audit\\\\]")' not in audit_run or \
-                'test("^audit[\\\\s-]+putaran\\\\b")' not in audit_run:
+                'test("^audit[\\\\s\\\\-\\u2013\\u2014\\u2011\\\\/_:.]+putaran\\\\b")' not in audit_run:
             problems.append("audit-label.yml: sidik issue audit hilang — judul '[audit]' atau isi 'Audit Putaran' ternormalisasi wajib dikenali (issue #1989/#2969)")
         # Sidik teks bisa dipalsukan akun luar demi label
         # pengecualian stale (issue #2927): pelabelan wajib
