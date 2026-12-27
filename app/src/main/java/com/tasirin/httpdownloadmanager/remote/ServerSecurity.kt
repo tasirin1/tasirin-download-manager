@@ -2979,20 +2979,72 @@ object ServerSecurity {
     fun shareUriStamp(uri: String, size: Long, mtime: Long, name: String): String =
         "uri:$uri:$size:$mtime:$name"
 
+    /** Ukuran satu jendela sampel isi cap share API <27. */
+    private const val SHARE_SAMPLE_BYTES = 64L * 1024
+
+    /** Rentang (offset, panjang) sampel isi untuk cap share di
+     *  API <27 (issue #2991): mtime/ctime stat di sana hanya
+     *  beresolusi detik, jadi berkas yang ditimpa di tempat
+     *  (inode+ukuran sama) dalam detik yang sama sesudah tautan
+     *  dibuat menghasilkan cap stat identik dan tautan 24 jam
+     *  menyajikan isi baru. Hash sampel kepala/tengah/ekor
+     *  menutup jendela itu tanpa meng-hash berkas utuh pada
+     *  tiap request Range; berkas kecil disampel utuh. Residu
+     *  yang diterima: perubahan hanya di luar tiga jendela pada
+     *  berkas besar dalam detik yang sama tak tertangkap.
+     *  Murni; nilai harapan dibuktikan port Python 1:1. */
+    fun shareSampleRanges(size: Long): List<Pair<Long, Long>> {
+        if (size <= 0L) return emptyList()
+        if (size <= 4 * SHARE_SAMPLE_BYTES) return listOf(0L to size)
+        return listOf(
+            0L to SHARE_SAMPLE_BYTES,
+            (size / 2 - SHARE_SAMPLE_BYTES / 2) to SHARE_SAMPLE_BYTES,
+            (size - SHARE_SAMPLE_BYTES) to SHARE_SAMPLE_BYTES
+        )
+    }
+
+    /** Tempelkan hash sampel isi sebagai komponen kelima cap
+     *  berkas (issue #2991). Hash gagal dihitung (null) menjadi
+     *  sentinel `h-` yang tak pernah cocok di [isShareStampMatch]
+     *  -- gagal-tertutup seperti cap stat gagal #2870. Murni. */
+    fun shareStampWithSampleHash(stamp: String, sampleHash: String?): String =
+        stamp + ":h" + (sampleHash ?: "-")
+
+    /** true bila [stamp] cap berkas ber-hash sampel (issue
+     *  #2991), jadi penyajian wajib menghitung hash yang sama
+     *  dari FD yang dibuka sebelum membandingkan. Cap `uri:`
+     *  dan cap lama 4 komponen bukan. Murni. */
+    fun shareStampHasSampleHash(stamp: String): Boolean {
+        if (stamp.startsWith("uri:")) return false
+        val parts = stamp.split(':')
+        return parts.size == 5 && parts[4].startsWith("h")
+    }
+
     /** true bila cap isi saat ini masih sama dengan cap saat token dibuat
-     *  (issue #1588). Cap kosong = token lama sebelum cap contentUri
-     *  (#2352): lolos seperti perilaku lama. Cap berkas hasil stat
-     *  gagal (inode/ctime -1) tak pernah cocok bahkan dengan
-     *  dirinya sendiri (issue #2870): tanpa identitas stat, cap
-     *  melemah jadi ukuran+mtime yang bisa dipertahankan penimpa
-     *  in-place, jadi gagal-tertutup — pemilik membuat tautan
-     *  baru saat stat kembali sehat. Murni; nilai harapan
+     *  (issue #1588). Cap kosong tak pernah cocok (issue #2991):
+     *  cap kosong hanya lahir bila item selesai tak punya
+     *  filePath maupun contentUri saat tautan dibuat, dan
+     *  menerimanya berarti item yang kemudian memperoleh path
+     *  tersaji tanpa ikatan isi sama sekali -- pembuatan tautan
+     *  ber-cap kosong kini ditolak di createShare dan entri lama
+     *  ber-cap kosong gagal-tertutup di sini. Cap berkas hasil
+     *  stat gagal (inode/ctime -1) dan cap ber-hash sampel gagal
+     *  (`h-`, issue #2991) juga tak pernah cocok bahkan dengan
+     *  dirinya sendiri (issue #2870): tanpa identitas stat/hash,
+     *  cap melemah jadi ukuran+mtime yang bisa dipertahankan
+     *  penimpa in-place, jadi gagal-tertutup — pemilik membuat
+     *  tautan baru saat stat kembali sehat. Murni; nilai harapan
      *  dibuktikan port Python 1:1. */
     fun isShareStampMatch(stored: String, current: String): Boolean {
-        if (stored.isEmpty()) return true
+        if (stored.isEmpty() || current.isEmpty()) return false
         if (stored != current) return false
-        val parts = stored.split(':')
-        if (parts.size == 4 && (parts[0] == "-1" || parts[3] == "-1")) return false
+        if (!stored.startsWith("uri:")) {
+            val parts = stored.split(':')
+            if (parts.size == 4 || parts.size == 5) {
+                if (parts[0] == "-1" || parts[3] == "-1") return false
+                if (parts.size == 5 && parts[4] == "h-") return false
+            }
+        }
         return true
     }
 

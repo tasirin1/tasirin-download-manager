@@ -3972,9 +3972,60 @@ class ServerSecurityTest {
         // persis tetap membatalkan tautan karena ctime bergeser dan
         // tak bisa dipulihkan dari userspace.
         assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(100L, 1024L, 9_999L, 777_000L)))
-        // Cap kosong (contentUri, tanpa berkas): tak diikat, lolos
-        // seperti perilaku lama.
-        assertTrue(ServerSecurity.isShareStampMatch("", "apa pun"))
+        // Cap kosong tak pernah cocok (issue #2991): item tanpa
+        // filePath/contentUri saat tautan dibuat tak boleh
+        // tersaji tanpa ikatan isi bila kelak memperoleh path;
+        // pembuatan tautan ber-cap kosong ditolak createShare.
+        assertFalse(ServerSecurity.isShareStampMatch("", stamp))
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, ""))
+        assertFalse(ServerSecurity.isShareStampMatch("", ""))
+        // Issue #2991: cap API <27 ber-hash sampel isi --
+        // timpa di tempat dalam detik yang sama (komponen stat
+        // identik) tertangkap hash yang berubah, hash gagal
+        // menjadi sentinel yang tak pernah cocok. Ekspektasi
+        // dibuktikan port-2991-share-stamp.py.
+        val sampled = ServerSecurity.shareStampWithSampleHash(
+            stamp, "abc123"
+        )
+        assertEquals("100:1024:9999:555000:habc123", sampled)
+        assertTrue(ServerSecurity.shareStampHasSampleHash(sampled))
+        assertFalse(ServerSecurity.shareStampHasSampleHash(stamp))
+        assertTrue(ServerSecurity.isShareStampMatch(sampled, sampled))
+        assertFalse(ServerSecurity.isShareStampMatch(
+            sampled,
+            ServerSecurity.shareStampWithSampleHash(stamp, "def456")
+        ))
+        val sampleFailed = ServerSecurity.shareStampWithSampleHash(
+            stamp, null
+        )
+        assertEquals("100:1024:9999:555000:h-", sampleFailed)
+        assertFalse(
+            ServerSecurity.isShareStampMatch(sampleFailed, sampleFailed)
+        )
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, sampled))
+        // Rentang sampel: kecil utuh, besar kepala/tengah/ekor.
+        assertEquals(
+            emptyList<Pair<Long, Long>>(),
+            ServerSecurity.shareSampleRanges(0)
+        )
+        assertEquals(
+            listOf(0L to 1L),
+            ServerSecurity.shareSampleRanges(1)
+        )
+        val sample = 64L * 1024
+        assertEquals(
+            listOf(0L to 4 * sample),
+            ServerSecurity.shareSampleRanges(4 * sample)
+        )
+        val big = 10L * 1024 * 1024
+        assertEquals(
+            listOf(
+                0L to sample,
+                (big / 2 - sample / 2) to sample,
+                (big - sample) to sample
+            ),
+            ServerSecurity.shareSampleRanges(big)
+        )
         // Stat gagal (inode/ctime -1) gagal-tertutup: cap tak pernah
         // cocok bahkan dengan dirinya sendiri (issue #2870).
         val gagal = ServerSecurity.shareContentStamp(null, 1024L, 9_999L, null)
@@ -3984,6 +4035,7 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isShareStampMatch(tanpaCtime, tanpaCtime))
         // #2352: cap contentUri berubah bila URI/ukuran/mtime/nama beda.
         val uriStamp = ServerSecurity.shareUriStamp("content://x/1", 10L, 5L, "a.mp4")
+        assertFalse(ServerSecurity.shareStampHasSampleHash(uriStamp))
         assertTrue(ServerSecurity.isShareStampMatch(uriStamp, uriStamp))
         assertFalse(ServerSecurity.isShareStampMatch(
             uriStamp, ServerSecurity.shareUriStamp("content://x/2", 10L, 5L, "a.mp4")))
