@@ -692,8 +692,17 @@ object DownloadItemCodec {
      *  index segmen) wajib ikut (issue #648): tanpa itu proses yang mati di
      *  tengah attempt segmen hanya memulihkan total byte, dan resume
      *  membuang progres segmen satu attempt walau berkas parsialnya utuh. */
-    fun encodeProgress(items: List<DownloadItem>): String {
+    fun encodeProgress(
+        items: List<DownloadItem>,
+        generation: String? = null
+    ): String {
         val o = JSONObject()
+        // Generasi blob (issue #3051): token unik per tulis agar
+        // marker utang invalidasi bisa dinilai terhadap blob yang
+        // dituduhnya — marker basi sesudah blob segar ter-commit
+        // tak lagi menghapus progres segar. Kunci cadangan ini
+        // bukan id item; overlayProgress mengabaikannya.
+        if (generation != null) o.put(PROGRESS_GENERATION_KEY, generation)
         items.forEach { item ->
             if (item.state == DownloadState.DOWNLOADING || item.state == DownloadState.PENDING ||
                 (item.bytesDownloaded > 0 && item.state == DownloadState.PAUSED)
@@ -721,6 +730,18 @@ object DownloadItemCodec {
             }
         }
         return o.toString()
+    }
+
+    /** Kunci cadangan generasi blob progres (issue #3051). */
+    internal const val PROGRESS_GENERATION_KEY = "__gen"
+
+    /** Generasi blob progres mentah (issue #3051); null untuk blob
+     *  warisan tanpa generasi / tak ter-parse. */
+    fun progressGenerationOf(progressRaw: String?): String? {
+        if (progressRaw.isNullOrBlank()) return null
+        return runCatching {
+            JSONObject(progressRaw).optString(PROGRESS_GENERATION_KEY)
+        }.getOrNull()?.ifEmpty { null }
     }
 
     /** Terapkan progres ringan di atas snapshot terakhir; hanya nilai yang
