@@ -170,6 +170,14 @@ class FileSaverSweepTest {
         assertFalse(claimSweepDue(now + 24 * hour, now))
         assertTrue(claimSweepDue(now + 365 * 24 * hour, now))
         assertTrue(claimSweepDue(0L, now))
+        // Issue #3040: cap masa depan jauh tak menyapu baris yang
+        // sedang ditulis proses ini; yatim tetap tersapu.
+        // Ekspektasi port-storage-maraton10.py.
+        assertFalse(pendingSweepAllowed(now + 365 * 24 * hour, now, true))
+        assertTrue(pendingSweepAllowed(now + 365 * 24 * hour, now, false))
+        assertFalse(pendingSweepAllowed(now - hour, now, false))
+        assertTrue(pendingSweepAllowed(now - 3 * hour, now, false))
+        assertFalse(pendingSweepAllowed(now - 3 * hour, now, true))
         // Issue #2979: hanya FD terbukti 0 byte yang boleh ditulis.
         assertTrue(dataClaimSafeToWrite(0L))
         assertFalse(dataClaimSafeToWrite(1L))

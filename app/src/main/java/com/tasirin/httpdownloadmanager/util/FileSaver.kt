@@ -514,6 +514,22 @@ class FileSaver(context: Context) {
         private val inFlightStagingNames =
             java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+        /** URI baris MediaStore IS_PENDING yang SEDANG ditulis
+         *  proses ini (issue #3040): perlindungan tulis aktif
+         *  sapuan pending dulu hanya cap waktu segar berkala,
+         *  jadi cap yang terlanjur jauh di masa depan (jam sempat
+         *  maju >24 jam saat penulis menyegarkan catatan lalu
+         *  dikoreksi mundur) membuat claimSweepDue langsung jatuh
+         *  tempo dan sapuan menghapus baris yang sedang ditulis.
+         *  Registri in-flight adalah pembandingnya, sejajar
+         *  inFlightStagingNames; proses mati mengosongkannya
+         *  sehingga yatim sungguhan tetap tersapu. Set concurrent
+         *  via newSetFromMap agar aman API 23. */
+        private val inFlightPendingMediaStoreRows: MutableSet<String> =
+            java.util.Collections.newSetFromMap(
+                java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+            )
+
         /** Penghitung rotasi sapuan SAF (issue #1269): digeser tiap
          *  sapuan agar cap kunjungan tak selalu menghabiskan jatah di
          *  irisan pohon yang sama. */
@@ -1195,6 +1211,7 @@ class FileSaver(context: Context) {
             }
             throw IOException("Pending MediaStore row note commit failed")
         }
+        inFlightPendingMediaStoreRows.add(uri.toString())
         try {
             val rawOut = resolver.openOutputStream(uri)
                 ?: throw IOException("Failed to open MediaStore output")
@@ -1270,6 +1287,8 @@ class FileSaver(context: Context) {
                 StoragePrefs.forgetPendingMediaStoreRow(appContext, uri.toString())
             }
             throw e
+        } finally {
+            inFlightPendingMediaStoreRows.remove(uri.toString())
         }
     }
 
@@ -1289,7 +1308,10 @@ class FileSaver(context: Context) {
         StoragePrefs.pendingMediaStoreRowEntries(appContext).forEach { entry ->
             val uriStr = entry.substringBeforeLast('|')
             val notedAt = entry.substringAfterLast('|', "").toLongOrNull() ?: 0L
-            if (!claimSweepDue(notedAt, now)) return@forEach
+            if (!pendingSweepAllowed(
+                    notedAt, now, uriStr in inFlightPendingMediaStoreRows
+                )
+            ) return@forEach
             runCatching {
                 val uri = Uri.parse(uriStr)
                 var stillPending = false
@@ -6564,6 +6586,17 @@ internal fun claimSweepDue(
 ): Boolean =
     nowMs - notedAt >= minAgeMs ||
         notedAt > nowMs + 24L * 60 * 60 * 1000
+
+/** Sapuan baris pending boleh jalan (issue #3040, murni):
+ *  jatuh tempo claimSweepDue DAN barisnya tak sedang ditulis
+ *  proses ini -- cap masa depan jauh dari lompatan jam tak
+ *  boleh menghapus baris IS_PENDING penulis aktif, sedangkan
+ *  yatim (penulis mati, registri kosong) tetap tersapu. */
+internal fun pendingSweepAllowed(
+    notedAt: Long,
+    nowMs: Long,
+    inFlight: Boolean
+): Boolean = !inFlight && claimSweepDue(notedAt, nowMs)
 
 /** Masa tenggang prune hibah SAF baru (issue #2531, murni): hibah
  *  yang dicatat <24 jam lalu tak dilepas walau foldernya belum
