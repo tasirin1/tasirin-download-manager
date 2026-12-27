@@ -192,6 +192,56 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `cek update single flight lintas layar dan presentasi ke layar depan`() {
+        // Ekspektasi port Python 1:1 port-2992.py (4 kasus target
+        // + gerbang): pemanggil STARTED menang, pemanggil STOPPED
+        // menyerahkan presentasi ke layar depan, tanpa layar
+        // STARTED tak ada dialog yang lahir di back stack.
+        assertEquals(
+            UpdateFlow.UpdatePresentTarget.CALLER,
+            UpdateFlow.updatePresentTarget(true, true)
+        )
+        assertEquals(
+            UpdateFlow.UpdatePresentTarget.CALLER,
+            UpdateFlow.updatePresentTarget(true, false)
+        )
+        assertEquals(
+            UpdateFlow.UpdatePresentTarget.FOREGROUND,
+            UpdateFlow.updatePresentTarget(false, true)
+        )
+        assertEquals(
+            UpdateFlow.UpdatePresentTarget.NONE,
+            UpdateFlow.updatePresentTarget(false, false)
+        )
+        // Gerbang se-aplikasi: akuisisi kedua gagal selama cek
+        // pertama belum dilepas, lalu berhasil sesudah dilepas.
+        assertTrue(UpdateFlow.tryBeginUpdateCheck())
+        try {
+            assertTrue(UpdateFlow.isUpdateCheckInFlight())
+            assertTrue(!UpdateFlow.tryBeginUpdateCheck())
+        } finally {
+            UpdateFlow.endUpdateCheck()
+        }
+        assertTrue(!UpdateFlow.isUpdateCheckInFlight())
+        assertTrue(UpdateFlow.tryBeginUpdateCheck())
+        UpdateFlow.endUpdateCheck()
+        // attach() wajib menggerbang STARTED sebelum melepas
+        // dialog layar lain (issue #2992).
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )!!.readText()
+        val attach = src.substring(
+            src.indexOf("private fun attach("),
+            src.indexOf("private fun showProgress")
+        )
+        assertTrue(
+            attach.indexOf("Lifecycle.State.STARTED") in
+                0 until attach.indexOf("dismissDialog(target)")
+        )
+    }
+
+    @Test
     fun `vonis latest membuang antrean update`() {
         // Issue #2845: clearCachedUpdate wajib membuang
         // pendingRequest sebelum kembali dini untuk sesi

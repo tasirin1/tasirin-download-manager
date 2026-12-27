@@ -60,6 +60,24 @@ object UpdateFlow {
 
     internal enum class PendingStartAction { START_BOUND, START_UNBOUND }
 
+    internal enum class UpdatePresentTarget { CALLER, FOREGROUND, NONE }
+
+    /** Layar tujuan presentasi hasil cek update (issue #2992):
+     *  pemanggil yang masih STARTED menang; pemanggil yang sudah
+     *  STOPPED (pengguna pindah layar selagi cek jaringan jalan)
+     *  tak boleh merebut dialog dari layar depan — hasil ditempel
+     *  ke activity depan terakhir yang tercatat, atau jalan tanpa
+     *  dialog sampai attachPending berikutnya. Murni agar bisa
+     *  di-unit-test. */
+    internal fun updatePresentTarget(
+        callerStarted: Boolean,
+        foregroundStarted: Boolean
+    ): UpdatePresentTarget = when {
+        callerStarted -> UpdatePresentTarget.CALLER
+        foregroundStarted -> UpdatePresentTarget.FOREGROUND
+        else -> UpdatePresentTarget.NONE
+    }
+
     /** Progres dialog cukup diperbarui 4x/detik (issue
      *  #2831): potongan 64 KB di jaringan cepat tiba ratusan
      *  kali per detik dan tiap satunya dulu memposting
@@ -209,6 +227,34 @@ object UpdateFlow {
     @Volatile
     private var pendingRequest: PendingRequest? = null
 
+    /** Gerbang cek update se-aplikasi (issue #2992): penjaga
+     *  per-instance Main/Settings membiarkan dua cek jaringan
+     *  berjalan paralel lintas layar dan yang selesai belakangan
+     *  merebut dialog dari layar depan. Satu cek pada satu waktu
+     *  untuk seluruh aplikasi. */
+    private val updateCheckInFlight = AtomicBoolean(false)
+
+    /** Activity depan terakhir yang tercatat lewat attachPending
+     *  (onResume Main/Settings, issue #2992): tujuan presentasi
+     *  hasil cek yang pemanggilnya sudah STOPPED. Weak + dinilai
+     *  ulang STARTED saat dipakai, jadi activity hancur/STOPPED
+     *  tak pernah menerima dialog. */
+    @Volatile
+    private var foregroundRef: WeakReference<AppCompatActivity>? = null
+
+    /** Ambil gerbang cek update; false = cek lain sedang jalan
+     *  di layar mana pun (issue #2992). */
+    fun tryBeginUpdateCheck(): Boolean =
+        updateCheckInFlight.compareAndSet(false, true)
+
+    /** Lepas gerbang cek update (issue #2992); aman dipanggil
+     *  berulang dari finally pemanggil. */
+    fun endUpdateCheck() {
+        updateCheckInFlight.set(false)
+    }
+
+    fun isUpdateCheckInFlight(): Boolean = updateCheckInFlight.get()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     /**
@@ -223,11 +269,36 @@ object UpdateFlow {
         onStatus: (String) -> Unit = {}
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
+        // Hasil cek hanya dipresentasikan ke layar STARTED
+        // (issue #2992): pemanggil STOPPED tak merebut dialog
+        // dari layar depan dan tak melahirkan dialog tak terlihat
+        // di back stack; tanpa layar STARTED sesi jalan tanpa
+        // dialog sampai attachPending berikutnya.
+        val callerStarted = activity.lifecycle.currentState
+            .isAtLeast(Lifecycle.State.STARTED)
+        if (callerStarted) foregroundRef = WeakReference(activity)
+        val foreground = foregroundRef?.get()?.takeIf {
+            !it.isFinishing && !it.isDestroyed &&
+                it.lifecycle.currentState
+                    .isAtLeast(Lifecycle.State.STARTED)
+        }
+        val target = when (
+            updatePresentTarget(callerStarted, foreground != null)
+        ) {
+            UpdatePresentTarget.CALLER -> activity
+            UpdatePresentTarget.FOREGROUND -> foreground
+            UpdatePresentTarget.NONE -> null
+        }
+        // Callback status hanya sah untuk activity pemanggil;
+        // layar depan lain menerima dialog tanpa callback asing.
+        val targetStatus = if (target === activity) onStatus else null
         val existing = session
         if (existing != null) {
             when {
                 existing.phase == SessionPhase.DOWNLOADING -> {
-                    bind(existing, activity, onStatus)
+                    if (target != null) {
+                        bind(existing, target, targetStatus)
+                    }
                     if (shouldQueueUpdateRequest(
                             existing.phase,
                             existing.cancelled.get(),
@@ -259,25 +330,27 @@ object UpdateFlow {
                                 ),
                                 Toast.LENGTH_SHORT
                             ).show()
-                        } else {
-                            attach(existing, activity)
+                        } else if (target != null) {
+                            attach(existing, target)
                         }
-                    } else {
-                        attach(existing, activity)
+                    } else if (target != null) {
+                        attach(existing, target)
                     }
                     return
                 }
                 existing.phase == SessionPhase.READY &&
                     existing.info.versionCode == info.versionCode -> {
-                    bind(existing, activity, onStatus)
-                    attach(existing, activity)
+                    if (target != null) {
+                        bind(existing, target, targetStatus)
+                        attach(existing, target)
+                    }
                     return
                 }
                 else -> clearSession(existing)
             }
         }
         pendingRequest = null
-        startSession(info, activity, onStatus, activity.applicationContext)
+        startSession(info, target, targetStatus, activity.applicationContext)
     }
 
     /** Mulai sesi unduh baru; [activity] null = jalan tanpa
@@ -316,6 +389,14 @@ object UpdateFlow {
         onStatus: ((String) -> Unit)? = null
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
+        // Catat layar depan walau belum ada sesi (issue #2992):
+        // hasil cek yang pemanggilnya keburu STOPPED dipresentasikan
+        // ke layar ini, bukan ke back stack.
+        if (activity.lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            foregroundRef = WeakReference(activity)
+        }
         val pending = session ?: return
         bind(pending, activity, onStatus)
         attach(pending, activity)
@@ -616,6 +697,16 @@ object UpdateFlow {
     }
 
     private fun attach(target: Session, activity: AppCompatActivity) {
+        // Dialog hanya lahir di activity STARTED (issue #2992),
+        // sejajar gerbang startSession/present: menempel ke
+        // activity STOPPED melepas dialog layar depan lalu
+        // melahirkan dialog tak terlihat di back stack. Sesi
+        // dibiarkan utuh untuk attachPending berikutnya.
+        if (!activity.lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            return
+        }
         // Vonis dinilai DULU sebelum gerbang dialog-tampil
         // (issue #2884): dialog tawaran yang masih tampil
         // sesudah kembali dari installer tak boleh menutupi

@@ -94,9 +94,6 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
     private lateinit var binding: ActivityMainBinding
     private lateinit var adapter: DownloadAdapter
     private var pendingMoveId: String? = null
-    // Penjaga re-entry cek update dari dialog About (issue #853,
-    // pola #524 di SettingsActivity).
-    @Volatile private var checkingAboutUpdate = false
     // Instance tombol update pada dialog About yang sedang tampil
     // (dialog di-inflate baru tiap dibuka, issue #856).
     private var aboutUpdateButton: Button? = null
@@ -1794,10 +1791,12 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
         }
         val aboutBtn = view.findViewById<Button>(R.id.btn_about_update)
         aboutUpdateButton = aboutBtn
-        // Dialog yang dibuka ulang saat cek sebelumnya masih berjalan
-        // mewarisi keadaan nonaktif itu (issue #856): tanpa ini tombol
-        // barunya tampak aktif tetapi ketukannya kembali diam-diam.
-        aboutBtn.isEnabled = !checkingAboutUpdate
+        // Tombol selalu bisa diketuk: gerbang cek se-aplikasi
+        // (issue #2992) menolak ketukan selagi cek layar mana pun
+        // berjalan dengan toast penjelasan, bukan tombol mati
+        // yang tak pernah hidup lagi bila cek layar lain selesai
+        // selagi dialog ini terbuka.
+        aboutBtn.isEnabled = true
         aboutBtn.setOnClickListener { checkUpdateFromAbout() }
         val dialog = Dialog(this)
         dialog.setOnDismissListener {
@@ -1822,11 +1821,17 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
      *  langsung unduh + tawarkan pasang (keputusan owner
      *  2026-12-25 gaya SmartTube, lihat UpdateFlow). */
     private fun checkUpdateFromAbout() {
-        // Tanpa penjaga, ketukan berulang selama cek jaringan berjalan
-        // (timeout 15 dtk) melahirkan cek paralel dan dialog hasil
-        // bertumpuk (issue #853; pola #524 di SettingsActivity).
-        if (checkingAboutUpdate) return
-        checkingAboutUpdate = true
+        // Gerbang se-aplikasi (issue #2992, menggantikan penjaga
+        // per-instance #853): cek dari About dan Settings tak
+        // boleh berjalan paralel lintas layar.
+        if (!com.tasirin.httpdownloadmanager.util.UpdateFlow
+                .tryBeginUpdateCheck()
+        ) {
+            Toast.makeText(
+                this, R.string.update_checking, Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         aboutUpdateButton?.isEnabled = false
         lifecycleScope.launch {
             try {
@@ -1840,8 +1845,16 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
             // Back selama cek jaringan berjalan, dan show() pada
             // activity yang finishing melempar BadTokenException.
             if (isFinishing || isDestroyed) return@launch
+            // Dialog hasil hanya di layar STARTED (issue #2992):
+            // pengguna yang sudah pindah ke Settings tak boleh
+            // menerima dialog di Main STOPPED; cabang Available
+            // tetap diteruskan karena UpdateFlow mengarahkan
+            // presentasinya ke layar depan.
+            val started = lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
             when (outcome) {
                 Updater.CheckOutcome.Failed -> {
+                    if (!started) return@launch
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle(R.string.update_check)
                         .setMessage(getString(R.string.update_failed))
@@ -1855,6 +1868,7 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                     // (issue #2631).
                     com.tasirin.httpdownloadmanager.util.UpdateFlow
                         .clearCachedUpdate(this@MainActivity)
+                    if (!started) return@launch
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle(R.string.update_check)
                         .setMessage(getString(R.string.update_latest))
@@ -1873,7 +1887,8 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 }
             }
             } finally {
-                checkingAboutUpdate = false
+                com.tasirin.httpdownloadmanager.util.UpdateFlow
+                    .endUpdateCheck()
                 // Aktifkan instance yang SEDANG tampil (bisa jadi dialog
                 // dibuka ulang selama cek berjalan, issue #856).
                 aboutUpdateButton?.isEnabled = true

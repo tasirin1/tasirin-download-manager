@@ -3421,11 +3421,6 @@ class SettingsActivity : AppCompatActivity() {
      *  menjalankan dua saveSettings paralel (balapan tulis prefs/server). */
     @Volatile private var savingSettings = false
 
-    // Penjaga in-flight Check Update (issue #524): tanpa ini dua
-    // ketuk cepat meluncurkan dua cek jaringan dan dialog update
-    // bisa bertumpuk dua lapis.
-    @Volatile private var checkingUpdate = false
-
     private fun wireSave() {
         binding.btnSave.setOnClickListener {
             if (savingSettings) return@setOnClickListener
@@ -3940,8 +3935,16 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun checkForUpdate() {
-        if (checkingUpdate) return
-        checkingUpdate = true
+        // Gerbang se-aplikasi (issue #2992, menggantikan penjaga
+        // per-instance #524): cek dari Settings dan About tak
+        // boleh berjalan paralel lintas layar.
+        if (!com.tasirin.httpdownloadmanager.util.UpdateFlow
+                .tryBeginUpdateCheck()
+        ) {
+            binding.updateStatus.text =
+                getString(R.string.update_checking)
+            return
+        }
         binding.btnCheckUpdate.isEnabled = false
         binding.updateStatus.text = getString(R.string.update_checking)
         lifecycleScope.launch {
@@ -3989,7 +3992,8 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 }
             } finally {
-                checkingUpdate = false
+                com.tasirin.httpdownloadmanager.util.UpdateFlow
+                    .endUpdateCheck()
                 binding.btnCheckUpdate.isEnabled = true
             }
         }
