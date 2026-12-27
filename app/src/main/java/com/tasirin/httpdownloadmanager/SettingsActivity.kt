@@ -271,7 +271,30 @@ class SettingsActivity : AppCompatActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* hasil izin tidak wajib untuk fungsi inti */ }
+    ) { results ->
+        // Penolakan permanen izin WRITE API 23-28 (issue #2994):
+        // Android langsung menolak tanpa dialog, jadi ketukan
+        // saklar full-access/tombol izin tampak mati senyap.
+        // Tawarkan halaman pengaturan aplikasi sebagai jalan
+        // keluar; hasil lain cukup menyegarkan tampilan.
+        val writeGranted =
+            results[Manifest.permission.WRITE_EXTERNAL_STORAGE]
+        if (writeGranted != null &&
+            Permissions.writePermissionPermanentlyDenied(
+                Build.VERSION.SDK_INT,
+                writeGranted,
+                shouldShowRequestPermissionRationale(
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            ) && !isFinishing && !isDestroyed
+        ) {
+            offerWritePermissionSettings()
+        }
+        if (!isFinishing && !isDestroyed) {
+            renderServer()
+            renderChecks()
+        }
+    }
 
     // Baris Extra folder yang sedang menunggu hasil pemilih folder SAF
     // (issue #1846): satu slot karena pemilih hanya dibuka satu kali
@@ -1003,6 +1026,40 @@ class SettingsActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .showOnce()
+    }
+
+    /** Dialog jalan keluar penolakan permanen izin WRITE
+     *  API 23-28 (issue #2994): dialog izin sistem tak akan
+     *  tampil lagi, jadi arahkan ke halaman pengaturan
+     *  aplikasi tempat izin storage bisa diberikan manual.
+     *  Antre lewat pendingDialogRetries bila dialog lain
+     *  sedang tampil, pola offerSystemAllFilesAccess. */
+    private fun offerWritePermissionSettings() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_fs_full_access)
+            .setMessage(R.string.storage_write_permission_denied)
+            .setPositiveButton(R.string.ok) { _, _ ->
+                val launched = runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            "package:$packageName".toUri()
+                        )
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!launched) {
+                    Toast.makeText(
+                        this,
+                        R.string.settings_open_system_failed,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .showOnce() ?: pendingDialogRetries.add {
+                offerWritePermissionSettings()
+            }
     }
 
     /** Seksi kartu yang bisa dilipat (state disimpan di StoragePrefs). */

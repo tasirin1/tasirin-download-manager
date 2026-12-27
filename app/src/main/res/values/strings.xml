@@ -376,6 +376,7 @@
     <string name="settings_server_read_only">Read-only server</string>
     <string name="remote_storage_btn">Enable file access</string>
     <string name="settings_install_perm_btn">Enable app installs</string>
+    <string name="storage_write_permission_denied">Storage permission was permanently denied, so Android will not show the permission dialog again and full storage access cannot take effect. Open app settings and grant the Storage permission there?</string>
     <string name="settings_install_perm_hint">Android blocks this app from installing downloaded APK files until you allow it. On the next screen, turn on &quot;Allow from this source&quot;. Downloads themselves work without it.</string>
     <string name="remote_pin_required">Set a PIN first before starting the server</string>
     <string name="settings_auto_open">Open file after download completes</string>
