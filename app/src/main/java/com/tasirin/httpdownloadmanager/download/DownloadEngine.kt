@@ -1158,9 +1158,15 @@ class DownloadEngine(appContext: Context) {
         // auto-lanjut dan tombol resume menolaknya).
         // Batch: satu salinan list + satu emisi StateFlow, bukan N kali
         // updateItem (pola sama seperti resumeAutoPaused/pauseAll).
+        // DOWNLOADING ber-job aktif tidak disentuh (issue #3050,
+        // sejajar resumeAll): latch sekali-pakai direset pauseAll
+        // timeout FGS, jadi panggilan ini bisa mendarat saat unduhan
+        // baru berjalan — mem-flip-nya ke PENDING membekukan tick
+        // progres selama attempt berjalan.
         val ids = _items.value.filter {
-            it.autoResume && (it.state == DownloadState.PAUSED || it.state == DownloadState.PENDING ||
-                it.state == DownloadState.DOWNLOADING)
+            it.autoResume && isResumeInterruptedTarget(
+                it.state, jobs[it.id]?.isActive == true
+            )
         }.map { it.id }
         if (ids.isNotEmpty()) {
             val idSet = ids.toSet()
@@ -1170,9 +1176,9 @@ class DownloadEngine(appContext: Context) {
                     // item yang berubah sejak filter snapshot (mis. baru
                     // selesai/di-pause pengguna) tidak dipaksa PENDING.
                     val stillTarget = item.id in idSet && item.autoResume &&
-                        (item.state == DownloadState.PAUSED ||
-                            item.state == DownloadState.PENDING ||
-                            item.state == DownloadState.DOWNLOADING)
+                        isResumeInterruptedTarget(
+                            item.state, jobs[item.id]?.isActive == true
+                        )
                     if (stillTarget) {
                         // Siklus baru sesudah restart (issue #1623):
                         // counter retry direset, tampilan ikut direset.
@@ -9356,6 +9362,19 @@ internal fun shouldDeleteFinalizeScrap(
     deletePartialOnCancel: Boolean,
     namePartial: Boolean
 ): Boolean = !namePartial || deletePartialOnCancel
+
+/** Target resumeInterrupted (issue #3050): PAUSED/PENDING
+ *  ber-autoResume dihidupkan, DOWNLOADING hanya zombie tanpa job
+ *  aktif — yang ber-job aktif memang sedang berjalan dan flip ke
+ *  PENDING membekukan progresnya. Murni agar bisa di-unit-test;
+ *  ekspektasi dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun isResumeInterruptedTarget(
+    state: DownloadState,
+    hasActiveJob: Boolean
+): Boolean = state == DownloadState.PAUSED ||
+    state == DownloadState.PENDING ||
+    (state == DownloadState.DOWNLOADING && !hasActiveJob)
 
 /** Attempt lama memblokir peluncuran attempt baru (issue #2857)?
  *  Job yang dibatalkan tetapi masih unwind (seksi blocking tak
