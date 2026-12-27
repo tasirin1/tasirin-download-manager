@@ -487,10 +487,15 @@ object ServerSecurity {
         }
         // Kurung form bersarang (issue #2612: `user[token]`,
         // `token[]`) dibaca pemisah komponen, sama seperti
-        // server PHP/Rails mem-parse parameter itu.
+        // server PHP/Rails mem-parse parameter itu. Digit di
+        // awal nama dipangkas seperti pemisah awal (issue
+        // #3053: `9token` komponen katanya tetap token, pola
+        // utama mewajibkan kata kunci di batas komponen).
         val trimmed = unescaped.toString()
             .replace('[', '_').replace(']', '_')
             .replace(' ', '_').replace('\t', '_')
+            .trim('_', '.', '-')
+            .trimStart { it.isDigit() }
             .trim('_', '.', '-')
         if (trimmed.isEmpty()) return false
         // Nama CSRF baku Django (issue #2619) yang fused-nya
@@ -611,7 +616,7 @@ object ServerSecurity {
     private fun isLogNameChar(c: Char): Boolean =
         c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' ||
             c == '.' || c == '_' || c == '-' || c == '%' ||
-            c == '[' || c == ']'
+            c == '[' || c == ']' || c == '+'
 
     /** Akhir pemisah nama/nilai yang mulai di [j], atau -1:
      *  whitespace literal/terenkode (`%20`/`%09`/`+`) opsional,
@@ -691,7 +696,13 @@ object ServerSecurity {
      *  karakter sebelumnya meloloskan nama rahasia yang lebih
      *  panjang dari itu, issue #2990) dan memvonis nama
      *  hasil decode dengan pola yang sama persis, jadi penjaga
-     *  hitung tetap berlaku. Hanya bentuk ber-`%`/`+` yang
+     *  hitung tetap berlaku. Nama ber-spasi terenkode (issue
+     *  #3053: `access%20token`, `api%09key`, ganda-terenkode
+     *  `access%2520token`, dan bentuk form `access+token`/
+     *  `api+key`) ikut dinilai di sini: `+` dibaca spasi seperti
+     *  form encoding dan hasil decode ber-spasi diteruskan ke
+     *  vonis yang memang membaca spasi sebagai pemisah
+     *  komponen. Hanya bentuk ber-`%`/`+` yang
      *  disentuh; bentuk polos tetap urusan pola utama. Nilai
      *  berhenti di `&` mentah, sama seperti LOG_SECRET_RE.
      *  Nama yang tak rahasia tak menelan nilainya: pemindaian
@@ -712,7 +723,8 @@ object ServerSecurity {
                     if (sepEnd >= 0) {
                         val rawName = text.substring(i, j)
                         val sep = text.substring(j, sepEnd)
-                        if (rawName.contains('%') || sep.contains('%') ||
+                        if (rawName.contains('%') || rawName.contains('+') ||
+                            sep.contains('%') ||
                             sep.contains('+') || sep.contains('&') ||
                             sep.contains('\\') || sep.contains('>') ||
                             sep.contains(":=") ||
@@ -732,12 +744,13 @@ object ServerSecurity {
                             // sesudah lapis kedua.
                             val decoded = percentDecodeNameForLog(
                                 percentDecodeNameForLog(rawName)
-                            )
+                            ).replace('+', ' ')
                             if (decoded.isNotEmpty() && decoded.all {
                                     it in 'A'..'Z' || it in 'a'..'z' ||
                                         it in '0'..'9' || it == '_' ||
                                         it == '.' || it == '-' ||
-                                        it == '[' || it == ']'
+                                        it == '[' || it == ']' ||
+                                        it == ' ' || it == '\t'
                                 } &&
                                 verdictCache.getOrPut(decoded) {
                                     isSecretNameForLog(decoded)
@@ -1102,22 +1115,41 @@ object ServerSecurity {
         while (i < inner.length) {
             val c = inner[i]
             val prevOk = i == 0 || !inner[i - 1].isLetterOrDigit()
-            if (!prevOk || !(c.isLetter() || c in "_.-")) {
+            if (!prevOk || !(c.isLetterOrDigit() || c in "_.-")) {
                 out.append(c)
                 i++
                 continue
             }
             var j = i
-            while (j < inner.length &&
-                (inner[j].isLetterOrDigit() || inner[j] in "_.-")
-            ) {
-                j++
+            while (j < inner.length) {
+                if (inner[j].isLetterOrDigit() || inner[j] in "_.-") {
+                    j++
+                    continue
+                }
+                // Escape unicode telanjang di dalam nama (issue
+                // #3053: `tok\u0065n` dibaca penerima sebagai
+                // `token`): tangkap utuh agar vonis nama yang
+                // men-decode escape itu menerima nama lengkapnya,
+                // bukan potongan sebelum backslash.
+                if (inner[j] == '\\' && j + 5 < inner.length &&
+                    inner[j + 1] == 'u' &&
+                    inner.substring(j + 2, j + 6).all {
+                        it.isDigit() || it in 'a'..'f' || it in 'A'..'F'
+                    }
+                ) {
+                    j += 6
+                    continue
+                }
+                break
             }
             val name = inner.substring(i, j)
             var k = j
-            // Kutip penutup nama berkutip yang membuka sebelum nama.
+            // Kutip penutup nama berkutip yang membuka sebelum
+            // nama; kutip tak berpasangan (`'token"=…`, issue
+            // #3053) tetap dibaca penutup agar pemisah sesudahnya
+            // terlihat.
             if (k < inner.length && inner[k] in "\"'" && i > 0 &&
-                inner[i - 1] == inner[k]
+                inner[i - 1] in "\"'"
             ) {
                 k++
             }

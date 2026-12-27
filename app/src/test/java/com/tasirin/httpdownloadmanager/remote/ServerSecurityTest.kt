@@ -743,6 +743,54 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redact_namaBerSpasiTerenkodeDanEscapeTelanjangDisamarkan() {
+        // Issue #3053: nama kredensial ber-spasi yang bepergian
+        // terenkode di query (bentuk form `+`, `%20`/`%09`, dan
+        // ganda-terenkode) sebelumnya lolos karena gerbang
+        // charset menolak hasil decode ber-spasi dan `+` tak
+        // pernah menjadi satu nama; escape unicode telanjang di
+        // pasangan tertanam ekspor berhenti di backslash.
+        // Ekspektasi dibuktikan port-3053-secret-space-name.py.
+        val queryCases = mapOf(
+            "?access+token=ZZZ123" to "?access+token=<redacted>",
+            "?access%20token=ZZZ123" to "?access%20token=<redacted>",
+            "?api+key=ZZZ123" to "?api+key=<redacted>",
+            "?api%09key=ZZZ123" to "?api%09key=<redacted>",
+            "?access%2520token=ZZZ123" to "?access%2520token=<redacted>",
+            "?a=1&access+token=ZZZ123&b=2"
+                to "?a=1&access+token=<redacted>&b=2"
+        )
+        for ((input, expected) in queryCases) {
+            assertEquals(expected, ServerSecurity.redactQueryForLog(input))
+        }
+        val exportCases = mapOf(
+            "x=tok\\u0065n=ZZZ123" to "x=tok\\u0065n=<redacted>",
+            "x=9token=ZZZ123" to "x=9token=<redacted>",
+            "x='token\"=ZZZ123" to "x='token\"=<redacted>"
+        )
+        for ((input, expected) in exportCases) {
+            assertEquals(expected, ServerSecurity.redactLogTextForExport(input))
+        }
+        // Penjaga hitung dan nama jinak ber-`+` tetap tampil.
+        assertEquals(
+            "?token+count=3",
+            ServerSecurity.redactQueryForLog("?token+count=3")
+        )
+        assertEquals(
+            "?access%20count=3",
+            ServerSecurity.redactQueryForLog("?access%20count=3")
+        )
+        assertEquals(
+            "?foo+bar=ZZZ123",
+            ServerSecurity.redactQueryForLog("?foo+bar=ZZZ123")
+        )
+        assertEquals(
+            "foo=bar",
+            ServerSecurity.redactLogTextForExport("foo=bar")
+        )
+    }
+
+    @Test
     fun redactLogText_headerBentukEnvUnderscoreDisamarkan() {
         // Issue #2615: header bentuk =/underscore/skema
         // dua-token sebelumnya menyisakan ekor rahasia.
