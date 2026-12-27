@@ -2163,7 +2163,9 @@ object ServerSecurity {
      *  dan DI BAWAH akar volume (issue #1655): path kanonik wajib
      *  `/storage/emulated/0/<nama>/...` atau
      *  `/storage/<volume>/<nama>/...` dengan `<nama>` satu segmen
-     *  bukan `Android`. Ditolak: `/`, `/data`, `/storage`,
+     *  bukan `Android` (tak peka kapital, issue #2973:
+     *  volume FAT/exFAT melipat kapital sehingga `android/`
+     *  adalah subtree yang sama). Ditolak: `/`, `/data`, `/storage`,
      *  `/storage/emulated`, serta subtree `Android/` (data privat
      *  aplikasi lain). PENGECUALIAN (issue #1886, keputusan pemilik):
      *  akar volume utuh (`/storage/emulated/0` dan
@@ -2183,7 +2185,7 @@ object ServerSecurity {
                 val parts = p.removePrefix("/storage/").split('/')
                 if (parts.size == 1) {
                     val volume = parts[0]
-                    return volume.isNotEmpty() && volume != "emulated"
+                    return volume.isNotEmpty() && !volume.equals("emulated", ignoreCase = true)
                 }
             }
         }
@@ -2191,7 +2193,7 @@ object ServerSecurity {
         val primary = "/storage/emulated/0/"
         if (p.startsWith(primary)) {
             val first = p.removePrefix(primary).substringBefore('/')
-            return first.isNotEmpty() && first != "Android"
+            return first.isNotEmpty() && !first.equals("Android", ignoreCase = true)
         }
         // Volume sekunder (/storage/<uuid>/...): uuid satu segmen,
         // lalu minimal satu segmen nama di bawahnya.
@@ -2199,9 +2201,9 @@ object ServerSecurity {
         val parts = p.removePrefix("/storage/").split('/')
         if (parts.size < 2) return false
         val volume = parts[0]
-        if (volume.isEmpty() || volume == "emulated") return false
+        if (volume.isEmpty() || volume.equals("emulated", ignoreCase = true)) return false
         val first = parts[1]
-        return first.isNotEmpty() && first != "Android"
+        return first.isNotEmpty() && !first.equals("Android", ignoreCase = true)
     }
 
     /** Alasan penolakan folder pilihan pengguna (issue #1971): satu
@@ -2237,7 +2239,7 @@ object ServerSecurity {
         val primary = "/storage/emulated/0/"
         if (p.startsWith(primary)) {
             val first = p.removePrefix(primary).substringBefore('/')
-            return if (first == "Android") UserFolderRejection.ANDROID_FOLDER
+            return if (first.equals("Android", ignoreCase = true)) UserFolderRejection.ANDROID_FOLDER
                 else UserFolderRejection.VOLUME_ROOT
         }
         if (!p.startsWith("/storage/")) return UserFolderRejection.OUTSIDE_STORAGE
@@ -2245,9 +2247,9 @@ object ServerSecurity {
         // Kurang dari dua segmen: akar volume sekunder utuh.
         if (parts.size < 2) return UserFolderRejection.VOLUME_ROOT
         val volume = parts[0]
-        if (volume.isEmpty() || volume == "emulated") return UserFolderRejection.VOLUME_ROOT
+        if (volume.isEmpty() || volume.equals("emulated", ignoreCase = true)) return UserFolderRejection.VOLUME_ROOT
         val first = parts[1]
-        return if (first == "Android") UserFolderRejection.ANDROID_FOLDER
+        return if (first.equals("Android", ignoreCase = true)) UserFolderRejection.ANDROID_FOLDER
             else UserFolderRejection.VOLUME_ROOT
     }
 

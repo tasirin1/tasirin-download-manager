@@ -3160,8 +3160,12 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/Android/data"))
         assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/Android/data/com.example"))
         assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD/Android/obb"))
-        // "android" huruf kecil bukan direktori sistem — bukan target blokir.
-        assertTrue(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/android"))
+        // Issue #2973: volume FAT/exFAT tak peka kapital, jadi
+        // ejaan kapital apa pun adalah subtree Android yang sama.
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/android"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/emulated/0/ANDROID/data"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/1234-ABCD/android/data/com.other/files"))
+        assertFalse(ServerSecurity.isUserFolderPathAllowed("/storage/EMULATED/10/Download"))
     }
 
     @Test
