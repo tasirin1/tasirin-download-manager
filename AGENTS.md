@@ -337,7 +337,9 @@ kuat dan tanpa diskusi:
     `app/proguard-rules.pro` wajib menyertakan entri `CHANGELOG.md` — termasuk
     nama berkas berdampak build/rilis yang sama di direktori modul mana pun
     (mis. `lib/gradle.properties`, `lib/consumer-rules.pro`, `.gitmodules`,
-    `package.json`, `Dockerfile`); cakupan persis `CODE_PREFIXES` +
+    `package.json`, `Dockerfile`, skrip tetangga `.ps1`/`.bat`/`.fish`,
+    konfigurasi gerbang `.gitleaks.toml`/`renovate.json`/`.husky/`);
+    cakupan persis `CODE_PREFIXES` +
     `CODE_EXACT` + `CODE_BASENAMES` di `scripts/check_changelog.py`
     (sumber kebenaran cakupannya adalah skrip itu; bila skrip berubah,
     perbarui daftar ini). Untuk PR, sebut nomor PR di isi entri setelah dibuat.
