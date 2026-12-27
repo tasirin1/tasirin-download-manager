@@ -37,6 +37,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.databinding.ActivitySettingsBinding
@@ -455,10 +456,12 @@ class SettingsActivity : AppCompatActivity() {
         // tutup (issue #2995): slot dialog satu layar bersama.
         com.tasirin.httpdownloadmanager.util.UpdateFlow
             .registerDialogDismissedListener(this) {
-                if (!isFinishing && !isDestroyed) {
-                    pendingDialogRetries.removeFirstOrNull()?.invoke()
-                }
+                drainPendingDialogRetries(attachUpdateIfIdle = false)
             }
+        // Antrean yang tertahan selagi STOPPED (issue #3060)
+        // jalan sekarang layar terlihat lagi, sebelum sesi
+        // update ditempel: urutan slot tetap antrean dulu.
+        drainPendingDialogRetries(attachUpdateIfIdle = false)
         // Sesi unduh update yang tertunda (rotasi/Home/kembali
         // dari installer) ditempel ulang ke layar ini (issue
         // #2630); tanpa sesi ini no-op.
@@ -534,6 +537,46 @@ class SettingsActivity : AppCompatActivity() {
     // sesudahnya (issue #2696), bukan dibuang seolah batal.
     private val pendingDialogRetries = ArrayDeque<() -> Unit>()
 
+    /** Jalankan satu antrean dialog tertunda (issue #3060):
+     *  hanya di activity STARTED — drain dari dismiss dialog
+     *  update bisa mendarat selagi Settings STOPPED di back
+     *  stack (dialog update dipindah ke Main), dan dialog
+     *  hasil antrean tak boleh lahir tak terlihat di sana.
+     *  Antrean dipertahankan dan dijalankan onResume berikutnya.
+     *  Slot yang masih terisi juga menahan drain tanpa
+     *  menggeser urutan antrean. [attachUpdateIfIdle] hanya
+     *  dari dismiss dialog Settings: dismiss dialog update
+     *  sendiri tak boleh ditempel ulang di sini (tawaran yang
+     *  baru ditutup untuk installer akan lahir lagi). */
+    private fun drainPendingDialogRetries(attachUpdateIfIdle: Boolean) {
+        if (isFinishing || isDestroyed) {
+            pendingDialogRetries.clear()
+            return
+        }
+        if (!lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            return
+        }
+        val updateFlow =
+            com.tasirin.httpdownloadmanager.util.UpdateFlow
+        if (activeSettingsDialog?.isShowing == true ||
+            updateFlow.isDialogShowingOn(this)
+        ) {
+            return
+        }
+        val retry = pendingDialogRetries.removeFirstOrNull()
+        if (retry != null) {
+            retry.invoke()
+        } else if (attachUpdateIfIdle) {
+            // Slot kosong: presentasikan sesi update yang
+            // tertunda dialog ini (issue #2995).
+            updateFlow.attachPending(this) { status ->
+                binding.updateStatus.text = status
+            }
+        }
+    }
+
     private fun AlertDialog.Builder.showOnce(): AlertDialog? {
         val updateFlow =
             com.tasirin.httpdownloadmanager.util.UpdateFlow
@@ -553,20 +596,7 @@ class SettingsActivity : AppCompatActivity() {
             if (activeSettingsDialog === dialog) {
                 activeSettingsDialog = null
             }
-            if (!isFinishing && !isDestroyed) {
-                val retry = pendingDialogRetries.removeFirstOrNull()
-                if (retry != null) {
-                    retry.invoke()
-                } else {
-                    // Slot kosong: presentasikan sesi update yang
-                    // tertunda dialog ini (issue #2995).
-                    updateFlow.attachPending(this@SettingsActivity) { status ->
-                        binding.updateStatus.text = status
-                    }
-                }
-            } else {
-                pendingDialogRetries.clear()
-            }
+            drainPendingDialogRetries(attachUpdateIfIdle = true)
         }
         dialog.show()
         return dialog

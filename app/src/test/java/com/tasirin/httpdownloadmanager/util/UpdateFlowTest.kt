@@ -292,6 +292,26 @@ class UpdateFlowTest {
                 0 until start.indexOf("showProgress(fresh, activity)")
         )
         assertTrue(start.contains("DialogSlotAction.SHOW"))
+        // Drain antrean Settings digerbangi STARTED (issue
+        // #3060): dismiss dialog update yang dipindah ke Main
+        // tak melahirkan dialog antrean di Settings STOPPED;
+        // antrean jalan di onResume sebelum attachPending.
+        val drain = settings.substring(
+            settings.indexOf("private fun drainPendingDialogRetries("),
+            settings.indexOf("private fun AlertDialog.Builder.showOnce()")
+        )
+        assertTrue(
+            drain.indexOf("Lifecycle.State.STARTED") in
+                0 until drain.indexOf("pendingDialogRetries.removeFirstOrNull()")
+        )
+        val resume = settings.substring(
+            settings.indexOf("override fun onResume()"),
+            settings.indexOf("override fun onPause()")
+        )
+        assertTrue(
+            resume.indexOf("drainPendingDialogRetries") in
+                0 until resume.indexOf(".attachPending(this)")
+        )
     }
 
     @Test
