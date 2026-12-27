@@ -411,6 +411,11 @@ def _segmen_bersih(teks: str) -> str:
     while berubah:
         berubah = False
         for pola in (r"^(?:then|do|else)\s+", r"^[{(]\s*",
+                     # Definisi fungsi sebaris `f() { local x=$(...)`
+                     # (issue #3011): tanpa ini segmen berkepala `f()`
+                     # dan deklarasi penelan status di dalamnya
+                     # terhitung bukti.
+                     r"^(?:function\s+)?[A-Za-z_]\w*\s*\(\s*\)\s*\{\s*",
                      r"^[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\""
                      r"|[^\s'\"]*)\s+(?=\S)"):
             baru = _re_seg.sub(pola, "", s)
@@ -539,6 +544,17 @@ def _bukti_rantai(segmen: list, terakhir: bool,
                     kepala) and any(
                     _re_rantai.fullmatch(r"-[A-Za-z]*[ce][A-Za-z]*", t)
                     for t in sisa):
+                continue
+            # Badan heredoc interpreter dipertahankan sebagai kode,
+            # tetapi baris yang hanya mencetak/menyimpan teks needle
+            # bukan bukti needle dieksekusi (issue #3011):
+            # print('...')/console.log('...')/puts dan penugasan
+            # string gaya Python `x = '...'`.
+            if _re_rantai.match(
+                    r"(?:print|puts|console\.log)\s*\(", s) \
+                    or kepala in ("print", "puts") \
+                    or _re_rantai.match(
+                        r"[A-Za-z_]\w*\s*=\s*(?:'|\")", s):
                 continue
             # Penelan kegagalan di dalam string shell bersarang
             # (bash -c/eval) tak terlihat pemecah segmen luar.
@@ -843,7 +859,12 @@ def _run_nyata(data: dict) -> str:
         run = langkah.get("run")
         if not isinstance(run, str):
             continue
-        baris = _shell_hidup(run).splitlines()
+        # Komentar shell dibuang sungguhan (issue #3011):
+        # docstring di atas menjanjikannya, tetapi baris `# ...`
+        # dulu masuk daftar bukti apa adanya sehingga langkah
+        # gerbang yang tinggal komentar tetap terhitung ada.
+        baris = [_buang_komentar_shell(b)
+                 for b in _shell_hidup(run).splitlines()]
         pernyataan = _pernyataan_shell(baris)
         errexit_mati = False
         pipefail_mati = False
@@ -2062,7 +2083,25 @@ def _uji_gerbang_workflow() -> list:
             ("trap err kecil", "trap 'exit 0' err\n" + perintah,
              False),
             ("trap err dilepas",
-             "trap 'exit 0' err\ntrap - err\n" + perintah, True)):
+             "trap 'exit 0' err\ntrap - err\n" + perintah, True),
+            # Komentar/heredoc-print bukan bukti (issue #3011).
+            ("komentar penuh", "# " + perintah + "\ntrue", False),
+            ("komentar ekor assignment",
+             "x=1 # " + perintah + "\necho ok", False),
+            ("komentar ekor perintah lain",
+             "ls # " + perintah, False),
+            ("heredoc python print",
+             "python3 <<'EOF'\nprint('" + perintah + "')\nEOF", False),
+            ("heredoc python assignment",
+             "python3 <<'EOF'\nx = '" + perintah + "'\nEOF", False),
+            ("heredoc node console.log",
+             "node <<'EOF'\nconsole.log('" + perintah + "')\nEOF",
+             False),
+            ("fungsi local sebaris dipanggil",
+             "gerbang() { local x=$(" + perintah + "); }\ngerbang",
+             False),
+            ("pagar dalam kutip tetap kode",
+             "jq -r 'test(\"#\")' x && " + perintah, True)):
         harap("run " + nama, run_nyata(run), hidup)
     harap("coe langkah", run_nyata(
         perintah, {"continue-on-error": True}), False)
