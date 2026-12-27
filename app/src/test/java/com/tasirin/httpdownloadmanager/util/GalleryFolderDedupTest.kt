@@ -305,12 +305,29 @@ class GalleryFolderDedupTest {
         assertEquals(
             200, StoragePrefs.cleanFolderList(many, Int.MAX_VALUE).size
         )
+        // Getter membaca tanpa plafon lewat cache pembersihan
+        // (issue #3008): daftar warisan utuh tetap lestari,
+        // tetapi tak dibersihkan ulang tiap panggilan.
         assertTrue(
             "getter folder harus membaca tanpa plafon baris",
             getterBody("fun getExtraFolders(")
-                .contains("cleanFolderList(it, Int.MAX_VALUE)") &&
+                .contains("cachedCleanFolderList") &&
                 getterBody("fun getGalleryFolders(")
-                    .contains("cleanFolderList(it, Int.MAX_VALUE)")
+                    .contains("cachedCleanFolderList") &&
+                prefsSource().contains("folderListCache")
+        )
+        // Berhenti dini berplafon setara rantai lama
+        // (port-util-maraton9.py).
+        assertEquals(
+            listOf("/storage/emulated/0/A", "/storage/emulated/0/B"),
+            StoragePrefs.cleanFolderList(
+                listOf(
+                    "/storage/emulated/0/A", " /storage/emulated/0/A ",
+                    "relatif", "", "/storage/emulated/0/B",
+                    "/storage/emulated/0/C"
+                ),
+                2
+            )
         )
         assertEquals(
             emptyList<String>(),
