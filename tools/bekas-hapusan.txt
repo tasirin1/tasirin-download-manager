@@ -87,3 +87,4 @@ thumbCleanupRanges
 isCredentialLikeForLog
 progressSig
 unclaimedPartialBelongsToItem
+grantCompareKey

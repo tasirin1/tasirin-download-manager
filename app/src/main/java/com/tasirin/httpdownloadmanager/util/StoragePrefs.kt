@@ -7,7 +7,6 @@ import android.util.Base64
 import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Locale
 import androidx.core.content.edit
 import androidx.core.net.toUri
 
@@ -557,7 +556,13 @@ object StoragePrefs {
         val key = "/" + p.split('/')
             .filter { it.isNotEmpty() && it != "." }
             .joinToString("/")
-        return if (isFatVolumePath(key)) key.lowercase(Locale.ROOT) else key
+        // Kunci lipat naik-turun (issue #3042): lowercase
+        // membiarkan ſ tak cocok dengan S di volume FAT.
+        return if (isFatVolumePath(key)) {
+            VolumePaths.fatCaseFoldKey(key)
+        } else {
+            key
+        }
     }
 
     fun setExtraFolders(context: Context, folders: List<String>) {

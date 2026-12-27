@@ -416,21 +416,50 @@ object VolumePaths {
             FAT_VOLUME_ID_RE.matches(seg[2])
     }
 
-    /** Kunci banding dua path: dilipat kapital hanya bila salah satu
-     *  di volume FAT/exFAT (tak peka kapital); primer tetap peka. */
-    private fun grantCompareKey(path: String, foldCase: Boolean): String {
-        val canon = canonicalGrantPath(path)
-        return if (foldCase) canon.lowercase(java.util.Locale.ROOT) else canon
+    /** Kunci lipat kapital FAT (issue #3042, murni): naik lalu
+     *  turun per karakter, BUKAN lowercase kedua sisi --
+     *  lowercase membiarkan ſ tetap ſ sehingga tak cocok dengan
+     *  S, padahal di FAT keduanya nama yang sama dan equals
+     *  ignoreCase menilainya cocok (kelas #2984). Kunci ini
+     *  menyatukan pasangan seperti ſ/S, É/é, dan K/k. */
+    internal fun fatCaseFoldKey(path: String): String =
+        buildString(path.length) {
+            for (ch in path) {
+                append(ch.uppercaseChar().lowercaseChar())
+            }
+        }
+
+    /** Segmen path kanonik hibah untuk banding per segmen. */
+    private fun grantSegments(path: String): List<String> =
+        canonicalGrantPath(path).split('/').filter { it.isNotEmpty() }
+
+    /** Segmen [ancestor] menaungi [descendant] (batas segmen):
+     *  kapital dilipat equals ignoreCase penuh bila [foldCase]
+     *  (volume FAT), bukan kunci lowercase yang melewatkan
+     *  pasangan ſ/S (issue #3042). Path kosong/akar hanya
+     *  menaungi dirinya sendiri. */
+    private fun grantSegmentsCover(
+        ancestor: List<String>,
+        descendant: List<String>,
+        foldCase: Boolean
+    ): Boolean {
+        if (ancestor.isEmpty() || descendant.isEmpty()) {
+            return ancestor == descendant
+        }
+        return ancestor.size <= descendant.size &&
+            ancestor.zip(descendant).all { (a, d) ->
+                if (foldCase) a.equals(d, ignoreCase = true) else a == d
+            }
     }
 
     /** Apakah dua path saling menaungi/persis (batas segmen), dengan
      *  semantik kapital FAT + alias primer (issue #2529). Murni. */
     fun grantPathsOverlap(a: String, b: String): Boolean {
         val fold = isFatGrantPath(a) || isFatGrantPath(b)
-        val ka = grantCompareKey(a, fold)
-        val kb = grantCompareKey(b, fold)
-        return ka.isNotEmpty() && kb.isNotEmpty() &&
-            (ka == kb || ka.startsWith("$kb/") || kb.startsWith("$ka/"))
+        val segA = grantSegments(a)
+        val segB = grantSegments(b)
+        return grantSegmentsCover(segA, segB, fold) ||
+            grantSegmentsCover(segB, segA, fold)
     }
 
     /** Apakah [ancestor] persis/menaungi [descendant] (batas
@@ -441,10 +470,9 @@ object VolumePaths {
      *  bukan hibah yang menaungi folder itu. Murni. */
     fun grantPathCovers(ancestor: String, descendant: String): Boolean {
         val fold = isFatGrantPath(ancestor) || isFatGrantPath(descendant)
-        val ka = grantCompareKey(ancestor, fold)
-        val kd = grantCompareKey(descendant, fold)
-        return ka.isNotEmpty() && kd.isNotEmpty() &&
-            (kd == ka || kd.startsWith("$ka/"))
+        return grantSegmentsCover(
+            grantSegments(ancestor), grantSegments(descendant), fold
+        )
     }
 
     fun safGrantForPath(
@@ -452,6 +480,7 @@ object VolumePaths {
         grantTreeDocIds: List<String>
     ): Pair<String, List<String>>? {
         val target = canonicalGrantPath(targetPath)
+        val targetSegments = grantSegments(targetPath)
         var bestDocId: String? = null
         var bestGrantPath: String? = null
         var bestRelative: List<String> = emptyList()
@@ -460,14 +489,12 @@ object VolumePaths {
                 treeDocumentIdToPath(docId) ?: continue
             )
             val fold = isFatGrantPath(target) || isFatGrantPath(grantPath)
-            val kt = grantCompareKey(target, fold)
-            val kg = grantCompareKey(grantPath, fold)
-            val relative = when {
-                kt == kg -> emptyList()
-                kt.startsWith("$kg/") ->
-                    target.split('/').drop(grantPath.split('/').size)
-                else -> continue
-            }
+            if (!grantSegmentsCover(
+                    grantSegments(grantPath), targetSegments, fold
+                )
+            ) continue
+            val relative =
+                target.split('/').drop(grantPath.split('/').size)
             if (bestGrantPath == null || grantPath.length > bestGrantPath.length) {
                 bestDocId = docId
                 bestGrantPath = grantPath

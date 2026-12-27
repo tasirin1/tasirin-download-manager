@@ -115,6 +115,17 @@ class GalleryFolderDedupTest {
                 listOf("/storage/6EC3-C749/Movies/../Music")
             )
         )
+        // Issue #3042: dedupe FAT pasangan ſ/S adalah folder
+        // yang sama; entri kedua tak dipertahankan.
+        assertEquals(
+            listOf("/storage/6EC3-C749/Stuff"),
+            StoragePrefs.cleanFolderList(
+                listOf(
+                    "/storage/6EC3-C749/Stuff",
+                    "/storage/6EC3-C749/\u017Ftuff"
+                )
+            )
+        )
         // Issue #3041: penyeberangan batas lewat alias mount.
         // Ekspektasi port-storage-maraton10.py.
         assertEquals(

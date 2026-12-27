@@ -852,6 +852,33 @@ class VolumePathsTest {
                 "/storage/emulated/0/movies/Sub"
             )
         )
+        // Issue #3042: pasangan ſ/S di FAT adalah nama yang sama;
+        // kunci lowercase lama tak mencocokkannya sehingga hibah
+        // sah dinilai tak overlap dan dilepas prune.
+        // Ekspektasi port-storage-maraton10.py.
+        assertTrue(
+            VolumePaths.grantPathCovers(
+                "/storage/6EC3-C749/\u017Ftuff",
+                "/storage/6ec3-c749/Stuff/Sub"
+            )
+        )
+        assertTrue(
+            VolumePaths.grantPathsOverlap(
+                "/storage/6EC3-C749/Stuff",
+                "/storage/6EC3-C749/\u017Ftuff"
+            )
+        )
+        assertEquals(
+            "6EC3-C749:\u017Ftuff" to listOf("Sub"),
+            VolumePaths.safGrantForPath(
+                "/storage/6EC3-C749/Stuff/Sub",
+                listOf("6EC3-C749:\u017Ftuff")
+            )
+        )
+        assertEquals(
+            VolumePaths.fatCaseFoldKey("/storage/6EC3-C749/Stuff"),
+            VolumePaths.fatCaseFoldKey("/storage/6EC3-C749/\u017Ftuff")
+        )
     }
 
     @Test
