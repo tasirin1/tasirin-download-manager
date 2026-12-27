@@ -46,4 +46,12 @@ class LegacyPartCopyTest {
         assertEquals(0L, copied)
         assertEquals(0, out.size)
     }
+
+    @Test
+    fun `part hilang sesudah migrasi - catatan dipertahankan bila tunggal berukuran penuh (issue 3048)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261227-2/port-download-maraton10.py).
+        assertEquals(700L, legacyMissingPartDownloaded(700, unifiedSizedBefore = true))
+        assertEquals(0L, legacyMissingPartDownloaded(700, unifiedSizedBefore = false))
+    }
 }

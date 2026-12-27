@@ -5868,6 +5868,11 @@ class DownloadEngine(appContext: Context) {
             if (end == Long.MAX_VALUE) total else end + 1
         } ?: total
         val effectiveTotal = maxOf(total, segTotal)
+        // Bukti migrasi pernah jalan (issue #3048): berkas tunggal
+        // SUDAH berukuran effectiveTotal sebelum cabang migrasi
+        // mempra-alokasinya — byte segmen sehat sudah di dalamnya.
+        val unifiedSizedBefore = unified.isFile && effectiveTotal > 0 &&
+            unified.length() == effectiveTotal
         if (segments.any { partFile(it.index).isFile }) {
             var result = segments
             openNoFollowRandomAccess(unified).use { raf ->
@@ -5887,7 +5892,23 @@ class DownloadEngine(appContext: Context) {
                     // Cek ini hanya jalan pintas: tautan yang ditanam
                     // sesudah cek tetap ditolak bukaan atomik di bawah
                     // (issue #1959).
-                    if (!part.isFile || isPlantedSymlink(part)) return@map seg.copy(downloaded = 0L)
+                    // Part hilang sesudah migrasi pertama (issue
+                    // #3048): part segmen sehat sudah dihapus migrasi
+                    // sebelumnya dan byte-nya ada di berkas tunggal,
+                    // tetapi satu part symlink/tak terbuka membuat
+                    // cabang ini jalan lagi tiap attempt dan menolkan
+                    // segmen sehat itu selamanya. Segmen tanpa part
+                    // mempertahankan catatannya bila berkas tunggal
+                    // terbukti sudah berukuran penuh; part symlink
+                    // tetap dinolkan (byte-nya tak pernah disalin).
+                    if (!part.isFile) {
+                        return@map seg.copy(
+                            downloaded = legacyMissingPartDownloaded(
+                                seg.downloaded, unifiedSizedBefore
+                            )
+                        )
+                    }
+                    if (isPlantedSymlink(part)) return@map seg.copy(downloaded = 0L)
                     val keep = segmentResumeBytes(
                         seg.downloaded, part.length(), segmentLength(seg.start, seg.end)
                     )
@@ -8033,6 +8054,18 @@ internal fun segmentResumeBytes(recorded: Long, available: Long, segLen: Long): 
         available.coerceAtLeast(0L),
         segLen.coerceAtLeast(0L)
     )
+
+/** Catatan segmen yang part warisannya hilang (issue #3048):
+ *  dipertahankan hanya bila berkas tunggal sudah berukuran penuh
+ *  sebelum migrasi berjalan (bukti byte segmen sudah tersalin ke
+ *  dalamnya pada migrasi sebelumnya); tanpa bukti itu catatan tak
+ *  bisa dipercaya dan dinolkan. Murni agar bisa di-unit-test;
+ *  ekspektasi dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun legacyMissingPartDownloaded(
+    recorded: Long,
+    unifiedSizedBefore: Boolean
+): Long = if (unifiedSizedBefore) recorded else 0L
 
 /** Keputusan resume adaptif (issue #1434) dari keadaan temp + respons:
  *  APPEND = lanjutkan temp pada offsetnya (206 dengan awal cocok);
