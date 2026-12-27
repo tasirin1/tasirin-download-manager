@@ -318,6 +318,15 @@ class FileSaverSweepTest {
             listOf(entries[3]),
             sweptStagingEntries(entries, listOf("content://x/tree/p|a.part"))
         )
+        // Issue #2984: ſ/S cocok lewat ignoreCase, bukan lowercase.
+        val longS = listOf("/storage/6EC3-C749/Download/ſong.mp4.part|500")
+        assertEquals(
+            longS,
+            sweptStagingEntries(
+                longS,
+                listOf("/storage/6EC3-C749/Download/Song.mp4.part")
+            )
+        )
     }
 
     @Test

@@ -5879,14 +5879,12 @@ internal fun sweptStagingEntries(
     entries: Collection<String>,
     sweptKeys: Collection<String>
 ): List<String> {
-    val exact = sweptKeys.toSet()
-    val fatLower = sweptKeys
-        .filter { StoragePrefs.isFatVolumePath(it) }
-        .mapTo(mutableSetOf()) { it.lowercase(java.util.Locale.ROOT) }
+    // Issue #2984: pencocokan yang sama dengan matchingClaim
+    // (equals ignoreCase), bukan lowercase kedua sisi -- untuk
+    // pasangan seperti ſ/S keduanya tak setara sehingga klaim
+    // berkas yang sudah tersapu tak pernah dilupakan.
     return entries.filter { entry ->
-        val key = stagingClaimKey(entry)
-        key in exact || (StoragePrefs.isFatVolumePath(key) &&
-            key.lowercase(java.util.Locale.ROOT) in fatLower)
+        matchingClaim(stagingClaimKey(entry), sweptKeys) != null
     }
 }
 
