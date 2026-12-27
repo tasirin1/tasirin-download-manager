@@ -244,17 +244,48 @@ class UpdateFlowTest {
     @Test
     fun `vonis latest membuang antrean update`() {
         // Issue #2845: clearCachedUpdate wajib membuang
-        // pendingRequest sebelum kembali dini untuk sesi
-        // DOWNLOADING, agar antrean lama tak dimulai sesudah
-        // sesi berjalan selesai.
+        // pendingRequest lebih dulu, agar antrean lama tak
+        // dimulai sesudah sesi berjalan selesai.
         val src = SourceLocator.findSource(
             "src/main/java/com/tasirin/httpdownloadmanager/util/UpdateFlow.kt"
         )!!.readText()
         val clearAt = src.indexOf("fun clearCachedUpdate")
         assertTrue(clearAt >= 0)
-        val body = src.substring(clearAt, src.indexOf("private fun deleteUpdatesDir", clearAt))
+        val body = src.substring(clearAt, src.indexOf("private fun notifyLatest", clearAt))
         assertTrue(body.indexOf("pendingRequest = null") in 0 until
-            body.indexOf("SessionPhase.DOWNLOADING"))
+            body.indexOf("latestAction(pending?.phase)"))
+    }
+
+    @Test
+    fun `vonis latest membatalkan unduhan update yang berjalan`() {
+        // Ekspektasi port Python 1:1 port-2993.py (4 kasus):
+        // Latest saat DOWNLOADING membatalkan sesi, bukan
+        // membiarkannya selesai lalu menawarkan pasang versi
+        // yang baru saja dinyatakan tidak ada.
+        assertEquals(
+            UpdateFlow.LatestAction.CANCEL_DOWNLOADING,
+            UpdateFlow.latestAction(UpdateFlow.SessionPhase.DOWNLOADING)
+        )
+        assertEquals(
+            UpdateFlow.LatestAction.CLEAR_SESSION,
+            UpdateFlow.latestAction(UpdateFlow.SessionPhase.READY)
+        )
+        assertEquals(
+            UpdateFlow.LatestAction.CLEAR_SESSION,
+            UpdateFlow.latestAction(UpdateFlow.SessionPhase.FAILED)
+        )
+        assertEquals(
+            UpdateFlow.LatestAction.CLEAR_CACHE_ONLY,
+            UpdateFlow.latestAction(null)
+        )
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/util/UpdateFlow.kt"
+        )!!.readText()
+        val clearAt = src.indexOf("fun clearCachedUpdate")
+        val body = src.substring(clearAt, src.indexOf("private fun notifyLatest", clearAt))
+        assertTrue(body.contains("target.supersededByLatest = true"))
+        assertTrue(body.contains("requestCancel(target)"))
+        assertTrue(body.contains("notifyLatest(target, context)"))
     }
 
     @Test

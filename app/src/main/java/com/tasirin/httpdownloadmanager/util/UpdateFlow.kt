@@ -62,6 +62,24 @@ object UpdateFlow {
 
     internal enum class UpdatePresentTarget { CALLER, FOREGROUND, NONE }
 
+    internal enum class LatestAction {
+        CANCEL_DOWNLOADING, CLEAR_SESSION, CLEAR_CACHE_ONLY
+    }
+
+    /** Aksi vonis Latest atas sesi yang ada (issue #2993):
+     *  unduhan berjalan wajib dibatalkan — vonis terbaru tak
+     *  boleh berdampingan dengan tawaran pasang versi yang baru
+     *  saja dinyatakan tidak ada/ditarik. Sesi siap/gagal cukup
+     *  dibuang, tanpa sesi cukup bersihkan cache. Murni agar
+     *  bisa di-unit-test. */
+    internal fun latestAction(phase: SessionPhase?): LatestAction =
+        when (phase) {
+            SessionPhase.DOWNLOADING -> LatestAction.CANCEL_DOWNLOADING
+            SessionPhase.READY, SessionPhase.FAILED ->
+                LatestAction.CLEAR_SESSION
+            null -> LatestAction.CLEAR_CACHE_ONLY
+        }
+
     /** Layar tujuan presentasi hasil cek update (issue #2992):
      *  pemanggil yang masih STARTED menang; pemanggil yang sudah
      *  STOPPED (pengguna pindah layar selagi cek jaringan jalan)
@@ -202,6 +220,10 @@ object UpdateFlow {
     private class Session(val info: UpdateInfo) {
         var phase: SessionPhase = SessionPhase.DOWNLOADING
         val cancelled = AtomicBoolean(false)
+        // Dibatalkan oleh vonis Latest (issue #2993): akhir sesi
+        // tak menampilkan toast/status batal — pengguna sudah
+        // diberi tahu versi terpasang adalah yang terbaru.
+        var supersededByLatest: Boolean = false
         val connection = AtomicReference<HttpURLConnection?>(null)
         @Volatile var done: Long = 0L
         @Volatile var lastProgressUiMs: Long = 0L
@@ -410,23 +432,53 @@ object UpdateFlow {
     /** Bersihkan APK update di cache + sesi yang sudah tak
      *  relevan (issue #2631): dipanggil saat cek berstatus
      *  Latest (termasuk sesudah instalasi sukses). Unduhan
-     *  yang sedang berjalan tak disentuh. */
+     *  yang sedang berjalan ikut dibatalkan (issue #2993):
+     *  vonis terbaru tak boleh diikuti tawaran pasang versi
+     *  yang baru saja dinyatakan tidak ada/ditarik. */
     fun clearCachedUpdate(context: Context) {
         // Vonis Latest membuang antrean versi lain juga
-        // (issue #2845): sesi berjalan tak disentuh, tetapi
-        // permintaan terantre yang sudah tak relevan tak
-        // boleh dimulai sesudah sesi itu selesai.
+        // (issue #2845): permintaan terantre yang sudah tak
+        // relevan tak boleh dimulai sesudah sesi berjalan
+        // selesai/dibatalkan.
         pendingRequest = null
-        // Di bawah kunci folder yang sama dengan unduhan
-        // (issue #2693): bila unduhan baru saja mulai, seluruh
-        // pembersihan dilewati, bukan balapan hapus.
-        UpdateDownload.tryWithUpdatesDirLock {
-            val pending = session
-            if (pending?.phase == SessionPhase.DOWNLOADING) {
-                return@tryWithUpdatesDirLock
+        val pending = session
+        when (latestAction(pending?.phase)) {
+            LatestAction.CANCEL_DOWNLOADING -> {
+                val target = pending ?: return
+                target.supersededByLatest = true
+                notifyLatest(target, context)
+                dismissDialog(target)
+                requestCancel(target)
             }
-            if (pending != null) clearSession(pending)
-            deleteUpdatesDirLocked(context)
+            LatestAction.CLEAR_SESSION -> {
+                val target = pending ?: return
+                notifyLatest(target, context)
+                clearSession(target)
+                deleteUpdatesDir(context)
+            }
+            LatestAction.CLEAR_CACHE_ONLY -> deleteUpdatesDir(context)
+        }
+    }
+
+    /** Sampaikan vonis Latest ke layar pemilik sesi (issue
+     *  #2993): dialog progres/tawaran di layar depan tak boleh
+     *  hilang senyap hanya karena cek yang memvonis Latest
+     *  berjalan di layar lain. Pemanggil sendiri menampilkan
+     *  vonisnya, jadi toast hanya untuk layar yang berbeda. */
+    private fun notifyLatest(target: Session, caller: Context) {
+        val bound = liveActivity(target) ?: return
+        if (!bound.lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            return
+        }
+        statusOf(target)?.invoke(
+            bound.getString(R.string.update_latest)
+        )
+        if (bound !== caller) {
+            Toast.makeText(
+                bound, R.string.update_latest, Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -588,8 +640,14 @@ object UpdateFlow {
             UpdateDownload.Result.Cancelled -> {
                 val activity = liveActivity(target)
                 val status = statusOf(target)
+                val superseded = target.supersededByLatest
                 clearSession(target)
-                if (activity != null) {
+                if (superseded) {
+                    // Vonis Latest sudah disampaikan (issue
+                    // #2993); sisa APK cache ikut dibuang dan
+                    // toast batal yang bertentangan tak tampil.
+                    deleteUpdatesDir(appContext)
+                } else if (activity != null) {
                     status?.invoke(
                         activity.getString(R.string.update_cancelled)
                     )
@@ -618,8 +676,11 @@ object UpdateFlow {
             UpdateDownload.Result.Busy -> {
                 val activity = liveActivity(target)
                 val status = statusOf(target)
+                val superseded = target.supersededByLatest
                 clearSession(target)
-                if (activity != null) {
+                if (superseded) {
+                    deleteUpdatesDir(appContext)
+                } else if (activity != null) {
                     status?.invoke(
                         activity.getString(
                             R.string.update_already_downloading
