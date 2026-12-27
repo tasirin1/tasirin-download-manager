@@ -241,6 +241,23 @@ class PartialFolderTest {
                 "/storage/emulated/0/Download"
             )
         )
+        // Issue #2983: alias mount user bukan 0 ikut dilipat.
+        assertTrue(
+            partialDirMatchesClaimParent(
+                "/data/media/10/Download", "/storage/emulated/10/Download"
+            )
+        )
+        assertTrue(
+            partialDirMatchesClaimParent(
+                "/mnt/runtime/write/emulated/10/Download",
+                "/storage/emulated/10/Download"
+            )
+        )
+        assertFalse(
+            partialDirMatchesClaimParent(
+                "/data/media/10/Download", "/storage/emulated/0/Download"
+            )
+        )
     }
 
     @Test

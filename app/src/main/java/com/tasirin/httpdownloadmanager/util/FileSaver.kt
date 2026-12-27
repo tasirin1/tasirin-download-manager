@@ -5921,16 +5921,39 @@ internal fun matchingClaim(
  *  sedangkan symlink ke folder lain mengubah sisa path dan
  *  tetap tertolak (issue #2937, pola alias #2878). Murni. */
 internal fun partialDirMountKey(path: String): String {
-    for (internal in listOf(
-        "/data/media/0",
-        "/mnt/user/0/emulated/0",
-        "/mnt/runtime/default/emulated/0",
-        "/mnt/runtime/read/emulated/0",
-        "/mnt/runtime/write/emulated/0"
-    )) {
-        if (path == internal || path.startsWith("$internal/")) {
-            return "/storage/emulated/0" + path.substring(internal.length)
+    // Alias primer user berapa pun (issue #2983): daftar lama
+    // hanya user 0, sehingga klaim /storage/emulated/10 dengan
+    // kanonikal /data/media/10 dinilai direktori berbeda.
+    val segments = path.split('/')
+    fun userSegment(index: Int): String? =
+        segments.getOrNull(index)?.takeIf {
+            it.isNotEmpty() && it.all { c -> c.isDigit() }
         }
+    fun folded(user: String, restFrom: Int): String {
+        val rest = segments.drop(restFrom).joinToString("/")
+        return "/storage/emulated/$user" +
+            if (rest.isEmpty()) "" else "/$rest"
+    }
+    if (segments.size >= 4 && segments[1] == "data" &&
+        segments[2] == "media"
+    ) {
+        userSegment(3)?.let { return folded(it, 4) }
+    }
+    if (segments.size >= 6 && segments[1] == "mnt" &&
+        segments[2] == "user" && segments[4] == "emulated"
+    ) {
+        val mountUser = userSegment(3)
+        val emulatedUser = userSegment(5)
+        if (mountUser != null && mountUser == emulatedUser) {
+            return folded(emulatedUser, 6)
+        }
+    }
+    if (segments.size >= 6 && segments[1] == "mnt" &&
+        segments[2] == "runtime" &&
+        segments[3] in listOf("default", "read", "write") &&
+        segments[4] == "emulated"
+    ) {
+        userSegment(5)?.let { return folded(it, 6) }
     }
     for (prefix in listOf(
         "/mnt/media_rw/", "/mnt/runtime/write/",
