@@ -244,17 +244,24 @@ def minify_js(js: str) -> str:
     # menggeser batas komentar sehingga kode sesudahnya tertelan
     # komentar berikutnya — sintaks tetap sah, semantik berubah
     # diam-diam. Keadaan komentar blok dilacak melintasi baris
-    # dengan kesadaran string dan komentar baris; kekeliruan
-    # pelacakan (mis. /* di dalam literal regex) hanya membuat
-    # baris komentar dipertahankan, tak pernah mengubah semantik.
+    # dengan kesadaran string, komentar baris, DAN literal regex
+    # (issue #3014): kutip di dalam regex (/'/) dulu terbaca
+    # pembuka string sehingga /* sesudahnya tak tercatat dan
+    # baris // */ penutupnya ikut terbuang — kode berikutnya
+    # tertelan komentar. '/' regex dibedakan dari pembagian lewat
+    # kategori token sebelumnya, heuristik yang sama dengan
+    # _maskir_js/_buang_komentar_js_src.
     dalam_blok = []
     blok = False
+    prev = ""  # "" awal | "op" operator | "val" nilai
+    kata_terakhir = None
+    tumpukan_kurung = []
     i, n = 0, len(js)
     while i < n:
         if blok:
             if js.startswith("*/", i):
                 blok = False
-                dalam_blok.append(False)
+                dalam_blok.extend((False, False))
                 i += 2
             else:
                 dalam_blok.append(js[i] != "\n")
@@ -276,18 +283,81 @@ def minify_js(js: str) -> str:
                     i += 1
                     break
                 i += 1
+            prev = "val"
+            kata_terakhir = None
             continue
         if js.startswith("//", i):
             while i < n and js[i] != "\n":
                 dalam_blok.append(False)
                 i += 1
+            prev = "op"
             continue
         if js.startswith("/*", i):
             blok = True
             dalam_blok.extend((False, False))
             i += 2
+            prev = "op"
+            continue
+        if c == "/" and prev != "val":
+            # Calon literal regex: pindai sampai '/' penutup di
+            # luar kelas karakter pada baris yang sama.
+            j = i + 1
+            in_class = False
+            ok = False
+            while j < n:
+                ch = js[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == "\n":
+                    break
+                if ch == "[":
+                    in_class = True
+                elif ch == "]":
+                    in_class = False
+                elif ch == "/" and not in_class:
+                    ok = True
+                    j += 1
+                    break
+                j += 1
+            if ok:
+                while j < n and js[j].isalpha():
+                    j += 1
+                dalam_blok.extend([False] * (j - i))
+                i = j
+                prev = "val"
+                kata_terakhir = None
+                continue
+            dalam_blok.append(False)
+            i += 1
+            prev = "op"
+            kata_terakhir = None
+            continue
+        if c.isalnum() or c in "_$":
+            j = i
+            while j < n and (js[j].isalnum() or js[j] in "_$"):
+                j += 1
+            kata = js[i:j]
+            dalam_blok.extend([False] * (j - i))
+            prev = "op" if kata in _JS_KATA_EKSPRESI else "val"
+            kata_terakhir = kata
+            i = j
             continue
         dalam_blok.append(False)
+        if c == "(":
+            tumpukan_kurung.append(kata_terakhir in _JS_KATA_KONDISI)
+            kata_terakhir = None
+            prev = "op"
+        elif c == ")":
+            kondisi = tumpukan_kurung.pop() if tumpukan_kurung else False
+            prev = "op" if kondisi else "val"
+            kata_terakhir = None
+        elif c == "]":
+            prev = "val"
+            kata_terakhir = None
+        elif not c.isspace():
+            prev = "op"
+            kata_terakhir = None
         i += 1
     out = []
     posisi = 0
@@ -1184,6 +1254,26 @@ KASUS_SELF_TEST_JS = (
     ("blok sebaris utuh",
      "/* x */ foo();\n// catatan\nbar();",
      "/* x */ foo();\nbar();"),
+    # Literal regex berkutip (issue #3014): kutip di dalam regex
+    # bukan pembuka string, jadi /* sesudahnya membuka blok dan
+    # baris penutupnya wajib dipertahankan.
+    ("regex kutip tunggal sebelum blok",
+     "var r = /'/; /* comment\n// */\nvar x = 1; /* other */\n"
+     "var y = 2;",
+     "var r = /'/; /* comment\n// */\nvar x = 1; /* other */\n"
+     "var y = 2;"),
+    ("regex kelas kutip sebelum blok",
+     "var r = /['\"]/; /* c\n// */\nfoo();",
+     "var r = /['\"]/; /* c\n// */\nfoo();"),
+    ("regex memuat pembuka blok bukan komentar",
+     "var r = /\\/\\*/;\n// catatan\nfoo();",
+     "var r = /\\/\\*/;\nfoo();"),
+    ("pembagian sebelum blok",
+     "var x = a / b; /* c\n// */\nfoo();",
+     "var x = a / b; /* c\n// */\nfoo();"),
+    ("regex sesudah return sebelum blok",
+     "function f() { return /'/; } /* c\n// */\nfoo();",
+     "function f() { return /'/; } /* c\n// */\nfoo();"),
 )
 
 
