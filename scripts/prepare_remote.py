@@ -119,12 +119,33 @@ BANNED_ID = [
 ]
 
 
+def _penanda_placeholder(teks: str, awal: str) -> str:
+    """Penanda placeholder yang tak ada di teks sumber (#3020).
+
+    Placeholder tetap \\x01N\\x01/\\x00N\\x00 harfiah di sumber
+    terbaca sebagai placeholder sungguhan saat pemulihan:
+    blok terduplikasi atau IndexError. Penanda dipilih dari
+    byte kontrol yang absen di sumber; bila semuanya hadir,
+    penanda diperpanjang sampai absen."""
+    for kode in (1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17,
+                 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+                 30, 31, 0):
+        penanda = chr(kode)
+        if penanda not in teks:
+            return penanda
+    penanda = awal
+    while penanda in teks:
+        penanda += awal
+    return penanda
+
+
 def minify_css(css: str) -> str:
     protected = []
+    penanda = _penanda_placeholder(css, "\x00")
 
     def shield(text):
         protected.append(text)
-        return "\x00%d\x00" % (len(protected) - 1)
+        return "%s%d%s" % (penanda, len(protected) - 1, penanda)
 
     # Satu lintasan sadar-konteks (issue #1718): pemisahan komentar dan
     # perisai string DULU dikerjakan dua regex berurutan — buang komentar
@@ -234,7 +255,8 @@ def minify_css(css: str) -> str:
     def unshield(match):
         return protected[int(match.group(1))]
 
-    css = re.sub(r"\x00(\d+)\x00", unshield, css)
+    css = re.sub(re.escape(penanda) + r"(\d+)" + re.escape(penanda),
+                 unshield, css)
     return css.strip()
 
 
@@ -580,6 +602,7 @@ def _buang_komentar_html(html: str) -> str:
 
 def minify_html(html: str) -> str:
     scripts = []
+    penanda = _penanda_placeholder(html, "\x01")
 
     def shield_script(match):
         block = match.group(0)
@@ -598,7 +621,7 @@ def minify_html(html: str) -> str:
                 block = (inner.group(1) + minify_js(inner.group(2))
                          + inner.group(3))
         scripts.append(block)
-        return "\x01%d\x01" % (len(scripts) - 1)
+        return "%s%d%s" % (penanda, len(scripts) - 1, penanda)
 
     # Blok <script> dijaga DULU (issue #1718): dulu komentar HTML
     # dibuang sebelum blok script dilindungi — string JS yang memuat
@@ -619,7 +642,7 @@ def minify_html(html: str) -> str:
     # komentar) utuh.
     def shield_verbatim(match):
         scripts.append(match.group(0))
-        return "\x01%d\x01" % (len(scripts) - 1)
+        return "%s%d%s" % (penanda, len(scripts) - 1, penanda)
 
     # Penutup pre/textarea ber-atribut menutup elemen sama seperti
     # script/style (issue #2921), jadi ekor polanya yang sama.
@@ -641,7 +664,7 @@ def minify_html(html: str) -> str:
     def shield_style(match):
         scripts.append(match.group(1) + minify_css(match.group(2))
                        + match.group(3))
-        return "\x01%d\x01" % (len(scripts) - 1)
+        return "%s%d%s" % (penanda, len(scripts) - 1, penanda)
 
     html = re.sub(r"(<style\b" + _EKOR_TAG_BUKA + r")(.*?)(" + _PENUTUP_STYLE + ")",
                   shield_style,
@@ -661,7 +684,8 @@ def minify_html(html: str) -> str:
     # (script di dalam pre) — satu lintasan re.sub tak memindai
     # ulang teks pengganti sehingga byte kontrol bocor ke aset.
     for _ in range(len(scripts) + 1):
-        baru = re.sub(r"\x01(\d+)\x01", unshield, html)
+        baru = re.sub(re.escape(penanda) + r"(\d+)"
+                      + re.escape(penanda), unshield, html)
         if baru == html:
             break
         html = baru
@@ -1343,6 +1367,13 @@ KASUS_SELF_TEST_MINIFY = (
      '{"a":1}\n//bukan\n</script>',
      '<script data-x="type=module" type="application/json">'
      '{"a":1}\n//bukan\n</script>'),
+    # Placeholder harfiah di sumber (issue #3020): tak boleh
+    # terduplikasi blok atau melempar IndexError.
+    ("placeholder harfiah tak terduplikasi",
+     "<p>\x010\x01</p><script>var a=1;</script>",
+     "<p>\x010\x01</p><script>var a=1;</script>"),
+    ("placeholder harfiah indeks besar utuh",
+     "<p>\x015\x01</p>", "<p>\x015\x01</p>"),
 )
 
 
