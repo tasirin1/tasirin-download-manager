@@ -1284,6 +1284,18 @@ _SKENARIO_PR = {
         "merge_group",
         "refs/heads/gh-readonly-queue/main/pr-1-abc"),
         "github.head_ref": "", "github.base_ref": ""},
+    # Trigger konteks-dasar lain (issue #3023): check_suite/
+    # check_run terpicu penyelesaian check PR dan payload-nya
+    # membawa head_sha PR, repository_dispatch/create/deployment/
+    # status/page_build/gollum/public/registry_package berjalan
+    # di branch dasar dengan secret tersedia — pola checkout head
+    # + secret di workflow begitu dulu tak dinilai gerbang ini.
+    **{nama: {**_konteks_skenario(nama, "refs/heads/main"),
+              "github.head_ref": "", "github.base_ref": ""}
+       for nama in ("check_suite", "check_run",
+                    "repository_dispatch", "create", "deployment",
+                    "deployment_status", "status", "page_build",
+                    "gollum", "public", "registry_package")},
 }
 
 # Reusable workflow mewarisi event/ref pemanggilnya (issue #2786),
@@ -1674,7 +1686,12 @@ def _uji_gerbang_workflow() -> list:
     for pemicu in ("pull_request_review",
                    "pull_request_review_comment", "issue_comment",
                    "issues", "discussion", "discussion_comment",
-                   "fork", "watch", "merge_group"):
+                   "fork", "watch", "merge_group",
+                   # Trigger konteks-dasar lain (issue #3023).
+                   "check_suite", "check_run", "repository_dispatch",
+                   "create", "deployment", "deployment_status",
+                   "status", "page_build", "gollum", "public",
+                   "registry_package"):
         harap(f"{pemicu} tanpa gerbang",
               bool(wf(pemicu, langkah_secret)), True)
         harap(f"{pemicu} gerbang push", bool(wf(pemicu, {
