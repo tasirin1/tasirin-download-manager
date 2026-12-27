@@ -5780,13 +5780,36 @@ internal fun adaptiveTempNames(
     item: com.tasirin.httpdownloadmanager.data.DownloadItem
 ): Set<String> {
     val adaptiveBase = buangSufiksEkstensi(item.fileName, ".mp4", ".webm").ifBlank { item.fileName }
-    val tempBase = "~" + item.id.take(8) + adaptiveBase
     return buildSet {
-        for (kind in listOf("muxed", "audioM4a", "videoMp4")) {
-            add(FileNames.safe("$tempBase.$kind") + ".part")
+        // Nama kini + warisan pra-#3047: temp lama di disk tetap
+        // terlindungi sapuan dan ikut terhapus vonis final, walau
+        // attempt baru menulis nama kini.
+        for (tempBase in listOf(
+            adaptiveTempBase(item.id, adaptiveBase),
+            legacyAdaptiveTempBase(item.id, adaptiveBase)
+        )) {
+            for (kind in listOf("muxed", "audioM4a", "videoMp4")) {
+                add(FileNames.safe("$tempBase.$kind") + ".part")
+            }
         }
     }
 }
+
+/** Basis nama temp adaptif kini (issue #3047): 16 hex pertama id
+ *  tanpa strip (64-bit) — potongan 8 hex lama (32-bit) bertabrakan
+ *  antar-item berjudul sama pada birthday bound ribuan unduhan,
+ *  mencampur byte resume dan membuat hapus temp satu item membuang
+ *  temp item lain. Murni agar bisa di-unit-test; ekspektasi
+ *  dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun adaptiveTempBase(id: String, base: String): String =
+    "~" + id.replace("-", "").take(16) + base
+
+/** Basis nama temp adaptif warisan pra-#3047 (8 karakter pertama
+ *  id): hanya untuk perlindungan sapuan + penghapusan temp lama,
+ *  tak pernah ditulis attempt baru. Murni. */
+internal fun legacyAdaptiveTempBase(id: String, base: String): String =
+    "~" + id.take(8) + base
 
 /** Nama sidecar identitas temp adaptif milik satu item (issue
  *  #2947): temp video/audio masing-masing punya sidecar
@@ -5799,10 +5822,14 @@ internal fun adaptiveIdentityNames(
     item: com.tasirin.httpdownloadmanager.data.DownloadItem
 ): Set<String> {
     val adaptiveBase = buangSufiksEkstensi(item.fileName, ".mp4", ".webm").ifBlank { item.fileName }
-    val tempBase = "~" + item.id.take(8) + adaptiveBase
     return buildSet {
-        for (kind in listOf("audioM4a", "videoMp4")) {
-            add(FileNames.safe("$tempBase.$kind") + ".part.id")
+        for (tempBase in listOf(
+            adaptiveTempBase(item.id, adaptiveBase),
+            legacyAdaptiveTempBase(item.id, adaptiveBase)
+        )) {
+            for (kind in listOf("audioM4a", "videoMp4")) {
+                add(FileNames.safe("$tempBase.$kind") + ".part.id")
+            }
         }
     }
 }

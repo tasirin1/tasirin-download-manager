@@ -32,6 +32,7 @@ import com.tasirin.httpdownloadmanager.util.StoragePrefs
 import com.tasirin.httpdownloadmanager.util.TlsCompat
 import com.tasirin.httpdownloadmanager.util.PinnedSniSocketFactory
 import com.tasirin.httpdownloadmanager.util.SocialMediaExtractor
+import com.tasirin.httpdownloadmanager.util.adaptiveTempBase
 import com.tasirin.httpdownloadmanager.util.adaptiveTempsDisposable
 import com.tasirin.httpdownloadmanager.util.decodePercentEncoded
 import kotlinx.coroutines.CancellationException
@@ -586,10 +587,17 @@ class DownloadEngine(appContext: Context) {
     fun hasWeakStoredCookies(): Boolean =
         weakCookieStorage || cookieDecryptFailure
 
-    /** Samakan StateFlow peringatan dengan keadaan simpanan saat ini. */
+    /** Samakan StateFlow peringatan dengan keadaan simpanan saat ini.
+     *  Latch kegagalan decrypt cookie ikut dinilai lewat
+     *  hasWeakStoredCookies (issue #3043): menilai weakCookieStorage
+     *  mentah membuat tulis ulang jar kosong saat init memadamkan
+     *  peringatan menetap sebelum pengguna sempat melihatnya. */
     private fun refreshWeakCredentialStorage() {
-        _weakCredentialStorage.value =
-            repository.hasWeakStoredCredentials() || weakCookieStorage
+        _weakCredentialStorage.value = weakCredentialWarning(
+            repository.hasWeakStoredCredentials(),
+            weakCookieStorage,
+            cookieDecryptFailure
+        )
     }
 
     // Progres segmen per item (indeks segmen -> byte): segmen menulis di sini
@@ -1150,9 +1158,15 @@ class DownloadEngine(appContext: Context) {
         // auto-lanjut dan tombol resume menolaknya).
         // Batch: satu salinan list + satu emisi StateFlow, bukan N kali
         // updateItem (pola sama seperti resumeAutoPaused/pauseAll).
+        // DOWNLOADING ber-job aktif tidak disentuh (issue #3050,
+        // sejajar resumeAll): latch sekali-pakai direset pauseAll
+        // timeout FGS, jadi panggilan ini bisa mendarat saat unduhan
+        // baru berjalan — mem-flip-nya ke PENDING membekukan tick
+        // progres selama attempt berjalan.
         val ids = _items.value.filter {
-            it.autoResume && (it.state == DownloadState.PAUSED || it.state == DownloadState.PENDING ||
-                it.state == DownloadState.DOWNLOADING)
+            it.autoResume && isResumeInterruptedTarget(
+                it.state, jobs[it.id]?.isActive == true
+            )
         }.map { it.id }
         if (ids.isNotEmpty()) {
             val idSet = ids.toSet()
@@ -1162,9 +1176,9 @@ class DownloadEngine(appContext: Context) {
                     // item yang berubah sejak filter snapshot (mis. baru
                     // selesai/di-pause pengguna) tidak dipaksa PENDING.
                     val stillTarget = item.id in idSet && item.autoResume &&
-                        (item.state == DownloadState.PAUSED ||
-                            item.state == DownloadState.PENDING ||
-                            item.state == DownloadState.DOWNLOADING)
+                        isResumeInterruptedTarget(
+                            item.state, jobs[item.id]?.isActive == true
+                        )
                     if (stillTarget) {
                         // Siklus baru sesudah restart (issue #1623):
                         // counter retry direset, tampilan ikut direset.
@@ -4909,8 +4923,9 @@ class DownloadEngine(appContext: Context) {
         val baseName = buangSufiksEkstensi(outName, ".mp4", ".webm").ifBlank { outName }
         // Temp unik per item lewat potongan id di DEPAN, karena baseName
         // tanpa ekstensi bertabrakan antar item dan pembeda di ekor bisa
-        // terpotong untuk nama sangat panjang (#171).
-        val tempBase = "~" + item.id.take(8) + baseName
+        // terpotong untuk nama sangat panjang (#171). Potongannya 16 hex
+        // (issue #3047): 8 hex lama bertabrakan antar-item berjudul sama.
+        val tempBase = adaptiveTempBase(item.id, baseName)
         // Temp video/audio TIDAK dihapus di awal (issue #1434): byte
         // attempt sebelumnya adalah bahan resume Range di
         // downloadAdaptiveFile. Keluaran mux tetap dibuang — hasil remux
@@ -5068,7 +5083,7 @@ class DownloadEngine(appContext: Context) {
                 throw IOException("Adaptive merge failed: ${e.message ?: "muxer error"}")
             }
             val fileName = "$baseName.mp4"
-            ensureItemPresent(item.id, mp4)
+            ensureItemPresent(item.id, namePartial = false, mp4)
             val (published, finalName) = publishCommitOrganize(item, saver, mp4, fileName)
             // Temp video/audio baru dibuang SESUDAH publish sukses
             // (issue #1507): penghapusan sebelum publish membuat
@@ -5398,11 +5413,30 @@ class DownloadEngine(appContext: Context) {
      *  bisa diinterupsi): tanpa ini file tetap terbit yatim — ada di folder
      *  tujuan tapi tanpa entri daftar, tanpa notifikasi, dan tak terkelola.
      *  Scrap ikut dibuang langsung agar tak jadi yatim di downloadDir. */
-    private suspend fun ensureItemPresent(id: String, vararg scrap: File) {
+    private suspend fun ensureItemPresent(
+        id: String,
+        namePartial: Boolean = false,
+        vararg scrap: File
+    ) {
         coroutineContext.ensureActive()
         if (_items.value.none { it.id == id }) {
-            scrap.forEach { runCatching { it.delete() } }
+            deleteFinalizeScrap(namePartial, scrap)
             throw CancellationException("item $id removed during finalize")
+        }
+    }
+
+    /** Buang scrap finalisasi item yang hilang (issue #3049):
+     *  partial berbasis nama mengikuti toggle "hapus partial saat
+     *  cancel" — cancel di jendela finalisasi tak boleh membuang
+     *  progres terbesar pengguna yang memilih mempertahankannya.
+     *  Temp terikat id (adaptif) selalu dibuang: tak bisa dipakai
+     *  resume siapa pun sesudah item hilang. */
+    private fun deleteFinalizeScrap(namePartial: Boolean, scrap: Array<out File>) {
+        if (shouldDeleteFinalizeScrap(
+                StoragePrefs.isDeletePartialOnCancel(context), namePartial
+            )
+        ) {
+            scrap.forEach { runCatching { it.delete() } }
         }
     }
 
@@ -5414,9 +5448,13 @@ class DownloadEngine(appContext: Context) {
      *  terpakai resume segmen dan tiap segmen kena RESTART.
      *  Finalisasi dituntaskan bila item masih ada (pola #780); item hilang
      *  tetap membuang scrap + batal, persis ensureItemPresent. */
-    private fun ensureItemKept(id: String, vararg scrap: File) {
+    private fun ensureItemKept(
+        id: String,
+        namePartial: Boolean = false,
+        vararg scrap: File
+    ) {
         if (_items.value.none { it.id == id }) {
-            scrap.forEach { runCatching { it.delete() } }
+            deleteFinalizeScrap(namePartial, scrap)
             throw CancellationException("item $id removed during finalize")
         }
     }
@@ -5593,6 +5631,36 @@ class DownloadEngine(appContext: Context) {
                 )
             }
         }
+        if (restartFromZero && needBytes == 0L) {
+            // Residu cek ruang di atas (issue #3045): respons chunked
+            // tanpa Content-Length memberi needBytes 0 sehingga cek
+            // dilewati dan partial dipotong, baru plafon byte menilai
+            // volume tujuan di bawah cadangan dan attempt langsung
+            // gagal — progres resume terbuang permanen. Vonis ruang
+            // tujuan terhadap cadangan SEBELUM memotong; pemotongan
+            // sevolume membebaskan byte partial itu sendiri, jadi
+            // hanya tujuan beda volume yang sempit yang memblokir.
+            val destBuckets = publishAggregateBuckets(
+                item.folderPath, item.destination,
+                StoragePrefs.getTextFolder(context)
+            )
+            val partialBucket = aggregateVolumeKey(
+                partialFile.absoluteFile.parent ?: ""
+            )
+            val destFree = publishDestinationFreeBytes(saver, item)
+                ?: saver.destinationFreeBytesOrNull(item.folderPath)
+            if (restartChunkedBlocked(
+                    destFree, downloaded, MIN_FREE_BYTES,
+                    sameVolume = partialBucket in destBuckets
+                )
+            ) {
+                throw IOException(
+                    "Storage almost full at destination " +
+                        "(${Formats.bytes(destFree ?: 0L)} free) — " +
+                        "partial kept for resume"
+                )
+            }
+        }
         if (restartFromZero) {
             // Catat eksplisit agar tidak terlihat seperti "download
             // ulang misterius" di log.
@@ -5755,7 +5823,7 @@ class DownloadEngine(appContext: Context) {
         total: Long,
         serverEtag: String
     ) {
-        ensureItemPresent(item.id, partialFile)
+        ensureItemPresent(item.id, namePartial = true, partialFile)
         verifySize(item.id, downloaded, total, fileName, partialFile.length())
 
         val (published, finalName) = publishCommitOrganize(item, saver, partialFile, fileName)
@@ -5829,6 +5897,11 @@ class DownloadEngine(appContext: Context) {
             if (end == Long.MAX_VALUE) total else end + 1
         } ?: total
         val effectiveTotal = maxOf(total, segTotal)
+        // Bukti migrasi pernah jalan (issue #3048): berkas tunggal
+        // SUDAH berukuran effectiveTotal sebelum cabang migrasi
+        // mempra-alokasinya — byte segmen sehat sudah di dalamnya.
+        val unifiedSizedBefore = unified.isFile && effectiveTotal > 0 &&
+            unified.length() == effectiveTotal
         if (segments.any { partFile(it.index).isFile }) {
             var result = segments
             openNoFollowRandomAccess(unified).use { raf ->
@@ -5848,7 +5921,23 @@ class DownloadEngine(appContext: Context) {
                     // Cek ini hanya jalan pintas: tautan yang ditanam
                     // sesudah cek tetap ditolak bukaan atomik di bawah
                     // (issue #1959).
-                    if (!part.isFile || isPlantedSymlink(part)) return@map seg.copy(downloaded = 0L)
+                    // Part hilang sesudah migrasi pertama (issue
+                    // #3048): part segmen sehat sudah dihapus migrasi
+                    // sebelumnya dan byte-nya ada di berkas tunggal,
+                    // tetapi satu part symlink/tak terbuka membuat
+                    // cabang ini jalan lagi tiap attempt dan menolkan
+                    // segmen sehat itu selamanya. Segmen tanpa part
+                    // mempertahankan catatannya bila berkas tunggal
+                    // terbukti sudah berukuran penuh; part symlink
+                    // tetap dinolkan (byte-nya tak pernah disalin).
+                    if (!part.isFile) {
+                        return@map seg.copy(
+                            downloaded = legacyMissingPartDownloaded(
+                                seg.downloaded, unifiedSizedBefore
+                            )
+                        )
+                    }
+                    if (isPlantedSymlink(part)) return@map seg.copy(downloaded = 0L)
                     val keep = segmentResumeBytes(
                         seg.downloaded, part.length(), segmentLength(seg.start, seg.end)
                     )
@@ -6170,7 +6259,7 @@ class DownloadEngine(appContext: Context) {
         // segmen pada offset absolutnya SUDAH merupakan berkas utuh —
         // terbitkan langsung. Objek File ini persis yang dulu dihasilkan
         // tahap penggabungan, jadi jalur publish/MediaStore/SAF tak berubah.
-        ensureItemKept(item.id, merged)
+        ensureItemKept(item.id, namePartial = true, merged)
         val (published, finalName) = publishCommitOrganize(item, saver, merged, fileName)
         completePublished(item, published, afterPersist = {
             clearSegProgress(item.id)
@@ -6951,9 +7040,23 @@ class DownloadEngine(appContext: Context) {
                     MessageDigest.getInstance(algo)
                 }
                 val buf = ByteArray(BUFFER_SIZE)
+                var zeroStreak = 0
                 while (true) {
                     val read = stream.read(buf)
                     if (read == -1) break
+                    // Guard zero-read (issue #3046), pola loop
+                    // streaming lain: provider SAF yang mengembalikan
+                    // 0 berulang untuk buffer non-kosong membuat
+                    // digest sinkron ini spin tanpa batas menahan
+                    // finalisasi. Nol beruntun mencapai plafon =
+                    // digest gagal (null lewat runCatching).
+                    if (read == 0) {
+                        if (digestZeroReadFailed(++zeroStreak, MAX_ZERO_READS)) {
+                            throw IOException("digest stalled (zero reads)")
+                        }
+                        continue
+                    }
+                    zeroStreak = 0
                     md.update(buf, 0, read)
                 }
                 Hex.encode(md.digest())
@@ -7541,7 +7644,24 @@ class DownloadEngine(appContext: Context) {
                 // tidak lenyap diam-diam tanpa jejak diagnosis.
                 App.logEvent("COOKIES: stored cookies undecryptable, dropped")
             }
-            val arr = JSONArray(plain)
+            // Blob terdekripsi tetapi JSON-nya korup (issue #3044):
+            // decrypt tak gagal sehingga latch di atas tak menyala dan
+            // JSONArray melempar ke catch-all senyap — cookie hilang
+            // tanpa log/peringatan dan blob korup bertahan. Kegagalan
+            // parse diperlakukan sama seperti decrypt gagal: latch +
+            // log, lalu init menulis ulang jar sehat. Plaintext kosong
+            // non-enkripsi berarti memang tak ada cookie, bukan korup.
+            val arr = runCatching { JSONArray(plain) }.getOrNull()
+            if (arr == null) {
+                if (storedCookieBlobCorrupt(
+                        plain.isBlank(), Crypto.isEncrypted(raw), parseOk = false
+                    ) && !cookieDecryptFailure
+                ) {
+                    cookieDecryptFailure = true
+                    App.logEvent("COOKIES: stored cookies corrupt, dropped")
+                }
+                return
+            }
             val now = System.currentTimeMillis()
             // Plafon muat blob (issue #2500): blob warisan/racun yang
             // membengkak tak dihidupkan utuh ke jar.
@@ -7793,6 +7913,25 @@ internal fun singleStreamByteCap(
     maxOf(needBytes, (it - minFreeBytes).coerceAtLeast(0))
 }
 
+/** Restart-from-zero chunked terblokir ruang tujuan (issue #3045):
+ *  total tak diketahui (needBytes 0) melewati cek klaim, jadi ruang
+ *  tujuan dinilai terhadap cadangan sebelum partial dipotong.
+ *  Pemotongan sevolume membebaskan byte partial itu sendiri;
+ *  tujuan beda volume tidak terbantu pemotongan. Ruang tak terbaca
+ *  (null) tak memvonis. Murni agar bisa di-unit-test; ekspektasi
+ *  dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun restartChunkedBlocked(
+    destFreeBytes: Long?,
+    downloadedBytes: Long,
+    minFreeBytes: Long,
+    sameVolume: Boolean
+): Boolean {
+    if (destFreeBytes == null) return false
+    val effective = destFreeBytes + if (sameVolume) downloadedBytes else 0L
+    return effective < minFreeBytes
+}
+
 internal fun singleStreamRangeBudget(
     responseCode: Int,
     contentRangeTotal: Long?,
@@ -7944,6 +8083,18 @@ internal fun segmentResumeBytes(recorded: Long, available: Long, segLen: Long): 
         available.coerceAtLeast(0L),
         segLen.coerceAtLeast(0L)
     )
+
+/** Catatan segmen yang part warisannya hilang (issue #3048):
+ *  dipertahankan hanya bila berkas tunggal sudah berukuran penuh
+ *  sebelum migrasi berjalan (bukti byte segmen sudah tersalin ke
+ *  dalamnya pada migrasi sebelumnya); tanpa bukti itu catatan tak
+ *  bisa dipercaya dan dinolkan. Murni agar bisa di-unit-test;
+ *  ekspektasi dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun legacyMissingPartDownloaded(
+    recorded: Long,
+    unifiedSizedBefore: Boolean
+): Long = if (unifiedSizedBefore) recorded else 0L
 
 /** Keputusan resume adaptif (issue #1434) dari keadaan temp + respons:
  *  APPEND = lanjutkan temp pada offsetnya (206 dengan awal cocok);
@@ -8501,6 +8652,31 @@ internal fun isFileShortOfTotal(actualLength: Long, total: Long): Boolean =
  *  sampai seminggu. Murni agar bisa di-unit-test. */
 internal fun shouldPersistCookie(maxAge: Long): Boolean = maxAge > 0
 
+/** Peringatan penyimpanan kredensial lemah (issue #3043): latch
+ *  kegagalan decrypt cookie ikut menyalakan peringatan walau blob
+ *  cookie kini sudah tertulis ulang sehat — cookie persistennya
+ *  tetap hilang dan pengguna wajib tahu. Murni agar bisa
+ *  di-unit-test; ekspektasi dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun weakCredentialWarning(
+    repositoryWeak: Boolean,
+    weakCookieStorage: Boolean,
+    cookieDecryptFailure: Boolean
+): Boolean = repositoryWeak || weakCookieStorage || cookieDecryptFailure
+
+/** Blob cookie tersimpan korup (issue #3044): parse JSON gagal
+ *  sesudah decrypt — plaintext bukan array sah (korupsi isi/format
+ *  asing hasil restore) — diperlakukan sama seperti decrypt gagal.
+ *  Plaintext kosong non-enkripsi berarti memang tak ada cookie,
+ *  bukan korup. Murni agar bisa di-unit-test; ekspektasi
+ *  dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun storedCookieBlobCorrupt(
+    plainBlank: Boolean,
+    encrypted: Boolean,
+    parseOk: Boolean
+): Boolean = !parseOk && !(plainBlank && !encrypted)
+
 /** Waktu kedaluwarsa absolut cookie dalam milidetik (issue #2444):
  *  [knownExpAt] yang sudah tercatat saat cookie dipasang/dimuat selalu
  *  menang — persist berikutnya tak boleh memperpanjang umur cookie
@@ -8997,6 +9173,13 @@ internal enum class ChecksumMismatchAction { FAIL, WARN_AND_KEEP }
 internal fun checksumMismatchAction(fromSidecar: Boolean): ChecksumMismatchAction =
     if (fromSidecar) ChecksumMismatchAction.WARN_AND_KEEP else ChecksumMismatchAction.FAIL
 
+/** Loop digest gagal karena zero-read beruntun (issue #3046):
+ *  streak nol mencapai plafon yang sama dengan loop streaming
+ *  lain. Murni agar bisa di-unit-test; ekspektasi dibuktikan
+ *  port Python 1:1 (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun digestZeroReadFailed(zeroStreak: Int, maxZeroReads: Int): Boolean =
+    zeroStreak >= maxZeroReads
+
 /** Peringatan mismatch sidecar untuk pengguna (issue #1630): berkas
  *  dipertahankan walau tak cocok dengan sidecar, karena sidecar bukan
  *  ekspektasi tepercaya. Murni agar bisa di-unit-test. */
@@ -9168,6 +9351,30 @@ internal fun isResumableState(state: DownloadState, hasActiveJob: Boolean): Bool
     state == DownloadState.PAUSED || state == DownloadState.FAILED ||
         state == DownloadState.CANCELLED ||
         (state == DownloadState.DOWNLOADING && !hasActiveJob)
+
+/** Scrap finalisasi item hilang boleh dibuang (issue #3049)?
+ *  Partial berbasis nama mengikuti toggle hapus-partial-saat-cancel;
+ *  temp terikat id selalu dibuang karena tak bisa dipakai resume
+ *  sesudah item hilang. Murni agar bisa di-unit-test; ekspektasi
+ *  dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun shouldDeleteFinalizeScrap(
+    deletePartialOnCancel: Boolean,
+    namePartial: Boolean
+): Boolean = !namePartial || deletePartialOnCancel
+
+/** Target resumeInterrupted (issue #3050): PAUSED/PENDING
+ *  ber-autoResume dihidupkan, DOWNLOADING hanya zombie tanpa job
+ *  aktif — yang ber-job aktif memang sedang berjalan dan flip ke
+ *  PENDING membekukan progresnya. Murni agar bisa di-unit-test;
+ *  ekspektasi dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun isResumeInterruptedTarget(
+    state: DownloadState,
+    hasActiveJob: Boolean
+): Boolean = state == DownloadState.PAUSED ||
+    state == DownloadState.PENDING ||
+    (state == DownloadState.DOWNLOADING && !hasActiveJob)
 
 /** Attempt lama memblokir peluncuran attempt baru (issue #2857)?
  *  Job yang dibatalkan tetapi masih unwind (seksi blocking tak

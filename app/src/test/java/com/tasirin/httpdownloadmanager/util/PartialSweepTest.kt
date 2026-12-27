@@ -76,6 +76,29 @@ class PartialSweepTest {
     }
 
     @Test
+    fun `temp adaptif dua id berbagi 8 hex pertama tidak bertabrakan (issue 3047)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261227-2/port-download-maraton10.py).
+        val a = "12345678-aaaa-bbbb-cccc-dddddddddddd"
+        val b = "12345678-1111-2222-3333-444444444444"
+        assertEquals("~12345678aaaabbbbvideo", adaptiveTempBase(a, "video"))
+        assertTrue(adaptiveTempBase(a, "video") != adaptiveTempBase(b, "video"))
+        assertEquals("~1video", adaptiveTempBase("1", "video"))
+        // Nama warisan 8 karakter tetap terkelola (perlindungan +
+        // hapus), berdampingan nama kini.
+        val itemA = DownloadItem(
+            id = a, url = "https://example.com/f", fileName = "video.mp4"
+        )
+        val names = adaptiveTempNames(itemA)
+        assertTrue(names.contains("~12345678aaaabbbbvideo.videoMp4.part"))
+        assertTrue(names.contains("~12345678video.videoMp4.part"))
+        assertTrue(
+            adaptiveIdentityNames(itemA)
+                .contains("~12345678video.audioM4a.part.id")
+        )
+    }
+
+    @Test
     fun `tabel status perlindungan dan bersih-bersih temp adaptif`() {
         // Nilai harapan dibuktikan port Python 1:1
         // (bug-99/port-temp-policy.py). Dilindungi hanya selama item

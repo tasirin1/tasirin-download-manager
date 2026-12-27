@@ -231,4 +231,25 @@ class CookieSessionTest {
             jarCookieHeaderFor(cookies, "example.com", "https", "/app/x", httpsSet)
         )
     }
+
+    @Test
+    fun `peringatan kredensial lemah - latch decrypt cookie ikut menyalakan (issue 3043)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261227-2/port-download-maraton10.py).
+        assertTrue(weakCredentialWarning(false, false, true))
+        assertTrue(weakCredentialWarning(false, true, false))
+        assertTrue(weakCredentialWarning(true, false, false))
+        assertFalse(weakCredentialWarning(false, false, false))
+    }
+
+    @Test
+    fun `muat - blob cookie korup sesudah decrypt dinilai korup (issue 3044)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261227-2/port-download-maraton10.py).
+        assertTrue(storedCookieBlobCorrupt(false, true, parseOk = false))
+        assertTrue(storedCookieBlobCorrupt(false, false, parseOk = false))
+        assertTrue(storedCookieBlobCorrupt(true, true, parseOk = false))
+        assertFalse(storedCookieBlobCorrupt(true, false, parseOk = false))
+        assertFalse(storedCookieBlobCorrupt(false, true, parseOk = true))
+    }
 }

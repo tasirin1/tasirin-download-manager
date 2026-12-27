@@ -818,6 +818,31 @@ class DownloadItemCodecTest {
     }
 
     @Test
+    fun `encodeProgress - generasi blob terbaca kembali (issue 3051)`() {
+        val item = DownloadItem(
+            id = "a", url = "https://a/x", fileName = "a",
+            state = DownloadState.DOWNLOADING,
+            bytesDownloaded = 10, totalBytes = 100
+        )
+        val raw = DownloadItemCodec.encodeProgress(listOf(item), "gen-1")
+        assertEquals("gen-1", DownloadItemCodec.progressGenerationOf(raw))
+        // Blob warisan tanpa generasi dan blob rusak: null.
+        assertEquals(
+            null,
+            DownloadItemCodec.progressGenerationOf(
+                DownloadItemCodec.encodeProgress(listOf(item))
+            )
+        )
+        assertEquals(null, DownloadItemCodec.progressGenerationOf("rusak"))
+        assertEquals(null, DownloadItemCodec.progressGenerationOf(null))
+        // Kunci generasi tak mengganggu overlay progres item.
+        val out = DownloadItemCodec.overlayProgress(
+            listOf(item.copy(bytesDownloaded = 0)), raw
+        )
+        assertEquals(10L, out[0].bytesDownloaded)
+    }
+
+    @Test
     fun `encodeProgress - segmen ikut tersimpan menurut index`() {
         val item = DownloadItem(
             id = "a", url = "https://a/x", fileName = "a", state = DownloadState.DOWNLOADING,

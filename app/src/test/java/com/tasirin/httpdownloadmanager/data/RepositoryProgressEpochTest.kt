@@ -123,6 +123,24 @@ class RepositoryProgressEpochTest {
         val rel = "src/main/java/com/tasirin/httpdownloadmanager/data/DownloadRepository.kt"
         val src = SourceLocator.findSource(rel)!!.readText()
         assertTrue(src.contains("progress_invalidated.marker"))
-        assertTrue(src.contains("createNewFile()"))
+        assertTrue(src.contains("progressDebtMarker.writeText"))
+    }
+
+    @Test
+    fun `marker utang basi tak menghapus blob progres segar (issue 3051)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261227-2/port-download-maraton10.py).
+        assertTrue(progressDebtAppliesToBlob("gen-a", "gen-a"))
+        assertFalse(progressDebtAppliesToBlob("gen-a", "gen-b"))
+        assertFalse(progressDebtAppliesToBlob("", "gen-b"))
+        assertFalse(progressDebtAppliesToBlob(null, "gen-b"))
+        assertTrue(progressDebtAppliesToBlob("gen-a", null))
+        assertTrue(progressDebtAppliesToBlob("", null))
+        // Wiring: blob segar bergenerasi token baru, marker berisi
+        // generasi blob yang dituduhnya.
+        val rel = "src/main/java/com/tasirin/httpdownloadmanager/data/DownloadRepository.kt"
+        val src = SourceLocator.findSource(rel)!!.readText()
+        assertTrue(src.contains("UUID.randomUUID().toString()"))
+        assertTrue(src.contains("refreshProgressDebtPending()"))
     }
 }

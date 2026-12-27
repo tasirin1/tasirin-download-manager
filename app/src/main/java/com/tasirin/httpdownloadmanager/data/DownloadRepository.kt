@@ -5,6 +5,7 @@ import android.util.Log
 import com.tasirin.httpdownloadmanager.util.Crypto
 import java.io.File
 import java.util.Collections
+import java.util.UUID
 
 class DownloadRepository(context: Context) {
 
@@ -189,6 +190,9 @@ class DownloadRepository(context: Context) {
                     .getOrDefault(false)
             )
         }
+        // Marker basi terhadap blob segar bukan utang (issue
+        // #3051): nilai generasi sebelum melewati overlay.
+        refreshProgressDebtPending()
         if (!shouldOverlayStoredProgress(progressInvalidationPending)) {
             // Blob progres pra-pembatalan belum terhapus dari disk
             // (issue #2547): coba hapus lagi, dan jangan overlay
@@ -298,18 +302,22 @@ class DownloadRepository(context: Context) {
         // (issue #2894): penanda tak boleh tersisa menuduh blob
         // segar ini sebagai pra-pembatalan sesudah restart.
         val commitOk = progressPrefs.edit()
-            .putString(KEY_PROGRESS, DownloadItemCodec.encodeProgress(items))
+            .putString(
+                KEY_PROGRESS,
+                DownloadItemCodec.encodeProgress(
+                    items, UUID.randomUUID().toString()
+                )
+            )
             .remove(KEY_PROGRESS_INVALIDATED).commit()
         progressVersion = progressVersionAfterSave(progressVersion, commitOk)
         if (commitOk) {
-            // Blob kini progres segar pasca-pembatalan; utang
-            // penghapusan lama lunas tertimpa. Marker utang
-            // ikut dibuang (issue #3006); bila tak terbuang,
-            // utang tetap pending fail-closed.
+            // Blob kini progres segar bergenerasi baru; utang
+            // penghapusan lama lunas tertimpa. Marker ikut dibuang;
+            // bila tak terbuang ia basi terhadap generasi blob ini
+            // dan tak lagi menuduhnya (issue #3051) — pending tetap
+            // lunas, bukan fail-closed terhadap blob segar.
             runCatching { progressDebtMarker.delete() }
-            progressInvalidationPending =
-                runCatching { progressDebtMarker.exists() }
-                    .getOrDefault(true)
+            progressInvalidationPending = false
         } else {
             Log.w("DownloadRepository", "Progress commit failed")
         }
@@ -516,6 +524,7 @@ class DownloadRepository(context: Context) {
         // cek versi dan penghapusan; putus proses di antara kedua
         // commit hanya menyisakan progres senilai encode snapshot itu
         // sendiri, yang overlay-nya ke snapshot adalah no-op.
+        refreshProgressDebtPending()
         if (shouldClearProgressBlob(
                 progressVersion, prepared.progressVersion, progressInvalidationPending
             )
@@ -537,6 +546,46 @@ class DownloadRepository(context: Context) {
             }
         }
         writtenPersistSeq = prepared.seq
+    }
+
+    /** Nilai ulang utang pending terhadap generasi blob kini
+     *  (issue #3051): marker yang tertinggal sesudah blob segar
+     *  ter-commit (proses mati sebelum marker terhapus, atau
+     *  delete gagal) tak bisa dibedakan dari utang sungguhan
+     *  tanpa generasi — blob segar ikut terhapus. Utang hanya
+     *  berlaku terhadap blob generasi yang sama dengan isi
+     *  marker; flag prefs tetap utang sungguhan (ia terhapus
+     *  atomik bersama tulis blob segar). Hanya di dalam monitor
+     *  kelas ini. */
+    private fun refreshProgressDebtPending() {
+        if (!progressInvalidationPending) return
+        val flag = readProgressInvalidationFlag {
+            progressPrefs.getBoolean(KEY_PROGRESS_INVALIDATED, false)
+        }
+        if (flag) return
+        if (!runCatching { progressDebtMarker.exists() }.getOrDefault(false)) {
+            return
+        }
+        val blobRaw = readPrefsString {
+            progressPrefs.getString(KEY_PROGRESS, null)
+        }.first ?: return
+        // Baca berplafon: isi marker sah hanya token generasi
+        // pendek; berkas asing raksasa tak boleh dibaca utuh.
+        val markerGeneration = runCatching {
+            progressDebtMarker.inputStream().use { input ->
+                val buf = ByteArray(64)
+                val read = input.read(buf)
+                if (read <= 0) "" else String(buf, 0, read).trim()
+            }
+        }.getOrNull() ?: return
+        if (!progressDebtAppliesToBlob(
+                markerGeneration,
+                DownloadItemCodec.progressGenerationOf(blobRaw)
+            )
+        ) {
+            progressInvalidationPending = false
+            runCatching { progressDebtMarker.delete() }
+        }
     }
 
     /** Hapus blob progres dari berkas baru DAN salinan legacy di
@@ -600,9 +649,16 @@ class DownloadRepository(context: Context) {
         // #3006): ia bertahan pada kegagalan commit prefs
         // ganda (disk penuh) yang dulu menghilangkan utang
         // saat proses mati.
+        // Isi marker = generasi blob yang dituduh utang ini
+        // (issue #3051); blob warisan tanpa generasi ditulis
+        // kosong dan tetap dinilai utang berlaku. Menulis isi
+        // sekaligus membuat berkasnya.
+        val blobGeneration = DownloadItemCodec.progressGenerationOf(
+            readPrefsString { progressPrefs.getString(KEY_PROGRESS, null) }.first
+        )
         val markerOk = runCatching {
-            progressDebtMarker.exists() ||
-                progressDebtMarker.createNewFile()
+            progressDebtMarker.writeText(blobGeneration ?: "")
+            true
         }.getOrDefault(false)
         val prefsOk = if (blocking) {
             progressPrefs.edit().putBoolean(KEY_PROGRESS_INVALIDATED, true).commit()
@@ -925,6 +981,22 @@ internal fun progressDebtPending(
     flag: Boolean,
     markerExists: Boolean
 ): Boolean = flag || markerExists
+
+/** Utang marker berlaku terhadap blob ini (issue #3051)? Hanya
+ *  blob generasi yang sama dengan isi marker yang dituduh; blob
+ *  bergenerasi lain (atau marker warisan kosong melawan blob
+ *  bergenerasi) adalah blob segar sesudah utang. Blob warisan
+ *  tanpa generasi tetap dituduh (fail-closed). Murni; ekspektasi
+ *  dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun progressDebtAppliesToBlob(
+    markerGeneration: String?,
+    blobGeneration: String?
+): Boolean = when {
+    blobGeneration == null -> true
+    markerGeneration.isNullOrEmpty() -> false
+    else -> markerGeneration == blobGeneration
+}
 
 internal fun settleProgressInvalidation(
     clearBlobs: () -> Boolean,
