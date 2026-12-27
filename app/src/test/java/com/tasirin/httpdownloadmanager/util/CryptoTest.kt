@@ -105,10 +105,16 @@ class CryptoTest {
         // Masih tersimpan verbatim: peringatan hidup.
         assertTrue(Crypto.hasDecryptFailureAmong(listOf("v1:tanpapemisah", "v1:sehat")))
         assertTrue(Crypto.decryptFailureFound)
-        // Dimasukkan ulang / blob dihapus: bersih tanpa restart.
+        // Dimasukkan ulang / blob dihapus: query subset itu
+        // bersih tanpa restart.
         assertTrue(!Crypto.hasDecryptFailureAmong(listOf("v1:baru")))
-        assertTrue(!Crypto.decryptFailureFound)
         assertTrue(!Crypto.hasDecryptFailureAmong(emptyList()))
+        // Query tak destruktif (issue #2999, port
+        // port-util-maraton9.py): catatan kegagalan payload
+        // lain (blob cookie) tak ter-prune oleh query subset
+        // item, dan flag global tetap menyala.
+        assertTrue(Crypto.hasDecryptFailureAmong(listOf("v1:tanpapemisah")))
+        assertTrue(Crypto.decryptFailureFound)
         // Inti murninya: irisan hash gagal dengan hash tersimpan.
         val failed = setOf(
             Crypto.decryptFailureHash("v1:rusak"),
