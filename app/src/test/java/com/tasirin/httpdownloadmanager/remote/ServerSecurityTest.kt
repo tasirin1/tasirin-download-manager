@@ -480,6 +480,39 @@ class ServerSecurityTest {
     }
 
     @Test
+    fun redactLogText_pasanganTertanamBatasTakLazimDisamarkan() {
+        // Issue #2989: pemindai pasangan tertanam #2931 lolos
+        // pada batas `)`/`>`/`+` sebelum nama rahasia dan
+        // menyisakan ekor sesudah `<` di nilai telanjang.
+        // Ekspektasi dibuktikan port-2989-embedded-boundary.py.
+        val cases = mapOf(
+            "note=x)token=ZZQVAL99 end" to
+                "note=x)token=<redacted> end",
+            "note=x>token=ZZQVAL99 end" to
+                "note=x>token=<redacted> end",
+            "note=x+token=ZZQVAL99 end" to
+                "note=x+token=<redacted> end",
+            "note=x token=abc<ZZQVAL99 end" to
+                "note=x token=<redacted> end",
+            "note=x)token=ZZQVAL99,next=1" to
+                "note=x)token=<redacted>,next=1",
+            // Jinak, penjaga hitung, dan penanda lama tetap tampil.
+            "note=x)token_count=3 end" to
+                "note=x)token_count=3 end",
+            "note=x)note=hello end" to
+                "note=x)note=hello end",
+            "note=x)token=<redacted> end" to
+                "note=x)token=<redacted> end"
+        )
+        for ((input, expected) in cases) {
+            assertEquals(
+                expected,
+                ServerSecurity.redactLogTextForExport(input)
+            )
+        }
+    }
+
+    @Test
     fun redactQuery_pemisahTakLazimDisamarkan() {
         // Issue #2570: pemisah ganda-terenkode dan tak lazim di
         // query bersarang tak lagi meloloskan rahasia pihak ketiga.
@@ -530,6 +563,37 @@ class ServerSecurityTest {
         assertEquals(
             "?mytoken%20=SECRET123",
             ServerSecurity.redactQueryForLog("?mytoken%20=SECRET123")
+        )
+        // Issue #2990: nama rahasia >128 karakter berpemisah
+        // khusus-supplemental sebelumnya lolos karena pencarian
+        // pemisah berhenti di karakter ke-128 dan posisi
+        // berikutnya tak pernah jadi awal nama. Ekspektasi
+        // dibuktikan port-2990-long-secret-name.py.
+        val longToken = "a".repeat(134) + "_token"
+        assertEquals(
+            "?$longToken%09=<redacted>&b=2",
+            ServerSecurity.redactQueryForLog(
+                "?$longToken%09=ZZQVAL99&b=2"
+            )
+        )
+        assertEquals(
+            "?$longToken%20%3D<redacted>",
+            ServerSecurity.redactQueryForLog(
+                "?$longToken%20%3DZZQVAL99"
+            )
+        )
+        // Nama hitung dan nama jinak sepanjang itu tetap tampil.
+        val longCount = "a".repeat(134) + "_token_count"
+        assertEquals(
+            "?$longCount%09=3&b=2",
+            ServerSecurity.redactQueryForLog("?$longCount%09=3&b=2")
+        )
+        val longBenign = "a".repeat(140) + "_note"
+        assertEquals(
+            "?$longBenign%09=hello&b=2",
+            ServerSecurity.redactQueryForLog(
+                "?$longBenign%09=hello&b=2"
+            )
         )
     }
 
@@ -3912,9 +3976,60 @@ class ServerSecurityTest {
         // persis tetap membatalkan tautan karena ctime bergeser dan
         // tak bisa dipulihkan dari userspace.
         assertFalse(ServerSecurity.isShareStampMatch(stamp, ServerSecurity.shareContentStamp(100L, 1024L, 9_999L, 777_000L)))
-        // Cap kosong (contentUri, tanpa berkas): tak diikat, lolos
-        // seperti perilaku lama.
-        assertTrue(ServerSecurity.isShareStampMatch("", "apa pun"))
+        // Cap kosong tak pernah cocok (issue #2991): item tanpa
+        // filePath/contentUri saat tautan dibuat tak boleh
+        // tersaji tanpa ikatan isi bila kelak memperoleh path;
+        // pembuatan tautan ber-cap kosong ditolak createShare.
+        assertFalse(ServerSecurity.isShareStampMatch("", stamp))
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, ""))
+        assertFalse(ServerSecurity.isShareStampMatch("", ""))
+        // Issue #2991: cap API <27 ber-hash sampel isi --
+        // timpa di tempat dalam detik yang sama (komponen stat
+        // identik) tertangkap hash yang berubah, hash gagal
+        // menjadi sentinel yang tak pernah cocok. Ekspektasi
+        // dibuktikan port-2991-share-stamp.py.
+        val sampled = ServerSecurity.shareStampWithSampleHash(
+            stamp, "abc123"
+        )
+        assertEquals("100:1024:9999:555000:habc123", sampled)
+        assertTrue(ServerSecurity.shareStampHasSampleHash(sampled))
+        assertFalse(ServerSecurity.shareStampHasSampleHash(stamp))
+        assertTrue(ServerSecurity.isShareStampMatch(sampled, sampled))
+        assertFalse(ServerSecurity.isShareStampMatch(
+            sampled,
+            ServerSecurity.shareStampWithSampleHash(stamp, "def456")
+        ))
+        val sampleFailed = ServerSecurity.shareStampWithSampleHash(
+            stamp, null
+        )
+        assertEquals("100:1024:9999:555000:h-", sampleFailed)
+        assertFalse(
+            ServerSecurity.isShareStampMatch(sampleFailed, sampleFailed)
+        )
+        assertFalse(ServerSecurity.isShareStampMatch(stamp, sampled))
+        // Rentang sampel: kecil utuh, besar kepala/tengah/ekor.
+        assertEquals(
+            emptyList<Pair<Long, Long>>(),
+            ServerSecurity.shareSampleRanges(0)
+        )
+        assertEquals(
+            listOf(0L to 1L),
+            ServerSecurity.shareSampleRanges(1)
+        )
+        val sample = 64L * 1024
+        assertEquals(
+            listOf(0L to 4 * sample),
+            ServerSecurity.shareSampleRanges(4 * sample)
+        )
+        val big = 10L * 1024 * 1024
+        assertEquals(
+            listOf(
+                0L to sample,
+                (big / 2 - sample / 2) to sample,
+                (big - sample) to sample
+            ),
+            ServerSecurity.shareSampleRanges(big)
+        )
         // Stat gagal (inode/ctime -1) gagal-tertutup: cap tak pernah
         // cocok bahkan dengan dirinya sendiri (issue #2870).
         val gagal = ServerSecurity.shareContentStamp(null, 1024L, 9_999L, null)
@@ -3924,6 +4039,7 @@ class ServerSecurityTest {
         assertFalse(ServerSecurity.isShareStampMatch(tanpaCtime, tanpaCtime))
         // #2352: cap contentUri berubah bila URI/ukuran/mtime/nama beda.
         val uriStamp = ServerSecurity.shareUriStamp("content://x/1", 10L, 5L, "a.mp4")
+        assertFalse(ServerSecurity.shareStampHasSampleHash(uriStamp))
         assertTrue(ServerSecurity.isShareStampMatch(uriStamp, uriStamp))
         assertFalse(ServerSecurity.isShareStampMatch(
             uriStamp, ServerSecurity.shareUriStamp("content://x/2", 10L, 5L, "a.mp4")))

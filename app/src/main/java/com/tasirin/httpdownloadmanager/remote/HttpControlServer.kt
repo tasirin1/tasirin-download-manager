@@ -32,6 +32,8 @@ import com.tasirin.httpdownloadmanager.util.dirStillCanonical
 import com.tasirin.httpdownloadmanager.util.MediaLibrary
 import com.tasirin.httpdownloadmanager.util.FileNames
 import com.tasirin.httpdownloadmanager.util.Formats
+import com.tasirin.httpdownloadmanager.util.Hex
+import com.tasirin.httpdownloadmanager.util.sha256Digest
 import com.tasirin.httpdownloadmanager.util.MimeTypes
 import com.tasirin.httpdownloadmanager.util.Permissions
 import com.tasirin.httpdownloadmanager.util.StoragePrefs
@@ -85,12 +87,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         setAsyncRunner(BoundedHttpRunner())
     }
 
-    /** Bungkus stream soket klien dengan penjaga tenggat baca body
-     *  (issue #2868): loop baca body mendaftarkan anggarannya di
-     *  thread worker, pembungkus memasang soTimeout sebesar sisa
-     *  anggaran sebelum tiap bacaan soket sehingga klien yang
-     *  mengirim 1 byte lalu diam gugur di tenggat form 15 detik,
-     *  bukan di timeout soket bawaan 60 detik. */
+    /** Bungkus stream soket klien dengan penjaga tenggat baca
+     *  (issue #2868, diperluas #2988): loop baca body
+     *  mendaftarkan anggarannya di thread worker, pembungkus
+     *  memasang soTimeout sebesar sisa anggaran sebelum tiap
+     *  bacaan soket sehingga klien yang mengirim 1 byte lalu
+     *  diam gugur di tenggat form 15 detik, bukan di timeout
+     *  soket bawaan 60 detik; di luar loop body pembungkus
+     *  menegakkan anggaran total fase header supaya tetesan
+     *  header pra-auth/keep-alive tak menahan worker tanpa
+     *  batas. */
     override fun createClientHandler(
         acceptSocket: java.net.Socket,
         inputStream: InputStream
@@ -377,6 +383,10 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
     private fun snapshotPayloadCached(): String = lastSnapshotJson
 
     override fun serve(session: IHTTPSession): Response {
+        // Header request ini utuh terbaca (issue #2988): anggaran
+        // header keep-alive berikutnya meng-arm ulang dari bacaan
+        // pertamanya, tak mewarisi sisa anggaran request ini.
+        markCurrentRequestHeaderComplete()
         // NanoHTTPD internal pool bisa terminated saat stop/start server;
         // tangkap RejectedExecutionException supaya tidak crash.
         if (!isAlive) {
@@ -6865,8 +6875,11 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
      *  stat (issue #2949) -- mengambil ukuran/mtime terpisah
      *  dari stat bisa melahirkan cap hibrida dua isi berbeda.
      *  mtime/ctime beresolusi nanodetik di API 27+ (st_mtim/
-     *  st_ctim), detik di bawahnya; stat gagal -> inode/ctime
-     *  null dan cap gagal-tertutup di isShareStampMatch. */
+     *  st_ctim), detik di bawahnya -- di API <27 pemanggil
+     *  menempelkan hash sampel isi (issue #2991) supaya timpa
+     *  di tempat dalam detik yang sama tetap mengubah cap;
+     *  stat gagal -> inode/ctime null dan cap gagal-tertutup
+     *  di isShareStampMatch. */
     private fun shareStampFromStat(stat: android.system.StructStat): String {
         val mtime: Long
         val ctime: Long
@@ -6890,14 +6903,84 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
         val stat = runCatching {
             android.system.Os.stat(file.absolutePath)
         }.getOrNull()
-        return if (stat != null) {
+        val base = if (stat != null) {
             shareStampFromStat(stat)
         } else {
             ServerSecurity.shareContentStamp(
                 null, file.length(), file.lastModified(), null
             )
         }
+        if (android.os.Build.VERSION.SDK_INT >=
+            android.os.Build.VERSION_CODES.O_MR1
+        ) {
+            return base
+        }
+        // API <27 (issue #2991): cap stat hanya beresolusi
+        // detik, jadi tempelkan hash sampel isi dari FD yang
+        // dibuka tanpa-follow; gagal membuka/meng-hash menjadi
+        // sentinel gagal-tertutup, bukan cap detik polos.
+        val opened = runCatching { openNoFollowInput(file) }.getOrNull()
+            ?: return ServerSecurity.shareStampWithSampleHash(base, null)
+        return opened.use { input ->
+            val fdStamp = shareStampForFd(input.fd)
+            if (fdStamp == null) {
+                ServerSecurity.shareStampWithSampleHash(base, null)
+            } else {
+                ServerSecurity.shareStampWithSampleHash(
+                    fdStamp.first,
+                    shareSampleHash(input.channel, fdStamp.second)
+                )
+            }
+        }
     }
+
+    /** Hash SHA-256 sampel isi kepala/tengah/ekor (issue
+     *  #2991) lewat bacaan posisional kanal: posisi stream
+     *  sajian tak bergerak, jadi aman dihitung dari FD yang
+     *  akan disajikan. Null bila bacaan gagal/berkas menyusut
+     *  di tengah -- pemanggil menjadikannya sentinel
+     *  gagal-tertutup. */
+    private fun shareSampleHash(
+        channel: java.nio.channels.FileChannel,
+        size: Long
+    ): String? = runCatching {
+        val digest = sha256Digest()
+        val buffer = java.nio.ByteBuffer.allocate(64 * 1024)
+        for ((offset, length) in ServerSecurity.shareSampleRanges(size)) {
+            var done = 0L
+            while (done < length) {
+                buffer.clear()
+                buffer.limit(
+                    minOf(buffer.capacity().toLong(), length - done).toInt()
+                )
+                val read = channel.read(buffer, offset + done)
+                if (read <= 0) return null
+                buffer.flip()
+                digest.update(buffer)
+                done += read
+            }
+        }
+        Hex.encode(digest.digest()).take(32)
+    }.getOrNull()
+
+    /** Cap kini dalam bentuk yang sama dengan cap tersimpan
+     *  (issue #2991): bila cap tersimpan ber-hash sampel,
+     *  hitung hash yang sama dari kanal FD yang dibuka;
+     *  cap lama 4 komponen dibandingkan polos seperti
+     *  sebelumnya. */
+    private fun shareCurrentStamp(
+        stored: String,
+        fdStamp: Pair<String, Long>,
+        channel: java.nio.channels.FileChannel
+    ): String =
+        if (ServerSecurity.shareStampHasSampleHash(stored)) {
+            ServerSecurity.shareStampWithSampleHash(
+                fdStamp.first,
+                shareSampleHash(channel, fdStamp.second)
+            )
+        } else {
+            fdStamp.first
+        }
 
     /** Cap isi + ukuran dari FD yang SUDAH dibuka (issue #2949):
      *  fstat mengikat cap ke inode yang benar-benar akan
@@ -6929,10 +7012,26 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val stamp = shareStampForFd(it.fileDescriptor)
             // AFD irisan (length != ukuran berkas) tak diikat cap
             // berkas utuh: total sajian dan cap harus seisi.
-            if (stamp != null && (it.length < 0 || it.length == stamp.second)) {
+            if (stamp == null ||
+                (it.length >= 0 && it.length != stamp.second)
+            ) {
+                null
+            } else if (android.os.Build.VERSION.SDK_INT >=
+                android.os.Build.VERSION_CODES.O_MR1
+            ) {
                 stamp.first
             } else {
-                null
+                // API <27 (issue #2991): tempelkan hash sampel
+                // isi seperti cap berkas path. Pembungkus
+                // FileInputStream sengaja tak ditutup -- FD-nya
+                // milik AFD yang ditutup use{} ini.
+                ServerSecurity.shareStampWithSampleHash(
+                    stamp.first,
+                    shareSampleHash(
+                        FileInputStream(it.fileDescriptor).channel,
+                        stamp.second
+                    )
+                )
             }
         }
     }
@@ -6992,6 +7091,16 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
                 shareFdStampForUri(item.contentUri)
                     ?: shareStampForUri(item.contentUri)
             else -> ""
+        }
+        // Cap kosong = item tanpa lokasi yang bisa diikat isinya
+        // (issue #2991): tolak pembuatan, jangan cetak tautan
+        // 24 jam tanpa ikatan isi yang kelak bisa menyajikan
+        // path yang baru diperoleh item yang sama.
+        if (stamp.isEmpty()) {
+            return jsonResponse(
+                JSONObject().put("ok", false)
+                    .put("error", "file has no shareable location")
+            )
         }
         // Penuh sesudah prune = tolak pembuatan baru (#235): dulu entri
         // ber-expiresAt terdekat dibuang diam-diam, jadi mencetak share
@@ -7151,7 +7260,12 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             }
             val fdStamp = shareStampForFd(openedFile.fd)
             if (fdStamp == null ||
-                !ServerSecurity.isShareStampMatch(entry.stamp, fdStamp.first)
+                !ServerSecurity.isShareStampMatch(
+                    entry.stamp,
+                    shareCurrentStamp(
+                        entry.stamp, fdStamp, openedFile.channel
+                    )
+                )
             ) {
                 runCatching { openedFile.close() }
                 return notFound()
@@ -7184,14 +7298,24 @@ class HttpControlServer(appContext: Context) : NanoHTTPD(StoragePrefs.serverPort
             val fdStamp = afd?.let { shareStampForFd(it.fileDescriptor) }
             if (afd != null && (afd.length >= 0 || fdStamp != null)) {
                 val stampOk = when {
-                    entry.stamp.isEmpty() -> true
+                    // Cap kosong gagal-tertutup (issue #2991):
+                    // tak ada ikatan isi yang bisa diverifikasi.
+                    entry.stamp.isEmpty() -> false
                     entry.stamp.startsWith("uri:") ->
                         ServerSecurity.isShareStampMatch(
                             entry.stamp, shareStampForUri(item.contentUri)
                         )
                     else -> fdStamp != null &&
                         ServerSecurity.isShareStampMatch(
-                            entry.stamp, fdStamp.first
+                            entry.stamp,
+                            shareCurrentStamp(
+                                entry.stamp, fdStamp,
+                                // Pembungkus tak ditutup: FD milik
+                                // AFD; bacaan posisional tak
+                                // menggeser posisi sajian.
+                                FileInputStream(afd.fileDescriptor)
+                                    .channel
+                            )
                         )
                 }
                 if (!stampOk) {
