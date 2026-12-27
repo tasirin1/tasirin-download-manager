@@ -4377,7 +4377,18 @@ class SettingsActivity : AppCompatActivity() {
             // admission sudah menolak lebih dulu), dan menawar lagi
             // hanya memutar dialog yang sama.
             mainPathSaveFailed = true
-            refreshActiveStorageUi()
+            // Path ketikan dipertahankan di kolom (issue #2997),
+            // sejajar cabang path tak-sah: refreshActiveStorageUi
+            // menulis ulang kolom dari prefs + mereset
+            // storagePathEdited, sehingga sesudah izin/folder
+            // diperbaiki Simpan berikutnya menyimpan path lama
+            // dan pengguna harus mengetik ulang path panjang.
+            // storagePathEdited tetap true menjaga teks ini dari
+            // penyegaran onResume + bundle keadaan.
+            activeStorageInput?.error = getString(
+                R.string.storage_text_folder_not_writable,
+                folderResult.notWritableRaw
+            )
             if (!isFinishing && !isDestroyed) {
                 Toast.makeText(
                     this,

@@ -108,6 +108,25 @@ class DownloadFolderWriteProbeTest {
     }
 
     @Test
+    fun `path ketikan gagal probe tulis dipertahankan di kolom`() {
+        // Issue #2997: cabang notWritable path yang DIEDIT dulu
+        // memanggil refreshActiveStorageUi yang menulis ulang
+        // kolom dari prefs + mereset storagePathEdited, sehingga
+        // path ketikan hilang dan Simpan berikutnya menyimpan
+        // path lama. Kini teks dipertahankan + ditandai error,
+        // sejajar cabang path tak-sah.
+        val body = functionBody(settingsSource(), "private suspend fun applyStoragePathRaw")
+        val branchStart = body.indexOf("if (folderResult.notWritableRaw != null)")
+        assertTrue(branchStart >= 0)
+        val branch = body.substring(
+            branchStart, body.indexOf("if (normalized == null)", branchStart)
+        )
+        assertFalse(branch.contains("refreshActiveStorageUi()"))
+        assertTrue(branch.contains("activeStorageInput?.error"))
+        assertTrue(branch.contains("mainPathSaveFailed = true"))
+    }
+
+    @Test
     fun `Extra dan Galeri tidak ikut di-probe tulis`() {
         val save = functionBody(settingsSource(), "private suspend fun saveSettings")
         assertTrue(save.contains("normalizeFolderPaths(extraRaws, createMissing = true, fullAccess = fullAccess, rejectNewline = true)"))
