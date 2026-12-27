@@ -5077,7 +5077,7 @@ class DownloadEngine(appContext: Context) {
                 throw IOException("Adaptive merge failed: ${e.message ?: "muxer error"}")
             }
             val fileName = "$baseName.mp4"
-            ensureItemPresent(item.id, mp4)
+            ensureItemPresent(item.id, namePartial = false, mp4)
             val (published, finalName) = publishCommitOrganize(item, saver, mp4, fileName)
             // Temp video/audio baru dibuang SESUDAH publish sukses
             // (issue #1507): penghapusan sebelum publish membuat
@@ -5407,11 +5407,30 @@ class DownloadEngine(appContext: Context) {
      *  bisa diinterupsi): tanpa ini file tetap terbit yatim — ada di folder
      *  tujuan tapi tanpa entri daftar, tanpa notifikasi, dan tak terkelola.
      *  Scrap ikut dibuang langsung agar tak jadi yatim di downloadDir. */
-    private suspend fun ensureItemPresent(id: String, vararg scrap: File) {
+    private suspend fun ensureItemPresent(
+        id: String,
+        namePartial: Boolean = false,
+        vararg scrap: File
+    ) {
         coroutineContext.ensureActive()
         if (_items.value.none { it.id == id }) {
-            scrap.forEach { runCatching { it.delete() } }
+            deleteFinalizeScrap(namePartial, scrap)
             throw CancellationException("item $id removed during finalize")
+        }
+    }
+
+    /** Buang scrap finalisasi item yang hilang (issue #3049):
+     *  partial berbasis nama mengikuti toggle "hapus partial saat
+     *  cancel" — cancel di jendela finalisasi tak boleh membuang
+     *  progres terbesar pengguna yang memilih mempertahankannya.
+     *  Temp terikat id (adaptif) selalu dibuang: tak bisa dipakai
+     *  resume siapa pun sesudah item hilang. */
+    private fun deleteFinalizeScrap(namePartial: Boolean, scrap: Array<out File>) {
+        if (shouldDeleteFinalizeScrap(
+                StoragePrefs.isDeletePartialOnCancel(context), namePartial
+            )
+        ) {
+            scrap.forEach { runCatching { it.delete() } }
         }
     }
 
@@ -5423,9 +5442,13 @@ class DownloadEngine(appContext: Context) {
      *  terpakai resume segmen dan tiap segmen kena RESTART.
      *  Finalisasi dituntaskan bila item masih ada (pola #780); item hilang
      *  tetap membuang scrap + batal, persis ensureItemPresent. */
-    private fun ensureItemKept(id: String, vararg scrap: File) {
+    private fun ensureItemKept(
+        id: String,
+        namePartial: Boolean = false,
+        vararg scrap: File
+    ) {
         if (_items.value.none { it.id == id }) {
-            scrap.forEach { runCatching { it.delete() } }
+            deleteFinalizeScrap(namePartial, scrap)
             throw CancellationException("item $id removed during finalize")
         }
     }
@@ -5794,7 +5817,7 @@ class DownloadEngine(appContext: Context) {
         total: Long,
         serverEtag: String
     ) {
-        ensureItemPresent(item.id, partialFile)
+        ensureItemPresent(item.id, namePartial = true, partialFile)
         verifySize(item.id, downloaded, total, fileName, partialFile.length())
 
         val (published, finalName) = publishCommitOrganize(item, saver, partialFile, fileName)
@@ -6230,7 +6253,7 @@ class DownloadEngine(appContext: Context) {
         // segmen pada offset absolutnya SUDAH merupakan berkas utuh —
         // terbitkan langsung. Objek File ini persis yang dulu dihasilkan
         // tahap penggabungan, jadi jalur publish/MediaStore/SAF tak berubah.
-        ensureItemKept(item.id, merged)
+        ensureItemKept(item.id, namePartial = true, merged)
         val (published, finalName) = publishCommitOrganize(item, saver, merged, fileName)
         completePublished(item, published, afterPersist = {
             clearSegProgress(item.id)
@@ -9322,6 +9345,17 @@ internal fun isResumableState(state: DownloadState, hasActiveJob: Boolean): Bool
     state == DownloadState.PAUSED || state == DownloadState.FAILED ||
         state == DownloadState.CANCELLED ||
         (state == DownloadState.DOWNLOADING && !hasActiveJob)
+
+/** Scrap finalisasi item hilang boleh dibuang (issue #3049)?
+ *  Partial berbasis nama mengikuti toggle hapus-partial-saat-cancel;
+ *  temp terikat id selalu dibuang karena tak bisa dipakai resume
+ *  sesudah item hilang. Murni agar bisa di-unit-test; ekspektasi
+ *  dibuktikan port Python 1:1
+ *  (audit-dm-20261227-2/port-download-maraton10.py). */
+internal fun shouldDeleteFinalizeScrap(
+    deletePartialOnCancel: Boolean,
+    namePartial: Boolean
+): Boolean = !namePartial || deletePartialOnCancel
 
 /** Attempt lama memblokir peluncuran attempt baru (issue #2857)?
  *  Job yang dibatalkan tetapi masih unwind (seksi blocking tak

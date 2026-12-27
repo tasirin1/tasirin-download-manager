@@ -241,4 +241,14 @@ class PauseResumeStateTest {
         // Beda kapital saja ikut memblokir (issue #2930).
         assertTrue(hasBlockingSameNameAttempt(attempts, "new", "KLAIM.MP4"))
     }
+
+    @Test
+    fun `scrap finalisasi partial nama mengikuti toggle cancel (issue 3049)`() {
+        // Ekspektasi dibuktikan port Python 1:1
+        // (audit-dm-20261227-2/port-download-maraton10.py).
+        assertFalse(shouldDeleteFinalizeScrap(false, namePartial = true))
+        assertTrue(shouldDeleteFinalizeScrap(true, namePartial = true))
+        assertTrue(shouldDeleteFinalizeScrap(false, namePartial = false))
+        assertTrue(shouldDeleteFinalizeScrap(true, namePartial = false))
+    }
 }
