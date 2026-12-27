@@ -946,7 +946,7 @@ class VolumePathsTest {
             mediaStoreNameSelection(null)
         )
         val root = mediaStoreNameSelection("")
-        assertTrue(root.first.contains("relative_path IS NULL"))
+        assertTrue(root.first?.contains("relative_path IS NULL") == true)
         assertEquals(emptyList<String>(), root.second)
         // Issue #2576: bentuk RELATIVE_PATH tanpa garis miring ekor
         // ikut cocok; ekspektasi port Python 1:1
