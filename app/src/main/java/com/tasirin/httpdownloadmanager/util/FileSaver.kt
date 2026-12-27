@@ -1049,12 +1049,22 @@ class FileSaver(context: Context) {
                         StoragePrefs.externalStagingClaimEntries(appContext)
                             .map(::stagingClaimKey)
                     val stagingClaimed = isPathClaimed(path, stagingClaims)
-                    if (stagingClaimed && dataRowProvesPublished(
-                            mediaStoreDataRowSizes(path), f.length()
-                        )
-                    ) {
-                        forgetEntries.add(entry)
-                        return@forEach
+                    if (stagingClaimed) {
+                        val rowSizes = mediaStoreDataRowSizes(path)
+                        if (rowSizes != null && dataRowProvesPublished(
+                                rowSizes, f.length()
+                            )
+                        ) {
+                            forgetEntries.add(entry)
+                            return@forEach
+                        }
+                        // Issue #2975: kueri bukti gagal = tak
+                        // diketahui, bukan "tak ada bukti" -- jangan
+                        // hapus, catatan dipertahankan untuk sapuan
+                        // berikutnya (fail-closed).
+                        if (!dataRowSweepAllowed(rowSizes, f.length())) {
+                            return@forEach
+                        }
                     }
                     // Staging hidup = dokumen staging milik klaim INI:
                     // persis "<final>.part" atau varian uniknya
@@ -3122,11 +3132,17 @@ class FileSaver(context: Context) {
                     // apa pun -- terbitan sah bernama akhiran .part
                     // (clip.part) sebelumnya dilewati gerbang nama
                     // lalu tersapu walau SIZE barisnya persis.
-                    if (dataRowProvesPublished(
-                            mediaStoreDataRowSizes(f.absolutePath), f.length()
+                    val rowSizes = mediaStoreDataRowSizes(f.absolutePath)
+                    if (rowSizes != null && dataRowProvesPublished(
+                            rowSizes, f.length()
                         )
                     ) {
                         sweptStagingKeys.add(f.absolutePath)
+                        return@forEach
+                    }
+                    // Issue #2975: kueri bukti gagal = jangan sapu,
+                    // klaim dipertahankan (fail-closed).
+                    if (!dataRowSweepAllowed(rowSizes, f.length())) {
                         return@forEach
                     }
                     runCatching {
@@ -3214,7 +3230,10 @@ class FileSaver(context: Context) {
      *  dan SIZE null terbaca getLong 0 sehingga menyamar bukti
      *  terbit 0 byte. Null dipertahankan sebagai null. Seleksi
      *  sadar-kapital-FAT (issue #2932) sejajar kueri keunikan. */
-    private fun mediaStoreDataRowSizes(path: String): List<Long?> =
+    /** Null = kueri gagal (kursor null/exception provider),
+     *  dibedakan dari daftar kosong = terbukti tak ada baris
+     *  (issue #2975, fail-closed sejajar kueri keunikan #2573). */
+    private fun mediaStoreDataRowSizes(path: String): List<Long?>? =
         runCatching {
             appContext.contentResolver.query(
                 MediaStore.Files.getContentUri("external"),
@@ -3228,8 +3247,8 @@ class FileSaver(context: Context) {
                         add(if (c.isNull(0)) null else c.getLong(0))
                     }
                 }
-            } ?: emptyList()
-        }.getOrDefault(emptyList())
+            }
+        }.getOrNull()
 
     private fun publishToMediaStore(partial: File, fileName: String): PublishResult {
         val result = runCatching {
@@ -5906,6 +5925,15 @@ internal fun dataRowProvesPublished(
     rowSizes: List<Long?>,
     fileLength: Long
 ): Boolean = rowSizes.any { dataRowProvesPublished(it, fileLength) }
+
+/** Sapuan boleh menghapus sesudah penilaian bukti DATA
+ *  (issue #2975, murni): kueri gagal (null) berarti tak
+ *  diketahui -- jangan hapus; daftar terbaca yang tak
+ *  membuktikan terbit boleh disapu. */
+internal fun dataRowSweepAllowed(
+    rowSizes: List<Long?>?,
+    fileLength: Long
+): Boolean = rowSizes != null && !dataRowProvesPublished(rowSizes, fileLength)
 
 /** Nama [name] adalah nama diminta [baseName] atau varian
  *  terunikkannya "stem (n).ext" (issue #2812): perlindungan
