@@ -65,6 +65,10 @@ _EKOR_PENUTUP = (
 )
 _PENUTUP_SCRIPT = r"</script" + _EKOR_PENUTUP
 _PENUTUP_STYLE = r"</style" + _EKOR_PENUTUP
+# Ekor tag pembuka sadar kutip (issue #3019): [^>]* lama memotong
+# tag pada '>' di dalam nilai atribut terkutip (data-x="a>b")
+# sehingga atribut sesudahnya (termasuk type=) tak terbaca.
+_EKOR_TAG_BUKA = r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>"
 
 
 class BerkasTakTerbaca(Exception):
@@ -403,6 +407,51 @@ def _tipe_js(tipe) -> bool:
     return _esensi_tipe(tipe) in TIPE_JS or not _esensi_tipe(tipe)
 
 
+def _atribut_tag_buka(tag: str) -> dict:
+    """Atribut tag pembuka {nama: nilai} (issue #3019).
+
+    Diurai sadar kutip: data-type bukan type, type= di dalam
+    nilai atribut lain bukan atribut, dan '>' di dalam nilai
+    terkutip tak mengakhiri tag. Atribut ganda: yang pertama
+    menang, persis tokenizer HTML."""
+    dalam = re.sub(r"^<\s*[A-Za-z][^ \t\n\f\r/>]*", "", tag)
+    atribut = {}
+    i, n = 0, len(dalam)
+    while i < n:
+        while i < n and dalam[i] in " \t\n\f\r/":
+            i += 1
+        if i >= n or dalam[i] == ">":
+            break
+        awal = i
+        while i < n and dalam[i] not in " \t\n\f\r/>=":
+            i += 1
+        nama = dalam[awal:i].lower()
+        while i < n and dalam[i] in " \t\n\f\r":
+            i += 1
+        nilai = ""
+        if i < n and dalam[i] == "=":
+            i += 1
+            while i < n and dalam[i] in " \t\n\f\r":
+                i += 1
+            if i < n and dalam[i] in "\"'":
+                kutip = dalam[i]
+                akhir = dalam.find(kutip, i + 1)
+                if akhir < 0:
+                    akhir = n
+                nilai = dalam[i + 1:akhir]
+                i = min(akhir + 1, n)
+            else:
+                awal_nilai = i
+                while i < n and dalam[i] not in " \t\n\f\r>":
+                    i += 1
+                nilai = dalam[awal_nilai:i]
+        if nama and nama not in atribut:
+            atribut[nama] = nilai
+        elif not nama:
+            i += 1
+    return atribut
+
+
 def check_minify_assumptions(src_text: str) -> list:
     """Tegakkan asumsi keamanan minify_js (issue #1069).
 
@@ -418,7 +467,7 @@ def check_minify_assumptions(src_text: str) -> list:
     script (pola ketiga ditambah issue #1102)."""
     problems = []
     for block in re.findall(
-            r"<script[^>]*>(.*?)" + _PENUTUP_SCRIPT, src_text,
+            r"<script\b" + _EKOR_TAG_BUKA + r"(.*?)" + _PENUTUP_SCRIPT, src_text,
             re.S | re.I):
         if "`" in block:
             problems.append(
@@ -429,7 +478,7 @@ def check_minify_assumptions(src_text: str) -> list:
             )
             break
     for block in re.findall(
-            r"<script[^>]*>(.*?)" + _PENUTUP_SCRIPT, src_text,
+            r"<script\b" + _EKOR_TAG_BUKA + r"(.*?)" + _PENUTUP_SCRIPT, src_text,
             re.S | re.I):
         for line in block.split("\n"):
             if line.rstrip().endswith("\\"):
@@ -440,7 +489,7 @@ def check_minify_assumptions(src_text: str) -> list:
                     "di dalam string (issue #1069)"
                 )
     for block in re.findall(
-            r"<script[^>]*>(.*?)" + _PENUTUP_SCRIPT, src_text,
+            r"<script\b" + _EKOR_TAG_BUKA + r"(.*?)" + _PENUTUP_SCRIPT, src_text,
             re.S | re.I):
         if "<!--" in block:
             problems.append(
@@ -535,15 +584,16 @@ def minify_html(html: str) -> str:
     def shield_script(match):
         block = match.group(0)
         inner = re.match(
-            r"(<script[^>]*>)(.*)(" + _PENUTUP_SCRIPT + ")", block,
+            r"(<script\b" + _EKOR_TAG_BUKA + r")(.*)(" + _PENUTUP_SCRIPT + ")", block,
                          re.S | re.I)
         if inner:
             # Hanya script JS yang di-minify (issue #2322): blok
             # type=application/json dkk isinya data, baris
-            # diawali // di dalamnya bukan komentar.
-            tipe = re.search(
-                r"type\s*=\s*[\"']?([^\"'\s>]+)", inner.group(1), re.I)
-            tipe_js = _tipe_js(tipe.group(1) if tipe else None)
+            # diawali // di dalamnya bukan komentar. Atribut
+            # diurai sadar kutip (issue #3019): data-type dan
+            # type= di nilai atribut lain bukan type blok ini.
+            tipe_js = _tipe_js(
+                _atribut_tag_buka(inner.group(1)).get("type"))
             if tipe_js:
                 block = (inner.group(1) + minify_js(inner.group(2))
                          + inner.group(3))
@@ -558,7 +608,7 @@ def minify_html(html: str) -> str:
     # kedua. (Komentar yang MEMUAT teks <script>...</script> tetap
     # hilang utuh bersama komentarnya — teks itu bukan script nyata,
     # dan placeholder perisainya ikut terbuang bersama komentar.)
-    html = re.sub(r"<script[^>]*>.*?" + _PENUTUP_SCRIPT, shield_script, html,
+    html = re.sub(r"<script\b" + _EKOR_TAG_BUKA + r".*?" + _PENUTUP_SCRIPT, shield_script, html,
                   flags=re.S | re.I)
     # Blok <pre>/<textarea> ikut diperisai (issue #1784): isi keduanya
     # whitespace-signifikan (teks pra-format / nilai awal textarea),
@@ -578,11 +628,11 @@ def minify_html(html: str) -> str:
     # teks mentah -- bentuk <!--x--> di dalamnya teks literal,
     # bukan komentar, dan whitespace-nya tak boleh dipadatkan.
     html = re.sub(
-        r"<(pre|textarea|title|xmp|iframe|noembed|noframes|listing)"
-        r"[^>]*>.*?</\1" + _EKOR_PENUTUP,
+        r"<(pre|textarea|title|xmp|iframe|noembed|noframes|listing)\b"
+        + _EKOR_TAG_BUKA + r".*?</\1" + _EKOR_PENUTUP,
         shield_verbatim, html, flags=re.S | re.I)
     # <plaintext> menelan sisa dokumen sebagai teks literal.
-    html = re.sub(r"<plaintext[^>]*>.*\Z", shield_verbatim,
+    html = re.sub(r"<plaintext\b" + _EKOR_TAG_BUKA + r".*\Z", shield_verbatim,
                   html, flags=re.S | re.I)
     # Blok <style> diperisai sebelum komentar dibuang (issue
     # #2322): string CSS yang memuat <!--...--> dulu ikut terbuang
@@ -593,7 +643,7 @@ def minify_html(html: str) -> str:
                        + match.group(3))
         return "\x01%d\x01" % (len(scripts) - 1)
 
-    html = re.sub(r"(<style[^>]*>)(.*?)(" + _PENUTUP_STYLE + ")",
+    html = re.sub(r"(<style\b" + _EKOR_TAG_BUKA + r")(.*?)(" + _PENUTUP_STYLE + ")",
                   shield_style,
                   html, flags=re.S | re.I)
     # Komentar HTML dibuang (sumber readable tetap di remote.src.html).
@@ -973,7 +1023,7 @@ def strip_comments(text: str) -> str:
     def bersihkan(match):
         return _buang_komentar_js_src(match.group(0))
 
-    return re.sub(r"<script[^>]*>.*?" + _PENUTUP_SCRIPT, bersihkan, text,
+    return re.sub(r"<script\b" + _EKOR_TAG_BUKA + r".*?" + _PENUTUP_SCRIPT, bersihkan, text,
                   flags=re.S | re.I)
 
 
@@ -1282,6 +1332,17 @@ KASUS_SELF_TEST_MINIFY = (
      "<!-- ok --><p>hi</p>", "<p>hi</p>"),
     ("komentar kosong biasa",
      "<!----><p>hi</p>", "<p>hi</p>"),
+    # Tipe script sadar atribut (issue #3019): data-type bukan
+    # type, jadi isinya JS dan di-minify; type asli sesudah
+    # nilai atribut memuat type= tetap data.
+    ("data-type bukan type",
+     '<script data-type="application/json">\n//x\nvar a=1;\n</script>',
+     '<script data-type="application/json">var a=1;</script>'),
+    ("type di nilai atribut lain bukan type",
+     '<script data-x="type=module" type="application/json">'
+     '{"a":1}\n//bukan\n</script>',
+     '<script data-x="type=module" type="application/json">'
+     '{"a":1}\n//bukan\n</script>'),
 )
 
 
@@ -1412,6 +1473,20 @@ def _self_test() -> int:
          [("text/javascript", "var b=2;")]),
         ('<script type="text/ecmascript">var c=3;</script>',
          [("text/ecmascript", "var c=3;")]),
+        # Atribut sadar kutip (issue #3019).
+        ('<script data-type="application/json">var a=1;</script>',
+         [("", "var a=1;")]),
+        ('<script data-x="type=module" type="application/json">'
+         '{"a":1}</script>',
+         [("application/json", '{"a":1}')]),
+        ('<script data-x="a>b" type="application/json">'
+         '{"a":1}</script>',
+         [("application/json", '{"a":1}')]),
+        ('<script type="application/json" type="module">'
+         '{"a":1}</script>',
+         [("application/json", '{"a":1}')]),
+        ("<script TYPE = 'module'>import x from 'y';</script>",
+         [("module", "import x from 'y';")]),
     )
     for html_blok, harap_blok in kasus_blok:
         if script_blocks(html_blok) != harap_blok:
@@ -1619,10 +1694,10 @@ def scan_remote(html=None) -> list:
     hits = []
     # Tag style boleh beratribut (issue #559).
     for block in re.findall(
-            r"<style[^>]*>(.*?)" + _PENUTUP_STYLE, html,
+            r"<style\b" + _EKOR_TAG_BUKA + r"(.*?)" + _PENUTUP_STYLE, html,
                        flags=re.S | re.I):
         hits += _hits_content_css(block, html)
-    html = re.sub(r"<style[^>]*>.*?" + _PENUTUP_STYLE, "", html,
+    html = re.sub(r"<style\b" + _EKOR_TAG_BUKA + r".*?" + _PENUTUP_STYLE, "", html,
                   flags=re.S | re.I)
     return hits + banned_hits(strip_comments(html))
 
@@ -1854,16 +1929,13 @@ def script_blocks(html: str) -> list:
     kosong tak dinilai (isinya tak ada di berkas ini)."""
     blocks = []
     for m in re.finditer(
-            r"<script\b([^>]*)>(.*?)" + _PENUTUP_SCRIPT, html,
-            re.S | re.I):
-        attrs, body = m.group(1), m.group(2)
-        tm = re.search(r"""type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""",
-                       attrs, re.I)
-        tipe = ""
-        if tm:
-            tipe = _esensi_tipe(
-                tm.group(1) or tm.group(2) or tm.group(3) or "")
-        blocks.append((tipe, body))
+            r"(<script\b" + _EKOR_TAG_BUKA + r")(.*?)" + _PENUTUP_SCRIPT,
+            html, re.S | re.I):
+        # Atribut diurai sadar kutip (issue #3019), bukan regex
+        # type= bebas yang tertipu data-type/nilai atribut lain.
+        tipe = _esensi_tipe(
+            _atribut_tag_buka(m.group(1)).get("type"))
+        blocks.append((tipe, m.group(2)))
     return blocks
 
 
