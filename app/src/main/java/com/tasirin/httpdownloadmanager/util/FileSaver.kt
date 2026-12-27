@@ -403,24 +403,17 @@ class FileSaver(context: Context) {
                 // sama menunjuk .part senama milik korban. Induk
                 // kanonikal segar wajib masih direktori klaim itu.
                 val claim = matchingClaim(f.absolutePath, claims)
+                // Tanpa klaim tercatat berkas tak pernah masuk
+                // daftar hapus (issue #3027): cap ubah sesudah
+                // item ditambah + ukuran di bawah total tak
+                // mengikat .part ke item ini -- .part asing
+                // senama yang dibuat kapan pun sesudahnya lolos
+                // bukti itu. Klaim hidup dilindungi dari eviksi
+                // plafon di sisi pencatatan (issue #3009/#3028),
+                // bukan ditebak ulang di sisi hapus.
                 if (claim != null && partialDirStillClaimed(dir, claim) &&
                     f !in files
                 ) {
-                    files.add(f)
-                } else if (claim == null && f !in files &&
-                    isSweepablePartialFile(f.isFile, isPlantedSymlink(f)) &&
-                    unclaimedPartialBelongsToItem(
-                        f.lastModified(), item.addedAt, f.length(),
-                        item.totalBytes, item.bytesDownloaded
-                    ) &&
-                    // Induk kanonikal wajib folder tujuan itu
-                    // sendiri, bukan symlink ke folder korban.
-                    partialDirStillClaimed(dir, f.absolutePath)
-                ) {
-                    // Klaim hilang ter-evict plafon (issue
-                    // #3009): bukti gabungan nama, folder, cap
-                    // ubah, dan ukuran cukup untuk vonis hapus
-                    // item ini, bukan untuk adopsi tulis.
                     files.add(f)
                 }
             }
@@ -445,22 +438,11 @@ class FileSaver(context: Context) {
                 runCatching { f.delete() }
                 return@forEach
             }
+            // Hanya klaim tercatat yang boleh dihapus di folder
+            // luar (issue #3027); tanpa klaim berkas dinilai
+            // asing dan utuh, sejajar partialFiles.
             val claim = matchingClaim(f.absolutePath, claims)
-            if (claim != null) {
-                if (partialDirStillClaimed(parent, claim)) {
-                    runCatching { f.delete() }
-                }
-                return@forEach
-            }
-            // Tanpa klaim: verifikasi ulang bukti kepemilikan
-            // tepat sebelum delete (issue #3009), sejajar
-            // verifikasi induk jalur berklaim.
-            if (isSweepablePartialFile(f.isFile, isPlantedSymlink(f)) &&
-                unclaimedPartialBelongsToItem(
-                    f.lastModified(), item.addedAt, f.length(),
-                    item.totalBytes, item.bytesDownloaded
-                ) && partialDirStillClaimed(parent, f.absolutePath)
-            ) {
+            if (claim != null && partialDirStillClaimed(parent, claim)) {
                 runCatching { f.delete() }
             }
         }
@@ -5994,25 +5976,6 @@ internal fun partialDirMountKey(path: String): String {
         }
     }
     return path
-}
-
-/** .part luar tanpa klaim tercatat masih milik item ini
- *  (issue #3009, murni): jalan pulang bila klaim sah hilang
- *  ter-evict plafon keras. Bukti gabungan wajib kuat --
- *  nama persis partial item di folder tujuannya sendiri
- *  (dinilai pemanggil), cap ubah tak mendahului item
- *  ditambahkan, dan ukuran tak melewati total/byte item.
- *  Di luar bukti itu berkas dinilai asing dan utuh. */
-internal fun unclaimedPartialBelongsToItem(
-    lastModifiedMs: Long,
-    addedAtMs: Long,
-    sizeBytes: Long,
-    totalBytes: Long,
-    bytesDownloaded: Long
-): Boolean {
-    val cap = maxOf(totalBytes, bytesDownloaded)
-    return addedAtMs > 0 && cap > 0 && sizeBytes in 0..cap &&
-        lastModifiedMs >= addedAtMs - 300_000L
 }
 
 /** Kanonikal segar direktori [dirCanon] masih direktori induk

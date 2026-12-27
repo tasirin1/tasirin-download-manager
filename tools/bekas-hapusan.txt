@@ -86,3 +86,4 @@ nextMonitorCursor
 thumbCleanupRanges
 isCredentialLikeForLog
 progressSig
+unclaimedPartialBelongsToItem

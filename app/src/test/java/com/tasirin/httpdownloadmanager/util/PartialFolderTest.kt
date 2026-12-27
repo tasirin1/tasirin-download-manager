@@ -295,7 +295,7 @@ class PartialFolderTest {
     }
 
     @Test
-    fun `alias mount pengguna sekunder dilipat dan adopsi tanpa klaim ber bukti (issue 3009)`() {
+    fun `alias mount pengguna sekunder dilipat (issue 3009)`() {
         // Ekspektasi dibuktikan port Python 1:1
         // (port-util-maraton9.py).
         assertEquals(
@@ -322,12 +322,5 @@ class PartialFolderTest {
             "/data/media/abc/Download",
             partialDirMountKey("/data/media/abc/Download")
         )
-        assertTrue(unclaimedPartialBelongsToItem(1000, 900, 50, 100, 40))
-        assertFalse(
-            unclaimedPartialBelongsToItem(100, 900_000, 50, 100, 40)
-        )
-        assertFalse(unclaimedPartialBelongsToItem(1000, 900, 500, 100, 40))
-        assertFalse(unclaimedPartialBelongsToItem(1000, 900, 50, 0, 0))
-        assertFalse(unclaimedPartialBelongsToItem(1000, 0, 50, 100, 40))
     }
 }

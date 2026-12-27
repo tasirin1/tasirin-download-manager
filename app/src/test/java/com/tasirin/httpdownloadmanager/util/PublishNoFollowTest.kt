@@ -327,5 +327,17 @@ class PublishNoFollowTest {
             "partialFiles tak boleh mencocokkan klaim secara persis",
             0, countOccurrences(body, "f.absolutePath in claims")
         )
+        // Issue #3027: tanpa klaim tercatat tak ada vonis hapus
+        // berdasar cap ubah/ukuran item -- bukti itu tak mengikat
+        // .part asing senama ke item ini.
+        assertEquals(
+            "partialFiles tak boleh menilai bukti tanpa klaim",
+            0, countOccurrences(body, "bytesDownloaded")
+        )
+        val deleteBody = bodyOf(saverStripped(), "fun deletePartialFiles(")
+        assertEquals(
+            "deletePartialFiles tak boleh menilai bukti tanpa klaim",
+            0, countOccurrences(deleteBody, "bytesDownloaded")
+        )
     }
 }
