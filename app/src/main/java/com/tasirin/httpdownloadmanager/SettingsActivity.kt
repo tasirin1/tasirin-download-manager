@@ -454,6 +454,14 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         // Antrean dialog Settings jalan sesudah dialog update
         // tutup (issue #2995): slot dialog satu layar bersama.
+        // Baris status update menerima vonis dari layar mana
+        // pun (issue #3062), bukan hanya cek layar ini.
+        com.tasirin.httpdownloadmanager.util.UpdateFlow
+            .registerUpdateStatusListener(this) { status ->
+                if (!isFinishing && !isDestroyed) {
+                    binding.updateStatus.text = status
+                }
+            }
         com.tasirin.httpdownloadmanager.util.UpdateFlow
             .registerDialogDismissedListener(this) {
                 drainPendingDialogRetries(attachUpdateIfIdle = false)
@@ -521,6 +529,8 @@ class SettingsActivity : AppCompatActivity() {
         // (issue #2995); lepas agar sesi singleton tak menahannya.
         com.tasirin.httpdownloadmanager.util.UpdateFlow
             .clearDialogDismissedListener(this)
+        com.tasirin.httpdownloadmanager.util.UpdateFlow
+            .clearUpdateStatusListener(this)
         pendingDialogRetries.clear()
         super.onDestroy()
     }
@@ -4127,8 +4137,14 @@ class SettingsActivity : AppCompatActivity() {
         if (!com.tasirin.httpdownloadmanager.util.UpdateFlow
                 .tryBeginUpdateCheck()
         ) {
-            binding.updateStatus.text =
-                getString(R.string.update_checking)
+            // Cek layar lain sedang jalan (issue #3062):
+            // toast saja, jangan menulis "checking" ke baris
+            // status tanpa callback penyelesaian layar ini —
+            // vonis cek itu diterbitkan ke baris status lewat
+            // registerUpdateStatusListener saat selesai.
+            Toast.makeText(
+                this, R.string.update_checking, Toast.LENGTH_SHORT
+            ).show()
             return
         }
         binding.btnCheckUpdate.isEnabled = false

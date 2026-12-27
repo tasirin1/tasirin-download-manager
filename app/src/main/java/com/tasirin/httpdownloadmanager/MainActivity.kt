@@ -1872,6 +1872,10 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                 .isAtLeast(Lifecycle.State.STARTED)
             when (outcome) {
                 Updater.CheckOutcome.Failed -> {
+                    com.tasirin.httpdownloadmanager.util.UpdateFlow
+                        .publishUpdateStatus(
+                            getString(R.string.update_failed)
+                        )
                     if (!started) return@launch
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle(R.string.update_check)
@@ -1886,6 +1890,10 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                     // (issue #2631).
                     com.tasirin.httpdownloadmanager.util.UpdateFlow
                         .clearCachedUpdate(this@MainActivity)
+                    com.tasirin.httpdownloadmanager.util.UpdateFlow
+                        .publishUpdateStatus(
+                            getString(R.string.update_latest)
+                        )
                     if (!started) return@launch
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle(R.string.update_check)
@@ -1895,6 +1903,14 @@ class MainActivity : AppCompatActivity(), DownloadAdapter.Listener {
                     return@launch
                 }
                 is Updater.CheckOutcome.Available -> {
+                    com.tasirin.httpdownloadmanager.util.UpdateFlow
+                        .publishUpdateStatus(
+                            getString(
+                                R.string.update_available,
+                                outcome.info.versionName,
+                                outcome.info.versionCode
+                            )
+                        )
                     // Langsung unduh versi terbaru (keputusan owner
                     // 2026-12-25): progres + batal + verifikasi +
                     // tawaran pasang ditangani UpdateFlow bersama.

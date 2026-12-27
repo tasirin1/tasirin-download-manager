@@ -343,6 +343,76 @@ class UpdateFlowTest {
     }
 
     @Test
+    fun `vonis update diterbitkan ke baris status settings`() {
+        // Issue #3062: baris status Settings tak boleh macet
+        // di checking/available sesudah gerbang lintas layar
+        // dan vonis senyap. Semua jalur vonis menerbitkan
+        // status ke pendengar terdaftar, bukan hanya callback
+        // sesi yang bisa null/STOPPED.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )!!.readText()
+        assertTrue(src.contains("fun registerUpdateStatusListener("))
+        assertTrue(src.contains("fun clearUpdateStatusListener("))
+        assertTrue(src.contains("fun publishUpdateStatus("))
+        // ALREADY_INSTALLED mengoreksi status, bukan pulang senyap.
+        val installed = src.substring(
+            src.indexOf("ReadyClearReason.ALREADY_INSTALLED ->"),
+            src.indexOf("ReadyClearReason.NONE ->")
+        )
+        assertTrue(installed.contains("publishUpdateStatus(latest)"))
+        assertTrue(installed.contains("onStatus(latest)"))
+        // notifyLatest menerbitkan sebelum gerbang STARTED.
+        val notify = src.substring(
+            src.indexOf("private fun notifyLatest("),
+            src.indexOf("private fun deleteUpdatesDir(")
+        )
+        assertTrue(
+            notify.indexOf("publishUpdateStatus") in
+                0 until notify.indexOf("Lifecycle.State.STARTED")
+        )
+        // Sesi baru menerbitkan downloading walau tanpa activity.
+        val start = src.substring(
+            src.indexOf("private fun startSession("),
+            src.indexOf("fun attachPending(")
+        )
+        assertTrue(
+            start.indexOf("publishUpdateStatus") in
+                0 until start.indexOf("if (activity != null)")
+        )
+        val settings = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "SettingsActivity.kt"
+        )!!.readText()
+        assertTrue(settings.contains("registerUpdateStatusListener(this)"))
+        assertTrue(settings.contains("clearUpdateStatusListener(this)"))
+        // Ketukan yang kalah gerbang: toast, bukan status
+        // checking tanpa callback penyelesaian.
+        val check = settings.substring(
+            settings.indexOf("private fun checkForUpdate()"),
+            settings.indexOf("private fun refreshPortInput()")
+        )
+        val gate = check.substring(
+            0, check.indexOf("binding.btnCheckUpdate.isEnabled = false")
+        )
+        assertTrue(gate.contains("Toast.makeText"))
+        assertTrue(!gate.contains("binding.updateStatus.text"))
+        // Vonis cek About Main ikut diterbitkan.
+        val main = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "MainActivity.kt"
+        )!!.readText()
+        val about = main.substring(
+            main.indexOf("private fun checkUpdateFromAbout()"),
+            main.indexOf("override fun onAction(")
+        )
+        assertTrue(
+            about.split("publishUpdateStatus").size - 1 >= 3
+        )
+    }
+
+    @Test
     fun `sesi ready berkas hilang diberi tahu dan diunduh ulang`() {
         // Ekspektasi port Python 1:1 port-2998.py (7 kasus):
         // sudah terpasang senyap, berkas hilang sebelum
