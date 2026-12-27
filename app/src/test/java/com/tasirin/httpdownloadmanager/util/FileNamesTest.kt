@@ -61,6 +61,22 @@ class FileNamesTest {
         assertEquals("_nul", FileNames.safe("nul"))
         assertEquals("console.mp4", FileNames.safe("console.mp4"))
         assertEquals("com10.mp4", FileNames.safe("com10.mp4"))
+        // Truncasi 200 char menyisakan komponen pertama persis
+        // reserved (issue #3065): basis awal CONX/COM1X bukan
+        // reserved, hasil potongnya CON./COM1. berawalan '_'
+        // dengan ekor dipangkas agar tetap 200 char.
+        assertEquals(
+            "_CON." + "a".repeat(195),
+            FileNames.safe("CONX." + "a".repeat(196))
+        )
+        assertEquals(
+            "_COM1." + "a".repeat(194),
+            FileNames.safe("COM1X." + "a".repeat(195))
+        )
+        assertEquals(
+            "_con." + "a".repeat(195),
+            FileNames.safe("conx." + "a".repeat(196))
+        )
     }
 
     @Test
