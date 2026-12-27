@@ -566,6 +566,11 @@ object MediaLibrary {
         return segments[1] to segments.drop(2).joinToString("/")
     }
 
+    /** Plafon argumen selection SQL galeri (issue #3001):
+     *  di bawah batas bind variable SQLite lama 999 dengan
+     *  margin untuk argumen lain di kueri yang sama. */
+    internal const val MAX_SELECTION_ARGS = 900
+
     /** Bangun pre-filter SQL (selection + args) kueri MediaStore dari
      *  folder terpilih. Mengembalikan null bila pre-filter TIDAK boleh
      *  membatasi kueri: daftar kosong, folder berbentuk tak dikenal,
@@ -629,6 +634,16 @@ object MediaLibrary {
             }
         }
         if (clauses.isEmpty()) return null
+        // Plafon bind variable SQLite (issue #3001): tiap
+        // folder primer non-root memakai 4 argumen, jadi
+        // plafon konsumen 256 folder = 1024 argumen melewati
+        // SQLITE_MAX_VARIABLE_NUMBER 999 di SQLite sebelum
+        // 3.32 (Android API 29-30) dan kueri MediaStore gagal
+        // utuh. Di atas plafon aman ini prefilter dilepas
+        // (null = tanpa batasan SQL) dan saringan final
+        // pathMatchesFolder yang menilai, sama seperti jalur
+        // API <29 -- lebih lambat, tetapi baris tak hilang.
+        if (args.size > MAX_SELECTION_ARGS) return null
         return clauses.joinToString(" OR ") to args.toTypedArray()
     }
 
