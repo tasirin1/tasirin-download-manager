@@ -1602,7 +1602,14 @@ _SKENARIO_PR = {
        for nama in ("check_suite", "check_run",
                     "repository_dispatch", "create", "deployment",
                     "deployment_status", "status", "page_build",
-                    "gollum", "public", "registry_package")},
+                    "gollum", "public", "registry_package",
+                    # Trigger konteks-dasar tetangga (issue #3068):
+                    # release/delete/label/milestone/project*/
+                    # branch_protection_rule berjalan di branch
+                    # dasar dengan secret tersedia.
+                    "release", "delete", "label", "milestone",
+                    "project", "project_card", "project_column",
+                    "branch_protection_rule")},
 }
 
 # Reusable workflow mewarisi event/ref pemanggilnya (issue #2786),
@@ -1965,6 +1972,15 @@ def _uji_gerbang_workflow() -> list:
     harap("reusable gerbang push polos", bool(wf("workflow_call", {
         **langkah_secret,
         "if": "github.event_name == 'push'"})), True)
+    # Trigger konteks-dasar tetangga (issue #3068).
+    for pemicu in ("release", "delete", "label", "milestone",
+                   "project", "project_card", "project_column",
+                   "branch_protection_rule"):
+        harap(f"{pemicu} tanpa gerbang",
+              bool(wf(pemicu, langkah_secret)), True)
+        harap(f"{pemicu} gerbang push",
+              bool(wf(pemicu, {**langkah_secret,
+                      "if": "github.event_name == 'push'"})), False)
     harap("reusable gerbang target", bool(wf("workflow_call", {
         **langkah_secret,
         "if": "github.event_name == 'pull_request_target'"})), True)
