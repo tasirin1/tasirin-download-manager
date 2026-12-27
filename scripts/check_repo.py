@@ -271,34 +271,69 @@ def _langkah_workflow(data: dict) -> list:
     return langkah
 
 
-def _kondisi_mati(kondisi) -> bool:
+def _kondisi_mati(kondisi, data=None) -> bool:
     """True bila `if:` job/langkah tak pernah benar (issue #2492,
-    diperluas #2523): dinilai evaluator ekspresi atas semua skenario
-    event lazim — `false || false`, `!true || false`, `1 == 2`, dan
-    event_name dibandingkan ke event yang tak ada semuanya mati,
-    sedangkan kondisi berkonteks tak dikenal (env.*/needs.*) tetap
-    dihitung hidup (tak terbukti mati)."""
+    diperluas #2523 dan #3035): dinilai evaluator ekspresi atas
+    skenario event TRIGGER WORKFLOW ITU SENDIRI bila data workflow
+    diberikan — langkah publish di workflow push/PR/dispatch
+    ber-`if: github.event_name == 'schedule'` mati walau schedule
+    adalah event lazim di workflow lain. Tanpa data, skenario
+    generik event lazim dipakai. workflow_call mewarisi event
+    pemanggilnya, jadi dinilai atas skenario generik. Kondisi
+    berkonteks tak dikenal (env.*/needs.*) tetap hidup."""
     if kondisi is None:
         return False
-    skenario = [
-        _konteks_skenario(event, ref)
-        for event, ref in (
-            ("push", "refs/heads/main"),
-            ("pull_request", "refs/pull/1/merge"),
-            ("pull_request_target", "refs/heads/main"),
-            ("workflow_dispatch", "refs/heads/main"),
-            ("schedule", "refs/heads/main"),
-            ("issues", "refs/heads/main"),
-            ("workflow_run", "refs/heads/main"),
-            ("release", "refs/tags/v1"),
-        )
-    ]
+    generik = (
+        ("push", "refs/heads/main"),
+        ("pull_request", "refs/pull/1/merge"),
+        ("pull_request_target", "refs/heads/main"),
+        ("workflow_dispatch", "refs/heads/main"),
+        ("schedule", "refs/heads/main"),
+        ("issues", "refs/heads/main"),
+        ("workflow_run", "refs/heads/main"),
+        ("release", "refs/tags/v1"),
+    )
+    pemicu = _pemicu_nama(data) if isinstance(data, dict) else set()
+    if not pemicu or "workflow_call" in pemicu:
+        pasangan = list(generik)
+        if pemicu:
+            pasangan += [(e, "refs/heads/main") for e in sorted(pemicu)
+                         if e != "workflow_call"
+                         and e not in dict(generik)]
+    else:
+        ref_baku = dict(generik)
+        pasangan = [(e, ref_baku.get(e, "refs/heads/main"))
+                    for e in sorted(pemicu)]
     diperluas = []
-    for konteks in skenario:
-        if konteks["github.event_name"] in (
-                "pull_request", "pull_request_target"):
-            diperluas += _varian_pr(konteks)
+    for event, ref in pasangan:
+        konteks = _konteks_skenario(event, ref)
+        if event in ("pull_request", "pull_request_target"):
+            boleh, abaikan = _filter_cabang(data, event) \
+                if isinstance(data, dict) else (None, ())
+            diperluas += _varian_pr(konteks, boleh, abaikan)
+        elif event in ("push", "workflow_dispatch"):
+            # Ref push/dispatch dipilih pengirim: kesamaan ref
+            # tertentu tak terbukti mati (tag/cabang mana pun bisa
+            # memicu), kecuali filter branches: literal membatasinya.
+            boleh, abaikan = _filter_cabang(data, event) \
+                if isinstance(data, dict) else (None, ())
+            if boleh:
+                konteks["github.ref"] = _NilaiBebas(
+                    boleh=["refs/heads/" + x for x in boleh])
+                konteks["github.ref_name"] = _NilaiBebas(boleh=boleh)
+            else:
+                konteks["github.ref"] = _NilaiBebas(
+                    tuple("refs/heads/" + x for x in abaikan))
+                konteks["github.ref_name"] = _NilaiBebas(
+                    tuple(abaikan))
+            konteks["github.head_ref"] = ""
+            konteks["github.base_ref"] = ""
+            diperluas.append(konteks)
         else:
+            if event not in ("pull_request_review",
+                             "pull_request_review_comment"):
+                konteks["github.head_ref"] = ""
+                konteks["github.base_ref"] = ""
             diperluas.append(konteks)
     return all(_nilai_kondisi(kondisi, konteks) is False
                for konteks in diperluas)
@@ -327,12 +362,14 @@ def _langkah_hidup(data: dict) -> list:
     jobs = data.get("jobs")
     if isinstance(jobs, dict):
         for job in jobs.values():
-            if not isinstance(job, dict) or _kondisi_mati(job.get("if")) \
+            if not isinstance(job, dict) or _kondisi_mati(
+                    job.get("if"), data) \
                     or _coe_menetralkan(job.get("continue-on-error")):
                 continue
             for langkah in job.get("steps") or []:
                 if isinstance(langkah, dict) and not _kondisi_mati(
-                        langkah.get("if")) and not _coe_menetralkan(
+                        langkah.get("if"), data) \
+                        and not _coe_menetralkan(
                         langkah.get("continue-on-error")):
                     hidup.append(langkah)
     return hidup
@@ -2415,6 +2452,37 @@ def _uji_gerbang_workflow() -> list:
             ("github.event_name == 'workflow_run'", False),
             ("env.X == 'true'", False), (None, False)):
         harap(f"mati {kondisi!r}", _kondisi_mati(kondisi), mati)
+    # Mati terhadap trigger workflow-nya sendiri (issue #3035).
+    wf_build = {"on": {"push": None, "pull_request": None,
+                       "workflow_dispatch": None}, "jobs": {}}
+    wf_audit = {"on": {"issues": None, "schedule": None}, "jobs": {}}
+    for nama, kondisi, data_wf, mati in (
+            ("publish schedule di build",
+             "github.event_name == 'schedule'", wf_build, True),
+            ("publish push di build",
+             "github.event_name == 'push'", wf_build, False),
+            ("publish bukan PR di build",
+             "github.event_name != 'pull_request'", wf_build, False),
+            ("audit push di audit-label",
+             "github.event_name == 'push'", wf_audit, True),
+            ("audit schedule di audit-label",
+             "github.event_name == 'schedule'", wf_audit, False),
+            ("ref tag di push bebas",
+             "github.ref == 'refs/tags/v1'", wf_build, False),
+            ("ref tag di audit-label",
+             "github.ref == 'refs/tags/v1'", wf_audit, True),
+            ("reusable schedule warisan",
+             "github.event_name == 'schedule'",
+             {"on": {"workflow_call": None}, "jobs": {}}, False),
+            ("env tak dikenal tetap hidup", "env.X == 'true'",
+             wf_build, False)):
+        harap("mati-trigger " + nama,
+              _kondisi_mati(kondisi, data_wf), mati)
+    harap("langkah mati-trigger bukan hidup", len(_langkah_hidup(
+        {"on": {"push": None}, "jobs": {"j": {"steps": [
+            {"name": "a", "if": "github.event_name == 'schedule'",
+             "run": "true"},
+            {"name": "b", "run": "true"}]}}})), 1)
     # Substring gerbang di komentar/echo/penugasan bukan kode
     # (issue #3010): matriks _shell_kode + invokasi publish.
     needle = 'select(.author_association == "OWNER")'
@@ -2998,12 +3066,13 @@ def admin_consistency() -> Result:
         env_publish = None
         for job_pub in (build_data.get("jobs") or {}).values():
             if not isinstance(job_pub, dict) \
-                    or _kondisi_mati(job_pub.get("if")) \
+                    or _kondisi_mati(job_pub.get("if"), build_data) \
                     or _coe_menetralkan(job_pub.get("continue-on-error")):
                 continue
             for langkah_pub in job_pub.get("steps") or []:
                 if not isinstance(langkah_pub, dict) \
-                        or _kondisi_mati(langkah_pub.get("if")) \
+                        or _kondisi_mati(
+                            langkah_pub.get("if"), build_data) \
                         or _coe_menetralkan(
                             langkah_pub.get("continue-on-error")):
                     continue
