@@ -375,6 +375,38 @@ object UpdateFlow {
         }
     }
 
+    /** Pendengar baris status update Settings (issue #3062):
+     *  vonis cek/unduhan dari layar mana pun diterbitkan ke
+     *  sini, bukan hanya ke callback sesi yang bisa null saat
+     *  presentasi diarahkan ke layar depan lain atau gugur
+     *  saat activity terikat STOPPED. Tanpa ini baris status
+     *  bisa macet di "checking"/"available" tanpa batas.
+     *  Dilepas di onDestroy pemiliknya; activity weak. */
+    @Volatile
+    private var statusListener:
+        Pair<WeakReference<AppCompatActivity>, (String) -> Unit>? = null
+
+    fun registerUpdateStatusListener(
+        activity: AppCompatActivity,
+        listener: (String) -> Unit
+    ) {
+        statusListener = WeakReference(activity) to listener
+    }
+
+    fun clearUpdateStatusListener(activity: AppCompatActivity) {
+        if (statusListener?.first?.get() === activity) {
+            statusListener = null
+        }
+    }
+
+    fun publishUpdateStatus(text: String) {
+        val registered = statusListener ?: return
+        val activity = registered.first.get() ?: return
+        if (!activity.isFinishing && !activity.isDestroyed) {
+            registered.second.invoke(text)
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     /**
@@ -416,6 +448,12 @@ object UpdateFlow {
         if (existing != null) {
             when {
                 existing.phase == SessionPhase.DOWNLOADING -> {
+                    publishUpdateStatus(
+                        activity.getString(
+                            R.string.update_downloading,
+                            info.versionName
+                        )
+                    )
                     if (target != null) {
                         bind(existing, target, targetStatus)
                     }
@@ -479,9 +517,23 @@ object UpdateFlow {
                         ReadyClearReason.ALREADY_INSTALLED -> {
                             clearSession(existing)
                             deleteUpdatesDir(activity)
+                            // Bukan pulang senyap (issue #3062):
+                            // status "available" yang baru ditulis
+                            // pemanggil wajib dikoreksi vonis ini.
+                            val latest = activity.getString(
+                                R.string.update_latest
+                            )
+                            onStatus(latest)
+                            publishUpdateStatus(latest)
                             return
                         }
                         ReadyClearReason.NONE -> {
+                            publishUpdateStatus(
+                                activity.getString(
+                                    R.string.update_ready,
+                                    info.versionName
+                                )
+                            )
                             if (target != null) {
                                 bind(existing, target, targetStatus)
                                 attach(existing, target)
@@ -509,10 +561,26 @@ object UpdateFlow {
     ) {
         val fresh = Session(info)
         session = fresh
+        publishUpdateStatus(
+            appContext.getString(
+                R.string.update_downloading, info.versionName
+            )
+        )
         if (activity != null) {
             bind(fresh, activity, onStatus)
+            // Slot dialog layar tujuan juga dinilai di sini
+            // (issue #3059), bukan hanya attach(): sesi baru
+            // dari hasil cek Available dan sesi antrean yang
+            // dimulai sesudah sesi lama selesai sama-sama lewat
+            // startSession, dan dialog progres cancelable=false
+            // tak boleh menumpuk dialog Settings yang sedang
+            // tampil. Sesi tetap jalan; dismiss dialog Settings
+            // menempelkannya lewat attachPending.
             if (activity.lifecycle.currentState
-                    .isAtLeast(Lifecycle.State.STARTED)
+                    .isAtLeast(Lifecycle.State.STARTED) &&
+                dialogSlotAction(
+                    isExternalDialogShowing(activity), false
+                ) == DialogSlotAction.SHOW
             ) {
                 showProgress(fresh, activity)
             }
@@ -588,6 +656,10 @@ object UpdateFlow {
      *  berjalan di layar lain. Pemanggil sendiri menampilkan
      *  vonisnya, jadi toast hanya untuk layar yang berbeda. */
     private fun notifyLatest(target: Session, caller: Context) {
+        // Baris status dikoreksi walau activity terikat
+        // STOPPED (issue #3062); gerbang STARTED di bawah
+        // hanya untuk toast/dialog layar pemilik sesi.
+        publishUpdateStatus(caller.getString(R.string.update_latest))
         val bound = liveActivity(target) ?: return
         if (!bound.lifecycle.currentState
                 .isAtLeast(Lifecycle.State.STARTED)
@@ -748,15 +820,11 @@ object UpdateFlow {
                 target.phase = SessionPhase.READY
                 target.file = effective.file
                 App.logEvent("UPDATE downloaded ${info.versionName}")
-                statusOf(target)?.let { status ->
-                    liveActivity(target)?.let { activity ->
-                        status(
-                            activity.getString(
-                                R.string.update_ready, info.versionName
-                            )
-                        )
-                    }
-                }
+                val readyText = appContext.getString(
+                    R.string.update_ready, info.versionName
+                )
+                statusOf(target)?.invoke(readyText)
+                publishUpdateStatus(readyText)
                 present(target)
             }
             UpdateDownload.Result.Cancelled -> {
@@ -769,30 +837,30 @@ object UpdateFlow {
                     // #2993); sisa APK cache ikut dibuang dan
                     // toast batal yang bertentangan tak tampil.
                     deleteUpdatesDir(appContext)
-                } else if (activity != null) {
-                    status?.invoke(
-                        activity.getString(R.string.update_cancelled)
+                } else {
+                    val cancelledText = appContext.getString(
+                        R.string.update_cancelled
                     )
-                    Toast.makeText(
-                        activity,
-                        R.string.update_cancelled,
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    status?.invoke(cancelledText)
+                    publishUpdateStatus(cancelledText)
+                    if (activity != null) {
+                        Toast.makeText(
+                            activity,
+                            R.string.update_cancelled,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
             is UpdateDownload.Result.Failed -> {
                 target.phase = SessionPhase.FAILED
                 target.reason = effective.reason
                 App.logEvent("UPDATE download failed: ${effective.reason}")
-                statusOf(target)?.let { status ->
-                    liveActivity(target)?.let { activity ->
-                        status(
-                            activity.getString(
-                                R.string.update_download_failed, effective.reason
-                            )
-                        )
-                    }
-                }
+                val failedText = appContext.getString(
+                    R.string.update_download_failed, effective.reason
+                )
+                statusOf(target)?.invoke(failedText)
+                publishUpdateStatus(failedText)
                 present(target)
             }
             UpdateDownload.Result.Busy -> {
@@ -802,17 +870,19 @@ object UpdateFlow {
                 clearSession(target)
                 if (superseded) {
                     deleteUpdatesDir(appContext)
-                } else if (activity != null) {
-                    status?.invoke(
-                        activity.getString(
-                            R.string.update_already_downloading
-                        )
+                } else {
+                    val busyText = appContext.getString(
+                        R.string.update_already_downloading
                     )
-                    Toast.makeText(
-                        activity,
-                        R.string.update_already_downloading,
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    status?.invoke(busyText)
+                    publishUpdateStatus(busyText)
+                    if (activity != null) {
+                        Toast.makeText(
+                            activity,
+                            R.string.update_already_downloading,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
         }
@@ -954,6 +1024,19 @@ object UpdateFlow {
                 val status = statusOf(target)
                 clearSession(target)
                 deleteUpdatesDir(activity)
+                // Baris status ikut vonis bersih-bersih
+                // (issue #3062): berkas hilang disebut, sudah
+                // terpasang dikoreksi jadi latest, bukan
+                // tertinggal "ready"/"available".
+                publishUpdateStatus(
+                    activity.getString(
+                        if (fileMissing) {
+                            R.string.update_cache_missing
+                        } else {
+                            R.string.update_latest
+                        }
+                    )
+                )
                 if (fileMissing) {
                     status?.invoke(
                         activity.getString(

@@ -280,6 +280,136 @@ class UpdateFlowTest {
         assertTrue(
             settings.split("pendingDialogRetries.add").size - 1 >= 6
         )
+        // Sesi baru juga menilai slot (issue #3059): startSession
+        // tak boleh langsung showProgress di atas dialog Settings
+        // yang sedang tampil, gerbangnya sebelum showProgress.
+        val start = src.substring(
+            src.indexOf("private fun startSession("),
+            src.indexOf("fun attachPending(")
+        )
+        assertTrue(
+            start.indexOf("isExternalDialogShowing(activity)") in
+                0 until start.indexOf("showProgress(fresh, activity)")
+        )
+        assertTrue(start.contains("DialogSlotAction.SHOW"))
+        // Drain antrean Settings digerbangi STARTED (issue
+        // #3060): dismiss dialog update yang dipindah ke Main
+        // tak melahirkan dialog antrean di Settings STOPPED;
+        // antrean jalan di onResume sebelum attachPending.
+        val drain = settings.substring(
+            settings.indexOf("private fun drainPendingDialogRetries("),
+            settings.indexOf("private fun AlertDialog.Builder.showOnce()")
+        )
+        assertTrue(
+            drain.indexOf("Lifecycle.State.STARTED") in
+                0 until drain.indexOf("pendingDialogRetries.removeFirstOrNull()")
+        )
+        val resume = settings.substring(
+            settings.indexOf("override fun onResume()"),
+            settings.indexOf("override fun onPause()")
+        )
+        assertTrue(
+            resume.indexOf("drainPendingDialogRetries") in
+                0 until resume.indexOf(".attachPending(this)")
+        )
+        // Drain loop sampai slot terisi/antrean habis (issue
+        // #3061): retry toast-only tak memacetkan sisa antrean,
+        // retry volume async ditunggu hasilnya, dan sesudah
+        // loop presentasi update ditempel bila slot kosong.
+        assertTrue(drain.contains("while (activeSettingsDialog"))
+        assertTrue(
+            drain.indexOf("retry.invoke()") <
+                drain.indexOf("volumeChooserInFlight")
+        )
+        assertTrue(
+            drain.indexOf("volumeChooserInFlight") <
+                drain.indexOf("updateFlow.attachPending(this)")
+        )
+        // Cabang async pemilih volume yang berakhir toast
+        // (gerbang Simpan/generasi, volume kosong) dan
+        // pembatalannya oleh Simpan ikut men-drain lagi.
+        val chooser = settings.substring(
+            settings.indexOf("private fun showVolumeChooser()"),
+            settings.indexOf("private fun launchExtraFolderPicker")
+        )
+        assertTrue(
+            chooser.split("drainPendingDialogRetries").size - 1 >= 2
+        )
+        val wireSave = settings.substring(
+            settings.indexOf("private fun wireSave()"),
+            settings.indexOf("savingSettings = true")
+        )
+        assertTrue(wireSave.contains("drainPendingDialogRetries"))
+    }
+
+    @Test
+    fun `vonis update diterbitkan ke baris status settings`() {
+        // Issue #3062: baris status Settings tak boleh macet
+        // di checking/available sesudah gerbang lintas layar
+        // dan vonis senyap. Semua jalur vonis menerbitkan
+        // status ke pendengar terdaftar, bukan hanya callback
+        // sesi yang bisa null/STOPPED.
+        val src = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "util/UpdateFlow.kt"
+        )!!.readText()
+        assertTrue(src.contains("fun registerUpdateStatusListener("))
+        assertTrue(src.contains("fun clearUpdateStatusListener("))
+        assertTrue(src.contains("fun publishUpdateStatus("))
+        // ALREADY_INSTALLED mengoreksi status, bukan pulang senyap.
+        val installed = src.substring(
+            src.indexOf("ReadyClearReason.ALREADY_INSTALLED ->"),
+            src.indexOf("ReadyClearReason.NONE ->")
+        )
+        assertTrue(installed.contains("publishUpdateStatus(latest)"))
+        assertTrue(installed.contains("onStatus(latest)"))
+        // notifyLatest menerbitkan sebelum gerbang STARTED.
+        val notify = src.substring(
+            src.indexOf("private fun notifyLatest("),
+            src.indexOf("private fun deleteUpdatesDir(")
+        )
+        assertTrue(
+            notify.indexOf("publishUpdateStatus") in
+                0 until notify.indexOf("Lifecycle.State.STARTED")
+        )
+        // Sesi baru menerbitkan downloading walau tanpa activity.
+        val start = src.substring(
+            src.indexOf("private fun startSession("),
+            src.indexOf("fun attachPending(")
+        )
+        assertTrue(
+            start.indexOf("publishUpdateStatus") in
+                0 until start.indexOf("if (activity != null)")
+        )
+        val settings = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "SettingsActivity.kt"
+        )!!.readText()
+        assertTrue(settings.contains("registerUpdateStatusListener(this)"))
+        assertTrue(settings.contains("clearUpdateStatusListener(this)"))
+        // Ketukan yang kalah gerbang: toast, bukan status
+        // checking tanpa callback penyelesaian.
+        val check = settings.substring(
+            settings.indexOf("private fun checkForUpdate()"),
+            settings.indexOf("private fun refreshPortInput()")
+        )
+        val gate = check.substring(
+            0, check.indexOf("binding.btnCheckUpdate.isEnabled = false")
+        )
+        assertTrue(gate.contains("Toast.makeText"))
+        assertTrue(!gate.contains("binding.updateStatus.text"))
+        // Vonis cek About Main ikut diterbitkan.
+        val main = SourceLocator.findSource(
+            "src/main/java/com/tasirin/httpdownloadmanager/" +
+                "MainActivity.kt"
+        )!!.readText()
+        val about = main.substring(
+            main.indexOf("private fun checkUpdateFromAbout()"),
+            main.indexOf("override fun onAction(")
+        )
+        assertTrue(
+            about.split("publishUpdateStatus").size - 1 >= 3
+        )
     }
 
     @Test

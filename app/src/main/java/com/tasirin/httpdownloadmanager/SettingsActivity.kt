@@ -37,6 +37,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.tasirin.httpdownloadmanager.data.DownloadState
 import com.tasirin.httpdownloadmanager.databinding.ActivitySettingsBinding
@@ -453,12 +454,22 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         // Antrean dialog Settings jalan sesudah dialog update
         // tutup (issue #2995): slot dialog satu layar bersama.
+        // Baris status update menerima vonis dari layar mana
+        // pun (issue #3062), bukan hanya cek layar ini.
         com.tasirin.httpdownloadmanager.util.UpdateFlow
-            .registerDialogDismissedListener(this) {
+            .registerUpdateStatusListener(this) { status ->
                 if (!isFinishing && !isDestroyed) {
-                    pendingDialogRetries.removeFirstOrNull()?.invoke()
+                    binding.updateStatus.text = status
                 }
             }
+        com.tasirin.httpdownloadmanager.util.UpdateFlow
+            .registerDialogDismissedListener(this) {
+                drainPendingDialogRetries(attachUpdateIfIdle = false)
+            }
+        // Antrean yang tertahan selagi STOPPED (issue #3060)
+        // jalan sekarang layar terlihat lagi, sebelum sesi
+        // update ditempel: urutan slot tetap antrean dulu.
+        drainPendingDialogRetries(attachUpdateIfIdle = false)
         // Sesi unduh update yang tertunda (rotasi/Home/kembali
         // dari installer) ditempel ulang ke layar ini (issue
         // #2630); tanpa sesi ini no-op.
@@ -518,6 +529,8 @@ class SettingsActivity : AppCompatActivity() {
         // (issue #2995); lepas agar sesi singleton tak menahannya.
         com.tasirin.httpdownloadmanager.util.UpdateFlow
             .clearDialogDismissedListener(this)
+        com.tasirin.httpdownloadmanager.util.UpdateFlow
+            .clearUpdateStatusListener(this)
         pendingDialogRetries.clear()
         super.onDestroy()
     }
@@ -533,6 +546,63 @@ class SettingsActivity : AppCompatActivity() {
     // Dialog yang tertahan dialog lain dan wajib tampil
     // sesudahnya (issue #2696), bukan dibuang seolah batal.
     private val pendingDialogRetries = ArrayDeque<() -> Unit>()
+
+    /** Jalankan antrean dialog tertunda sampai slot terisi
+     *  atau antrean habis (issue #3060/#3061):
+     *  hanya di activity STARTED — drain dari dismiss dialog
+     *  update bisa mendarat selagi Settings STOPPED di back
+     *  stack (dialog update dipindah ke Main), dan dialog
+     *  hasil antrean tak boleh lahir tak terlihat di sana.
+     *  Antrean dipertahankan dan dijalankan onResume berikutnya.
+     *  Slot yang masih terisi juga menahan drain tanpa
+     *  menggeser urutan antrean. [attachUpdateIfIdle] hanya
+     *  dari dismiss dialog Settings: dismiss dialog update
+     *  sendiri tak boleh ditempel ulang di sini (tawaran yang
+     *  baru ditutup untuk installer akan lahir lagi). */
+    private fun drainPendingDialogRetries(attachUpdateIfIdle: Boolean) {
+        if (isFinishing || isDestroyed) {
+            pendingDialogRetries.clear()
+            return
+        }
+        if (!lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            return
+        }
+        val updateFlow =
+            com.tasirin.httpdownloadmanager.util.UpdateFlow
+        // Loop, bukan satu langkah (issue #3061): retry yang
+        // berakhir tanpa dialog (pemilih volume yang kalah
+        // gerbang Simpan/generasi hanya toast) tak boleh
+        // membuat sisa antrean dan presentasi update macet
+        // sampai dialog lain kebetulan tutup.
+        while (activeSettingsDialog?.isShowing != true &&
+            !updateFlow.isDialogShowingOn(this)
+        ) {
+            val retry = pendingDialogRetries.removeFirstOrNull()
+                ?: break
+            retry.invoke()
+            // Retry pemilih volume yang lolos gerbang berjalan
+            // async memuat volume: tunggu hasilnya (dialognya
+            // tampil, atau cabang toast-nya men-drain lagi)
+            // agar urutan antrean tak dilompati dialog berikut.
+            if (volumeChooserInFlight &&
+                activeSettingsDialog?.isShowing != true
+            ) {
+                return
+            }
+        }
+        if (attachUpdateIfIdle &&
+            activeSettingsDialog?.isShowing != true &&
+            !updateFlow.isDialogShowingOn(this)
+        ) {
+            // Slot kosong: presentasikan sesi update yang
+            // tertunda dialog ini (issue #2995).
+            updateFlow.attachPending(this) { status ->
+                binding.updateStatus.text = status
+            }
+        }
+    }
 
     private fun AlertDialog.Builder.showOnce(): AlertDialog? {
         val updateFlow =
@@ -553,20 +623,7 @@ class SettingsActivity : AppCompatActivity() {
             if (activeSettingsDialog === dialog) {
                 activeSettingsDialog = null
             }
-            if (!isFinishing && !isDestroyed) {
-                val retry = pendingDialogRetries.removeFirstOrNull()
-                if (retry != null) {
-                    retry.invoke()
-                } else {
-                    // Slot kosong: presentasikan sesi update yang
-                    // tertunda dialog ini (issue #2995).
-                    updateFlow.attachPending(this@SettingsActivity) { status ->
-                        binding.updateStatus.text = status
-                    }
-                }
-            } else {
-                pendingDialogRetries.clear()
-            }
+            drainPendingDialogRetries(attachUpdateIfIdle = true)
         }
         dialog.show()
         return dialog
@@ -3069,7 +3126,10 @@ class SettingsActivity : AppCompatActivity() {
             // volume dimuat di IO — pengguna bisa menekan Back di tengah
             // jalan, dan show() pada activity yang sedang finishing
             // melempar BadTokenException.
-            if (isFinishing || isDestroyed) return@launch
+            if (isFinishing || isDestroyed) {
+                drainPendingDialogRetries(attachUpdateIfIdle = true)
+                return@launch
+            }
             // Issue #2087 (residu #2056) + #2117: Simpan bisa ditekan
             // selama pemuatan volume di IO — tombol Simpan masih aktif
             // sampai wireSave membekukan baris. Bila dialog tetap
@@ -3095,6 +3155,9 @@ class SettingsActivity : AppCompatActivity() {
                 ).show()
                 pendingExtraFolderInput = null
                 volumeChooserInFlight = false
+                // Berakhir toast tanpa dialog (issue #3061):
+                // lanjutkan antrean/presentasi yang menunggu.
+                drainPendingDialogRetries(attachUpdateIfIdle = true)
                 return@launch
             }
             if (volumes.isEmpty()) {
@@ -3105,6 +3168,7 @@ class SettingsActivity : AppCompatActivity() {
                 ).show()
                 pendingExtraFolderInput = null
                 volumeChooserInFlight = false
+                drainPendingDialogRetries(attachUpdateIfIdle = true)
                 return@launch
             }
             val labels = volumes.map { (root, free) ->
@@ -3576,6 +3640,9 @@ class SettingsActivity : AppCompatActivity() {
                     R.string.storage_picker_saving,
                     Toast.LENGTH_LONG
                 ).show()
+                // Pemilih volume batal tanpa dialog (issue
+                // #3061): antrean yang menunggunya lanjut jalan.
+                drainPendingDialogRetries(attachUpdateIfIdle = true)
             }
             savingSettings = true
             binding.btnSave.isEnabled = false
@@ -4070,8 +4137,14 @@ class SettingsActivity : AppCompatActivity() {
         if (!com.tasirin.httpdownloadmanager.util.UpdateFlow
                 .tryBeginUpdateCheck()
         ) {
-            binding.updateStatus.text =
-                getString(R.string.update_checking)
+            // Cek layar lain sedang jalan (issue #3062):
+            // toast saja, jangan menulis "checking" ke baris
+            // status tanpa callback penyelesaian layar ini —
+            // vonis cek itu diterbitkan ke baris status lewat
+            // registerUpdateStatusListener saat selesai.
+            Toast.makeText(
+                this, R.string.update_checking, Toast.LENGTH_SHORT
+            ).show()
             return
         }
         binding.btnCheckUpdate.isEnabled = false

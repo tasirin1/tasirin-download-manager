@@ -228,5 +228,29 @@ class ActivityFinishingGuardTest {
             fatal.indexOf("listCollectorJob?.cancel()") <
                 fatal.indexOf("setContentView(tv)")
         )
+        // Layar fatal tak menerima dialog update/tambah dari
+        // titik masuk lain (issue #3063): onResume tak
+        // menempel sesi update, onNewIntent tak menangani
+        // share/view (dan tak mencatat sidiknya terkonsumsi),
+        // dan semua pintu showAddDialog tertutup.
+        val resume = functionBody(src, "override fun onResume()")
+        assertTrue(
+            resume.indexOf("if (!fatalErrorShown)") in
+                0 until resume.indexOf(".attachPending(this)")
+        )
+        val newIntent = functionBody(src, "override fun onNewIntent")
+        assertTrue(
+            newIntent.indexOf("if (fatalErrorShown) return") in
+                0 until newIntent.indexOf("handleIncomingIntent(intent)")
+        )
+        assertTrue(
+            newIntent.indexOf("if (fatalErrorShown) return") <
+                newIntent.indexOf("storeIntentSig")
+        )
+        val add = functionBody(src, "private fun showAddDialog")
+        assertTrue(
+            add.indexOf("if (fatalErrorShown) return") in
+                0 until add.indexOf("ContextThemeWrapper")
+        )
     }
 }
