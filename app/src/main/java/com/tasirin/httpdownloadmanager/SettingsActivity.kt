@@ -537,7 +537,8 @@ class SettingsActivity : AppCompatActivity() {
     // sesudahnya (issue #2696), bukan dibuang seolah batal.
     private val pendingDialogRetries = ArrayDeque<() -> Unit>()
 
-    /** Jalankan satu antrean dialog tertunda (issue #3060):
+    /** Jalankan antrean dialog tertunda sampai slot terisi
+     *  atau antrean habis (issue #3060/#3061):
      *  hanya di activity STARTED — drain dari dismiss dialog
      *  update bisa mendarat selagi Settings STOPPED di back
      *  stack (dialog update dipindah ke Main), dan dialog
@@ -560,15 +561,31 @@ class SettingsActivity : AppCompatActivity() {
         }
         val updateFlow =
             com.tasirin.httpdownloadmanager.util.UpdateFlow
-        if (activeSettingsDialog?.isShowing == true ||
-            updateFlow.isDialogShowingOn(this)
+        // Loop, bukan satu langkah (issue #3061): retry yang
+        // berakhir tanpa dialog (pemilih volume yang kalah
+        // gerbang Simpan/generasi hanya toast) tak boleh
+        // membuat sisa antrean dan presentasi update macet
+        // sampai dialog lain kebetulan tutup.
+        while (activeSettingsDialog?.isShowing != true &&
+            !updateFlow.isDialogShowingOn(this)
         ) {
-            return
-        }
-        val retry = pendingDialogRetries.removeFirstOrNull()
-        if (retry != null) {
+            val retry = pendingDialogRetries.removeFirstOrNull()
+                ?: break
             retry.invoke()
-        } else if (attachUpdateIfIdle) {
+            // Retry pemilih volume yang lolos gerbang berjalan
+            // async memuat volume: tunggu hasilnya (dialognya
+            // tampil, atau cabang toast-nya men-drain lagi)
+            // agar urutan antrean tak dilompati dialog berikut.
+            if (volumeChooserInFlight &&
+                activeSettingsDialog?.isShowing != true
+            ) {
+                return
+            }
+        }
+        if (attachUpdateIfIdle &&
+            activeSettingsDialog?.isShowing != true &&
+            !updateFlow.isDialogShowingOn(this)
+        ) {
             // Slot kosong: presentasikan sesi update yang
             // tertunda dialog ini (issue #2995).
             updateFlow.attachPending(this) { status ->
@@ -3099,7 +3116,10 @@ class SettingsActivity : AppCompatActivity() {
             // volume dimuat di IO — pengguna bisa menekan Back di tengah
             // jalan, dan show() pada activity yang sedang finishing
             // melempar BadTokenException.
-            if (isFinishing || isDestroyed) return@launch
+            if (isFinishing || isDestroyed) {
+                drainPendingDialogRetries(attachUpdateIfIdle = true)
+                return@launch
+            }
             // Issue #2087 (residu #2056) + #2117: Simpan bisa ditekan
             // selama pemuatan volume di IO — tombol Simpan masih aktif
             // sampai wireSave membekukan baris. Bila dialog tetap
@@ -3125,6 +3145,9 @@ class SettingsActivity : AppCompatActivity() {
                 ).show()
                 pendingExtraFolderInput = null
                 volumeChooserInFlight = false
+                // Berakhir toast tanpa dialog (issue #3061):
+                // lanjutkan antrean/presentasi yang menunggu.
+                drainPendingDialogRetries(attachUpdateIfIdle = true)
                 return@launch
             }
             if (volumes.isEmpty()) {
@@ -3135,6 +3158,7 @@ class SettingsActivity : AppCompatActivity() {
                 ).show()
                 pendingExtraFolderInput = null
                 volumeChooserInFlight = false
+                drainPendingDialogRetries(attachUpdateIfIdle = true)
                 return@launch
             }
             val labels = volumes.map { (root, free) ->
@@ -3606,6 +3630,9 @@ class SettingsActivity : AppCompatActivity() {
                     R.string.storage_picker_saving,
                     Toast.LENGTH_LONG
                 ).show()
+                // Pemilih volume batal tanpa dialog (issue
+                // #3061): antrean yang menunggunya lanjut jalan.
+                drainPendingDialogRetries(attachUpdateIfIdle = true)
             }
             savingSettings = true
             binding.btnSave.isEnabled = false

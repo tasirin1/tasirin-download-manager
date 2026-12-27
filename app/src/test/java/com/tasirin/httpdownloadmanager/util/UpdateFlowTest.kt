@@ -312,6 +312,34 @@ class UpdateFlowTest {
             resume.indexOf("drainPendingDialogRetries") in
                 0 until resume.indexOf(".attachPending(this)")
         )
+        // Drain loop sampai slot terisi/antrean habis (issue
+        // #3061): retry toast-only tak memacetkan sisa antrean,
+        // retry volume async ditunggu hasilnya, dan sesudah
+        // loop presentasi update ditempel bila slot kosong.
+        assertTrue(drain.contains("while (activeSettingsDialog"))
+        assertTrue(
+            drain.indexOf("retry.invoke()") <
+                drain.indexOf("volumeChooserInFlight")
+        )
+        assertTrue(
+            drain.indexOf("volumeChooserInFlight") <
+                drain.indexOf("updateFlow.attachPending(this)")
+        )
+        // Cabang async pemilih volume yang berakhir toast
+        // (gerbang Simpan/generasi, volume kosong) dan
+        // pembatalannya oleh Simpan ikut men-drain lagi.
+        val chooser = settings.substring(
+            settings.indexOf("private fun showVolumeChooser()"),
+            settings.indexOf("private fun launchExtraFolderPicker")
+        )
+        assertTrue(
+            chooser.split("drainPendingDialogRetries").size - 1 >= 2
+        )
+        val wireSave = settings.substring(
+            settings.indexOf("private fun wireSave()"),
+            settings.indexOf("savingSettings = true")
+        )
+        assertTrue(wireSave.contains("drainPendingDialogRetries"))
     }
 
     @Test
