@@ -496,6 +496,39 @@ def _padatkan_spasi_antar_tag(html: str) -> str:
     return "".join(keluar)
 
 
+def _buang_komentar_html(html: str) -> str:
+    """Buang komentar HTML termasuk bentuk abrupt (issue #3015).
+
+    <!--> dan <!---> komentar kosong abrupt-closing, --!>
+    penutup incorrectly-closed; ketiganya mengakhiri komentar di
+    browser. Komentar tak tertutup sampai EOF dibiarkan utuh
+    (perilaku lama): di output ia tetap komentar."""
+    keluar = []
+    i = 0
+    while True:
+        awal = html.find("<!--", i)
+        if awal < 0:
+            keluar.append(html[i:])
+            break
+        keluar.append(html[i:awal])
+        if html.startswith("<!-->", awal):
+            i = awal + 5
+            continue
+        if html.startswith("<!--->", awal):
+            i = awal + 6
+            continue
+        tutup_biasa = html.find("-->", awal + 4)
+        tutup_salah = html.find("--!>", awal + 4)
+        calon = [(pos, lebar) for pos, lebar in
+                 ((tutup_biasa, 3), (tutup_salah, 4)) if pos >= 0]
+        if not calon:
+            keluar.append(html[awal:])
+            break
+        pos, lebar = min(calon)
+        i = pos + lebar
+    return "".join(keluar)
+
+
 def minify_html(html: str) -> str:
     scripts = []
 
@@ -564,7 +597,11 @@ def minify_html(html: str) -> str:
                   shield_style,
                   html, flags=re.S | re.I)
     # Komentar HTML dibuang (sumber readable tetap di remote.src.html).
-    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    # Bentuk abrupt/incorrectly-closed (issue #3015): <!-->,
+    # <!--->, dan penutup --!> adalah komentar utuh yang sah di
+    # browser; regex <!--.*?--> lama tak mengenalinya dan membuang
+    # isi sesudahnya sampai --> normal berikutnya.
+    html = _buang_komentar_html(html)
     html = _padatkan_spasi_antar_tag(html)
 
     def unshield(match):
@@ -1233,6 +1270,18 @@ KASUS_SELF_TEST_MINIFY = (
     ("spasi antar blok dipadatkan satu",
      "<div>\n  <p>x</p>\n</div>",
      "<div> <p>x</p> </div>"),
+    # Komentar abrupt/incorrectly-closed (issue #3015): isi
+    # sesudahnya wajib utuh, bukan terbuang sampai --> berikut.
+    ("komentar abrupt kosong",
+     "<!--><p>hi</p><!-- -->", "<p>hi</p>"),
+    ("komentar abrupt strip",
+     "<!---><p>hi</p><!-- -->", "<p>hi</p>"),
+    ("komentar penutup salah",
+     "<!-- x --!><p>hi</p><!-- -->", "<p>hi</p>"),
+    ("komentar biasa tetap dibuang",
+     "<!-- ok --><p>hi</p>", "<p>hi</p>"),
+    ("komentar kosong biasa",
+     "<!----><p>hi</p>", "<p>hi</p>"),
 )
 
 
