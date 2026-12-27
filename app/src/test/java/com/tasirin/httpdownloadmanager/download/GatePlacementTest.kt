@@ -324,6 +324,34 @@ class GatePlacementTest {
     }
 
     @Test
+    fun `pencabutan registrasi nama memeriksa identitas instance (issue 2985)`() {
+        // Handler completion tak memegang synchronized(jobs):
+        // attempt baru id yang sama bisa memasang registrasinya di
+        // antara jobs.remove handler lama dan pencabutan nama,
+        // lalu remove buta atas kunci menghapus registrasi attempt
+        // baru dan membuka gerbang anti-tabrakan partial. Remove
+        // berpasangan-nilai himpunan pun tak cukup (himpunan
+        // {nama} lama dan baru yang sama isinya dinilai equal):
+        // pencabutan wajib memeriksa identitas instance yang
+        // ditangkap saat launch, di bawah kunci pemasangnya.
+        val src = stripNonCode(engineSource())
+        assertGateInside(
+            src,
+            "fun launchItem(",
+            "attemptFileNames[item.id] = attemptNames"
+        )
+        assertGateInside(
+            src,
+            "fun launchItem(",
+            "if (attemptFileNames[item.id] === attemptNames)"
+        )
+        assertFalse(
+            "pencabutan registrasi berpasangan nilai himpunan tak boleh dipakai",
+            src.contains("attemptFileNames.remove(item.id, attemptNames)")
+        )
+    }
+
+    @Test
     fun `sidecar identitas adaptif ditulis sesudah temp dipotong (issue 2946)`() {
         // Urutan di downloadAdaptiveFile wajib: buka output (FRESH
         // memotong temp lama) -> tulis sidecar identitas -> baca

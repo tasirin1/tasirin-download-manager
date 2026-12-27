@@ -2884,10 +2884,14 @@ class DownloadEngine(appContext: Context) {
             // #2929): coroutine di Dispatchers.IO bisa mengklaim nama
             // baru sebelum baris sesudah scope.launch sempat jalan,
             // dan klaim itu wajib mendarat di himpunan ini.
-            attemptFileNames[item.id] =
+            // Instance himpunannya ditangkap handler completion
+            // (issue #2985) agar pencabutan bisa memeriksa
+            // IDENTITAS pemiliknya, bukan sekadar kunci.
+            val attemptNames =
                 ConcurrentHashMap.newKeySet<String>().apply {
                     add(fresh.fileName)
                 }
+            attemptFileNames[item.id] = attemptNames
             val job = scope.launch {
                 try {
                     // Transisi bersyarat di dalam kunci updateItem
@@ -2945,8 +2949,23 @@ class DownloadEngine(appContext: Context) {
                 // issue #2929) hanya bila job ini masih pemilik
                 // registrasi jobs-nya; job penerus untuk id yang
                 // sama tak boleh kehilangan registrasinya.
+                // Handler ini tak memegang synchronized(jobs), jadi
+                // attempt BARU id yang sama bisa memasang
+                // registrasinya di antara jobs.remove di bawah dan
+                // pencabutan nama (issue #2985): remove buta atas
+                // kunci akan menghapus registrasi attempt baru itu
+                // dan membuka gerbang anti-tabrakan partial.
+                // Remove berpasangan-nilai pun tak cukup — himpunan
+                // {nama} lama dan baru yang isinya sama dinilai
+                // equal. Pencabutan wajib memeriksa identitas
+                // instance di bawah kunci yang sama dengan pemasang
+                // registrasi (launchItem).
                 if (jobs.remove(item.id, job)) {
-                    attemptFileNames.remove(item.id)
+                    synchronized(jobs) {
+                        if (attemptFileNames[item.id] === attemptNames) {
+                            attemptFileNames.remove(item.id)
+                        }
+                    }
                 }
                 startQueued()
             }
